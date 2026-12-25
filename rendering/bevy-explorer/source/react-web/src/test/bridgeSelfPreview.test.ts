@@ -13,7 +13,7 @@ vi.mock('../../bridge-scene/src/bevy-api', () => api)
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 const look = vi.hoisted(() => ({ current: null as { emotes: string[] } | null }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => look.current, editLook: () => {} }))
-vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
+vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {}, onPlayer: () => {} } }))
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId: '0xme', emotes: [] }) }))
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => {} }))
 
@@ -22,7 +22,7 @@ afterEach(() => {
   look.current = null
 })
 
-const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [] }
+const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [], builderTrusted: false }
 const def = (id: string, name: string, category: string) => ({ id, name, rarity: 'epic', data: { category } })
 const page = { page: 0, pageSize: 2 }
 
@@ -236,8 +236,8 @@ describe('self-preview session message', () => {
     await ask('hello')
     await ask('getSelfPreview')
     expect(sent).toEqual([
-      { kind: 'selfPreview', active: true },
-      { kind: 'selfPreview', active: true }
+      { kind: 'selfPreview', active: true, failures: [] },
+      { kind: 'selfPreview', active: true, failures: [] }
     ])
   })
 
@@ -245,7 +245,7 @@ describe('self-preview session message', () => {
     const { selfPreview } = await load({ ...NONE, active: true, skipped: ['x', 'urn:decentraland:nowhere'] })
     const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
     await ask('hello')
-    expect(sent).toEqual([{ kind: 'selfPreview', active: true }])
+    expect(sent).toEqual([{ kind: 'selfPreview', active: true, failures: [] }])
   })
 
   it('asks again after a failed read instead of keeping the session inactive', async () => {
@@ -261,7 +261,7 @@ describe('self-preview session message', () => {
     await expect(ask('getSelfPreview')).rejects.toThrow('engine busy')
     expect(sent).toEqual([])
     await ask('getSelfPreview')
-    expect(sent).toEqual([{ kind: 'selfPreview', active: true }])
+    expect(sent).toEqual([{ kind: 'selfPreview', active: true, failures: [] }])
     expect(calls).toBe(2)
   })
 
@@ -269,6 +269,6 @@ describe('self-preview session message', () => {
     const { selfPreview } = await load(undefined)
     const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
     await ask('hello')
-    expect(sent).toEqual([{ kind: 'selfPreview', active: false }])
+    expect(sent).toEqual([{ kind: 'selfPreview', active: false, failures: [] }])
   })
 })

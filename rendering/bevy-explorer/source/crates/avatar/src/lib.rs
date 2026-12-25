@@ -33,7 +33,7 @@ use bevy_console::ConsoleCommand;
 use collectibles::{
     base_wearables,
     wearables::{Wearable, WearableCategory, WearableModel, WearableUrn},
-    CollectibleError, CollectibleManager, Emote, EmoteUrn,
+    CollectibleError, CollectibleManager, CollectibleReplaced, Emote, EmoteUrn,
 };
 #[cfg(feature = "explorer")]
 use console::DoAddConsoleCommand;
@@ -259,6 +259,9 @@ impl Plugin for AvatarRenderPlugin {
                 spawn_scenes,
                 process_avatar.after(update_render_avatar),
                 retag_avatars_on_style_change,
+                rebuild_avatars_wearing_replaced
+                    .before(update_render_avatar)
+                    .before(process_avatar),
             ),
         );
         app.add_systems(
@@ -995,6 +998,57 @@ fn retag_avatars_on_style_change(
             }
         }
         *prev = Some(cur);
+    }
+}
+
+/// Rebuilds each avatar wearing a wearable that was registered again or removed. Every avatar
+/// forgets that wearable's failures, so whichever outfit wears it next asks for its files again,
+/// and a build still loading the old one is dropped before it can record it as failed.
+fn rebuild_avatars_wearing_replaced(
+    mut replaced: EventReader<CollectibleReplaced<Wearable>>,
+    mut avatars: Query<(Entity, &AvatarSelection, Option<&mut AvatarLoadFailures>)>,
+    builds: Query<(Entity, &AvatarDefinition, &ChildOf), Without<AvatarProcessed>>,
+    mut commands: Commands,
+    mut reports: EventWriter<AvatarLoadReport>,
+) {
+    if replaced.is_empty() {
+        return;
+    }
+    let urns: HashSet<_> = replaced.read().map(|event| event.urn.clone()).collect();
+    for (build, definition, avatar) in &builds {
+        if definition
+            .render
+            .wearables
+            .iter()
+            .any(|(urn, _)| urns.contains(urn))
+        {
+            commands.entity(build).try_despawn();
+            reports.write(AvatarLoadReport::now(
+                avatar.parent(),
+                AvatarLoadStage::Retry { build },
+            ));
+        }
+    }
+    for (entity, selection, failures) in &mut avatars {
+        if let Some(mut failures) = failures {
+            let failed = |map: &HashMap<WearableUrn, bool>| map.keys().any(|u| urns.contains(u));
+            if failed(&failures.wearables) || failed(&failures.fetches) {
+                failures.wearables.retain(|urn, _| !urns.contains(urn));
+                failures.fetches.retain(|urn, _| !urns.contains(urn));
+            }
+        }
+        let worn = selection
+            .shape
+            .0
+            .wearables
+            .iter()
+            .flat_map(|w| WearableUrn::new_quiet(w).ok())
+            .any(|urn| urns.contains(&urn));
+        if !worn {
+            continue;
+        }
+        commands.entity(entity).try_insert(RetryRenderAvatar);
+        reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Resolving));
     }
 }
 

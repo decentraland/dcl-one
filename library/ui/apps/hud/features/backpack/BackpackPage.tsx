@@ -37,13 +37,13 @@ import { CatalystImg } from '../../components/CatalystImg'
 import { knownUserColor, useProfile } from '../session/profileStore'
 import { useItemCreator } from './itemCreatorStore'
 import { CategoryIcon } from './categoryIcons'
-import { SELF_PREVIEW_NOTICE } from './selfPreview'
+import { SELF_PREVIEW_NOTICE, failureNotice } from './selfPreview'
 import { AvatarDragSurface } from '../engine/AvatarDragSurface'
 import { EngineViewport } from '../engine/EngineViewport'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { BackpackModal } from './BackpackModal'
 import { OutfitSlotCard } from './OutfitSlotCard'
-import { orderEmotes } from './emoteOrder'
+import { isBase, orderEmotes } from './emoteOrder'
 import type { AvatarColorTarget, EngineViewportRegion, Emote, Outfit, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState, EmotesState, OutfitHistory, ProfileState } from '../session/useEngineSession'
 import styles from './BackpackPage.module.css'
@@ -533,7 +533,7 @@ export function BackpackPage({
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
   const emoteItems = useMemo(
-    () => orderEmotes(emotes.list.filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
+    () => orderEmotes(emotes.list.filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || !isBase(e))), sortBy, sortDir),
     [emotes.list, query, collectiblesOnly, sortBy, sortDir]
   )
   const emotePageCount = Math.max(1, Math.ceil(emoteItems.length / PAGE_SIZE))
@@ -649,6 +649,7 @@ export function BackpackPage({
   const outfitWorkSlot = backpack.outfitOperation?.slot ?? backpack.outfitEquipping
 
   const inOutfits = tab === 'wearables' && section === 'outfits'
+  const previewFailure = failureNotice(backpack.selfPreview.failures)
   // The COLOR button for categories that edit a colour, once the bridge has reported that colour.
   const colorTarget: AvatarColorTarget | undefined = COLOR_TARGET[cat]
   const color = colorTarget != null ? backpack.colors?.[colorTarget] : undefined
@@ -902,7 +903,7 @@ export function BackpackPage({
                         <EmoteSlot
                           number={num}
                           name={e?.name}
-                          thumbnail={e ? <CatalystImg urn={e.urn} /> : undefined}
+                          thumbnail={e ? <CatalystImg src={e.thumbnail} urn={e.urn} /> : undefined}
                           rarity={e ? asRarity(e.rarity) : undefined}
                           tile={e ? rarityTile(e.rarity) : undefined}
                           deck={emotesDeck}
@@ -972,8 +973,19 @@ export function BackpackPage({
           {!modal && !inOutfits && !(tab === 'wearables' && !backpack.loading && pageItems.length === 0) && !(tab === 'emotes' && emoteItems.length === 0) && <DetailPanel item={selected} />}
           {/* Stays while the session lasts: the landing toast can be dismissed. */}
           {backpack.selfPreview.active && (
-            <Alert className={tab === 'emotes' ? `${styles.previewNotice} ${styles.previewNoticeEmotes}` : styles.previewNotice} aria-label="Preview session">
+            <Alert
+              className={[styles.previewNotice, tab === 'emotes' && styles.previewNoticeEmotes, previewFailure != null && styles.previewNoticeFailed]
+                .filter(Boolean)
+                .join(' ')}
+              aria-label="Preview session"
+            >
               {SELF_PREVIEW_NOTICE}
+              {previewFailure != null && (
+                <>
+                  <br />
+                  {previewFailure}
+                </>
+              )}
             </Alert>
           )}
           </section>

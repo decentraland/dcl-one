@@ -78,18 +78,18 @@ impl ObjSafeWalletSigner for RemoteSigner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use alloy_core::primitives::hex;
     use alloy_signer::SignerSync;
     use alloy_signer_local::PrivateKeySigner;
 
     use super::*;
 
-    const KEY: &str = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
+    pub(crate) const KEY: &str = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
     // the vector react-web's shell signer is tested against too (src/test/shellSign.test.ts)
     const SOME_DATA_SIGNATURE: &str = "0xb91467e570a6466aa9e9876cbcd013baba02900b8979d43fe208a4a4f339f5fd6007e74cd82e037b800186422fc2da167c747ef045e5d18a5f5d4300f8e1a0291c";
 
-    fn local_sign(_signer: String, message: String) -> RemoteSignFuture {
+    pub(crate) fn local_sign(_signer: String, message: String) -> RemoteSignFuture {
         Box::pin(async move {
             let key = PrivateKeySigner::from_str(KEY).unwrap();
             let signature = key.sign_message_sync(message.as_bytes()).unwrap();

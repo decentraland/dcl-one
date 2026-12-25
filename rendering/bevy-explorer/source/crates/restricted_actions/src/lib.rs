@@ -2913,7 +2913,7 @@ fn handle_entity_definition(
                 def.map(|def| EntityDefinitionResponse {
                     collection: def.0.collection.0,
                     metadata: def.0.metadata,
-                    base_url: def.1,
+                    base_url: ipfs.scene_base(def.1),
                 })
             };
 

@@ -3580,7 +3580,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'selfPreview':
           selfPreviewActive.current = msg.active
-          setSelfPreview({ active: msg.active })
+          setSelfPreview({ active: msg.active, failures: msg.failures })
           break
         case 'portables': {
           const before = portableStates.current
@@ -5523,7 +5523,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (emote != null && emote.slot !== slot) {
       track('equipped_emote', {
         item_id: urn,
-        is_base: !urn.startsWith('urn:') || urn.startsWith('urn:decentraland:off-chain:'),
+        is_base: emote.draft !== true && (!urn.startsWith('urn:') || urn.startsWith('urn:decentraland:off-chain:')),
         name: emote.name,
         emote_index: slot,
         source: 'backpack'

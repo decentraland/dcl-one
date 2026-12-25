@@ -2682,14 +2682,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
   video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
   off, is not applied.
-- **A self-preview session saves nothing.** While `--self-preview-wearables` or
-  `--self-preview-emotes` is set (builder collections alone do not start a session yet), every
-  profile edit, whatever asked for it (the Backpack's close, a scene, the emote wheel), is applied
-  locally and answered as done but never deployed, and an account's outfit saves are refused (a
-  guest's stay in the session, as always): the session's look
-  is local and peers keep seeing the published profile. Unity blocks the Backpack's save.
+- **A self-preview session saves nothing.** While `--self-preview-builder-collections`,
+  `--self-preview-wearables` or `--self-preview-emotes` is set, every profile edit, whatever asked
+  for it (the Backpack's close, a scene, the emote wheel), is applied locally and answered as done
+  but never deployed, and an account's outfit saves are refused (a guest's stay in the session,
+  as always): the session's look is local and peers keep seeing the published profile. Unity blocks the Backpack's save.
   A malformed collection id or URN is skipped with a warning, for emotes as for wearables, and the
   HUD says the session saves nothing ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)).
+- **A builder draft is its own collectible.** A builder collection's unpublished item is
+  `urn:decentraland:off-chain:builder-preview:<item id>`, never the URN the builder gives it, so a
+  published item other avatars wear is never replaced. Unity keys it by the same item id. Its
+  files are never cached: the builder's `/v1/storage/` is a private prefix
+  ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)).
+- **The engine signs the builder grant, not the HUD.** The engine builds and renews it with the
+  session's ephemeral key, so no grant crosses into the bridge, the page or a scene, and
+  thumbnails reach the HUD as data URLs.
+  It signs only for Decentraland's builders, `<page origin>/builder-api` on the web and loopback on
+  the desktop ([ADR](../../../../docs/adr/2026-12-08-builder-preview-read-grants.md)).
 - **Self-preview wearables are listed once.** A wearable named by `--self-preview-wearables` is
   one entry, whatever body shapes it fits, and the grid's category and search filter the preview
   list as they filter owned items.

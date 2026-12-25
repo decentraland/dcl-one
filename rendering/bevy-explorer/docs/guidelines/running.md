@@ -405,14 +405,33 @@ State, in every build:
   It shows the completed model while a replacement loads and explains missing readings.
 - `/self_preview_state`: the self-preview session as JSON: `active`, the counts of
   `builderCollections`, `wearables`, `emotes` and `skipped` (malformed values left out),
-  `forceOpenBackpack` as `[asked, opened]`; `/profile_requests` adds `localEdits` (look changes a
-  session applied locally) and `refusedOutfits`. The session is set at launch by `--self-preview-wearables <urn,urn>`,
-  `--self-preview-emotes <urn,urn>`, `--self-preview-builder-collections <uuid,uuid>` and
-  `--force-open-backpack` (on the web `?selfPreviewWearables=`, `?selfPreviewEmotes=`,
-  `?selfPreviewBuilderCollections=`, `?forceOpenBackpack`); a wearable or emote list makes it
-  `active`, and it then publishes no profile or outfit
+  `collections` (each launch collection as `[id, state, items]`, state `waiting`, `signing`,
+  `registered`, `unsigned` (read without a grant), `stale` (the account changed
+  and the collection is not handed over again yet) or `failed:<reason>`), `grantSecondsLeft` per collection, `recovering`
+  (a recovery waiting to be tried again, as its failed `tries` and `inSeconds`), `clockOffset` (the
+  builder's clock minus the device's, in seconds, when its `Date` was read), `fileHost` (scheme
+  and host only),
+  `registeredItems` as `[wearables, emotes]`, `privateReads` as `[ok, denied]` (the
+  `IPFS_PRIVATE_READS_OK` and `IPFS_PRIVATE_READS_DENIED` diagnostics), `unavailable` (why a
+  reading is null) and `forceOpenBackpack` as `[asked, opened]`; `/profile_requests` adds
+  `localEdits` (look changes a session applied locally) and `refusedOutfits`. No grant or full URL
+  is in it. The session is set at launch by
+  `--self-preview-wearables <urn,urn>`, `--self-preview-emotes <urn,urn>`,
+  `--self-preview-builder-collections <uuid,uuid>` and `--force-open-backpack` (on the web
+  `?selfPreviewWearables=`, `?selfPreviewEmotes=`, `?selfPreviewBuilderCollections=`,
+  `?forceOpenBackpack`); any list makes it `active`, and it then publishes no profile or outfit
   ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The debug panel's
   "Self preview" section shows the same.
+- `/self_preview renew`: signs every held builder grant again now, a waiting recovery included,
+  and answers `{"renewing": n}`
+  (the debug panel's "Sign grants again now"); fails when no registered collection has a grant.
+  The engine signs a grant after the builder's signed `GET /v1/collections/{id}/preview-access`
+  answers, and only for Decentraland's builders, `<page origin>/builder-api` on the web or a loopback
+  builder on the desktop; elsewhere each builder collection is `failed:unavailable`
+  ([grant ADR](../../../../docs/adr/2026-12-08-builder-preview-read-grants.md)).
+  Builder collection files are read under a private prefix, the builder service's
+  `/v1/storage/`, on web and native alike: never cached on disk or in the web cache, never shared
+  with another read, with the grant replaced by `REDACTED` in logs and errors.
 - `/avatar_pose_lod [true|false]` reads or sets remote pose sampling in preview only. Sessions start
   at full rate and return to full rate on leaving preview. With sampling enabled, the
   remote avatars selected by `/ik crowd` keep full-rate poses at any distance. By default

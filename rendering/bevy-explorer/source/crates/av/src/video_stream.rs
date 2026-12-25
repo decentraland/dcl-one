@@ -76,8 +76,11 @@ pub fn av_sinks<T: AVPlayer>(
     };
     #[cfg(feature = "html")]
     let retry = {
+        // the page's media element would hold a private URL's grant, so a private file does not
+        // play on the web
         let url = ipfs
             .content_url(&source, &hash)
+            .filter(|url| !ipfs.is_private_url(url))
             .unwrap_or_else(|| source.clone());
         media::spawn_av(
             command_receiver,

@@ -258,6 +258,15 @@ pub fn system_language() -> Option<String> {
         .and_then(|scope| scope.navigator().language())
 }
 
+/// The origin of the page that runs the engine. The engine runs in a worker, which has no window.
+pub fn page_origin() -> Option<String> {
+    use wasm_bindgen::JsCast;
+    js_sys::global()
+        .dyn_into::<web_sys::WorkerGlobalScope>()
+        .ok()
+        .map(|scope| scope.origin())
+}
+
 /// A camera's components for the explorer's look: [`CameraLook`], and the components it sets
 /// with its values, for cameras that nothing composes.
 pub fn default_camera_components() -> impl Bundle {

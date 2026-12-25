@@ -7,6 +7,8 @@
 //!   `signature`, as JSON prints it (`"privateKey":"…"`), as `Debug` prints it inside another
 //!   string (`\"privateKey\":\"…\"`) or a struct (`signature: "…"`), or as an event field
 //!   (`signature="…"`): an auth chain's signatures and an identity's ephemeral key;
+//! - the grant segment of a builder preview URL (`/v1/storage/preview/<grant>/contents/<hash>`),
+//!   which reads a collection's unpublished files;
 //! - a base64 blob that decodes to text naming a private key, which is how an `AuthIdentity`
 //!   travels in the `/login_identity` command's arguments.
 //!
@@ -37,6 +39,8 @@ const FIELDS: [&str; 5] = [
 /// `access_token=<value>`, which ends at the next character [`ends_bare_value`] accepts.
 const QUERY_FIELDS: [&str; 2] = ["access_token", "accesstoken"];
 
+use crate::self_preview::BUILDER_GRANT_PATH as GRANT_PATH;
+
 /// A base64 run shorter than this cannot hold the text of an identity.
 const MIN_BLOB: usize = 24;
 
@@ -44,6 +48,9 @@ const MIN_BLOB: usize = 24;
 pub fn credentials(text: &str) -> Cow<'_, str> {
     let mut current = Cow::Borrowed(text);
     if let Some(changed) = redact_fields(&current) {
+        current = Cow::Owned(changed);
+    }
+    if let Some(changed) = redact_grants(&current) {
         current = Cow::Owned(changed);
     }
     if let Some(changed) = redact_identities(&current) {
@@ -60,6 +67,26 @@ fn ends_bare_value(c: char) -> bool {
             c,
             '&' | '#' | '"' | '\'' | '`' | '\\' | '<' | '>' | ')' | ']' | '}' | ',' | ';'
         )
+}
+
+fn redact_grants(text: &str) -> Option<String> {
+    let mut parts = text.split(GRANT_PATH);
+    let mut out = parts.next()?.to_owned();
+    let mut changed = false;
+    for part in parts {
+        out.push_str(GRANT_PATH);
+        let end = part
+            .find(|c| c == '/' || ends_bare_value(c))
+            .unwrap_or(part.len());
+        if end > 0 && &part[..end] != REDACTED {
+            changed = true;
+            out.push_str(REDACTED);
+            out.push_str(&part[end..]);
+        } else {
+            out.push_str(part);
+        }
+    }
+    changed.then_some(out)
 }
 
 fn redact_fields(text: &str) -> Option<String> {
@@ -274,6 +301,24 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_preview_grant_in_a_url_is_replaced_and_the_rest_of_the_url_kept() {
+        let url = "https://b.example/v1/storage/preview/AQBb_c-d/contents/bafyfile";
+        let shown = "https://b.example/v1/storage/preview/REDACTED/contents/bafyfile";
+        assert_eq!(scrubbed(url), shown);
+        assert_eq!(
+            scrubbed(&format!("failed `{url}`: error for url ({url})")),
+            format!("failed `{shown}`: error for url ({shown})")
+        );
+        assert_eq!(
+            scrubbed(r#"base "https://b.example/v1/storage/preview/AQBb" refused"#),
+            r#"base "https://b.example/v1/storage/preview/REDACTED" refused"#
+        );
+        assert_eq!(scrubbed(shown), shown);
+        let unsigned = "https://b.example/v1/storage/contents/bafyfile";
+        assert!(matches!(credentials(unsigned), Cow::Borrowed(_)));
     }
 
     #[test]

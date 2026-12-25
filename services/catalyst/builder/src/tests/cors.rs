@@ -25,8 +25,7 @@ const FOREIGN: &str = "https://decentraland.example.attacker.example";
 const ORIGINS: &str =
     r" regex:^https://(.{1,50}\.)?decentraland\.example$ ; https://partner.example ;";
 const HASH: &str = "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
-const EXPOSED: &str =
-    "etag,cache-control,content-language,content-type,expires,last-modified,pragma,retry-after";
+const EXPOSED: &str = "etag,cache-control,content-language,content-type,date,expires,last-modified,pragma,retry-after";
 const METHODS: &str = "GET,HEAD,POST,PUT,PATCH,DELETE";
 
 fn raw(origin: Option<&str>, method: Option<&str>) -> crate::RawSettings {

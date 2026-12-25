@@ -174,7 +174,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "builderApi",
     "kind": "string",
     "delivery": "resolved",
-    "doc": "Builder api (the newsletter sign-up), used by the HUD; absent = `https://builder-api.<base>`"
+    "doc": "Builder api (newsletter sign-up, self-preview drafts); absent = `https://builder-api.<base>`"
   },
   {
     "name": "featureFlags",
@@ -306,7 +306,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "selfPreviewBuilderCollections",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Self preview: comma-separated builder collection ids (UUIDs), checked and reported; their items are not listed yet, and they alone change nothing else in the session"
+    "doc": "Self preview: comma-separated builder collection ids (UUIDs); the Backpack lists their unpublished items, read with the signed-in account, before the owned catalog. Saves nothing, as `selfPreviewWearables`"
   },
   {
     "name": "selfPreviewWearables",

@@ -15,7 +15,7 @@ use bevy::{
     prelude::*,
 };
 use common::structs::SceneMeta;
-use ipfs::{ipfs_path::IpfsPath, ContentMap, EntityDefinition, IpfsIo, IpfsModifier, IpfsResource};
+use ipfs::{ipfs_path::IpfsPath, ContentMap, EntityDefinition, IpfsIo, IpfsResource};
 
 pub const BODY_SHAPES: [&str; 2] = ["male", "female"];
 
@@ -135,23 +135,28 @@ impl AssetLoader for SmartWearableSceneLoader {
 
         let mut scene_json = Vec::new();
         reader.read_to_end(&mut scene_json).await?;
-        let (wearable, base_url) = self
+        let not_registered = || anyhow!("wearable collection {collection} is not registered");
+        let (wearable, _) = self
             .ipfs
             .entity_definition(&collection)
             .await
-            .ok_or_else(|| anyhow!("wearable collection {collection} is not registered"))?;
+            .ok_or_else(not_registered)?;
         let definition = scene_definition(&collection, &shape, &scene_json, &wearable.collection)?;
 
-        self.ipfs
-            .add_collection_async(
+        // the wearable's base as it is when the scene is registered: its files may have moved
+        // since it was read above
+        let registered = self
+            .ipfs
+            .add_derived_collection(
+                &collection,
                 definition.id.clone(),
                 definition.content.clone(),
-                Some(IpfsModifier {
-                    base_url: Some(base_url),
-                }),
                 Some(String::from_utf8_lossy(&scene_json).into_owned()),
             )
             .await;
+        if !registered {
+            return Err(not_registered());
+        }
         Ok(definition)
     }
 

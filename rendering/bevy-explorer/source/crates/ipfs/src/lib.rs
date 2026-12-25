@@ -7,12 +7,14 @@ pub mod content_hash;
 mod debug_panel;
 mod download;
 mod failed_remotes;
+mod private_remotes;
 use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
 pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
 use failed_remotes::{FailedRemotes, Repeat};
+pub use private_remotes::{PRIVATE_READS_DENIED, PRIVATE_READS_OK};
 mod priority_gate;
 pub use priority_gate::{PriorityGate, Ticket};
 #[cfg(feature = "ipfs_debug")]
@@ -39,7 +41,6 @@ use std::{
 #[cfg(feature = "ipfs_debug")]
 use common::structs::SceneJsFile;
 use common::util::ReportErr;
-use common::util::UrlLoopbackExt;
 use futures_io::{AsyncRead, AsyncSeek};
 use web_time::{Duration, Instant};
 
@@ -470,6 +471,10 @@ impl IpfsAssetServer<'_, '_> {
         let hash = ipfs_path
             .context_free_hash()?
             .ok_or(anyhow::anyhow!("urn did not resolve to a hash"))?;
+        // its base url would replace the draft's
+        if common::self_preview::is_draft_hash(&hash) {
+            anyhow::bail!("the urn names a builder draft's hash");
+        }
         let path = format!("$ipfs/$entity/{hash}.{ext}");
 
         if let Some(base_url) = ipfs_path.base_url() {
@@ -691,7 +696,12 @@ impl Plugin for IpfsIoPlugin {
             inner: ipfs_io.clone(),
         };
 
-        for (path, _) in ipfs_io.request_metrics.counters() {
+        for (path, _) in ipfs_io
+            .request_metrics
+            .counters()
+            .into_iter()
+            .chain(ipfs_io.private.counters())
+        {
             app.register_diagnostic(Diagnostic::new(path));
         }
         app.insert_resource(IpfsResource { inner: ipfs_io });
@@ -1180,6 +1190,15 @@ pub struct IpfsEntity {
     pub metadata: Option<String>,
 }
 
+/// `url` as a base: an http(s) url in its serialised form (host case, default port) without a
+/// trailing slash, so a prefix match agrees with a re-serialised remote url. None for anything
+/// else.
+pub fn normalized_base(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    matches!(parsed.scheme(), "http" | "https")
+        .then(|| parsed.as_str().trim_end_matches('/').to_owned())
+}
+
 #[derive(Default)]
 pub struct IpfsContext {
     require_content_map: bool,
@@ -1188,6 +1207,9 @@ pub struct IpfsContext {
     entities: HashMap<String, IpfsEntity>,
     about: Option<ServerAbout>,
     modifiers: HashMap<String, IpfsModifier>,
+    /// Documents served from memory under a pseudo-hash, with the collection they belong to
+    /// (`add_inline_document`).
+    inline: HashMap<String, (String, Arc<[u8]>)>,
     num_slots: usize,
 }
 
@@ -1288,6 +1310,8 @@ pub struct IpfsIo {
     in_flight: InFlightDownloads,
     // urls that failed, answered from memory on a repeat request (`failed_remotes`)
     failed_remotes: std::sync::Mutex<FailedRemotes>,
+    // prefixes whose files belong to one account (`private_remotes`)
+    private: private_remotes::PrivateRemotes,
     pub(crate) bevy_variants: bevy_variants::BevyVariants,
     // cached entries checked after a failed load (`cache_heal`)
     pub(crate) cache_heals: cache_heal::CacheHeals,
@@ -1335,6 +1359,7 @@ impl IpfsIo {
                 .unwrap(),
             in_flight: Default::default(),
             failed_remotes: Default::default(),
+            private: Default::default(),
             bevy_variants: Default::default(),
             cache_heals: Default::default(),
             #[cfg(feature = "ipfs_debug")]
@@ -1658,8 +1683,10 @@ impl IpfsIo {
         );
     }
 
-    /// [`Self::add_collection`] for async code (an asset loader), which must not block.
-    pub async fn add_collection_async(
+    /// [`Self::add_collection`] for async code; the tests' writer, since smart wearable scenes
+    /// register through [`Self::add_derived_collection`].
+    #[cfg(test)]
+    pub(crate) async fn add_collection_async(
         &self,
         hash: String,
         collection: ContentMap,
@@ -1673,6 +1700,33 @@ impl IpfsIo {
             modifier,
             metadata,
         );
+    }
+
+    /// Registers collection `hash`, read from wherever collection `parent` is read now. Both happen
+    /// under one lock, so a `rebase` of `parent` cannot land between them. False, and nothing
+    /// registered, when `parent` is not registered.
+    pub async fn add_derived_collection(
+        &self,
+        parent: &str,
+        hash: String,
+        collection: ContentMap,
+        metadata: Option<String>,
+    ) -> bool {
+        let mut context = self.context.write().await;
+        if !context.entities.contains_key(parent) {
+            return false;
+        }
+        let base_url = context.contents_base_url(parent).unwrap_or_default();
+        Self::insert_collection(
+            &mut context,
+            hash,
+            collection,
+            Some(IpfsModifier {
+                base_url: Some(base_url),
+            }),
+            metadata,
+        );
+        true
     }
 
     fn insert_collection(
@@ -1694,6 +1748,15 @@ impl IpfsIo {
         context.entities.insert(hash, entity);
     }
 
+    /// Forgets a collection, its modifier and the documents it serves from memory, so no later read
+    /// finds its files. Collections derived from it keep their own entries.
+    pub fn remove_collection(&self, hash: &str) {
+        let mut context = self.context.blocking_write();
+        context.entities.remove(hash);
+        context.modifiers.remove(hash);
+        context.inline.retain(|_, (container, _)| container != hash);
+    }
+
     /// Merge additional path→hash entries into an existing collection (creating it if absent),
     /// WITHOUT clobbering the collection's other entries — unlike `add_collection`, which replaces.
     /// Injects imported-asset files into the *current scene's* content map at runtime.
@@ -1711,6 +1774,62 @@ impl IpfsIo {
                 );
             }
         }
+    }
+
+    /// Marks every URL under `prefix` private: never cached, shared or remembered as failed. A
+    /// scene is told `scene_base` for any of them.
+    pub fn add_private_prefix(&self, prefix: &str, scene_base: &str) {
+        self.private.add_prefix(prefix, scene_base);
+    }
+
+    /// Whether `url` sits under a private prefix.
+    pub fn is_private_url(&self, url: &str) -> bool {
+        url::Url::parse(url).is_ok_and(|url| self.private.is_private(url.as_str()))
+    }
+
+    /// `base` as a scene may be told it: a private base loses its grant.
+    pub fn scene_base(&self, base: String) -> String {
+        self.private.scene_base(base)
+    }
+
+    /// The bases of private files that answered 401 since the last call.
+    pub fn take_private_denied(&self) -> Vec<String> {
+        self.private.take_denied()
+    }
+
+    /// Serves `bytes` for a file of collection `container` whose hash is `key`, from memory on
+    /// every platform. A read from any other collection, such as a scene whose content map names
+    /// `key`, gets nothing from memory.
+    pub fn add_inline_document(&self, container: String, key: String, bytes: Vec<u8>) {
+        self.context
+            .blocking_write()
+            .inline
+            .insert(key, (container, bytes.into()));
+    }
+
+    /// Points every collection read under `old_base` at `new_base`, including collections derived
+    /// from them (a smart wearable's scene). Returns how many moved.
+    pub fn rebase(&self, old_base: &str, new_base: &str) -> usize {
+        let mut context = self.context.blocking_write();
+        let mut moved = 0;
+        for modifier in context.modifiers.values_mut() {
+            if modifier.base_url.as_deref() == Some(old_base) {
+                modifier.base_url = Some(new_base.to_owned());
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// Whether `remote` stays out of every cache. Loopback content is local already, and a preview
+    /// server's is mutable; a private file is one account's.
+    pub fn never_cached(&self, remote: &str) -> bool {
+        self.private.is_private(remote) || common::util::is_loopback_url(remote)
+    }
+
+    /// The key a read of `remote` is cached under, and shared with another read that joins it.
+    fn cache_key_for(&self, key: Option<CacheKey>, remote: &str) -> Option<CacheKey> {
+        key.filter(|_| !self.never_cached(remote))
     }
 
     /// True if bytes for `hash` are already in the on-disk content cache.
@@ -2437,6 +2556,19 @@ impl IpfsIo {
                 )));
             }
 
+            {
+                let context = self.context.read().await;
+                let inline = ipfs_path.hash(&context).and_then(|hash| {
+                    let (container, bytes) = context.inline.get(&hash)?;
+                    (ipfs_path.content_file_container() == Some(container.as_str()))
+                        .then(|| bytes.clone())
+                });
+                if let Some(bytes) = inline {
+                    ipfs_io_read_state.send_cached(bytes.len());
+                    return Ok(Box::new(VecReader::new(bytes.to_vec())));
+                }
+            }
+
             #[cfg(target_arch = "wasm32")]
             if let Some(indexdb_path) = ipfs_path.to_indexdb() {
                 use futures_lite::io::AsyncReadExt;
@@ -2547,9 +2679,8 @@ impl IpfsIo {
 
             drop(context);
 
-            // loopback content is local already, and a preview server's is mutable: never cached
-            let cache_key =
-                cache_key.filter(|_| !url::Url::parse(&remote).is_ok_and(|url| url.is_loopback()));
+            let private = self.private.is_private(&remote);
+            let cache_key = self.cache_key_for(cache_key, &remote);
 
             #[cfg(target_arch = "wasm32")]
             let sw_caches = cache_key.is_some();
@@ -2593,7 +2724,7 @@ impl IpfsIo {
                 let mut failed = self
                     .failed_remotes
                     .lock_ignore_poison();
-                if self.is_preview {
+                if self.is_preview || private {
                     failed.forget(&remote);
                     None
                 } else {
@@ -2778,7 +2909,13 @@ fn ipfs_diagnostics(mut diagnostics: ResMut<DiagnosticsStore>, ipfs: Res<IpfsRes
         &IPFS_NON_IPFS_DIAGNOSTIC_PATH,
         &IPFS_NON_IPFS,
     );
-    for (path, counter) in ipfs.inner.request_metrics.counters() {
+    for (path, counter) in ipfs
+        .inner
+        .request_metrics
+        .counters()
+        .into_iter()
+        .chain(ipfs.inner.private.counters())
+    {
         if let Some(diagnostic) = diagnostics.get_mut(&path) {
             diagnostic.add_measurement(DiagnosticMeasurement {
                 time,

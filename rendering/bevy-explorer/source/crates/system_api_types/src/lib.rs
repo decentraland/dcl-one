@@ -203,8 +203,7 @@ pub enum SmartWearableSource {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct SelfPreviewOptions {
-    /// The session saves nothing: the wearable or emote list named a value, even one left out
-    /// as invalid. Builder collections alone do not.
+    /// The session saves nothing: a launch list named a value, even one left out as invalid.
     pub active: bool,
     /// Builder collection ids, lowercase UUIDs, in launch order.
     pub builder_collections: Vec<String>,
@@ -215,6 +214,93 @@ pub struct SelfPreviewOptions {
     pub emotes: Option<Vec<String>>,
     /// Launch values left out as invalid, each cut at 100 characters.
     pub skipped: Vec<String>,
+    /// Whether the builder may get the session's signed requests: one a link or flag named may
+    /// not, as it could replay them on a real one. Filled in when the engine answers.
+    pub builder_trusted: bool,
+}
+
+/// A builder collection's complete current item list for the self-preview session. Repeating it
+/// replaces the registered items; the engine reads their files under a grant it holds itself.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PreviewCollection {
+    /// One of the session's launch collection ids.
+    pub collection_id: String,
+    pub items: Vec<PreviewItem>,
+}
+
+/// Why the engine reads none of a collection's files.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PreviewFailureReason {
+    /// The builder refused this account the collection.
+    NoAccess,
+    NotFound,
+    /// The builder could not be asked, or the session's builder is not one the engine signs for.
+    Unavailable,
+    /// The builder refused the grant's times: the device clock is off.
+    Clock,
+    /// The account's identity cannot sign a grant (a contract wallet, a multi-step delegation).
+    WalletUnsupported,
+    /// The account's login has expired: signing in again lets it sign a grant.
+    LoginExpired,
+}
+
+/// The engine's answer to a collection; an object so later fields can join it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(tag = "status", rename_all = "camelCase")]
+#[ts(export)]
+pub enum PreviewCollectionResult {
+    /// `urns` maps each item the engine kept, by id, to the urn it is equipped and listed by; an
+    /// item it can't load is left out. `smart` names the kept wearables that carry a scene.
+    Registered {
+        urns: std::collections::BTreeMap<String, String>,
+        smart: Vec<String>,
+    },
+    Failed {
+        reason: PreviewFailureReason,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum PreviewItemKind {
+    Wearable,
+    Emote,
+}
+
+/// One unpublished builder item, keyed by its builder item id.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PreviewItem {
+    pub kind: PreviewItemKind,
+    /// The builder item id, a UUID.
+    pub id: String,
+    /// The entity metadata as JSON, in the catalyst's wearable or emote shape.
+    pub metadata: String,
+    /// (file, hash) of each file under the collection's prefix.
+    pub contents: Vec<(String, String)>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum SelfPreviewEventKind {
+    /// A registered collection's files can no longer be read; `reason` says why.
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SelfPreviewEvent {
+    pub kind: SelfPreviewEventKind,
+    pub collection_id: String,
+    pub reason: Option<PreviewFailureReason>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, ts_rs::TS)]

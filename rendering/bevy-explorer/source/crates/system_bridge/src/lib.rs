@@ -188,9 +188,17 @@ pub enum SystemApi {
     },
     LiveSceneInfo(RpcResultSender<Vec<LiveSceneInfo>>),
     GetHomeScene(RpcResultSender<HomeScene>),
-    /// The self-preview launch lists; the session saves no profile or outfits while the wearable or
-    /// emote list is set.
+    /// The self-preview launch lists; the session saves no profile or outfits while any is set.
     GetSelfPreview(RpcResultSender<SelfPreviewOptions>),
+    /// Registers a builder collection's complete item list, or replaces it; refused outside a
+    /// session that launched with the collection.
+    SetPreviewCollection(
+        PreviewCollection,
+        RpcResultSender<Result<PreviewCollectionResult, String>>,
+    ),
+    /// A registered builder item's thumbnail as a PNG or JPEG data URL, or None.
+    GetPreviewThumbnail(String, RpcResultSender<Option<String>>),
+    GetSelfPreviewEventStream(RpcStreamSender<SelfPreviewEvent>),
     SetHomeScene(HomeScene),
     ClearHomeScene,
     /// None takes the lobby stage down.

@@ -50,6 +50,9 @@ import type {
   SatelliteView,
   SceneBanNotice,
   SceneLoadingUi,
+  PreviewCollection,
+  PreviewCollectionResult,
+  SelfPreviewEvent,
   SelfPreviewOptions,
   SetAvatarData,
   SetSinglePermission,
@@ -168,6 +171,13 @@ export type BevyApiInterface = {
   getHomeScene: () => Promise<HomeScene>
   /** The self-preview launch lists; a list the launch did not name is null. Older engines lack it. */
   getSelfPreview?: () => Promise<SelfPreviewOptions>
+  /** Registers a builder collection's complete item list; repeating it replaces them. Answers
+   *  whether the engine can read the files, and rejects with its refusal. Older engines lack it. */
+  setPreviewCollection?: (collection: PreviewCollection) => Promise<PreviewCollectionResult>
+  /** A registered draft's thumbnail as a PNG or JPEG data URL; null (or undefined) for a placeholder. */
+  getPreviewThumbnail?: (itemId: string) => Promise<string | null | undefined>
+  /** A registered collection whose files the engine can no longer read. */
+  getSelfPreviewEventStream?: () => Promise<AsyncIterable<SelfPreviewEvent>>
   /** null takes the lobby stage down. */
   setLobbyStage?: (stage: LobbyStage | null) => Promise<void>
   /** Whether the local user may enter a world (`name.dcl.eth`), by the realm change's own check. */

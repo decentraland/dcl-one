@@ -23,7 +23,8 @@ pub use emotes::*;
 use ipfs::{
     bevy_variants::VariantEntityKind,
     ipfs_path::{IpfsPath, IpfsType},
-    ActiveEntityTask, ContentMap, IpfsAssetServer, IpfsModifier, MAX_ACTIVE_ENTITY_POINTERS,
+    ActiveEntityTask, ContentMap, IpfsAssetServer, IpfsIo, IpfsModifier,
+    MAX_ACTIVE_ENTITY_POINTERS,
 };
 use serde::Deserialize;
 use urn::CollectibleUrn;
@@ -49,6 +50,7 @@ impl<T: CollectibleType> Plugin for CollectiblesTypePlugin<T> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Collectibles<T>>()
             .add_event::<RuntimeAnalytics>()
+            .add_event::<CollectibleReplaced<T>>()
             .init_asset::<Collectible<T>>()
             .init_asset::<CollectibleData<T>>()
             .add_systems(
@@ -115,6 +117,13 @@ pub enum PointerResult<T: CollectibleType> {
     Hash(String),
     Builtin(Handle<Collectible<T>>),
     Missing,
+}
+
+/// What `urn` resolves to changed under whoever shows it: an inline item was registered again, so
+/// its files are to be read again, or removed.
+#[derive(Event)]
+pub struct CollectibleReplaced<T: CollectibleType> {
+    pub urn: CollectibleUrn<T>,
 }
 
 /// A urn's resolution, with the last frame it may go unasked before [`Collectibles::retain`]
@@ -215,12 +224,50 @@ impl<T: CollectibleType> Collectibles<T> {
     /// unpublished item a host supplies), instead of asking the realm's content server. A previous
     /// resolution of the same urn is dropped, so a re-registered item loads afresh.
     pub fn insert_inline(&mut self, urn: CollectibleUrn<T>, hash: String) {
+        self.insert_pointer(urn, PointerResult::Hash(hash));
+    }
+
+    /// Registers an unpublished item with the ipfs layer under `hash` and points `urn` at it:
+    /// `files` are read under `base_url`, and `definition`, named as the files are, is its entity
+    /// document.
+    pub fn register_inline(
+        &mut self,
+        ipfs: &IpfsIo,
+        urn: CollectibleUrn<T>,
+        hash: String,
+        definition: String,
+        files: ContentMap,
+        base_url: String,
+    ) {
+        let files = files
+            .with(
+                format!("collectible.{}", T::extension()),
+                definition.clone(),
+            )
+            .with(format!("collectible.{}", T::data_extension()), definition);
+        ipfs.add_collection(
+            hash.clone(),
+            files,
+            Some(IpfsModifier {
+                base_url: Some(base_url),
+            }),
+            None,
+        );
+        self.insert_inline(urn, hash);
+    }
+
+    /// Drops an item [`Self::insert_inline`] registered; the urn then reads as missing instead of
+    /// being asked of the realm's content server.
+    pub fn remove_inline(&mut self, urn: CollectibleUrn<T>) {
+        self.insert_pointer(urn, PointerResult::Missing);
+    }
+
+    fn insert_pointer(&mut self, urn: CollectibleUrn<T>, pointer: PointerResult<T>) {
         self.cache.remove(&urn);
         self.data_cache.remove(&urn);
         self.aliases.remove(&urn);
         self.pointer_request.remove(&urn);
-        self.pointers
-            .insert(urn, Pointer::pinned(PointerResult::Hash(hash)));
+        self.pointers.insert(urn, Pointer::pinned(pointer));
     }
 
     /// Records the content server's answer for `urn`. A collectible the engine supplied (built-in,
@@ -574,6 +621,11 @@ pub fn request_collectibles<T: CollectibleType>(
                 debug!("got results: {:?}", entities.len());
 
                 for entity in entities {
+                    // a draft's id is the engine's: a server's entity under it would replace the draft
+                    if common::self_preview::is_draft_hash(&entity.id) {
+                        warn!("ignoring a collectible entity with a reserved id");
+                        continue;
+                    }
                     let collection = T::with_content_aliases(entity.content)
                         .with(format!("collectible.{}", T::extension()), entity.id.clone())
                         .with(
@@ -1042,6 +1094,20 @@ mod tests {
         source_urns(&CollectibleUrn::<T>::new(urn).unwrap())
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn a_removed_inline_item_reads_as_missing_and_is_asked_of_no_server() {
+        let urn = EmoteUrn::new("urn:decentraland:off-chain:builder-preview:an-item").unwrap();
+        let mut emotes = Collectibles::<Emote>::default();
+        emotes.insert_inline(urn.clone(), "hash".to_owned());
+        emotes.pointer_request.insert(urn.clone());
+        emotes.remove_inline(urn.clone());
+        assert!(matches!(
+            emotes.pointers.get(&urn).map(|p| &p.result),
+            Some(PointerResult::Missing)
+        ));
+        assert!(emotes.pointer_request.is_empty());
     }
 
     #[test]

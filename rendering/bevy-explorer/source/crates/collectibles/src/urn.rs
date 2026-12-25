@@ -9,6 +9,15 @@ use crate::CollectibleType;
 /// of the type's `source_collections`. Never sent to a content server.
 pub const UNKNOWN_SOURCE_COLLECTION: &str = "urn:decentraland:off-chain:unknown-source";
 
+/// The collection of an unpublished builder item, which only a self-preview session registers
+/// (`restricted_actions::self_preview`).
+const BUILDER_PREVIEW: &str = "builder-preview";
+
+/// The urn a builder item is equipped and listed by.
+pub fn builder_preview_urn(item_id: &str) -> String {
+    format!("urn:decentraland:off-chain:{BUILDER_PREVIEW}:{item_id}")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct CollectibleUrnErr {
     msg: &'static str,
@@ -108,7 +117,8 @@ impl<T: CollectibleType> CollectibleUrn<T> {
         };
 
         let collection_segments = match *collection {
-            "base-avatars" | "base-emotes" | "base-scene-emotes" | "unknown-source" => 4,
+            "base-avatars" | "base-emotes" | "base-scene-emotes" | "unknown-source"
+            | BUILDER_PREVIEW => 4,
             "collections-v1" | "collections-v2" | "scene-emote" => 5,
             "collections-thirdparty" => 6,
             _ => {
@@ -164,6 +174,11 @@ impl<T: CollectibleType> CollectibleUrn<T> {
 
     pub fn collection_type(&self) -> Option<&str> {
         self.urn.split(':').nth(3)
+    }
+
+    /// An unpublished builder item, which only this session can resolve.
+    pub fn is_builder_preview(&self) -> bool {
+        self.collection_type() == Some(BUILDER_PREVIEW)
     }
 
     pub fn collection(&self) -> Option<&str> {
@@ -266,5 +281,24 @@ impl<T: CollectibleType> CollectibleInstance<T> {
             Some(t) => format!("{}:{}", self.base, t),
             None => self.base.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{emotes::EmoteInstance, wearables::WearableUrn};
+
+    const ITEM: &str =
+        "urn:decentraland:off-chain:builder-preview:0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+
+    #[test]
+    fn a_builder_preview_urn_names_an_off_chain_item_by_its_id() {
+        let urn = WearableUrn::new(&ITEM.replace("0f5e3c8a", "0F5E3C8A")).unwrap();
+        assert_eq!(urn.as_str(), ITEM);
+        assert!(urn.is_offchain());
+        assert_eq!(urn.collection_type(), Some("builder-preview"));
+
+        let instance = EmoteInstance::new(&format!("{ITEM}:7")).unwrap();
+        assert_eq!(instance.base().as_str(), ITEM);
     }
 }

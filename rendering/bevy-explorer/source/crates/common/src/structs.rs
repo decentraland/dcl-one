@@ -1863,7 +1863,7 @@ impl AppConfig {
         is_portable: bool,
     ) -> PermissionValue {
         self.scene_permissions
-            .get(scene.as_ref())
+            .get(crate::self_preview::permission_scene(scene.as_ref()).as_ref())
             .and_then(|map| map.get(&ty))
             .or_else(|| {
                 if !is_portable {

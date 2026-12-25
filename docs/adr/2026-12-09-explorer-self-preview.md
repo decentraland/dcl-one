@@ -26,17 +26,90 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 | `--self-preview-emotes` | `selfPreviewEmotes` | `self-preview-emotes` | emote URNs, comma separated |
 | `--force-open-backpack` | `forceOpenBackpack` | `force-open-backpack=true` | flag |
 
-- A session whose wearable or emote list names any value is a **self-preview session**, even when
-  every value is invalid. Only the first 50 values of each list are read; a malformed UUID, or a URN
-  that does not parse or holds characters outside `[A-Za-z0-9._-]` in a segment, is skipped with a
-  warning and counted (`skipped`). The lists are checked once, at launch.
-- Builder collections are checked and reported but do not make a session: their items are not
-  listed yet, so a `/create` link that names only collections saves as usual.
+- A session whose launch lists name any value is a **self-preview session**, even when every value
+  is invalid. Only the first 50 values of each list are read; a malformed UUID, or a URN that does
+  not parse or holds characters outside `[A-Za-z0-9._-]` in a segment, is skipped with a warning and
+  counted (`skipped`). The lists are checked once, at launch.
+- **Builder collections list their unpublished items.** The HUD's bridge reads each collection's
+  items from the builder service (`GET /v1/collections/{id}/items`, signed by the account) and
+  hands the collection id and the complete item list to the engine
+  (`BevyExplorerApi.setPreviewCollection`), which answers `registered` or `failed` with a reason. A
+  repeated call replaces the item list: a draft it no longer holds is unregistered. The engine
+  checks each collection again, failing closed: the session launched with its id, at most 500
+  items, and per item 300 files, 64 KiB of metadata and 512-byte file names. Each item becomes an
+  off-chain collectible, `urn:decentraland:off-chain:builder-preview:<item id>`. Each registration
+  of an item gets an entity hash of its own, `builder-preview-<item id>-<random>`, never used
+  before, so nothing loaded under an earlier one is reused. Ids with that prefix are the engine's:
+  a scene or collectible entity a server names with one is refused, except a draft's own smart
+  wearable scene, loaded from the draft's content, and so is a URN naming a draft's hash. That
+  scene is resolved again whenever its draft is registered again, and keeps its stored permission
+  answers under its id without the random part, so an "always" answer also holds after the item is
+  edited, by any of its editors. The engine composes the entity
+  document and serves it from memory, only to reads of that item's own collection:
+  a scene whose content map names the document's hash gets nothing, and a scene shown the files'
+  base gets it without the grant. A published item's URN is never overridden. The document has a
+  store of its own, beside the `data:` and `blob:` URLs the avatar preview registers its items
+  with: those are read only in that preview's web build, by the browser, and are the page's URLs,
+  while this document is the engine's, is needed on the desktop too, and answers one collection
+  only.
+- **The engine holds the grant.** It reads the draft files under a
+  [preview grant](2026-12-08-builder-preview-read-grants.md) it builds itself: it asks the builder
+  whether the account may read the collection (`GET /v1/collections/{id}/preview-access`, signed),
+  takes `Issued` from that answer's `Date` header (the local clock when the header is hidden),
+  10 seconds back, signs a 600-second grant with the session's ephemeral key and reads the files
+  under `/v1/storage/preview/<grant>/contents/`. No grant leaves the engine: the bridge, the
+  page and scenes never see one, and draft thumbnails reach the HUD as data URLs of at most
+  256 pixels, a small PNG or JPEG as it is and any other as PNG (`getPreviewThumbnail`). The bridge
+  reads the pictures the engine could not read again together 30 seconds later, up to four reads,
+  outlasting the engine's own recovery, and sends the lists again once when any arrives. Pictures
+  are decoded off the engine's own thread. A wallet whose delegation is not one ephemeral key
+  fails the collection as `wallet-unsupported`; a login delegation that has expired fails it as
+  `login-expired` before anything is signed. The engine also says which drafts are smart
+  wearables (`smart` in its answer), by the rule the catalogue uses.
+- **Draft files stay out of every cache.** Files under the builder's `/v1/storage/` are a private
+  prefix: never written to the disk or web cache, never compressed or repaired into it, never
+  joined to another read's download, never remembered as failed, and never played as a video or an
+  audio stream, which would give a web media element the URL or write the file to disk. With no
+  cache key their bytes are not checked against the hash either: the builder that answers the
+  listing serves them. The credential scrub (`common::scrub`) replaces the grant segment of a URL
+  in the console log, the benchmark log and the errors a failed read prints.
+- **Grants are renewed and recovered.** The engine signs a new grant three minutes before the old
+  one expires and moves the registered files to it. A failed renewal keeps the current grant and is
+  tried again every 30 seconds until that grant expires. When a file read answers 401, it reads the
+  node's reason once: an expired or invalid grant is signed again once, after the access check
+  reads the builder's clock again (a renewal skips that check, so a corrected device clock is
+  caught here); the new grant refused as expired while it should still hold fails as `clock`, and
+  refused as invalid fails as `unavailable`. A reason the node does not answer is a recovery
+  30 seconds later. The builder's `Date` moves a grant's times by an hour at most. A recovery that
+  fails as unavailable (no answer, a timeout or a server error) is tried again 30 seconds later, up
+  to three tries, before the collection fails, and a read refused meanwhile waits for it; a refusal
+  fails it at once. After a recovery,
+  or a renewal during which a read was refused, the drafts are registered again under new hashes
+  and the avatars wearing them are rebuilt, so a file refused meanwhile is read again. A failure is reported on
+  `getSelfPreviewEventStream` and the collection's files move to a base of its own that reads
+  nothing. An account change drops every grant and unregisters every
+  draft.
+- **The engine signs only for builders it trusts.** It signs for the builder of the session's
+  Decentraland deployment, for the builder route of the node that serves the page on the web, and
+  for a loopback builder on the desktop; any other builder, another deployment's included, fails as
+  unavailable, since a grant is not tied to a node. The bridge sends its signed item listing only
+  to a builder the engine trusts. The session's Decentraland builder answers the access check with
+  404 or 405 and serves draft files unsigned, so its collections are read through
+  `/v1/storage/contents/` and never renewed. The bridge lists a collection's items before the
+  engine checks access, so a 404 from that builder means it lacks the route, not the collection;
+  from any other builder a 404 means the collection is not found.
+- A collection that cannot be listed or read is left out and the Backpack's notice adds a line
+  saying so: no access, not found, the Builder could not be reached, the device's clock is off,
+  or the wallet type cannot preview. The others still load.
+- In builder mode the wearables grid lists the drafts first, then the launch wearable list or, when
+  there is none, the owned items; one entry per URN. The Emotes tab lists the base emotes, the
+  drafts and the launch emote list.
 - In URN mode the Backpack's wearables grid and emotes list show the named items, resolved from
   the catalyst, instead of the account's owned items. The grid's category and search filter them;
   smart-only shows none. Base emotes stay listed. A list that was not given leaves its tab on the
   owned items; one whose values were all invalid shows none. A wearables page with an item that could
-  not be looked up fails with Retry; the Emotes tab lists the rest and asks again when reopened.
+  not be looked up fails with Retry, unless it lists drafts; the Emotes tab lists the rest and asks
+  again when reopened.
 - **Nothing is published.** Every profile edit, whatever the caller, goes through the engine's one
   profile queue, which applies it locally and submits nothing while the session is active; outfits
   are refused at their save with "Outfits are not saved while previewing unpublished items.", which the
@@ -53,8 +126,12 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   profile is recorded as `Unknown`, with no wearables.
 - An account that has never published a profile stays unpublished: its first deploy is held back
   like any other, and comms announces no profile for it during the session.
-- Emotes are not filtered: playing a preview emote sends its URN to peers like any emote, and a
-  peer that can resolve the URN plays it.
+- **Peers are not told of a draft emote.** Nobody else can resolve a builder item's URN, so neither
+  its start nor its stop is sent. A published preview emote goes out like any emote, and a peer
+  that can resolve its URN plays it.
+- **Scenes see the previewed look.** `getUserData` and the player's avatar components name what the
+  own avatar wears, drafts included. From a draft's URN a scene learns the builder item id, never
+  the item's files.
 - A previewed smart wearable follows the existing desktop client's rule: once equipped it runs its
   scene as a portable experience, behind the usual permission prompts, like an owned one. The
   catalyst definition the grid reads lists no files, so the grid does not mark it as smart.
@@ -70,11 +147,11 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   named lists differ from the running ones ("fixed when the client starts"), routes one naming the same
   lists, and ignores `force-open-backpack`.
 - The engine answers the session to scenes with SystemApi rights through
-  `BevyExplorerApi.getSelfPreview()` (`SelfPreviewOptions`); `/self_preview_state` and the debug
-  panel's "Self preview" section report it.
-
-Listing the builder collections' items (draft URNs, the builder server's files and their caching,
-access renewal) is next work, and makes collections start a session.
+  `BevyExplorerApi.getSelfPreview()` (`SelfPreviewOptions`); `setPreviewCollection` and
+  `getSelfPreviewEventStream` and `getPreviewThumbnail` are answered to the system scene only.
+  `/self_preview_state` and the debug panel's "Self preview" section report the session, each
+  collection's state and grant time left, the builder clock offset and private read counts, with
+  no grant or full URL; `/self_preview renew` signs every held grant again now.
 
 ## Feasibility and platform coverage
 
@@ -95,12 +172,28 @@ The session lasts until the client closes, shows its notice throughout, and can'
 
 A session that fails to resolve an item shows fewer items; it never saves.
 
+Builder collections need the builder service's access check
+(`GET /v1/collections/{id}/preview-access`) and its granted file route. On a node whose builder
+does not serve them, every builder collection fails as unavailable; Decentraland's own builder is
+read through its unsigned contents route, with no renewal. The
+builder exposes `Date` to the page, which the engine on the web follows; where a proxy or an older
+node hides it the engine uses the device's clock.
+
+| Environment | Builder collections covered by |
+| --- | --- |
+| Web and native | `cargo test -p wallet -p ipfs -p restricted_actions -p collectibles -p common`; the bridge tests (`bridgeBuilderPreview.test.ts`); the HUD tests (`hosted/selfPreview.test.tsx`); e2e `builder-preview` scenarios on native |
+
 ## Alternatives
 
 - **Block only the Backpack's commit.** Scenes, the emote wheel and outfits save through other
   callers; holding edits back in the profile queue and refusing the outfits save covers them all.
 - **Let peers see the previewed look.** It would publish an unowned or unpublished item's look to
   every client, which is the deploy this session exists to avoid.
+- **Give each draft a per-collection cache rule.** A smart wearable's scene copies its item's base
+  URL into a derived collection, which a flag on the item's collection would not reach; a private
+  URL prefix covers every read under it.
+- **Take the draft's URN from the builder.** A draft keyed by its published URN would replace that
+  item for every other avatar wearing it in the session.
 - **Accept the lists from a runtime link.** The session's guarantees are set at start; other
   lists mid-session would mix owned and preview state in one Backpack.
 

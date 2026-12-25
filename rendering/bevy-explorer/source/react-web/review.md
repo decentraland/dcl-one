@@ -532,26 +532,36 @@ shows them and stops or restarts them (`bridge-scene/src/domains/portables.ts`).
 
 ## Self preview
 
-A session launched with `selfPreviewWearables` or `selfPreviewEmotes` shows items the account
-does not own and saves nothing; `selfPreviewBuilderCollections` alone starts no session
+A session launched with `selfPreviewBuilderCollections`, `selfPreviewWearables` or
+`selfPreviewEmotes` shows items the account does not own and saves nothing
 ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The engine answers the session
-(`getSelfPreview`); the bridge sends it as `selfPreview` on hello and on `getSelfPreview`
-(`bridge-scene/src/domains/selfPreview.ts`). Expectations:
+(`getSelfPreview`); the bridge sends it as `selfPreview` on hello and on `getSelfPreview`, and again
+with the failures once the builder collections have loaded (`bridge-scene/src/domains/selfPreview.ts`,
+`builderPreview.ts`). Expectations:
 
 - **Grid**: with a wearables list the grid lists those URNs, resolved from the catalyst, filtered by
-  the category and search and paged locally; smart-only shows none. With an emotes list the Emotes
-  tab lists the base emotes and those URNs. Neither runs an owned fetch; only the randomizer still
-  reads the owned and base catalogs (`ownedOnly`). While the engine can't answer `getSelfPreview`,
-  the grid fails with Retry and the Emotes tab lists the base emotes and asks again when reopened;
-  a URN that could not be looked up does the same. A list whose values were all invalid shows no
-  owned item.
+  the category and search and paged locally; smart-only shows none. With builder collections the
+  drafts come first, then the wearables list or, with none, the owned items, one entry per URN;
+  collectibles-only drops base items and keeps every draft. With an emotes list or builder
+  collections the Emotes tab lists the base emotes, the drafts and those URNs; no owned emote fetch
+  runs. The randomizer keeps the owned and base catalogs (`ownedOnly`). While the engine can't
+  answer `getSelfPreview`, the grid fails with Retry and the Emotes tab lists the base emotes and
+  asks again when reopened; a URN that could not be looked up does the same, except that a grid
+  listing drafts shows them instead of Retry. A list whose values were all invalid shows no owned
+  item.
+- **Builder reads**: the bridge signs only the listing and passes the engine the collection id and
+  items; the engine holds the read grant, and no grant or `/v1/storage/` URL reaches the page.
+  Draft pictures come from `getPreviewThumbnail` as data URLs, and one that arrives late sends the
+  shown grid page, emotes and equipped set again.
 - **Notices**: a sticky, dismissible toast on landing (once per session, taken down by a sign-out), and a `status` notice
-  named `Preview session` in the Backpack's card, never cut off in a 16:9 window.
+  named `Preview session` in the Backpack's card, never cut off in a 16:9 window. A builder
+  collection that could not be loaded adds a second line (`failureNotice`).
 - **Outfits**: a save the engine refuses while previewing (its `previewRefusal` error) shows the
   engine's reason (`outfitSaveFailed`'s `refusal`); any other failure keeps the generic error. A
   guest's saves stay in the session, as always.
-- Mock: `?mock=1&mockSelfPreview=on`. Tests:
-  `src/test/bridgeSelfPreview.test.ts`, `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.
+- Mock: `?mock=1&mockSelfPreview=on` (`drafts` lists drafts, `failed` adds a failure). Tests:
+  `src/test/bridgeSelfPreview.test.ts`, `src/test/bridgeBuilderPreview.test.ts`,
+  `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.
 - Not yet baselined: the toast and the Backpack's notice.
 
 ## Reactions

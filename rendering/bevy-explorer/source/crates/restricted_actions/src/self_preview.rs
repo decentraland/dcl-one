@@ -1,16 +1,26 @@
 //! The self-preview session for the HUD: the launch lists are checked once at launch
 //! ([`from_launch`]), `GetSelfPreview` answers them, and `--force-open-backpack` opens the Backpack
-//! once the player first stands in the world with nothing over it.
+//! once the player first stands in the world with nothing over it. Builder collections register
+//! through [`builder`].
 
-use bevy::prelude::*;
+mod builder;
+
+use bevy::{diagnostic::DiagnosticsStore, prelude::*};
 use bevy_console::ConsoleCommand;
-use collectibles::{emotes::EmoteUrn, wearables::WearableUrn};
+use builder::PreviewCollections;
+use collectibles::{
+    emotes::EmoteUrn,
+    wearables::{Wearable, WearableUrn},
+    Collectibles,
+};
 use common::{self_preview::SelfPreview, sets::SceneSets};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use input_manager::SystemActionStreams;
+use ipfs::IpfsResource;
 use scene_runner::{HudFocus, HudFullscreen};
 use serde_json::json;
 use system_bridge::SystemApi;
+use wallet::Wallet;
 
 use crate::explorer_ui::{track_explorer_ui, ExplorerUiState};
 
@@ -20,13 +30,22 @@ impl Plugin for SelfPreviewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SelfPreview>()
             .init_resource::<ForceOpenBackpack>()
+            .init_resource::<PreviewCollections>()
+            .init_resource::<builder::EventSenders>()
             .add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
+            .add_console_command::<SelfPreviewCommand, _>(self_preview_command)
             .add_debug_section(DebugSection {
                 title: "Self preview",
                 query: "/self_preview_state",
                 fields: &[
                     ("Session active", "active"),
                     ("Builder collections", "builderCollections"),
+                    ("Registered collections (id / state / items)", "collections"),
+                    ("Grant seconds left (per collection)", "grantSecondsLeft"),
+                    ("Builder clock offset (seconds)", "clockOffset"),
+                    ("File host", "fileHost"),
+                    ("Registered items (wearables / emotes)", "registeredItems"),
+                    ("Private reads (ok / denied)", "privateReads"),
                     ("Preview wearable URNs", "wearables"),
                     ("Preview emote URNs", "emotes"),
                     ("Skipped launch values", "skipped"),
@@ -35,7 +54,7 @@ impl Plugin for SelfPreviewPlugin {
                         "forceOpenBackpack",
                     ),
                 ],
-                actions: &[],
+                actions: &[("Sign grants again now", "/self_preview renew")],
                 inputs: &[],
             })
             .add_systems(
@@ -51,6 +70,13 @@ impl Plugin for SelfPreviewPlugin {
                         )
                         .in_set(SceneSets::RestrictedActions)
                         .after(track_explorer_ui),
+                    // a headless server shows no collectibles, so it registers no draft and signs nothing
+                    (
+                        builder::set_preview_collection,
+                        builder::drive_grants,
+                        builder::answer_thumbnails,
+                    )
+                        .run_if(resource_exists::<Collectibles<Wearable>>),
                 ),
             );
     }
@@ -113,7 +139,10 @@ fn safe_urn(value: &str) -> bool {
 fn answer_self_preview(mut events: EventReader<SystemApi>, preview: Res<SelfPreview>) {
     for event in events.read() {
         if let SystemApi::GetSelfPreview(sender) = event {
-            sender.send(preview.0.clone());
+            let mut options = preview.0.clone();
+            options.builder_trusted = !options.builder_collections.is_empty()
+                && builder::signs_for(&builder::builder_api(), platform::page_origin().as_deref());
+            sender.send(options);
         }
     }
 }
@@ -143,22 +172,89 @@ struct SelfPreviewStateCommand;
 fn self_preview_state(
     mut input: ConsoleCommand<SelfPreviewStateCommand>,
     preview: Res<SelfPreview>,
+    collections: Res<PreviewCollections>,
+    diagnostics: Option<Res<DiagnosticsStore>>,
     force: Res<ForceOpenBackpack>,
 ) {
     let Some(Ok(_)) = input.take() else {
         return;
     };
-    input.reply_ok(
-        json!({
-            "active": preview.active,
-            "builderCollections": preview.builder_collections.len(),
-            "wearables": preview.wearables.as_ref().map_or(0, Vec::len),
-            "emotes": preview.emotes.as_ref().map_or(0, Vec::len),
-            "skipped": preview.skipped.len(),
-            "forceOpenBackpack": [force.asked, force.opened],
-        })
-        .to_string(),
+    let reads = [ipfs::PRIVATE_READS_OK, ipfs::PRIVATE_READS_DENIED].map(|path| {
+        diagnostics
+            .as_ref()
+            .and_then(|store| store.get(&path))
+            .and_then(|d| d.value())
+            .map_or(0, |count| count as u64)
+    });
+    let mut reply = json!({
+        "active": preview.active,
+        "builderCollections": preview.builder_collections.len(),
+        "wearables": preview.wearables.as_ref().map_or(0, Vec::len),
+        "emotes": preview.emotes.as_ref().map_or(0, Vec::len),
+        "skipped": preview.skipped.len(),
+        "registeredItems": builder::registered_items(&collections),
+        "privateReads": reads,
+        "forceOpenBackpack": [force.asked, force.opened],
+    });
+    builder::diagnostics(
+        &collections,
+        &preview,
+        reply.as_object_mut().expect("an object"),
     );
+    input.reply_ok(reply.to_string());
+}
+
+/// Self-preview actions for testers: `renew` signs every granted collection's read grant again
+/// now.
+#[derive(clap::Parser, ConsoleCommand)]
+#[command(name = "/self_preview")]
+struct SelfPreviewCommand {
+    #[command(subcommand)]
+    action: SelfPreviewAction,
+}
+
+#[derive(clap::Subcommand)]
+enum SelfPreviewAction {
+    Renew,
+}
+
+fn self_preview_command(
+    mut input: ConsoleCommand<SelfPreviewCommand>,
+    mut collections: ResMut<PreviewCollections>,
+    wallet: Res<Wallet>,
+    ipfs: Res<IpfsResource>,
+) {
+    let Some(Ok(command)) = input.take() else {
+        return;
+    };
+    match command.action {
+        SelfPreviewAction::Renew => {
+            let renewing = builder::renew_now(&mut collections, &wallet, &ipfs);
+            if renewing == 0 {
+                input.reply_failed("no registered collection has a read grant");
+                return;
+            }
+            input.reply_ok(json!({ "renewing": renewing }).to_string());
+        }
+    }
+}
+
+/// An ipfs layer with no server behind it.
+#[cfg(test)]
+pub(crate) fn test_ipfs() -> IpfsResource {
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    IpfsResource {
+        inner: std::sync::Arc::new(ipfs::IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -177,6 +273,14 @@ mod tests {
             .send_event(SystemApi::GetSelfPreview(sender));
         app.update();
         receiver.poll_once().unwrap().unwrap()
+    }
+
+    #[test]
+    fn the_answer_says_whether_the_builder_may_get_signed_requests() {
+        let (preview, _) = from_launch(Some("0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6"), None, None);
+        // Decentraland's own builder, with no page
+        assert!(answer(preview).builder_trusted);
+        assert!(!answer(SelfPreview::default()).builder_trusted);
     }
 
     #[test]

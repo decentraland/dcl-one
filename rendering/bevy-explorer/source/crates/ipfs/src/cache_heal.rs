@@ -128,7 +128,7 @@ impl IpfsIo {
             return None;
         };
         #[cfg(target_arch = "wasm32")]
-        let remote = web_lookup_url(&ipfs_path, &context)?;
+        let remote = self.web_lookup_url(&ipfs_path, &context)?;
         drop(context);
         if !self.cache_heals.begin(&name) {
             return self
@@ -166,14 +166,14 @@ impl IpfsIo {
             Checked::Kept(name)
         })
     }
-}
 
-/// The url whose web cache entry a read of `ipfs_path` gets, if a read looks in the cache at all:
-/// loopback content is local already, and a preview server's is mutable, so it is never cached.
-#[cfg(any(target_arch = "wasm32", test))]
-fn web_lookup_url(ipfs_path: &IpfsPath, context: &IpfsContext) -> Option<String> {
-    let remote = ipfs_path.to_url(context).ok()?;
-    (!common::util::is_loopback_url(&remote)).then_some(remote)
+    /// The url whose web cache entry a read of `ipfs_path` gets, if a read looks in the cache at
+    /// all.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn web_lookup_url(&self, ipfs_path: &IpfsPath, context: &IpfsContext) -> Option<String> {
+        let remote = ipfs_path.to_url(context).ok()?;
+        (!self.never_cached(&remote)).then_some(remote)
+    }
 }
 
 /// Checks under way, and the assets that failed on an entry until its check has finished.

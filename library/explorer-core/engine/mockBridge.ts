@@ -345,10 +345,35 @@ const mockColors: { skin?: Color3; hair?: Color3; eyes?: Color3 } = {
   eyes: { r: 32 / 255, g: 179 / 255, b: 246 / 255 }
 }
 
-// ?mockSelfPreview=on: a self-preview session.
+// ?mockSelfPreview=on: a self-preview session; =drafts lists a builder collection's drafts first;
+// =failed adds a builder collection it could not load, =clock one whose grant the builder refused
+// for its times, =wallet one this wallet cannot sign for, =unreachable one whose builder did not answer,
+// =login one the account's expired login cannot sign for.
 function mockSelfPreview(): SelfPreviewMessage {
-  return { kind: 'selfPreview', active: new URLSearchParams(location.search).get('mockSelfPreview') === 'on' }
+  const mode = new URLSearchParams(location.search).get('mockSelfPreview')
+  const reasons: Record<string, SelfPreviewMessage['failures'][number]['reason']> = { failed: 'no-access', clock: 'clock', wallet: 'wallet-unsupported', unreachable: 'unavailable', login: 'login-expired' }
+  const reason = mode != null ? reasons[mode] : undefined
+  return {
+    kind: 'selfPreview',
+    active: mode === 'on' || mode === 'drafts' || reason != null,
+    failures: reason != null ? [{ collectionId: '00000000-0000-4000-8000-000000000001', reason }] : []
+  }
 }
+
+const mockDrafts = (): Wearable[] =>
+  new URLSearchParams(location.search).get('mockSelfPreview') !== 'drafts'
+    ? []
+    : [
+        { label: 'Draft Parrot Hat', category: 'hat', rarity: 'epic', picture: 'blue_bandana' },
+        { label: 'Draft Striped Jacket', category: 'upper_body', rarity: 'legendary', picture: 'sport_jacket' }
+      ].map((d, i) => ({
+        urn: `urn:decentraland:off-chain:builder-preview:00000000-0000-4000-8000-00000000000${i}`,
+        name: d.label,
+        rarity: d.rarity,
+        category: d.category,
+        thumbnail: thumb(`urn:decentraland:off-chain:base-avatars:${d.picture}`),
+        equipped: false
+      }))
 
 const mockWearables: Wearable[] = BASE.map((b, i) => {
   const urn = `urn:decentraland:off-chain:base-avatars:${b.name}`
@@ -416,7 +441,7 @@ const REFERENCE_BODY: Wearable[] = [
 // The default account also owns the Neon Tiara collectible, first in its grid, so the detail panel shows a minted
 // number and a creator.
 const wardrobe = (): Wearable[] =>
-  mockAccount() === 'empty' ? referenceWardrobe : [MOCK_COLLECTIBLE_EQUIPPED[0]!, ...mockWearables]
+  mockAccount() === 'empty' ? referenceWardrobe : [...mockDrafts(), MOCK_COLLECTIBLE_EQUIPPED[0]!, ...mockWearables]
 const equippedNow = (): Wearable[] =>
   mockAccount() === 'empty'
     ? [...REFERENCE_BODY.filter((w) => w.equipped), ...referenceWardrobe.filter((w) => w.equipped)].sort((a, b) => LOOK_ORDER.indexOf(a.category) - LOOK_ORDER.indexOf(b.category))
