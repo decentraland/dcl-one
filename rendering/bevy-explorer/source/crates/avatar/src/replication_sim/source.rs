@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use common::{movement_clip::ClipMotion, seeded_draws::SeededDraws, structs::MoveKind};
+use common::{movement_clip::ClipMotion, structs::MoveKind};
 
 use super::Clip;
 use crate::{
@@ -216,7 +216,10 @@ pub enum Key {
 }
 
 /// The player moved in a straight line at one velocity over a stretch of a key script, seconds
-/// from its start, as the engine moves it for a scene: no key, no start-up and no easing.
+/// from its start, as the engine moves it for a scene: no key, no start-up and no easing. On a
+/// client's own clock the rig moves it at that velocity over whole frames, so each leg can start
+/// and end up to a frame's travel off, where the engine ends the move on its target by the time
+/// elapsed; the legs' misses add up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moved {
     pub from: f64,
@@ -241,13 +244,14 @@ const SCENE_TRANSITION: f32 = 0.2;
 /// seconds (`START_BLEND_SECONDS` of `movement-scene/src/start-blend.ts`).
 const START_BLEND: f32 = 0.25;
 
-/// The least of its first frame a key is held down for, as a share of it.
-const LEAST_PRESS: f64 = 0.05;
-/// The mix of the stream of the moments a live player's keys go down at ([`SeededDraws::mixed`]).
-const PRESS_STREAM: u64 = 0x7D3A_91C4_E65B_2F09;
+/// How far before its time a tap goes down, and before its end comes up, seconds: a microsecond, so
+/// an exact frame at the tap's time takes it however its time rounds.
+const TAP_MARGIN: f64 = 1e-6;
 
 /// The gait a key script's keys ask of the movement scene: none without a direction key, the
-/// run while `Run` is held, else the walk while it is toggled on, else the jog.
+/// run while `Run` is held, else the walk while it is toggled on, else the jog. Its four are the
+/// movement blend's indices; `common::structs::MoveKind` starts with the same four but goes on to
+/// the jumps, falls and glides the fallback picks, which the blend has no index for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Gait {
     #[default]
@@ -371,6 +375,9 @@ pub struct Scenario {
     /// The recorded path the player moves along in place of the script's own ground
     /// ([`Self::on_track`]).
     track: Option<Arc<Track>>,
+    /// The frames of its client's own clock, each moved by its own length, when it plays on one
+    /// ([`Self::on_clock`]); empty on the exact frames.
+    pub clocked: Vec<SourceFrame>,
 }
 
 /// The path a live client's player took over the ground of the parcel it was recorded on: one
@@ -449,19 +456,74 @@ impl Track {
                 } else {
                     (i / per_play, i % per_play)
                 };
-                let t = played as f64 * SOURCE_FRAME;
-                let ground = self.at(t);
-                let mut pos = start + Vec3::new(lap.x, 0.0, lap.z) * play as f32 + ground;
-                pos.y += frame.pos.y - start.y;
-                SourceFrame {
-                    pos,
-                    vel: self.velocity(t) + Vec3::Y * frame.vel.y,
-                    terrain: ground.y,
-                    ..frame
-                }
+                self.laid(frame, start, lap, play, played as f64 * SOURCE_FRAME)
             })
             .collect()
     }
+
+    /// The frames of a client's own clock ([`Scenario::on_clock`]) moved onto the track as
+    /// [`Self::lay`] moves exact ones, each by its time in its play of `period` seconds; past the
+    /// last play, which ends `duration` seconds in, at the end of it.
+    fn lay_at(
+        &self,
+        frames: Vec<SourceFrame>,
+        start: Vec3,
+        period: f64,
+        duration: f64,
+    ) -> Vec<SourceFrame> {
+        let lap = self.at(period) - self.at(0.0);
+        let plays = (duration / period).round() as usize;
+        frames
+            .into_iter()
+            .map(|frame| {
+                let (play, played) = if frame.t >= duration {
+                    (plays - 1, period)
+                } else {
+                    let play = (frame.t / period).floor();
+                    (play as usize, frame.t - play * period)
+                };
+                self.laid(frame, start, lap, play, played)
+            })
+            .collect()
+    }
+
+    /// `frame`, `played` seconds into its play `play` of a script whose every play moves the
+    /// track's `lap`, moved onto the track from `start`.
+    fn laid(
+        &self,
+        frame: SourceFrame,
+        start: Vec3,
+        lap: Vec3,
+        play: usize,
+        played: f64,
+    ) -> SourceFrame {
+        let ground = self.at(played);
+        let mut pos = start + Vec3::new(lap.x, 0.0, lap.z) * play as f32 + ground;
+        pos.y += frame.pos.y - start.y;
+        SourceFrame {
+            pos,
+            vel: self.velocity(played) + Vec3::Y * frame.vel.y,
+            terrain: ground.y,
+            ..frame
+        }
+    }
+}
+
+/// The frame of `frames`, ordered by time, that `t` falls in, at `t` and with the player where
+/// its path is then: straight between that frame's position and the next one's, as the engine
+/// moves it over the frame. Before the first frame, the first.
+fn on_path(frames: &[SourceFrame], t: f64) -> SourceFrame {
+    let i = frames.partition_point(|f| f.t <= t);
+    let mut frame = frames[i.max(1) - 1].clone();
+    if let (Some(from), Some(to)) = (i.checked_sub(1).map(|i| &frames[i]), frames.get(i)) {
+        let share = ((t - from.t) / (to.t - from.t)) as f32;
+        // exact along an axis it does not move on, unlike `Vec3::lerp`
+        frame.pos = from.pos + (to.pos - from.pos) * share;
+        frame.terrain = from.terrain.lerp(to.terrain, share);
+        frame.ground = from.ground.zip(to.ground).map(|(a, b)| a + (b - a) * share);
+    }
+    frame.t = t;
+    frame
 }
 
 /// What the script asks of the body for one frame.
@@ -828,6 +890,23 @@ struct Body {
 }
 
 impl Body {
+    /// A body standing at `start`.
+    fn at(start: Vec3) -> Self {
+        Self {
+            pos: start,
+            vel: Vec3::ZERO,
+            axes: Axes::default(),
+            flight: Flight::default(),
+            ground: None,
+            damped: Vec3::ZERO,
+            yaw: 0.0,
+            grounded: true,
+            took_off: None,
+            landed_at: None,
+            locomotion: Locomotion::default(),
+        }
+    }
+
     fn step(&mut self, t: f64, dt: f32, input: Input) -> SourceFrame {
         // vertical: jumps, the air jump and the glider. A sprint raises the jump by its share of the
         // full sprint's speed.
@@ -972,26 +1051,59 @@ impl Scenario {
         duration: f64,
         script: impl Fn(f64) -> Input + Send + Sync + 'static,
     ) -> Self {
-        Self::play(name, START, duration, 1, Arc::new(script), None)
+        Self::play(name, START, duration, 1, Arc::new(script))
     }
 
     /// This scenario with its script played `times` over, back to back: each play starts with the
     /// body where and as the one before left it. It keeps its server, tier and warm-up.
     pub fn repeated(&self, times: usize) -> Self {
-        self.replayed(times, None)
+        self.replayed(times)
     }
 
-    /// This scenario as a live player plays it in the run of `seed`: it sets out from standing
-    /// between the frames, so the first frame of a leg moves it for a part of its length. Each run
-    /// then ends its legs a part of a frame's way apart, on other points of the position grid,
-    /// where keys that change on exact frames rest every run on the same one. A key that changes
-    /// as the player moves changes on a whole frame, as the movement scene reads it.
-    pub fn pressed(&self, seed: u64) -> Self {
+    /// This scenario played on a live client's frame clock, its frames at the times `clock` gives
+    /// (seconds from the start of the script, each later than the one before): the movement scene
+    /// steps once a frame, by the frame's own length, with the keys held as the frame begins
+    /// (`movement-scene/src/clock.ts`), and the engine moves the player by that length. A key the
+    /// player presses or lets go between two frames takes effect on the next one, for all of it.
+    /// The frames of a clock that drifts against the script's keys meet them at other moments in
+    /// each run, so the runs end their legs at other points of the position grid, as many on one
+    /// side of the exact frames' point as on the other. Its frames ([`Self::frames`]) stay exact:
+    /// each holds the player where it stands on that clock's path at its time.
+    pub fn on_clock(&self, clock: &[f64]) -> Self {
+        assert!(
+            clock.windows(2).all(|pair| pair[1] > pair[0]),
+            "a clock's frames follow each other"
+        );
         let times = (self.duration / self.period).round() as usize;
-        self.replayed(times, Some(SeededDraws::mixed(seed, PRESS_STREAM)))
+        let mut played = self.replayed(times);
+        let mut body = Body::at(self.start);
+        let mut before = None;
+        let clocked: Vec<SourceFrame> = clock
+            .iter()
+            .map(|&t| {
+                let dt = before.map_or(SOURCE_FRAME, |before| t - before);
+                before = Some(t);
+                // the script's own time: past the last play, the end of it
+                let played = if t >= played.duration {
+                    self.period
+                } else {
+                    t.rem_euclid(self.period)
+                };
+                body.step(t, dt as f32, (self.script)(played))
+            })
+            .collect();
+        let clocked = match &self.track {
+            Some(track) => track.lay_at(clocked, self.start, self.period, played.duration),
+            None => clocked,
+        };
+        played.frames = (0..played.frames.len())
+            .map(|i| on_path(&clocked, i as f64 * SOURCE_FRAME))
+            .collect();
+        played.clocked = clocked;
+        played
     }
 
-    fn replayed(&self, times: usize, presses: Option<SeededDraws>) -> Self {
+    fn replayed(&self, times: usize) -> Self {
         let played = Self {
             clips_over_pulse: self.clips_over_pulse,
             live_frame_clock: self.live_frame_clock,
@@ -1003,7 +1115,6 @@ impl Scenario {
                 self.period,
                 times,
                 self.script.clone(),
-                presses,
             )
         };
         match &self.track {
@@ -1047,30 +1158,15 @@ impl Scenario {
         Self { tier, ..self }
     }
 
-    /// Run `script`, `period` seconds long, from `start`, `times` over at the source's frame rate.
-    /// With `presses` the player sets out between the frames ([`Self::pressed`]).
+    /// Run `script`, `period` seconds long, from `start`, `times` over on the exact frames.
     fn play(
         name: &'static str,
         start: Vec3,
         period: f64,
         times: usize,
         script: Arc<dyn Fn(f64) -> Input + Send + Sync>,
-        mut presses: Option<SeededDraws>,
     ) -> Self {
-        let mut wanted = Vec3::ZERO;
-        let mut body = Body {
-            pos: start,
-            vel: Vec3::ZERO,
-            axes: Axes::default(),
-            flight: Flight::default(),
-            ground: None,
-            damped: Vec3::ZERO,
-            yaw: 0.0,
-            grounded: true,
-            took_off: None,
-            landed_at: None,
-            locomotion: Locomotion::default(),
-        };
+        let mut body = Body::at(start);
         let per_play = (period / SOURCE_FRAME).round() as usize;
         let last = per_play * times;
         let frames = (0..=last)
@@ -1079,19 +1175,7 @@ impl Scenario {
                 // in the play it starts.
                 let played = if i == last { per_play } else { i % per_play };
                 let input = script(played as f64 * SOURCE_FRAME);
-                let before = std::mem::replace(&mut wanted, input.want);
-                let sets_out = before == Vec3::ZERO && input.want != Vec3::ZERO && body.grounded;
-                let share = match &mut presses {
-                    Some(draws) if sets_out && input.moved.is_none() => {
-                        draws.draw().max(LEAST_PRESS)
-                    }
-                    _ => 1.0,
-                };
-                body.step(
-                    i as f64 * SOURCE_FRAME,
-                    (SOURCE_FRAME * share) as f32,
-                    input,
-                )
+                body.step(i as f64 * SOURCE_FRAME, SOURCE_FRAME as f32, input)
             })
             .collect();
         Self {
@@ -1106,6 +1190,7 @@ impl Scenario {
             tier: Tier::Near,
             warm_up: 0.0,
             track: None,
+            clocked: Vec::new(),
         }
     }
 
@@ -1114,12 +1199,19 @@ impl Scenario {
     /// its path where `t` finds it, not where the exact frame would, and the movement scene's clip
     /// comes a frame ahead of the velocity it goes with ([`Self::clip_ahead`]).
     pub fn rendered(&self, t: f64) -> SourceFrame {
+        if !self.clocked.is_empty() {
+            // on its own clock: the frame `t` falls in, the player where its path is at `t`
+            let i = self.clocked.partition_point(|f| f.t <= t).max(1) - 1;
+            let mut frame = on_path(&self.clocked, t);
+            Self::clip_ahead(&self.clocked, &mut frame, i);
+            return frame;
+        }
         let last = self.frames.len() - 1;
         let i = ((t / SOURCE_FRAME).round().max(0.0) as usize).min(last);
         let mut frame = self.frames[i].clone();
         frame.t = t;
         if self.live_frame_clock {
-            self.clip_ahead(&mut frame, i);
+            Self::clip_ahead(&self.frames, &mut frame, i);
             let f = (t / SOURCE_FRAME).clamp(0.0, last as f64);
             let from = &self.frames[f.floor() as usize];
             let to = &self.frames[f.ceil() as usize];
@@ -1132,7 +1224,7 @@ impl Scenario {
         frame
     }
 
-    /// Give `frame`, the client's of the exact frame `i`, what the movement scene asks of its
+    /// Give `frame`, the client's of its frame `i` of `frames`, what the movement scene asks of its
     /// avatar with the frame after it: a client reads the velocity it sends from its player's
     /// motion a frame after the scene asked for it with the clip. A walk that stops then sends its
     /// Idle clip on its last moving frame, at the velocity it had, and rests with the next send of
@@ -1140,9 +1232,9 @@ impl Scenario {
     /// blend, so a start sends twice, a frame apart; the clips that follow end with that blend. The
     /// clip of a fall, which the scene leaves only as the player lands, and the one-shots it plays
     /// off the locomotion stay on their frames.
-    fn clip_ahead(&self, frame: &mut SourceFrame, i: usize) {
-        let last = self.frames.len() - 1;
-        let next = &self.frames[(i + 1).min(last)];
+    fn clip_ahead(frames: &[SourceFrame], frame: &mut SourceFrame, i: usize) {
+        let last = frames.len() - 1;
+        let next = &frames[(i + 1).min(last)];
         let strides =
             |frame: &SourceFrame| frame.clip != Clip::Air && frame.motion == ClipMotion::None;
         let idle = |frame: &SourceFrame| frame.scene_clip.is_some_and(|(_, idle)| idle);
@@ -1160,12 +1252,14 @@ impl Scenario {
             return;
         }
         // how long ago the scene left standing, in its locomotion all along
-        let since = self.frames[..=i]
+        let since = frames[..=i]
             .iter()
             .rev()
             .take_while(|frame| strides(frame))
             .position(idle)
-            .map_or(f32::INFINITY, |frames| frames as f32 * SOURCE_FRAME as f32);
+            .map_or(f32::INFINITY, |back| {
+                (frames[i].t - frames[i - back].t) as f32
+            });
         frame.transition = frame.transition.max(START_BLEND - since);
     }
 
@@ -1207,14 +1301,15 @@ impl Scenario {
     /// at the jog's clip.
     pub fn timed(name: &'static str, held: Vec<Held>, jumps: Vec<f64>, moves: Vec<Moved>) -> Self {
         let duration = held.last().map_or(0.0, |h| h.to);
-        // a tap covers whole frames, from the nearest to its start to the nearest to its end
-        let frame = |t: f64| (t / SOURCE_FRAME).round() as i64;
+        // a tap is down from its time on, as a held key is, so a frame of a client's own clock
+        // that comes before a press takes neither; the margin keeps an exact frame's time, a sum
+        // of frames, on the moment it stands for
         let taps: Vec<_> = jumps
             .into_iter()
-            .map(|at| frame(at)..frame(at + Self::tap()))
+            .map(|at| at - TAP_MARGIN..at + Self::tap() - TAP_MARGIN)
             .collect();
         let script = move |t| {
-            let tapped = taps.iter().any(|tap| tap.contains(&frame(t)));
+            let tapped = taps.iter().any(|tap| tap.contains(&t));
             if let Some(moved) = moves.iter().find(|m| (m.from..m.to).contains(&t)) {
                 return Input {
                     want: moved.vel,
@@ -1271,7 +1366,7 @@ impl Scenario {
         };
         Self {
             live_frame_clock: true,
-            ..Self::play(name, PARCEL_MIDDLE, duration, 1, Arc::new(script), None).over_pulse()
+            ..Self::play(name, PARCEL_MIDDLE, duration, 1, Arc::new(script)).over_pulse()
         }
     }
 
@@ -1467,6 +1562,15 @@ impl Scenario {
 
 #[cfg(test)]
 mod tests {
+    /// The parcel's middle is the scene runner's for parcel 20,40.
+    #[test]
+    fn the_parcels_middle_is_the_scene_runners() {
+        assert_eq!(
+            super::PARCEL_MIDDLE,
+            scene_runner::parcel_to_vec3(bevy::math::IVec2::new(20, 40))
+        );
+    }
+
     use super::*;
 
     fn peak(s: &Scenario) -> f32 {
