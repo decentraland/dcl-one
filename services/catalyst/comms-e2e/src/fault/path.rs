@@ -183,11 +183,11 @@ impl LinkProfile {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Sent {
     Lost,
-    /// Its first copy arrives then, unless a hold comes first.
+    /// Its first copy arrives then, unless a hold comes before it sets out.
     Arrives(f64),
 }
 
-/// A packet on its way.
+/// A packet the path has taken: on its way, or waiting to set out.
 struct Waiting<T> {
     index: u64,
     /// The profile it was sent under, as [`Path::begun`] counted it.
@@ -204,7 +204,7 @@ struct Waiting<T> {
     payload: T,
 }
 
-/// A block of the path on command.
+/// A block of the path on command, at its entrance: what has set out before it starts is past it.
 struct Hold {
     from_ms: f64,
     to_ms: f64,
@@ -285,7 +285,7 @@ impl<T: Clone> Path<T> {
         self.began_ms = now_ms;
         self.losing = false;
         self.stalls.clear();
-        // one that has not ended still blocks the packets on their way
+        // one that has not ended still blocks the earlier packets that have not set out
         self.holds.retain(|hold| hold.to_ms > now_ms);
         self.free_ms = f64::NEG_INFINITY;
         self.floor_ms = f64::NEG_INFINITY;
@@ -349,8 +349,8 @@ impl<T: Clone> Path<T> {
             left_ms = start + usize_f64(bytes + HEADER_BYTES) * 8.0 / rate;
             self.free_ms = left_ms;
         }
-        let from_ms = self.open_from(left_ms, self.begun);
-        let alone_ms = self.open_from(from_ms + delay_ms, self.begun);
+        let from_ms = self.open_from(left_ms, self.begun, true);
+        let alone_ms = self.open_from(from_ms + delay_ms, self.begun, false);
         // What is reordered is overtaken: those behind it do not wait for it.
         let ordered = self.profile.jitter != Jitter::Uniform && !reordered;
         let mut due_ms = alone_ms;
@@ -372,8 +372,11 @@ impl<T: Clone> Path<T> {
         Some(due_ms)
     }
 
-    /// Blocks the path from `from_ms`, which has not passed yet, to `to_ms`, as a stall does: also
-    /// for the packets already on their way.
+    /// Blocks the entrance of the path from `from_ms`, which has not passed yet, to `to_ms`: a
+    /// packet that has not set out by then, sent meanwhile or still waiting for the bottleneck,
+    /// sets out as it ends. Unlike a stall, which the path knows in advance, it lets the packets
+    /// already on their way arrive when they are due, even meanwhile, as a relay that starts a
+    /// hold on command does.
     pub fn hold(&mut self, from_ms: f64, to_ms: f64) {
         self.holds.push(Hold {
             from_ms,
@@ -389,16 +392,15 @@ impl<T: Clone> Path<T> {
             if begun.replace(packet.begun) != Some(packet.begun) {
                 floor_ms = f64::NEG_INFINITY;
             }
-            let mut arrives_ms = packet.alone_ms;
             if window.contains(&packet.from_ms) {
                 // it has not set out yet
-                packet.from_ms = self.open_from(packet.from_ms, packet.begun);
-                arrives_ms = arrives_ms.max(packet.from_ms + packet.delay_ms);
-            }
-            arrives_ms = self.open_from(arrives_ms, packet.begun);
-            if arrives_ms > packet.alone_ms {
-                packet.alone_ms = arrives_ms;
-                packet.due_ms = arrives_ms;
+                packet.from_ms = self.open_from(packet.from_ms, packet.begun, true);
+                let arrives_ms =
+                    self.open_from(packet.from_ms + packet.delay_ms, packet.begun, false);
+                if arrives_ms > packet.alone_ms {
+                    packet.alone_ms = arrives_ms;
+                    packet.due_ms = arrives_ms;
+                }
             }
             if packet.ordered {
                 packet.due_ms = packet.due_ms.max(floor_ms);
@@ -466,17 +468,17 @@ impl<T: Clone> Path<T> {
     }
 
     /// The first moment from `at_ms` on when nothing blocks the path for the packets of the
-    /// profile `begun`.
-    fn open_from(&mut self, mut at_ms: f64, begun: u64) -> f64 {
-        while let Some(end_ms) = self.blocked_until(at_ms, begun) {
+    /// profile `begun`: its entrance, which the holds also block, or its far end.
+    fn open_from(&mut self, mut at_ms: f64, begun: u64, entrance: bool) -> f64 {
+        while let Some(end_ms) = self.blocked_until(at_ms, begun, entrance) {
             at_ms = end_ms;
         }
         at_ms
     }
 
-    /// The end of the stall or hold that blocks the path at `at_ms` for the packets of the profile
-    /// `begun`, if one does.
-    fn blocked_until(&mut self, at_ms: f64, begun: u64) -> Option<f64> {
+    /// The end of the stall, or at the entrance the hold, that blocks the path at `at_ms` for the
+    /// packets of the profile `begun`, if one does.
+    fn blocked_until(&mut self, at_ms: f64, begun: u64, entrance: bool) -> Option<f64> {
         // the stalls are those of the profile in force, not of an earlier packet's
         let stalls = begun == self.begun;
         if let Some(stall) = self.profile.stall.filter(|_| stalls) {
@@ -491,7 +493,7 @@ impl<T: Clone> Path<T> {
         let holds = self
             .holds
             .iter()
-            .filter(|hold| begun <= hold.begun)
+            .filter(|hold| entrance && begun <= hold.begun)
             .map(|hold| (hold.from_ms, hold.to_ms));
         stall
             .copied()
@@ -581,6 +583,55 @@ mod tests {
         every_ms: f64,
         wire_bytes: usize,
         profiles: Vec<Expected>,
+        holds: Vec<HeldExpected>,
+    }
+
+    #[derive(Deserialize)]
+    struct HeldExpected {
+        name: String,
+        profile: LinkProfile,
+        hold: HeldEvery,
+        expected: BTreeMap<String, Bound>,
+    }
+
+    /// A hold of `ms`, first at `at_ms` and again every `every_ms`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HeldEvery {
+        at_ms: f64,
+        ms: f64,
+        every_ms: f64,
+    }
+
+    /// The span before a hold whose packets `link_conformance.json` follows.
+    const BEFORE_HOLD_MS: f64 = 200.0;
+
+    fn conformance() -> Conformance {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/link_conformance.json"
+        )))
+        .unwrap()
+    }
+
+    /// Notes in `wrong` each bound of `expected` that `measured` misses.
+    fn keeps(
+        name: &str,
+        expected: &BTreeMap<String, Bound>,
+        measured: &BTreeMap<&'static str, f64>,
+        wrong: &mut Vec<String>,
+    ) {
+        assert_eq!(expected.len(), measured.len(), "{name}");
+        for (key, bound) in expected {
+            let got = measured[key.as_str()];
+            // the file rounds to two decimals
+            if (got - bound.value).abs() > bound.tolerance + 0.005 {
+                wrong.push(format!(
+                    "{name}: {key} {got}, expected {} +/- {}",
+                    bound.value, bound.tolerance
+                ));
+            }
+        }
     }
 
     #[derive(Deserialize)]
@@ -634,11 +685,7 @@ mod tests {
 
     #[test]
     fn every_profile_keeps_the_shared_statistics() {
-        let file: Conformance = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/link_conformance.json"
-        )))
-        .unwrap();
+        let file = conformance();
         assert_eq!(file.wire_bytes, BYTES + HEADER_BYTES);
         assert!(file.profiles.len() >= 8);
         let mut wrong = Vec::new();
@@ -650,17 +697,97 @@ mod tests {
         {
             let (lost, arrived) = stream(*profile, 7, file.packets, file.every_ms);
             let measured = statistics(file.packets, file.every_ms, &lost, &arrived);
-            assert_eq!(expected.len(), measured.len(), "{name}");
-            for (key, bound) in expected {
-                let got = measured[key.as_str()];
-                // the file rounds to two decimals
-                if (got - bound.value).abs() > bound.tolerance + 0.005 {
-                    wrong.push(format!(
-                        "{name}: {key} {got}, expected {} +/- {}",
-                        bound.value, bound.tolerance
-                    ));
-                }
+            keeps(name, expected, &measured, &mut wrong);
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A steady stream under the holds of `hold`, each told to the path as it starts: the holds,
+    /// and what arrived when.
+    fn held_stream(
+        profile: LinkProfile,
+        hold: &HeldEvery,
+        count: usize,
+        every_ms: f64,
+    ) -> (Vec<(f64, f64)>, Vec<(f64, usize)>) {
+        profile.validate().unwrap();
+        let mut path = Path::new(7);
+        path.begin(0.0, profile);
+        let (mut holds, mut arrived) = (Vec::new(), Vec::new());
+        let mut next_ms = hold.at_ms;
+        for index in 0..count {
+            let now_ms = usize_f64(index) * every_ms;
+            while next_ms <= now_ms {
+                path.hold(next_ms, next_ms + hold.ms);
+                holds.push((next_ms, next_ms + hold.ms));
+                next_ms += hold.every_ms;
             }
+            arrived.extend(path.arrived(now_ms));
+            assert_ne!(path.send(now_ms, BYTES, index), Sent::Lost);
+        }
+        arrived.extend(path.arrived(f64::INFINITY));
+        (holds, arrived)
+    }
+
+    /// The statistics `link_conformance.json` defines for a stream under holds.
+    fn hold_statistics(
+        count: usize,
+        every_ms: f64,
+        holds: &[(f64, f64)],
+        arrived: &[(f64, usize)],
+    ) -> BTreeMap<&'static str, f64> {
+        let mut delays = vec![None; count];
+        let mut in_hold = 0;
+        for (at_ms, index) in arrived {
+            if delays[*index].is_none() {
+                delays[*index] = Some(at_ms - usize_f64(*index) * every_ms);
+                in_hold += holds
+                    .iter()
+                    .filter(|(from, to)| (*from..*to).contains(at_ms))
+                    .count();
+            }
+        }
+        let delays: Vec<f64> = delays.into_iter().map(Option::unwrap).collect();
+        let sent: Vec<f64> = (0..count)
+            .map(|index| usize_f64(index) * every_ms)
+            .collect();
+        let first_at = |ms: f64| sent.partition_point(|sent_ms| *sent_ms < ms);
+        let (mut before, mut first_held) = (Vec::new(), 0.0);
+        for (from, _) in holds {
+            before.extend_from_slice(&delays[first_at(from - BEFORE_HOLD_MS)..first_at(*from)]);
+            first_held += delays[first_at(*from)];
+        }
+        before.sort_by(f64::total_cmp);
+        let mut all = delays;
+        all.sort_by(f64::total_cmp);
+        let holds = usize_f64(holds.len());
+        BTreeMap::from([
+            ("before_p50_ms", before[before.len() / 2]),
+            ("before_max_ms", before[before.len() - 1]),
+            ("in_hold", usize_f64(in_hold) / holds),
+            ("first_held_ms", first_held / holds),
+            ("p50_ms", all[all.len() / 2]),
+            ("p95_ms", all[all.len() * 95 / 100]),
+        ])
+    }
+
+    /// as the live relay does, a hold lets what is on its way arrive on time, and the first packet
+    /// sent once it has started waits the rest of it
+    #[test]
+    fn every_hold_keeps_the_shared_statistics() {
+        let file = conformance();
+        assert!(file.holds.len() >= 2);
+        let mut wrong = Vec::new();
+        for HeldExpected {
+            name,
+            profile,
+            hold,
+            expected,
+        } in &file.holds
+        {
+            let (holds, arrived) = held_stream(*profile, hold, file.packets, file.every_ms);
+            let measured = hold_statistics(file.packets, file.every_ms, &holds, &arrived);
+            keeps(name, expected, &measured, &mut wrong);
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
@@ -780,8 +907,9 @@ mod tests {
         assert_ne!(placed, stalls(2));
     }
 
+    /// as a relay that starts a hold on command: what has set out before it arrives on time
     #[test]
-    fn a_hold_also_stops_what_is_on_its_way() {
+    fn a_hold_leaves_what_is_on_its_way_on_time() {
         for jitter in [Jitter::Uniform, Jitter::Fifo] {
             let mut path = Path::new(1);
             path.begin(
@@ -795,42 +923,25 @@ mod tests {
             path.send(0.0, BYTES, 0);
             path.send(30.0, BYTES, 1);
             path.hold(50.0, 550.0);
-            // it left before the hold and arrives before it too
             assert_eq!(path.next_ms(), Some(40.0));
             assert_eq!(path.arrived(45.0), vec![(40.0, 0)]);
+            // on its way as the hold starts, it arrives inside it
+            assert_eq!(path.arrived(70.0), vec![(70.0, 1)], "{jitter:?}");
             path.send(300.0, BYTES, 2);
             path.send(549.0, BYTES, 3);
             path.send(551.0, BYTES, 4);
-            assert!(path.arrived(549.0).is_empty(), "{jitter:?}");
+            assert!(path.arrived(589.0).is_empty(), "{jitter:?}");
             assert_eq!(
                 path.arrived(1000.0),
-                vec![(550.0, 1), (590.0, 2), (590.0, 3), (591.0, 4)],
+                vec![(590.0, 2), (590.0, 3), (591.0, 4)],
                 "{jitter:?}"
             );
         }
     }
 
     #[test]
-    fn a_block_shorter_than_the_delay_delays_no_packet_past_its_end() {
+    fn a_stall_shorter_than_the_delay_delays_no_packet_past_its_end() {
         for jitter in [Jitter::Uniform, Jitter::Fifo, Jitter::Nr] {
-            let mut path = Path::new(1);
-            path.begin(
-                0.0,
-                LinkProfile {
-                    delay_ms: 250.0,
-                    jitter,
-                    ..LinkProfile::default()
-                },
-            );
-            path.send(0.0, BYTES, 0);
-            path.send(60.0, BYTES, 1);
-            path.hold(200.0, 300.0);
-            assert_eq!(
-                path.arrived(1000.0),
-                vec![(300.0, 0), (310.0, 1)],
-                "{jitter:?}"
-            );
-
             let mut path = Path::new(1);
             path.begin(
                 0.0,
@@ -860,25 +971,48 @@ mod tests {
     #[test]
     fn a_hold_still_stops_the_packets_of_its_profile_after_the_next_one_begins() {
         for jitter in [Jitter::Uniform, Jitter::Fifo, Jitter::Nr] {
-            // the later hold ends before the earlier one starts, or inside it
-            for (to_ms, arrives_ms) in [(250.0, 250.0), (400.0, 1000.0)] {
-                let profile = LinkProfile {
-                    delay_ms: 100.0,
-                    jitter,
-                    ..LinkProfile::default()
-                };
+            // the later hold ends before the earlier one does, or after
+            for (to_ms, arrives_ms) in [(300.0, 1100.0), (1200.0, 1300.0)] {
                 let mut path = Path::new(1);
-                path.begin(0.0, profile);
-                path.send(0.0, BYTES, 0);
-                path.hold(300.0, 1000.0);
-                path.begin(20.0, profile);
-                path.send(30.0, BYTES, 1);
-                path.hold(50.0, to_ms);
+                // 200 bytes take 25 ms at 64 kbit/s
+                path.begin(
+                    0.0,
+                    LinkProfile {
+                        delay_ms: 100.0,
+                        jitter,
+                        rate_kbps: Some(64.0),
+                        queue_ms: Some(1000.0),
+                        ..LinkProfile::default()
+                    },
+                );
+                for index in 0..4 {
+                    path.send(0.0, BYTES, index);
+                }
+                // the last two have not left the bottleneck when it starts
+                path.hold(60.0, 1000.0);
+                path.begin(
+                    70.0,
+                    LinkProfile {
+                        delay_ms: 10.0,
+                        jitter,
+                        ..LinkProfile::default()
+                    },
+                );
+                path.send(80.0, BYTES, 4);
+                path.hold(85.0, to_ms);
+                path.send(100.0, BYTES, 5);
                 let mut arrived = path.arrived(5000.0);
                 arrived.sort_by_key(|(_, index)| *index);
                 assert_eq!(
                     arrived,
-                    vec![(arrives_ms, 0), (to_ms, 1)],
+                    vec![
+                        (125.0, 0),
+                        (150.0, 1),
+                        (arrives_ms, 2),
+                        (arrives_ms, 3),
+                        (90.0, 4),
+                        (to_ms + 10.0, 5)
+                    ],
                     "{jitter:?}, to {to_ms}"
                 );
             }
@@ -893,38 +1027,31 @@ mod tests {
                 jitter,
                 ..LinkProfile::default()
             };
-            let stalled = LinkProfile {
-                stall: Some(Stall {
-                    ms: 900.0,
-                    at_ms: Some(600.0),
-                    every_ms: None,
-                    spread_ms: 0.0,
-                }),
-                ..profile
-            };
-            // sent after both holds are known
+            // a hold it is let out into, and on its way a later hold it is past
             let mut path = Path::new(1);
             path.begin(0.0, profile);
             path.hold(0.0, 500.0);
-            path.hold(600.0, 1500.0);
+            path.hold(450.0, 1500.0);
+            path.hold(1600.0, 2000.0);
             path.send(100.0, BYTES, 0);
-            path.send(1000.0, BYTES, 1);
-            assert_eq!(
-                path.arrived(5000.0),
-                vec![(1500.0, 0), (1750.0, 1)],
-                "{jitter:?}"
+            assert_eq!(path.arrived(5000.0), vec![(1750.0, 0)], "{jitter:?}");
+            // a stall of the profile it would arrive in
+            let mut path = Path::new(1);
+            path.begin(
+                0.0,
+                LinkProfile {
+                    stall: Some(Stall {
+                        ms: 900.0,
+                        at_ms: Some(600.0),
+                        every_ms: None,
+                        spread_ms: 0.0,
+                    }),
+                    ..profile
+                },
             );
-            // on its way when a hold comes that runs into another hold, and into a stall
-            for (profile, later_hold) in [(profile, true), (stalled, false)] {
-                let mut path = Path::new(1);
-                path.begin(0.0, profile);
-                path.send(0.0, BYTES, 0);
-                if later_hold {
-                    path.hold(600.0, 1500.0);
-                }
-                path.hold(200.0, 700.0);
-                assert_eq!(path.arrived(5000.0), vec![(1500.0, 0)], "{jitter:?}");
-            }
+            path.hold(0.0, 500.0);
+            path.send(100.0, BYTES, 0);
+            assert_eq!(path.arrived(5000.0), vec![(1500.0, 0)], "{jitter:?}");
         }
     }
 
@@ -1013,10 +1140,11 @@ mod tests {
             assert_eq!(path.next_ms(), Some(40.0), "{jitter:?}");
             // a hold keeps the order inside each profile, not between them
             path.hold(35.0, 100.0);
-            path.send(120.0, BYTES, 2);
+            path.send(50.0, BYTES, 2);
+            path.send(120.0, BYTES, 3);
             assert_eq!(
                 path.arrived(2000.0),
-                vec![(100.0, 1), (130.0, 2), (1000.0, 0)],
+                vec![(40.0, 1), (110.0, 2), (130.0, 3), (1000.0, 0)],
                 "{jitter:?}"
             );
         }

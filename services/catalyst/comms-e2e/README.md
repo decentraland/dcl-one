@@ -349,10 +349,12 @@ what is wrong.
 | `stall` | The path is blocked for `ms`, first at `at_ms` (without it, at a drawn point of the first period), again every `every_ms` give or take `spread_ms`. |
 | `rate_kbps`, `queue_ms` | A bottleneck that passes packets one after another at this rate, IP and UDP headers counted. A packet that would wait longer than `queue_ms` for it is lost. |
 
-A stall and a `hold` lose nothing. A packet on its way that would arrive meanwhile arrives as the
-block ends; one sent meanwhile sets out then, takes its delay, and waits again if another block has
-begun by the time it would arrive. So a block delays a packet by no more than its own length, and
-reorders nothing by itself. A path loses what is on it for a flow that is half-opened or cut, as a
+A stall and a `hold` lose nothing. A packet sent meanwhile, or still waiting for the bottleneck,
+sets out as the block ends and takes its delay. A stall, which the profile places in advance, also
+keeps a packet on its way that would arrive meanwhile until it ends, and a packet waits again for a
+stall that has begun by the time it would arrive. A `hold` starts on command, as a relay's does:
+what is on its way when it starts arrives when it is due, even meanwhile. So a block delays a
+packet by no more than its own length, and reorders nothing by itself. A path loses what is on it for a flow that is half-opened or cut, as a
 `Queue` does. `Fault::Stall` is the other thing, an outage
 that drops what it gets. The two directions draw from streams of their own, and a profile draws the
 same fates for the same seed whatever passed before it was set. Conditions count from the moment
@@ -360,7 +362,7 @@ the profile is set, and its packets may overtake those sent under the profile be
 jitter; `hold` starts a given time after the call.
 
 `tests/fixtures/link_conformance.json` holds the loss, burst, reordering and delays that a set of
-profiles must show, computed from these definitions. The relay's model is tested against it on a
+profiles must show, and what a stream shows under repeated holds, computed from these definitions. The relay's model is tested against it on a
 virtual clock, and another model of the same profiles can read the same file.
 
 ## Limits

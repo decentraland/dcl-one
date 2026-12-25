@@ -1712,6 +1712,42 @@ async fn a_hold_keeps_packets_and_lets_them_go_together() {
     assert_eq!(link.counters().dropped, dropped);
 }
 
+/// As the live relay does, a hold blocks what reaches the link once it has started: a packet
+/// already on its way arrives when it is due, even inside the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hold_lets_what_is_on_its_way_arrive_on_time() {
+    let ctx = ctx("udp-hold-on-its-way");
+    let (server, _seen) = udp_echo().await;
+    let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+        .await
+        .unwrap();
+    let client = udp_client(&link).await;
+    link.set(
+        Direction::Uplink,
+        Fault::Path(LinkProfile {
+            delay_ms: 300.0,
+            ..LinkProfile::default()
+        }),
+    );
+    let set = std::time::Instant::now();
+    client.send(&[0]).await.unwrap();
+    link.hold(Direction::Uplink, ms(50), ms(1000)).unwrap();
+    tokio::time::sleep(ms(100)).await;
+    client.send(&[1]).await.unwrap();
+    let echo = receive(&client, SOON).await.expect("a hold loses nothing");
+    let first = set.elapsed();
+    assert_eq!(echoed_byte(&echo), 0);
+    assert!(first < ms(800), "on its way, back after {first:?}");
+    let echo = receive(&client, SOON).await.expect("a hold loses nothing");
+    let second = set.elapsed();
+    assert_eq!(echoed_byte(&echo), 1);
+    // sent in the hold, it sets out as the hold ends, 1050 ms after the set, and takes its delay
+    assert!(
+        second >= ms(1345),
+        "sent in the hold, back after {second:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn packets_on_a_path_are_lost_with_their_flow() {
     let ctx = ctx("udp-path-flow");
