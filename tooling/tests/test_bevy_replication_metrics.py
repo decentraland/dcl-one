@@ -731,6 +731,13 @@ class HoldTest(unittest.TestCase):
         self.assertEqual(seen[0], seen[1])
         self.assertEqual(seen[0][0], 1)
 
+    def test_one_fresh_frame_in_a_stall_splits_no_hold(self):
+        # one frame not past the newest state at 4.2 s, the drawing unchanged: B never moved, so one hold
+        m = self.measure([(k, t, a, {**b, 'extrap': b['extrap'] and k != int(4.2 * FPS)})
+                          for k, t, a, b in held(corr=True, end=15)])
+        self.assertEqual((m['holds'], m['corr025_per_hold']), (1, 1.0))
+        self.assertAlmostEqual(m['freeze_s'], 1.7, delta=0.05)
+
     def test_a_short_hole_is_no_hold(self):
         m = self.measure(held(secs=0.7))
         self.assertEqual(m['holds'], 0)
@@ -1030,6 +1037,48 @@ class ReferenceTest(unittest.TestCase):
         cases = json.loads((SCRIPT.parent / 'cases.json').read_text(encoding='utf-8'))['cases']
         long = {c['name'] for c in cases if 'hold' in c and c['hold']['ms'] >= 1000 * rm.HOLD}
         self.assertEqual(long, set(rm.PAUSE_CASES))
+
+    def offsets(self, name, *cms, case='clean'):
+        """A run per offset, B drawn that many cm sideways of A throughout."""
+        directory = self.dir / name
+        directory.mkdir()
+        for seed, cm in enumerate(cms):
+            write_recording(directory / f'{case}__60fps_s{seed}.jsonl', [
+                (k, t, a, b and {**b, 'pos': (b['pos'][0], b['pos'][1] + cm / 100)})
+                for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0), wobble=0.002 * (seed + 1))])
+        return directory
+
+    def test_one_outlying_reference_run_widens_no_tolerance_it_decides(self):
+        # four reference runs drawn 5 cm aside and one 40 cm: its spread alone would let a layer at 13 cm pass
+        run_cli([str(self.offsets('outlier', 5, 5, 5, 5, 40)), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        code, rows = self.check(self.offsets('far', 13, 13, 13, 13, 13))
+        self.assertEqual(code, 3, rows)
+        for metric in ('pos_p50_cm', 'pos_p95_cm'):
+            r = rows['clean', metric]
+            self.assertIsNone(r['ok'], metric)
+            self.assertRegex(r['why'], r'^one reference run, clean__60fps_s4, holds most of its spread', metric)
+        # a layer within the spread either way is judged: like the four runs, it passes on P50, and fails on the P95
+        # that the fifth run makes 40 cm
+        code, rows = self.check(self.offsets('near', 5, 5, 5, 5, 5))
+        self.assertEqual((rows['clean', 'pos_p50_cm']['ok'], rows['clean', 'pos_p95_cm']['ok']), (True, False))
+
+    def test_a_case_played_otherwise_than_the_reference_is_no_agreement(self):
+        for name, play in (('ref', 'reverse'), ('layer', 'zigzag'), ('same', 'reverse')):
+            directory = self.dir / name
+            directory.mkdir()
+            for seed in range(rm.MIN_RUNS):
+                write_recording(directory / f'clean__{play}_s{seed}.jsonl', trajectory(hitch=(0, 0), extrap=(0, 0)))
+        run_cli([str(self.dir / 'ref'), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        code, rows = self.check(self.dir / 'layer')
+        self.assertEqual((code, rows['clean', None]['why']), (3, 'the layer plays zigzag, the reference reverse'))
+        self.assertEqual(self.check(self.dir / 'same')[0], 0)
+
+    def test_runs_named_by_their_seed_alone_are_repeats(self):
+        directory = self.dir / 'seeds'
+        directory.mkdir()
+        for seed in range(rm.MIN_RUNS):
+            write_recording(directory / f'clean__s{seed}.jsonl', trajectory(hitch=(0, 0), extrap=(0, 0)))
+        self.assertEqual(run_cli([str(directory), '--write-reference', str(self.dir / 's.json'), '--sha', 'client=abc'])[0], 0)
 
     def test_a_matrixs_scenarios_are_no_repeats_of_one_case(self):
         # six scenarios of one condition, one of them drawn 300 ms later: as repeats of `clean` they passed
