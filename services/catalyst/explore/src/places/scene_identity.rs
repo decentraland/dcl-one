@@ -158,6 +158,8 @@ pub(super) async fn lock_carry(conn: &mut PgConnection, world: &str) -> Result<(
 /// enable carried with a newer rating therefore counts from the rating's time
 /// in the next carry. A field already decided for `identity` stays, however
 /// old, and so does its row's pair when it is newer.
+/// `$3` is unnested: as an `ANY` array a generic plan would compare every parcel
+/// with every parcel.
 async fn carry_moderation(
     conn: &mut PgConnection,
     world: &str,
@@ -171,7 +173,7 @@ async fn carry_moderation(
            SELECT x.parcel, p.updated_at AS retired_at, LEAST(m.updated_at, p.updated_at) AS decided_at, m.* \
            FROM explore.world_scene_place p CROSS JOIN LATERAL unnest(p.parcels) AS x(parcel) \
            JOIN explore.place_moderation m ON m.place_id = p.identity::text \
-           WHERE p.world_name = $2 AND NOT p.active AND x.parcel = ANY($3::text[])), \
+           WHERE p.world_name = $2 AND NOT p.active AND x.parcel IN (SELECT unnest($3::text[]))), \
          disable AS ( \
            SELECT * FROM (SELECT DISTINCT ON (parcel) * FROM held WHERE disabled IS NOT NULL \
                           ORDER BY parcel, COALESCE(disabled_at, decided_at) DESC, retired_at DESC, disabled DESC) last \
@@ -243,6 +245,10 @@ pub async fn retire_orphans(
 mod tests {
     use super::*;
     use sqlx::PgPool;
+
+    /// Between a decision, timed by this process, and a retirement, timed by the
+    /// database: the clocks of the two can be some milliseconds apart.
+    const CLOCKS: std::time::Duration = std::time::Duration::from_millis(50);
 
     /// A footprint overlaps an identity of its world when they share any
     /// parcel, wherever it sits in either array and however often it repeats;
@@ -625,6 +631,7 @@ mod tests {
                 let applied = apply_with(&pool, target, decision, &author, Context::default());
                 times.push(applied.await.unwrap().unwrap().at.naive_utc());
             }
+            tokio::time::sleep(CLOCKS).await;
             let mut conn = pool.acquire().await.unwrap();
             for round in 0..again {
                 let undeployed = retire_orphans(&mut conn, std::slice::from_ref(&world)).await;
@@ -730,8 +737,7 @@ mod tests {
             let world = format!("older{n}.dcl.eth");
             let parcels = ["0,0".to_owned()];
             let decide = async |scene: &str, decision: &Decision| {
-                // Decisions are kept to the millisecond.
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                tokio::time::sleep(CLOCKS).await;
                 apply_with(
                     &pool,
                     Target::Place(scene),
@@ -742,7 +748,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                tokio::time::sleep(CLOCKS).await;
             };
             let deploy = async |entity: &str| {
                 let mut conn = pool.acquire().await.unwrap();
