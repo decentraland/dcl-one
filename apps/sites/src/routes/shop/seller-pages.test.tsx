@@ -790,6 +790,7 @@ describe("My store", () => {
       fireEvent.click(await screen.findByTestId("creator-sale-end"));
       fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
       await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(await screen.findByTestId("creator-sale-end-error")).toHaveTextContent("Couldn’t end the discount. Please try again.");
       expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "end_sale", chainId: CHAIN.POLYGON, account: "web3" }));
       expect(wallet.sent).toHaveLength(0);
     });
