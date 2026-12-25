@@ -1776,6 +1776,44 @@ async fn a_remote_listed_entity_is_hidden_from_the_reads() {
     unseed(&pool, tag).await;
 }
 
+/// A history page is kept under what the route read from the query.
+#[tokio::test]
+async fn a_history_page_is_kept_once_however_its_query_is_written() {
+    require_test_db!(Some(node) = TestNode::with_db("historykey").await);
+    let memo = &node.state.deployments_cache;
+    for route in ["deployments", "pointer-changes"] {
+        memo.clear();
+        let mut bodies = Vec::new();
+        for query in [
+            "entityType=scene&limit=1&from=5",
+            "from=5&limit=1&entityType=scene",
+            "entityType[0]=scene&limit=1&from=5&other=1",
+            "entityType=scene&limit=1&from=5&other=2",
+        ] {
+            let (status, body) =
+                get_json(node.router(), &format!("/content/{route}?{query}")).await;
+            assert_eq!(status, StatusCode::OK, "{route} {query}: {body}");
+            bodies.push(body);
+        }
+        assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]), "{route}");
+        assert_eq!(memo.len(), 1, "{route}");
+        assert!(memo.bytes() > 2 * bodies[0].to_string().len(), "{route}");
+        for (query, kept) in [
+            ("entityType=scene&limit=2&from=5", 2),
+            ("entityType=profile&limit=1&from=5", 3),
+        ] {
+            get_json(node.router(), &format!("/content/{route}?{query}")).await;
+            assert_eq!(memo.len(), kept, "{route} {query}");
+        }
+        let refused = format!("/content/{route}?entityType=scene&sortingField=bad");
+        assert_eq!(
+            get_json(node.router(), &refused).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(memo.len(), 3, "{route}");
+    }
+}
+
 /// An entity id imported from the old content server's denylist file is
 /// hidden from the active-entity, `/pointer-changes` and `/deployments`
 /// reads once the projection loads the table (boot, or the reload job).

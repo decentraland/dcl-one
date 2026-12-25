@@ -3014,10 +3014,8 @@ grace or cut at the bound. `xact_start` is visible only for sessions of the
 reading role, or to a role with `pg_read_all_stats`; every writer runs as the
 pool's role. The horizon read is one scan of `pg_stat_activity` and
 `pg_locks` per page request, which the 5 s deployments memo shares across
-identical polls. Deployments and pointer changes take the same parameter
-prefix as the parser. The cache key keeps repeated values in request order
-and preserves the full order for encoded or indexed names that may alias.
-This keeps a malformed query from sharing a result with a valid query.
+identical polls. Both routes parse the query first and key the memo by the
+options they read from it.
 
 The anonymous Registry `GET /denylist` feed reads `content.denylist` through the
 existing content pool: `id`, `added_by` and `added_at`, ordered newest first.
