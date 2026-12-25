@@ -42,13 +42,21 @@ use std::sync::{Arc, LazyLock};
 use bevy::math::Vec3;
 use comms::link_sim::{Net, Stall};
 
-use super::source::{Held, Key, Moved, Scenario, Track};
-use crate::link_cases::{self, Case, Reference, Step, SCENARIOS};
+use super::source::{Held, Key, Moved, Scenario, Track, SOURCE_FRAME};
+use crate::link_cases::{self, Case, HoldHop, Reference, Step, SCENARIOS};
 
 /// The key that toggles the walk, as the live drivers tap it.
 const WALK_TOGGLE: &str = "ControlLeft";
 /// The key that jumps, on the ground and once in the air, and then opens the glider while held.
 const JUMP: &str = "Space";
+
+/// How much earlier than its hold step a case's hold starts, milliseconds: a frame. The live relay
+/// starts the hold of a step a second into a jog 996 ms after the jog's first input reaches it,
+/// where a live client sends that input on its first frame after the key goes down. The rig's
+/// client sends a start a frame ahead of its key ([`Scenario::rendered`]: the movement scene names
+/// the start's blend a frame before the player moves), so at the step itself the hold would start
+/// 1014 ms after that input, a frame later than live.
+const HOLD_LEAD_MS: f64 = SOURCE_FRAME * 1000.0;
 
 /// A key script expanded: the keys held over each stretch, each mark's start and the hold step's,
 /// milliseconds from the script's start.
@@ -241,7 +249,7 @@ pub(super) fn scenario(
     if case._start.is_some() {
         return Err("it starts at a place of its own, and the rig's ground is flat".into());
     }
-    let net = case.net_live(reference)?;
+    let mut net = case.net_live(reference)?;
     let mut timeline = timeline(script)?;
     if case.hold.is_some() {
         if timeline.hold.is_none() {
@@ -251,6 +259,15 @@ pub(super) fn scenario(
             ));
         }
         timeline.stand(link_cases::spec()._after_hold_ms);
+        if let Some(hold) = &case.hold {
+            let held = match hold.hop {
+                HoldHop::Up => net.sender_pulse.as_mut().and_then(|up| up.stall.as_mut()),
+                HoldHop::Down => net.observer_stall.as_mut(),
+            };
+            if let Some(stall) = held {
+                stall.at_ms -= HOLD_LEAD_MS;
+            }
+        }
     }
     let scenario = match track {
         Some(track) => Scenario::keys(GENESIS, timeline.held).on_track(track),
@@ -293,9 +310,9 @@ mod tests {
         dump,
         metrics::measure,
         rig::{run, Frames, Recording, Sample, SOURCE_WALLET},
-        source::SOURCE_FRAME,
     };
     use crate::self_replica::server::Tier;
+    use comms::link_sim::{HostPath, TRUNCATION_STD};
 
     fn local() -> &'static Reference {
         link_cases::reference("local").unwrap()
@@ -429,8 +446,8 @@ mod tests {
         assert!(source_speed(&scenario, at("end") + 2.9).0 < 0.01);
     }
 
-    /// The hold step of `j4p` falls where the link model stalls a pause case's uplink, and the
-    /// script that needs an observer at a distance is left out with the reason.
+    /// A pause case's uplink stalls a frame before the hold step of `j4p` ([`HOLD_LEAD_MS`]), and
+    /// the script that needs an observer at a distance is left out with the reason.
     #[test]
     fn a_hold_falls_where_the_case_stalls_the_hop() {
         let j4p = timeline("j4p").unwrap();
@@ -442,7 +459,12 @@ mod tests {
         {
             let (_, net) = scenario(case, None, local()).unwrap();
             let stall = net.sender_hop().stall.unwrap();
-            assert_eq!(stall.at_ms, j4p.hold.unwrap(), "{}", case.name);
+            assert_eq!(
+                stall.at_ms,
+                j4p.hold.unwrap() - HOLD_LEAD_MS,
+                "{}",
+                case.name
+            );
             assert_eq!(stall.ms, case.hold.as_ref().unwrap().ms);
             assert_eq!(stall.every_ms, None, "{}", case.name);
         }
@@ -631,6 +653,46 @@ mod tests {
         );
     }
 
+    /// How long after the first input of the jog reaches it the live relay starts the hold of
+    /// `pause-1.0`, a second into that jog, milliseconds: 996.4 in the mean of the 84 holds of 1 s
+    /// of the live sessions' relay logs, 10 ms in the standard deviation.
+    const LIVE_HOLD_AFTER_FIRST_SEND_MS: f64 = 996.4;
+
+    /// A pause case's hold starts as long after the jog's first send reaches the sender's hop as
+    /// the live relay's: over ten seeds, in the mean, within 5 ms of
+    /// [`LIVE_HOLD_AFTER_FIRST_SEND_MS`], the send taken at the time the observer draws its state
+    /// at and the browser's send path at its mean ([`HostPath::BROWSER`]). At the hold step itself
+    /// the hold starts 1014 ms after it, a frame later than live.
+    #[test]
+    fn a_hold_starts_after_the_first_send_of_the_jog_as_the_live_relays() {
+        let case = link_cases::find("pause-1.0").unwrap();
+        let j4p = timeline("j4p").unwrap();
+        let press = j4p.marks.iter().find(|(mark, _)| mark == "jog").unwrap().1 / 1000.0;
+        let path = HostPath::BROWSER;
+        let browser = TRUNCATION_STD * path.jitter_ms
+            + path.tail.map_or(0.0, |tail| tail.share * tail.mean_ms);
+        let after: Vec<f64> = (1..=10)
+            .map(|seed| {
+                let (_, net, recording, _) = spec_run_of(case, seed);
+                let hold = net.sender_hop().stall.unwrap().at_ms;
+                // the sends of the start go out from a frame before the press on
+                let first = recording
+                    .observer
+                    .iter()
+                    .filter_map(|sample| sample.pair)
+                    .flat_map(|pair| [pair.from, pair.to])
+                    .filter(|&sent| sent > press - 2.0 * SOURCE_FRAME)
+                    .fold(f64::INFINITY, f64::min);
+                hold - 1000.0 * first - browser
+            })
+            .collect();
+        let mean = after.iter().sum::<f64>() / after.len() as f64;
+        assert!(
+            (mean - LIVE_HOLD_AFTER_FIRST_SEND_MS).abs() <= 5.0,
+            "{mean:.1} ms, live {LIVE_HOLD_AFTER_FIRST_SEND_MS} ms: {after:.1?}"
+        );
+    }
+
     /// The case of the spec run's fixture (`tooling/tests/test_bevy_rig_dump.py`): the shortest
     /// key script, with a hold on the sender's uplink.
     const FIXTURE_CASE: &str = "pause-1.0";
@@ -651,7 +713,7 @@ mod tests {
         let stall = net.sender_hop().stall.unwrap();
         assert_eq!(
             (stall.at_ms, stall.ms, stall.every_ms),
-            (3500.0, 1000.0, None)
+            (3500.0 - HOLD_LEAD_MS, 1000.0, None)
         );
         // the script's 7.2 s, and the stand the live runner records after a hold
         assert!((scenario.duration - 16.2).abs() < 1e-9);
