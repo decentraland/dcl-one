@@ -332,6 +332,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::link_sim::{HostPath, TRUNCATION_STD};
     use crate::replication_sim::{
         cells::report,
         current::CurrentReceiver,
@@ -742,6 +743,29 @@ mod tests {
         }
     }
 
+    /// A tap and a key pressed at the same moment take effect on the same frame of the client's
+    /// own clock, as the live driver sends them both before that frame: `turn-into-jump` turns
+    /// east as it jumps, in every run, and never leaves the ground still jogging north.
+    #[test]
+    fn a_turn_into_a_jump_turns_as_it_takes_off_on_every_clock() {
+        let source = scenario(link_cases::find("turn-into-jump").unwrap(), None, local())
+            .unwrap()
+            .0;
+        for seed in 1..=20 {
+            let clocked = crate::replication_sim::rig::on_live_clock(&source, seed).clocked;
+            let take_off = clocked
+                .windows(2)
+                .find(|pair| pair[0].grounded && !pair[1].grounded)
+                .map(|pair| &pair[1])
+                .expect("a take-off");
+            // the north key is up, so the scene has stopped that axis
+            assert!(
+                take_off.vel.z.abs() < 0.01 && take_off.vel.x > 0.0,
+                "seed {seed}: {take_off:?}"
+            );
+        }
+    }
+
     /// The source climbs the scene's steps and slopes, crosses its ridges, stops at its wall and
     /// falls off its ledge, as the live clients' players do on the same scripts.
     #[test]
@@ -895,6 +919,48 @@ mod tests {
         );
     }
 
+    /// How long after the first input of the jog reaches it the live relay starts the hold of
+    /// `pause-1.0`, a second into that jog, milliseconds: 996.4 in the mean of the 84 holds of 1 s
+    /// of the live sessions' relay logs, 10 ms in the standard deviation.
+    const LIVE_HOLD_AFTER_FIRST_SEND_MS: f64 = 996.4;
+
+    /// A pause case's hold, at its step, starts as long after the jog's first send reaches the
+    /// sender's hop as the live relay's: over ten seeds, in the mean, within 5 ms of
+    /// [`LIVE_HOLD_AFTER_FIRST_SEND_MS`], the send taken at the time the observer draws its state
+    /// at and the browser's send path at its mean ([`HostPath::BROWSER`]): 1000 ms on these seeds.
+    /// The client's frames meet the key at a moment of their own in each run and step the player
+    /// by whole frames ([`Scenario::on_clock`]), so its start goes out up to a frame before the
+    /// key. A hold a frame before its step would start 984 ms after that send.
+    #[test]
+    fn a_hold_starts_after_the_first_send_of_the_jog_as_the_live_relays() {
+        let case = link_cases::find("pause-1.0").unwrap();
+        let j4p = timeline("j4p").unwrap();
+        let press = j4p.marks.iter().find(|(mark, _)| mark == "jog").unwrap().1 / 1000.0;
+        let path = HostPath::BROWSER;
+        let browser = TRUNCATION_STD * path.jitter_ms
+            + path.tail.map_or(0.0, |tail| tail.share * tail.mean_ms);
+        let after: Vec<f64> = (1..=10)
+            .map(|seed| {
+                let (_, net, recording, _) = spec_run_of(case, seed);
+                let hold = net.sender_hop().stall.unwrap().at_ms;
+                // the sends of the start go out from a frame before the press on
+                let first = recording
+                    .observer
+                    .iter()
+                    .filter_map(|sample| sample.pair)
+                    .flat_map(|pair| [pair.from, pair.to])
+                    .filter(|&sent| sent > press - 2.0 * SOURCE_FRAME)
+                    .fold(f64::INFINITY, f64::min);
+                hold - 1000.0 * first - browser
+            })
+            .collect();
+        let mean = after.iter().sum::<f64>() / after.len() as f64;
+        assert!(
+            (mean - LIVE_HOLD_AFTER_FIRST_SEND_MS).abs() <= 5.0,
+            "{mean:.1} ms, live {LIVE_HOLD_AFTER_FIRST_SEND_MS} ms: {after:.1?}"
+        );
+    }
+
     /// The case of the spec run's fixture (`tooling/tests/test_bevy_rig_dump.py`): the shortest
     /// key script, with a hold on the sender's uplink.
     const FIXTURE_CASE: &str = "pause-1.0";
@@ -932,6 +998,19 @@ mod tests {
         assert!(travelled > 25.0, "{travelled} m");
         let footer: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
         assert_eq!(footer["frames"], lines.len() - 2);
+        // one line for each instant: a reader may divide by the time step
+        let times: Vec<f64> = lines[1..lines.len() - 1]
+            .iter()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).unwrap()["t"]
+                    .as_f64()
+                    .unwrap()
+            })
+            .collect();
+        assert!(
+            times.windows(2).all(|pair| pair[1] > pair[0]),
+            "the frames' times increase"
+        );
     }
 
     /// A play with a hold runs on past its script for as long as the live runner records one, its
@@ -1017,9 +1096,9 @@ mod tests {
     /// further. Its receipts also lead the clock its playback reads, by 12 ms (the live
     /// client's, 11.9 ms at the median), so its playhead plays that much further behind each
     /// state it reads. Over ten seeds the rig's web client keeps a margin of 140 ms or more at
-    /// the median before each hole (150 ms on these seeds, the live client's 154 ms; it falls below
+    /// the median before each hole (147 ms on these seeds, the live client's 154 ms; it falls below
     /// 140 ms with its receipts on its playback's clock or stamped at their arrival), and no hole
-    /// outlasts the stall by an observer's frame (217 and 267 ms at the median and the 90th
+    /// outlasts the stall by an observer's frame (217 and 268 ms at the median and the 90th
     /// percentile): a stall that starts as the newest state runs out leaves a hole of its length
     /// and the frame that draws the state that ends it.
     #[test]
@@ -1588,6 +1667,7 @@ mod tests {
         let asked: Option<u64> = std::env::var("REPLICATION_SIM_SEEDS")
             .ok()
             .map(|s| s.parse().expect("REPLICATION_SIM_SEEDS is a count"));
+        assert_ne!(asked, Some(0), "REPLICATION_SIM_SEEDS: no seed to run");
         let only = env_list("REPLICATION_SIM_CASES");
         for name in only.iter().flatten() {
             assert!(
@@ -1598,6 +1678,12 @@ mod tests {
         let script = std::env::var("REPLICATION_SIM_SCRIPT")
             .ok()
             .filter(|s| !s.is_empty());
+        if let Some(script) = &script {
+            assert!(
+                script == GENESIS || link_cases::spec().scripts.contains_key(script),
+                "REPLICATION_SIM_SCRIPT: `{script}` is no key script of cases.json"
+            );
+        }
         let reference = std::env::var("REPLICATION_SIM_REFERENCE")
             .ok()
             .filter(|s| !s.is_empty());

@@ -72,6 +72,11 @@ test('a case the self replica cannot run is refused before a browser opens', () 
     assert.equal(refusal('--profiles', profile, '--scenarios', 'jump-running'), undefined, profile)
   }
   assert.equal(refusal('--profiles', 'n9', '--scenarios', 'jump-standing'), undefined)
+  // the page reads a Pulse server as host:port and drops any other, so the run would go elsewhere
+  for (const server of ['https://127.0.0.1:7743', '127.0.0.1:7743/', 'user@127.0.0.1:7743', '127.0.0.1', '127.0.0.1:77433', '::1:7743']) {
+    assert.match(refusal('--pulse', server) ?? '', /--pulse takes host:port/, server)
+  }
+  for (const server of ['127.0.0.1:7743', '[::1]:7743', 'pulse.example.com:443']) assert.equal(refusal('--pulse', server), undefined, server)
 })
 
 /** The commands a cell sends, from a console that answers as the engine does, on a clock with no waits. */
@@ -149,6 +154,9 @@ test('the launch gate is answered for the values of --pulse and --cert and no ot
   await assert.rejects(gateAnswers([server, cert, ['baseDomain', 'example.com']], ...flags), /refused.*baseDomain = example\.com/)
   await assert.rejects(gateAnswers([['pulseServer', 'example.com:1']], ...flags), /refused.*pulseServer = example\.com:1/)
   await assert.rejects(gateAnswers([], ...flags), /refused/)
+  // the page shows the server as it parsed it
+  assert.deepEqual(await gateAnswers([server, cert], '--pulse', '127.0.0.1:07743', '--cert', 'ab12'), through)
+  assert.deepEqual(await gateAnswers([['pulseServer', '[::1]:7743']], '--pulse', '[0:0:0:0:0:0:0:1]:7743'), through)
 })
 
 test('the replica is served at the tier of its case', async (t) => {

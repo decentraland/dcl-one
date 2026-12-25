@@ -247,7 +247,8 @@ pub(crate) struct Stall {
     pub spread_ms: f64,
 }
 
-/// A hop blocked once for `ms` from the script's `hold` step, then released at once.
+/// A hop blocked once for `ms` from the script's `hold` step, then released: what it held leaves
+/// one behind the other ([`crate::link_sim::STALL_DRAIN_MS`]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Hold {
