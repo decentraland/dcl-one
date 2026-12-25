@@ -69,7 +69,7 @@ source and network. Check which consumers are enabled before inferring impact.
   requiring freshness can refuse the publication once it exceeds 30 minutes.
   LAND warns after 330 seconds, the scene reward role limit. Public LAND
   reads allow 10 minutes and general rights allow 30. The warning keeps
-  the last observed age across missed scrapes. Each successful observation of a renewal,
+  the last observed age across missed scrapes. Observing a renewal,
   withdrawal or exclusion clears it immediately. With one evaluation per
   minute, it expires on the sixth consecutive missing evaluation, when
   `CatalystIndexMetricsMissing` can warn about a failed target.
@@ -88,8 +88,9 @@ source and network. Check which consumers are enabled before inferring impact.
   since it became eligible. This record survives changes in lag, loss of
   the head comparison and missed scrapes for less than five minutes. An
   explicit stop, quarantine, missing cursor row or incomplete history
-  clears it immediately. After a missed scrape, confirmation starts again
-  when the target returns. A new target or a gap in evaluation history
+  clears it immediately. A short scrape gap retains the first
+  withdrawal time but restarts the two minutes of evaluations on return.
+  A new target or a gap in evaluation history
   can leave the prior publication unknown. In that case the first-load
   rule, `CatalystIndexUnpublished`, warns after 30 minutes near the chain
   head without a publication. Check lag and source alerts during catch-up.
