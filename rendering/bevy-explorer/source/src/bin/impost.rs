@@ -30,7 +30,7 @@ use common::{
 use dcl_deno_ipc::init_capture_runtime;
 use imposters::{
     bake_scene::ImposterBakeList,
-    imposter_spec::{zip_path, Archive, BAKE_VERSION},
+    imposter_spec::{zip_path, Archive, BAKE_VERSION, REALM_UNAVAILABLE_EXIT, STALE_KEY_EXIT},
     render::{RetryImposter, SceneImposter},
     DclImposterPlugin,
 };
@@ -96,9 +96,6 @@ const DISABLED_SERVICES: [(Service, &str); 11] = [
     (Service::SocialRpc, "ws://127.0.0.1:9"),
     (Service::PulseServer, "127.0.0.1:9"),
 ];
-
-/// The exit code of a run whose `--expect-key` this build or the realm's scenes no longer give.
-const STALE_KEY_EXIT: u8 = 3;
 
 #[derive(Resource, Clone, Debug, PartialEq)]
 struct ExpectedKey(Archive);
@@ -254,7 +251,8 @@ struct ExpectedArchive(Option<PathBuf>);
 
 /// Whether every scene of the realm is known, so the keys are final.
 fn resolved(realm: &CurrentRealm, pointers: &ScenePointers) -> bool {
-    !realm.address.is_empty()
+    realm.connected
+        && !realm.address.is_empty()
         && (pointers.bake_clip_is_empty()
             || pointers.min().cmple(pointers.max()).all() && pointers.is_full())
 }
@@ -284,11 +282,27 @@ fn exit_when_stale(
     }
 }
 
+#[derive(Default)]
+struct Downloads {
+    remaining: usize,
+    wait: scene_runner::capture_assets::AssetWait,
+}
+
+impl Downloads {
+    fn stalled(&mut self, remaining: usize) -> bool {
+        if remaining < self.remaining {
+            self.wait = default();
+        }
+        self.remaining = remaining;
+        self.wait.is_over()
+    }
+}
+
 /// Exit once no tile is missing, or on an error that stops the realm loading.
 fn exit_when_done(
     missing: Query<&SceneImposter, (Without<RetryImposter>, Without<Children>)>,
-    retrying: Query<&SceneImposter, (With<RetryImposter>, Without<Children>)>,
-    mut downloads: Local<scene_runner::capture_assets::AssetWait>,
+    retrying: Query<&SceneImposter, With<RetryImposter>>,
+    mut downloads: Local<Downloads>,
     realm: Res<CurrentRealm>,
     mut pointers: ResMut<ScenePointers>,
     expected: Res<ExpectedArchive>,
@@ -307,6 +321,14 @@ fn exit_when_done(
         return;
     }
 
+    // The first failed realm read publishes its address disconnected.
+    // Before that read finishes the address is empty.
+    if !realm.address.is_empty() && !realm.connected {
+        error!("could not load the bake realm");
+        exit.write(AppExit::from_code(REALM_UNAVAILABLE_EXIT));
+        return;
+    }
+
     // A run asked for one archive is done once it is written and nothing is being baked; until
     // then the bake goes on, however the tiles look meanwhile. In a manual run a tile without
     // scenes is ready with nothing to draw, so it never gains children.
@@ -320,16 +342,19 @@ fn exit_when_done(
                     .any(|tile| pointers.crc(tile.parcel, tile.level) != Some(0))
         }
     };
-    // A childless retry can still be fetching a remote spec. Once the
-    // baker is otherwise idle, give those downloads the usual asset limit.
-    if !waiting
-        && expected.0.is_none()
-        && retrying
+    // A substitute mesh can be visible while the requested tile is downloading.
+    // Count only the nonempty tiles and renew the deadline on progress.
+    let remaining = if !waiting && expected.0.is_none() {
+        retrying
             .iter()
-            .any(|tile| pointers.crc(tile.parcel, tile.level) != Some(0))
-    {
+            .filter(|tile| pointers.crc(tile.parcel, tile.level) != Some(0))
+            .count()
+    } else {
+        0
+    };
+    if remaining != 0 {
         *done_frames = 0;
-        if downloads.is_over() {
+        if downloads.stalled(remaining) {
             error!("timed out waiting for imposter downloads");
             exit.write(AppExit::error());
         }
@@ -354,6 +379,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_finished_download_renews_the_deadline() {
+        use scene_runner::capture_assets::{AssetWait, SCENE_ASSET_TIMEOUT};
+        let expired =
+            || AssetWait::since(bevy::platform::time::Instant::now() - SCENE_ASSET_TIMEOUT);
+        let mut downloads = Downloads {
+            remaining: 2,
+            wait: expired(),
+        };
+        assert!(downloads.stalled(2));
+        assert!(!downloads.stalled(1));
+        downloads.wait = expired();
+        assert!(downloads.stalled(1));
+    }
+
+    #[test]
+    fn a_failed_realm_ends_the_bake_after_boot() {
+        let mut app = App::new();
+        app.add_event::<AppExit>()
+            .add_event::<AppError>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<CurrentRealm>()
+            .insert_resource(ExpectedArchive(Some("pending.zip".into())))
+            .init_resource::<ImposterBakeList>()
+            .add_systems(Update, exit_when_done);
+        app.update();
+        assert_eq!(app.should_exit(), None);
+        app.world_mut().resource_mut::<CurrentRealm>().address = "unreachable".into();
+        app.update();
+        assert_eq!(
+            app.should_exit(),
+            Some(AppExit::from_code(REALM_UNAVAILABLE_EXIT))
+        );
+    }
+
+    #[test]
     fn manual_bake_does_not_finish_while_the_spec_downloads() {
         let mut pointers = ScenePointers::default();
         pointers.set_realm(IVec2::ZERO, IVec2::ZERO);
@@ -370,30 +430,31 @@ mod tests {
             .insert_resource(pointers)
             .insert_resource(CurrentRealm {
                 address: "test".into(),
+                connected: true,
                 ..default()
             })
             .insert_resource(ExpectedArchive(None))
             .init_resource::<ImposterBakeList>()
             .add_systems(Update, exit_when_done);
-        let tile = app
-            .world_mut()
-            .spawn((
-                SceneImposter {
-                    parcel: IVec2::ZERO,
-                    level: 0,
-                    as_ingredient: false,
-                },
-                RetryImposter::default(),
-            ))
-            .id();
+        let tile = SceneImposter {
+            parcel: IVec2::ZERO,
+            level: 0,
+            as_ingredient: false,
+        };
+        let tile = app.world_mut().spawn((tile, tile.retry())).id();
         for _ in 0..12 {
             app.update();
             assert_eq!(app.should_exit(), None);
         }
+        // A larger mip can supply a temporary mesh before our own tile arrives.
         app.world_mut()
             .entity_mut(tile)
-            .remove::<RetryImposter>()
             .with_child(Transform::default());
+        for _ in 0..12 {
+            app.update();
+            assert_eq!(app.should_exit(), None);
+        }
+        app.world_mut().entity_mut(tile).remove::<RetryImposter>();
         for _ in 0..10 {
             app.update();
         }
@@ -429,7 +490,11 @@ mod tests {
         app.update();
         assert_eq!(app.should_exit(), None);
 
-        app.world_mut().resource_mut::<CurrentRealm>().address = "https://realm.test".to_owned();
+        app.world_mut().insert_resource(CurrentRealm {
+            address: "https://realm.test".to_owned(),
+            connected: true,
+            ..default()
+        });
         app.update();
         assert_eq!(app.should_exit(), None, "its bounds are not known yet");
 

@@ -16,6 +16,8 @@ pub(crate) struct Realm {
     pub(crate) scenes: Vec<(&'static str, Vec<&'static str>)>,
     /// Whether it has `GET /entities/active/scenes`.
     pub(crate) lists: bool,
+    /// A content server without a complete scene index can still answer by pointer.
+    pub(crate) list_unavailable: bool,
     /// What its `GET /scenes` answers, when it has the route.
     pub(crate) world: Option<Value>,
     /// What it answers for an entity's file in place of it.
@@ -59,6 +61,10 @@ pub(crate) async fn serve(realm: Realm) -> (String, Shared) {
     };
     let list = |State(realm): State<Shared>, headers: HeaderMap| async move {
         let mut realm = realm.lock();
+        if realm.list_unavailable {
+            realm.asked.push("unavailable".into());
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         if !realm.lists {
             return StatusCode::NOT_FOUND.into_response();
         }
@@ -169,6 +175,20 @@ async fn a_content_server_that_lists_its_scenes_is_asked_once() {
     .await;
     gives_the_keys_of_its_scenes(&address).await;
     assert_eq!(realm.lock().asked, ["about", "list"]);
+}
+
+#[tokio::test]
+async fn an_unavailable_scene_index_falls_back_to_pointers() {
+    let (address, realm) = serve(Realm {
+        scenes: scenes(),
+        list_unavailable: true,
+        ..Default::default()
+    })
+    .await;
+    gives_the_keys_of_its_scenes(&address).await;
+    let realm = realm.lock();
+    assert!(realm.asked.contains(&"unavailable".into()));
+    assert!(realm.asked.iter().any(|ask| ask.starts_with("active ")));
 }
 
 #[tokio::test]

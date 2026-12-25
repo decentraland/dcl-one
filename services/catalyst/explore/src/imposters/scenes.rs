@@ -371,7 +371,9 @@ impl RealmScenes {
         }
         if matches!(
             response.status(),
-            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            StatusCode::NOT_FOUND
+                | StatusCode::METHOD_NOT_ALLOWED
+                | StatusCode::SERVICE_UNAVAILABLE
         ) {
             return Ok(None);
         }

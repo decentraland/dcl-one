@@ -11,6 +11,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// The baker's requested key or version no longer matches. Keep these codes
+/// clear of low exit statuses used by the renderer's display wrapper.
+pub const STALE_KEY_EXIT: u8 = 40;
+/// The baker could not load its realm at startup.
+pub const REALM_UNAVAILABLE_EXIT: u8 = 41;
+
 /// The key of a scene's own (level 0) imposters: the digest of its entity id. Never 0, which means
 /// "no scene".
 pub fn scene_key(entity_id: &str) -> u128 {

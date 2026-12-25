@@ -1920,8 +1920,11 @@ Invariants:
   process writes them (see "File publication ledger workload").
 - **Outcomes.** A claimed archive already published (a bake of a tile above
   made it) is not baked: the row rests with no rest and its `failures`
-  unchanged. A renderer that finds the realm's scenes give the tile another
-  key than the one asked, or that writes another version (`impost` exit 3),
+  unchanged. If the renderer cannot load the realm at startup (`impost`
+  exit 41), the worker releases the row for another try in 60 seconds without
+  counting a failure, just as when the realm readiness check fails.
+  A renderer that finds the realm's scenes give the tile another
+  key than the one asked, or that writes another version (`impost` exit 40),
   bakes nothing. That archive key rests for the realm retry interval (60 seconds)
   with its `failures` unchanged. A new deployment's key can queue immediately. This
   limits repeated requests for the stale key if the node and the renderer

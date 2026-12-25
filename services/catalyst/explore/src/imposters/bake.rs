@@ -8,8 +8,9 @@
 //! A bake is asked for one archive, `v{version}/{level}/{x},{y}.{key}.zip`:
 //! the renderer is told that key (`--expect-key`) and exits with
 //! [`STALE_KEY_EXIT`], baking nothing, when the realm's scenes give the tile
-//! another key or it writes another version; the tile is
-//! then neither counted nor rested. A bake whose archive is already stored is not run. With
+//! another key or it writes another version. That key rests for the realm
+//! retry interval (60 seconds) without counting a failure. Another key can
+//! queue immediately. A bake whose archive is already stored is not run. With
 //! `PUBLIC_URL` set the renderer downloads the tiles this node already holds
 //! from its `/bvimposters` (`--imposter-source`) and bakes only the missing
 //! ones; without it, it bakes every tile under the one asked for.
@@ -65,8 +66,9 @@
 //! archive that was not there. A bake starts only once the realm
 //! answers `/about` with 200 (a bootstrapping node answers 503, and the
 //! renderer then never loads a scene); until then the tile is dropped
-//! without counting against it, and the next miss asks again. The
-//! renderer's output is drained into bounded memory tails; a failed bake
+//! without counting against it, and the next miss asks again. The same
+//! applies if the renderer itself cannot load the realm at boot.
+//! The renderer's output is drained into bounded memory tails; a failed bake
 //! carries those tails.
 
 use std::io::Write;
@@ -76,6 +78,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow};
+use dcl_imposter_tiles::{REALM_UNAVAILABLE_EXIT, STALE_KEY_EXIT};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -92,9 +95,6 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1800);
 /// key of its tile, as a redeployed scene gives it, is not held back.
 pub(crate) const BAKE_COOLDOWN: Duration = Duration::from_secs(600);
 const MAX_RECENT_BAKES: usize = 10_000;
-/// `impost`'s exit code when the realm's scenes give the tile another key than
-/// the one asked for, or it writes another version.
-pub const STALE_KEY_EXIT: i32 = 3;
 /// How long past the bake timeout a held marker stays its holder's: the realm
 /// check, the harvest and the eviction pass run outside the timeout.
 pub(crate) const HOLD_GRACE: Duration = Duration::from_secs(300);
@@ -196,6 +196,18 @@ impl std::fmt::Display for StaleKey {
 }
 
 impl std::error::Error for StaleKey {}
+
+/// The preflight succeeded but the renderer could not load the realm.
+#[derive(Debug)]
+pub(crate) struct RealmUnavailable;
+
+impl std::fmt::Display for RealmUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the renderer could not load the realm")
+    }
+}
+
+impl std::error::Error for RealmUnavailable {}
 
 /// A bake whose zips were all good but none could be published: the
 /// publications failed, not the tile, so it is not quarantined.
@@ -873,6 +885,9 @@ impl BakeQueue {
                         self.requeue(&archive, &wanted, &claim);
                         return;
                     }
+                    Err(e) if e.is::<RealmUnavailable>() => {
+                        tracing::info!(tile = %tile.label(), "bake deferred, renderer could not load realm");
+                    }
                     Err(e) if e.is::<StaleKey>() => {
                         tracing::info!(archive = %archive.rel(), "bake skipped, the realm's scenes give the tile another key");
                         self.rest_archive(archive, super::bake_rows::REALM_RETRY);
@@ -1068,7 +1083,11 @@ pub async fn run_bake(
     };
     let failure = match output {
         Ok(Ok(output)) if output.status.success() => None,
-        Ok(Ok(output)) if output.status.code() == Some(STALE_KEY_EXIT) => {
+        Ok(Ok(output)) if output.status.code() == Some(i32::from(REALM_UNAVAILABLE_EXIT)) => {
+            staging.discard().await;
+            return Err(RealmUnavailable.into());
+        }
+        Ok(Ok(output)) if output.status.code() == Some(i32::from(STALE_KEY_EXIT)) => {
             staging.discard().await;
             return Err(StaleKey.into());
         }
@@ -1948,7 +1967,11 @@ mod tests {
             crate::publication::MemoryLedger::shared(),
         )
         .unwrap();
-        let cfg = test_cfg(&write_script(&dir.0, "stale.sh", "exit 3"));
+        let cfg = test_cfg(&write_script(
+            &dir.0,
+            "stale.sh",
+            &format!("exit {STALE_KEY_EXIT}"),
+        ));
         let target = BakeTarget::shared(dir.0.join("bakes"), published);
         let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
         policy.poll = Duration::from_millis(20);
@@ -3010,6 +3033,55 @@ exit 1"#,
         let (pending, inflight) = queue.snapshot();
         assert_eq!(pending, vec![a]);
         assert_eq!(inflight, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stale_file_bake_rests_only_its_key_for_the_realm_delay() {
+        let dir = tempdir("bake-file-stale");
+        let realm = ready_realm().await;
+        let quarantine = Arc::new(Quarantine::load(dir.0.join("quarantine.json"), 1, 86400));
+        let cfg = test_cfg(&write_script(
+            &dir.0,
+            "stale.sh",
+            &format!("exit {STALE_KEY_EXIT}"),
+        ));
+        let queue = BakeQueue::new(cfg, BakeTarget::legacy(store(&dir)), quarantine.clone());
+        let tile = asked(TileKey::new(0, 2, 4).unwrap());
+        assert!(queue.enqueue(tile, &realm));
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(queue.clone().worker(cancel.clone()));
+        assert!(crate::shared::test_wait::until(async || queue.recently_baked(&tile)).await);
+        cancel.cancel();
+        worker.await.unwrap();
+
+        let until = queue.recent.lock()[&tile];
+        assert!(
+            until.saturating_duration_since(std::time::Instant::now())
+                <= crate::imposters::bake_rows::REALM_RETRY
+        );
+        assert!(!quarantine.is_quarantined(&tile));
+        assert!(!queue.enqueue(tile, &realm));
+        assert!(queue.enqueue(ImposterKey { key: k(2), ..tile }, &realm));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn renderer_realm_failure_is_distinct_from_a_display_wrapper_failure() {
+        let dir = tempdir("bake-realm-failure");
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        let target = BakeTarget::legacy(store(&dir));
+        for code in [REALM_UNAVAILABLE_EXIT, 3] {
+            let cfg = test_cfg(&write_script(&dir.0, "failed.sh", &format!("exit {code}")));
+            let error = run_bake_tile(&cfg, &target, tile, &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert!(!error.is::<StaleKey>());
+            assert_eq!(
+                error.is::<RealmUnavailable>(),
+                code == REALM_UNAVAILABLE_EXIT
+            );
+        }
     }
 
     #[tokio::test]

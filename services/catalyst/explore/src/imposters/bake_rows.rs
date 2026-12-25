@@ -1096,6 +1096,10 @@ impl RowBakes {
                         }
                     }
                     Err(e) if e.is::<bake::Cancelled>() => End::Release(Duration::ZERO),
+                    Err(e) if e.is::<bake::RealmUnavailable>() => {
+                        tracing::info!(tile = %tile.label(), "bake deferred, renderer could not load realm");
+                        End::Release(self.policy.realm_retry)
+                    }
                     // A redeployment changes the key. Rest only the stale key in case
                     // the node and renderer still disagree on the realm's scenes.
                     Err(e) if e.is::<StaleKey>() => {
