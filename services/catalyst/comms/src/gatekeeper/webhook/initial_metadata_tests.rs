@@ -275,8 +275,8 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     deliver(state.clone(), &started, "secret").await.unwrap();
     assert_eq!(
         *scenes.calls.lock(),
-        [room, room],
-        "an unresolved deployment is not a successful initialization"
+        [room; 3],
+        "an unresolved deployment is not a successful initialization; the join guard reads the scene once"
     );
     deliver(
         state.clone(),
@@ -287,7 +287,7 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     .unwrap();
     assert_eq!(
         scenes.calls.lock().len(),
-        3,
+        4,
         "recreation cannot inherit the old room's cooldown"
     );
     state.webhooks.state.lock().metadata.values.clear();
@@ -298,7 +298,7 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     )
     .await
     .unwrap();
-    assert_eq!(scenes.calls.lock().len(), 4);
+    assert_eq!(scenes.calls.lock().len(), 6);
 }
 
 #[tokio::test]
@@ -359,9 +359,10 @@ async fn initial_metadata_rejected_session_order_cannot_trigger_a_refresh() {
     deliver(state.clone(), &left, "secret").await.unwrap();
     let join = event("stale-join", "participant_joined", room, "RM_order");
     deliver(state.clone(), &join, "secret").await.unwrap();
-    assert!(
-        scenes.calls.lock().is_empty(),
-        "equal-second leave precedence must hold before metadata effects"
+    assert_eq!(
+        *scenes.calls.lock(),
+        [room],
+        "equal-second leave precedence must hold before metadata effects; the join guard reads the scene once"
     );
 }
 
@@ -813,7 +814,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         assert_eq!(
             state
                 .moderation
-                .remove_admin(granted, &crate::Address::parse(admin).unwrap(), None)
+                .remove_admin(granted, &crate::Address::parse(admin).unwrap(), None, None)
                 .await
                 .unwrap(),
             1
