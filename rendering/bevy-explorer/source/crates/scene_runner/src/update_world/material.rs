@@ -21,7 +21,7 @@ use comms::profile::{ProfileCache, ProfileManager};
 use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
 
 use crate::{
-    gltf_resolver::GltfMaterialResolver,
+    gltf_resolver::{GltfLoadFailed, GltfMaterialResolver},
     renderer_context::RendererSceneContext,
     scene_spawn_slice::{mark_waiting, InstantiationBudget},
     update_scene::pointer_results::ResolveCursor,
@@ -45,7 +45,7 @@ use super::{
     gltf_container::filterable_base_color,
     mesh_renderer::{update_mesh, PendingPrimitive},
     scene_ui::UiTextureOutput,
-    AddCrdtInterfaceExt,
+    AddCrdtInterfaceExt, SceneAssetFailed,
 };
 
 pub struct MaterialDefinitionPlugin;
@@ -563,11 +563,6 @@ impl TextureResolver<'_, '_> {
 #[derive(Component)]
 pub struct MeshMaterial3dLoading(Handle<SceneMaterial>);
 
-/// On a scene's root: a texture of one of its materials failed to load and was taken off the
-/// material, which no longer shows it had one.
-#[derive(Component)]
-pub struct MaterialTextureFailed;
-
 /// explicit shadow casting (from a gltf node modifier), takes precedence over the material's setting
 #[derive(Component)]
 pub struct ShadowCasterOverride(pub bool);
@@ -790,6 +785,11 @@ pub fn update_materials(
                         ) {
                             Err(e) => {
                                 warn!("base not found: {e:?}");
+                                if e.is::<GltfLoadFailed>() {
+                                    if let Ok(mut root) = commands.get_entity(container.root) {
+                                        root.try_insert(SceneAssetFailed);
+                                    }
+                                }
                                 None
                             }
                             Ok(None) => {
@@ -1080,7 +1080,7 @@ fn update_loading_materials(
                         report_failed_face(&mut profiles, avatars.as_deref(), path.as_ref());
                         *item = None;
                         if let Ok(mut root) = commands.get_entity(container.root) {
-                            root.try_insert(MaterialTextureFailed);
+                            root.try_insert(SceneAssetFailed);
                         }
                     }
                 }

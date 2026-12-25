@@ -41,10 +41,11 @@ than once. Check here before correcting something surprising.
   outfit loads. The HUD's preview avatars and a scene entity that only restyles a player get
   none, and avatar modifier areas hide players' tags only. An avatar that is not visible (its
   own visibility or a parent's) or is scaled to nothing shows no tag.
-- **The imposter store is multi-realm by design.** The fetch URL carries the realm's about
-  URL, and each tile's CRC is derived from the scene set at bake time. A CRC mismatch after a
-  publish falls back to an empty imposter on purpose; that is staleness handling, not silent
-  breakage.
+- **The imposter store is shared by all realms by design.** An archive is named by its bake
+  version, tile and a 128-bit key of the scenes on the tile, so realms with the same scenes there
+  share it; the fetch URL carries the realm's about URL only for the bake that a miss queues. A
+  key with no archive after a publish falls back to an empty imposter on purpose; that is
+  staleness handling, not silent breakage.
 
 ## Collision and movement
 

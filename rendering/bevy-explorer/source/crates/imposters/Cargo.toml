@@ -7,6 +7,7 @@ edition = "2021"
 
 [dependencies]
 common = { workspace = true }
+image_processing = { workspace = true }
 ipfs = { workspace = true }
 scene_material = { workspace = true }
 scene_runner = { workspace = true }
