@@ -85,6 +85,52 @@ fn the_nearest_new_players_come_into_view_first() {
 }
 
 #[test]
+fn players_in_view_keep_moving_while_new_ones_come_in_over_several_ticks() {
+    const FAR: i32 = 14;
+    const MIDDLE: i32 = 18;
+    const NEAR: i32 = 20;
+    let mut w = World::new();
+    let place = |w: &mut World, id: u32, parcel: i32| {
+        w.connect(id, &format!("0x{id:040x}"));
+        w.teleport(id, parcel, v3(8.0, 8.0), "realm-a");
+    };
+    for (id, parcel) in [(0, NEAR), (1, FAR), (2, NEAR), (3, MIDDLE)] {
+        place(&mut w, id, parcel);
+    }
+    w.peers.retain(|id, _| *id == 0);
+    let mut sim = PeerSimulation::new(&[50, 100, 200], false);
+    assert_eq!(joined(&tick(&mut sim, &mut w, 4)).len(), 3);
+
+    // Three come new, and somebody else takes the place of player 3.
+    for (id, parcel) in [(4, FAR), (5, MIDDLE), (6, NEAR)] {
+        place(&mut w, id, parcel);
+    }
+    w.identity.set(3, "0xsomebody-else".into());
+    w.peers.retain(|id, _| *id == 0);
+    let mut order = vec![];
+    for t in 2..=6 {
+        for (id, parcel_index) in [(1, FAR), (2, NEAR)] {
+            let state = PlayerState {
+                parcel_index,
+                ..state_at(t as f32)
+            };
+            w.publish_state(id, state);
+        }
+        // Room for one new player a tick.
+        sim.join_budget = JoinBudget::new(1, 1);
+        let out = tick(&mut sim, &mut w, 4 * t);
+
+        let mut moved = deltas(&out);
+        moved.retain(|&(_, seq)| [1, 2].map(|id| w.board.last_seq(id)).contains(&seq));
+        assert_eq!(moved.len(), 2, "tick {t}: {out:?}");
+        assert_eq!(left_for(&out, 0, 3), t == 2, "tick {t}");
+        order.push(joined(&out));
+    }
+    order[1..3].sort_unstable();
+    assert_eq!(order, [vec![6], vec![3], vec![5], vec![4], vec![]]);
+}
+
+#[test]
 fn a_link_that_is_behind_gets_events_at_once_and_one_newer_position_later() {
     let mut w = World::new();
     w.connect(0, "0xobserver");

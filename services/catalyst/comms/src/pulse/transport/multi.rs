@@ -18,6 +18,16 @@ const MAX_QUEUED_BYTES: usize = 128 * 1024 * 1024;
 /// How long the queue of an ended WebTransport session, which its own thread frees, may keep the
 /// total passed before the next peer is ended. It takes milliseconds.
 const RELEASE_TIME: Duration = Duration::from_secs(1);
+/// How often the queues of all sessions are looked at meanwhile.
+const RELEASE_CHECK: Duration = Duration::from_millis(5);
+
+/// Only queues that are being freed keep the total passed: since when, and when all were last
+/// looked at.
+#[derive(Clone, Copy)]
+struct Releasing {
+    since: Instant,
+    checked: Instant,
+}
 
 pub struct Transports {
     enet: Host,
@@ -26,8 +36,7 @@ pub struct Transports {
     enet_capacity: u32,
     silence: RelaySilence,
     max_queued_bytes: usize,
-    /// Since when only queues that are being freed keep the total passed.
-    releasing_since: Option<Instant>,
+    releasing: Option<Releasing>,
 }
 
 impl Transports {
@@ -39,7 +48,7 @@ impl Transports {
             enet_capacity,
             silence: RelaySilence::default(),
             max_queued_bytes: MAX_QUEUED_BYTES,
-            releasing_since: None,
+            releasing: None,
         }
     }
 
@@ -56,7 +65,7 @@ impl Transports {
             enet_capacity,
             silence: RelaySilence::default(),
             max_queued_bytes: MAX_QUEUED_BYTES,
-            releasing_since: None,
+            releasing: None,
         }
     }
 
@@ -177,21 +186,28 @@ impl Transports {
     /// Past [`MAX_QUEUED_BYTES`], ends the peer with the longest queue of both transports: that
     /// frees the most, and a peer that keeps up has a short one.
     fn end_longest_queue_past_the_total(&mut self) {
-        let sessions = self.wt.as_ref().map(WtHost::queues);
-        let enet = self.enet.queued_bytes();
         if self.queued_bytes() <= self.max_queued_bytes {
-            self.releasing_since = None;
+            self.releasing = None;
             return;
         }
+        if let Some(releasing) = self.releasing
+            && releasing.checked.elapsed() < RELEASE_CHECK
+        {
+            return;
+        }
+        let sessions = self.wt.as_ref().map(WtHost::queues);
+        let enet = self.enet.queued_bytes();
         let live = sessions.map_or_else(Vec::new, SessionQueues::live);
         let live_bytes: usize = live.iter().map(|(_, bytes)| bytes).sum();
         if enet + live_bytes <= self.max_queued_bytes {
-            let since = *self.releasing_since.get_or_insert_with(Instant::now);
-            if since.elapsed() < RELEASE_TIME {
+            let checked = Instant::now();
+            let since = self.releasing.map_or(checked, |releasing| releasing.since);
+            if checked.duration_since(since) < RELEASE_TIME {
+                self.releasing = Some(Releasing { since, checked });
                 return;
             }
         }
-        self.releasing_since = None;
+        self.releasing = None;
         let longest = live.into_iter().max_by_key(|&(_, bytes)| bytes);
         let peer = self.enet.longest_queue();
         match (sessions, longest) {
@@ -648,6 +664,62 @@ mod tests {
                 started.elapsed() >= RELEASE_TIME,
                 "it had no time to free it"
             );
+        });
+    }
+
+    /// Keeps [`RELEASE_TIME`] from running out for the session that is freeing its queue.
+    fn allow_more_time(transports: &mut Transports) {
+        if let Some(releasing) = &mut transports.releasing {
+            releasing.since = Instant::now();
+        }
+    }
+
+    #[test]
+    fn while_a_session_frees_its_queue_the_others_are_looked_at_now_and_then() {
+        const HELD: usize = 1_000_000;
+        const SENDS: usize = 2_000;
+        let listening = testing::listen(3);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let (mut transports, connected) = testing::connect(listening, 3).await;
+            let [held, growing, other] = [0, 1, 2].map(|at| connected[at].0);
+            let message = || Packet::reliable(0, vec![7; 1000]);
+            let short = || Packet::reliable(0, vec![7]);
+            assert!(transports.send(held, message()).await.unwrap());
+            let sessions = transports.wt.as_ref().unwrap().queues();
+            let _held = sessions.hold(longest(sessions), HELD);
+            transports.max_queued_bytes = HELD;
+
+            assert!(transports.send(other, message()).await.unwrap());
+            assert_eq!(ended(&mut transports), (0, 1), "ended by the first send");
+            let started = Instant::now();
+            let mut looks = std::collections::HashSet::new();
+            for _ in 0..SENDS {
+                assert!(transports.send(other, short()).await.unwrap());
+                looks.extend(transports.releasing.map(|releasing| releasing.checked));
+                allow_more_time(&mut transports);
+            }
+            let most = started.elapsed().as_millis() / RELEASE_CHECK.as_millis() + 2;
+            assert!(
+                looks.len() as u128 <= most,
+                "{} looks, {most} at most",
+                looks.len()
+            );
+
+            // The queues still open pass the total by themselves.
+            for _ in 0..HELD / 1000 {
+                allow_more_time(&mut transports);
+                assert!(transports.send(growing, message()).await.unwrap());
+            }
+            let deadline = Instant::now() + crate::shared::test_wait::HANG_GUARD;
+            while ended(&mut transports).1 < 2 {
+                assert!(Instant::now() < deadline, "the total stays passed");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                allow_more_time(&mut transports);
+                assert!(transports.send(other, short()).await.unwrap());
+            }
+            connected[1].1.closed().await;
+            assert!(connected[2].1.close_reason().is_none());
         });
     }
 

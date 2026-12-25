@@ -570,6 +570,8 @@ pub struct PeerSimulation {
     observer_ticks_held: u32,
     /// Set before each tick; a simulation without a transport has no limit.
     pub(crate) join_budget: JoinBudget,
+    /// The players the observer being simulated has no view of yet. Empty between observers.
+    new_subjects: Vec<InterestEntry>,
     delta_batch_buffer: Vec<BatchSubject>,
     delta_batch_legacy: Vec<PlayerStateDeltaTier0>,
 
@@ -618,6 +620,7 @@ impl PeerSimulation {
             observer_link_behind: false,
             observer_ticks_held: 0,
             join_budget: JoinBudget::new(usize::MAX, 0),
+            new_subjects: Vec::new(),
             delta_batch_buffer: Vec::new(),
             delta_batch_legacy: Vec::new(),
             tick_scan_cache: HashMap::new(),
@@ -773,11 +776,6 @@ impl PeerSimulation {
                 false
             };
 
-            let views = &self.observer_views[&observer_id];
-            if (collector.entries.iter()).any(|entry| !views.contains_key(&entry.subject)) {
-                // The nearest first: there may not be room for every new one.
-                collector.entries.sort_by_key(|entry| entry.tier.value());
-            }
             self.process_visible_subjects(
                 observer_id,
                 boards,
@@ -893,31 +891,7 @@ impl PeerSimulation {
             }
 
             if is_new {
-                if !self.join_budget.admits(self.observer_queued) {
-                    continue;
-                }
-                let sent = self.outbox.len();
-                let view = self.handle_new_subject(
-                    observer_id,
-                    entry,
-                    &latest,
-                    is_self_mirror,
-                    boards,
-                    resync.as_deref_mut(),
-                );
-                let mut view = view;
-                view.last_seen_tick = tick_counter;
-                self.observer_views
-                    .entry(observer_id)
-                    .or_default()
-                    .insert(entry.subject, view);
-                // Counted as ENet does, which takes more for a message than WebTransport.
-                let queued = self.outbox[sent..]
-                    .iter()
-                    .map(|out| out.message.encoded_len() + PACKET_OVERHEAD)
-                    .sum();
-                self.observer_queued += queued;
-                self.join_budget.take(queued);
+                self.new_subjects.push(entry);
                 continue;
             }
 
@@ -942,6 +916,50 @@ impl PeerSimulation {
                 .or_default()
                 .insert(entry.subject, view);
         }
+        self.bring_into_view(observer_id, boards, resync, tick_counter);
+    }
+
+    /// Tells the observer of the players in `new_subjects`, the nearest first, while its queue
+    /// has room for them. The others are new again on a later tick.
+    fn bring_into_view(
+        &mut self,
+        observer_id: u32,
+        boards: TickBoards<'_>,
+        mut resync: Option<&mut HashMap<u32, u32>>,
+        tick_counter: u32,
+    ) {
+        let mut new_subjects = std::mem::take(&mut self.new_subjects);
+        new_subjects.sort_by_key(|entry| entry.tier.value());
+        for entry in new_subjects.drain(..) {
+            if !self.join_budget.admits(self.observer_queued) {
+                break;
+            }
+            let Some(latest) = boards.board.try_read(entry.subject) else {
+                continue;
+            };
+            let sent = self.outbox.len();
+            let mut view = self.handle_new_subject(
+                observer_id,
+                entry,
+                latest,
+                entry.subject == observer_id,
+                boards,
+                resync.as_deref_mut(),
+            );
+            view.last_seen_tick = tick_counter;
+            self.observer_views
+                .entry(observer_id)
+                .or_default()
+                .insert(entry.subject, view);
+            // Counted as ENet does, which takes more for a message than WebTransport.
+            let queued = self.outbox[sent..]
+                .iter()
+                .map(|out| out.message.encoded_len() + PACKET_OVERHEAD)
+                .sum();
+            self.observer_queued += queued;
+            self.join_budget.take(queued);
+        }
+        self.new_subjects = new_subjects;
     }
 
     fn detect_and_handle_aliasing(

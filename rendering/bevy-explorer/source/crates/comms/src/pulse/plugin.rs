@@ -634,8 +634,8 @@ pub struct SilenceProbe {
 
 /// Silence probes the client sends a second on average, in bursts of up to this many after a
 /// quiet spell, so a burst and the refill after it can put up to about twice this many into one
-/// second: the server does not limit resync requests, so the client does. A probe over the limit
-/// is dropped, and the playback raises it again the next frame while its silence lasts.
+/// second, far below the server's own limit for resync requests. A probe over the limit is
+/// dropped, and the playback raises it again the next frame while its silence lasts.
 pub(crate) const SILENCE_PROBES_PER_SECOND: usize = 10;
 
 /// The client's silence probes, paced on the frame clock as the teleports and emotes are.
