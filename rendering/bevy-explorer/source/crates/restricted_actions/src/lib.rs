@@ -11,6 +11,7 @@ pub mod portables;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene_credits;
 pub mod scene_storage;
+pub mod self_preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod signed_service;
 pub mod smart_wearables;
@@ -165,6 +166,7 @@ impl Plugin for RestrictedActionsPlugin {
         app.add_plugins(home::HomePlugin);
         app.add_plugins(map_pins::MapPinsPlugin);
         app.add_plugins(item_purchase::ItemPurchasePlugin);
+        app.add_plugins(self_preview::SelfPreviewPlugin);
     }
 }
 
@@ -1579,8 +1581,10 @@ fn get_user_data(
             .address()
             .filter(|owner| address.as_h160() == Some(*owner))
         {
+            // the local player's own view, a self-preview session's local edits included, for every
+            // scene that asks: what peers see is `peer_profile()`
             let committed = profile
-                .peer_profile()
+                .own_view()
                 .filter(|profile| profile.content.eth_address.as_h160() == Some(owner));
             response.send(committed.map(|profile| profile.content.clone()).ok_or(()));
             return None;
@@ -3111,6 +3115,8 @@ fn system_and_scene_self_reads_during_an_optimistic_edit() {
 
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), UserProfilePlugin))
+        // owned by `SelfPreviewPlugin`, which the profile systems' apps always add
+        .init_resource::<common::self_preview::SelfPreview>()
         .insert_resource(wallet)
         .insert_resource(current)
         .init_resource::<AppConfig>()

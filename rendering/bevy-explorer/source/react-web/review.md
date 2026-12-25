@@ -530,6 +530,30 @@ shows them and stops or restarts them (`bridge-scene/src/domains/portables.ts`).
   arrived with (no burst at login).
 - Mock: `?mock=1&mockportables=1`. Tests: `library/ui/apps/hud/test/portables.test.tsx`.
 
+## Self preview
+
+A session launched with `selfPreviewWearables` or `selfPreviewEmotes` shows items the account
+does not own and saves nothing; `selfPreviewBuilderCollections` alone starts no session
+([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The engine answers the session
+(`getSelfPreview`); the bridge sends it as `selfPreview` on hello and on `getSelfPreview`
+(`bridge-scene/src/domains/selfPreview.ts`). Expectations:
+
+- **Grid**: with a wearables list the grid lists those URNs, resolved from the catalyst, filtered by
+  the category and search and paged locally; smart-only shows none. With an emotes list the Emotes
+  tab lists the base emotes and those URNs. Neither runs an owned fetch; only the randomizer still
+  reads the owned and base catalogs (`ownedOnly`). While the engine can't answer `getSelfPreview`,
+  the grid fails with Retry and the Emotes tab lists the base emotes and asks again when reopened;
+  a URN that could not be looked up does the same. A list whose values were all invalid shows no
+  owned item.
+- **Notices**: a sticky, dismissible toast on landing (once per session, taken down by a sign-out), and a `status` notice
+  named `Preview session` in the Backpack's card, never cut off in a 16:9 window.
+- **Outfits**: a save the engine refuses while previewing (its `previewRefusal` error) shows the
+  engine's reason (`outfitSaveFailed`'s `refusal`); any other failure keeps the generic error. A
+  guest's saves stay in the session, as always.
+- Mock: `?mock=1&mockSelfPreview=on`. Tests:
+  `src/test/bridgeSelfPreview.test.ts`, `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.
+- Not yet baselined: the toast and the Backpack's notice.
+
 ## Reactions
 
 A situational reaction is an emoji the player picks from the chat's Reactions button. The engine

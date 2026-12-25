@@ -17,6 +17,7 @@ use bevy::{
 use common::{
     frame::{Encoding, Scale, JPEG_QUALITY},
     inputs::SystemAction,
+    self_preview::SelfPreview,
     sets::SceneSets,
     structs::{CurrentRealm, PrimaryCamera, PrimaryUser, SystemAudio},
     util::{TaskCompat, TaskExt},
@@ -206,6 +207,33 @@ pub fn capture_blocker(
     }
 }
 
+/// The local player's profile as a photo records it: in a self-preview session, the published one
+/// other players see.
+fn recorded_profile<'a>(
+    current: &'a CurrentUserProfile,
+    preview: &SelfPreview,
+) -> Option<&'a UserProfile> {
+    if preview.active {
+        current.peer_profile()
+    } else {
+        current.profile.as_ref()
+    }
+}
+
+/// The name and worn wearables a photo records for a player; an account that never published a
+/// profile has neither.
+fn name_and_wearables(profile: Option<&UserProfile>) -> (String, Vec<String>) {
+    profile.map_or_else(
+        || (UNKNOWN_USER.to_owned(), Vec::new()),
+        |profile| {
+            (
+                profile.content.name.clone(),
+                filter_non_base_wearables(&profile.content.avatar.wearables),
+            )
+        },
+    )
+}
+
 fn start_capture(
     mut commands: Commands,
     mut requests: EventReader<TakePhotoRequest>,
@@ -233,10 +261,12 @@ fn start_capture(
             &UserProfile,
             Option<&Visibility>,
             Option<(&ActiveEmote, &MaskedEmote)>,
+            Has<PrimaryUser>,
         ),
         Or<(With<ForeignPlayer>, With<PrimaryUser>)>,
     >,
     current_profile: Res<CurrentUserProfile>,
+    preview: Res<SelfPreview>,
     wallet: Res<Wallet>,
     realm: Res<CurrentRealm>,
     ipfs: IpfsAssetServer,
@@ -276,10 +306,11 @@ fn start_capture(
     let frustum = photo_frustum(camera_transform, perspective.fov, perspective.near, frame);
     let clip_from_view = camera.clip_from_view();
 
+    let own_profile = recorded_profile(&current_profile, &preview);
     // a player a scene hides (`Visibility::Hidden` on the player entity) is not in the photo
     let visible_people = people
         .iter()
-        .filter_map(|(transform, profile, visibility, emote)| {
+        .filter_map(|(transform, profile, visibility, emote, own)| {
             if visibility == Some(&Visibility::Hidden) {
                 return None;
             }
@@ -287,8 +318,10 @@ fn start_capture(
             if !in_frame(&frustum, &aabb) {
                 return None;
             }
+            let (user_name, wearables) =
+                name_and_wearables(if own { own_profile } else { Some(profile) });
             Some(VisiblePerson {
-                user_name: profile.content.name.clone(),
+                user_name,
                 user_address: lowercase_address(&profile.content.eth_address),
                 is_guest: profile.content.has_connected_web3 == Some(false),
                 is_emoting: emote.is_some_and(|(active, masked)| is_emoting(active, masked)),
@@ -299,7 +332,7 @@ fn start_capture(
                     perspective.near,
                     frame,
                 ),
-                wearables: filter_non_base_wearables(&profile.content.avatar.wearables),
+                wearables,
             })
         })
         .collect();
@@ -311,11 +344,7 @@ fn start_capture(
         .clone()
         .unwrap_or_else(|| realm.address.clone());
     let is_world = realm.config.lists_scenes();
-    let user_name = current_profile
-        .profile
-        .as_ref()
-        .map(|profile| profile.content.name.clone())
-        .unwrap_or_else(|| UNKNOWN_USER.to_owned());
+    let (user_name, _) = name_and_wearables(own_profile);
     // the service accepts a photo only from its `userAddress`, so this is the signer's, not the
     // profile's (which may not have loaded yet)
     let user_address = wallet
@@ -604,6 +633,46 @@ mod tests {
         assert_eq!(
             (preview.width(), preview.height()),
             (PREVIEW_WIDTH, PREVIEW_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn a_self_preview_photo_records_the_published_look() {
+        const WORN: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
+        const PREVIEWED: &str = "urn:decentraland:matic:collections-v2:0xdef:0";
+        let mut current = CurrentUserProfile::default();
+        current.is_deployed = true;
+        let look = |current: &mut CurrentUserProfile, name: &str, wearable: &str| {
+            let content = &mut current.profile.get_or_insert_default().content;
+            content.name = name.to_owned();
+            content.avatar.wearables = vec![wearable.to_owned()];
+        };
+        let recorded = |current: &CurrentUserProfile, active: bool| {
+            let preview = SelfPreview(system_bridge::SelfPreviewOptions {
+                active,
+                ..Default::default()
+            });
+            name_and_wearables(recorded_profile(current, &preview))
+        };
+        look(&mut current, "published", WORN);
+        // pins the published profile as the base peers keep reading
+        current.queue_guest_resave();
+        look(&mut current, "edited", PREVIEWED);
+
+        assert_eq!(
+            recorded(&current, true),
+            ("published".to_owned(), vec![WORN.to_owned()])
+        );
+        assert_eq!(
+            recorded(&current, false),
+            ("edited".to_owned(), vec![PREVIEWED.to_owned()])
+        );
+
+        let mut unpublished = CurrentUserProfile::default();
+        look(&mut unpublished, "draft", PREVIEWED);
+        assert_eq!(
+            recorded(&unpublished, true),
+            (UNKNOWN_USER.to_owned(), vec![])
         );
     }
 

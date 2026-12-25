@@ -50,6 +50,7 @@ import type {
   SatelliteView,
   SceneBanNotice,
   SceneLoadingUi,
+  SelfPreviewOptions,
   SetAvatarData,
   SetSinglePermission,
   TextureOptimizationStatus,
@@ -165,6 +166,8 @@ export type PermissionUsedRaw = {
 
 export type BevyApiInterface = {
   getHomeScene: () => Promise<HomeScene>
+  /** The self-preview launch lists; a list the launch did not name is null. Older engines lack it. */
+  getSelfPreview?: () => Promise<SelfPreviewOptions>
   /** null takes the lobby stage down. */
   setLobbyStage?: (stage: LobbyStage | null) => Promise<void>
   /** Whether the local user may enter a world (`name.dcl.eth`), by the realm change's own check. */
@@ -303,7 +306,8 @@ export type BevyApiInterface = {
   getSatelliteTile?: (path: string) => Promise<string>
   setAvatar: (data: SetAvatarData) => Promise<number>
   /** Signs and deploys the player's catalyst `outfits` entity; rejects for a guest, when `address`
-   *  is not the signed-in account, or when the catalyst refuses it. */
+   *  is not the signed-in account, or when the catalyst refuses it. A self-preview session's
+   *  refusal rejects with `previewRefusal: true`. */
   deployOutfits: (address: string, outfits: OutfitsData) => Promise<void>
   /** Any user's full deployed profile as the engine holds it (own, nearby and remote players,
    *  guests included), resolved through its profile cache and fetch cascade. Rejects once the

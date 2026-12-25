@@ -186,6 +186,15 @@ describe('the bridge outfits domain', () => {
       deployOutfits.mockRejectedValue(new Error('failed to deploy'))
     })
 
+    it("should pass on the engine's words only for a self-preview refusal", async () => {
+      deployOutfits.mockRejectedValue(Object.assign(new Error('failed to deploy'), { previewRefusal: true }))
+      const { request, failures } = await bridge()
+      await request({ kind: 'saveOutfit', slot: 1 })
+      expect(failures()).toEqual([
+        { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy', refusal: 'failed to deploy' }
+      ])
+    })
+
     describe('and the player was saving an outfit', () => {
       it('should show the outfits as they were and keep no picture', async () => {
         const { request, lastOutfits } = await bridge()

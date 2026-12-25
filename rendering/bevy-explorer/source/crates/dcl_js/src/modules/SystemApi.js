@@ -144,10 +144,14 @@ module.exports.setAvatar = async function(avatar) {
 }
 
 // signs and deploys the local player's catalyst `outfits` entity; refused when `address` is not
-// the signed-in account
+// the signed-in account. A self-preview session's refusal carries `previewRefusal`.
 // outfits: { outfits: [{ slot, outfit: { bodyShape, eyes, hair, skin, wearables, forceRender } }], namesForExtraSlots }
 module.exports.deployOutfits = async function(address, outfits) {
-    return await Deno.core.ops.op_deploy_outfits(address, outfits)
+    const result = await Deno.core.ops.op_deploy_outfits(address, outfits)
+    if ('Err' in result) {
+        const { message, previewRefusal } = result.Err
+        throw Object.assign(new Error(message), { previewRefusal })
+    }
 }
 
 // any user's full profile (own, nearby or remote), resolved through the engine's profile cache
@@ -274,6 +278,18 @@ module.exports.liveSceneInfo = async function() {
 // }
 module.exports.getHomeScene = async function() {
     return await Deno.core.ops.op_get_home_scene()
+}
+
+// {
+//   active: bool, // the session saves nothing: the wearable or emote list named a value
+//   builderCollections: string[], // builder collection ids, lowercase UUIDs
+//   wearables: string[] | null, // wearable item urns; null when the launch named no wearable list
+//   emotes: string[] | null, // emote item urns; null when the launch named no emote list
+//   skipped: string[], // launch values left out
+// }
+// Inactive, with null lists, when no self-preview option was given.
+module.exports.getSelfPreview = async function() {
+    return await Deno.core.ops.op_get_self_preview()
 }
 
 // { 

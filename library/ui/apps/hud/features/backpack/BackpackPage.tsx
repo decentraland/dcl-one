@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmoteSlot, EmptyState, GeneralColorPalette, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralSearch, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Alert, Button, EmoteSlot, EmptyState, GeneralColorPalette, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralSearch, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -37,6 +37,7 @@ import { CatalystImg } from '../../components/CatalystImg'
 import { knownUserColor, useProfile } from '../session/profileStore'
 import { useItemCreator } from './itemCreatorStore'
 import { CategoryIcon } from './categoryIcons'
+import { SELF_PREVIEW_NOTICE } from './selfPreview'
 import { AvatarDragSurface } from '../engine/AvatarDragSurface'
 import { EngineViewport } from '../engine/EngineViewport'
 import { MainMenuShell } from '../menu/MainMenuShell'
@@ -969,6 +970,12 @@ export function BackpackPage({
 
           {/* Right: the selected wearable/emote. Not in the lobby's modal, which has no room for it, nor in Saved Outfits, nor beside an empty grid. */}
           {!modal && !inOutfits && !(tab === 'wearables' && !backpack.loading && pageItems.length === 0) && !(tab === 'emotes' && emoteItems.length === 0) && <DetailPanel item={selected} />}
+          {/* Stays while the session lasts: the landing toast can be dismissed. */}
+          {backpack.selfPreview.active && (
+            <Alert className={tab === 'emotes' ? `${styles.previewNotice} ${styles.previewNoticeEmotes}` : styles.previewNotice} aria-label="Preview session">
+              {SELF_PREVIEW_NOTICE}
+            </Alert>
+          )}
           </section>
           </div>
         </div>

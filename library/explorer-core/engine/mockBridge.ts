@@ -31,6 +31,7 @@ import {
   type Profile,
   type SaveProfileRequest,
   type SceneToPage,
+  type SelfPreviewMessage,
   type Setting,
   type TextureOptimizationMessage,
   type VoiceChatActionWire,
@@ -342,6 +343,11 @@ const mockColors: { skin?: Color3; hair?: Color3; eyes?: Color3 } = {
   skin: { r: 221 / 255, g: 177 / 255, b: 143 / 255 },
   hair: { r: 91 / 255, g: 49 / 255, b: 15 / 255 },
   eyes: { r: 32 / 255, g: 179 / 255, b: 246 / 255 }
+}
+
+// ?mockSelfPreview=on: a self-preview session.
+function mockSelfPreview(): SelfPreviewMessage {
+  return { kind: 'selfPreview', active: new URLSearchParams(location.search).get('mockSelfPreview') === 'on' }
 }
 
 const mockWearables: Wearable[] = BASE.map((b, i) => {
@@ -1288,6 +1294,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       if (playerSpawned) reply({ kind: 'event', name: 'playerReady' })
       // here too: a session that opens on a destination never reports the lobby's region
       tellLobbyStagePresets()
+      reply(mockSelfPreview())
+      return
+    }
+
+    if (msg.kind === 'getSelfPreview') {
+      reply(mockSelfPreview())
       return
     }
 

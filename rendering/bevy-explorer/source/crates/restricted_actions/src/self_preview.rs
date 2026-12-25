@@ -1,0 +1,246 @@
+//! The self-preview session for the HUD: the launch lists are checked once at launch
+//! ([`from_launch`]), `GetSelfPreview` answers them, and `--force-open-backpack` opens the Backpack
+//! once the player first stands in the world with nothing over it.
+
+use bevy::prelude::*;
+use bevy_console::ConsoleCommand;
+use collectibles::{emotes::EmoteUrn, wearables::WearableUrn};
+use common::{self_preview::SelfPreview, sets::SceneSets};
+use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
+use input_manager::SystemActionStreams;
+use scene_runner::{HudFocus, HudFullscreen};
+use serde_json::json;
+use system_bridge::SystemApi;
+
+use crate::explorer_ui::{track_explorer_ui, ExplorerUiState};
+
+pub(crate) struct SelfPreviewPlugin;
+
+impl Plugin for SelfPreviewPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<SelfPreview>()
+            .init_resource::<ForceOpenBackpack>()
+            .add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
+            .add_debug_section(DebugSection {
+                title: "Self preview",
+                query: "/self_preview_state",
+                fields: &[
+                    ("Session active", "active"),
+                    ("Builder collections", "builderCollections"),
+                    ("Preview wearable URNs", "wearables"),
+                    ("Preview emote URNs", "emotes"),
+                    ("Skipped launch values", "skipped"),
+                    (
+                        "Backpack opened at landing (asked / opened)",
+                        "forceOpenBackpack",
+                    ),
+                ],
+                actions: &[],
+                inputs: &[],
+            })
+            .add_systems(
+                Update,
+                (
+                    answer_self_preview,
+                    // only on a HUD report: until the first one, the resources' defaults read as
+                    // a world shown with nothing over it
+                    force_open_backpack
+                        .run_if(
+                            resource_changed::<HudFullscreen>
+                                .and(|force: Res<ForceOpenBackpack>| force.asked && !force.opened),
+                        )
+                        .in_set(SceneSets::RestrictedActions)
+                        .after(track_explorer_ui),
+                ),
+            );
+    }
+}
+
+/// `--force-open-backpack`: asked at launch, spent once the HUD reports the Backpack open.
+#[derive(Resource, Default)]
+pub struct ForceOpenBackpack {
+    asked: bool,
+    opened: bool,
+}
+
+impl ForceOpenBackpack {
+    pub fn asked() -> Self {
+        Self {
+            asked: true,
+            opened: false,
+        }
+    }
+}
+
+/// The session from the launch options, with a warning for each value left out. Both lists take any
+/// item URN: the form does not tell a wearable from an emote.
+pub fn from_launch(
+    collections: Option<&str>,
+    wearables: Option<&str>,
+    emotes: Option<&str>,
+) -> (SelfPreview, Vec<String>) {
+    common::self_preview::parse(
+        collections,
+        wearables,
+        emotes,
+        &|urn| {
+            safe_urn(urn)
+                .then(|| WearableUrn::new_quiet(urn).ok())
+                .flatten()
+                .map(|u| u.as_str().to_owned())
+        },
+        &|urn| {
+            safe_urn(urn)
+                .then(|| EmoteUrn::new_quiet(urn).ok())
+                .flatten()
+                .map(|u| u.as_str().to_owned())
+        },
+    )
+}
+
+/// A `urn:` value whose segments hold only URN-safe characters, so it can reach a catalyst query
+/// as given. The collection parsers take any other value as an id of an unknown source.
+fn safe_urn(value: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once(':') else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("urn")
+        && rest.split(':').all(|segment| {
+            !segment.is_empty() && segment.chars().all(common::util::is_plain_id_char)
+        })
+}
+
+fn answer_self_preview(mut events: EventReader<SystemApi>, preview: Res<SelfPreview>) {
+    for event in events.read() {
+        if let SystemApi::GetSelfPreview(sender) = event {
+            sender.send(preview.0.clone());
+        }
+    }
+}
+
+fn force_open_backpack(
+    mut force: ResMut<ForceOpenBackpack>,
+    mut explorer_ui: ResMut<ExplorerUiState>,
+    streams: Res<SystemActionStreams>,
+    fullscreen: Res<HudFullscreen>,
+    focus: Res<HudFocus>,
+    time: Res<Time>,
+) {
+    // the HUD drops the key edge while a text field has focus, so a request that timed out is
+    // asked again on a later report
+    if explorer_ui.backpack_open() {
+        force.opened = true;
+    } else if !fullscreen.0 && !focus.0 {
+        explorer_ui.open_backpack(&streams, time.elapsed_secs());
+    }
+}
+
+/// The session's self-preview state, as JSON. No URL or token is in it.
+#[derive(clap::Parser, ConsoleCommand)]
+#[command(name = "/self_preview_state")]
+struct SelfPreviewStateCommand;
+
+fn self_preview_state(
+    mut input: ConsoleCommand<SelfPreviewStateCommand>,
+    preview: Res<SelfPreview>,
+    force: Res<ForceOpenBackpack>,
+) {
+    let Some(Ok(_)) = input.take() else {
+        return;
+    };
+    input.reply_ok(
+        json!({
+            "active": preview.active,
+            "builderCollections": preview.builder_collections.len(),
+            "wearables": preview.wearables.as_ref().map_or(0, Vec::len),
+            "emotes": preview.emotes.as_ref().map_or(0, Vec::len),
+            "skipped": preview.skipped.len(),
+            "forceOpenBackpack": [force.asked, force.opened],
+        })
+        .to_string(),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::rpc::RpcResultSender;
+    use system_bridge::SelfPreviewOptions;
+
+    fn answer(preview: SelfPreview) -> SelfPreviewOptions {
+        let mut app = App::new();
+        app.add_event::<SystemApi>()
+            .insert_resource(preview)
+            .add_systems(Update, answer_self_preview);
+        let (sender, mut receiver) = RpcResultSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetSelfPreview(sender));
+        app.update();
+        receiver.poll_once().unwrap().unwrap()
+    }
+
+    #[test]
+    fn launch_urns_are_checked_once_and_normalised() {
+        let (preview, warnings) = from_launch(
+            Some("bad-collection"),
+            Some("urn:decentraland:matic:collections-v2:0xABC:0,builder-item-uuid"),
+            Some("urn:decentraland:off-chain:base-emotes:wave,urn:decentraland:nowhere"),
+        );
+        assert_eq!(warnings.len(), 3);
+        let options = answer(preview);
+        assert!(options.active);
+        assert_eq!(
+            options.wearables.unwrap(),
+            ["urn:decentraland:matic:collections-v2:0xabc:0"]
+        );
+        assert_eq!(
+            options.emotes.unwrap(),
+            ["urn:decentraland:off-chain:base-emotes:wave"]
+        );
+        assert_eq!(
+            options.skipped,
+            [
+                "bad-collection",
+                "builder-item-uuid",
+                "urn:decentraland:nowhere"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_of_invalid_urns_alone_is_answered_active() {
+        let (preview, _) = from_launch(None, Some("x,urn:decentraland:nowhere"), None);
+        let options = answer(preview);
+        assert!(
+            options.active,
+            "the session saves nothing, so the HUD must say so"
+        );
+        assert_eq!(options.wearables, Some(vec![]));
+        assert_eq!(options.skipped.len(), 2);
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_safe_urn_is_skipped() {
+        let (preview, warnings) = from_launch(
+            None,
+            Some("urn:decentraland:off-chain:base-avatars:eyebrows_00&x=1,urn:decentraland:matic:collections-v2:0xabc:0#frag"),
+            Some("garbage,urn,urn:decentraland:off-chain:base-emotes:wave"),
+        );
+        assert_eq!(preview.wearables, Some(vec![]));
+        assert_eq!(
+            preview.emotes.as_deref().unwrap(),
+            ["urn:decentraland:off-chain:base-emotes:wave"]
+        );
+        assert_eq!(preview.skipped.len(), 4);
+        assert_eq!(warnings.len(), 4);
+        assert!(preview.skipped.contains(&"garbage".to_owned()));
+        assert!(preview.skipped.contains(&"urn".to_owned()));
+    }
+
+    #[test]
+    fn get_self_preview_answers_inactive_outside_a_session() {
+        let options = answer(SelfPreview::default());
+        assert_eq!(options, SelfPreviewOptions::default());
+        assert!(!options.active);
+    }
+}

@@ -195,6 +195,11 @@ pub async fn op_get_home_scene(state: &WorkerContext) -> Result<JsValue, WasmErr
 }
 
 #[wasm_bindgen]
+pub async fn op_get_self_preview(state: &WorkerContext) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_get_self_preview(state.rc()).await)
+}
+
+#[wasm_bindgen]
 pub async fn op_get_service_urls(state: &WorkerContext) -> Result<JsValue, WasmError> {
     serde_result!(dcl_js::system_api::op_get_service_urls(state.rc()).await)
 }
@@ -1086,12 +1091,13 @@ pub async fn op_deploy_outfits(
     state: &WorkerContext,
     address: String,
     outfits: JsValue,
-) -> Result<(), WasmError> {
+) -> Result<JsValue, WasmError> {
     let outfits = serde_wasm_bindgen::from_value(outfits)
         .map_err(|e| WasmError::from(anyhow::anyhow!("deployOutfits: {e}")))?;
-    dcl_js::system_api::op_deploy_outfits(state.rc(), address, outfits)
-        .await
-        .map_err(WasmError::from)
+    let result = dcl_js::system_api::op_deploy_outfits(state.rc(), address, outfits).await?;
+    result
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|e| WasmError::from(anyhow::anyhow!("deployOutfits: {e}")))
 }
 
 #[wasm_bindgen]

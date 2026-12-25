@@ -103,7 +103,7 @@
 .inModal .card {
   left: 576px;
   width: 984px;
-  padding-right: 0;
+  --detail-column: 0px;
 }
 .inModal .contentHead {
   margin-right: 0;
@@ -216,7 +216,9 @@
   height: 902px;
   display: flex;
   flex-direction: column;
-  padding-right: 380px;
+  /* the detail panel's column, which the Emotes tab's preview notice stays clear of */
+  --detail-column: 380px;
+  padding-right: var(--detail-column);
   border-radius: var(--r-xl);
   background: var(--scrim-40);
   pointer-events: auto;
@@ -543,6 +545,21 @@
   top: 100%;
   margin: 12px 0 0;
   color: var(--error-text);
+}
+/* In the card's header, between the section tabs and the Shop button: a 16:9 window cuts off what sits under the card. */
+.previewNotice {
+  position: absolute;
+  top: 35px;
+  left: 330px;
+  right: 150px;
+  width: fit-content;
+  margin: 0 auto;
+  transform: translateY(-50%);
+}
+/* The Emotes tab has no header: the notice takes the strip above the grid's chip, clear of the detail panel. */
+.previewNoticeEmotes {
+  top: 27px;
+  right: max(var(--detail-column), 30px);
 }
 .outfitRow {
   display: flex;

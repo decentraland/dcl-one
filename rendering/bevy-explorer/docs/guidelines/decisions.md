@@ -2682,6 +2682,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
   video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
   off, is not applied.
+- **A self-preview session saves nothing.** While `--self-preview-wearables` or
+  `--self-preview-emotes` is set (builder collections alone do not start a session yet), every
+  profile edit, whatever asked for it (the Backpack's close, a scene, the emote wheel), is applied
+  locally and answered as done but never deployed, and an account's outfit saves are refused (a
+  guest's stay in the session, as always): the session's look
+  is local and peers keep seeing the published profile. Unity blocks the Backpack's save.
+  A malformed collection id or URN is skipped with a warning, for emotes as for wearables, and the
+  HUD says the session saves nothing ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)).
+- **Self-preview wearables are listed once.** A wearable named by `--self-preview-wearables` is
+  one entry, whatever body shapes it fits, and the grid's category and search filter the preview
+  list as they filter owned items.
 - **A billboard stops following a camera it carries, not one that is close.** The Unity client
   leaves a billboard alone within 0.25 m of what it faces, so that it does not conflict with a
   virtual camera on its entity or near it. Here the condition is who moves the camera: while the

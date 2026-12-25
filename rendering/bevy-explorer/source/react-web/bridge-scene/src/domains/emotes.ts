@@ -2,11 +2,12 @@
 // one, and assigning one to a slot.
 //   from: the Backpack's look (equipped, by slot index; ./avatarDraft, which deploys it on close),
 //         catalyst GET /explorer/:address/emotes (owned catalog), /lambdas/collections/emotes
-//         (equipped-by-urn resolve, via ./collections), RestrictedActions.triggerEmote (play).
+//         (equipped-by-urn resolve, via ./collections), RestrictedActions.triggerEmote (play),
+//         the self-preview session's emote URNs (./selfPreview), listed in place of the owned catalog.
 import { getPlayer } from '@dcl/sdk/players'
 import { triggerEmote } from '~system/RestrictedActions'
 import { catalystBase, getJson } from '../http'
-import { resolveDefsByUrn, thumbnailUrl } from './collections'
+import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl, type ItemDef } from './collections'
 import { resolveShopUrls } from './marketplace'
 import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
@@ -15,6 +16,7 @@ import { readAllPages, type Page } from '@explorer-core/engine/paging'
 import { currentLook, editLook } from './avatarDraft'
 import { identity } from '../identity'
 import { BASE_EMOTE_PREFIX, BASE_EMOTES, lookSlots } from './emoteSlots'
+import { previewEmoteUrns } from './selfPreview'
 
 // getPlayer().emotes stores base emotes by SHORT name ("handsair"), not the full off-chain urn:
 // the engine strips base emotes to their short form when it writes the profile (see the explorer's
@@ -99,6 +101,11 @@ function equipUrn(urn: string): string {
   return tokenUrnByItem.get(itemUrn(urn)) ?? urn
 }
 
+/** A collection emote as the catalyst describes it, by its item urn. */
+function collectionEmote(baseUrl: string, item: string, def: ItemDef | undefined): Pick<Emote, 'urn' | 'name' | 'rarity' | 'thumbnail'> {
+  return { urn: item, name: def?.name ?? '', rarity: def?.rarity ?? 'base', thumbnail: thumbnailUrl(baseUrl, item) }
+}
+
 // Resolve a profile's equipped-emotes list (deployed avatar.emotes: {slot, urn}[], from the catalyst
 // profile lambda) into displayable Emote[] — DECOUPLED from getPlayer(), so it works for any address
 // (self or another user's passport), not just nearby/local players. Base emotes resolve locally
@@ -117,15 +124,7 @@ export async function resolveEquippedEmotes(entries: Array<{ slot: number; urn: 
       return { slot: e.slot, urn: full, name: baseEmoteName(full), rarity: 'base', thumbnail: thumbnailUrl(baseUrl, full) }
     }
     const item = itemUrn(full)
-    const def = resolved.get(item)
-    return {
-      slot: e.slot,
-      urn: item,
-      name: def?.name ?? '',
-      rarity: def?.rarity ?? 'base',
-      thumbnail: thumbnailUrl(baseUrl, item),
-      shopUrl: shopUrls.get(item)
-    }
+    return { slot: e.slot, ...collectionEmote(baseUrl, item, resolved.get(item)), shopUrl: shopUrls.get(item) }
   })
 }
 
@@ -141,7 +140,10 @@ export function registerEmotes(ctx: Ctx): void {
   ctx.on('equipEmote', async (msg) => {
     const me = getPlayer()
     if (me == null) return
-    if (!isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
+    // an unanswered read takes the owned lookup: a normal session deploys the token urn it finds, and
+    // a preview deploys nothing
+    const previewing = (await previewEmoteUrns().catch(() => null)) != null
+    if (!previewing && !isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
     const look = currentLook()
     if (look == null) return
     // Seed from the effective slots (base defaults for a fresh profile's empty wheel) so equipping
@@ -171,6 +173,30 @@ export function registerEmotes(ctx: Ctx): void {
       thumbnail: thumbnailUrl(base, urn),
       slot: slotByItem.get(itemUrn(urn))
     }))
+
+    // An unanswered read or lookup still lists what there is, never the owned emotes a preview
+    // replaces, then rejects: the page forgets the request and asks again the next time it opens.
+    let previewUrns: string[] | null
+    try {
+      previewUrns = await previewEmoteUrns()
+    } catch (e) {
+      ctx.send({ kind: 'emotes', emotes: baseEmotes })
+      throw e
+    }
+    if (previewUrns != null) {
+      const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
+      // The slots keep the player's own emotes, which the wheel and the Backpack find in this list.
+      const items = [...new Set([...previewUrns.map(itemUrn), ...slotByItem.keys()])].filter((urn) => !seen.has(urn))
+      const { defs, failed } = await resolveDefsByUrnChecked('emotes', base, items)
+      const previewed = items.flatMap((urn): Emote[] => {
+        const def = defs.get(urn)
+        if (def == null) return []
+        return [{ ...collectionEmote(base, urn, def), slot: slotByItem.get(urn) }]
+      })
+      ctx.send({ kind: 'emotes', emotes: [...baseEmotes, ...previewed] })
+      if (failed.size > 0) throw new Error(`no answer for ${failed.size} preview emotes`)
+      return
+    }
 
     // + owned custom emotes from the catalog (cached per address)
     const owned = player != null ? await getOwned(base, player.userId).catch(() => []) : []

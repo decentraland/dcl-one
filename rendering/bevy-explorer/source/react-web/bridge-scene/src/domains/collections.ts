@@ -57,7 +57,7 @@ export async function resolveDefsByUrnChecked(
   }
   for (let i = 0; i < missing.length; i += CHUNK) {
     const chunk = missing.slice(i, i + CHUNK)
-    const qs = chunk.map((u) => `${QUERY_KEY[kind]}=${u}`).join('&')
+    const qs = chunk.map((u) => `${QUERY_KEY[kind]}=${encodeURIComponent(u)}`).join('&')
     const data = await getJson<Partial<Record<ItemKind, ItemDef[]>>>(`${baseUrl}/lambdas/collections/${kind}?${qs}`).catch((e: unknown) => {
       // Loud on purpose: a swallowed chunk failure shrinks the resolved set, and downstream that
       // once meant silently undressing the avatar on the next equip (see resolveEquippedSet).
@@ -65,9 +65,13 @@ export async function resolveDefsByUrnChecked(
       for (const u of chunk) failed.add(u)
       return undefined
     })
+    // The catalyst matches ids without case and answers with its own spelling, so each def is
+    // keyed by the urn it was asked for.
+    const asked = new Map(chunk.map((u) => [u.toLowerCase(), u]))
     for (const d of data?.[kind] ?? []) {
-      cache.set(d.id, d)
-      out.set(d.id, d)
+      const key = chunk.includes(d.id) ? d.id : (asked.get(d.id.toLowerCase()) ?? d.id)
+      cache.set(key, d)
+      out.set(key, d)
     }
   }
   return { defs: out, failed }
