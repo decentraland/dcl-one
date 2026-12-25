@@ -452,6 +452,11 @@ pub async fn authorize(
         .cap_for_need(settles)
         .ok_or_else(fee_out_of_range)?
         .min(reference);
+    // What the publication pulls is its purchase, however far above the
+    // buffered quote the rarities contract's price put it.
+    let purchase: ManaWei = sizing
+        .purchase_share(value, Some(settles))
+        .ok_or_else(fee_out_of_range)?;
     let recorded_rate = sizing.recorded_rate();
 
     let collection = quote.contract.to_string();
@@ -493,6 +498,7 @@ pub async fn authorize(
     }];
     let rate_text = recorded_rate.rate().to_string();
     let settles_text = settles.get().to_string();
+    let purchase_text = purchase.get().to_string();
     let group = NewGroup {
         id: &salt_hex,
         address: signer.as_str(),
@@ -503,6 +509,7 @@ pub async fn authorize(
         quoted_cents: quoted.get(),
         charged_cents: charged.get(),
         amount_wei: &value.get().to_string(),
+        purchase_wei: Some(&purchase_text),
         oracle_rate: &rate_text,
         oracle_decimals: recorded_rate.decimals() as i16,
         source: Some("builder"),
@@ -519,6 +526,7 @@ pub async fn authorize(
                 sale_kind: SALE_KIND,
                 asset_contract: &collection,
                 settles_wei: &settles_text,
+                purchase_wei: &purchase_text,
                 live_until: call_expiry,
                 request_digest: &call_hash,
             }),

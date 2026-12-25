@@ -1226,6 +1226,11 @@ pub async fn authorize_group(
     // or a Credits part's share of the line's MANA) from the same inputs, so
     // it only fails if the sizing above stops using it.
     guard(value, sizing).map_err(policy_refusal)?;
+    // A Credits part carries no headroom: all of it is the purchase's.
+    let purchase = match leg {
+        Some(_) => value,
+        None => policy::purchase_share(&authoritative, &sizing, value).map_err(policy_refusal)?,
+    };
     let recorded_rate = sizing.recorded_rate();
 
     let salt = B256::from_slice(
@@ -1262,6 +1267,7 @@ pub async fn authorize_group(
         quoted_cents: quoted_total.get(),
         charged_cents: charged_total.get(),
         amount_wei: &value.get().to_string(),
+        purchase_wei: Some(&purchase.get().to_string()),
         oracle_rate: &recorded_rate.rate().to_string(),
         oracle_decimals: i16::from(recorded_rate.decimals()),
         source,

@@ -747,6 +747,32 @@ pub fn prices_in_usd(line: &Authoritative) -> bool {
 /// during the credit's life is covered by what is left of the margin, if
 /// anything.
 pub fn credit_cap(lines: &[Authoritative], sizing: &CreditSizing) -> Result<ManaWei, Refusal> {
+    sized_credit(lines, sizing).map(|(cap, _)| cap)
+}
+
+/// The part of a whole-price credit of `value` for `lines` that is its
+/// purchase's, as [`CreditSizing::purchase_share`] takes it from the need
+/// [`credit_cap`] sized the credit from. The settlement debits a first use
+/// above it on top of the charge.
+pub fn purchase_share(
+    lines: &[Authoritative],
+    sizing: &CreditSizing,
+    value: ManaWei,
+) -> Result<ManaWei, Refusal> {
+    let (_, need) = sized_credit(lines, sizing)?;
+    let asset = lines.first().map(|line| line.asset);
+    sizing.purchase_share(value, need).ok_or(match asset {
+        Some(asset) => Refusal::AmountOverflow { asset },
+        None => Refusal::EmptyGroup,
+    })
+}
+
+/// [`credit_cap`], with the need in MANA it was sized from when the group
+/// settles at a rate of its own.
+fn sized_credit(
+    lines: &[Authoritative],
+    sizing: &CreditSizing,
+) -> Result<(ManaWei, Option<ManaWei>), Refusal> {
     let Some(asset) = lines.first().map(|line| line.asset) else {
         return Err(Refusal::EmptyGroup);
     };
@@ -761,7 +787,7 @@ pub fn credit_cap(lines: &[Authoritative], sizing: &CreditSizing) -> Result<Mana
     }
     let reference = sizing.cap(quoted).ok_or(overflow.clone())?;
     let Some(settlement_rate) = sizing.settlement_rate() else {
-        return Ok(reference);
+        return Ok((reference, None));
     };
     let mut usd_pegged = ManaWei::ZERO;
     let mut mana_priced_cents = UsdCents::ZERO;
@@ -803,7 +829,7 @@ pub fn credit_cap(lines: &[Authoritative], sizing: &CreditSizing) -> Result<Mana
         return Err(Refusal::SettlementNeedAboveReference { need, reference });
     }
     let sized = sizing.cap_for_need(need).ok_or(overflow)?;
-    Ok(sized.min(reference))
+    Ok((sized.min(reference), Some(need)))
 }
 
 /// The MANA a line's sale moves when part of its price is paid with credits

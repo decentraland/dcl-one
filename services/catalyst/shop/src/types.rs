@@ -1017,6 +1017,26 @@ impl CreditSizing {
             .with_cap_headroom(self.headroom_pct)
     }
 
+    /// The part of a credit's signed `value` its purchase may consume inside
+    /// the charge: the value without the headroom, and never less than the
+    /// group's `need` plus the buffer when the credit was sized from one (a
+    /// need above the buffered quote is signed for on purpose, so it is the
+    /// purchase and not headroom). Never above `value`; with no headroom it
+    /// is `value`.
+    pub fn purchase_share(self, value: ManaWei, need: Option<ManaWei>) -> Option<ManaWei> {
+        let without_headroom = ManaWei::new(
+            value
+                .get()
+                .checked_mul(U256::from(100u64))?
+                .div_ceil(U256::from(self.headroom_pct)),
+        );
+        let share = match need {
+            Some(need) => without_headroom.max(need.buffered(self.buffer_bps)?),
+            None => without_headroom,
+        };
+        Some(share.min(value))
+    }
+
     pub fn rate(self) -> ManaUsdRate {
         self.rate
     }
@@ -1074,6 +1094,57 @@ pub enum SettlementOperation {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_purchase_share_is_the_value_without_headroom_or_the_buffered_need() {
+        let mana =
+            |tenths: u64| ManaWei::new(U256::from(tenths) * U256::from(10u64).pow(U256::from(17)));
+        let rate = ManaUsdRate::parse_usd_per_mana("0.30").unwrap();
+        let sizing = |headroom| CreditSizing::new(rate, 200, headroom).unwrap();
+        // 6.00 USD: 20 MANA, 20.4 buffered, 30.6 signed at 150%.
+        let signed = sizing(150).cap(UsdCents::new(600)).unwrap();
+        assert_eq!(signed, mana(306));
+        assert_eq!(sizing(150).purchase_share(signed, None), Some(mana(204)));
+        // A need of 24 MANA signed for inside that value is the purchase's, with its buffer.
+        assert_eq!(
+            sizing(150).purchase_share(signed, Some(mana(240))),
+            Some(ManaWei::new(
+                mana(240).get() * U256::from(102u64) / U256::from(100u64)
+            ))
+        );
+        // A need below the buffered quote changes nothing, and none is above the value.
+        assert_eq!(
+            sizing(150).purchase_share(signed, Some(mana(100))),
+            Some(mana(204))
+        );
+        assert_eq!(
+            sizing(150).purchase_share(signed, Some(mana(306))),
+            Some(signed)
+        );
+        // With no headroom the whole value is the purchase's, whatever the need.
+        for need in [None, Some(mana(100)), Some(mana(204))] {
+            let value = sizing(100).cap(UsdCents::new(600)).unwrap();
+            assert_eq!(sizing(100).purchase_share(value, need), Some(value));
+        }
+        // Every value signed at a headroom gives back its buffered quote.
+        for cents in [1, 7, 599, 600, 601, 12_345] {
+            for headroom in [101, 125, 133, 150] {
+                let buffered = ManaWei::from_usd_cents(
+                    UsdCents::new(cents),
+                    rate.rate(),
+                    rate.decimals(),
+                    200,
+                )
+                .unwrap();
+                let value = sizing(headroom).cap(UsdCents::new(cents)).unwrap();
+                assert_eq!(
+                    sizing(headroom).purchase_share(value, None),
+                    Some(buffered),
+                    "{cents} at {headroom}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_chain_id_past_its_column_is_refused() {

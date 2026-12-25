@@ -19,7 +19,15 @@
 //!   transaction of the debit). The first log of a salt settles the group's
 //!   purchase (its charged cents, the ledger key `credit-used:<salt>`), any
 //!   later log a remainder the buyer spent directly, at the credit's oracle
-//!   rate rounded up to whole credits. The authorization becomes `consumed`
+//!   rate rounded up to whole credits. A first log that consumed more than
+//!   the purchase's share of its credit (`purchase_wei`, stored when the
+//!   credit was signed) also debits that part, priced as a remainder is
+//!   ([`first_use_excess_credits`]), as a ledger effect of its own
+//!   (`credit-used:<salt>:headroom`): the purchase's hold covers the charge
+//!   alone, so when the wallet cannot cover that part the charge is debited
+//!   and settled without it, the part stays on the row (`unpaid_credits`)
+//!   and the reconciler's full pass retries it ([`settle_unpaid_headroom`]).
+//!   The authorization becomes `consumed`
 //!   whatever it was (`retired`, `released`, `expired`: a cancel or an expiry
 //!   is not proof a signed credit went unused), and its hash is queued for
 //!   revocation. A debit the balance cannot cover rolls back and is retried
@@ -623,7 +631,9 @@ const CANDIDATES_SQL: &str = "SELECT u.block_number, u.log_index, u.salt, u.send
      LIMIT $7";
 
 /// Settles the logs of `(since, through]` not yet settled, in log order;
-/// every attempt is reported, a refused debit with `consumed: false`.
+/// every attempt is reported, a refused debit with `consumed: false`. The
+/// full pass (`since < 0`) then retries the headroom debits still unpaid
+/// ([`settle_unpaid_headroom`]).
 pub async fn settle(
     credits: &Credits,
     chain_id: i64,
@@ -646,6 +656,17 @@ pub async fn settle_fenced(
     fence: Option<&crate::jobs::Fence>,
 ) -> Result<Vec<CreditUsageDiff>, ApiError> {
     let mut out = Vec::new();
+    // The full pass retries only the headroom an earlier pass left unpaid,
+    // not what its own logs are about to leave.
+    let started: Option<chrono::NaiveDateTime> = if since < 0 {
+        Some(
+            sqlx::query_scalar("SELECT timezone('UTC', now())")
+                .fetch_one(&credits.pool)
+                .await?,
+        )
+    } else {
+        None
+    };
     let (mut after_block, mut after_log) = (-1i64, -1i32);
     loop {
         let rows = sqlx::query(CANDIDATES_SQL)
@@ -677,9 +698,17 @@ pub async fn settle_fenced(
             );
         }
         if i64::try_from(n).is_ok_and(|n| n < SETTLE_BATCH) {
-            return Ok(out);
+            break;
         }
     }
+    // The full pass also retries the headroom of purchases already settled,
+    // after the logs: a purchase's charge comes before any headroom.
+    if let Some(started) = started {
+        out.extend(
+            settle_unpaid_headroom(credits, chain_id, contract, through, started, fence).await?,
+        );
+    }
+    Ok(out)
 }
 
 /// Whole credits a remainder of `value_wei` costs at the credit's oracle
@@ -701,6 +730,100 @@ pub fn remainder_credits(
         Some(charge) => charge.credits_ceil(),
         None => i64::from(!value.is_zero()),
     })
+}
+
+/// Whole credits a credit's first use costs on top of its purchase's charge:
+/// the part of `value_wei` above `purchase_wei`, the purchase's share of the
+/// signed `amount_wei` as stored when the credit was signed
+/// (`CreditSizing::purchase_share`), priced as [`remainder_credits`] prices a
+/// later use, so headroom costs the same in whichever log it is spent. The
+/// consumption counts up to `amount_wei`, so a credit signed without headroom
+/// (its share is its whole value) adds nothing whatever the log says. A row
+/// without a share (signed before the column, or by a build that does not
+/// write it) adds nothing either: the flat charge, never above the quote.
+/// `None` when a part above the share cannot be priced (no rate on the row,
+/// or a value that does not parse or overflows).
+pub fn first_use_excess_credits(
+    value_wei: &str,
+    amount_wei: &str,
+    purchase_wei: Option<&str>,
+    oracle_rate: Option<&str>,
+    oracle_decimals: Option<i16>,
+) -> Option<i64> {
+    let Some(purchase_wei) = purchase_wei else {
+        return Some(0);
+    };
+    let value = U256::from_str_radix(value_wei, 10).ok()?;
+    let signed = U256::from_str_radix(amount_wei, 10).ok()?;
+    let share = U256::from_str_radix(purchase_wei, 10).ok()?;
+    let excess = value.min(signed).saturating_sub(share);
+    if excess.is_zero() {
+        return Some(0);
+    }
+    remainder_credits(&excess.to_string(), oracle_rate, oracle_decimals)
+}
+
+/// The ledger key of the headroom a first use consumed, beside its
+/// purchase's (`tx_ref`, `credit-used:<salt>`).
+fn headroom_key(tx_ref: &str) -> String {
+    format!("{tx_ref}:headroom")
+}
+
+/// The kind a retried headroom debit reports ([`settle_unpaid_headroom`]).
+pub const HEADROOM: &str = "headroom";
+
+/// The purchases of `contract` at or below `through`, settled before `$7`,
+/// whose first use still owes headroom, in log order after `($4, $5)`: the
+/// partial `usage_settlements_unpaid_idx` holds only those rows.
+const UNPAID_HEADROOM_SQL: &str = "SELECT s.block_number, s.log_index \
+     FROM credits.usage_settlements s \
+     JOIN credits.usages u ON u.chain_id = s.chain_id AND u.block_number = s.block_number AND u.log_index = s.log_index \
+     WHERE s.unpaid_credits IS NOT NULL AND s.chain_id = $1 AND u.contract = $2 AND s.block_number <= $3 \
+       AND (s.block_number, s.log_index) > ($4, $5) AND s.settled_at < $7 \
+     ORDER BY s.block_number, s.log_index \
+     LIMIT $6";
+
+/// Retries the headroom debits of purchases settled before `before` that
+/// earlier passes left unpaid: each in its own
+/// transaction, with the settlement row locked, under the key the first
+/// attempt used, so two passes debit once. A debit that lands moves the
+/// row's `unpaid_credits` into its `debited_credits`; one the wallet still
+/// cannot cover changes nothing and is reported with `consumed: false`.
+pub async fn settle_unpaid_headroom(
+    credits: &Credits,
+    chain_id: i64,
+    contract: &str,
+    through: i64,
+    before: chrono::NaiveDateTime,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<Vec<CreditUsageDiff>, ApiError> {
+    let mut out = Vec::new();
+    let (mut after_block, mut after_log) = (-1i64, -1i32);
+    loop {
+        let rows: Vec<(i64, i32)> = sqlx::query_as(UNPAID_HEADROOM_SQL)
+            .bind(chain_id)
+            .bind(contract)
+            .bind(through)
+            .bind(after_block)
+            .bind(after_log)
+            .bind(SETTLE_BATCH)
+            .bind(before)
+            .fetch_all(&credits.pool)
+            .await?;
+        let n = rows.len();
+        for (block_number, log_index) in rows {
+            (after_block, after_log) = (block_number, log_index);
+            if let Some(diff) = credits
+                .settle_headroom(chain_id, block_number, log_index, fence)
+                .await?
+            {
+                out.push(diff);
+            }
+        }
+        if i64::try_from(n).is_ok_and(|n| n < SETTLE_BATCH) {
+            return Ok(out);
+        }
+    }
 }
 
 /// The kind of a log left for later: an earlier use of its credit is not
@@ -843,12 +966,90 @@ fn settled_lines(
 }
 
 impl Credits {
+    /// One retry of the headroom the purchase settled at `(block_number,
+    /// log_index)` still owes; `None` when another pass paid it meanwhile.
+    async fn settle_headroom(
+        &self,
+        chain_id: i64,
+        block_number: i64,
+        log_index: i32,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> Result<Option<CreditUsageDiff>, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT authorization_id, address, tx_ref, unpaid_credits::text FROM credits.usage_settlements \
+             WHERE chain_id = $1 AND block_number = $2 AND log_index = $3 FOR UPDATE",
+        )
+        .bind(chain_id)
+        .bind(block_number)
+        .bind(log_index)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((salt, address, tx_ref, Some(unpaid))) = row else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        let key = headroom_key(&tx_ref);
+        let spent = match self
+            .settle_in_tx(&mut tx, &address, &unpaid, &key, Some(&key))
+            .await
+        {
+            Ok(spent) => spent,
+            Err(ApiError::Database(e)) => return Err(ApiError::Database(e)),
+            Err(e) => {
+                tx.rollback().await?;
+                tracing::error!(credit = %salt, %address, credits = %unpaid, error = %e, "credit-used headroom debit FAILED again: the wallet cannot cover what its credit's first use consumed above the purchase; retried by the reconciler's full pass");
+                return Ok(Some(CreditUsageDiff {
+                    credit_id: salt,
+                    address,
+                    debited: unpaid,
+                    consumed: false,
+                    replayed: false,
+                    new_balance: String::new(),
+                    kind: HEADROOM.to_string(),
+                }));
+            }
+        };
+        sqlx::query(
+            "UPDATE credits.usage_settlements SET debited_credits = debited_credits + unpaid_credits, unpaid_credits = NULL \
+             WHERE chain_id = $1 AND block_number = $2 AND log_index = $3",
+        )
+        .bind(chain_id)
+        .bind(block_number)
+        .bind(log_index)
+        .execute(&mut *tx)
+        .await?;
+        if let Some(fence) = fence {
+            fence
+                .check(&mut tx)
+                .await
+                .map_err(|refused| match refused {
+                    crate::jobs::FenceError::Database(e) => ApiError::from(e),
+                    fenced => ApiError::conflict(fenced.to_string()),
+                })?;
+        }
+        tx.commit().await?;
+        tracing::info!(credit = %salt, %address, credits = %unpaid, "credits-settlement: the headroom a credit's first use consumed is now debited");
+        Ok(Some(CreditUsageDiff {
+            credit_id: salt,
+            address,
+            debited: unpaid,
+            consumed: true,
+            replayed: spent.replayed,
+            new_balance: spent.available,
+            kind: HEADROOM.to_string(),
+        }))
+    }
+
     /// One log's settlement in one transaction: the authorization row is
     /// locked, the kind decided from the settlements already recorded, the
     /// status flipped to `consumed` (so its own pledge no longer counts as
     /// held against the debit), the debit made under an idempotency key, the
     /// settlement row inserted and the revocation queued. A concurrent
-    /// pass loses on the settlement PK and moves nothing.
+    /// pass loses on the settlement PK and moves nothing. A first use that
+    /// consumed headroom debits it after the charge, behind a savepoint: a
+    /// wallet that cannot cover it still pays and settles the purchase, and
+    /// the row keeps the part as `unpaid_credits`.
     async fn settle_usage(
         &self,
         chain_id: i64,
@@ -866,7 +1067,7 @@ impl Credits {
             .execute(&mut *tx)
             .await?;
         let row = sqlx::query(
-            "SELECT address, usd_cents, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
+            "SELECT address, usd_cents, amount_wei::text AS amount_wei, purchase_wei::text AS purchase_wei, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
              FROM credits.authorizations WHERE id = $1 FOR UPDATE",
         )
         .bind(&c.salt)
@@ -874,6 +1075,8 @@ impl Credits {
         .await?;
         let address: String = row.get("address");
         let usd_cents: i64 = row.get("usd_cents");
+        let amount_wei: String = row.get("amount_wei");
+        let purchase_wei: Option<String> = row.get("purchase_wei");
         let oracle_rate: Option<String> = row.get("oracle_rate");
         let oracle_decimals: Option<i16> = row.get("oracle_decimals");
         let credit_hash: Option<String> = row.get("credit_hash");
@@ -964,14 +1167,32 @@ impl Credits {
         if c.sender != address {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
-        let (paid_as, credits) = if settled == 0 {
-            ("purchase", UsdCents::new(usd_cents).credits_ceil())
+        // The headroom a first use consumed is a debit of its own, after the charge.
+        let (paid_as, credits, headroom) = if settled == 0 {
+            let headroom = match first_use_excess_credits(
+                &c.value_wei,
+                &amount_wei,
+                purchase_wei.as_deref(),
+                oracle_rate.as_deref(),
+                oracle_decimals,
+            ) {
+                Some(credits) => credits,
+                None => {
+                    tracing::error!(credit = %c.salt, value = %c.value_wei, signed = %amount_wei, purchase = ?purchase_wei, "credits-settlement: a first use consumed more than its purchase's share and it cannot be priced (no oracle rate, or a value out of range); the charge alone is debited");
+                    0
+                }
+            };
+            (
+                "purchase",
+                UsdCents::new(usd_cents).credits_ceil(),
+                headroom,
+            )
         } else {
             match remainder_credits(&c.value_wei, oracle_rate.as_deref(), oracle_decimals) {
-                Some(credits) => ("remainder", credits),
+                Some(credits) => ("remainder", credits, 0),
                 None => {
                     tracing::error!(credit = %c.salt, value = %c.value_wei, "credits-settlement: a remainder was spent on a credit without an oracle rate; nothing to price it with");
-                    ("remainder", 0)
+                    ("remainder", 0, 0)
                 }
             }
         };
@@ -1058,9 +1279,47 @@ impl Credits {
                 });
             }
         };
+        // The hold covered the charge alone, so the headroom is tried behind
+        // a savepoint: refused, it takes back only its own claim, the charge
+        // and the settlement stand, and the row carries what is still owed.
+        let mut spent = spent;
+        let mut unpaid: Option<String> = None;
+        let mut amount = amount;
+        if headroom > 0 {
+            let owed = headroom.to_string();
+            let key = headroom_key(&key);
+            let mut savepoint = sqlx::Acquire::begin(&mut *tx).await?;
+            match self
+                .settle_in_tx(&mut savepoint, &address, &owed, &key, Some(&key))
+                .await
+            {
+                Ok(paid) => {
+                    savepoint.commit().await?;
+                    amount = credits.saturating_add(headroom).to_string();
+                    spent.available = paid.available;
+                }
+                Err(ApiError::Database(e)) => return Err(ApiError::Database(e)),
+                Err(e) => {
+                    savepoint.rollback().await?;
+                    tracing::error!(credit = %c.salt, %address, kind, credits = %owed, error = %e, "credit-used headroom debit FAILED: the purchase's charge is debited, but the wallet cannot cover what the use consumed above it; retried by the reconciler's full pass");
+                    alerts::record(
+                        &mut tx,
+                        alerts::UNPAID_CONSUMPTION,
+                        &format!("{chain_id}:{}:{}:headroom", c.block_number, c.log_index),
+                        serde_json::json!({
+                            "salt": c.salt, "address": address, "status": status, "kind": kind,
+                            "debitedCredits": owed, "chargedCredits": amount, "headroom": true,
+                            "txHash": c.tx_hash, "valueWei": c.value_wei,
+                        }),
+                    )
+                    .await?;
+                    unpaid = Some(owed);
+                }
+            }
+        }
         sqlx::query(
-            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref, route_name) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9, $10)",
+            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref, route_name, unpaid_credits) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9, $10, $11::numeric)",
         )
         .bind(chain_id)
         .bind(c.block_number)
@@ -1072,6 +1331,7 @@ impl Credits {
         .bind(&amount)
         .bind(&key)
         .bind(other_credit.as_ref().and_then(|(_, _, name)| name.as_deref()))
+        .bind(unpaid.as_deref())
         .execute(&mut *tx)
         .await?;
         if let Some((data_hash, _, name)) = &other_credit {
@@ -2056,6 +2316,59 @@ mod tests {
         );
         assert_eq!(remainder_credits("3000000000000000000", None, None), None);
         assert_eq!(remainder_credits("x", Some("1"), Some(18)), None);
+    }
+
+    #[test]
+    fn a_first_use_pays_for_the_headroom_it_consumed() {
+        // 6.00 USD at 0.30 USD/MANA: 20 MANA, 20.4 with the 2% buffer, 30.6 signed at 150%.
+        let (rate, signed) = (Some("300000000000000000"), "30600000000000000000");
+        let share = Some("20400000000000000000");
+        let excess = |value: &str, amount: &str, purchase| {
+            first_use_excess_credits(value, amount, purchase, rate, Some(18))
+        };
+        assert_eq!(
+            excess("30000000000000000000", signed, share),
+            Some(29),
+            "9.6 MANA over the purchase's share is 2.88 USD: 29 credits"
+        );
+        assert_eq!(excess("20400000000000000000", signed, share), Some(0));
+        assert_eq!(excess("20400000000000000001", signed, share), Some(1));
+        assert_eq!(
+            excess("30000000000000000000", signed, Some("24480000000000000000")),
+            Some(17),
+            "a share raised to the need the credit was signed for: 5.52 MANA, 1.656 USD"
+        );
+        assert_eq!(
+            excess("30000000000000000000", signed, Some(signed)),
+            Some(0),
+            "a credit signed without headroom is all its purchase's"
+        );
+        assert_eq!(
+            excess("40000000000000000000", "20400000000000000000", share),
+            Some(0),
+            "consumption counts up to the signed value"
+        );
+        assert_eq!(
+            excess("30000000000000000000", signed, None),
+            Some(0),
+            "a row without a share keeps the flat charge"
+        );
+        assert_eq!(
+            first_use_excess_credits("30000000000000000000", signed, None, None, None),
+            Some(0),
+            "and needs no rate for it"
+        );
+        assert_eq!(
+            first_use_excess_credits("20400000000000000000", signed, share, None, None),
+            Some(0),
+            "nor does a use inside the share"
+        );
+        assert_eq!(
+            first_use_excess_credits("30000000000000000000", signed, share, None, None),
+            None,
+            "a part above the share with no rate cannot be priced"
+        );
+        assert_eq!(excess("x", signed, share), None);
     }
 
     #[test]
