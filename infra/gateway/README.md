@@ -477,7 +477,9 @@ A service subdomain `<sub>.<domain>` reaches the APIs under `/<sub>`, except
 upstream host names served under another prefix: `abcdn` and `abgen-cdn` →
 `/ab-cdn`, `asset-bundle-registry-abgen` → `/asset-bundle-registry`,
 `rpc-social-service-ea` → `/social-rpc`, `market` → `/shop`, `storage` →
-`/world-storage`, `comms-gatekeeper-local` → `/comms-gatekeeper`; `peer` and
+`/world-storage`, `comms-gatekeeper-local` → `/comms-gatekeeper`,
+`dcl-name-stats` → `/worlds-content-server` (Creator Hub's `account-holdings`;
+its `/should-index` has no reader left and is not served); `peer` and
 `worlds` are the root. `gateway.<domain>/<sub>/...` uses the same table, and a
 path already under the target prefix is not prefixed twice. On `credits`, the
 paths credits-server itself serves under `/credits` (the bare `/credits`,
