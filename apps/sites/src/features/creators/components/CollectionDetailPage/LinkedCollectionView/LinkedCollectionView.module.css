@@ -133,14 +133,6 @@
 .headerSelect {
   display: flex;
   justify-content: center;
-
-  & input {
-    width: 20px;
-    height: 20px;
-    margin: 0;
-    accent-color: var(--dcl-brand-purple);
-    cursor: pointer;
-  }
 }
 
 .row {
@@ -170,19 +162,6 @@
 .selectCell {
   display: flex;
   justify-content: center;
-
-  & input {
-    width: 20px;
-    height: 20px;
-    margin: 0;
-    accent-color: var(--dcl-brand-purple);
-    cursor: pointer;
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-  }
 
   @media (max-width: 900px) {
     display: none;

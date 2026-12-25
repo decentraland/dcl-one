@@ -22,13 +22,9 @@
   --color-scrim: rgba(0, 0, 0, 0.8);
   --color-overlay-hover: rgba(0, 0, 0, 0.55);
   --color-chip-dark: rgba(0, 0, 0, 0.3);
-  /* Modal surface: the solid deep purple dialogs sit on (Figma "Create Collection Modal"). */
-  /* System/info blues (Figma "Status Tab" draft variant). */
-  /* Deeper fill for dropdowns over the page (Select). */
   /* Translucent white fills for controls on dark surfaces (filter pills, search bars, buttons). */
   --color-glass-hover: rgba(255, 255, 255, 0.3);
   --color-glass-line: rgba(255, 255, 255, 0.5);
-  /* Legendary's light gradient stop (#A657ED) is too close to the purple surfaces; lift it for the pill text. */
   --color-off-white-muted: rgba(240, 240, 240, 0.7); /* ui2 dark text.secondary: FAQ subtitle and questions */
   --color-violet-tint: rgba(165, 36, 179, 0.3);
   /* The blurred glows behind the collections pages; no foundation token carries them yet. */
@@ -37,8 +33,6 @@
 
   --gradient-flare: linear-gradient(157.44deg, #ffbc5b 0%, #ff2d55 50.52%, #c640cd 100%);
   --gradient-ember: linear-gradient(69deg, #ffbc5b 0%, #ff2d55 100%);
-  /* Overview page (sites' creator landing gradients, exact stops). */
-  /* "create" why card */
 
   /* Item editor workspace (creator-hub inspector palette; no other colors belong in the editor). */
   --editor-bg: var(--dcl-neutrals-shadow);

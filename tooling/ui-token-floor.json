@@ -121,7 +121,7 @@
   },
   "apps/sites/src/features/creators/components/CollectionDetailPage/LinkedCollectionView/LinkedCollectionView.module.css": {
     "primitives": 0,
-    "tokens": 14
+    "tokens": 12
   },
   "apps/sites/src/features/creators/components/CollectionDetailPage/LinkedCollectionView/PublishLinkedItemsModal/LinkedPublishRow.module.css": {
     "primitives": 0,
