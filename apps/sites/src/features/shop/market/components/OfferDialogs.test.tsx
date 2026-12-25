@@ -416,6 +416,15 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.sent.length, locked()]).toEqual([after, 0, false]);
     });
 
+    it("should offer no other try once the acceptance may have gone out after the permission", async () => {
+      const { wallet, locked } = await review();
+      wallet.failNext("eth_sendTransaction", new Error("The wallet closed the connection."));
+      await accept();
+      expect(await screen.findByTestId("shop-accept-unknown")).not.toHaveTextContent("We couldn't check this offer");
+      expect(buttons()).toEqual(["Close", "Close"]);
+      expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, true]);
+    });
+
     it("should read a decline of the acceptance as one, after the permission went through", async () => {
       const { wallet } = await review();
       wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
@@ -811,6 +820,17 @@ describe("CancelOfferDialog", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(`We couldn't cancel this offer. ${why}`);
     expect(buttons()).toEqual(["Close", "Cancel", "Try again"]);
     expect([posts, wallet.sent.length, wallet.signed.length, locked()]).toEqual([0, 0, 0, false]);
+  });
+});
+
+describe("CancelOfferDialog of an offer that the signed-in account didn't make", () => {
+  it("should say so, and ask for no switch of wallet", async () => {
+    const wallet = fakeWallet();
+    const bid = await signedOffer(bidderWallet());
+    mount(wallet, <CancelOfferDialog bid={bid} asset={{ name: "Neon Jacket", category: "wearable", image: "", rarity: "epic", issuedId: "12" }} managed={false} onClose={vi.fn()} wait={noWait} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel offer" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't cancel this offer. This account isn't the one that made the offer.");
+    expect([posts, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
   });
 });
 

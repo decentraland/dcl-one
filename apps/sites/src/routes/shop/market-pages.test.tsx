@@ -18,6 +18,7 @@ import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNE
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import type { Bid } from "@shop/market/lib/api";
 import { fakeChain, fakeWallet, legacyBidStub, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { mountShop, testIdentity } from "./market-test-harness";
 import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
@@ -1493,6 +1494,22 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(m.posted).toHaveLength(0);
         await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
         expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "account_changed" });
+      });
+
+      it("says that an email account's sign-in ended, and not that it changed, when that is why its wallet refuses", async () => {
+        const ENDED = "Your wallet sign-in has ended. Sign in again.";
+        const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
+        act(() => m.setHost({ walletKind: "managed" }));
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+          if (args.method === "eth_signTypedData_v4") throw new WalletSignInEndedError(ENDED);
+          return request(args);
+        });
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        expect(await screen.findByText(ENDED)).toHaveRole("alert");
+        m.untouched();
       });
 
       it("says the approval stays when the offer after it is declined", async () => {
