@@ -23,14 +23,16 @@ use clap::Parser;
 use common::{
     base_domain::{set_services, Service},
     structs::{
-        AppConfig, AppError, CurrentRealm, GraphicsSettings, IVec2Arg, SceneImposterBake,
-        SceneLoadDistance, UNCAPPED_FPS,
+        AppConfig, AppError, CurrentRealm, GraphicsSettings, IVec2Arg, Landing, OutOfWorld,
+        PrimaryUser, SceneImposterBake, SceneLoadDistance, UNCAPPED_FPS,
     },
 };
 use dcl_deno_ipc::init_capture_runtime;
 use imposters::{
     bake_scene::ImposterBakeList,
-    imposter_spec::{zip_path, Archive, BAKE_VERSION, REALM_UNAVAILABLE_EXIT, STALE_KEY_EXIT},
+    imposter_spec::{
+        zip_path, Archive, BAKE_VERSION, MAX_LEVEL, REALM_UNAVAILABLE_EXIT, STALE_KEY_EXIT,
+    },
     render::{RetryImposter, SceneImposter},
     DclImposterPlugin,
 };
@@ -57,8 +59,8 @@ struct Args {
     #[arg(long)]
     range: Option<u16>,
     /// The largest tile level, of 2^level parcels a side.
-    #[arg(long, default_value_t = 5)]
-    levels: usize,
+    #[arg(long, default_value_t = MAX_LEVEL, value_parser = clap::value_parser!(u8).range(..=i64::from(MAX_LEVEL)))]
+    levels: u8,
     /// How many scenes may run at once.
     #[arg(long)]
     threads: Option<usize>,
@@ -139,7 +141,11 @@ fn main() -> AppExit {
             return AppExit::from_code(STALE_KEY_EXIT);
         }
     }
-    if let Some(expected) = args.expect_key.as_ref().filter(|e| e.level() > args.levels) {
+    if let Some(expected) = args
+        .expect_key
+        .as_ref()
+        .filter(|e| e.level() > usize::from(args.levels))
+    {
         eprintln!(
             "impost: a level {} tile was asked for, above --levels {}",
             expected.level(),
@@ -175,7 +181,7 @@ fn main() -> AppExit {
         scene_unload_extra_distance: 0.0,
         scene_imposter_bake: SceneImposterBake::FullSpeed,
         // one ring of the largest tiles; the smaller ones are baked as their ingredients
-        scene_imposter_distances: std::iter::repeat_n(0.0, args.levels)
+        scene_imposter_distances: std::iter::repeat_n(0.0, usize::from(args.levels))
             .chain([args.range.map_or(f32::MAX, |range| f32::from(range) * 16.0)])
             .collect(),
         ..default()
@@ -241,7 +247,9 @@ fn main() -> AppExit {
     }
     app.add_systems(
         Startup,
-        setup_runtime_entities.in_set(common::sets::SetupSets::Init),
+        (setup_runtime_entities, hold_bake_position)
+            .chain()
+            .in_set(common::sets::SetupSets::Init),
     )
     .add_systems(PreUpdate, exit_when_done);
     if let Some(expected) = args.expect_key {
@@ -249,6 +257,18 @@ fn main() -> AppExit {
             .add_systems(PreUpdate, exit_when_stale.before(exit_when_done));
     }
     app.run()
+}
+
+/// A scene can choose its own spawn even when the World has no spawn.
+/// Start the fake player with a landing that keeps it at the camera.
+fn hold_bake_position(
+    mut commands: Commands,
+    player: Single<(Entity, &Transform), With<PrimaryUser>>,
+) {
+    let (entity, transform) = player.into_inner();
+    commands.entity(entity).insert(OutOfWorld {
+        landing: Landing::Stay(transform.translation),
+    });
 }
 
 /// With `--expect-key` and `--zip-output`: the archive the run is for, written once it is baked.
@@ -496,6 +516,34 @@ mod tests {
             app.update();
         }
         assert_eq!(app.should_exit(), Some(AppExit::Success));
+    }
+
+    #[test]
+    fn the_baker_holds_the_position_created_for_its_camera() {
+        let mut app = App::new();
+        let location = Vec3::new(264.0, 0.0, -264.0);
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                Transform::from_translation(location),
+            ))
+            .id();
+        app.add_systems(Startup, hold_bake_position);
+        app.update();
+        assert_eq!(
+            app.world().get::<OutOfWorld>(player).unwrap().landing,
+            Landing::Stay(location)
+        );
+    }
+
+    #[test]
+    fn only_supported_bake_levels_are_accepted() {
+        let parse = |level| Args::try_parse_from(["impost", "--server", "test", "--levels", level]);
+        assert!(parse("0").is_ok());
+        assert!(parse("5").is_ok());
+        assert!(parse("6").is_err());
+        assert!(parse("7").is_err());
     }
 
     #[test]

@@ -193,8 +193,14 @@ pub fn focus_imposters(
         true => player_pos,
         false => {
             let cam_fwd = cam_rot * Vec3::NEG_Z;
-            cam_pos - cam_fwd * cam_pos.y / cam_fwd.y
-            // debug!("player pos: {player_pos}, ground_intersect: {ground_intersect}");
+            // A horizontal camera has no ground intersection. Non-finite
+            // distances would prevent every pending texture from loading.
+            let intersection = cam_pos - cam_fwd * cam_pos.y / cam_fwd.y;
+            if intersection.is_finite() {
+                intersection
+            } else {
+                cam_pos
+            }
         }
     };
 
@@ -205,6 +211,24 @@ pub fn focus_imposters(
         (cam_pos.distance(origin) * 0.5, 0.5)
     };
     debug!("focus: {focus:?}");
+}
+
+#[test]
+fn a_level_camera_far_from_the_player_keeps_a_finite_focus() {
+    let mut app = App::new();
+    app.init_resource::<ImposterFocus>()
+        .add_systems(Update, focus_imposters);
+    let camera = Vec3::new(264.0, 0.0, -264.0);
+    app.world_mut().spawn((
+        PrimaryCamera::default(),
+        GlobalTransform::from_translation(camera),
+    ));
+    app.world_mut()
+        .spawn((PrimaryUser::default(), GlobalTransform::IDENTITY));
+    app.update();
+    let focus = app.world().resource::<ImposterFocus>();
+    assert_eq!(focus.origin, camera.xz());
+    assert!(focus.min_distance.is_finite());
 }
 
 pub fn spawn_imposters(
@@ -682,6 +706,17 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                 });
             }
 
+            // An unpacked cache hit cannot satisfy a run asked to write a ZIP.
+            // Its ingredients still use the cache as usual.
+            if self.plugin.asked == Some((req.parcel, req.level))
+                && self.plugin.zip_output.as_deref().is_some_and(|root| {
+                    !crate::imposter_spec::zip_path(Some(root), req.parcel, req.level, Some(crc))
+                        .is_file()
+                })
+            {
+                return ImposterSpecState::Missing;
+            }
+
             let key = (req.parcel, req.level, crc);
 
             let resolve_state = mips.get(&key);
@@ -1157,6 +1192,16 @@ pub(crate) fn assert_sibling_loads(app: &mut App) {
         requests[&tile].benefit > 0.0,
         "end_tick skips zero-priority textures"
     );
+
+    // A second, keyed run with an empty output directory must bake this
+    // very same cached tile again to produce the requested archive.
+    let mut plugin = world.resource_mut::<DclImposterPlugin>();
+    plugin.asked = Some((tile.parcel, tile.level));
+    plugin.zip_output = Some(std::env::temp_dir().join("missing-imposter-output"));
+    let state = world
+        .run_system_once(move |mut manager: ImposterSpecManager| manager.get_spec(&tile, 1.0))
+        .unwrap();
+    assert_eq!(state, ImposterSpecState::Missing);
 }
 
 fn load_imposters(

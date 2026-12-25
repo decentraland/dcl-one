@@ -7,7 +7,9 @@ use std::{
 
 use bevy::{asset::AsyncReadExt, platform::collections::HashMap, prelude::*};
 use common::structs::IVec2Arg;
-pub use dcl_imposter_tiles::{Archive, BAKE_VERSION, REALM_UNAVAILABLE_EXIT, STALE_KEY_EXIT};
+pub use dcl_imposter_tiles::{
+    Archive, BAKE_VERSION, MAX_LEVEL, REALM_UNAVAILABLE_EXIT, STALE_KEY_EXIT,
+};
 use dcl_imposter_tiles::{Spec, SpecImposter};
 use ipfs::{ipfs_path::IpfsPath, IpfsIo};
 use serde::{Deserialize, Serialize};

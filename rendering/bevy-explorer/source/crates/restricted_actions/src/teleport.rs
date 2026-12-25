@@ -971,6 +971,31 @@ mod tests {
     }
 
     #[test]
+    fn a_bake_landing_stays_at_the_camera_despite_a_distant_spawn() {
+        let camera = Vec3::new(8.0, 0.0, -8.0);
+        let (mut world, player) = landing(
+            None,
+            Some((
+                None,
+                spawn_points(serde_json::json!([{
+                    "default": true,
+                    "position": { "x": 8, "y": 160, "z": 8 }
+                }])),
+            )),
+        );
+        world.entity_mut(player).insert((
+            Transform::from_translation(camera),
+            OutOfWorld {
+                landing: Landing::Stay(camera),
+            },
+        ));
+        world.run_system_once(handle_out_of_world).unwrap();
+        let player = world.entity(player);
+        assert!(!player.contains::<OutOfWorld>());
+        assert_eq!(player.get::<Transform>().unwrap().translation, camera);
+    }
+
+    #[test]
     fn a_reload_hold_keeps_the_facing_whatever_a_spawn_point_asks() {
         let stood = Vec3::new(5.0, 7.0, -6.0);
         let (mut world, player) = landing(

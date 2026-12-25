@@ -1421,7 +1421,7 @@ impl ScenePointers {
     /// Whether the realm is known to have nothing inside the bake clip: its bounds lie outside it,
     /// or its scenes are all placed and none is there. The bounds alone do not tell: they are
     /// empty too until the realm has loaded.
-    pub fn bake_clip_is_empty(&self) -> bool {
+    fn bake_clip_is_empty(&self) -> bool {
         self.bake_clip.is_some()
             && self.realm_bounds.0.cmpgt(self.realm_bounds.1).any()
             && (self.clipped_away || self.all_scenes_known)
