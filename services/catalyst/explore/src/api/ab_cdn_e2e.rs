@@ -514,14 +514,15 @@ fn manifest(files: &[&str]) -> Vec<u8> {
         .unwrap()
 }
 
-/// A live content deployment of `entity`; `deleted` marks it overwritten.
+/// A live content deployment of `entity`; `deleted` marks it overwritten
+/// by a deployment that is gone too.
 async fn deploy(pool: &PgPool, entity: &str, deleted: bool) {
     sqlx::query(
         "INSERT INTO content.deployments \
            (id, deployer_address, version, entity_type, entity_id, entity_timestamp, \
             entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
          SELECT n, '0xaa', 'v3', 'scene', $1, now(), ARRAY['0,0'], now(), '[]', \
-                CASE WHEN $2 THEN n ELSE NULL END \
+                CASE WHEN $2 THEN -1 ELSE NULL END \
          FROM (SELECT coalesce(max(id), 0) + 1 AS n FROM content.deployments) next",
     )
     .bind(entity)
@@ -1194,7 +1195,7 @@ async fn the_holding_sweep_retires_what_the_node_stopped_holding_and_a_source_40
         }
     }
 
-    sqlx::query("UPDATE content.deployments SET deleter_deployment = id WHERE entity_id = $1")
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = -1 WHERE entity_id = $1")
         .bind(&left)
         .execute(&f.db.pool)
         .await

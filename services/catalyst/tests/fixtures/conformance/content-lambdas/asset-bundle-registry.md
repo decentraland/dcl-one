@@ -76,9 +76,9 @@ The gateway uses `EXPLORER_REGISTRY_METADATA_SOURCE_URL` for metadata and
 `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` for moderation. Both inherit
 `EXPLORER_REGISTRY_SOURCE_URL` when omitted. A loopback URL selects a local
 abgen runtime with native Registry state. A public URL selects a remote
-Registry. Explicitly blank metadata answers valid boot reads with `[]` and
-other forwarded metadata reads with `503`. Locally owned world layouts stay
-local. Blank moderation publishes local rows alone.
+Registry. Blank metadata answers every metadata read from the node's own rows
+(`services/catalyst/explore/src/api/registry/local.rs`,
+`docs/adr/2026-12-25-registry-local-reads.md`). Blank moderation publishes local rows alone.
 
 ## 2. Endpoint inventory
 
@@ -409,11 +409,9 @@ there, `GET /denylist` is the merged list of section 11, and the writes have no 
       [`AB-4-empty-pointers.json`](captures/abr/AB-4-empty-pointers.json)).
    2. Closed: entities carry ABR's `timestamp` string and `deployer` because the body is the
       backend's, unchanged unless AB-5 drops an entity.
-   3. Open (owner decision): an entity this node holds and the backend has not converted is absent,
-      as ABR answers nothing for an entity without a registry. With the local abgen runtime the node's
-      deployments are converted there; with a public Registry an entity only this node holds stays
-      absent, and without a source the answer is `[]`. Whether to answer such an entity from the
-      node's content with AB fields `pending` (and which `status`) is not decided.
+   3. Closed: an entity that is not converted is absent, as ABR answers nothing for one without a
+      complete registry; what it replaced is served as `fallback`. Without a source that state is the
+      node's own; with a public Registry an entity only this node holds stays absent.
 5. **AB-5** `POST /entities/active` and `/entities/versions` against the node's denylist. Status:
    MATCH. An `/entities/active` answer drops every entity whose `id` is in the content reads'
    projection (`content.denylist` and the `DENYLIST_URLS` lists), with their rule
@@ -426,13 +424,13 @@ there, `GET /denylist` is the merged list of section 11, and the writes have no 
 6. **AB-6** `GET /entities/status/:id`. The route forwards to the Registry source
    (`services/catalyst/explore/src/api/registry.rs`, `docs/adr/2026-11-09-registry-local-catalyst.md`): with a public Registry it answers
    section 6 for the entities that Registry knows, the local abgen runtime answers from its native
-   state, and without a source it answers `503`. Open (owner decision): serving `entityId` and
-   `catalyst` from the node's content (current id, overwritten id, newest entity on a pointer,
-   `world_name`) with the AB fields from the source or `pending`, and the 404 body
-   `{"ok":false,"message":"No active entity found for the provided id or pointer"}` for ids the node
-   does not hold, replaces the ADR's forwarding for this route. Severity: P1.
+   state, and without a source the node answers from its own rows (current id, overwritten id, newest
+   entity on a pointer, `world_name`), with the 404 body
+   `{"ok":false,"message":"No active entity found for the provided id or pointer"}` for what it does
+   not hold. Open with a public Registry only. Severity: P1.
 7. **AB-7** `GET /entities/status` (signed fetch). Forwarded with the signed-fetch headers to the local
-   abgen runtime only (`services/catalyst/explore/src/api/registry.rs`); a public Registry answers the captured unsigned 400. Expected:
+   abgen runtime only (`services/catalyst/explore/src/api/registry.rs`); a public Registry answers the captured unsigned 400. Without a source the node verifies the signature
+   and answers for the signer's current and overwritten entities. Expected with a public Registry:
    section 7 (`get-entity-status.ts:68-101`, `routes.ts:22-38`) for the signer's current and
    overwritten entities on this node. Change: `services/catalyst/explore/src/api/registry.rs` with the node's signed-fetch verifier.
    Severity: P2 (creator tooling).
@@ -443,7 +441,7 @@ there, `GET /denylist` is the merged list of section 11, and the writes have no 
    bounds else the parcel nearest the centroid, with numeric `x`/`y`; the empty layout for a world without
    such a scene, a denied name or a blocked world. Scenes on the content denylist are left out. Every
    other world, an unknown one included, and an invalid name are forwarded to the Registry source (`200`
-   empty layout and `400` as section 8 shows; `503` without a source). Remaining difference
+   empty layout and `400` as section 8 shows; without a source the node answers both itself). Remaining difference
    (`decentraland/asset-bundle-registry:src/controllers/handlers/get-world-manifest.ts:13-59`,
    `src/logic/coordinates/component.ts:277-310`): the Registry counts only converted scenes, which the
    worlds store does not know, so the local layout holds every non-denylisted local scene. Severity: P1.

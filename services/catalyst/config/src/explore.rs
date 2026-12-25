@@ -231,7 +231,7 @@ pub struct ExploreConfig {
     pub explorer_feature_flags_source_url: String,
 
     /// Base URL for entities, queue status and world layouts that cannot be
-    /// served locally. An explicit blank disables metadata forwarding.
+    /// served locally. An explicit blank answers them all from this node's own rows.
     #[arg(long, env = "EXPLORER_REGISTRY_METADATA_SOURCE_URL")]
     pub explorer_registry_metadata_source_url: Option<String>,
 

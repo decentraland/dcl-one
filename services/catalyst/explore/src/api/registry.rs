@@ -8,9 +8,9 @@
 //!   also receives the signed-fetch headers and the bound `x-original-path`;
 //! - any other URL is a public Registry upstream behind the usual source SSRF
 //!   guard; it receives only the request itself;
-//! - empty answers the boot reads (`/entities/active`, `/entities/versions`)
-//!   with `200 []`, `/denylist` with the node's own rows, a world this node
-//!   holds with its own manifest, and the other reads with 503.
+//! - empty answers every read from this node's own rows ([`local`]),
+//!   `/denylist` included; a world it does not hold is the Registry's empty
+//!   layout.
 //!
 //! `GET /denylist` merges the source's list with this node's
 //! `content.denylist` rows ([`denylist`]), cached briefly in [`LocalDenylist`].
@@ -63,6 +63,8 @@ use tokio::sync::Semaphore;
 
 use super::{Settings, Shared};
 
+mod local;
+
 const BACKEND_REQUESTS: CounterFamily<2> = CounterFamily::new(
     "dcl_registry_backend_requests_total",
     "Registry gateway reads by backend and outcome.",
@@ -114,11 +116,11 @@ pub fn routes(state: Shared) -> Router {
             "/entities/versions",
             post(versions).layer(DefaultBodyLimit::max(BOOT_READ_BODY_LIMIT)),
         )
-        .route("/entities/status", get(read))
-        .route("/entities/status/{id}", get(read))
+        .route("/entities/status", get(own_statuses))
+        .route("/entities/status/{id}", get(entity_status))
         .route("/worlds/{world_name}/manifest", get(world_manifest))
         .route("/denylist", get(denylist))
-        .route("/queues/status", get(read))
+        .route("/queues/status", get(queues))
         .route("/status", get(status))
         .route("/health", get(health))
         .with_state(state)
@@ -189,8 +191,11 @@ async fn active(
     if let Err(response) = pointers_rule(&body) {
         return response;
     }
-    if state.settings.sources.metadata_source().1.is_empty() {
-        return Json(json!([])).into_response();
+    if is_local(&state) {
+        return match local_active(&state, &uri, &body).await {
+            Ok(entities) => Json(entities).into_response(),
+            Err(response) => response,
+        };
     }
     match forward(
         &state,
@@ -219,6 +224,134 @@ async fn active(
     }
 }
 
+/// No metadata source is set: the node answers from its own rows ([`local`]).
+fn is_local(state: &Shared) -> bool {
+    state.settings.sources.metadata_source().1.is_empty()
+}
+
+fn local_failure(error: &anyhow::Error) -> Response {
+    tracing::warn!(error = %format!("{error:#}"), "local Registry read failed");
+    message(StatusCode::BAD_GATEWAY, "Registry service unavailable")
+}
+
+/// `?world_name=`, the first one, as `URLSearchParams.get` reads it; blank is none.
+fn world_name(uri: &Uri) -> Option<String> {
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .find(|(name, _)| name == "world_name")
+        .map(|(_, value)| value.into_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// This node's entities for a boot read that passed [`pointers_rule`], without
+/// those on its content denylist. Pointers that are not strings are the
+/// Registry's `500`, as its `toLowerCase` throws.
+async fn local_active(
+    state: &Shared,
+    uri: &Uri,
+    body: &[u8],
+) -> Result<Vec<local::Entity>, Response> {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        pointers: Vec<String>,
+    }
+    let Ok(Request { pointers }) = serde_json::from_slice(body) else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Internal Server Error"})),
+        )
+            .into_response());
+    };
+    let mut entities = local::active(&state.pool, &pointers, world_name(uri).as_deref())
+        .await
+        .map_err(|error| local_failure(&error))?;
+    entities.retain(|entity| {
+        crate::content::queries::non_denylisted(&entity.id, &state.content.denylist)
+    });
+    Ok(entities)
+}
+
+/// `GET /entities/status/{id}`: by entity id, else by pointer.
+async fn entity_status(
+    State(state): State<Shared>,
+    id: Result<Path<String>, PathRejection>,
+    original_uri: OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_local(&state) {
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    let found = match &id {
+        Ok(Path(id)) => local::status(&state.pool, id, world_name(&uri).as_deref()).await,
+        Err(_) => Ok(None),
+    };
+    match found {
+        Ok(Some(status)) => Json(status).into_response(),
+        Ok(None) => message(
+            StatusCode::NOT_FOUND,
+            "No active entity found for the provided id or pointer",
+        ),
+        Err(error) => local_failure(&error.into()),
+    }
+}
+
+/// `GET /entities/status`: what the signer of the request deployed.
+async fn own_statuses(
+    State(state): State<Shared>,
+    OriginalUri(original_uri): OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::shared::signed_fetch::{PayloadPolicy, SignedPath, require_signer_at};
+    if !is_local(&state) {
+        let original_uri = OriginalUri(original_uri);
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    let signer = require_signer_at(
+        &headers,
+        "get",
+        &SignedPath::at(&original_uri, uri.path()),
+        PayloadPolicy::V6ThenLegacy,
+        state.eip1654_validator(),
+    )
+    .await;
+    match signer {
+        Ok(owner) => match local::statuses_of(&state.pool, owner.as_str()).await {
+            Ok(statuses) => Json(statuses).into_response(),
+            Err(error) => local_failure(&error.into()),
+        },
+        Err(error) => {
+            let (status, text) = error.http_status_and_message();
+            message(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED),
+                &text,
+            )
+        }
+    }
+}
+
+/// `GET /queues/status`: the conversions not finished yet.
+async fn queues(
+    State(state): State<Shared>,
+    original_uri: OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_local(&state) {
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    match local::queues(&state.pool).await {
+        Ok(queues) => Json(queues).into_response(),
+        Err(error) => local_failure(&error.into()),
+    }
+}
+
 /// `POST /entities/versions`: the backend's answer as received.
 async fn versions(
     state: State<Shared>,
@@ -231,8 +364,15 @@ async fn versions(
     if let Err(response) = pointers_rule(&body) {
         return response;
     }
-    if state.settings.sources.metadata_source().1.is_empty() {
-        return Json(json!([])).into_response();
+    if is_local(&state) {
+        return match local_active(&state, &uri, &body).await {
+            Ok(entities) => {
+                let versions: Vec<local::EntityVersions> =
+                    entities.into_iter().map(Into::into).collect();
+                Json(versions).into_response()
+            }
+            Err(response) => response,
+        };
     }
     read(state, original_uri, method, uri, headers, body).await
 }
@@ -496,6 +636,17 @@ async fn world_manifest(
                 return message(StatusCode::BAD_GATEWAY, "Registry service unavailable");
             }
         }
+    }
+    if is_local(&state) {
+        return if name.is_ok_and(|Path(name)| is_world_name(&name)) {
+            Json(layout_manifest(&WorldLayout {
+                parcels: Vec::new(),
+                spawn: None,
+            }))
+            .into_response()
+        } else {
+            message(StatusCode::BAD_REQUEST, "A valid world name is required")
+        };
     }
     read(
         State(state),

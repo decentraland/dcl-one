@@ -1243,7 +1243,7 @@ async fn a_converted_result_is_published_with_its_files() {
     for entity in [&listed, &empty, &denied, &overwritten] {
         sent(&pool, entity, 1, 10).await;
     }
-    sqlx::query("UPDATE content.deployments SET deleter_deployment = id WHERE entity_id = $1")
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = -1 WHERE entity_id = $1")
         .bind(&overwritten)
         .execute(&pool)
         .await

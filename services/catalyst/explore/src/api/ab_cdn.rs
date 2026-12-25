@@ -60,7 +60,7 @@
 //! explicit success (`exitCode` 0, or 12 when some assets failed and the
 //! bundles stand; a missing code is no success) has its listed files fetched
 //! and published under its version lane (`<version>/assets/<file>`, else
-//! `<version>/<entityId>/<file>`), then its row written
+//! `<version>/<entityId>/<file>`; `<version>/<file>` before v25), then its row written
 //! ([`refresh_manifest`], which the conversion job also runs on its own
 //! results), so a replica with the upstream disabled serves both. One pod
 //! runs at most [`MANIFEST_REFRESHES`] such refreshes at once; past that a
@@ -408,7 +408,9 @@ impl Holdings for NodeHoldings {
 
 /// The holding rule as SQL over the entity id expression `$id`: not on the
 /// operator's denylist, and deployed in the content catalogue or in an
-/// unblocked world. The one place the rule is written.
+/// unblocked world. A deployment replaced in the last week stays held while
+/// its successor has not both manifests stored: the Registry serves it
+/// meanwhile (`registry::local`). The one place the rule is written.
 macro_rules! held_sql {
     ($id:literal) => {
         concat!(
@@ -417,6 +419,16 @@ macro_rules! held_sql {
             ") AND (EXISTS (SELECT 1 FROM content.deployments WHERE entity_id = ",
             $id,
             " AND deleter_deployment IS NULL) \
+              OR EXISTS (SELECT 1 FROM content.deployments old \
+                         JOIN content.deployments new ON new.id = old.deleter_deployment \
+                         WHERE old.entity_id = ",
+            $id,
+            " AND new.entity_type IN ('scene', 'wearable', 'emote') \
+                           AND new.local_timestamp > timezone('UTC', now()) - interval '7 days' \
+                           AND (SELECT count(*) < 2 FROM ops.asset_bundle_manifests m \
+                                WHERE m.retired_at IS NULL \
+                                  AND m.key IN ('manifest/' || new.entity_id || '_mac.json', \
+                                                'manifest/' || new.entity_id || '_windows.json'))) \
               OR EXISTS (SELECT 1 FROM worlds.world_scenes s \
                          JOIN worlds.worlds w ON w.name = s.world_name \
                          WHERE s.entity_id = ",
@@ -485,7 +497,7 @@ macro_rules! undecided_sql {
 /// Whether this node holds `entity`, the rule of what its asset-bundle
 /// publications keep (ADR 2026-11-24 node volume layout): an entity deployed
 /// in its content catalogue (a `content.deployments` row with no
-/// `deleter_deployment`) or in its Worlds catalogue (a `worlds.world_scenes`
+/// `deleter_deployment`, or one just replaced by an unconverted one) or in its Worlds catalogue (a `worlds.world_scenes`
 /// row of a world with no operator block, `worlds.worlds.blocked_since`), and
 /// whose id is not on the operator's `content.denylist`. Narrowing what a
 /// node publishes changes [`held_sql`].
@@ -686,7 +698,8 @@ enum Kind<'a> {
     SceneBundle,
     /// `v<n>/<entityId>/<file>`: a wearable or emote bundle, or a scene source.
     EntityFile(&'a str),
-    /// Anything else the route admits (the flat `v<n>/<cid>_<platform>`).
+    /// Anything else the route admits: the flat `v<n>/<cid>_<platform>` of
+    /// the versions before [`ENTITY_LANE_VERSION`], which entities share.
     Other,
 }
 
@@ -1866,7 +1879,7 @@ async fn retire_unlisted(
             if retired.len() >= limit {
                 return Ok(retired);
             }
-            if !matches!(Kind::of(&asset), Kind::SceneBundle)
+            if !matches!(Kind::of(&asset), Kind::SceneBundle | Kind::Other)
                 || (!published.present(&asset).await && !recorded_row(published, &asset).await)
             {
                 continue;
@@ -1981,6 +1994,14 @@ async fn publish_bundle(
     Ok(outcome)
 }
 
+/// The first converter version whose bundles name their entity in the path.
+/// The producer keeps an older one flat, `v<n>/<file>`, where clients ask for it.
+const ENTITY_LANE_VERSION: u64 = 25;
+
+/// A directory of the converter's output that its manifests list among the
+/// files: no object has this name.
+const LISTED_DIRECTORY: &str = "dcl";
+
 /// What a successful manifest names.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ManifestFiles {
@@ -1990,11 +2011,38 @@ pub struct ManifestFiles {
 }
 
 impl ManifestFiles {
-    /// The shared bundle key (`<version>/assets/<file>`) of every listed file: what its row lists.
+    /// The shared bundle key of `file`: `<version>/assets/<file>`, or
+    /// `<version>/<file>` before [`ENTITY_LANE_VERSION`].
+    fn shared_key(&self, file: &str) -> String {
+        if self.flat() {
+            format!("{}/{file}", self.version)
+        } else {
+            format!("{}/assets/{file}", self.version)
+        }
+    }
+
+    /// The keys `file` can be at, each with whether other entities share it:
+    /// the shared one first, then the entity's own, which a flat version has not.
+    fn candidates(&self, file: &str) -> Vec<(bool, String)> {
+        let mut candidates = vec![(true, self.shared_key(file))];
+        if !self.flat() {
+            candidates.push((false, format!("{}/{}/{file}", self.version, self.entity)));
+        }
+        candidates
+    }
+
+    fn flat(&self) -> bool {
+        self.version
+            .strip_prefix('v')
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n < ENTITY_LANE_VERSION)
+    }
+
+    /// The shared bundle key of every listed file: what its row lists.
     pub fn assets(&self) -> Vec<String> {
         self.files
             .iter()
-            .map(|file| format!("{}/assets/{file}", self.version))
+            .map(|file| self.shared_key(file))
             .collect()
     }
 }
@@ -2020,7 +2068,7 @@ fn manifest_entity(key: &str) -> Option<&str> {
 /// The manifest at `key` (`manifest/<entityId>_<platform>.json`) when it
 /// reports explicit success (an `exitCode` in [`SUCCESS_EXIT_CODES`]) and
 /// names a version lane and a non-empty list of plain file names; the
-/// reason when not.
+/// reason when not. [`LISTED_DIRECTORY`] is left out of the files.
 pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'static str> {
     let entity = manifest_entity(key).ok_or("not a manifest key")?;
     let json: serde_json::Value =
@@ -2046,6 +2094,7 @@ pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'stat
         .filter(|f| !f.is_empty())
         .ok_or("no file list")?
         .iter()
+        .filter(|file| file.as_str() != Some(LISTED_DIRECTORY))
         .map(|file| {
             file.as_str()
                 .filter(|f| !f.is_empty() && !f.contains(['/', '\\']) && !f.starts_with('.'))
@@ -2168,20 +2217,19 @@ where
     // The shared bundles this publication found or placed: still published at the write.
     let mut relied = Vec::new();
     for file in &manifest.files {
-        // The shared lane first, then the entity's own.
-        let candidates = [
-            (true, format!("{}/assets/{file}", manifest.version)),
-            (
-                false,
-                format!("{}/{}/{file}", manifest.version, manifest.entity),
-            ),
-        ];
+        let candidates = manifest.candidates(file);
         // By open, not by path: a lookup may still report a file another pod retired.
-        if published.opens(&candidates[0].1).await {
-            relied.push(candidates[0].1.clone());
-            continue;
+        let mut present = None;
+        for (shared, rel) in &candidates {
+            if published.opens(rel).await {
+                present = Some((*shared, rel));
+                break;
+            }
         }
-        if published.opens(&candidates[1].1).await {
+        if let Some((shared, rel)) = present {
+            if shared {
+                relied.push(rel.clone());
+            }
             continue;
         }
         let mut found = false;
@@ -6464,6 +6512,29 @@ mod tests {
         assert!(manifest_success("v49/assets/a_windows", ok).is_err());
     }
 
+    /// The converter lists its `dcl` directory, which is no object, and the
+    /// versions before v25 keep their bundles flat.
+    #[test]
+    fn a_manifest_names_the_keys_its_version_keeps_its_bundles_at() {
+        const ENTITY: &str = "bafkentityqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
+        let read = |version: &str| {
+            let body = format!(r#"{{"version":"{version}","files":["a_mac","dcl"],"exitCode":0}}"#);
+            manifest_success(&format!("manifest/{ENTITY}_mac.json"), body.as_bytes()).unwrap()
+        };
+        for (version, shared, own) in [
+            ("v24", "v24/a_mac", None),
+            ("v25", "v25/assets/a_mac", Some("v25")),
+            ("v3000", "v3000/assets/a_mac", Some("v3000")),
+        ] {
+            let manifest = read(version);
+            assert_eq!(manifest.files, ["a_mac"]);
+            assert_eq!(manifest.assets(), [shared]);
+            let mut keys = vec![(true, shared.to_string())];
+            keys.extend(own.map(|v| (false, format!("{v}/{ENTITY}/a_mac"))));
+            assert_eq!(manifest.candidates("a_mac"), keys);
+        }
+    }
+
     #[test]
     fn rewritten_keys_revalidate_and_bundles_are_immutable() {
         for key in [
@@ -6530,6 +6601,14 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::query(
+            "INSERT INTO ops.asset_bundle_manifests (key, entity_id, body, sha256, generation) \
+             SELECT 'manifest/bafklive_' || p || '.json', 'bafklive', '{}', sha256('{}'), 1 \
+             FROM unnest(ARRAY['mac', 'windows']) p",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         for (entity, held) in [
             ("bafklive", true),
             ("bafkworld", true),
@@ -6540,6 +6619,33 @@ mod tests {
         ] {
             assert_eq!(entity_held(&pool, entity).await.unwrap(), held, "{entity}");
         }
+
+        // Replaced, and its successor not converted: the Registry still serves it.
+        let replaced_at = async |id: i32, ago: &str| {
+            sqlx::query(
+                "UPDATE content.deployments \
+                 SET local_timestamp = timezone('UTC', now()) - $2::interval WHERE id = $1",
+            )
+            .bind(id)
+            .bind(ago)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        sqlx::query("DELETE FROM ops.asset_bundle_manifests WHERE key LIKE '%_mac.json'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(entity_held(&pool, "bafkover").await.unwrap());
+        replaced_at(1, "8 days").await;
+        assert!(!entity_held(&pool, "bafkover").await.unwrap());
+        replaced_at(1, "1 day").await;
+        assert!(entity_held(&pool, "bafkover").await.unwrap());
+        sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ('bafkover', 'test')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!entity_held(&pool, "bafkover").await.unwrap());
     }
 
     #[test]
