@@ -11,11 +11,13 @@ vi.hoisted(() => {
 vi.mock("@/data/lib/auth/use-profile-name", () => ({ useProfileIdentity: () => ({ name: "", avatarUrl: "" }) }));
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
+import { reviewAttempt } from "@shop/model/review";
 import { clearIdentity, setBrowserWalletIdentity, setIdentity } from "@/data/lib/auth/session";
 import { recordSignIn } from "@/data/lib/auth/signin-kind";
 import { storeShared } from "@/data/lib/auth/single-sign-on";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import ChromeAuthBridge from "@/features/components/chrome/ChromeAuthBridge";
+import { createManaListing } from "@/features/shop/market/lib/trades";
 import { useSitesShopHost } from "./host";
 
 const SIGNED_IN = `0x${"ab".repeat(20)}`;
@@ -107,6 +109,22 @@ describe("the web Shop's browser wallet, once it is on another account without s
     const query = new URLSearchParams(window.location.search);
     expect(query.get("redirectTo")).toBe(ITEM);
     expect(query.get("walletSwitch")).toBe("1");
+    expect(asked).toEqual([]);
+  });
+
+  // Most writes read the wallet's account themselves and stop there, before asking for the signature that would be checked.
+  it("opens the sign-in when a listing's own read of the account finds the other one, with nothing signed", async () => {
+    setBrowserWalletIdentity(identity(SIGNED_IN), "injected");
+    await open();
+    selected = OTHER;
+    const nft = { contractAddress: `0x${"11".repeat(20)}`, tokenId: "1", chainId: 137 as const };
+    await act(async () => {
+      await expect(
+        createManaListing({ provider: host.provider!()!, review: reviewAttempt(), account: SIGNED_IN, nft, priceWei: 1n, expiresAtMs: Date.now() + 86_400_000 }),
+      ).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    });
+    await screen.findByRole("heading", { name: "Sign in" });
+    expect(new URLSearchParams(window.location.search).get("redirectTo")).toBe(ITEM);
     expect(asked).toEqual([]);
   });
 
