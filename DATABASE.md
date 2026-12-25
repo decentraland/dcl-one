@@ -1553,7 +1553,8 @@ whatever a mount's attribute cache says.
   tombstone: no body, no digest, `retired_at` set. The same check allows no
   other mix: its live arm names `body IS NOT NULL AND sha256 IS NOT NULL`,
   since a comparison with NULL would pass. `assets` lists the shared bundles
-  the manifest names (`<version>/assets/<file>`, every file it lists); a
+  the manifest names (`<version>/assets/<file>`, or `<version>/<file>` before
+  v25, every file it lists but the `dcl` directory); a
   tombstone of a denied entity keeps it, any other tombstone has none.
   Every write sets the list, so a live row has none only when it was written
   outside the node (by hand); such a row counts as listing every bundle
@@ -15688,6 +15689,28 @@ an existing scalar value alone never marks the snapshot complete.
 Credential issuance has no per-place limit, as upstream; historical imports
 preserve creation times. Whether to bound it is open next work in the
 [streaming notification ADR](docs/adr/2026-11-21-streaming-notification-recipients.md).
+
+## Registry reads workload
+
+Without a metadata source the Registry (`explore/src/api/registry/local.rs`)
+reads the node's rows on each request, with no cache and no write.
+
+- **`POST /entities/active`, `/entities/versions`.** The live entities by
+  `content.active_pointers.pointer = ANY($1)`, or a world's scenes by
+  `world_name`; their manifests by primary key (`version` and `date` of each
+  body are read in SQL, never the file list); their LOD keys and failed
+  conversions by primary key. For the entities without both manifests, a walk
+  back along `deleter_deployment` (`deployments_full_snapshots_ix`), at most 16
+  deployments deep and stopped at the first complete one. A request is bounded
+  by its 1 MiB body. On a testnet database (532 active scenes) 60 scenes'
+  pointers took 15 ms and their fallbacks 4 ms.
+- **`GET /entities/status`.** One signer's deployments by
+  `deployer_address_lower_case`, live and replaced.
+- **`GET /queues/status`.** The unfinished conversions, through
+  `abgen_conversion_due_idx` and `abgen_conversion_verify_idx`.
+
+The holding rule of `/ab-cdn` ("Asset-bundle manifests workload") also joins a
+replaced deployment to its successor by primary key.
 
 ## Asset-bundle conversion queue
 
