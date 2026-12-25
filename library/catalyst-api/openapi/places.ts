@@ -760,7 +760,10 @@ export interface components {
                     image?: string | null;
                     realms_detail?: unknown[] | null;
                     title?: string | null;
-                    /** Format: int32 */
+                    /**
+                     * Format: int32
+                     * @description The players standing there now; 0 while the population is unknown, as the pinned Explorer clients parse an integer.
+                     */
                     user_count: number;
                     user_dislike: boolean;
                     user_favorite: boolean;
@@ -832,7 +835,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -907,7 +913,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1004,7 +1013,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1087,7 +1099,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1199,7 +1214,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1318,7 +1336,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1418,7 +1439,10 @@ export interface components {
             title?: string | null;
             /** Format: date-time */
             updated_at?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+             */
             user_count?: number | null;
             user_dislike: boolean;
             user_favorite: boolean;
@@ -1471,7 +1495,10 @@ export interface components {
             image?: string | null;
             realms_detail?: unknown[] | null;
             title?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The players standing there now; 0 while the population is unknown, as the pinned Explorer clients parse an integer.
+             */
             user_count: number;
             user_dislike: boolean;
             user_favorite: boolean;
@@ -1542,7 +1569,10 @@ export interface components {
             title?: string | null;
             /** Format: date-time */
             updated_at?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+             */
             user_count?: number | null;
             user_dislike: boolean;
             user_favorite: boolean;
@@ -1653,7 +1683,10 @@ export interface components {
             title?: string | null;
             /** Format: date-time */
             updated_at?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+             */
             user_count?: number | null;
             user_dislike: boolean;
             user_favorite: boolean;
@@ -1841,7 +1874,7 @@ export interface operations {
                 creator_address?: string;
                 sdk?: string;
                 only_sdk7?: string;
-                /** @description like_score (default) | most_active | updated_at | created_at; any other value (user_visits included) orders by like_score (the `oneOf` fallback, Destination/model.ts:189-195). most_active is the one ordering where the current user count outranks highlighted, so a busy uncurated destination lists above an empty featured one */
+                /** @description Supported values are like_score (default), most_active, updated_at and created_at. Other values fall back to like_score. Live user count leads for most_active. Newest destinations lead for created_at with order omitted or desc. Featured status breaks ties in both cases and leads for all other orders. */
                 order_by?: string;
                 order?: string;
                 /** @description Comma-separated decorations: live_events, connected_users, realms_detail. `next_event` is read on `/v1/destinations` only. */
@@ -1859,6 +1892,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -1900,6 +1935,8 @@ export interface operations {
             /** @description HTTP response for Created */
             201: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2003,6 +2040,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2039,6 +2078,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2078,6 +2119,8 @@ export interface operations {
                 only_favorites?: string;
                 search?: string;
                 creator_address?: string;
+                /** @description With creator_address, true to match only the places that serve that wallet as their creator_address */
+                only_served_creator?: string;
                 sdk?: string;
                 order_by?: string;
                 order?: string;
@@ -2092,6 +2135,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2133,6 +2178,8 @@ export interface operations {
             /** @description HTTP response for Created */
             201: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2174,6 +2221,8 @@ export interface operations {
             /** @description HTTP response for Created */
             201: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2340,6 +2389,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2481,6 +2532,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2542,6 +2602,15 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2619,6 +2688,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2677,6 +2755,15 @@ export interface operations {
             };
             /** @description Not found place "<id>" */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2747,6 +2834,15 @@ export interface operations {
             };
             /** @description Not found place "<id>" */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3025,6 +3121,15 @@ export interface operations {
             };
             /** @description Not found place "<id>" */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3526,6 +3631,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3564,6 +3671,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -4354,7 +4463,7 @@ export interface operations {
                 creator_address?: string;
                 sdk?: string;
                 only_sdk7?: string;
-                /** @description like_score (default) | most_active | user_visits | updated_at | created_at. most_active is the one ordering where the current user count outranks highlighted, so a busy uncurated destination lists above an empty featured one */
+                /** @description Supported values are like_score (default), most_active, updated_at and created_at. Other values fall back to like_score. Live user count leads for most_active. Newest destinations lead for created_at with order omitted or desc. Featured status breaks ties in both cases and leads for all other orders. */
                 order_by?: string;
                 order?: string;
                 /** @description Comma-separated decorations: live_events, connected_users, realms_detail, next_event. */
@@ -4372,6 +4481,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -4417,7 +4528,7 @@ export interface operations {
                 creator_address?: string;
                 sdk?: string;
                 only_sdk7?: string;
-                /** @description like_score (default) | most_active | user_visits | updated_at | created_at. most_active is the one ordering where the current user count outranks highlighted, so a busy uncurated destination lists above an empty featured one */
+                /** @description Supported values are like_score (default), most_active, updated_at and created_at. Other values fall back to like_score. Live user count leads for most_active. Newest destinations lead for created_at with order omitted or desc. Featured status breaks ties in both cases and leads for all other orders. */
                 order_by?: string;
                 order?: string;
                 /** @description Comma-separated decorations: live_events, connected_users, realms_detail, next_event. */
@@ -4443,6 +4554,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -4487,6 +4600,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {

@@ -5,42 +5,15 @@
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 
-/// The CLI's tokens over ui3: its own few, the `--ui-*` map and the light
-/// scheme. A page outside this server's chrome takes these and [`ui3`].
+/// The CLI's token overrides: its own few, the `--ui-*` map and the light
+/// scheme. A page outside this server's chrome takes these and [`UI`].
 pub(crate) const TOKENS: &str = include_str!("tokens.css");
 
-/// The CLI's own sheet: what ui3 has no element for.
+/// The CLI's own sheet: page-specific presentation.
 pub(crate) const STYLE: &str = concat!(include_str!("tokens.css"), include_str!("landing.css"));
 
-const UI3_SHEETS: [&str; 3] = [
-    include_str!(concat!(
-        env!("DCL_ONE_ROOT"),
-        "/apps/ui3/src/atoms/primitives.css"
-    )),
-    include_str!(concat!(
-        env!("DCL_ONE_ROOT"),
-        "/apps/ui3/src/atoms/button.css"
-    )),
-    include_str!(concat!(
-        env!("DCL_ONE_ROOT"),
-        "/apps/ui3/src/components/surface.css"
-    )),
-];
-
-/// The ui3 tokens and elements (`.btn`, `.u-*`, `.ui-card`, `.ui-filter`),
-/// emitted ahead of [`STYLE`]. A page is one document with nothing to fetch,
-/// so an `@import` line is dropped.
-pub(crate) fn ui3() -> &'static str {
-    static CSS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    CSS.get_or_init(|| {
-        UI3_SHEETS
-            .iter()
-            .flat_map(|sheet| sheet.lines())
-            .filter(|line| !line.trim_start().starts_with("@import"))
-            .flat_map(|line| [line, "\n"])
-            .collect()
-    })
-}
+/// Base tokens and controls for the companion pages, emitted before the page overrides.
+pub(crate) const UI: &str = include_str!("ui.css");
 
 pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -115,6 +88,10 @@ pub(crate) struct Nav<'a> {
     /// publish button, so rendering it to every reader gives a stranger
     /// nothing a loopback check does not take back.
     pub token: &'a str,
+    /// The page goes to a browser on this machine that has not opened the
+    /// edit link ([`super::read_only_here`]): the bar says its forms will
+    /// not save, and how to change that.
+    pub read_only: bool,
 }
 
 /// `0x` plus enough hex to recognize a wallet without a full line of it.
@@ -174,6 +151,12 @@ fn pgnav(prefix: &str, nav: &Nav) -> String {
             tok = esc(nav.token),
         )),
     }
+    if nav.read_only {
+        out.push_str(&format!(
+            r#"<span class="u-pill u-pill--default bar__ro" id="read-only" title="{}">Read-only</span>"#,
+            esc(super::READ_ONLY_NOTE)
+        ));
+    }
     if !nav.host.is_empty() {
         out.push_str(&format!(
             r#"<span class="u-pill u-pill--default jn2__host"><span class="u-dot u-dot--online"></span>{}</span>"#,
@@ -203,7 +186,7 @@ pub(crate) fn document(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{t} — dcl-scene-cli preview</title>
-<style>{ui3}{STYLE}{extra_css}</style>
+<style>{UI}{STYLE}{extra_css}</style>
 </head>
 <body>
 <a class="skip" href="{skip_to}">{skip_label}</a>
@@ -219,7 +202,6 @@ pub(crate) fn document(
 "##,
         health_url = esc(&format!("{prefix}/about")),
         problems_url = esc(&format!("{prefix}{}", super::PROBLEMS_PATH)),
-        ui3 = ui3(),
         t = esc(title),
         nav = nav.map(|n| pgnav(prefix, n)).unwrap_or_default(),
     )

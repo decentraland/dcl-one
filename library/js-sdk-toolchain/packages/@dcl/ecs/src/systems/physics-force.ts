@@ -2,15 +2,27 @@ import * as components from '../components'
 import type { Entity, IEngine } from '../engine'
 import type { Vector3Type } from '../schemas'
 import { Vector3, createTimers } from '../runtime/helpers'
-import { KnockbackFalloff } from './physics-impulse'
+import { KnockbackFalloff, magnitudeAndOptions, pushField } from './physics-impulse'
+import type { PushField, PushOptions } from './physics-impulse'
 
 /**
  * @internal
  */
 export interface PhysicsForceHelper {
-  applyForceToPlayer(source: Entity, vector: Vector3Type, magnitude?: number): void
+  applyForceToPlayer(
+    source: Entity,
+    vector: Vector3Type,
+    magnitudeOrOptions?: number | PushOptions,
+    options?: PushOptions
+  ): void
   removeForceFromPlayer(source: Entity): void
-  applyForceToPlayerForDuration(source: Entity, duration: number, vector: Vector3Type, magnitude?: number): void
+  applyForceToPlayerForDuration(
+    source: Entity,
+    duration: number,
+    vector: Vector3Type,
+    magnitudeOrOptions?: number | PushOptions,
+    options?: PushOptions
+  ): void
   applyRepulsionForceToPlayer(
     source: Entity,
     fromPosition: Vector3Type,
@@ -28,44 +40,60 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
   const timers = createTimers(engine)
   const durationTimers = new Map<Entity, number>()
   // Key = source entity producing the force (not the target); all forces target PlayerEntity.
-  const forceSources = new Map<Entity, Vector3Type>()
+  const forceSources = new Map<Entity, { vector: Vector3Type; field: PushField }>()
   const repulsionSources = new Map<
     Entity,
     { fromPosition: Vector3Type; magnitude: number; radius: number; falloff: KnockbackFalloff }
   >()
-  let lastWrittenForceVector: Vector3Type | null = null
+  let lastWritten: Record<PushField, Vector3Type> | null = null
+  const ZERO: Vector3Type = { x: 0, y: 0, z: 0 }
 
   function recalcForce(): void {
     if (forceSources.size === 0) {
       if (PhysicsCombinedForce.has(engine.PlayerEntity)) {
         PhysicsCombinedForce.deleteFrom(engine.PlayerEntity)
       }
-      lastWrittenForceVector = null
+      lastWritten = null
       return
     }
 
     const current = PhysicsCombinedForce.getOrNull(engine.PlayerEntity)
-    if (current && lastWrittenForceVector && current.vector) {
-      if (!Vector3.equals(current.vector, lastWrittenForceVector)) {
+    if (current && lastWritten) {
+      const found = { vector: current.vector ?? ZERO, vector2: current.vector2 ?? ZERO }
+      if (!Vector3.equals(found.vector, lastWritten.vector) || !Vector3.equals(found.vector2, lastWritten.vector2)) {
         console.error(
           'PBPhysicsCombinedForce was modified externally.',
-          'Expected:', lastWrittenForceVector,
-          'Found:', current.vector,
+          'Expected:',
+          lastWritten,
+          'Found:',
+          found,
           '-- overwriting with local state.'
         )
       }
     }
 
-    let sum: Vector3Type = { x: 0, y: 0, z: 0 }
-    for (const v of forceSources.values()) {
-      sum = Vector3.add(sum, v)
+    // each style is summed apart, and written only when it has a source
+    const sum: Record<PushField, Vector3Type> = { vector: ZERO, vector2: ZERO }
+    const has: Record<PushField, boolean> = { vector: false, vector2: false }
+    for (const { vector, field } of forceSources.values()) {
+      sum[field] = Vector3.add(sum[field], vector)
+      has[field] = true
     }
 
-    PhysicsCombinedForce.createOrReplace(engine.PlayerEntity, { vector: sum })
-    lastWrittenForceVector = sum
+    PhysicsCombinedForce.createOrReplace(engine.PlayerEntity, {
+      vector: has.vector ? sum.vector : undefined,
+      vector2: has.vector2 ? sum.vector2 : undefined
+    })
+    lastWritten = sum
   }
 
-  function applyForceToPlayer(source: Entity, vector: Vector3Type, magnitude?: number): void {
+  function applyForceToPlayer(
+    source: Entity,
+    vector: Vector3Type,
+    magnitudeOrOptions?: number | PushOptions,
+    pushOptions?: PushOptions
+  ): void {
+    const [magnitude, options] = magnitudeAndOptions(magnitudeOrOptions, pushOptions)
     let finalVector: Vector3Type
     if (Vector3.equalsToFloats(vector, 0, 0, 0)) return
 
@@ -75,7 +103,7 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
       finalVector = vector
     }
 
-    forceSources.set(source, finalVector)
+    forceSources.set(source, { vector: finalVector, field: pushField(options) })
     recalcForce()
   }
 
@@ -108,9 +136,10 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
     source: Entity,
     duration: number,
     vector: Vector3Type,
-    magnitude?: number
+    magnitudeOrOptions?: number | PushOptions,
+    options?: PushOptions
   ): void {
-    applyForceToPlayer(source, vector, magnitude)
+    applyForceToPlayer(source, vector, magnitudeOrOptions, options)
     scheduleForceDuration(source, duration)
   }
 
@@ -163,7 +192,7 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
 
     const vector = computeRepulsionVector(fromPosition, magnitude, radius, falloff)
     if (vector) {
-      forceSources.set(source, vector)
+      forceSources.set(source, { vector, field: 'vector' })
     } else {
       forceSources.delete(source)
     }
@@ -179,7 +208,7 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
       for (const [source, { fromPosition, magnitude, radius, falloff }] of repulsionSources) {
         const vector = computeRepulsionVector(fromPosition, magnitude, radius, falloff)
         if (vector) {
-          forceSources.set(source, vector)
+          forceSources.set(source, { vector, field: 'vector' })
         } else {
           forceSources.delete(source)
         }
@@ -191,7 +220,7 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
     // No local sources — clean up any externally-created component (e.g. from CRDT sync)
     if (forceSources.size === 0 && PhysicsCombinedForce.has(engine.PlayerEntity)) {
       PhysicsCombinedForce.deleteFrom(engine.PlayerEntity)
-      lastWrittenForceVector = null
+      lastWritten = null
     }
   })
 

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import Checkbox from '@ui/atoms/Checkbox';
-import { ExpandMoreIcon, InfoOutlinedIcon, OpenInNewIcon } from '@ui/atoms/icons-material';
-import ProgressBar from '@ui/atoms/ProgressBar';
-import { Select, SelectOption } from '@ui/atoms/Select';
-import Slider from '@ui/atoms/Slider';
-import Text from '@ui/atoms/Text';
-import Toggle from '@ui/atoms/Toggle';
+import Button from '/@/atoms/Button';
+import Checkbox from '/@/atoms/Checkbox';
+import { ExpandMoreIcon, InfoOutlinedIcon, OpenInNewIcon } from '/@/atoms/icons-material';
+import ProgressBar from '/@/atoms/ProgressBar';
+import { Select, SelectOption } from '/@/atoms/Select';
+import Slider from '/@/atoms/Slider';
+import Text from '/@/atoms/Text';
+import Toggle from '/@/atoms/Toggle';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import {
   DEFAULT_OPTIMIZE_OPTIONS,
@@ -40,9 +41,9 @@ const DOCS_URL = 'https://docs.decentraland.org/creator/optimize-models';
 function InfoTip({ tip }: { tip: string }) {
   return (
     <Tooltip
+      {...LIGHT_REGULAR_TOOLTIP}
       label={tip}
       side="top"
-      arrow
       portal
       keepInViewport
       maxWidth={300}

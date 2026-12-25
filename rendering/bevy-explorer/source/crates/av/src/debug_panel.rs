@@ -1,5 +1,6 @@
 use super::*;
-use bevy::ecs::system::SystemParam;
+use crate::audio_source::{clip_load, AudioSource, LastPropagatedAudioState, Playing};
+use bevy::asset::LoadState;
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
@@ -22,11 +23,13 @@ impl Plugin for MediaDebugPanelPlugin {
                     ("Playback backend", "backend"),
                     ("Loaded video players", "video"),
                     ("Loaded audio streams", "audio"),
+                    ("Loaded audio clips", "clipCount"),
                     ("Current scene", "scene"),
                     ("Current parcel video players", "parcelVideo"),
                     ("Current parcel audio streams", "parcelAudio"),
                     ("Current parcel HTTP media", "parcelExternal"),
                     ("Players", "players"),
+                    ("Audio clips", "clips"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -57,106 +60,45 @@ fn media_retry_delay(mut cmd: ConsoleCommand<MediaRetryDelay>) {
     );
 }
 
-/// One scene media player as `/media_state` reads it, with or without `--audio`.
-pub(crate) struct MediaRead<'a, T: AVPlayer> {
-    /// the player's own entity
-    pub(crate) id: Entity,
-    pub(crate) entity: &'a SceneEntity,
-    pub(crate) player: &'a T,
-    /// its scene is one the player stands in
-    pub(crate) in_scene: bool,
-    /// chosen to play
-    pub(crate) scheduled: bool,
-    pub(crate) transform: Option<&'a GlobalTransform>,
-    /// the backend's ends of the player, once it has them
-    #[cfg(any(feature = "ffmpeg", feature = "html"))]
-    pub(crate) sinks: Option<&'a AVSinks<T>>,
-}
-
-/// The loaded media players of one kind (`VideoPlayer` or `AudioStream`), each with its backend
-/// sinks: the one walk both replies of `/media_state` share.
-#[derive(SystemParam)]
-pub(crate) struct MediaPlayers<'w, 's, T: AVPlayer> {
-    players: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static T,
-            &'static SceneEntity,
-            Has<InScene>,
-            Has<ShouldBePlaying<T>>,
-            Option<&'static GlobalTransform>,
-        ),
-    >,
-    #[cfg(any(feature = "ffmpeg", feature = "html"))]
-    sinks: Query<'w, 's, &'static AVSinks<T>>,
-}
-
-impl<T: AVPlayer> MediaPlayers<'_, '_, T> {
-    pub(crate) fn count(&self) -> usize {
-        self.players.iter().len()
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = MediaRead<'_, T>> + '_ {
-        self.players.iter().map(
-            |(id, player, entity, in_scene, scheduled, transform)| MediaRead {
-                id,
-                entity,
-                player,
-                in_scene,
-                scheduled,
-                transform,
-                #[cfg(any(feature = "ffmpeg", feature = "html"))]
-                sinks: self.sinks.get(id).ok(),
-            },
-        )
-    }
-}
-
-/// Inspect scene media players and their requested and scheduled playback states. With
-/// `--audio`, reply instead with the sound of the scene under the player: its `AudioSource`
-/// emitters, audio streams and video players, nearest first.
+/// Inspect scene media players and their requested and scheduled playback states.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/media_state")]
-struct MediaState {
-    /// Reply with the sound of the scene under the player instead of the loaded players.
-    #[arg(long)]
-    audio: bool,
-    /// With --audio, list only the entries that are sounding; `summary` still counts the scene.
-    #[arg(long, requires = "audio")]
-    only_playing: bool,
-}
+struct MediaState;
 
-#[allow(clippy::too_many_arguments)]
 fn media_state(
     mut cmd: ConsoleCommand<MediaState>,
-    video: MediaPlayers<VideoPlayer>,
-    audio: MediaPlayers<AudioStream>,
+    video: Query<(
+        Entity,
+        &VideoPlayer,
+        &SceneEntity,
+        Has<InScene>,
+        Has<ShouldBePlaying<VideoPlayer>>,
+        Has<EngineVideo>,
+    )>,
+    audio: Query<(
+        Entity,
+        &AudioStream,
+        &SceneEntity,
+        Has<InScene>,
+        Has<ShouldBePlaying<AudioStream>>,
+    )>,
+    clips: Query<(
+        &AudioSource,
+        &SceneEntity,
+        Option<&common::structs::AudioEmitter>,
+        Has<Playing>,
+        Option<&LastPropagatedAudioState>,
+    )>,
+    asset_server: Res<AssetServer>,
     scenes: Query<&RendererSceneContext>,
     player: Query<Entity, With<PrimaryUser>>,
     containing: ContainingScene,
-    emitters: crate::audio_state::Emitters,
     receivers: Query<&livestream_manager::ReceiverImage>,
     #[cfg(any(feature = "ffmpeg", feature = "html"))] images: Res<Assets<Image>>,
+    #[cfg(any(feature = "ffmpeg", feature = "html"))] video_sinks: Query<&AVSinks<VideoPlayer>>,
+    #[cfg(any(feature = "ffmpeg", feature = "html"))] audio_sinks: Query<&AVSinks<AudioStream>>,
 ) {
-    let Some(Ok(command)) = cmd.take() else {
-        return;
-    };
-    if command.audio {
-        match crate::audio_state::audio_state(
-            &emitters,
-            &containing,
-            &scenes,
-            &audio,
-            &video,
-            command.only_playing,
-        ) {
-            Ok(reply) => cmd.reply_ok(reply),
-            Err(reason) => cmd.reply_failed(reason),
-        }
-        return;
-    }
+    let Some(Ok(_)) = cmd.take() else { return };
     let mut rows = Vec::new();
     let parcel = player.single().ok().and_then(|e| containing.get_parcel(e));
     let scene = parcel.and_then(|e| scenes.get(e).ok()).map(|s| &s.title);
@@ -173,23 +115,17 @@ fn media_state(
         json!({"type":kind, "entity":entity.id.to_string(), "scene":scenes.get(entity.root).ok().map(|ctx| &ctx.title),
                "inScene":here, "requested":config.playing(), "scheduled":scheduled, "volume":config.volume(), "loop":config.r#loop(), "rate":config.playback_rate()})
     };
-    for read in video.iter() {
-        if Some(read.entity.root) == parcel {
+    for (_ent, player, entity, here, scheduled, engine) in &video {
+        if Some(entity.root) == parcel && !engine {
             parcel_video += 1;
-            parcel_external += usize::from(is_external(read.player.url()));
+            parcel_external += usize::from(is_external(player.url()));
         }
-        let mut item = row(
-            "video",
-            read.entity,
-            read.in_scene,
-            read.scheduled,
-            &read.player.config(),
-        );
-        item["source"] = json!(source_label(read.player.url()));
+        let kind = if engine { "engine video" } else { "video" };
+        let mut item = row(kind, entity, here, scheduled, &player.config());
+        item["source"] = json!(source_label(player.url()));
         #[cfg(any(feature = "ffmpeg", feature = "html"))]
-        add_sink(&mut item, read.sinks, &images);
-        // a LiveKit video stream plays through its receiver, not the backend's sinks
-        if let Ok(receiver) = receivers.get(read.id) {
+        add_sink(&mut item, video_sinks.get(_ent).ok(), &images);
+        if let Ok(receiver) = receivers.get(_ent) {
             item["lastPlaybackState"] = json!(receiver.state.borrow().as_str_name());
             #[cfg(any(feature = "ffmpeg", feature = "html"))]
             {
@@ -200,23 +136,29 @@ fn media_state(
         }
         rows.push(item);
     }
-    for read in audio.iter() {
-        if Some(read.entity.root) == parcel {
+    for (_ent, player, entity, here, scheduled) in &audio {
+        if Some(entity.root) == parcel {
             parcel_audio += 1;
-            parcel_external += usize::from(is_external(read.player.url()));
+            parcel_external += usize::from(is_external(player.url()));
         }
-        let mut item = row(
-            "audio",
-            read.entity,
-            read.in_scene,
-            read.scheduled,
-            &read.player.config(),
-        );
-        item["source"] = json!(source_label(read.player.url()));
+        let mut item = row("audio", entity, here, scheduled, &player.config());
+        item["source"] = json!(source_label(player.url()));
         #[cfg(any(feature = "ffmpeg", feature = "html"))]
-        add_sink(&mut item, read.sinks, &images);
+        add_sink(&mut item, audio_sinks.get(_ent).ok(), &images);
         rows.push(item);
     }
+    // AudioSource clips: what the scene asked, where the clip is and the last state it was told
+    let clip_rows = clips
+        .iter()
+        .map(|(source, entity, emitter, playing, last)| {
+            let load_state =
+                emitter.map(|emitter| load_state_name(clip_load(&asset_server, Some(emitter))));
+            json!({"entity":entity.id.to_string(), "scene":scenes.get(entity.root).ok().map(|ctx| &ctx.title),
+                   "clip":source_label(&source.0.audio_clip_url), "requested":source.0.playing(),
+                   "playing":playing, "loop":source.0.r#loop(), "loadState":load_state,
+                   "lastEvent":last.map(|last| last.0.as_str_name())})
+        })
+        .collect::<Vec<_>>();
     let backend = if cfg!(feature = "html") {
         "HTML media"
     } else if cfg!(feature = "ffmpeg") {
@@ -224,13 +166,23 @@ fn media_state(
     } else {
         "No playback backend"
     };
-    cmd.reply_ok(json!({"backend":backend, "scene":scene, "video":video.count(), "audio":audio.count(), "parcelVideo":parcel_video, "parcelAudio":parcel_audio, "parcelExternal":parcel_external, "players":rows,
+    cmd.reply_ok(json!({"backend":backend, "scene":scene, "video":video.iter().len(), "audio":audio.iter().len(), "clipCount":clip_rows.len(), "parcelVideo":parcel_video, "parcelAudio":parcel_audio, "parcelExternal":parcel_external, "players":rows, "clips":clip_rows,
         "unavailable":{"scene":"No loaded scene at the player's parcel."}}).to_string());
+}
+
+/// How `/media_state` names where a clip is: the asset server's state for it, with a clip the
+/// server has not started on, or does not know, read as loading.
+fn load_state_name(load: Option<LoadState>) -> &'static str {
+    match load {
+        Some(LoadState::Loaded) => "Loaded",
+        Some(LoadState::Failed(_)) => "Failed",
+        Some(LoadState::NotLoaded | LoadState::Loading) | None => "Loading",
+    }
 }
 
 // Stream paths and queries can contain credentials. A remote origin or a local content key
 // identifies the source without exposing playback credentials in the panel or console logs.
-pub(crate) fn source_label(source: &str) -> String {
+fn source_label(source: &str) -> String {
     let source = source.trim();
     if livestream_manager::is_livekit_video(source) {
         return String::from("livekit-video stream");

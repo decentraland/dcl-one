@@ -255,6 +255,39 @@ pub async fn due(
     Ok(rows.iter().map(row).collect())
 }
 
+/// The same indexed page as due(), with one future deadline only if
+/// the page is empty. A future execution never enters receipt processing.
+pub(super) async fn due_or_next(
+    pool: &PgPool,
+    now: NaiveDateTime,
+    limit: i64,
+) -> sqlx::Result<(Vec<ExecutionRow>, Option<NaiveDateTime>)> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH due AS MATERIALIZED (
+             SELECT {COLUMNS} FROM shop.executions
+             WHERE status IN ('submitted','mined') AND next_check_at <= $1
+             ORDER BY next_check_at,id LIMIT $2)
+         SELECT * FROM due
+         UNION ALL
+         (SELECT {COLUMNS} FROM shop.executions
+          WHERE NOT EXISTS (SELECT FROM due)
+            AND status IN ('submitted','mined') AND next_check_at > $1
+          ORDER BY next_check_at,id LIMIT 1)
+         ORDER BY next_check_at,id"
+    )))
+    .bind(now)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    if let Some(first) = rows.first() {
+        let at = first.try_get::<NaiveDateTime, _>("next_check_at")?;
+        if at > now {
+            return Ok((Vec::new(), Some(at)));
+        }
+    }
+    Ok((rows.iter().map(row).collect(), None))
+}
+
 /// One tracker step's outcome on a row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Advance {
@@ -560,7 +593,7 @@ async fn check_reporter(
     actor: Address,
     e: &Expectation,
 ) -> Reporter {
-    let Ok(Some(reader)) = state.reader(chain_id).await else {
+    let Ok(Some(reader)) = state.reader(chain_id, None).await else {
         return Reporter::Unknown;
     };
     let Ok(Some((from, input))) = reader.transaction_sender(tx_hash).await else {
@@ -625,6 +658,12 @@ fn expected_row(
     }
 }
 
+pub(super) fn signal_claim(state: &super::State, claimed: bool) {
+    if claimed && state.settings.idle_interval > state.settings.track_interval {
+        state.execution_hint.notify_one();
+    }
+}
+
 pub async fn post_execution(
     State(state): State<SharedState>,
     OriginalUri(original): OriginalUri,
@@ -679,15 +718,20 @@ pub async fn post_execution(
     )
     .await
     {
-        Ok((claimed, row)) => (
-            if claimed {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            },
-            Json(json!(row.dto())),
-        )
-            .into_response(),
+        Ok((claimed, row)) => {
+            // The insert or proven replacement has committed. Losing a hint
+            // must never change the response to the successful submission.
+            signal_claim(&state, claimed);
+            (
+                if claimed {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::OK
+                },
+                Json(json!(row.dto())),
+            )
+                .into_response()
+        }
         Err(e) => {
             tracing::error!(error = %e, "executions insert failed");
             error(
@@ -756,6 +800,33 @@ pub async fn list_executions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_deadline_never_sends_a_future_receipt_to_the_tracker() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let (batch, next) = due_or_next(&pool, now, 2).await.unwrap();
+        assert!(batch.is_empty() && next.is_none());
+        sqlx::query("INSERT INTO shop.executions(chain_id,tx_hash,kind,actor,venue,status,next_check_at,created_at,updated_at)
+            SELECT 1, '0x'||lpad(i::text,64,'0'), 'transfer','test','test',state,$1::timestamp + i * interval '1 second',$1,$1
+            FROM (VALUES (1,'settled'), (2,'mined'),(3,'submitted'),(4,'submitted')) entries(i,state)")
+            .bind(now).execute(&pool).await.unwrap();
+        let (batch, next) = due_or_next(&pool, now, 2).await.unwrap();
+        assert!(batch.is_empty());
+        assert_eq!(next, Some(now + chrono::Duration::seconds(2)));
+        for secs in [2, 3, 4] {
+            let at = now + chrono::Duration::seconds(secs);
+            let (batch, next) = due_or_next(&pool, at, 2).await.unwrap();
+            assert!(next.is_none());
+            assert!(!batch.is_empty());
+            let expected = due(&pool, at, 2).await.unwrap();
+            assert!(batch.iter().map(|r| r.id).eq(expected.iter().map(|r| r.id)));
+        }
+    }
 
     /// A Polygon JSON-RPC stub: transactions by hash (`from`, `input`), their
     /// receipts (absent: pending) and per-address code.

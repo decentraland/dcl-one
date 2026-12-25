@@ -1,157 +1,133 @@
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode
-} from 'react'
+import { useCallback, type ReactNode, type Ref, type RefObject } from 'react'
 
-import { Button } from '../../../index'
-import { EditorKebabSmall, MenusShare } from '../../../foundations/icons'
-
-import styles from './ProfileMoreActions.module.css'
+import { Button } from '../../../components/Button/Button'
+import { CopyFeedback } from '../../../components/CopyFeedback/CopyFeedback'
+import { KebabMenu, type MenuTriggerProps } from '../../../components/ContextMenu/KebabMenu'
+import { GeneralMenu, MenusShare } from '../../../foundations/icons'
+import { GeneralShareOutline } from '../../../foundations/icon-additions'
+import { useProfileCopy } from './profile-copy'
 
 export type MoreAction = {
   label: string
   icon: ReactNode
   disabled?: boolean
+  /** Figma's destructive menu row (Block user). */
+  danger?: boolean
   onSelect: () => void
 }
 
-const GUTTER = 16
-
 /**
- * The three-dot button of another member's header and its menu. The shared library has no menu
- * component: this one opens below the button, moves with the arrow keys, Home and End, and closes
- * on a choice, Escape, Tab or a press outside.
+ * The three-dot button of a profile header (another member's: Share profile and Block user; the
+ * owner's: Share profile), or the labelled Share button of the referrals invite, and the shared menu
+ * it opens below it.
  */
 export function ProfileMoreActions({
   actions,
-  label
+  label,
+  triggerRef
 }: {
   actions: readonly MoreAction[]
   label?: string
+  triggerRef?: RefObject<HTMLButtonElement | null>
 }) {
-  const [open, setOpen] = useState<'first' | 'last' | null>(null)
-  const root = useRef<HTMLDivElement>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const menu = useRef<HTMLDivElement>(null)
-  const menuId = useId()
-
-  const items = () =>
-    Array.from(
-      menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []
-    )
-
-  useLayoutEffect(() => {
-    if (!open || !menu.current) return
-    // The menu ends at the button's right edge; on a narrow screen it moves right to stay on screen.
-    menu.current.style.setProperty('--menu-shift', '0px')
-    const { left } = menu.current.getBoundingClientRect()
-    if (left < GUTTER) menu.current.style.setProperty('--menu-shift', `${GUTTER - left}px`)
-    items()
-      .at(open === 'first' ? 0 : -1)
-      ?.focus()
-  }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    const press = (event: PointerEvent) => {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(null)
-    }
-    document.addEventListener('pointerdown', press)
-    return () => document.removeEventListener('pointerdown', press)
-  }, [open])
-
-  const close = () => {
-    setOpen(null)
-    trigger.current?.focus()
-  }
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!open) {
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-      event.preventDefault()
-      setOpen(event.key === 'ArrowDown' ? 'first' : 'last')
-      return
-    }
-    if (event.key === 'Tab') {
-      setOpen(null)
-      return
-    }
-    if (event.key === 'Escape') {
-      // Escape closes this only: an enclosing dialog or page handler does not see it.
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-      return
-    }
-    const list = items()
-    const at = list.indexOf(document.activeElement as HTMLButtonElement)
-    const next =
-      event.key === 'ArrowDown'
-        ? list[(at + 1) % list.length]
-        : event.key === 'ArrowUp'
-          ? list[(at - 1 + list.length) % list.length]
-          : event.key === 'Home'
-            ? list[0]
-            : event.key === 'End'
-              ? list.at(-1)
-              : undefined
-    if (!next) return
-    event.preventDefault()
-    next.focus()
-  }
-
-  const triggerContent = label
-    ? {
-        variant: 'primary' as const,
-        label,
-        trailingIcon: <MenusShare size={18} aria-hidden="true" />
-      }
-    : { variant: 'iconOnly' as const, children: <EditorKebabSmall size={30} aria-hidden="true" /> }
-
+  const copy = useProfileCopy()
   return (
-    <div ref={root} className={styles.root} onKeyDown={onKeyDown}>
-      <Button
-        ref={trigger}
-        size="md"
-        {...triggerContent}
-        aria-label={label ?? 'More actions'}
-        aria-haspopup="menu"
-        aria-expanded={open !== null}
-        aria-controls={open ? menuId : undefined}
-        onClick={() => setOpen(open ? null : 'first')}
-      />
-      {open ? (
-        <div
-          ref={menu}
-          id={menuId}
-          role="menu"
-          aria-label={label ?? 'More actions'}
-          className={styles.menu}
-        >
-          {actions.map((action) => (
-            <button
-              key={action.label}
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              className={styles.item}
-              disabled={action.disabled}
-              onClick={() => {
-                close()
-                action.onSelect()
-              }}
-            >
-              {action.icon}
-              {action.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
+    <KebabMenu
+      label={label ?? copy.moreActions}
+      items={(close) =>
+        actions.map((action) => ({
+          label: action.label,
+          icon: action.icon,
+          disabled: action.disabled,
+          danger: action.danger,
+          onClick: () => {
+            close()
+            action.onSelect()
+          }
+        }))
+      }
+      trigger={(props) => <Trigger {...props} label={label} extraRef={triggerRef} />}
+    />
   )
+}
+
+/**
+ * A profile header's three-dot menu, led by Share profile, which copies the profile's link; another member's menu
+ * adds its own actions after it (Figma's order: Share profile, then the destructive Block user).
+ */
+export function ProfileShareMenu({
+  href,
+  more = [],
+  onShare,
+  triggerRef
+}: {
+  href: string
+  more?: readonly MoreAction[]
+  /** Runs before the copy, as the member menu dismisses its last notice. */
+  onShare?: () => void
+  triggerRef?: RefObject<HTMLButtonElement | null>
+}) {
+  const text = useProfileCopy()
+  return (
+    <CopyFeedback
+      as="div"
+      value={href}
+      copiedLabel={text.placeDetail.copied}
+      successAnnouncement={text.profileLinkCopied}
+      errorAnnouncement={text.linkCopyFailed}
+    >
+      {(copy) => (
+        <ProfileMoreActions
+          triggerRef={triggerRef}
+          actions={[
+            {
+              label: text.shareProfile,
+              icon: <GeneralShareOutline size={18} aria-hidden="true" />,
+              onSelect: () => {
+                onShare?.()
+                copy()
+              }
+            },
+            ...more
+          ]}
+        />
+      )}
+    </CopyFeedback>
+  )
+}
+
+function Trigger({
+  ref,
+  label,
+  extraRef,
+  ...props
+}: MenuTriggerProps & { label?: string; extraRef?: RefObject<HTMLButtonElement | null> }) {
+  // Both refs get the button: the menu's own, and the one the caller focuses after a notice.
+  const merged = useCallback(
+    (node: HTMLButtonElement | null) => {
+      setRef(ref, node)
+      if (extraRef != null) extraRef.current = node
+    },
+    [ref, extraRef]
+  )
+  return label ? (
+    <Button
+      {...props}
+      ref={merged}
+      size="md"
+      variant="primary"
+      label={label}
+      trailingIcon={<MenusShare size={18} aria-hidden="true" />}
+    />
+  ) : (
+    // Figma's button-icon, Squared Dark at md, with general/menu.
+    <Button {...props} ref={merged} square="md" iconOnly variant="translucent">
+      <GeneralMenu size={24} aria-hidden="true" />
+    </Button>
+  )
+}
+
+function setRef(ref: Ref<HTMLButtonElement>, node: HTMLButtonElement | null): void {
+  if (typeof ref === 'function') ref(node)
+  else if (ref != null) ref.current = node
 }

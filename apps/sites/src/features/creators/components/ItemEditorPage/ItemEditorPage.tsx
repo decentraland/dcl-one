@@ -25,7 +25,7 @@ import { useCommittee } from '../../hooks/useCommittee'
 import { useCollectionCuration } from '../../hooks/useCuration'
 import { useFeatureFlag } from '../../hooks/useFeatureFlag'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
-import { useMediaQuery } from '../../hooks/useMediaQuery'
+import { useMediaQuery } from '@dcl/one-ui'
 import { track } from '@/data/lib/creators/analytics'
 import { modelValidationKey, useModelValidation } from '../../hooks/useModelValidation'
 import { useRerunValidation } from '../../hooks/useRerunValidation'
@@ -34,11 +34,12 @@ import { thumbnailValidationKey, useThumbnailValidation } from '../../hooks/useT
 import { useCatalystItemSizes } from '../../hooks/useItemSize'
 import { SaveInProgressError, useExclusiveSave } from '../../hooks/useExclusiveSave'
 import { fetchStoredThumbnail, useSaveItem, type SaveItemVariables } from '../../hooks/useSaveItem'
+import { useRefusalText } from '../../hooks/useRefusalText'
 import { captureError } from '@/data/lib/creators/monitoring'
 import { springBonesFetcher } from '../../hooks/useSpringBones'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
-import { BuilderServerError, COLLECTION_LOCKED_STATUS, getContentsStorageUrl } from '@/data/lib/creators/builder'
+import { BuilderServerError, boundRefusal, COLLECTION_LOCKED_STATUS, isOutOfReach } from '@/data/lib/creators/builder'
 import {
   canManageCollectionItems,
   canViewCollection,
@@ -66,6 +67,7 @@ import {
 } from '@/data/lib/creators/thirdParty'
 import { useItemCurations, useThirdParty } from '../../hooks/useLinkedCollection'
 import { usePendingLinkedItems } from '../../hooks/useLinkedReview'
+import { useDraftPreviewFiles } from '../../hooks/useDraftPreviewFiles'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import type { AvatarPreviewSource } from '@/data/lib/creators/preview'
 import {
@@ -95,7 +97,6 @@ import styles from './ItemEditorPage.module.css'
 import type { WearablePreviewController } from '../WearablePreview'
 
 const PREVIEW_ID = 'item-editor-preview'
-const NOT_FOUND_STATUSES = [401, 403, 404]
 const EMPTY_ITEMS: Item[] = []
 const SPRING_BONES_PUSH_DELAY_MS = 500
 
@@ -107,11 +108,14 @@ const RIGHT_MIN_PCT = 20
 
 const isBodyShape = (value: string): value is BodyShape => BodyShape.validate(value)
 
+const NO_DRAFT_READ = { files: undefined, isPending: false, isError: false }
+
 /** A navigation held back by unsaved changes: another item, or out of the editor entirely. */
 type PendingNavigation = { kind: 'item'; item: Item } | { kind: 'away'; to: string }
 
 const ItemEditorPage = () => {
   const { t } = useTranslation()
+  const refusalText = useRefusalText()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -180,6 +184,10 @@ const ItemEditorPage = () => {
     [reviewEvents, itemsQuery.data]
   )
   const items = itemsQuery.data ?? EMPTY_ITEMS
+  const editsItems = !!collection && (isLinked ? isManager : canManageCollectionItems(collection, address))
+  // The desktop client loads every item of the collection, and a withheld one has neither category nor files.
+  const canPreviewInWorld =
+    (mode === 'review' || editsItems) && !items.some(item => item.unsentChanges === 'withheld')
   // A linked collection under review: the sidebar sets apart the items this review is about.
   const pendingLinked = usePendingLinkedItems(address, mode === 'review' && isLinked ? collection : undefined)
   const [reviewedIds, setReviewedIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -222,6 +230,7 @@ const ItemEditorPage = () => {
     if (baseWearables.data) seedBaseWearables(baseWearables.data)
   }, [baseWearables.data, seedBaseWearables])
   const selectedId = selected?.id ?? null
+  const isWithheld = selected?.unsentChanges === 'withheld'
   // Read inside async work (a save in flight) where the closed-over selection may already be stale.
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
@@ -247,16 +256,34 @@ const ItemEditorPage = () => {
           return unplaceable ? [] : [previewSelected]
         })
       : items
-    return pickDressedItems(withDraft, dressedItemIds, bodyShape)
+    const drawable = withDraft.filter(item => item.unsentChanges !== 'withheld')
+    return pickDressedItems(drawable, dressedItemIds, bodyShape)
   }, [items, previewSelected, form.draft.category, dressedItemIds, bodyShape])
-  const source = useMemo<AvatarPreviewSource>(() => ({ kind: 'items', items: previewItems }), [previewItems])
+  const draftReads = useDraftPreviewFiles(previewItems, bodyShape)
+  const draftPreview = (previewSelected && draftReads[previewSelected.id]) || NO_DRAFT_READ
+  const draftFiles = draftPreview.files
+  const source = useMemo<AvatarPreviewSource>(() => {
+    const drafts: Record<string, Record<string, Blob>> = {}
+    for (const [itemId, read] of Object.entries(draftReads)) {
+      if (read.files && itemId !== previewSelected?.id) drafts[itemId] = read.files
+    }
+    return {
+      kind: 'items',
+      items: previewItems,
+      unsaved: previewSelected && draftFiles ? { itemId: previewSelected.id, blobs: draftFiles } : undefined,
+      drafts
+    }
+  }, [previewItems, previewSelected, draftFiles, draftReads])
   const collectionEmotes = useMemo(() => items.filter(item => item.type === ItemType.EMOTE), [items])
   const subjectEmote = useMemo(() => previewItems.find(item => item.type === ItemType.EMOTE) ?? null, [previewItems])
   const previewedWearables = useMemo(() => previewItems.filter(item => item.type === ItemType.WEARABLE), [previewItems])
 
   // Phones validate nothing.
   const validationSource = useMemo<ValidationSource | null>(
-    () => (previewSelected && !isMobile ? { kind: 'item', item: previewSelected } : null),
+    () =>
+      previewSelected && !isMobile && previewSelected.unsentChanges !== 'withheld'
+        ? { kind: 'item', item: previewSelected }
+        : null,
     [previewSelected, isMobile]
   )
   const validationCtx = useMemo(
@@ -277,7 +304,7 @@ const ItemEditorPage = () => {
       type: previewSelected.type,
       category: previewSelected.data.category,
       rarity: previewSelected.rarity,
-      thumbnail: storedThumbnail ? getContentsStorageUrl(storedThumbnail) : null
+      thumbnail: storedThumbnail ? { item: previewSelected, hash: storedThumbnail } : null
     }
   }, [previewSelected])
   const validationIssues = useMemo(() => {
@@ -291,7 +318,7 @@ const ItemEditorPage = () => {
   )
   // The stored files' size, against the limit of the category being edited (skins get 9 MB). A new thumbnail or
   // rarity image is measured exactly when it is saved.
-  const sizeItems = useMemo(() => (selected ? [selected] : []), [selected])
+  const sizeItems = useMemo(() => (selected && !isWithheld ? [selected] : []), [selected, isWithheld])
   const storedSizes = useCatalystItemSizes(sizeItems)
   const storedBytes = selected ? storedSizes.sizes.get(selected.id)?.bytes : undefined
   const sizeCategory = form.draft.category ?? selected?.data.category
@@ -413,6 +440,8 @@ const ItemEditorPage = () => {
     mode === 'edit' &&
     !!collection &&
     !!selected &&
+    // Saving the approved version this reader was given would overwrite the creator's latest.
+    (!selected.unsentChanges || selected.unsentChanges === 'visible') &&
     !!address &&
     !reviewLocked &&
     (isLinked ? isManager && !isCollectionLocked(collection) : canEditItemDetails(collection, selected, address))
@@ -487,7 +516,10 @@ const ItemEditorPage = () => {
 
   /** PUTs the built item, refreshes the cached list and toasts. */
   async function commit(item: Item, save: SaveItemVariables): Promise<Item> {
-    const saved = await saveItemAsync({ ...save, previous: item, previousVideo: item.video })
+    const answer = await saveItemAsync({ ...save, previous: item, previousVideo: item.video })
+    // The node answers a linked item's save with its collection's published state, while the list says the item's own,
+    // which decides whether its files are read signed.
+    const saved = { ...answer, isPublished: item.isPublished }
     queryClient.setQueryData<Item[]>(allCollectionItemsKey(address, collectionId ?? undefined), current =>
       current?.map(candidate => (candidate.id === saved.id ? saved : candidate))
     )
@@ -495,11 +527,14 @@ const ItemEditorPage = () => {
     return saved
   }
 
-  // A locked collection is the creator's to wait out, an item over its size limit the creator's to slim down;
-  // anything else is ours to look into.
   function reportSaveError(error: unknown, flow: 'item_save' | 'item_file_change') {
     if (isItemTooBigError(error)) {
       showToast(t('add_items_modal.file_error.size_exceeded', error.messageParams), { type: 'error' })
+      return
+    }
+    const refused = refusalText(boundRefusal(error))
+    if (refused) {
+      showToast(refused, { type: 'error' })
       return
     }
     console.error('Item save failed:', error)
@@ -614,16 +649,11 @@ const ItemEditorPage = () => {
     (!!address && !!collectionId && (collectionQuery.isLoading || itemsQuery.isLoading || thirdParty.isLoading)) ||
     // Whether a viewer without a role gets a back link depends on the committee, so wait for it.
     (mode === 'edit' && !!collection && !hasRole && committee.isLoading)
-  const isThirdPartyNotFound =
-    thirdParty.isError &&
-    thirdParty.error instanceof BuilderServerError &&
-    NOT_FOUND_STATUSES.includes(thirdParty.error.status)
+  const isThirdPartyNotFound = thirdParty.isError && isOutOfReach(thirdParty.error)
   const isNotFound =
     (!!collectionParam && !collectionId) ||
     (!!collectionId &&
-      ((collectionQuery.isError &&
-        collectionQuery.error instanceof BuilderServerError &&
-        NOT_FOUND_STATUSES.includes(collectionQuery.error.status)) ||
+      ((collectionQuery.isError && isOutOfReach(collectionQuery.error)) ||
         // Drafts are private to their roles; published collections, linked ones included, open read-only here to any
         // signer, the editor being their only public view (curators review through mode === 'review', which skips
         // the gate).
@@ -647,6 +677,9 @@ const ItemEditorPage = () => {
       onLoad={onPreviewLoad}
       onError={onPreviewError}
       onController={setController}
+      isPending={draftPreview.isPending}
+      error={draftPreview.isError ? t('item_editor.preview_error') : undefined}
+      notice={isWithheld ? t('item_editor.preview_unsent') : undefined}
     >
       <PlaybackBar
         previewId={PREVIEW_ID}
@@ -657,7 +690,7 @@ const ItemEditorPage = () => {
       />
       <AvatarCustomizerToggle open={isCustomizerOpen} onToggle={() => setCustomizerOpen(open => !open)} />
       <SceneBoundariesToggle trigger="editor" />
-      {selected && (
+      {selected && !isWithheld && (
         <ValidationBadge
           status={validationStatus}
           issues={validationIssues ?? []}
@@ -666,7 +699,7 @@ const ItemEditorPage = () => {
           onOpen={onValidationOpen}
         />
       )}
-      {collection && (mode === 'review' || (mode === 'edit' && hasRole)) && (
+      {collection && canPreviewInWorld && (
         <EditorPreviewLaunch collectionId={collection.id} itemCount={items.length} reviewing={mode === 'review'} />
       )}
     </AvatarPreview>
@@ -705,7 +738,10 @@ const ItemEditorPage = () => {
       <div className={styles.workspace} data-testid="item-editor-page">
         <section className={styles.statePanel} data-testid="item-editor-error">
           <h2 className={styles.stateTitle}>{t('collection_detail_page.error.title')}</h2>
-          <p className={styles.stateText}>{t('collection_detail_page.error.description')}</p>
+          <p className={styles.stateText}>
+            {refusalText(boundRefusal(collectionQuery.error ?? itemsQuery.error ?? thirdParty.error)) ??
+              t('collection_detail_page.error.description')}
+          </p>
           <Button
             type="button"
             variant="secondary"
@@ -768,7 +804,7 @@ const ItemEditorPage = () => {
           isCollectionLocked(collection) ? 'lock' : reviewLocked ? 'reviewing' : isLinked ? 'linked' : 'role'
         }
         canDelete={canDelete}
-        canDownload={canManageCollectionItems(collection, address) || isManager || isCurator}
+        canDownload={!isWithheld && (canManageCollectionItems(collection, address) || isManager || isCurator)}
         draft={form.draft}
         dispatch={form.dispatch}
         isDirty={form.isDirty}

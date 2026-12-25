@@ -8,10 +8,11 @@ import { authLoginUrl, isLoginMethod, authReturnUrl } from '@explorer-core/featu
 import { ANALYTICS_SESSION_PARAM, ANON_USER_ID_PARAM, dropAttributionParams } from '@explorer-core/lib/analytics'
 import { AUTH_RETURN_PARAM } from '@explorer-core/features/auth/sso'
 import { migratePrefs } from '@explorer-core/lib/prefs'
-import { request } from './login'
+import { holdWalletLogin, request } from './login'
 import { shellResponse } from '@explorer-core/lib/shellReply'
+import { signInPageMissing, walletLoginErrorCode, walletSignIn } from '@explorer-core/shell/walletLogin'
 import { onInWorld } from '@explorer-core/shell/googleTag'
-import { reloadPage } from '@explorer-core/lib/reloadPage'
+import { openPage, reloadPage } from '@explorer-core/lib/reloadPage'
 import { dropDestination } from '@explorer-core/lib/startScreenUrl'
 
 // The service worker's scope is the package DIRECTORY, but the production entry URL has no
@@ -26,17 +27,23 @@ if (outOfScope) location.replace(location.pathname + '/' + location.search + loc
 // return lands with everything the entry had.
 const entryUrl = location.href
 
+// Discard any delegation left by an earlier preview without reading it.
+sessionStorage.removeItem('dcl-tab-sign-in')
+
 let frame: HTMLIFrameElement | null = null
 let mounting = false
-// Set by the app's sign-out: the old app's URL sync must not write its place back before the reload.
-let signedOut = false
+// Set by the app's sign-out and its return to the lobby: the old app's
+// URL sync must not write its place back before the reload.
+let leaving = false
+// A sign-in is being started: a second request waits for its answer.
+let signingIn = false
 function mount(): void {
   if (mounting) return
   mounting = true
   // the app can't read localStorage, so hand it whatever an earlier version kept there first
   void migratePrefs()
     .catch((e: unknown) => console.warn('[shell] could not move stored preferences:', e))
-    .then(mountApp)
+    .then(() => mountApp())
 }
 
 // Segment's anonymous id for this browser, the cookie decentraland.org's pages set: the app
@@ -53,11 +60,10 @@ function segmentAnonymousId(): string | null {
 
 const ANALYTICS_SESSION_KEY = 'dcl-analytics-session'
 
-function mountApp(): void {
+function mountApp(resumed = sessionStorage.getItem(ANALYTICS_SESSION_KEY)): void {
   const f = document.createElement('iframe')
   const q = new URLSearchParams(location.search)
   // the return from the sign-in redirect continues the analytics session the app left with
-  const resumed = sessionStorage.getItem(ANALYTICS_SESSION_KEY)
   sessionStorage.removeItem(ANALYTICS_SESSION_KEY)
   if (resumed) q.set(ANALYTICS_SESSION_PARAM, resumed)
   const anonymous = segmentAnonymousId()
@@ -101,15 +107,46 @@ addEventListener('message', async (e: MessageEvent) => {
     }
     // the engine's URL sync (engine/boot.js set_url_params), mirrored into the address bar
     case 'bevy-shell:url':
-      if (!signedOut && typeof m.search === 'string' && (m.search === '' || m.search[0] === '?')) {
+      if (!leaving && typeof m.search === 'string' && (m.search === '' || m.search[0] === '?')) {
         history.replaceState(null, '', location.pathname + m.search + location.hash)
       }
       break
-    // sign-in: the same-origin auth site, returning here
-    case 'bevy-shell:auth-login':
-      if (typeof m.session === 'string') sessionStorage.setItem(ANALYTICS_SESSION_KEY, m.session)
-      location.assign(authLoginUrl(authReturnUrl(entryUrl), undefined, isLoginMethod(m.loginMethod) ? m.loginMethod : undefined))
+    // sign-in: the same-origin auth site, returning here. An origin without that page (a build on the
+    // package CDN, as a pull request's preview is) would leave for a 404, and the identity the auth
+    // site keeps is its own origin's: there the browser wallet signs in on this page, which keeps the
+    // identity in memory and mounts a fresh app frame. The old app hears only of a
+    // failure, which the wallet's silence is too (walletSignIn gives up on it).
+    case 'bevy-shell:auth-login': {
+      if (signingIn) break
+      signingIn = true
+      const loginMethod = isLoginMethod(m.loginMethod) ? m.loginMethod : undefined
+      const here = await signInPageMissing()
+      if (here) {
+        try {
+          const identity = await walletSignIn(loginMethod)
+          if (leaving || frame !== f) {
+            signingIn = false
+            break
+          }
+          holdWalletLogin(identity)
+        } catch (error) {
+          signingIn = false
+          f.contentWindow?.postMessage({ type: 'bevy-shell:auth-login-failed', code: walletLoginErrorCode(error) }, location.origin)
+          break
+        }
+      }
+      signingIn = false
+      if (here) {
+        frame = null
+        f.remove()
+        history.replaceState(null, '', authReturnUrl(entryUrl))
+        mountApp(typeof m.session === 'string' ? m.session : null)
+      } else {
+        if (typeof m.session === 'string') sessionStorage.setItem(ANALYTICS_SESSION_KEY, m.session)
+        openPage(authLoginUrl(authReturnUrl(entryUrl), undefined, loginMethod))
+      }
       break
+    }
     // the session's first move in world: the Google Ads conversion (googleTag.ts), and GA4's ids
     // back to the app for Segment
     case 'bevy-shell:in-world':
@@ -124,16 +161,23 @@ addEventListener('message', async (e: MessageEvent) => {
     // sign-in and the place in the address bar go, and the page loads again on the start screen,
     // which ends the engine session
     case 'bevy-shell:sign-out':
-      signedOut = true
+      leaving = true
       try {
         await request('logout', undefined)
       } catch (error) {
         // the stored sign-in is still there, so a reload would sign the same account in again
-        signedOut = false
+        leaving = false
         console.error('sign-out: the stored sign-in could not be removed', error)
         f.contentWindow?.postMessage({ type: 'bevy-shell:sign-out-failed' }, location.origin)
         break
       }
+      dropDestination()
+      reloadPage()
+      break
+    // Connection Error's Continue (library/ui/apps/hud/features/gate/returnToLobby.ts): the place in
+    // the address bar goes and the page loads again with the stored sign-in, on the lobby
+    case 'bevy-shell:lobby':
+      leaving = true
       dropDestination()
       reloadPage()
       break

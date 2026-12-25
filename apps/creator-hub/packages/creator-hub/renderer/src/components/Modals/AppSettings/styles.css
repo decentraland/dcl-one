@@ -1,140 +1,212 @@
-/* Form Container Styles */
+/* The controls of every settings tab, on Figma's "settings" frames. A rule that overrides an atom
+   carries an attribute or a third class, so it outweighs the atom's own class-and-attribute rules. */
 .AppSettingsModal .FormContainer {
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 24px;
   width: 100%;
   height: max-content;
-  overflow-y: auto;
 }
 
 /* A field group: a column of a title and its controls. */
 .AppSettingsModal .FormGroup {
   display: flex;
   flex-direction: column;
+  gap: 12px;
 }
 
-/* A checkbox row: 42px high, the 18px box drawn in a 24px area, the text 31px from the left. */
-.AppSettingsModal .SettingsCheckbox {
-  align-items: center;
-  gap: 9px;
-  min-height: 42px;
-  margin-left: -2px;
-  font-size: 1rem;
+/* body/md-strong */
+.AppSettingsModal .SettingsSectionTitle[data-variant] {
+  color: var(--palette-neutral-softWhite);
+  font-size: 16px;
+  font-weight: 600;
   line-height: 1.5;
-  letter-spacing: 0.00938em;
-  color: var(--text-tone-primary);
+  letter-spacing: 0;
 }
 
-/* The box has the shape it had before: a 2px line, 2px corners, the mark cut out of the fill. */
+/* body/sm in text/secondary-on-brand */
+.AppSettingsModal .SettingsHint[data-variant] {
+  max-width: 538px;
+  color: var(--gray);
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: 0;
+}
+
+/* body/xs, for the notes under a nested control */
+.AppSettingsModal .SettingsNote[data-variant] {
+  max-width: 538px;
+  color: var(--gray);
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+
+/* Figma checkbox (outline, md): a 20px box with a 1.5px border/control line and radius/xs corners,
+   filled with action/primary and a 16px check when on; its text is body/sm, 10px away. */
+.AppSettingsModal .SettingsCheckbox.checkbox {
+  align-items: center;
+  gap: 10px;
+  color: var(--gray);
+  font-size: 14px;
+  line-height: 20px;
+}
+
 .AppSettingsModal .SettingsCheckbox .checkbox__box {
   position: relative;
   z-index: 0;
-  margin: 3px;
-  border: 2px solid var(--text-tone-secondary);
-  border-radius: 2px;
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid var(--palette-whiteTransparent-blurry);
+  border-radius: 6px;
 }
 
 .AppSettingsModal .SettingsCheckbox .checkbox__box.is-checked {
-  border-color: transparent;
-  background: transparent;
-}
-
-.AppSettingsModal .SettingsCheckbox .checkbox__box.is-checked::before {
-  content: '';
-  position: absolute;
-  inset: -2px;
+  border-color: var(--brand);
   background: var(--brand);
-  mask: var(--checkbox-checked-mask) center / 18px 18px no-repeat;
 }
 
-.AppSettingsModal .SettingsCheckbox .checkbox__box.is-checked svg {
-  display: none;
+.AppSettingsModal .SettingsCheckbox .checkbox__box svg {
+  width: 16px;
+  height: 16px;
 }
 
-/* The 42px disc that shows behind the box while the pointer is on it. */
+.AppSettingsModal .SettingsCheckbox .checkbox__label {
+  line-height: 20px;
+}
+
+/* The halo: 6px around the box while the pointer is on it. */
 .AppSettingsModal .SettingsCheckbox .checkbox__box::after {
-  content: '';
+  content: "";
   position: absolute;
   z-index: -1;
-  inset: -14px;
+  inset: -7.5px;
   border-radius: 50%;
 }
 
 @media (hover: hover) {
-  .AppSettingsModal .SettingsCheckbox:not(.is-disabled) .checkbox__box:hover::after {
-    background: color-mix(in srgb, var(--brand) 8%, transparent);
+  .AppSettingsModal .SettingsCheckbox:not(.is-disabled):hover .checkbox__box::after {
+    background: var(--white-10);
   }
 }
 
-.AppSettingsModal .SettingsCheckbox .checkbox__label {
-  line-height: 1.5;
+/* A checkbox whose text runs to a second line keeps its box on the first. */
+.AppSettingsModal .SettingsCheckbox.SettingsCheckboxTop.checkbox {
+  align-items: flex-start;
 }
 
-.AppSettingsModal .SettingsRadioGroup {
-  gap: 0;
+/* The checkbox of a setting with a note: body/sm-strong in text/primary. */
+.AppSettingsModal .SettingsCheckbox.SettingsCheckboxStrong.checkbox {
+  color: var(--palette-neutral-softWhite);
+  font-weight: 600;
 }
 
-.AppSettingsModal .SettingsRadio {
-  gap: 11px;
-  min-height: 42px;
-  letter-spacing: 0.00938em;
+/* Figma radio (outline, md): a 20px ring of border/control in a 32px area; when on, the ring stays and a
+   Ruby dot appears. Its text is body/sm, 10px away. */
+.AppSettingsModal .SettingsRadioGroup[role="radiogroup"] {
+  gap: 12px;
 }
 
-/* A switch row: 38px high, the track 1px and the text 47px from the left. */
+.AppSettingsModal .SettingsRadio[data-size] {
+  gap: 10px;
+  min-height: 32px;
+  color: var(--gray);
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: 0;
+}
+
+.AppSettingsModal .SettingsRadio[data-size] > span[aria-hidden="true"] {
+  position: relative;
+  z-index: 0;
+  margin: 6px;
+  border: 1.5px solid var(--palette-whiteTransparent-blurry);
+}
+
+.AppSettingsModal .SettingsRadio[data-size] > input:checked + span[aria-hidden="true"] {
+  border-color: var(--palette-whiteTransparent-blurry);
+}
+
+.AppSettingsModal .SettingsRadio[data-size] > span[aria-hidden="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -7.5px;
+  border-radius: 50%;
+}
+
+@media (hover: hover) {
+  .AppSettingsModal
+    .SettingsRadio[data-size]:not([data-disabled]):hover
+    > span[aria-hidden="true"]::before {
+    background: var(--white-10);
+  }
+}
+
+/* Figma switch (md): a 40x24 track in Transparencies/White 10, action/primary when on, with a 20px
+   Snow knob. The text is body/md-strong, 10px away. */
 .AppSettingsModal .SettingsToggleRow {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 38px;
+  gap: 10px;
+  min-height: 24px;
   cursor: pointer;
 }
 
-/* The switch has the shape it had before: a 34x14 track, a 20px thumb that goes 3px past each end. */
 .AppSettingsModal .SettingsToggleRow .toggle {
-  --w: 34px;
-  --h: 14px;
-  margin-left: 1px;
-  background: rgba(0, 0, 0, 0.38);
+  --w: 40px;
+  --h: 24px;
+  background: var(--white-10);
 }
 
 .AppSettingsModal .SettingsToggleRow .toggle.is-on {
-  background: color-mix(in srgb, var(--brand) 50%, transparent);
+  background: var(--brand);
+}
+
+@media (hover: hover) {
+  .AppSettingsModal .SettingsToggleRow .toggle:not(:disabled):hover {
+    background: var(--palette-whiteTransparent-soft);
+  }
+
+  .AppSettingsModal .SettingsToggleRow .toggle.is-on:not(:disabled):hover {
+    background: var(--brand-hover);
+  }
 }
 
 .AppSettingsModal .SettingsToggleRow .toggle__knob {
-  top: -3px;
-  left: -3px;
+  top: 2px;
+  left: 2px;
   width: 20px;
   height: 20px;
-  box-shadow:
-    0px 2px 1px -1px rgba(0, 0, 0, 0.2),
-    0px 1px 1px 0px rgba(0, 0, 0, 0.14),
-    0px 1px 3px 0px rgba(0, 0, 0, 0.12);
+  background: var(--palette-neutral-softWhite);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
 .AppSettingsModal .SettingsToggleRow .toggle.is-on .toggle__knob {
-  background: var(--brand);
-  transform: translateX(20px);
+  transform: translateX(16px);
 }
 
-/* The 38px disc that shows behind the thumb while the pointer is on the switch. */
-@media (hover: hover) {
-  .AppSettingsModal .SettingsToggleRow .toggle:hover .toggle__knob {
-    box-shadow:
-      0px 2px 1px -1px rgba(0, 0, 0, 0.2),
-      0px 1px 1px 0px rgba(0, 0, 0, 0.14),
-      0px 1px 3px 0px rgba(0, 0, 0, 0.12),
-      0 0 0 9px rgba(255, 255, 255, 0.08);
-  }
+.AppSettingsModal .SettingsToggleRow .SettingsToggleLabel[data-variant] {
+  color: var(--palette-neutral-softWhite);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
 
-  .AppSettingsModal .SettingsToggleRow .toggle.is-on:hover .toggle__knob {
-    box-shadow:
-      0px 2px 1px -1px rgba(0, 0, 0, 0.2),
-      0px 1px 1px 0px rgba(0, 0, 0, 0.14),
-      0px 1px 3px 0px rgba(0, 0, 0, 0.12),
-      0 0 0 9px color-mix(in srgb, var(--brand) 8%, transparent);
-  }
+/* A switch that is one option of a titled group reads like the checkboxes beside it: body/sm. */
+.AppSettingsModal .SettingsToggleRow.is-option .SettingsToggleLabel[data-variant] {
+  color: var(--gray);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+/* A setting with a switch and its description below (Figma toggle-description). */
+.AppSettingsModal .SettingsToggleField {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 /* The tooltip wrapper takes the place of the sign-out link in the header row. */
@@ -142,28 +214,22 @@
   margin-left: auto;
 }
 
-.AppSettingsModal .AiCopyButton.btn {
-  --btn-icon-margin: 0 0 0 -2px;
-
-  background: var(--dark-gray);
-  color: var(--white);
-}
-
-/* The icon of a small button is 18px and starts 2px before the content box (--btn-icon-margin). */
-.AppSettingsModal .AiCopyButton.btn svg {
-  font-size: 18px;
-}
-
-.AppSettingsModal .AiCopyButton.btn:hover:not(:disabled) {
-  background: var(--light-gray);
-}
-
-.AppSettingsModal .AboutChangelogLink {
+/* Figma text-button: label/xs-caps, no underline until hovered. */
+.AppSettingsModal .SettingsTextButton {
   margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
+  color: var(--brand);
   font-family: inherit;
-  line-height: inherit;
-  letter-spacing: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.AppSettingsModal .SettingsTextButton:hover {
+  text-decoration: underline;
 }

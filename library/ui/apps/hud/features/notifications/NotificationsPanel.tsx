@@ -2,14 +2,38 @@
 // the new ones its poll pushes (`notificationsNew`). Title/body/image come from `summary.ts`.
 // Mark-all-read clears the badge and persists through the bridge's signed PUT.
 
+import { EventEntry, NotificationsPanel as SharedNotificationsPanel, NotificationsReward, eventEntryBadge } from '@dcl/one-ui'
 import { ControlButton } from '../../design'
 import type { AppNotification } from '@explorer-core/engine/protocol'
-import type { ChatState, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
-import { ago, communityTarget, friendshipTarget, giftTarget, referralTarget, tipTarget, streamTarget, summarize } from './summary'
+import type { NotificationsState } from '../session/useEngineSession'
+import { openCommunityModal } from '../communities/CommunityModal'
+import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
+import emptyArt from '../../../../assets/notifications-empty.webp'
+import { ago, isCredits, summarize } from './summary'
+import { notificationTarget, type NotificationClickContext } from './notificationTarget'
 import styles from './NotificationsPanel.module.css'
 
 // The kind badge on the thumbnail's corner, marking each notification: a
 // rosette for badges and rewards, a person for friendships and communities, a bell for the rest.
+// The community the empty inbox suggests, as the Sites inbox does.
+const FOUNDATION_COMMUNITY_ID = 'e99471aa-31c4-4952-abf6-99905445f43b'
+
+function EmptyInbox({ onOpenCommunity }: { onOpenCommunity: () => void }): React.JSX.Element {
+  return (
+    <div className={styles.empty}>
+      <img className={styles.emptyArt} src={emptyArt} width={120} height={120} alt="" />
+      <h3 className={styles.emptyTitle}>No Notifications Yet</h3>
+      <p className={styles.emptyText}>
+        Say hi 👋, join the{' '}
+        <button type="button" className={styles.emptyLink} onClick={onOpenCommunity}>
+          Decentraland Foundation Community
+        </button>
+        , or drop into an event—this space will come to life.
+      </p>
+    </div>
+  )
+}
+
 function KindBadge({ type }: { type: string }): React.JSX.Element {
   const kind = /badge|reward|credit/.test(type) ? 'award' : /friend|communit|tip|referral/.test(type) ? 'person' : 'bell'
   return (
@@ -33,9 +57,20 @@ function KindBadge({ type }: { type: string }): React.JSX.Element {
   )
 }
 
-function NotificationRow({ n, friends, voiceChat, chat }: { n: AppNotification; friends?: FriendsState; voiceChat?: VoiceChatSession; chat?: ChatState }): React.JSX.Element {
-  const { title, body, image } = summarize(n)
-  const onOpen = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n)
+function NotificationRow({ n, click }: { n: AppNotification; click: NotificationClickContext }): React.JSX.Element {
+  const { title, body, image, fitImage } = summarize(n)
+  const onOpen = notificationTarget(n, click)
+  const eventBadge = eventEntryBadge(n.type)
+  if (eventBadge) {
+    const entry = <EventEntry variant="explorer" badge={eventBadge} title={title} description={body} time={ago(n.timestamp)} image={image} unread={!n.read} />
+    // an event that started travels to it; a community's new event opens that community's card
+    if (onOpen == null) return entry
+    return (
+      <div className={styles.clickable} role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') onOpen() }}>
+        {entry}
+      </div>
+    )
+  }
   return (
     <div
       className={`${styles.row} ${onOpen ? styles.clickable : ''}`.trim()}
@@ -45,8 +80,14 @@ function NotificationRow({ n, friends, voiceChat, chat }: { n: AppNotification; 
       onKeyDown={onOpen ? (e) => { if (e.key === 'Enter') onOpen() } : undefined}
     >
       <div className={styles.thumb}>
-        <span className={styles.thumbFrame}>{image ? <img className={styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
-        <KindBadge type={n.type} />
+        {!image && isCredits(n) ? (
+          <NotificationsReward className={styles.typeIcon} size={50} aria-hidden="true" />
+        ) : (
+          <>
+            <span className={styles.thumbFrame}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+            <KindBadge type={n.type} />
+          </>
+        )}
       </div>
       <div className={styles.info}>
         <span className={styles.title}>{title}</span>
@@ -60,42 +101,46 @@ function NotificationRow({ n, friends, voiceChat, chat }: { n: AppNotification; 
 
 export function NotificationsPanel({
   notifications,
-  friends,
-  voiceChat,
-  chat,
-  anchor = 'rail'
+  anchor = 'rail',
+  ...click
 }: {
   notifications: NotificationsState
   /** Docked by the sidebar in-world; dropped under the lobby's bell (left of a Close in-world). */
   anchor?: 'rail' | 'lobby' | 'lobbyInWorld'
-  /** Makes friendship notifications open the request, the friends panel or the passport. */
-  friends?: FriendsState
-  /** Makes a community stream notification join the stream. */
-  voiceChat?: VoiceChatSession
-  /** A stream notification opens the community's chat. */
-  chat?: ChatState
-}): React.JSX.Element | null {
+} & NotificationClickContext): React.JSX.Element | null {
   if (!notifications.open) return null
   return (
     <div className={`${styles.root} ${anchor === 'rail' ? '' : styles[anchor]}`.trim()}>
-      <header className={styles.head}>
-        <span className={styles.heading}>Notifications</span>
-        {notifications.unread > 0 && (
-          <button type="button" className={styles.markRead} onClick={notifications.markAllRead}>
-            Mark all read
-          </button>
-        )}
-        <ControlButton variant="solid" className={styles.closeGlyph} aria-label="Close notifications" onClick={notifications.toggle}>
-          ×
-        </ControlButton>
-      </header>
+      <SharedNotificationsPanel
+        product="explorer"
+        title="Notifications"
+        actions={
+          <>
+            {notifications.unread > 0 && (
+              <button type="button" className={styles.markRead} onClick={notifications.markAllRead}>
+                Mark all read
+              </button>
+            )}
+            <ControlButton variant="solid" className={styles.closeGlyph} aria-label="Close notifications" onClick={notifications.toggle}>
+              ×
+            </ControlButton>
+          </>
+        }
+      >
       <div className={styles.body}>
         {notifications.list.length === 0 ? (
-          <div className={styles.empty}>You’re all caught up.</div>
+          <EmptyInbox
+            onOpenCommunity={() => {
+              notifications.toggle()
+              trackCommunityProfileClick(FOUNDATION_COMMUNITY_ID)
+              openCommunityModal(FOUNDATION_COMMUNITY_ID, () => undefined)
+            }}
+          />
         ) : (
-          notifications.list.map((n) => <NotificationRow key={n.id} n={n} friends={friends} voiceChat={voiceChat} chat={chat} />)
+          notifications.list.map((n) => <NotificationRow key={n.id} n={n} click={click} />)
         )}
       </div>
+      </SharedNotificationsPanel>
     </div>
   )
 }

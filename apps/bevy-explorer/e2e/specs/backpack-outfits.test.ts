@@ -91,7 +91,7 @@ const OUTFIT_LOAD_TIMEOUT_MS = 60_000
  *  answer again: it is a spinner, and no slot answers, until the avatar has loaded the outfit. */
 async function showOutfit(explorer: Explorer, slot: number): Promise<Selector> {
   const card = await pointAtCard(explorer, savedOutfit(slot))
-  // a saved outfit's EQUIP sits beside its card, not in it, so the card's text does not name it
+  // a saved outfit's EQUIP is in its slot beside the card's button, not in it, so the card's text does not name it
   return (await waitForAction(explorer, card, 'EQUIP', OUTFIT_LOAD_TIMEOUT_MS)).selector
 }
 
@@ -100,13 +100,14 @@ async function equipOutfit(explorer: Explorer, slot: number): Promise<void> {
 }
 
 scenario(
-  'the Backpack shows its three tabs and the Saved Outfits slots',
+  'the Backpack shows its three tabs and the Outfits slots',
   async ({ explorer }) => {
     await openWithKey(explorer, 'backpack')
-    for (const tab of ['Wearables', 'Emotes', 'Saved Outfits']) {
-      assert.ok(await explorer.hud.isVisible({ name: tab, role: 'tab' }), `${tab} tab button should be visible`)
+    // Wearables and Emotes are the title bar's section buttons; Outfits is a tab of the Wearables card.
+    for (const [tab, role] of [['Wearables', 'button'], ['Emotes', 'button'], ['Outfits', 'tab']] as const) {
+      assert.ok(await explorer.hud.isVisible({ name: tab, role }), `${tab} button should be visible`)
     }
-    await explorer.hud.click({ name: 'Saved Outfits', role: 'tab' })
+    await explorer.hud.click({ name: 'Outfits', role: 'tab' })
     await until(() => outfitSlots(explorer), (slots) => slots.some(([slot]) => slot === 1), { timeoutMs: 20_000, what: 'the first outfit slot to show' })
     await closePage(explorer, 'backpack')
   },

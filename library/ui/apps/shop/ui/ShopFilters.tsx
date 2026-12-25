@@ -1,22 +1,24 @@
 // The Shop's FILTERS popover: a credits price range (typed, or dragged on the web Shop's price scale),
-// rarities, the sale status and the "show only" switches. Each change applies at once; an outside click
+// rarities, the sale status, the network (under Advanced filters, as the web Shop has it) and the "show only" switches. Each change applies at once; an outside click
 // closes it. Escape is the host's (the HUD's cancel stack, as its other popovers take it).
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { ChevronDown } from '@hud/design'
 import { PRICE_SLIDER_MAX, PRICE_SLIDER_STEPS, priceToSliderPos, sliderPosToPrice } from '@shop/discovery/lib/price-slider'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
-import { CreditMark } from '@shop-host'
 import styles from './ShopFilters.module.css'
 
 /** In the order the design lists them. */
 const RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'exotic', 'mythic', 'unique'] as const
 export type ShopFilterStatus = 'all' | 'on_sale' | 'not_for_sale'
-/** What the popover sets: a price range in credits (null is no bound), rarities, status and switches. */
+export type ShopFilterNetwork = 'all' | 'ethereum' | 'polygon'
+/** What the popover sets: a price range in credits (null is no bound), rarities, status, network and switches. */
 export interface ShopFilterValues {
   rarities: readonly string[]
   minCredits: number | null
   maxCredits: number | null
   status: ShopFilterStatus
+  network: ShopFilterNetwork
   deals: boolean
   smart: boolean
 }
@@ -27,6 +29,13 @@ const STATUSES: readonly { id: ShopFilterStatus; label: string }[] = [
   { id: 'not_for_sale', label: 'Not for sale' }
 ]
 
+/** The web Shop's network filter (its Advanced filters), with the same labels. */
+const NETWORKS: readonly { id: ShopFilterNetwork; label: string }[] = [
+  { id: 'all', label: 'All Networks' },
+  { id: 'ethereum', label: 'Ethereum' },
+  { id: 'polygon', label: 'Polygon' }
+]
+
 export type ShopFilterPatch = Partial<Omit<ShopFilterValues, 'rarities'> & { rarities: string[] }>
 
 export function ShopFilters({
@@ -35,6 +44,8 @@ export function ShopFilters({
   onClose,
   showDeals,
   showSmart,
+  showStatus = true,
+  showNetwork = true,
   className
 }: {
   filters: ShopFilterValues
@@ -44,6 +55,10 @@ export function ShopFilters({
   showDeals: boolean
   /** Smart wearables only: emotes have none. */
   showSmart: boolean
+  /** Off where the status is fixed: a campaign's scope lists what is on sale. */
+  showStatus?: boolean
+  /** Off where the collections are fixed: a campaign's scope offers no network. */
+  showNetwork?: boolean
   className?: string
 }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
@@ -61,6 +76,9 @@ export function ShopFilters({
     onChange({ rarities: [...next].sort() })
   }
   const priced = filters.status !== 'not_for_sale'
+  // Closed until opened, as on the web Shop, unless a network is already picked.
+  const [advanced, setAdvanced] = useState(() => filters.network !== 'all')
+  const advancedId = useId()
   return (
     <div ref={ref} className={`${styles.menu} ${className ?? ''}`.trim()} role="dialog" aria-label="Filters">
       {priced && (
@@ -79,15 +97,42 @@ export function ShopFilters({
           ))}
         </div>
       </section>
-      <section className={styles.section} role="radiogroup" aria-label="Status">
-        <span className={styles.label}>Status</span>
-        {STATUSES.map((s) => (
-          <button key={s.id} type="button" role="radio" aria-checked={filters.status === s.id} className={styles.choice} onClick={() => onChange({ status: s.id })}>
-            <span className={styles.radio} aria-hidden="true" />
-            {s.label}
+      {showStatus && (
+        <section className={styles.section} role="radiogroup" aria-label="Status">
+          <span className={styles.label}>Status</span>
+          {STATUSES.map((s) => (
+            <button key={s.id} type="button" role="radio" aria-checked={filters.status === s.id} className={styles.choice} onClick={() => onChange({ status: s.id })}>
+              <span className={styles.radio} aria-hidden="true" />
+              {s.label}
+            </button>
+          ))}
+        </section>
+      )}
+      {showNetwork && (
+        <section className={styles.section}>
+          <button
+            type="button"
+            className={styles.disclosure}
+            aria-expanded={advanced}
+            aria-controls={advancedId}
+            data-selected={filters.network !== 'all' || undefined}
+            onClick={() => setAdvanced((open) => !open)}
+          >
+            <span className={styles.label}>Advanced filters</span>
+            <ChevronDown size={16} className={styles.chevron} />
           </button>
-        ))}
-      </section>
+          {advanced && (
+            <div id={advancedId} role="radiogroup" aria-label="Network" className={styles.group}>
+              {NETWORKS.map((n) => (
+                <button key={n.id} type="button" role="radio" aria-checked={filters.network === n.id} className={styles.choice} onClick={() => onChange({ network: n.id })}>
+                  <span className={styles.radio} aria-hidden="true" />
+                  {n.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
       {(showDeals || showSmart) && (
         <section className={styles.section}>
           <span className={styles.label}>Show only</span>
@@ -162,13 +207,26 @@ function PriceRange({ min, max, onChange }: { min: number | null; max: number | 
       </div>
       <div className={styles.ends}>
         <span>
-          <CreditMark size={12} />1
+          <CreditGlyph />1
         </span>
         <span>
-          <CreditMark size={12} />
+          <CreditGlyph />
           {formatCreditsFull(PRICE_SLIDER_MAX)}
         </span>
       </div>
     </div>
+  )
+}
+
+/** The credit mark drawn in one ink, as the design puts it at the slider's ends: the octagon's outline and the C. */
+function CreditGlyph(): React.JSX.Element {
+  return (
+    <svg className={styles.glyph} viewBox="0 0 13.05 13.78" width={13} height={14} aria-hidden="true">
+      <path d="M3.96 0.6H9.09L12.45 3.98V9.68L9.09 13.18H3.96L0.6 9.68V3.98Z" fill="none" stroke="currentColor" strokeWidth={1.2} />
+      <path
+        d="M5.26 3.46a3.82 3.82 0 0 1 3.9.55L8.11 5.23a2.04 2.04 0 1 0-.01 3.11l1.04 1.23a3.65 3.65 0 1 1-3.88-6.11Z"
+        fill="currentColor"
+      />
+    </svg>
   )
 }

@@ -1,6 +1,15 @@
+import type { SitesLocale } from "@dcl/one-ui";
+
+import { CREATOR_FUND_CONTACT_PROMPT, CREATOR_FUND_FAQ } from "../creator-fund/faq";
+import es from "./content.es.json";
+import fr from "./content.fr.json";
+import ja from "./content.ja.json";
+import ko from "./content.ko.json";
+import zh from "./content.zh.json";
+
 export type HelpQuestion = { readonly question: string; readonly answer: string };
 
-export const HELP_COPY = {
+const en = {
   title: "Help Center",
   description: "Browse through FAQs and Support Updates or use the contact options below to get help.",
   tabs: {
@@ -26,15 +35,23 @@ export const HELP_COPY = {
     ok: "All Operational",
     down: "Services Shutdown",
     slow: "Experiencing Problems",
+    serviceStates: { ok: "up", down: "down" },
   },
   chat: {
     title: "Need Help?",
     subtitle: "Our support team is here to answer your questions!",
     button: "CHAT NOW",
     contactPrompt: "You can also reach support at",
-    supportEmail: "support@decentraland.org",
+    emailButton: "Email support",
+    copyEmailButton: "Copy email",
+    emailCopied: "Copied",
+    copyEmailSuccess: "Support email copied.",
+    copyEmailFailure: "Could not copy the support email.",
+    copyEmailRetryHint: "Copy failed. Try again",
   },
-} as const;
+};
+
+export const SUPPORT_EMAIL = "support@decentraland.org";
 
 /** Where the FAQ section's "here" link points. */
 export const FULL_FAQ_URL = "https://docs.decentraland.org/faqs/decentraland-101";
@@ -78,7 +95,7 @@ export const HELP_FAQ: readonly HelpQuestion[] = [
   {
     question: "How do I take pictures in-world?",
     answer:
-      "Press C on your keyboard to open the Camera. A helpful guide with camera controls will appear on the bottom right of your screen. Your Gallery has space for up to 500 photos, from which you can easily share your images with a link or download them onto your computer. You can feature your favorite photos on your Decentraland Profile by toggling the 'Set as Public' option.",
+      "Press C on your keyboard to open the Camera. A helpful guide with camera controls will appear on the bottom right of your screen. Your Gallery has space for up to 1000 photos, from which you can easily share your images with a link or download them onto your computer. You can feature your favorite photos on your Decentraland Profile by toggling the 'Set as Public' option.",
   },
   {
     question: "How can I get involved in Decentraland governance?",
@@ -104,3 +121,19 @@ export const HELP_SUPPORT_UPDATES: readonly HelpQuestion[] = [
       "Below is a guide on how to find and generate the Player.log file. These files can be helpful when it comes to troubleshooting issues reported.\n\nOpen the chat in the Decentraland Desktop app and type: /logs\n\nOr:\n\nFor Windows:\nNavigate to: C:\\Users\\{YourUserName}\\AppData\\LocalLow\\Decentraland\\Explorer\nFind the file named Player.log\n\nFor Mac:\nOpen Finder and press Cmd + Shift + G to open the \"Go to Folder\" dialog.\nEnter the path: /Users/UserName/Library/Logs/Decentraland/Explorer/\nFind the file named Player.log\n\nPlayer.log file would show issues with the current/active session.\nPlayer-prev.log file would show issues with the previous session.\n\nLauncher Logs (output.log):\nWindows: C:\\Users\\username\\AppData\\Roaming\\DecentralandLauncherLight\nMac: /Users/UserName/Library/Logs/DecentralandLauncherLight",
   },
 ];
+
+export type HelpContent = typeof en & {
+  faq: { items: readonly HelpQuestion[] };
+  creatorFund: { contactPrompt: string; items: readonly (HelpQuestion & { id: string })[] };
+  supportUpdates: { items: readonly HelpQuestion[] };
+};
+
+export const helpContent = {
+  en: {
+    ...en,
+    faq: { ...en.faq, items: HELP_FAQ },
+    creatorFund: { ...en.creatorFund, contactPrompt: CREATOR_FUND_CONTACT_PROMPT, items: CREATOR_FUND_FAQ },
+    supportUpdates: { ...en.supportUpdates, items: HELP_SUPPORT_UPDATES },
+  },
+  es, fr, ja, ko, zh,
+} satisfies Record<SitesLocale, HelpContent>;

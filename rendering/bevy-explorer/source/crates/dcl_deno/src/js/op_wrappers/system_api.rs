@@ -6,20 +6,21 @@ use common::{
     structs::{MicState, PermissionType, PermissionUsed, PermissionValue},
 };
 use dcl_component::proto_components::common::Vector2;
-use dcl_js::system_api::{JsBindingsData, PermissionTypeDetail};
+use dcl_js::system_api::{JsBindingsData, JsBindingsTable, PermissionTypeDetail};
 use deno_core::{op2, OpDecl, OpState};
 use std::{cell::RefCell, rc::Rc};
 use system_bridge::{
-    settings::SettingInfo, AnalyticsEvent, AvatarModifierState, BlockUpdateData, BlockedUserData,
-    BlockingStatusData, ChatMessage, ChatReactionData, CommunityMemberConnectivityData,
-    CommunityVoiceUpdate, ConnectivitySnapshot, DmHistoryEntryData, DmUserStateData,
-    FriendConnectivityEvent, FriendData, FriendRequestData, FriendStatusData,
-    FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest, ItemPurchaseState,
-    ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData, PermanentPermissionItem,
-    PermissionRequestEvent, PhotoModeState, PlatformBanNotice, PortableInfo, ProfileChangedEvent,
-    ProximityEvent, ReactionData, SatelliteView, SceneLoadingUi, SetAvatarData, SetAvatarResult,
-    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
-    WorldAccessEvent, WorldAccessVerdict,
+    settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
+    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage,
+    ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
+    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
+    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
+    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, RealmKind,
+    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal,
+    ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage,
+    WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -55,9 +56,11 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_set_lobby_stage(),
             op_get_service_urls(),
             op_get_official_wallets(),
+            op_get_feature_flags(),
             op_get_welcome(),
             op_accept_terms(),
             op_get_satellite_view(),
+            op_get_realm_kind(),
             op_get_satellite_tile(),
             op_get_world_access(),
             op_get_system_action_stream(),
@@ -66,6 +69,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_read_chat_stream(),
             op_send_chat(),
             op_set_chat_bubble_text(),
+            op_set_avatar_shape_nametag(),
             op_get_chat_reaction_stream(),
             op_read_chat_reaction_stream(),
             op_send_chat_reaction(),
@@ -86,6 +90,9 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_get_item_purchase_request_stream(),
             op_read_item_purchase_request_stream(),
             op_set_item_purchase_state(),
+            op_get_shop_request_stream(),
+            op_read_shop_request_stream(),
+            op_set_shop_request_refused(),
             op_set_permanent_permission(),
             op_get_permanent_permissions(),
             op_get_permission_types(),
@@ -111,6 +118,11 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_read_world_access_stream(),
             op_get_platform_ban_stream(),
             op_read_platform_ban_stream(),
+            op_get_auto_graphics_stream(),
+            op_read_auto_graphics_stream(),
+            op_check_platform_ban(),
+            op_get_scene_ban_stream(),
+            op_read_scene_ban_stream(),
             op_set_world_password(),
             op_get_portables_stream(),
             op_read_portables_stream(),
@@ -289,7 +301,7 @@ pub async fn op_native_input(state: Rc<RefCell<OpState>>) -> Result<String, OpEr
 #[op2]
 pub async fn op_get_bindings(
     state: Rc<RefCell<OpState>>,
-) -> Result<JsPlain<JsBindingsData>, OpError> {
+) -> Result<JsPlain<JsBindingsTable>, OpError> {
     Ok(JsPlain(dcl_js::system_api::op_get_bindings(state).await?))
 }
 
@@ -355,6 +367,16 @@ pub async fn op_get_official_wallets(state: Rc<RefCell<OpState>>) -> Result<Vec<
 }
 
 #[op2]
+pub async fn op_get_feature_flags(
+    state: Rc<RefCell<OpState>>,
+    #[serde] names: Vec<String>,
+) -> Result<JsPlain<Vec<FeatureFlag>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_get_feature_flags(state, names).await?,
+    ))
+}
+
+#[op2]
 pub async fn op_get_welcome(state: Rc<RefCell<OpState>>) -> Result<JsPlain<WelcomeState>, OpError> {
     Ok(JsPlain(dcl_js::system_api::op_get_welcome(state).await?))
 }
@@ -390,6 +412,13 @@ pub async fn op_get_satellite_view(
     Ok(JsPlain(
         dcl_js::system_api::op_get_satellite_view(state).await?,
     ))
+}
+
+#[op2]
+pub async fn op_get_realm_kind(
+    state: Rc<RefCell<OpState>>,
+) -> Result<JsPlain<Option<RealmKind>>, OpError> {
+    Ok(JsPlain(dcl_js::system_api::op_get_realm_kind(state).await?))
 }
 
 #[op2]
@@ -460,6 +489,15 @@ pub fn op_set_chat_bubble_text(
 }
 
 #[op2]
+pub fn op_set_avatar_shape_nametag(
+    state: Rc<RefCell<OpState>>,
+    entity: u32,
+    #[serde] nametag: Option<AvatarShapeNametag>,
+) {
+    dcl_js::system_api::op_set_avatar_shape_nametag(state, entity, nametag)
+}
+
+#[op2]
 pub async fn op_get_chat_reaction_stream(state: Rc<RefCell<OpState>>) -> u32 {
     dcl_js::system_api::op_get_chat_reaction_stream(state).await
 }
@@ -481,8 +519,16 @@ pub fn op_send_chat_reaction(
     #[string] message_id: String,
     #[string] emoji: String,
     remove: bool,
+    participation: i32,
 ) {
-    dcl_js::system_api::op_send_chat_reaction(state, channel, message_id, emoji, remove)
+    dcl_js::system_api::op_send_chat_reaction(
+        state,
+        channel,
+        message_id,
+        emoji,
+        remove,
+        participation,
+    )
 }
 
 #[op2]
@@ -606,6 +652,30 @@ pub fn op_set_item_purchase_state(
     #[serde] purchase_state: ItemPurchaseState,
 ) {
     dcl_js::system_api::op_set_item_purchase_state(state, id, purchase_state);
+}
+
+#[op2]
+pub async fn op_get_shop_request_stream(state: Rc<RefCell<OpState>>) -> u32 {
+    dcl_js::system_api::op_get_shop_request_stream(state).await
+}
+
+#[op2]
+pub async fn op_read_shop_request_stream(
+    state: Rc<RefCell<OpState>>,
+    rid: u32,
+) -> Result<JsPlain<Option<ShopRequest>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_read_shop_request_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub fn op_set_shop_request_refused(
+    state: Rc<RefCell<OpState>>,
+    id: u32,
+    #[serde] reason: ShopRefusal,
+) {
+    dcl_js::system_api::op_set_shop_request_refused(state, id, reason);
 }
 
 #[op2]
@@ -799,6 +869,45 @@ pub async fn op_read_platform_ban_stream(
 ) -> Result<JsPlain<Option<PlatformBanNotice>>, OpError> {
     Ok(JsPlain(
         dcl_js::system_api::op_read_platform_ban_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_get_auto_graphics_stream(state: Rc<RefCell<OpState>>) -> u32 {
+    dcl_js::system_api::op_get_auto_graphics_stream(state).await
+}
+
+#[op2]
+pub async fn op_read_auto_graphics_stream(
+    state: Rc<RefCell<OpState>>,
+    rid: u32,
+) -> Result<JsPlain<Option<AutoGraphicsNotice>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_read_auto_graphics_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_check_platform_ban(
+    state: Rc<RefCell<OpState>>,
+) -> Result<JsPlain<PlatformBanNotice>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_check_platform_ban(state).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_get_scene_ban_stream(state: Rc<RefCell<OpState>>) -> u32 {
+    dcl_js::system_api::op_get_scene_ban_stream(state).await
+}
+
+#[op2]
+pub async fn op_read_scene_ban_stream(
+    state: Rc<RefCell<OpState>>,
+    rid: u32,
+) -> Result<JsPlain<Option<SceneBanNotice>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_read_scene_ban_stream(state, rid).await?,
     ))
 }
 

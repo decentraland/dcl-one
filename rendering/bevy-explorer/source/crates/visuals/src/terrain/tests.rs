@@ -1,6 +1,8 @@
 use bevy::render::mesh::VertexAttributeValues;
 use common::terrain::Occupancy;
-use scene_runner::update_world::mesh_collider::GROUND_COLLISION_MASK;
+use scene_runner::{
+    initialize_scene::PointerResult, update_world::mesh_collider::GROUND_COLLISION_MASK,
+};
 
 use super::*;
 
@@ -44,7 +46,7 @@ fn heightfield_split_matches_unity() {
 #[test]
 fn mesh_split_matches_unity() {
     for mesh in [
-        parcel_mesh(16),
+        ground_mesh(|_| 16, 0),
         ground_mesh(|offset| 16 >> (offset.x.abs() % 3), 2),
     ] {
         let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -247,6 +249,154 @@ fn a_late_parcel_takes_its_heights_at_once() {
     assert!(terrain.changes.targets.is_some());
 }
 
+/// A realm that lists the parcels `0,0` and `1,0`.
+fn preview_realm() -> CurrentRealm {
+    let mut realm = CurrentRealm::default();
+    realm.config.local_scene_parcels = Some(vec!["0,0".to_owned(), "1,0".to_owned()]);
+    realm
+}
+
+/// The surface following `realm`, synced through the frame the realm changed in.
+fn surface_app(realm: CurrentRealm) -> App {
+    let mut app = App::new();
+    app.insert_resource(realm).init_resource::<ScenePointers>();
+    add_surface_systems(&mut app);
+    app.update();
+    app
+}
+
+/// The realm lifecycle's reset of the pointers for a realm of the parcels `0,0` and `1,0`,
+/// followed by `results`.
+fn resolve_parcels(app: &mut App, results: impl IntoIterator<Item = (IVec2, PointerResult)>) {
+    let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+    pointers.set_realm(IVec2::ZERO, IVec2::X);
+    pointers.reset_terrain(false);
+    for (parcel, result) in results {
+        pointers.insert(parcel, result);
+    }
+}
+
+fn exists(hash: &str) -> PointerResult {
+    PointerResult::Exists {
+        hash: hash.to_owned(),
+        urn: None,
+    }
+}
+
+/// The loaded definition of `scene`.
+fn scene_definition(metadata: serde_json::Value) -> Assets<EntityDefinition> {
+    let mut definitions = Assets::default();
+    definitions.add(EntityDefinition {
+        id: "scene".to_owned(),
+        metadata: Some(metadata),
+        ..Default::default()
+    });
+    definitions
+}
+
+fn opted_out() -> serde_json::Value {
+    serde_json::json!({ "landscapeTerrain": false })
+}
+
+fn landscape_enabled(app: &App) -> bool {
+    app.world().resource::<TerrainSurface>().enabled
+}
+
+/// A realm whose only scene sets `landscapeTerrain: false` shows no landscape, whether its `about`
+/// lists the scene or the scene's parcels.
+#[test]
+fn a_realm_of_one_opted_out_scene_has_no_landscape() {
+    // the scene on each of the realm's parcels, or none for a realm that lists `scene` itself
+    let enabled = |scenes: Option<[&str; 2]>, metadata: serde_json::Value| {
+        let mut app = match scenes {
+            Some(scenes) => {
+                let mut app = surface_app(preview_realm());
+                resolve_parcels(
+                    &mut app,
+                    [IVec2::ZERO, IVec2::X].into_iter().zip(scenes.map(exists)),
+                );
+                app
+            }
+            None => {
+                let mut realm = CurrentRealm::default();
+                realm.config.scenes_urn = Some(vec!["urn:decentraland:entity:scene".to_owned()]);
+                surface_app(realm)
+            }
+        };
+        app.insert_resource(scene_definition(metadata));
+        app.update();
+        landscape_enabled(&app)
+    };
+
+    assert!(!enabled(Some(["scene", "scene"]), opted_out()));
+    assert!(!enabled(None, opted_out()));
+    assert!(enabled(Some(["scene", "scene"]), serde_json::json!({})));
+    // a second scene on the realm's parcels keeps the landscape
+    assert!(enabled(Some(["scene", "other"]), opted_out()));
+}
+
+/// The opt-out of a realm's one scene holds when the last of the realm's parcels resolves after
+/// that scene's definition has loaded.
+#[test]
+fn an_opt_out_holds_once_the_realm_parcels_resolve() {
+    let mut app = surface_app(preview_realm());
+    resolve_parcels(&mut app, [(IVec2::ZERO, exists("scene"))]);
+    app.insert_resource(scene_definition(opted_out()));
+    app.update();
+    // a parcel is unresolved: it may hold a second scene
+    assert!(landscape_enabled(&app));
+
+    app.world_mut()
+        .resource_mut::<ScenePointers>()
+        .insert(IVec2::X, PointerResult::Nothing);
+    app.update();
+    assert!(!landscape_enabled(&app));
+}
+
+/// The opt-out is not decided from the previous realm's pointers, which are still in place when
+/// the surface syncs in the frame the realm changes.
+#[test]
+fn an_opt_out_is_not_decided_from_the_previous_realm() {
+    let mut app = surface_app(CurrentRealm::default());
+    // the previous realm: both parcels resolved, with no scene on them
+    resolve_parcels(
+        &mut app,
+        [IVec2::ZERO, IVec2::X].map(|parcel| (parcel, PointerResult::Nothing)),
+    );
+    app.insert_resource(scene_definition(opted_out()));
+    app.update();
+    assert!(landscape_enabled(&app));
+
+    *app.world_mut().resource_mut::<CurrentRealm>() = preview_realm();
+    app.update();
+    resolve_parcels(
+        &mut app,
+        [IVec2::ZERO, IVec2::X].map(|parcel| (parcel, exists("scene"))),
+    );
+    app.update();
+    assert!(!landscape_enabled(&app));
+}
+
+/// The ground is gone while the landscape is off, and back once when it returns.
+#[test]
+fn the_ground_exists_only_while_the_landscape_is_shown() {
+    let mut app = App::new();
+    app.init_resource::<TerrainSurface>()
+        .add_systems(Update, show_ground);
+    let mut grounds = |enabled: bool| {
+        app.world_mut().resource_mut::<TerrainSurface>().enabled = enabled;
+        app.update();
+        app.world_mut()
+            .query_filtered::<(), With<Ground>>()
+            .iter(app.world())
+            .count()
+    };
+    assert_eq!(grounds(true), 1);
+    assert_eq!(grounds(false), 0);
+    assert_eq!(grounds(true), 1);
+    assert_eq!(grounds(true), 1);
+}
+
 /// Ground that rises under the player is floored before collisions resolve. Pushing the player
 /// out of it instead would reach the movement scene as a launch velocity.
 #[test]
@@ -272,6 +422,7 @@ fn rising_ground_lifts_the_player_before_collisions_resolve() {
             (
                 PostUpdateSets::ColliderUpdate,
                 PostUpdateSets::PlayerUpdate,
+                PostUpdateSets::PlayerHold,
                 PostUpdateSets::CameraUpdate,
             )
                 .chain(),
@@ -320,7 +471,7 @@ fn ground_reaches_the_longest_hill_reach() {
     assert!(ground_extent(GROUND_RINGS) >= hill_reach(LandscapeDistance::MAX) * 1.1);
 }
 
-/// Every terrain vertex shader variant (flat ground and grass shells, main pass, prepasses and
+/// Every terrain vertex shader variant (the ground and a parcel grid, main pass, prepasses and
 /// shadows) compiles. Needs a GPU:
 /// `cargo test -p visuals terrain_vertex_compiles -- --ignored --nocapture`.
 #[test]
@@ -331,7 +482,6 @@ fn terrain_vertex_compiles() {
         log::LogPlugin,
         render::{
             camera::RenderTarget,
-            mesh::MeshTag,
             pipelined_rendering::PipelinedRenderingPlugin,
             render_resource::{
                 CachedPipelineState, PipelineCache, PipelineCacheError, PipelineDescriptor,
@@ -342,7 +492,7 @@ fn terrain_vertex_compiles() {
         winit::WinitPlugin,
     };
 
-    use crate::shell_texturing::{self, ShellTexture};
+    use crate::landscape_textures::{LandscapeTextures, LandscapeTexturesPlugin};
 
     let mut app = App::new();
     app.add_plugins(
@@ -357,17 +507,14 @@ fn terrain_vertex_compiles() {
                 close_when_requested: false,
             }),
     )
-    .add_plugins(assets::EmbedAssetsPlugin)
-    .add_plugins((
-        MaterialPlugin::<TerrainFlatMaterial>::default(),
-        MaterialPlugin::<ShellTexture>::default(),
-    ));
+    .add_plugins((assets::EmbedAssetsPlugin, LandscapeTexturesPlugin))
+    .add_plugins(MaterialPlugin::<TerrainFlatMaterial>::default());
     embed_shaders(&mut app);
-    shell_texturing::embed_shaders(&mut app);
     app.finish();
     app.cleanup();
 
     let world = app.world_mut();
+    let textures = world.resource::<LandscapeTextures>().clone();
     let mut target = Image::new_fill(
         Extent3d {
             width: 64,
@@ -412,8 +559,7 @@ fn terrain_vertex_compiles() {
         Transform::from_xyz(1.0, 2.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     let mut meshes = world.resource_mut::<Assets<Mesh>>();
-    let ground = meshes.add(ground_mesh(|_| 4, GROUND_RINGS));
-    let parcel = meshes.add(parcel_mesh(4));
+    let ground = meshes.add(ground_mesh(ground_segments, GROUND_RINGS));
     let flat = world
         .resource_mut::<Assets<TerrainFlatMaterial>>()
         .add(TerrainFlatMaterial {
@@ -421,23 +567,9 @@ fn terrain_vertex_compiles() {
                 alpha_mode: AlphaMode::Mask(0.5),
                 ..default()
             },
-            extension: TerrainExtension::default(),
+            extension: TerrainExtension::new(&textures),
         });
-    let shells = world
-        .resource_mut::<Assets<ShellTexture>>()
-        .add(shell_texturing::shell_material(
-            &default(),
-            4,
-            TerrainParams::default(),
-        ));
-    world.spawn((Mesh3d(ground.clone()), MeshMaterial3d(flat)));
-    for mesh in [ground, parcel] {
-        world.spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(shells.clone()),
-            MeshTag(1 << 16),
-        ));
-    }
+    world.spawn((Mesh3d(ground), MeshMaterial3d(flat)));
     let ShaderRef::Path(path) = terrain_vertex_shader() else {
         unreachable!("the terrain vertex shader is embedded");
     };
@@ -471,11 +603,146 @@ fn terrain_vertex_compiles() {
         let ready = terrain
             .iter()
             .all(|pipeline| matches!(pipeline.state, CachedPipelineState::Ok(_)));
-        // each material's main pass, prepass and shadow pass
-        if seen >= 4 && ready && cache.waiting_pipelines().next().is_none() {
+        // the main pass, the prepass and the shadow pass
+        if seen >= 3 && ready && cache.waiting_pipelines().next().is_none() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("the terrain pipelines did not finish compiling ({seen} seen)");
+}
+
+/// The softened sun shadow overrides compile on this machine's adapter, in a renderer with no
+/// window: the ground (`terrain_flat.wgsl`), a cliff (`coast_cliff.wgsl`) and the ocean
+/// (`coast_water.wgsl`) in front of a camera with the prepasses and a shadowing light. The
+/// grass's override is compiled by `grass_wind_compiles`, the landscape trees' and stones' by
+/// `landscape_tree_shader_compiles`.
+/// Needs a GPU, so `#[ignore]`d; CI runs it in its GPU step, and locally:
+///
+/// ```text
+/// cargo test -p visuals soft_shadow_pipelines_compile -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs a GPU; run with --ignored"]
+fn soft_shadow_pipelines_compile() {
+    use bevy::pbr::NotShadowCaster;
+
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, spawn_prepass_cameras,
+    };
+
+    use crate::{
+        coast::{self, cliff_material, CliffMaterial, WaterExtension, WaterMaterial},
+        landscape_textures::{LandscapeTextures, LandscapeTexturesPlugin},
+    };
+
+    let mut app = pipeline_test::web_limited_app();
+    app.add_plugins(LandscapeTexturesPlugin);
+    embed_shaders(&mut app);
+    coast::embed_shaders(&mut app);
+    app.add_plugins((
+        MaterialPlugin::<TerrainFlatMaterial>::default(),
+        MaterialPlugin::<CliffMaterial>::default(),
+        MaterialPlugin::<WaterMaterial>::default(),
+    ));
+    app.finish();
+    app.cleanup();
+
+    let world = app.world_mut();
+    let textures = world.resource::<LandscapeTextures>().clone();
+    let mut images = world.resource_mut::<Assets<Image>>();
+    images.insert(TERRAIN_TEXTURE.id(), TerrainSurface::default().image());
+    let ripples = images.add(Image::default());
+    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+    let cliff_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let plane_mesh = meshes.add(Plane3d::default().mesh().size(4.0, 4.0));
+    let ground = world
+        .resource_mut::<Assets<TerrainFlatMaterial>>()
+        .add(TerrainFlatMaterial {
+            base: StandardMaterial {
+                alpha_mode: AlphaMode::Mask(0.5),
+                ..default()
+            },
+            extension: TerrainExtension::new(&textures),
+        });
+    let cliff = world
+        .resource_mut::<Assets<CliffMaterial>>()
+        .add(cliff_material(&textures));
+    let water = world
+        .resource_mut::<Assets<WaterMaterial>>()
+        .add(WaterMaterial {
+            base: StandardMaterial {
+                fog_enabled: false,
+                ..default()
+            },
+            extension: WaterExtension {
+                bounds: NO_COAST,
+                ripples,
+            },
+        });
+    world.spawn((
+        Mesh3d(plane_mesh.clone()),
+        MeshMaterial3d(ground),
+        Transform::from_xyz(-1.0, 0.0, 0.0),
+    ));
+    world.spawn((
+        Mesh3d(cliff_mesh),
+        MeshMaterial3d(cliff),
+        Transform::from_xyz(-1.0, 0.5, 1.0),
+    ));
+    world.spawn((
+        Mesh3d(plane_mesh),
+        MeshMaterial3d(water),
+        NotShadowCaster,
+        Transform::from_xyz(0.0, -0.1, 1.0),
+    ));
+
+    spawn_prepass_cameras(&mut app, Vec3::new(0.0, 2.0, 6.0), Vec3::ZERO);
+    compile_pipelines(&mut app);
+    assert_web_binding_budget::<TerrainFlatMaterial>(&app);
+    assert_web_binding_budget::<CliffMaterial>(&app);
+    assert_web_binding_budget::<WaterMaterial>(&app);
+    for shader in ["terrain_flat.wgsl", "coast_cliff.wgsl", "coast_water.wgsl"] {
+        let path = format!("embedded://visuals/{shader}");
+        assert!(
+            fragment_pipelines(&app, &path) >= 1,
+            "nothing drew with {path}"
+        );
+    }
+}
+
+/// The landscape's systems (terrain, grass, trees and their solids, coast) fit the explorer's
+/// PostUpdate ordering: the transform and collider sets, which run before the realm's scene
+/// lifecycle, and the realm lifecycle itself, which the grass and the trees follow. A cycle among
+/// them would panic the client at start-up.
+#[test]
+fn landscape_schedule_is_acyclic() {
+    use bevy::ecs::schedule::ScheduleLabel;
+    use common::sets::RealmLifecycle;
+    use scene_runner::{
+        initialize_scene::process_scene_lifecycle,
+        update_world::{transform_and_parent::TransformAndParentPlugin, CrdtExtractors},
+        SceneLoopSchedule,
+    };
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Shader>()
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_resource::<CrdtExtractors>()
+        .init_resource::<SceneLoopSchedule>();
+    // the explorer's own order of the transform, collider and camera sets, before the realm's
+    // scene lifecycle
+    TransformAndParentPlugin.build(&mut app);
+    app.add_systems(PostUpdate, process_scene_lifecycle.in_set(RealmLifecycle));
+    TerrainPlugin.build(&mut app);
+    crate::grass::GrassPlugin.build(&mut app);
+    crate::landscape_trees::LandscapeTreesPlugin.build(&mut app);
+    crate::solids::SolidsPlugin.build(&mut app);
+    crate::coast::CoastPlugin.build(&mut app);
+    let label = PostUpdate.intern();
+    app.world_mut()
+        .schedule_scope(label, |world, schedule| schedule.initialize(world))
+        .unwrap_or_else(|error| panic!("PostUpdate does not build: {error}"));
 }

@@ -271,7 +271,7 @@ pub async fn create_rentals_listing(
     }
     if !period_days_fit(&body.periods) {
         return Err(ApiError::bad_request(
-            "minDays and maxDays must fit a 32-bit integer",
+            "minDays and maxDays must be between 0 and 2147483647",
         ));
     }
 
@@ -311,6 +311,22 @@ pub async fn create_rentals_listing(
             return Err(ApiError::bad_request(msg));
         }
         Err(e) => return Err(ApiError::bad_request(e.to_string())),
+    }
+    let token = crate::reported::Token::of_asset(
+        chain_id,
+        i64::from(crate::types::ASSET_TYPE_ERC721),
+        &body.contract_address,
+        Some(&body.token_id),
+    )
+    .ok_or_else(|| ApiError::bad_request("tokenId must be a number"))?;
+    match crate::reported::refuse(state.db.pool(), [token]).await {
+        Ok(()) => {}
+        Err(refusal @ crate::reported::Refusal::Reported) => {
+            return Err(ApiError::forbidden(refusal.to_string()));
+        }
+        Err(refusal @ crate::reported::Refusal::Unchecked) => {
+            return Ok(unavailable(Source::LandAuthzIndex, &refusal.to_string()));
+        }
     }
     let (nft, rent_evidence) = match state
         .listing_asset(
@@ -447,6 +463,10 @@ pub async fn create_rentals_listing(
     match inserted {
         Ok(listing) => {
             tx.commit().await?;
+            crate::jobs::hint(
+                state.db.pool(),
+                crate::shared::notifications::wake::MAP_INPUTS,
+            );
             Ok(Ok2(StatusCode::CREATED, listing).into_response())
         }
         Err(e) => match Database::conflict(&e) {
@@ -543,11 +563,10 @@ pub async fn get_rentals_index(State(state): State<SharedState>) -> Response {
     Ok2(StatusCode::OK, super::index::status(state.db.pool()).await).into_response()
 }
 
-/// Whether every period's day bounds fit their `integer` columns.
+/// Whether every period's day bounds are non-negative and fit their `integer` columns.
 fn period_days_fit(periods: &[RentalListingPeriodInput]) -> bool {
-    periods
-        .iter()
-        .all(|p| i32::try_from(p.min_days).is_ok() && i32::try_from(p.max_days).is_ok())
+    let fits = |days: i64| (0..=i64::from(i32::MAX)).contains(&days);
+    periods.iter().all(|p| fits(p.min_days) && fits(p.max_days))
 }
 
 #[cfg(test)]
@@ -565,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn period_days_beyond_the_integer_columns_do_not_fit() {
+    fn period_days_outside_zero_to_the_integer_max_do_not_fit() {
         let period = |min_days, max_days| RentalListingPeriodInput {
             min_days,
             max_days,
@@ -577,6 +596,8 @@ mod tests {
             period(1, i64::from(i32::MAX) + 1)
         ]));
         assert!(!period_days_fit(&[period(i64::from(i32::MIN) - 1, 1)]));
+        assert!(!period_days_fit(&[period(-1, 1)]));
+        assert!(period_days_fit(&[period(0, i64::from(i32::MAX))]));
     }
 
     #[test]

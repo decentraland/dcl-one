@@ -58,7 +58,7 @@ impl UpstreamForwarder {
             .send()
             .await
             .map_err(|e| match e {
-                SendError::Refused(m) => {
+                SendError::Refused(m) | SendError::Unresolved(m) => {
                     ApiError::RelayerUnavailable(format!("The upstream transactions server could not be reached: {m}"))
                 }
                 SendError::Http(ref h) if h.is_connect() => {
@@ -109,13 +109,14 @@ impl ForwardedResponse {
         (200..300).contains(&self.status)
     }
 
-    /// The upstream success payload is `{"ok":true,"txHash":"0x..."}`.
-    pub fn tx_hash(&self) -> Option<String> {
-        serde_json::from_slice::<serde_json::Value>(&self.body)
-            .ok()?
-            .get("txHash")?
-            .as_str()
-            .map(|s| s.to_string())
+    /// The hash of a 2xx answer that reports a relayed call: its body is not `ok: false` and
+    /// carries a `txHash`; `None` otherwise. The caller validates the returned hash.
+    pub fn relayed_hash(&self) -> Option<String> {
+        let body: serde_json::Value = serde_json::from_slice(&self.body).ok()?;
+        if !self.is_success() || body.get("ok") == Some(&serde_json::Value::Bool(false)) {
+            return None;
+        }
+        body.get("txHash")?.as_str().map(str::to_string)
     }
 
     pub fn into_response(self) -> Response {
@@ -155,19 +156,19 @@ mod tests {
             content_type: Some("application/json".into()),
             body: Bytes::from_static(br#"{"ok":true,"txHash":"0xabc"}"#),
         };
-        assert_eq!(resp.tx_hash().as_deref(), Some("0xabc"));
+        assert_eq!(resp.relayed_hash().as_deref(), Some("0xabc"));
         let no_hash = ForwardedResponse {
             status: 200,
             content_type: None,
             body: Bytes::from_static(br#"{"ok":true}"#),
         };
-        assert_eq!(no_hash.tx_hash(), None);
+        assert_eq!(no_hash.relayed_hash(), None);
         let not_json = ForwardedResponse {
             status: 200,
             content_type: None,
             body: Bytes::from_static(b"not json"),
         };
-        assert_eq!(not_json.tx_hash(), None);
+        assert_eq!(not_json.relayed_hash(), None);
     }
 
     #[tokio::test]

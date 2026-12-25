@@ -27,19 +27,13 @@
   );
 }
 
-.close {
-  position: absolute;
-  top: var(--dcl-space-16);
-  right: var(--dcl-space-16);
-  z-index: 1;
-}
-
 .location:focus-visible {
   outline: 2px solid var(--dcl-neutrals-snow);
   outline-offset: 2px;
 }
 
 .heroContent {
+  box-sizing: border-box;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -98,7 +92,7 @@ a.location:hover {
   gap: var(--dcl-space-12);
 }
 
-.copyNotice {
+.actionNotice {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
   overflow-wrap: anywhere;
 }
@@ -184,6 +178,11 @@ a.location:hover {
     position: static;
     display: block;
     height: 220px;
+  }
+
+  .page .hero,
+  .page .body {
+    background: transparent;
   }
 
   .heroShade {

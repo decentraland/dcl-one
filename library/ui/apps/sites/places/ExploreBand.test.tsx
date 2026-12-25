@@ -8,6 +8,7 @@ const labels: ExploreBandLabels = {
   sectionsGroup: 'Places sections',
   search: 'Search places',
   searchPlaceholder: 'Search places',
+  clearSearch: 'Clear search',
   category: 'Category',
   filters: 'Filters',
   closeFilters: 'Close',
@@ -24,13 +25,14 @@ describe('ExploreBand', () => {
 
   const mount = ({
     section = 'all',
-    category = 'all'
-  }: { section?: ExploreSection; category?: string } = {}) =>
+    category = 'all',
+    search = ''
+  }: { section?: ExploreSection; category?: string; search?: string } = {}) =>
     render(
       <ExploreBand
         section={section}
         onSection={vi.fn()}
-        search=""
+        search={search}
         onSearch={onSearch}
         category={category}
         categories={categories}
@@ -62,17 +64,46 @@ describe('ExploreBand', () => {
     it('should hand the text to the host', () => {
       expect(onSearch).toHaveBeenCalledWith('plaza')
     })
+
+    it("should draw the search at Figma's lg on a desktop and md/mobile on a phone", () => {
+      const box = screen
+        .getByRole('searchbox', { name: 'Search places' })
+        .closest('label')!.parentElement!
+      expect(box).toHaveAttribute('data-size', 'lg')
+      expect(box).toHaveAttribute('data-viewport', 'responsive')
+    })
+  })
+
+  describe('when the visitor presses Escape in a search with text', () => {
+    beforeEach(() => {
+      mount({ search: 'plaza' })
+      fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search places' }), {
+        key: 'Escape',
+        code: 'Escape'
+      })
+    })
+
+    it('should empty the search, as the native search field did', () => {
+      expect(onSearch).toHaveBeenCalledWith('')
+    })
   })
 
   describe('when the visitor picks a category from the toolbar', () => {
     beforeEach(() => {
       mount()
       const [select] = screen.getAllByRole('combobox', { name: 'Category' })
-      fireEvent.change(select!, { target: { value: 'music' } })
+      fireEvent.click(select!)
+      fireEvent.click(screen.getByRole('option', { name: 'Music' }))
     })
 
     it('should hand the category to the host', () => {
       expect(onCategory).toHaveBeenCalledWith('music')
+    })
+
+    it('should draw the category as the shared dark Dropdown', () => {
+      const [select] = screen.getAllByRole('combobox', { name: 'Category' })
+      expect(select!.tagName).toBe('BUTTON')
+      expect(select!.closest('[data-variant]')).toHaveAttribute('data-variant', 'dark')
     })
   })
 
@@ -129,13 +160,26 @@ describe('ExploreBand', () => {
     describe('and picks a category in it', () => {
       beforeEach(() => {
         const drawer = screen.getByRole('dialog', { name: 'Filters' })
-        fireEvent.change(within(drawer).getByRole('combobox', { name: 'Category' }), {
-          target: { value: 'music' }
-        })
+        fireEvent.click(within(drawer).getByRole('combobox', { name: 'Category' }))
+        fireEvent.click(within(drawer).getByRole('option', { name: 'Music' }))
       })
 
       it('should hand the category to the host', () => {
         expect(onCategory).toHaveBeenCalledWith('music')
+      })
+    })
+
+    describe('and presses Escape while its category list is open', () => {
+      beforeEach(() => {
+        const drawer = screen.getByRole('dialog', { name: 'Filters' })
+        fireEvent.click(within(drawer).getByRole('combobox', { name: 'Category' }))
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+      })
+
+      it('should close the list without a choice and keep the drawer open', () => {
+        expect(screen.queryByRole('listbox')).toBeNull()
+        expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
+        expect(onCategory).not.toHaveBeenCalled()
       })
     })
 

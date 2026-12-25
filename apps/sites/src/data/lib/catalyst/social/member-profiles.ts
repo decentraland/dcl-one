@@ -1,12 +1,15 @@
 import { z } from "zod";
 
+import { postProfileFaces } from "@web-core/catalyst/memberProfiles";
+
 import { profileFaceUrl } from "../../auth/profile-face-url";
+import { siteBase } from "../bases";
 import { catalystBase, postPublicJSON, type GetOptions } from "../client";
 import { ETH_ADDRESS_RE } from "../format/address";
 
 /**
- * The name, face and claimed-name flag of a batch of wallets, read from `POST /lambdas/profiles`
- * 100 wallets at a time. Client-safe.
+ * The name, face and claimed-name flag of a batch of wallets, read from the node's profile faces
+ * (`/lambdas/profiles` without the items) 100 wallets at a time. Client-safe.
  */
 
 /** A profile's name and face change rarely. */
@@ -25,11 +28,12 @@ export function asAddress(raw: unknown): string | null {
 }
 
 /**
- * Re-base a content-hash URL on the catalyst host, or an upstream face snapshot, onto the node this
- * page reads: a cross-origin `<img>` of the catalyst host's `application/octet-stream` answer is
- * refused by Chrome's ORB, and the upstream profile-images CDN 404s for profiles it never rendered.
+ * Re-base a content-hash URL on the catalyst host, or an upstream face snapshot, onto this site's
+ * public base (or `base`): a cross-origin `<img>` of the catalyst host's `application/octet-stream`
+ * answer is refused by Chrome's ORB, and the upstream profile-images CDN 404s for profiles it never
+ * rendered.
  */
-export function sameOriginContentUrl(url: string, base = catalystBase()): string {
+export function sameOriginContentUrl(url: string, base = siteBase()): string {
   const hash = /^https?:\/\/[^/]+\/content\/contents\/([A-Za-z0-9]+)\/?$/.exec(url)?.[1];
   if (hash) return `${base}/content/contents/${hash}`;
   return /^https?:\/\//i.test(url) ? profileFaceUrl(url, base) || url : url;
@@ -71,14 +75,15 @@ export async function fetchMemberProfiles(
   addresses: readonly string[],
   opts: Pick<GetOptions, "base" | "signal" | "fetchImpl"> = {},
 ): Promise<MemberProfiles> {
-  const base = catalystBase(opts.base ?? (import.meta.env.VITE_CATALYST_URL || undefined));
+  const named = opts.base ?? (import.meta.env.VITE_CATALYST_URL || undefined);
+  const base = catalystBase(named);
+  // Faces are for a browser: on the node a caller names, else on this site's public base, never on
+  // the address the server reads the catalyst at.
+  const faceBase = named ? base : siteBase();
   const profiles: MemberProfiles = {};
   for (let i = 0; i < addresses.length; i += BATCH) {
-    const batch = await postPublicJSON(
-      "/lambdas/profiles",
-      { ids: addresses.slice(i, i + BATCH) },
-      { ...opts, base, allowEmpty: true },
-    );
+    const ids = addresses.slice(i, i + BATCH);
+    const batch = await postProfileFaces((path) => postPublicJSON(path, { ids }, { ...opts, base, allowEmpty: true }));
     for (const envelope of Array.isArray(batch) ? batch : []) {
       // One unreadable profile must not cost the rest of its batch their names.
       const parsed = Envelope.safeParse(envelope);
@@ -88,7 +93,7 @@ export async function fetchMemberProfiles(
         if (address) {
           profiles[address] = {
             name: memberName(avatar.name ?? ""),
-            picture: faceUrl(avatar, base),
+            picture: faceUrl(avatar, faceBase),
             claimed: avatar.hasClaimedName ?? null,
           };
         }

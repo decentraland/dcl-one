@@ -15,7 +15,7 @@
     },
     "creator_fund_banner": {
       "title": "Creator Fund: Earn in Decentraland",
-      "description": "Bring players in, keep them playing, get paid.",
+      "description": "Bring players in, keep them playing, get paid in USDC.",
       "cta": "Learn more",
       "close": "Close"
     },
@@ -56,10 +56,15 @@
       }
     },
     "realm_server_restarting": "The Multiplayer Server stopped unexpectedly. Restarting it, which reloads the editor.",
+    "bevy_unsupported_sdk": "This scene's SDK is older than 7.24, so it opens with the Babylon renderer. Update its dependencies to edit it with Bevy.",
     "realm_server_unavailable": "The Multiplayer Server cannot run on this computer, so the scene runs without it.",
     "realm_restarted": "The scene stopped unexpectedly and was reloaded. Changes from the last few seconds may not have been saved.",
     "realm_restart_failed": "Restarting the scene failed. Trying again.",
     "header": {
+      "save_status": {
+        "saving": "Saving...",
+        "saved": "All changes saved"
+      },
       "actions": {
         "code": "Code",
         "optimize": "Optimize",
@@ -110,11 +115,24 @@
       "open": "AI Assistant",
       "detached_message": "The assistant is open in a separate window.",
       "detached_dock": "Bring it back here",
-      "new_chat": "New chat",
+      "new_chat": "New Chat",
       "placeholder": "Ask Assistant",
+      "quick_actions": {
+        "title": "Quick actions",
+        "turn_on": "Turn on the AI assistant in Settings → AI to plan your game or write social media posts.",
+        "plan_game": {
+          "label": "Plan Game",
+          "prompt": "Help me plan my game and write its design doc (GDD). Don't build anything yet. Ask me any missing info, one question at a time.\n- The idea, in my own words:\n- What the player does most of the time:\n- Goal, and how you win or lose:\n- Solo or with others:\n- The feeling I want:\n- Who it's for:\n- Games like it:"
+        },
+        "social_posts": {
+          "label": "Promote Game",
+          "prompt": "Make social media posts for my scene using the promote-scene skill. Write the posts first, and ask me before making images or video.\n- Who it's for, and where they hang out online:\n- Games or films it's like (say if posts can name them):\n- Already published or coming soon? (date):\n- Event to promote? (day and time, UTC):\n- Keep secret (ending, twist, solution):"
+        }
+      },
       "send": "Send",
       "stop": "Stop",
       "thinking": "Thinking…",
+      "open_file_failed": "Couldn't open this file. It may not be in the scene.",
       "empty": "Hi there! I'm here to help. Ask questions about your scene, get help with scripting, or tell me what you'd like to build or change. I can inspect your scene and write the code needed to bring your ideas to life.",
       "billing_title": "About AI usage",
       "billing": "Using the AI Assistant consumes tokens from your connected account. Keep an eye on your account usage.",
@@ -284,7 +302,7 @@
     },
     "results": "{count} {count, plural, one {scene} other {scenes}}",
     "parcel_count": "{parcels} {parcels, plural, one {parcel} other {parcels}}",
-    "saving": "Saving...",
+    "loading": "Loading...",
     "badges": {
       "published": "Published"
     }
@@ -602,6 +620,7 @@
             "max_scene_size_exceeded": "Your scene exceeds the maximum allowed size.\nReduce the number or size of assets and try again.",
             "deploy_state_lost": "Lost track of the deployment, which may still finish.\nCheck the scene in the Manage section before publishing again.",
             "deploy_request_timeout": "The deployment did not finish within 60 minutes and may still be running.\nCheck the scene in the Manage section before publishing again.",
+            "registry_unreachable": "Your scene was uploaded, but the asset bundle service is not responding, so its processing can't be confirmed.\nCheck your internet connection, then check the scene in the Manage section.",
             "unknown": "Something went wrong.\nPlease, try again.",
             "invalid_creator_wallet": "Creator must be a valid Ethereum wallet address."
           },
@@ -655,7 +674,7 @@
       "current": "Current"
     },
     "app_settings": {
-      "title": "App Preferences",
+      "title": "Settings",
       "tabs": {
         "scenes": {
           "label": "SCENES"
@@ -716,16 +735,30 @@
         },
         "renderer": {
           "label": "Scene renderer",
-          "babylon": "Babylon (default)",
-          "bevy": "Bevy (experimental)",
-          "toggle": "Enable Bevy Scene Renderer"
+          "toggle": "Use the Bevy renderer",
+          "help": "Bevy is the renderer the Decentraland Explorer uses, so the editor shows your scene as players will see it. Turn this off to use the Babylon renderer instead. Open scenes reload when you change it."
         },
         "experimental": {
           "label": "Experimental features"
         },
+        "dcl_one_env": {
+          "toggle": "Use dcl.dev",
+          "help": "Run Creator Hub against dcl.dev instead of production: sign-in, your NAMEs, publishing to LAND and Worlds, and Jump in all use dcl.dev. Takes effect after a restart. An --env launch option overrides it.",
+          "restart_pending": "Restart Creator Hub to apply this change.",
+          "restart": "Restart now",
+          "argument_in_use": "An --env launch option sets the environment for this session, so this switch applies once Creator Hub starts without it."
+        },
         "dev_asset_catalog": {
           "toggle": "Use development asset CDN",
           "help": "Load smart items from the development CDN instead of production, so assets uploaded from a pull request can be tested before release. Restart the editor and re-add items after changing this. Development builds only."
+        },
+        "experimental_terrain": {
+          "toggle": "Terrain tool",
+          "help": "Adds a Terrain button to the scene editor toolbar, to sculpt the ground of your scene. The terrain is saved as ordinary models, so it shows in every Decentraland client. Open scenes reload when you change this."
+        },
+        "dcl_dev_play": {
+          "toggle": "Use dcl.dev/play for the web preview",
+          "help": "Open the Web (Bevy) preview in dcl.dev/play instead of the older version on decentraland.org. Applies the next time you press Play. If the browser asks to access apps on your device, allow it so the scene can load. Development builds only."
         },
         "ai_assistant": {
           "label": "Enable AI Assistant",
@@ -817,8 +850,9 @@
         "applying": "Applying updates.",
         "dont_close": "Please don't close the app.",
         "auto_restart": "Creator Hub will auto-restart after the update.",
-        "downloading": "Downloading... {progress}%",
+        "downloading_title": "Downloading updates",
         "install": "Install now",
+        "installing": "Installing…",
         "update": "Update now",
         "check": "Check for updates",
         "checking": "Checking for updates...",
@@ -933,6 +967,12 @@
       "updating_sdk_skills": "Installing the latest AI skills...",
       "sdk_skills_updated": "AI skills are up to date",
       "sdk_skills_update_failed": "Could not install the AI skills",
+      "updating_smart_items": "Updating smart items...",
+      "smart_items_updated": "{count, plural, one {# smart item was} other {# smart items were}} updated",
+      "smart_items_partly_updated": "{count, plural, one {# smart item was} other {# smart items were}} updated, and {failed, plural, one {# could not be downloaded. It is still on its old version} other {# could not be downloaded. They are still on their old version}}.",
+      "smart_items_up_to_date": "The smart items in this scene are already up to date.",
+      "smart_items_update_failed": "Could not update the smart items. Nothing in your scene changed.",
+      "smart_items_half_updated": "The smart item update failed partway, and some of their files may have changed. Use Undo, or delete those items and add them again.",
       "installing_dependencies": "Installing dependencies...",
       "installing_dependencies_failed": "Failed installing dependencies",
       "invalid_scenes_folder": "Invalid Scenes Folder. Please configure a valid Scenes Folder in Settings before creating a scene.",
@@ -980,6 +1020,12 @@
     },
     "new_dependency_version": {
       "title": "New dependencies version detected",
+      "actions": {
+        "update": "Update"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, one {# smart item in this scene is} other {# smart items in this scene are}} outdated.",
       "actions": {
         "update": "Update"
       }
@@ -1812,7 +1858,8 @@
       }
     },
     "terms": {
-      "updated_line": "Last updated: {date} · Version {version}",
+      "title": "Creator Fund Terms",
+      "updated_line": "Last updated: {date}",
       "region": "Program Terms",
       "hint": "Scroll to the bottom to review the full terms.",
       "accept_checkbox": "I have read and accept the Creator Fund Program Terms",
@@ -1894,12 +1941,10 @@
       },
       "filter": {
         "cycle": "Cycle",
-        "all_cycles": "All cycles",
         "current_cycle": "Current cycle"
       },
       "leaderboard": {
         "sentence": "The top 20 places with the highest payouts this cycle",
-        "sentence_all": "The top 20 places with the highest payouts across all cycles",
         "rank": "Rank",
         "place": "Place",
         "earned": "Earned",
@@ -1955,13 +2000,15 @@
         },
         "metrics": {
           "new_players": "New Players Attributable",
-          "new_players_info": "Wallets new to Decentraland whose first day was spent mostly in your place, over the last 30 days.",
+          "new_players_info": "Wallets new to Decentraland whose first day was spent mostly in your place, so far this cycle.",
+          "new_players_info_closed": "Wallets new to Decentraland whose first day was spent mostly in your place during this cycle.",
           "new_players_info_label": "About New Players Attributable",
           "d3_retention": "D3 Retention",
           "d3_retention_info_label": "About D3 Retention",
-          "playtime": "Total Playtime",
-          "playtime_info": "Total time players spent in your place over the last 30 days.",
-          "playtime_info_label": "About Total Playtime",
+          "playtime": "Active Playtime",
+          "playtime_info": "Time players spent in your place so far this cycle, not counting AFK.",
+          "playtime_info_closed": "Time players spent in your place during this cycle, not counting AFK.",
+          "playtime_info_label": "About Active Playtime",
           "minutes": "{value} {minutes, plural, one {minute} other {minutes}}",
           "no_data": "No data"
         },
@@ -2006,19 +2053,24 @@
           "label": "Payouts",
           "cycle": "Cycle",
           "status": "Status",
-          "paid_places": "Paid Places",
+          "places": "Places",
           "amount": "Amount",
           "transaction": "Transaction",
-          "pending": "Pending",
           "paid": "Paid",
+          "processing": "Processing",
+          "not_eligible": "Not Eligible",
+          "not_eligible_tooltip": "Not enough activity in the cycle to be eligible for rewards.",
+          "included": "Included in World Reward",
+          "included_tooltip": "A World earns one reward. This scene's activity counted towards it.",
           "usdc": "{amount} USDC",
-          "view_transaction": "View transaction on Etherscan"
+          "view_transaction": "View transaction",
+          "cycle_error": "Couldn't load this cycle."
         },
         "locked": "Payout Wallet setup unlocks November 25th",
         "empty": {
           "title": "Your rewards journey starts here!",
-          "first_payout": "Your first payout is coming after the {cycle} cycle ends.",
-          "body": "Keep building, bring players together, and create experiences they'll want to revisit!"
+          "first_payout": "Your first payout will be made after your first eligible cycle ends.",
+          "processing": "Payouts are being processed and will be paid by {date}."
         },
         "add": {
           "title": "Add payout wallet",

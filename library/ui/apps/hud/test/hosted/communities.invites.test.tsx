@@ -86,15 +86,51 @@ describe('the browser’s Invites & Requests', () => {
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalledTimes(1)
   })
 
+  it("draws a received request as a card of separate controls: the member's profile, REJECT, ACCEPT and the menu", async () => {
+    renderPage({
+      list: [community({ id: 'c8', name: 'Mine', role: 'owner' })],
+      invites: invites({ requestsReceived: [{ community: community({ id: 'c8', name: 'Mine', role: 'owner' }), requests: [person(1, { hasClaimedName: true })], total: 1 }] })
+    })
+    await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
+    const profile = screen.getByRole('button', { name: "View Person1's profile" })
+    const card = profile.parentElement!
+    // the picture is the shared 48px ProfilePic, decoration beside the name
+    expect(profile.querySelector('[data-size="48"]')).not.toBeNull()
+    expect(within(card).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(["View Person1's profile", 'REJECT', 'ACCEPT', 'More options for Person1'])
+    // no control sits inside another
+    expect(card.querySelector('button button')).toBeNull()
+    const menu = within(card).getByRole('button', { name: 'More options for Person1' })
+    expect(menu).toHaveAttribute('aria-haspopup', 'menu')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(menu).toHaveAttribute('data-square', 'md')
+    expect(menu).toHaveAttribute('data-variant', 'transparentLight')
+    await userEvent.click(menu)
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('focuses Reject before Accept on an invitation card', async () => {
+    renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
+    await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
+    screen.getByRole('button', { name: 'Open community: Invited' }).focus()
+
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveTextContent('Reject')
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Accept invite' })).toHaveFocus()
+  })
+
   it('accepts an invite, and rejects one only after asking', async () => {
     const c = renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
     await userEvent.click(screen.getByRole('button', { name: 'Accept invite' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'accepted')
     await userEvent.click(screen.getByRole('button', { name: 'Reject invite' }))
-    expect(screen.getByText('Are you sure you want to delete your invitation to the [Invited] Community?')).toBeInTheDocument()
+    expect(screen.getByText('Are you sure you want to delete your invitation to Invited?')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to Invited?' }).querySelector('img[data-rim]')).not.toBeNull()
     expect(vi.mocked(c.manageRequest)).not.toHaveBeenCalledWith('c3', 'i3', 'rejected')
-    await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE INVITE' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'rejected')
   })
 
@@ -149,7 +185,7 @@ describe('the browser’s Invites & Requests', () => {
 
 function renderCard(c: Community, sections: Partial<Record<'banned' | 'requests' | 'invites', CommunityMemberSectionMessage>> = {}) {
   const props = { onAcceptInvite: vi.fn(), onRejectInvite: vi.fn(), onLoadSection: vi.fn(), onManageRequest: vi.fn(), onUnban: vi.fn(), onJoin: vi.fn() }
-  const detail = { kind: 'communityDetail' as const, id: c.id, members: [], places: [], events: [], photos: [] }
+  const detail = { kind: 'communityDetail' as const, id: c.id, places: [] }
   render(
     <>
       <CommunityModal
@@ -169,7 +205,7 @@ function renderCard(c: Community, sections: Partial<Record<'banned' | 'requests'
   )
   return props
 }
-const section = (s: 'banned' | 'requests' | 'invites', members: CommunityRequestMember[]): CommunityMemberSectionMessage => ({ kind: 'communityMemberSection', id: 'c8', section: s, members, total: members.length })
+const section = (s: 'banned' | 'requests' | 'invites', members: CommunityRequestMember[]): CommunityMemberSectionMessage => ({ kind: 'communityMemberSection', id: 'c8', section: s, page: 1, members, total: members.length })
 
 describe("the community card's invite and Members sections", () => {
   it('a pending invite shows ACCEPT INVITE and REJECT INVITE instead of Join', async () => {
@@ -178,7 +214,7 @@ describe("the community card's invite and Members sections", () => {
     await userEvent.click(screen.getByRole('button', { name: 'ACCEPT INVITE' }))
     expect(p.onAcceptInvite).toHaveBeenCalledWith('c3', 'i3')
     await userEvent.click(screen.getByRole('button', { name: 'REJECT INVITE' }))
-    await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE INVITE' }))
     expect(p.onRejectInvite).toHaveBeenCalledWith('c3', 'i3')
   })
 
@@ -187,7 +223,7 @@ describe("the community card's invite and Members sections", () => {
     expect(p.onLoadSection).toHaveBeenCalledWith('requests')
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     const tabs = within(screen.getByRole('tablist', { name: 'Member sections' })).getAllByRole('tab')
-    expect(tabs.map((t) => t.textContent)).toEqual(['MEMBERS', 'BANNED', 'JOIN REQUESTS2', 'INVITED'])
+    expect(tabs.map((t) => t.textContent)).toEqual(['MEMBERS', 'JOIN REQUESTS2', 'INVITED', 'BANNED'])
   })
 
   it('a public community has no Join Requests section; a member sees no sections at all', async () => {
@@ -276,7 +312,7 @@ describe('the Invite to Community submenu', () => {
     expect(vi.mocked(s.communities.invite)).toHaveBeenCalledWith('c8', '0xfriend')
   })
 
-  it('opens from the keyboard, Tab moves through it, and Cancel closes it before the card', async () => {
+  it('opens from the keyboard, Down moves through it, and Cancel closes it before the card', async () => {
     renderProfileCard((s) => {
       s.communities.invitable = { kind: 'invitableCommunities', address: '0xfriend', communities: [{ id: 'c8', name: 'Builders' }, { id: 'c9', name: 'Crafters' }] }
     })
@@ -284,7 +320,8 @@ describe('the Invite to Community submenu', () => {
     row.focus()
     await userEvent.keyboard('{Enter}')
     expect(screen.getByRole('menuitem', { name: 'Builders' })).toHaveFocus()
-    await userEvent.tab()
+    // the list is one Tab stop: the arrows move through it
+    await userEvent.keyboard('{ArrowDown}')
     expect(screen.getByRole('menuitem', { name: 'Crafters' })).toHaveFocus()
     // Cancel reaches the HUD through the cancel-layer stack: the submenu is the top layer
     act(() => {
@@ -321,7 +358,7 @@ describe('the session’s invites and requests', () => {
     act(() => h.session().communities.loadMemberSection('c8', 'banned'))
     expect(h.driver.sentOf('getCommunityInvites')).toHaveLength(1)
     expect(h.driver.sentOf('manageCommunityRequest')).toEqual([{ kind: 'manageCommunityRequest', id: 'c8', requestId: 'rq1', intention: 'accepted', address: '0xa' }])
-    expect(h.driver.sentOf('getCommunityMemberSection')).toEqual([{ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned' }])
+    expect(h.driver.sentOf('getCommunityMemberSection')).toEqual([{ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned', page: 1 }])
     act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4 }))
     expect(h.session().communities.pendingCount).toBe(4)
     act(() => h.driver.emit(invites({ failed: ['invites'] })))
@@ -331,6 +368,20 @@ describe('the session’s invites and requests', () => {
     expect(h.session().communities.pendingCount).toBe(0)
     act(() => h.driver.emit({ kind: 'communityInviteSent', id: 'c8', address: '0xa', ok: true }))
     expect(await screen.findByText(INVITE_SENT)).toBeInTheDocument()
+  })
+
+  it('keeps each managed community’s requests received, from the counter and from the section', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    expect(h.session().communities.requestsReceived).toEqual({})
+    act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4, received: { c8: 3, c9: 0 } }))
+    expect(h.session().communities.requestsReceived).toEqual({ c8: 3, c9: 0 })
+    // the section lists only the communities with requests
+    act(() => h.driver.emit(invites({ requestsReceived: [{ community: community({ id: 'c9', role: 'owner' }), requests: [person(1)], total: 1 }] })))
+    expect(h.session().communities.requestsReceived).toEqual({ c9: 1 })
+    // a section whose requests could not be read leaves the last counts
+    act(() => h.driver.emit(invites({ failed: ['requestsReceived'] })))
+    expect(h.session().communities.requestsReceived).toEqual({ c9: 1 })
   })
 
   it('toasts a failed answer instead of showing it on a card', async () => {
@@ -369,6 +420,7 @@ describe('the session’s invites and requests', () => {
   it("an accepted request reads that community's open card again", async () => {
     const h = renderSession()
     await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
     act(() => h.session().communities.loadDetail('c2'))
     const before = h.driver.sentOf('getCommunity').length
     act(() =>
@@ -379,6 +431,90 @@ describe('the session’s invites and requests', () => {
     )
     expect(h.driver.sentOf('getCommunity').slice(before)).toEqual([{ kind: 'getCommunity', id: 'c2' }])
     expect(h.driver.sentOf('getCommunityDetail').at(-1)).toEqual({ kind: 'getCommunityDetail', id: 'c2' })
+  })
+
+  const notice = (type: string, communityId: string): AppNotification => ({ id: `n-${type}-${communityId}`, type, read: false, timestamp: new Date().toISOString(), metadata: { communityId, communityName: 'Chiri' } })
+
+  // a private community's card has no detail while the user is outside: the community read again
+  // says they are in, and the card then asks for the rest
+  it('an accepted request reads the community of an open card that had no detail', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    const details = h.driver.sentOf('getCommunityDetail').length
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_request_to_join_accepted', 'c2')] }))
+    expect(h.driver.sentOf('getCommunity').at(-1)).toEqual({ kind: 'getCommunity', id: 'c2' })
+    expect(h.driver.sentOf('getCommunityDetail')).toHaveLength(details)
+  })
+
+  it("the ownership handed to the user reads that community's open card again", async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    act(() => h.session().communities.loadDetail('c2'))
+    const before = { community: h.driver.sentOf('getCommunity').length, detail: h.driver.sentOf('getCommunityDetail').length }
+    // another community's: nothing is read
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_ownership_transferred', 'c3')] }))
+    expect(h.driver.sentOf('getCommunity')).toHaveLength(before.community)
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_ownership_transferred', 'c2')] }))
+    expect(h.driver.sentOf('getCommunity').slice(before.community)).toEqual([{ kind: 'getCommunity', id: 'c2' }])
+    expect(h.driver.sentOf('getCommunityDetail').slice(before.detail)).toEqual([{ kind: 'getCommunityDetail', id: 'c2' }])
+  })
+
+  it('reads nothing again once the card is closed', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    act(() => h.session().communities.loadDetail('c2'))
+    act(() => h.session().communities.cardOpen(null))
+    const before = h.driver.sentOf('getCommunity').length
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_ownership_transferred', 'c2'), notice('community_deleted', 'c2')] }))
+    expect(h.driver.sentOf('getCommunity')).toHaveLength(before)
+    expect(h.session().communities.deleted).toBeNull()
+  })
+
+  it.each(['community_deleted', 'community_deleted_content_violation'])('a %s notification for the open card marks its community deleted', async (type) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice(type, 'c3')] }))
+    expect(h.session().communities.deleted).toBeNull()
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice(type, 'c2')] }))
+    expect(h.session().communities.deleted).toBe('c2')
+  })
+
+  const kept = (h: ReturnType<typeof renderSession>): void => {
+    const both = [community({ id: 'c2' }), community({ id: 'c3' })]
+    act(() => h.driver.emit({ kind: 'communities', communities: both }))
+    act(() => h.session().communities.loadBrowse(''))
+    act(() => h.driver.emit({ kind: 'communityBrowse', search: '', page: 1, communities: both, total: 2 }))
+    for (const c of both) act(() => h.driver.emit({ kind: 'community', community: c }))
+  }
+  const listedIn = (h: ReturnType<typeof renderSession>): { list: string[]; grid: string[]; total: number; cards: string[] } => {
+    const { list, browse, cards } = h.session().communities
+    return { list: list.map((c) => c.id), grid: browse.items.map((c) => c.id), total: browse.total, cards: Object.keys(cards) }
+  }
+
+  it.each(['community_deleted', 'community_deleted_content_violation'])('a %s notification takes the community out of My Communities, the grid and the cards', async (type) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    kept(h)
+    act(() => h.session().communities.cardOpen('c2'))
+    const reads = h.driver.sentOf('getCommunities').length
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice(type, 'c2')] }))
+    expect(listedIn(h)).toEqual({ list: ['c3'], grid: ['c3'], total: 1, cards: ['c3'] })
+    expect(h.session().communities.deleted).toBe('c2')
+    expect(h.driver.sentOf('getCommunities')).toHaveLength(reads)
+  })
+
+  it('a deleted community leaves the lists with no card open and the Communities page closed', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    kept(h)
+    expect(h.session().communities.open).toBe(false)
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [notice('community_deleted', 'c2')] }))
+    expect(listedIn(h)).toEqual({ list: ['c3'], grid: ['c3'], total: 1, cards: ['c3'] })
+    expect(h.session().communities.deleted).toBeNull()
   })
 
   it('a sent join request shows on every copy of the community at once, and a cancel clears it', async () => {
@@ -392,7 +528,7 @@ describe('the session’s invites and requests', () => {
     expect(h.session().communities.cards.p1?.pendingRequestId).toBeUndefined()
   })
 
-  it('a failed request from a grid card is toasted; with its card open it shows on the card only', async () => {
+  it('a failed request is toasted, from a grid card and with its card open, and its card is told', async () => {
     render(<ToastHost />)
     const h = renderSession()
     await enterAsGuest(h)
@@ -400,8 +536,8 @@ describe('the session’s invites and requests', () => {
     expect(await screen.findByText('There was an error requesting to join community. Please try again.')).toBeInTheDocument()
     act(() => h.session().communities.cardOpen('p2'))
     act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'p2', action: 'requestToJoin', message: 'HTTP 500' }))
-    expect(screen.getAllByText('There was an error requesting to join community. Please try again.')).toHaveLength(1)
-    expect(h.session().communities.error).toEqual({ id: 'p2', message: 'There was an error requesting to join community. Please try again.' })
+    expect(screen.getAllByText('There was an error requesting to join community. Please try again.')).toHaveLength(2)
+    expect(h.session().communities.error).toEqual({ id: 'p2', action: 'requestToJoin', message: 'There was an error requesting to join community. Please try again.' })
   })
 
   it("keeps only the open card's sections", async () => {
@@ -414,6 +550,58 @@ describe('the session’s invites and requests', () => {
     act(() => h.session().communities.loadDetail('c9'))
     expect(h.session().communities.memberSections).toEqual({})
   })
+
+  it('reads a section a page at a time, and replaces it with one read again after a change', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.loadDetail('c8'))
+    const people = (from: number, count: number): CommunityRequestMember[] => Array.from({ length: count }, (_, i) => person(from + i))
+    // nothing to add to before the first page
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    expect(h.driver.sentOf('getCommunityMemberSection')).toHaveLength(0)
+    act(() => h.driver.emit({ ...section('banned', people(1, 20)), total: 45 }))
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    expect(h.session().communities.memberSections.banned?.loadingMore).toBe(true)
+    // one read at a time
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    expect(h.driver.sentOf('getCommunityMemberSection')).toEqual([{ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned', page: 2 }])
+    act(() => h.driver.emit({ ...section('banned', people(21, 20)), page: 2, total: 45 }))
+    expect(h.session().communities.memberSections.banned?.members).toHaveLength(40)
+    expect(h.session().communities.memberSections.banned?.loadingMore).not.toBe(true)
+    // a further page that cannot be read leaves the rows, and is asked for again
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    act(() => h.driver.emit({ ...section('banned', []), page: 3, total: 0, failed: true }))
+    expect(h.session().communities.memberSections.banned).toMatchObject({ total: 45, page: 2, loadingMore: false })
+    expect(h.session().communities.memberSections.banned?.failed).not.toBe(true)
+    // an unban: the pages shown are read again and replace the rows
+    act(() => h.driver.emit({ ...section('banned', people(2, 39)), page: 2, total: 44, whole: true }))
+    expect(h.session().communities.memberSections.banned?.members).toHaveLength(39)
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    expect(h.driver.last('getCommunityMemberSection')).toEqual({ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned', page: 3 })
+  })
+
+  it('drops a page asked for before the section was read again, so no rows in between are left out', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.loadDetail('c8'))
+    const people = (from: number, count: number): CommunityRequestMember[] => Array.from({ length: count }, (_, i) => person(from + i))
+    act(() => h.driver.emit({ ...section('banned', people(1, 20)), total: 100 }))
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    act(() => h.driver.emit({ ...section('banned', people(21, 20)), page: 2, total: 100 }))
+    // page 3 is on its way when the tab is opened again: its first page answers first
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    act(() => h.session().communities.loadMemberSection('c8', 'banned'))
+    act(() => h.driver.emit({ ...section('banned', people(1, 20)), total: 100 }))
+    act(() => h.driver.emit({ ...section('banned', people(41, 20)), page: 3, total: 100 }))
+    expect(h.session().communities.memberSections.banned?.members.map((m) => m.address)).toEqual(people(1, 20).map((m) => m.address))
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    expect(h.driver.last('getCommunityMemberSection')).toEqual({ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned', page: 2 })
+    // a first page that fails while that page is on its way: the section stays failed
+    act(() => h.session().communities.loadMemberSection('c8', 'banned'))
+    act(() => h.driver.emit({ ...section('banned', []), total: 0, failed: true }))
+    act(() => h.driver.emit({ ...section('banned', people(21, 20)), page: 2, total: 100 }))
+    expect(h.session().communities.memberSections.banned).toMatchObject({ failed: true, members: [] })
+  })
 })
 
 describe('community notifications', () => {
@@ -423,6 +611,16 @@ describe('community notifications', () => {
     for (const type of ['community_invite_received', 'community_request_to_join_received', 'community_request_to_join_accepted']) {
       expect(communityTarget(n(type))).toBeTypeOf('function')
     }
-    expect(communityTarget(n('community_post_added'))).toBeUndefined()
+  })
+
+  it('a new announcement, the ownership handed over and a new event of a community open its card too', () => {
+    for (const type of ['community_post_added', 'community_ownership_transferred', 'event_created']) {
+      expect(communityTarget(n(type))).toBeTypeOf('function')
+    }
+    // a notification that names no community, and the other community ones, lead nowhere
+    expect(communityTarget({ ...n('event_created'), metadata: { eventId: 'e1' } })).toBeUndefined()
+    for (const type of ['community_deleted', 'community_deleted_content_violation', 'community_renamed', 'community_member_removed', 'events_started']) {
+      expect(communityTarget(n(type))).toBeUndefined()
+    }
   })
 })

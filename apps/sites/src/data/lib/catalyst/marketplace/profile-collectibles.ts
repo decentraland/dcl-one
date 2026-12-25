@@ -1,6 +1,9 @@
 import { z } from "zod";
 
+import { ENDPOINTS } from "@shop/api/endpoints";
 import { formatManaPrice, parseManaWei } from "@shop/model/money";
+
+import { shopEndpointPath } from "../../account/credits";
 
 import { CatalystError, getJSON, type GetOptions } from "../client";
 import { withDeadline } from "../../request-deadline";
@@ -35,6 +38,8 @@ export type ProfileCreation = {
   id: string;
   contractAddress: string;
   itemId: string;
+  /** The item's URN as `urnKey` spells it; absent when the catalogue's row has none. */
+  urn?: string;
   name: string;
   /** An http(s) thumbnail, or absent. */
   thumbnail?: string;
@@ -44,11 +49,15 @@ export type ProfileCreation = {
   /**
    * What the card may show, by the Shop's own card rule (`cardPayment`): a credit-eligible primary
    * sale is priced in credits (or says the quote is unavailable, never a MANA fallback); anything
-   * else is MANA, or nothing when it is not for sale.
+   * else is MANA, or nothing when it is not for sale. `resalesUnknown`: off its primary sale, from a
+   * catalogue that names no resales, so whether a copy is for sale is not known here.
    */
-  payment: CardPayment;
+  payment: ProfilePayment;
   traits: CollectibleTraits;
 };
+
+/** A card's payment, or that its resales are not known (`ProfileCreation.payment`). */
+export type ProfilePayment = CardPayment | { kind: "resalesUnknown" };
 
 /** How long a page waits for its credit prices, as the Shop's cards do, before showing them unavailable. */
 export const CREATIONS_QUOTES_TIMEOUT_MS = 1_000;
@@ -94,8 +103,11 @@ const CreationRowSchema = CatalogItemSchema.pick({
   data: z.record(z.string(), z.unknown()).nullish(),
   // Optional, like every field the card does not show: an unknown supply is not sold out.
   available: z.number().nullish().transform((v) => v ?? null),
-  // Only the worn items' order reads it.
+  // Only the worn items read it, for their order and the token worn.
   urn: z.string().nullish(),
+  // The Shop's item catalogue keeps no resale listings: its rows leave the cheapest one out, which is not the same
+  // as a catalogue saying there is none (null).
+  minListingPrice: z.string().nullish(),
 });
 
 const AssetRowSchema = z.object({
@@ -168,7 +180,12 @@ function traitsOf(block: Record<string, unknown> | undefined): CollectibleTraits
   };
 }
 
-type ParsedCreation = { card: Omit<ProfileCreation, "payment">; sale: CardSaleFacts; urn?: string };
+type ParsedCreation = {
+  card: Omit<ProfileCreation, "payment">;
+  sale: CardSaleFacts;
+  /** Whether the row said what its resales are (`minListingPrice`, null when there are none). */
+  resalesKnown: boolean;
+};
 
 function toCreation(raw: unknown): ParsedCreation | null {
   const row = CreationRowSchema.safeParse(raw);
@@ -181,6 +198,7 @@ function toCreation(raw: unknown): ParsedCreation | null {
     id: item.id,
     contractAddress: item.contractAddress.toLowerCase(),
     itemId: item.itemId,
+    urn: item.urn ? urnKey(item.urn) : undefined,
     // A blank name would leave the card link and its actions without an accessible name.
     name: item.name.trim() || "Untitled",
     thumbnail: httpsUrl(item.thumbnail),
@@ -188,7 +206,11 @@ function toCreation(raw: unknown): ParsedCreation | null {
     network: networkOf(item.network),
     traits: traitsOf(traitsBlock(item.data)),
   };
-  return { card, sale: item, urn: item.urn ?? undefined };
+  return {
+    card,
+    sale: { ...item, minListingPrice: item.minListingPrice ?? null },
+    resalesKnown: item.minListingPrice !== undefined,
+  };
 }
 
 /** Each row's credit price, quoted as the Shop's cards are; a failed or slow quote reads as unavailable. */
@@ -260,7 +282,11 @@ function toAsset(raw: unknown): ProfileAsset | null {
 /** The parsed rows as cards, each with the payment the Shop's card rule gives it. */
 async function pricedCreations(rows: ParsedCreation[], signal?: AbortSignal): Promise<ProfileCreation[]> {
   const credits = rows.length > 0 ? await creditPrices(rows, signal) : [];
-  return rows.map(({ card, sale }, index) => ({ ...card, payment: cardPayment(sale, credits[index] ?? null) }));
+  return rows.map(({ card, sale, resalesKnown }, index) => {
+    const payment = cardPayment(sale, credits[index] ?? null);
+    // Off its primary sale, the card would claim "not for sale" from a catalogue that never names resales.
+    return { ...card, payment: payment.kind === "none" && !resalesKnown ? { kind: "resalesUnknown" } : payment };
+  });
 }
 
 /**
@@ -273,14 +299,19 @@ function urnKey(urn: string): string {
   return urn.toLowerCase().replace(":mainnet:", ":ethereum:");
 }
 
+/** The Shop's item catalogue (`/v3/catalog/items`), where the node serves it. */
+function itemsPath(): string {
+  return shopEndpointPath(ENDPOINTS.catalogItems, {});
+}
+
 /**
- * The catalogue's cards for the collectibles an avatar wears, in the order worn. One read per
+ * The item catalogue's cards for the collectibles an avatar wears, in the order worn. One read per
  * network, each naming its item URNs; an item the catalogue does not know is left out. When one
  * network's read fails, the other network's cards are still returned; the read fails only when no
  * network it asked answered.
  */
 export async function fetchWornCollectibles(urns: readonly string[], opts: GetOptions = {}): Promise<ProfileCreation[]> {
-  const path = "/marketplace-api/v2/catalog";
+  const path = itemsPath();
   const byNetwork = (network: "matic" | "ethereum") => urns.filter((urn) => urnKey(urn).split(":")[2] === network);
   const read = async (network: "MATIC" | "ETHEREUM", wanted: string[]): Promise<ParsedCreation[]> => {
     const query = new URLSearchParams({ network, first: String(wanted.length) });
@@ -298,20 +329,20 @@ export async function fetchWornCollectibles(urns: readonly string[], opts: GetOp
   const failed = results.find((result) => result.status === "rejected");
   if (failed && results.every((result) => result.status === "rejected")) throw failed.reason;
   const order = new Map(urns.map((urn, index) => [urnKey(urn), index]));
-  const position = (row: ParsedCreation) => (row.urn ? order.get(urnKey(row.urn)) : undefined) ?? urns.length;
+  const position = (row: ParsedCreation) => (row.card.urn ? order.get(row.card.urn) : undefined) ?? urns.length;
   const rows = results
     .flatMap((result) => (result.status === "fulfilled" ? result.value : []))
     .sort((a, b) => position(a) - position(b));
   return pricedCreations(rows, opts.signal);
 }
 
-/** A creator's published items of one category, newest first, from the catalogue. */
+/** A creator's published items of one category, newest first, from the item catalogue. */
 export async function fetchProfileCreations(
   creator: string,
   params: { category: CreationsCategory; first: number; skip?: number },
   opts: GetOptions = {},
 ): Promise<CollectiblePage<ProfileCreation>> {
-  const path = "/marketplace-api/v2/catalog";
+  const path = itemsPath();
   const page = requirePage(
     await getJSON<unknown>(path, {
       ...opts,

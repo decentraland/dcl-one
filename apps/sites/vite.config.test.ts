@@ -33,3 +33,19 @@ describe("when the web Explorer signs in to a world's room", () => {
     },
   );
 });
+describe("when the Admin Toolkit shares a Cast presentation", () => {
+  it.each([
+    "/cast-presenter-service/presentations",
+    "/cast-presenter-service/presentations/0f6c/slides/ab12.png",
+  ])("should send %s to the node", (pathname) => {
+    expect(matched(pathname)).toEqual(["/cast-presenter-service"]);
+  });
+});
+describe("when the Shop's LAND map shows the satellite photos", () => {
+  it.each(["/satellite-maps/manifest.json", "/satellite-maps/sections/3%2C3/2026-11-12-notch/5/12%2C12.jpg"])(
+    "should send %s to the node",
+    (pathname) => {
+      expect(matched(pathname)).toEqual(["/satellite-maps/"]);
+    },
+  );
+});

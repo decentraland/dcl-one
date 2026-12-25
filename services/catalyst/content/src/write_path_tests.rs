@@ -9,6 +9,14 @@
 //! dropped at the end; the profile contract runs on the process's scratch
 //! database. Both skip without the variable.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -211,7 +219,6 @@ fn attach(
     chain: Option<&FakeChain>,
 ) {
     let sources = super::validator::Sources::new(
-        state.pool.clone(),
         state.storage.clone(),
         Outbound::for_tests(),
         None,
@@ -720,7 +727,7 @@ async fn index_land_events(pool: &PgPool, grants: &[(&'static str, (i32, i32), &
         .collect();
     let mut conn = pool.acquire().await.unwrap();
     indexer::insert_events(&mut conn, &events).await.unwrap();
-    indexer::set_cursor(&mut conn, &settings, start + 100, None)
+    indexer::set_cursor(&mut conn, &settings, None, start + 100, None)
         .await
         .unwrap();
     drop(conn);
@@ -763,9 +770,25 @@ async fn signed_scene_roundtrip(positional: bool) {
     let storage = Arc::new(Storage::from_config(&tmp).await.unwrap());
     let state = Arc::new(ContentState::new(
         db.pool.clone(),
-        Settings::for_tests(),
+        Settings {
+            admin_token: crate::AdminToken::new(Some("forward-admin".into())),
+            ..Settings::for_tests()
+        },
         storage.clone(),
     ));
+    // Before the write path is attached, a permanent retirement must
+    // still take precedence over the temporary writes-off response.
+    assert!(!state.writes_enabled());
+    let (status, headers, _) = call(
+        &build_router(state.clone()),
+        Request::post("/content/forwarding/retired/retry")
+            .header("authorization", "Bearer forward-admin")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!headers.contains_key(header::RETRY_AFTER));
     state.sync.set_state(SyncState::Syncing);
     let land = Arc::new(LandAuthzState::new(
         db.pool.clone(),
@@ -851,6 +874,25 @@ async fn signed_scene_roundtrip(positional: bool) {
     let active = active_by_pointers(&router, &[&parcel]).await;
     assert_eq!(active.as_array().unwrap().len(), 1, "{active}");
     assert_eq!(active[0]["id"], entity_id);
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM content.forward_outbox WHERE entity_id = $1)",
+    )
+    .bind(&entity_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(!queued, "a local deployment must stay local");
+    let (status, headers, _) = call(
+        &router,
+        Request::post(format!("/content/forwarding/{entity_id}/retry"))
+            .header("authorization", "Bearer forward-admin")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    assert!(!headers.contains_key(header::RETRY_AFTER));
     assert_eq!(active[0]["pointers"], json!([parcel]));
     assert_eq!(
         active[0]["content"],
@@ -1537,15 +1579,14 @@ async fn a_profile_with_nul_metadata_preserves_the_write_error_and_active_profil
     );
 }
 
-/// The old `profile_batch_no_overlay` contract on the write path: with no
-/// escrow lease anywhere, a worn item counts for the wallet that holds that
-/// token and for no one else (alice holds token 7 of item 1, bob token 9 of
+/// The old `profile_batch_no_overlay` contract on the write path: a worn
+/// item counts for the wallet that holds that token and for no one else (alice holds token 7 of item 1, bob token 9 of
 /// item 2; a profile deployed now names each item with its token id, the
 /// item's `ownerOf`), another token of an item one holds is not
 /// ownership, and a profile wearing only base items asks the chain
 /// nothing.
 #[tokio::test]
-async fn a_profile_deploy_keeps_owner_scope_without_usage_grants() {
+async fn a_profile_deploy_keeps_owner_scope() {
     require_test_db!(Some(pool) = crate::db::scratch::pool(4).await);
     let recorder = crate::series::test_support::recorder();
     let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
@@ -1576,15 +1617,6 @@ async fn a_profile_deploy_keeps_owner_scope_without_usage_grants() {
         other => panic!("{other:?}"),
     })
     .await;
-    let granted: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM shop.usage_grants WHERE grantee_address = ANY($1)",
-    )
-    .bind(vec![address(&alice), address(&bob)])
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(granted, 0, "no overlay rows for either wallet");
-
     let tmp = std::env::temp_dir().join(format!(
         "catalyst-write-profile-{}-{}",
         std::process::id(),
@@ -1710,7 +1742,7 @@ async fn a_profile_deploy_keeps_owner_scope_without_usage_grants() {
                 .await
                 .unwrap()
                 .is_none(),
-            "only a local scene carries provenance"
+            "a local profile carries no provenance"
         );
     }
     for (id, who) in scope {
@@ -3241,6 +3273,7 @@ async fn a_replay_proves_what_a_fresh_deploy_proves_first() {
             chain.clone(),
             "LOCAL",
             Some(signed_at),
+            None,
         )
         .await
         .unwrap_or_else(|e| panic!("{:?}", e.errors()));

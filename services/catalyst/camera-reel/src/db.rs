@@ -17,6 +17,7 @@
 //! including scenes hidden from listings. The configured cache bounds and
 //! expiry apply to these world-name lookups.
 
+use crate::shared::casts::{count_u64, len_i64, saturating_i64};
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
@@ -26,9 +27,6 @@ use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use super::dto::{Image, Metadata};
-use crate::shared::cache::{TtlCache, cache_get, cache_put, cache_remove};
-
-const SERVABLE_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
 tokio::task_local! {
@@ -138,6 +136,40 @@ fn hashes_of(image_hash: &str, thumbnail_hash: &str) -> Vec<String> {
     hashes
 }
 
+/// Bound publication on the server, including when
+/// a caller times out and its query continues on the pooled connection.
+async fn cap_ranking_statement_timeout(conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT set_config('statement_timeout','3s',true) \
+             WHERE current_setting('statement_timeout')::interval = interval '0' \
+                OR current_setting('statement_timeout')::interval > interval '3 seconds'",
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A delete and a concurrent upload can name the same bytes through different
+/// rows. Serialize the verdict for each hash across replicas, even when there
+/// is no withheld row to lock. The following statement reads a fresh snapshot.
+async fn lock_verdict(conn: &mut sqlx::PgConnection, hashes: &[String]) -> sqlx::Result<()> {
+    // A photo names at most two hashes. Materialize the lower lock before
+    // the outer query can take the higher one, even for reversed inputs.
+    debug_assert!((1..=2).contains(&hashes.len()));
+    sqlx::query(
+        "WITH keys AS (SELECT hashtextextended('camera verdict ' || hash, 0) AS k \
+                       FROM unnest($1::text[]) AS h(hash)), \
+              first_lock AS MATERIALIZED (\
+                  SELECT pg_advisory_xact_lock(min(k)), min(k) AS lo, max(k) AS hi FROM keys\
+              ) \
+         SELECT pg_advisory_xact_lock(hi) FROM first_lock WHERE hi > lo",
+    )
+    .bind(hashes)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Inside the write's transaction, after the row is rejected or gone:
 /// records `hashes` as withheld. A rejection withholds whatever else names
 /// them; a deletion skips those a non-rejected row, a content file or a
@@ -150,6 +182,7 @@ async fn withhold(
     reason: &str,
     now: NaiveDateTime,
 ) -> Result<Vec<String>, sqlx::Error> {
+    lock_verdict(tx, hashes).await?;
     sqlx::query_scalar::<_, String>(
         "INSERT INTO camera_reel.withheld_blobs (hash, image_id, reason, withheld_at) \
          SELECT h.hash, $2, $3, $4 FROM unnest($1::text[]) AS h(hash) \
@@ -171,14 +204,19 @@ async fn withhold(
     .await
 }
 
-/// Inside the write's transaction, after a row is set back to ok/flagged: a
-/// non-rejected row names `hashes` again, so nothing withholds them.
+/// A moderator can clear a historical hold on a hash only when no live
+/// rejection of that image or thumbnail remains.
 async fn release(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     hashes: &[String],
 ) -> Result<Vec<String>, sqlx::Error> {
+    lock_verdict(tx, hashes).await?;
     sqlx::query_scalar::<_, String>(
-        "DELETE FROM camera_reel.withheld_blobs WHERE hash = ANY($1) RETURNING hash",
+        "DELETE FROM camera_reel.withheld_blobs w \
+         WHERE w.hash = ANY($1) \
+           AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
+                           WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
+         RETURNING w.hash",
     )
     .bind(hashes)
     .fetch_all(&mut **tx)
@@ -230,11 +268,21 @@ pub struct ImagePage {
     pub next: Option<Option<Cursor>>,
 }
 
+/// An optional consumer that commits its receipt with a newly published photo.
+/// Arguments after the connection are the photo, event, normalized owner and event time.
+pub type PhotoReceipt = fn(
+    &mut sqlx::PgConnection,
+    Uuid,
+    i64,
+    String,
+    NaiveDateTime,
+) -> futures::future::BoxFuture<'_, Result<(), sqlx::Error>>;
+
 #[derive(Clone)]
 pub struct Database {
+    photo_receipt: Option<PhotoReceipt>,
     pool: PgPool,
     api_url: String,
-    servable: std::sync::Arc<TtlCache<bool>>,
     world_places: Cache<String, Vec<String>>,
 }
 
@@ -260,12 +308,25 @@ impl Database {
     ) -> Self {
         Self {
             pool,
+            photo_receipt: None,
             api_url: api_url.into(),
-            servable: Default::default(),
             world_places: Cache::builder()
                 .max_capacity(places_cache_max_size)
                 .time_to_live(Duration::from_secs(places_cache_ttl_seconds))
                 .build(),
+        }
+    }
+
+    /// Install before starting either uploads or ranking repair.
+    pub fn attach_photo_receipt(&mut self, receipt: PhotoReceipt) {
+        self.photo_receipt = Some(receipt);
+    }
+
+    /// Trial publication has already recorded a terminal receipt. Other uploads
+    /// can prompt a pass after commit. Lost hints are covered by the scan.
+    pub(crate) fn wake_photo_goals(&self) {
+        if self.photo_receipt.is_none() {
+            crate::jobs::hint(&self.pool, crate::shared::notifications::wake::PHOTO_GOALS);
         }
     }
 
@@ -330,7 +391,7 @@ impl Database {
         let mut qb = QueryBuilder::new(format!("SELECT COUNT(*) FROM {TABLE}"));
         Self::push_filter(&mut qb, filter, public_only)?;
         let count = qb.build_query_scalar::<i64>().fetch_one(&self.pool).await?;
-        Ok(count as u64)
+        Ok(count_u64(count))
     }
 
     /// Page plus total in one statement; only a page past the end (or `limit`
@@ -354,31 +415,36 @@ impl Database {
                 .push_bind(cursor.id)
                 .push(")");
         }
+        let read_limit = if matches!(page, Page::After(_)) && limit > 0 {
+            limit.saturating_add(1)
+        } else {
+            limit
+        };
         qb.push(" ORDER BY created_at DESC, id DESC LIMIT ")
-            .push_bind(limit);
+            .push_bind(read_limit);
         if let Page::Offset(offset) = page {
             qb.push(" OFFSET ").push_bind(*offset);
         }
-        let rows = qb.build().fetch_all(&self.pool).await?;
+        let mut rows = qb.build().fetch_all(&self.pool).await?;
         let total = match rows.first() {
-            Some(first) => first.try_get::<i64, _>("total")? as u64,
+            Some(first) => count_u64(first.try_get::<i64, _>("total")?),
+            None if limit > 0 && matches!(page, Page::Offset(0) | Page::After(None)) => 0,
             None => self.get_images_count(&filter, public_only).await?,
         };
+        let has_more = len_i64(rows.len()) > limit;
+        if has_more {
+            rows.pop();
+        }
         let images = rows
             .iter()
             .map(|row| DbImage::from_row(row).map(|image| image.with_public_urls(&self.api_url)))
             .collect::<Result<Vec<_>, _>>()?;
         let next = match page {
             Page::Offset(_) => None,
-            Page::After(_) => Some(
-                images
-                    .last()
-                    .filter(|_| limit > 0 && images.len() as i64 >= limit)
-                    .map(|last| Cursor {
-                        created_at: last.created_at,
-                        id: last.id,
-                    }),
-            ),
+            Page::After(_) => Some(images.last().filter(|_| has_more).map(|last| Cursor {
+                created_at: last.created_at,
+                id: last.id,
+            })),
         };
         Ok(ImagePage {
             images,
@@ -487,20 +553,41 @@ impl Database {
         original_filename: Option<&str>,
         image_content_type: Option<&str>,
     ) -> Result<Option<u64>, sqlx::Error> {
-        let user = image.metadata.user_address.to_lowercase();
         let mut tx = self.pool.begin().await?;
+        let count = Self::insert_image_within_limit_on(
+            &mut tx,
+            image,
+            max_images,
+            original_filename,
+            image_content_type,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    /// [`insert_image_within_limit_named`](Self::insert_image_within_limit_named) in the
+    /// caller's transaction, which holds the owner's advisory lock until it ends.
+    pub(crate) async fn insert_image_within_limit_on(
+        tx: &mut sqlx::PgConnection,
+        image: &NewImage,
+        max_images: u64,
+        original_filename: Option<&str>,
+        image_content_type: Option<&str>,
+    ) -> Result<Option<u64>, sqlx::Error> {
+        let user = image.metadata.user_address.to_lowercase();
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(&user)
             .execute(&mut *tx)
             .await?;
         let count = sqlx::query_scalar::<_, i64>(
-            "WITH ins AS ( \
+            "WITH owned AS MATERIALIZED (SELECT COUNT(*) AS n FROM camera_reel.images WHERE user_address = $2), ins AS ( \
                  INSERT INTO camera_reel.images (id, user_address, image_hash, thumbnail_hash, is_public, metadata, ranking_published, original_filename, image_content_type) \
                  SELECT $1, $2, $3, $4, $5, $6, false, $8, $9 \
-                 WHERE (SELECT COUNT(*) FROM camera_reel.images WHERE user_address = $2) < $7 \
+                 FROM owned WHERE n < $7 \
                  RETURNING id \
              ) \
-             SELECT (SELECT COUNT(*) FROM camera_reel.images WHERE user_address = $2) + 1 FROM ins",
+             SELECT owned.n + 1 FROM owned CROSS JOIN ins",
         )
         .bind(image.id)
         .bind(&user)
@@ -508,50 +595,39 @@ impl Database {
         .bind(&image.thumbnail_hash)
         .bind(image.is_public)
         .bind(Json(&image.metadata))
-        .bind(max_images.min(i64::MAX as u64) as i64)
+        .bind(saturating_i64(max_images))
         .bind(original_filename)
         .bind(image_content_type)
         .fetch_optional(&mut *tx)
         .await?;
-        tx.commit().await?;
-        Ok(count.map(|c| c as u64))
+        Ok(count.map(count_u64))
     }
 
-    /// A new upload may reuse bytes whose last photo was deleted. Only lift
-    /// deletion withholding after both blobs exist; a rejection remains durable.
-    /// Lock this live row so its own concurrent deletion/review cannot invalidate
-    /// the references checked by this transaction.
-    pub(crate) async fn release_deleted_upload(
+    /// Called after both blobs have been stored, while the insert and store
+    /// lock still belong to this transaction. A delete or review of this
+    /// upload cannot see it until publication commits. A different photo's
+    /// rejection of the same bytes must continue to withhold them.
+    pub(crate) async fn finish_upload_on(
         &self,
-        id: Uuid,
+        conn: &mut sqlx::PgConnection,
+        image: &NewImage,
     ) -> Result<BlobVerdict, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT image_hash, thumbnail_hash FROM camera_reel.images \
-             WHERE id=$1 AND review_status <> 'rejected' FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((image_hash, thumbnail_hash)) = row else {
-            return Ok(BlobVerdict {
-                withheld: Vec::new(),
-                released: Vec::new(),
-            });
-        };
-        let hashes = hashes_of(&image_hash, &thumbnail_hash);
+        // Upload still holds the store's shared GC lock. Bound each final
+        // statement on the server even if the client disconnects.
+        cap_ranking_statement_timeout(conn).await?;
+        let hashes = hashes_of(&image.image_hash, &image.thumbnail_hash);
+        // Wait for concurrent moderation before taking community row locks.
+        lock_verdict(conn, &hashes).await?;
+        if !self.publish_ranking_on(conn, image.id).await? {
+            return Err(sqlx::Error::RowNotFound);
+        }
         let released = sqlx::query_scalar::<_, String>(
             "DELETE FROM camera_reel.withheld_blobs w \
              WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
-               AND EXISTS (SELECT 1 FROM camera_reel.images i \
-                           WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status <> 'rejected') \
                AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
                                WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
              RETURNING w.hash",
-        ).bind(&hashes).fetch_all(&mut *tx).await?;
-        tx.commit().await?;
-        self.forget_servable(&image_hash);
-        self.forget_servable(&thumbnail_hash);
+        ).bind(&hashes).fetch_all(conn).await?;
         Ok(BlobVerdict {
             withheld: Vec::new(),
             released,
@@ -589,13 +665,22 @@ impl Database {
                 .execute(&mut *tx)
                 .await?;
         }
+        self.publish_ranking_on(&mut tx, id).await?;
+        tx.commit().await
+    }
+
+    async fn publish_ranking_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
         let row: Option<(String, NaiveDateTime, String, bool, Json<Metadata>)> = sqlx::query_as(
             "UPDATE camera_reel.images SET ranking_published=true WHERE id=$1 AND NOT ranking_published RETURNING COALESCE(place_id,''),created_at,user_address,is_public,metadata")
-            .bind(id).fetch_optional(&mut *tx).await?;
+            .bind(id).fetch_optional(&mut *conn).await?;
         if let Some((place, occurred_at, owner, is_public, Json(metadata))) = row {
             if !place.is_empty() {
                 crate::social::communities::ranking::record_photo(
-                    &mut tx,
+                    conn,
                     &id.to_string(),
                     &place,
                     occurred_at,
@@ -608,10 +693,15 @@ impl Database {
                 &metadata,
                 occurred_at.and_utc().timestamp(),
             );
-            crate::events::record(&mut *tx, crate::events::PHOTO_TAKEN, id, &owner, &payload)
-                .await?;
+            let (event, created, address) =
+                crate::events::record(&mut *conn, crate::events::PHOTO_TAKEN, id, &owner, &payload)
+                    .await?;
+            if let Some(receipt) = self.photo_receipt {
+                receipt(conn, id, event, address, created.naive_utc()).await?;
+            }
+            return Ok(true);
         }
-        tx.commit().await
+        Ok(false)
     }
 
     pub async fn pending_rankings(
@@ -681,16 +771,12 @@ impl Database {
             Vec::new()
         };
         tx.commit().await?;
-        if deleted {
-            self.forget_servable(&image_hash);
-            self.forget_servable(&thumbnail_hash);
-        }
         Ok(Some(DeletedImage {
             user_address,
             image_hash,
             thumbnail_hash,
             deleted,
-            remaining: remaining.max(0) as u64,
+            remaining: count_u64(remaining),
             withheld,
         }))
     }
@@ -698,12 +784,8 @@ impl Database {
     /// A hash is served only while a non-rejected row names it as image or
     /// thumbnail. Deviation from the old service, which served a hash no row
     /// referenced: over the shared store that rule would expose any content
-    /// file. Memoised for `SERVABLE_TTL`; review and delete writes drop the
-    /// entry.
+    /// file. The read observes committed review and deletion state on every replica.
     pub async fn hash_is_servable(&self, hash: &str) -> Result<bool, sqlx::Error> {
-        if let Some(servable) = cache_get(&self.servable, hash) {
-            return Ok(servable);
-        }
         let servable = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM camera_reel.images \
                             WHERE (image_hash = $1 OR thumbnail_hash = $1) AND review_status <> 'rejected')",
@@ -711,7 +793,6 @@ impl Database {
         .bind(hash)
         .fetch_one(&self.pool)
         .await?;
-        cache_put(&self.servable, hash.to_string(), servable, SERVABLE_TTL);
         Ok(servable)
     }
 
@@ -754,10 +835,6 @@ impl Database {
             hash: name.to_string(),
             content_type: None,
         }))
-    }
-
-    fn forget_servable(&self, hash: &str) {
-        cache_remove(&self.servable, hash);
     }
 
     /// `None`: no such image. `Some(false)`: not the owner's, unchanged.
@@ -804,7 +881,8 @@ impl Database {
 
     /// One transaction: the moderator's verdict on the row, then its blobs'
     /// (`withheld_blobs`): `rejected` withholds them whatever else names
-    /// them, any other status releases them. `None` is "no such image".
+    /// them. A restore releases only hashes without a live rejection.
+    /// `None` is "no such image".
     pub async fn update_image_review_status(
         &self,
         id: &str,
@@ -836,16 +914,29 @@ impl Database {
             }
         };
         tx.commit().await?;
-        self.forget_servable(&image_hash);
-        self.forget_servable(&thumbnail_hash);
+
         Ok(Some(verdict))
     }
 
-    /// Every withheld hash, for the boot load of the shared denylist: the
-    /// whole relation, sized by moderation and deletes, read once per
-    /// process.
+    pub(crate) async fn withheld_revision(&self) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM camera_reel.withheld_revision WHERE singleton), 0)")
+            .fetch_one(&self.pool).await
+    }
+
+    /// The retained overlay, loaded only at startup or after a revision change.
     pub async fn withheld_hashes(&self) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar::<_, String>("SELECT hash FROM camera_reel.withheld_blobs ORDER BY hash")
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    /// Current verdict for the hashes touched by one committed local mutation.
+    pub(crate) async fn withheld_among(
+        &self,
+        hashes: &[String],
+    ) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT hash FROM camera_reel.withheld_blobs WHERE hash=ANY($1)")
+            .bind(hashes)
             .fetch_all(&self.pool)
             .await
     }
@@ -911,6 +1002,55 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn verdict_locks_take_the_lower_key_before_waiting_for_the_higher_one() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let hashes: Vec<String> = sqlx::query_scalar(
+            "SELECT hash FROM unnest(ARRAY['image','thumbnail']) AS h(hash) \
+             ORDER BY hashtextextended('camera verdict ' || hash, 0) DESC",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        lock_verdict(&mut blocker, &hashes[..1]).await.unwrap();
+        let mut upload = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *upload)
+            .await
+            .unwrap();
+        let release = async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+            )
+            .bind(pid)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let available: bool = sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended('camera verdict ' || $1, 0))",
+            )
+            .bind(&hashes[1])
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+            assert!(!available, "the upload should already hold the lower key");
+            blocker.rollback().await.unwrap();
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (locked, ()) = tokio::join!(lock_verdict(&mut upload, &hashes), release);
+            locked.unwrap();
+        })
+        .await
+        .unwrap();
+        upload.rollback().await.unwrap();
+    }
 
     #[tokio::test]
     async fn world_lookup_cache_obeys_configured_capacity_after_maintenance() {

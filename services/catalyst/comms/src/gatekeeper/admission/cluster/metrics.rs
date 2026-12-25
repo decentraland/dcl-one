@@ -11,7 +11,7 @@
 use crate::metrics::declarations::*;
 use dcl_metrics::CounterFamily;
 
-const COUNTERS: [CounterFamily<0>; 23] = [
+const COUNTERS: [CounterFamily<0>; 25] = [
     EVENTS_RECEIVED,
     SELECTED_REFUSED,
     CONNECTS_RECEIVED,
@@ -35,6 +35,8 @@ const COUNTERS: [CounterFamily<0>; 23] = [
     FEED_INVALID_SUBJECT,
     WS_UNATTRIBUTED,
     WS_PENDING_EVICTED,
+    STATISTICS_MEMBER_RECORDS_DROPPED,
+    STATISTICS_UPDATES_REFUSED,
 ];
 
 /// Renders every cluster series at 0 so a dashboard and an alert both have a value to compare
@@ -53,7 +55,9 @@ pub fn register_series() {
 }
 
 pub(crate) fn selected_slot_occupancy(slots: usize) {
-    SELECTED_SLOTS.handle([]).set(slots as f64);
+    SELECTED_SLOTS
+        .handle([])
+        .set(crate::casts::usize_f64(slots));
 }
 pub(crate) fn selected_slot_refused() {
     SELECTED_REFUSED.handle([]).increment(1);
@@ -141,8 +145,10 @@ pub(crate) fn cluster_work_cancelled() {
 }
 
 pub(crate) fn cluster_work_depths(running: usize, queued: usize) {
-    WORK_RUNNING.handle([]).set(running as f64);
-    WORK_QUEUED.handle([]).set(queued as f64);
+    WORK_RUNNING
+        .handle([])
+        .set(crate::casts::usize_f64(running));
+    WORK_QUEUED.handle([]).set(crate::casts::usize_f64(queued));
 }
 
 pub(crate) fn cluster_feed_oversized() {
@@ -162,7 +168,9 @@ pub(crate) fn ws_pending_eviction() {
 
 /// `/ws` sockets currently in the handshake, out of `WS_MAX_PENDING_HANDSHAKES`.
 pub(crate) fn ws_pending_handshakes(held: usize) {
-    WS_PENDING_HELD.handle([]).set(held as f64);
+    WS_PENDING_HELD
+        .handle([])
+        .set(crate::casts::usize_f64(held));
 }
 
 /// A `/ws` upgrade the per-client cap cannot attribute; warns on the first

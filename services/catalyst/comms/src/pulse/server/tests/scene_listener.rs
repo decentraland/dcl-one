@@ -1,3 +1,9 @@
+#![allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
 use super::*;
 
 use std::collections::HashSet;
@@ -10,6 +16,18 @@ use crate::pulse::hardening::{
     SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, SCENE_LISTENER_REALM_BUDGET_COST,
 };
 use crate::pulse::interest::{SceneListenerCellMapper, SceneListenerState};
+
+/// What the server has counted as scene-listener messages dropped for lacking access; the series
+/// is absent until the first drop.
+fn forbidden_drops(handle: &dcl_metrics::PrometheusHandle) -> u64 {
+    handle
+        .render()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("pulse_scene_listener_forbidden_messages_dropped_total ")
+        })
+        .map_or(0, |value| value.trim().parse().unwrap())
+}
 
 #[tokio::test]
 async fn listener_connection_cap_moves_only_after_valid_auth_and_aoi() {
@@ -62,6 +80,7 @@ async fn whitelist_never_bypasses_listener_authentication() {
             auth_chain: b"invalid auth".to_vec(),
             aoi: vec![aoi("realm", vec![rect(0, 0, 10, 10)])],
             protocol_features: 0,
+            grant: None,
         },
     ));
     let action = srv.dispatch(1, channel::RELIABLE, &bytes, 0, 0);
@@ -160,7 +179,68 @@ async fn the_environment_allow_list_admits_the_authoritative_host_listener() {
     }
 }
 
-fn rect(min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> ParcelRect {
+#[tokio::test]
+async fn only_the_authoritative_wallet_bypasses_the_parcel_budget_on_handshake_and_update() {
+    let (base, wallet, now) = signed_handshake_request().await;
+    let other = "0x1111111111111111111111111111111111111111";
+    for host in [Some(wallet.as_str()), Some(other), None] {
+        let trusted = host == Some(wallet.as_str());
+        let mut srv = PulseServer::new();
+        srv.max_scene_listener_parcels = 16;
+        crate::pulse::env::apply_scene_listener_env(&mut srv, &|key| match key {
+            "AUTHORITATIVE_SERVER_ADDRESS" => host.map(str::to_owned),
+            "PULSE_SCENE_LISTENER_WALLETS" => Some(wallet.clone()),
+            _ => None,
+        })
+        .unwrap();
+        srv.peers
+            .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+        let wide = || vec![aoi("realm", vec![rect(0, 0, 9, 9)])];
+        let msg = scene_listener_msg(&base, wide(), 0);
+        let action = srv.dispatch(1, channel::RELIABLE, &msg, now, 0);
+        if trusted {
+            assert!(matches!(action, Action::AuthenticatedListener { .. }));
+            let host = Host::bind(HostConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                max_peers: 2,
+                channel_limit: 3,
+            })
+            .await
+            .unwrap();
+            let mut transports = Transports::enet_only(host, 2);
+            srv.apply(&mut transports, 1, action, 0).await.unwrap();
+            assert_eq!(parcels_of(&srv, 1, "realm").len(), 100);
+        } else {
+            expect_handshake_reject(action);
+            let origin = srv.encoder.encode(0, 0);
+            listener(&mut srv, 1, &wallet, "realm", &[origin]);
+        }
+
+        let action = srv.dispatch(1, channel::RELIABLE, &update_msg(wide()), now, 1000);
+        if trusted {
+            assert_eq!(action, Action::Applied);
+            assert_eq!(parcels_of(&srv, 1, "realm").len(), 100);
+            let oversized = update_msg(aoi_past_exempt_frame_ceiling());
+            assert!(matches!(
+                srv.dispatch(1, channel::RELIABLE, &oversized, now, 2000),
+                Action::Reject {
+                    reason: DisconnectReason::InvalidSceneListenerField,
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(
+                action,
+                Action::Reject {
+                    reason: DisconnectReason::InvalidSceneListenerField,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+pub(super) fn rect(min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> ParcelRect {
     ParcelRect {
         min_x,
         min_z,
@@ -204,11 +284,17 @@ fn scene_listener_msg(base: &[u8], aoi: Vec<SceneListenerAoi>, features: u32) ->
             auth_chain,
             aoi,
             protocol_features: features,
+            grant: None,
         },
     ))
 }
 
-fn one_realm_msg(base: &[u8], realm: &str, rects: Vec<ParcelRect>, features: u32) -> Vec<u8> {
+pub(super) fn one_realm_msg(
+    base: &[u8],
+    realm: &str,
+    rects: Vec<ParcelRect>,
+    features: u32,
+) -> Vec<u8> {
     scene_listener_msg(base, vec![aoi(realm, rects)], features)
 }
 
@@ -299,12 +385,14 @@ async fn committed_listener_handshake_is_idempotent_without_changing_aoi() {
 
 #[test]
 fn scene_listener_forbidden_messages_are_dropped_and_counted() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     listener(&mut srv, 7, "0xabc", "realm-a", &[10]);
 
     let forbidden: Vec<Vec<u8>> = vec![
         client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(3)),
+            sample_ms: None,
         })),
         client_msg(client_message::Message::Teleport(teleport_request(
             3, "realm-a",
@@ -353,7 +441,7 @@ fn scene_listener_forbidden_messages_are_dropped_and_counted() {
             Action::Ignore
         );
         expected += 1;
-        assert_eq!(srv.scene_listener_forbidden_drops, expected);
+        assert_eq!(forbidden_drops(&handle), expected);
     }
 
     let resync = client_msg(client_message::Message::Resync(ResyncRequest {
@@ -365,7 +453,8 @@ fn scene_listener_forbidden_messages_are_dropped_and_counted() {
         Action::Applied
     );
     assert_eq!(
-        srv.scene_listener_forbidden_drops, expected,
+        forbidden_drops(&handle),
+        expected,
         "resync is never a forbidden drop"
     );
     assert!(srv.peers[&7].resync_requests.is_some());
@@ -376,13 +465,15 @@ fn scene_listener_forbidden_messages_are_dropped_and_counted() {
         Action::Applied
     );
     assert_eq!(
-        srv.scene_listener_forbidden_drops, expected,
+        forbidden_drops(&handle),
+        expected,
         "the listener's own AoI is the one thing it may change"
     );
 }
 
 #[test]
 fn scene_listener_application_dispatch_keeps_avatar_state_read_only() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     listener(&mut srv, 7, "0xabc", "realm-a", &[10]);
     srv.peers.get_mut(&7).unwrap().features = FEATURE_APPLICATION_RELAY;
@@ -400,12 +491,13 @@ fn scene_listener_application_dispatch_keeps_avatar_state_read_only() {
     );
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(3)),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
         Action::Ignore
     );
-    assert_eq!(srv.scene_listener_forbidden_drops, 1);
+    assert_eq!(forbidden_drops(&handle), 1);
     assert!(srv.is_scene_listener(7));
     assert_eq!(parcels_of(&srv, 7, "realm-a"), &HashSet::from([10]));
 }
@@ -460,10 +552,12 @@ fn scene_listener_application_dispatch_requires_auth_negotiation_and_reliable_ch
 
 #[test]
 fn scene_listener_choke_never_gates_players_or_unknown_peers() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     authed(&mut srv, 8, "0xplayer");
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(3)),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(8, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
@@ -474,7 +568,7 @@ fn scene_listener_choke_never_gates_players_or_unknown_peers() {
         Action::Ignore,
         "unknown peer falls through the normal auth gate, not the choke"
     );
-    assert_eq!(srv.scene_listener_forbidden_drops, 0);
+    assert_eq!(forbidden_drops(&handle), 0);
 }
 
 #[tokio::test]
@@ -491,8 +585,10 @@ async fn scene_listener_handshake_accepts_and_is_never_a_subject() {
             session,
             duplicate_of,
             listener,
+            scope,
             features,
         } => {
+            assert_eq!(scope, None, "an ungranted listener has no pinned scope");
             assert_ne!(
                 session, w,
                 "a delegated chain names its ephemeral as the session"
@@ -733,29 +829,78 @@ async fn scene_listener_handshake_rejects_overlong_realm() {
 }
 
 #[tokio::test]
-async fn scene_listener_handshake_duplicate_wallet_evicts() {
+async fn authoritative_listener_takeover_waives_the_per_realm_charge() {
     let mut srv = PulseServer::new();
     let (base, wallet, now_ms) = signed_handshake_request().await;
+    let checksummed = wallet
+        .parse::<alloy::primitives::Address>()
+        .unwrap()
+        .to_checksum(None);
+    assert_ne!(checksummed, wallet);
+    crate::pulse::env::apply_scene_listener_env(&mut srv, &|key| {
+        (key == "AUTHORITATIVE_SERVER_ADDRESS").then(|| checksummed.clone())
+    })
+    .unwrap();
+    srv.max_scene_listener_parcels = SCENE_LISTENER_REALM_BUDGET_COST + 1;
+    let realms = vec![
+        aoi("realm-a", vec![rect(0, 0, 0, 0)]),
+        aoi("realm-b", vec![rect(1, 1, 1, 1)]),
+    ];
+    assert!(srv.build_listener(&realms, true).is_none());
+    assert!(!srv.enforces_listener_budget(1, Some(&checksummed), false, &realms));
     authed(&mut srv, 3, &wallet);
     srv.peers
         .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
-    let bytes = one_realm_msg(&base, "realm-a", vec![rect(0, 0, 0, 0)], 0);
+    let bytes = scene_listener_msg(&base, realms.clone(), 0);
+    let action = srv.dispatch(1, channel::RELIABLE, &bytes, now_ms, 0);
+    assert!(matches!(&action, Action::AuthenticatedListener {
+        wallet: w, duplicate_of: Some(3), ..
+    } if w == &wallet));
+    let host = Host::bind(HostConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_peers: 4,
+        channel_limit: 3,
+    })
+    .await
+    .unwrap();
+    srv.apply(&mut Transports::enet_only(host, 4), 1, action, 0)
+        .await
+        .unwrap();
+    assert_eq!(srv.identity.wallet_by_peer(3), None);
+    assert_eq!(srv.identity.wallet_by_peer(1), Some(wallet.as_str()));
+    assert_eq!(
+        srv.dispatch(1, channel::RELIABLE, &update_msg(realms), now_ms, 1000),
+        Action::Applied
+    );
+    assert_eq!(
+        srv.peers[&1].scene_listener.as_ref().unwrap().realm_count(),
+        2
+    );
+}
 
-    match srv.dispatch(1, channel::RELIABLE, &bytes, now_ms, 0) {
-        Action::AuthenticatedListener {
-            wallet: w,
-            duplicate_of,
+#[test]
+fn listener_updates_use_the_wallet_bound_to_the_connection() {
+    let mut srv = PulseServer::new();
+    srv.max_scene_listener_parcels = 5;
+    let host = "0x1111111111111111111111111111111111111111";
+    srv.authoritative_listener_wallets.insert(host.into());
+    let origin = srv.encoder.encode(0, 0);
+    listener(
+        &mut srv,
+        1,
+        "0x2222222222222222222222222222222222222222",
+        "realm",
+        &[origin],
+    );
+    srv.identity.set(1, host.into());
+    let update = update_msg(vec![aoi("realm", vec![rect(0, 0, 2, 0)])]);
+    assert!(matches!(
+        srv.dispatch(1, channel::RELIABLE, &update, 0, 1000),
+        Action::Reject {
+            reason: DisconnectReason::InvalidSceneListenerField,
             ..
-        } => {
-            assert_eq!(w, wallet);
-            assert_eq!(
-                duplicate_of,
-                Some(3),
-                "duplicate session across player/listener"
-            );
         }
-        other => panic!("expected AuthenticatedListener, got {other:?}"),
-    }
+    ));
 }
 
 #[tokio::test]
@@ -905,6 +1050,7 @@ fn scene_listener_update_rejects_overlong_realm() {
 
 #[test]
 fn scene_listener_update_from_player_is_dropped_before_the_rate_limiter() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     authed(&mut srv, 8, "0xplayer");
     let update = update_msg(vec![aoi("realm-a", vec![rect(5, 5, 5, 5)])]);
@@ -926,7 +1072,8 @@ fn scene_listener_update_from_player_is_dropped_before_the_rate_limiter() {
         "a client bug, not an attack surface: no disconnect"
     );
     assert_eq!(
-        srv.scene_listener_forbidden_drops, attempts,
+        forbidden_drops(&handle),
+        attempts,
         "counted, in both directions of the role check"
     );
 
@@ -942,6 +1089,7 @@ fn scene_listener_update_from_player_is_dropped_before_the_rate_limiter() {
 
 #[test]
 fn scene_listener_update_from_unauthenticated_peer_is_ignored() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     let origin = srv.encoder.encode(0, 0);
     let mut st = PeerState::new(PeerConnectionState::PendingAuth, 0);
@@ -960,13 +1108,15 @@ fn scene_listener_update_from_unauthenticated_peer_is_ignored() {
     );
     assert_eq!(parcels_of(&srv, 7, "main"), &encoded(&srv, &[(0, 0)]));
     assert_eq!(
-        srv.scene_listener_forbidden_drops, 0,
+        forbidden_drops(&handle),
+        0,
         "pre-auth traffic is the auth gate's business, not the role check's"
     );
 }
 
 #[test]
 fn scene_listener_update_rides_the_discrete_bucket() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     srv.gameplay_limiter = GameplayRateLimiter::new(20, 16, 1, 1);
     let origin = srv.encoder.encode(0, 0);
@@ -1002,7 +1152,8 @@ fn scene_listener_update_rides_the_discrete_bucket() {
         "the throttled update never reached the AoI; the accepted one is still in force"
     );
     assert_eq!(
-        srv.scene_listener_forbidden_drops, 0,
+        forbidden_drops(&handle),
+        0,
         "throttling is not a role violation"
     );
     assert_eq!(
@@ -1237,25 +1388,39 @@ async fn whitelisted_listener_expansion_is_bounded_by_the_world_not_the_nominal_
     }
 }
 
+fn aoi_past_exempt_frame_ceiling() -> Vec<SceneListenerAoi> {
+    let realms = vec![aoi(
+        "a",
+        (100..150)
+            .flat_map(|x| (100..110).map(move |z| rect(x, z, x, z)))
+            .collect(),
+    )];
+    let bytes: usize = realms.iter().map(prost::Message::encoded_len).sum();
+    assert!(bytes > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, "{bytes}");
+    realms
+}
+
 #[tokio::test]
 async fn whitelisted_announcement_past_the_frame_ceiling_is_priced_as_usual() {
-    let many = || {
-        vec![aoi(
-            "a",
-            (100..150)
-                .flat_map(|x| (100..110).map(move |z| rect(x, z, x, z)))
-                .collect(),
-        )]
-    };
-    let bytes: usize = many().iter().map(prost::Message::encoded_len).sum();
-    assert!(bytes > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, "{bytes}");
+    let realms = aoi_past_exempt_frame_ceiling();
+    expect_handshake_reject(handshake_from(16, "10.0.0.7", Some("10.0.0.7"), realms.clone()).await);
+    let (base, wallet, now) = signed_handshake_request().await;
+    let mut srv = PulseServer::new();
+    srv.max_scene_listener_parcels = 16;
+    crate::pulse::env::apply_scene_listener_env(&mut srv, &|key| {
+        (key == "AUTHORITATIVE_SERVER_ADDRESS").then(|| wallet.clone())
+    })
+    .unwrap();
+    srv.peers
+        .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    let msg = scene_listener_msg(&base, realms.clone(), 0);
+    expect_handshake_reject(srv.dispatch(1, channel::RELIABLE, &msg, now, 0));
 
-    expect_handshake_reject(handshake_from(16, "10.0.0.7", Some("10.0.0.7"), many()).await);
     match handshake_from(
         SCENE_LISTENER_REALM_BUDGET_COST + 500,
         "10.0.0.7",
         Some("10.0.0.7"),
-        many(),
+        realms,
     )
     .await
     {

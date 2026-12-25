@@ -2,14 +2,10 @@
 //! the operator overlays `explore::api` keeps over its mirrors, edited as
 //! module calls.
 //!
-//! - Points of interest: the old places service kept a POI table the
-//!   `dcl-lists` `/pois` route served; v2 serves that list from the mirror
-//!   plus `explore_api.lists_local` (`explore::api::lists`), so a POI create
-//!   or enable adds the parcel (`present = true`), a disable or delete hides it
-//!   (`present = false`), and the served set is the module's own
-//!   `lists::values`. A POI is its parcel (`x,y`): the wire carries nothing
-//!   else, so the old row's title, description and entity id have nowhere to
-//!   be served and are not kept.
+//! - Points of interest: `lists::values` serves stored parcels and applies the
+//!   overrides in `explore_api.lists_local`. Creating or enabling a POI adds
+//!   the parcel and disabling or deleting it hides the parcel. The public
+//!   response contains the parcel coordinate (`x,y`).
 //! - Feature flags: a toggle is an operator override in
 //!   `explore_api.feature_flags_local` (`feature_flags::set_local_flag`) that
 //!   every mirror pass re-applies; `flags-clear` drops it so the upstream value
@@ -18,8 +14,9 @@
 //! - The blocklist: the old explorer-api's blocklist was the served
 //!   `denylist.json`; here the mirrored denylist plus
 //!   `explore_api.denylist_users_local` (`denylist::set_local`): add puts a
-//!   wallet on it, remove hides it (mirrored or local), reload rebuilds the
-//!   served snapshot.
+//!   wallet on it, remove undoes an entry only the operator made or exempts any
+//!   other wallet (the answer's and the audit row's `entry` tell which), reload
+//!   rebuilds the served snapshot.
 //!
 //! - Place reports (`places/{reports,report-resolve}`): the reports page and
 //!   the settling of one report (`explore::places::reports`), the calls the
@@ -27,7 +24,10 @@
 //! - Place and world moderation (`places/{place-disable,place-highlight,
 //!   place-rating,world-highlight,world-rating}`): the decision recorded in
 //!   `explore.place_moderation` and projected onto the row
-//!   (`explore::places::moderation`), which the places mirror re-applies.
+//!   (`explore::places::moderation`), which the places mirror re-applies. A
+//!   highlight's optional `highlighted_image` (a URL, `null` or
+//!   `clear_highlighted_image: true` to clear) follows the admin route's rule
+//!   and lands in the same transaction.
 //! - Event moderation and creation (`events/{moderate,create}`): the old admin
 //!   patch rules, and the old admin create (pending approval, created by
 //!   `admin`), each with its `events_local` audit
@@ -194,7 +194,7 @@ pub async fn poi_update(
     .await
 }
 
-/// `POST /admin/api/places/poi-delete` `{position}`: hidden, mirrored or not.
+/// Hides a parcel with `POST /admin/api/places/poi-delete` and `{position}`.
 pub async fn poi_delete(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -362,15 +362,18 @@ async fn set_blocked(
     if let Some(refused) = ops_refused(state.settings.writes_enabled) {
         return refused;
     }
-    let answer = match async {
-        let before = api.denylist.contains(&wallet);
-        denylist::set_local(&api.pool, &wallet, present).await?;
-        api.denylist.reload(&api.pool).await?;
-        Ok::<_, sqlx::Error>(before)
-    }
-    .await
-    {
-        Ok(before) => {
+    let before = api.denylist.contains(&wallet);
+    let mut detail = json!({ "wallet": wallet });
+    let stored = match denylist::set_local(&api.pool, &wallet, present).await {
+        Ok(entry) => {
+            // Audited also when the reload fails: the entry is stored.
+            detail["entry"] = json!(entry);
+            api.denylist.reload(&api.pool).await.map(|()| entry)
+        }
+        Err(e) => Err(e),
+    };
+    let answer = match stored {
+        Ok(entry) => {
             let count = api.denylist.list().users.len();
             let changed = before != present;
             let mut answer = serde_json::Map::new();
@@ -380,16 +383,24 @@ async fn set_blocked(
                 if present { "added" } else { "removed" }.into(),
                 json!(changed),
             );
+            answer.insert("entry".into(), json!(entry));
             answer.insert("count".into(), json!(count));
             Json(Value::Object(answer)).into_response()
         }
-        Err(e) => internal(e),
+        // The entry is named here too: a retry of a stored removal stores another one.
+        Err(e) => {
+            let mut answer = json!({ "error": e.to_string() });
+            if let Some(entry) = detail.get("entry") {
+                answer["entry"] = entry.clone();
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(answer)).into_response()
+        }
     };
     finish(
         state,
         Call::new(session, DOMAIN, action)
             .target(wallet.clone())
-            .detail(json!({ "wallet": wallet })),
+            .detail(detail),
         answer,
     )
     .await
@@ -456,6 +467,10 @@ fn row_id(body: &Value, key: &str, what: &str) -> Result<String, Response> {
     super::console::segment_field(body, key, what)
 }
 
+/// A place or world decision and, with a highlight, the image the body set
+/// (`Some(Some(url))`) or cleared (`Some(None)`).
+type PlaceDecision = (Decision, Option<Option<String>>);
+
 /// One place or world decision: the overlay and its projection, then the row
 /// as the read routes serve it (the disable keeps the old `{id, disabled}`).
 async fn moderate_place(
@@ -463,7 +478,7 @@ async fn moderate_place(
     session: &AdminSession,
     action: &'static str,
     key: &str,
-    decision: Result<Decision, Response>,
+    decision: Result<PlaceDecision, Response>,
     body: &Value,
 ) -> Response {
     let world = key == "world_id";
@@ -471,7 +486,7 @@ async fn moderate_place(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let decision = match decision {
+    let (decision, image) = match decision {
         Ok(d) => d,
         Err(resp) => return resp,
     };
@@ -484,27 +499,37 @@ async fn moderate_place(
     } else {
         Target::Place(&id)
     };
-    let answer =
-        match place_moderation::apply(&explore.pool, target.clone(), &decision, session.address())
-            .await
-        {
-            Ok(None) => crate::shared::errors::ApiError::not_found(format!(
-                "Not found {} \"{id}\"",
-                if world { "world" } else { "place" }
-            ))
-            .into_response(),
-            Ok(Some(row)) => match &decision {
-                Decision::Disabled { disabled, .. } => {
-                    Json(json!({ "ok": true, "data": { "id": row, "disabled": disabled } }))
-                        .into_response()
-                }
-                _ => match place_moderation::answer(&explore.places, &target, &row).await {
-                    Ok(place) => Json(json!({ "ok": true, "data": place })).into_response(),
-                    Err(e) => e.into_response(),
-                },
+    let ctx = place_moderation::Context {
+        highlighted_image: image.as_ref().map(Option::as_deref),
+        ..Default::default()
+    };
+    let answer = match place_moderation::apply_with(
+        &explore.pool,
+        target.clone(),
+        &decision,
+        session.address(),
+        ctx,
+    )
+    .await
+    .map(|applied| applied.map(|a| a.id))
+    {
+        Ok(None) => crate::shared::errors::ApiError::not_found(format!(
+            "Not found {} \"{id}\"",
+            if world { "world" } else { "place" }
+        ))
+        .into_response(),
+        Ok(Some(row)) => match &decision {
+            Decision::Disabled { disabled, .. } => {
+                Json(json!({ "ok": true, "data": { "id": row, "disabled": disabled } }))
+                    .into_response()
+            }
+            _ => match place_moderation::answer(&explore, &target, &row).await {
+                Ok(place) => Json(json!({ "ok": true, "data": place })).into_response(),
+                Err(e) => e.into_response(),
             },
-            Err(e) => e.into_response(),
-        };
+        },
+        Err(e) => e.into_response(),
+    };
     let detail = super::console::body_without(body, &[]).unwrap_or_else(|| json!({}));
     finish(
         state,
@@ -521,15 +546,39 @@ fn rating(body: &Value) -> Result<Decision, Response> {
     Decision::rating(&raw).map_err(IntoResponse::into_response)
 }
 
-fn highlighted(body: &Value) -> Result<Decision, Response> {
-    bool_field(body, "highlighted")
-        .map(Decision::Highlighted)
-        .ok_or_else(|| {
-            crate::shared::errors::ApiError::bad_request(
-                "Invalid highlight body. Expected { highlighted: boolean }.",
-            )
-            .into_response()
-        })
+/// `{ highlighted, highlighted_image?, clear_highlighted_image? }`: the image
+/// under the admin route's rule (`validate::HIGHLIGHTED_IMAGE_FIELD`), `null`
+/// to clear it. The console form leaves a blank field out of the body, so it
+/// clears with `clear_highlighted_image: true` instead, which refuses an
+/// image beside it.
+fn highlighted(body: &Value) -> Result<PlaceDecision, Response> {
+    let refused = || {
+        crate::shared::errors::ApiError::bad_request(
+            "Invalid highlight body. Expected { highlighted: boolean, highlighted_image?: string | null, \
+             clear_highlighted_image?: boolean } with highlighted_image an https:// URL or a root-relative \
+             path of printable ASCII, at most 2048 characters, and no image beside a clear.",
+        )
+        .into_response()
+    };
+    let highlighted = bool_field(body, "highlighted").ok_or_else(refused)?;
+    if !crate::explore::validate::errors(&crate::explore::validate::HIGHLIGHTED_IMAGE_FIELD, body)
+        .is_empty()
+    {
+        return Err(refused());
+    }
+    let clear = match body.get("clear_highlighted_image") {
+        None => false,
+        Some(_) => bool_field(body, "clear_highlighted_image").ok_or_else(refused)?,
+    };
+    let image = body
+        .get("highlighted_image")
+        .map(|v| v.as_str().map(str::to_string));
+    let image = match (clear, image) {
+        (false, image) => image,
+        (true, None | Some(None)) => Some(None),
+        (true, Some(Some(_))) => return Err(refused()),
+    };
+    Ok((Decision::Highlighted(highlighted), image))
 }
 
 /// `POST /admin/api/places/place-disable` `{place_id, disabled?, reason?}`
@@ -539,10 +588,13 @@ pub async fn place_disable(
     State(state): State<SharedState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let decision = Ok(Decision::Disabled {
-        disabled: bool_field(&body, "disabled").unwrap_or(true),
-        reason: str_field(&body, "reason").filter(|r| !r.trim().is_empty()),
-    });
+    let decision = Ok((
+        Decision::Disabled {
+            disabled: bool_field(&body, "disabled").unwrap_or(true),
+            reason: str_field(&body, "reason").filter(|r| !r.trim().is_empty()),
+        },
+        None,
+    ));
     moderate_place(
         &state,
         &session,
@@ -621,7 +673,8 @@ pub async fn places_report_resolve(
     .await
 }
 
-/// `POST /admin/api/places/place-highlight` `{place_id, highlighted}`.
+/// `POST /admin/api/places/place-highlight` `{place_id, highlighted,
+/// highlighted_image?, clear_highlighted_image?}`.
 pub async fn place_highlight(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -645,7 +698,7 @@ pub async fn place_rating(
     State(state): State<SharedState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let decision = rating(&body);
+    let decision = rating(&body).map(|d| (d, None));
     moderate_place(
         &state,
         &session,
@@ -657,8 +710,9 @@ pub async fn place_rating(
     .await
 }
 
-/// `POST /admin/api/places/world-highlight` `{world_id, highlighted}` (the
-/// catalogue id or the world name).
+/// `POST /admin/api/places/world-highlight` `{world_id, highlighted,
+/// highlighted_image?, clear_highlighted_image?}` (the catalogue id or the
+/// world name).
 pub async fn world_highlight(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -682,7 +736,7 @@ pub async fn world_rating(
     State(state): State<SharedState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let decision = rating(&body);
+    let decision = rating(&body).map(|d| (d, None));
     moderate_place(
         &state,
         &session,

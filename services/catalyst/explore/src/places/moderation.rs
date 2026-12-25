@@ -15,6 +15,18 @@
 //! projected columns through `place_indexed`, the partial like-score
 //! indexes' `disabled IS FALSE` included).
 //!
+//! A highlight may carry the row's `highlighted_image` ([`Context`]): set to
+//! a URL or cleared to `null`, it is a key of the `explore.place_ranking`
+//! overlay (`places::ranking`), which the mirror and derive passes re-apply
+//! as `raw || overlay`. It is written in the highlight's transaction and
+//! only where the highlight lands.
+//!
+//! A decision on a World scene and a deployment of its World run one after the
+//! other. One on a retired scene is refused with a 409 while others stand on
+//! its parcels, and otherwise recorded: the next scene there takes the last
+//! decision, and an enable counts at the latest from the scene's retirement
+//! (`places::scene_identity`).
+//!
 //! Three rules are the old routes' (places e660fbc2):
 //! - a disable persists `disabled_at`, `disabled_reason` and `updated_at`
 //!   into `raw` as `updateDisabled` did (`Place/model.ts:727-742`), with no
@@ -27,9 +39,10 @@
 //!   predicate (`World/model.ts` `upsertWorld`, `updateHighlighted`);
 //! - every rating decision appends an `explore.place_content_ratings` row
 //!   (`updateRating.ts:60-68`, `updateWorldRating.ts:71-79`), written
-//!   whether or not the row took it, and a disable or a rating upgrade
-//!   captures a webhook notice (`Slack/utils.ts:103-140`, `:226-266`) on
-//!   the `places` channel of the moderation outbox
+//!   whether or not the row took it (`places::scene_identity` copies it with
+//!   the rating it carries to another identity), and a disable or a rating
+//!   upgrade captures a webhook notice (`Slack/utils.ts:103-140`,
+//!   `:226-266`) on the `places` channel of the moderation outbox
 //!   (`crate::moderation_hooks`), which delivers it.
 //!
 //! The pending rating has two spellings upstream: the route schema's `PR`
@@ -41,11 +54,12 @@
 
 use chrono::{DateTime, SubsecRound, Utc};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::rows::PlaceRow;
 use crate::moderation_hooks::{Channel, enqueue};
+use crate::shared::casts::len_i32;
 use crate::shared::errors::ApiError;
 
 /// The stored content-rating codes (gatsby `SceneContentRating`): `RP` is pending.
@@ -134,6 +148,11 @@ pub struct Context<'a> {
     /// `Some(places site base URL)`: capture a webhook notice for a disable
     /// or a rating upgrade, linking into that site; `None` captures none.
     pub notify: Option<&'a str>,
+    /// With a highlight: `Some(Some(url))` sets the row's `highlighted_image`,
+    /// `Some(None)` clears it, `None` leaves it. It is a `place_ranking`
+    /// overlay key, written in the decision's transaction and only where the
+    /// highlight lands.
+    pub highlighted_image: Option<Option<&'a str>>,
 }
 
 /// What [`apply_with`] did.
@@ -165,10 +184,11 @@ pub(super) struct Resolved {
 const RESOLVE_COLUMNS: &str = "id, world, disabled, raw->>'disabled_reason' AS disabled_reason, \
      title, base_position, world_name, content_rating, true AS active";
 
-/// A world-scene place as a world-backed row, disabled by its own overlay.
+/// A world-scene place as a world-backed row, disabled by its own overlay; its
+/// title cut to $2 characters ([`super::derive::MAX_TITLE_CHARS`]).
 const WORLD_SCENE_RESOLVE: &str = "SELECT p.identity::text AS id, true AS world, \
      COALESCE(m.disabled, false) AS disabled, m.reason AS disabled_reason, \
-     COALESCE(NULLIF(btrim(s.entity #>> '{metadata,display,title}'), ''), w.title) AS title, \
+     left(COALESCE(NULLIF(btrim(s.entity #>> '{metadata,display,title}'), ''), w.title), $2) AS title, \
      COALESCE(s.entity #>> '{metadata,scene,base}', p.parcels[1]) AS base_position, \
      p.world_name, COALESCE(m.content_rating, wm.content_rating, w.content_rating) AS content_rating, \
      p.active FROM explore.world_scene_place p \
@@ -184,7 +204,7 @@ const WORLD_SCENE_RESOLVE: &str = "SELECT p.identity::text AS id, true AS world,
 /// world catalogue row by id or folded name (`World/model.ts:333` reads the
 /// worlds table alone, so a world known only through its scenes is a miss).
 pub(super) async fn resolve(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     target: &Target<'_>,
 ) -> Result<Option<Resolved>, ApiError> {
     let row = match target {
@@ -192,7 +212,8 @@ pub(super) async fn resolve(
             if let Ok(identity) = Uuid::parse_str(id) {
                 let scene = sqlx::query_as(WORLD_SCENE_RESOLVE)
                     .bind(identity)
-                    .fetch_optional(pool)
+                    .bind(len_i32(super::derive::MAX_TITLE_CHARS))
+                    .fetch_optional(&mut *conn)
                     .await?;
                 if scene.is_some() {
                     return Ok(scene);
@@ -202,7 +223,7 @@ pub(super) async fn resolve(
                 "SELECT {RESOLVE_COLUMNS} FROM explore.place_indexed WHERE id = $1 LIMIT 1"
             )))
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?
         }
         Target::World(id) => {
@@ -210,11 +231,54 @@ pub(super) async fn resolve(
                 "SELECT {RESOLVE_COLUMNS} FROM explore.place_indexed WHERE world IS TRUE AND id = lower(world_name) AND id = lower($1) LIMIT 1"
             )))
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?
         }
     };
     Ok(row)
+}
+
+/// Locks the World of the scene `id`, then the scene, in the order the World's
+/// deployments take them: a decision and a deployment run one after the other.
+/// A World without a row is locked last, by name.
+async fn lock_world_scene(conn: &mut PgConnection, id: &str) -> Result<(), ApiError> {
+    let mut unlocked: Option<String> = None;
+    if let Ok(identity) = Uuid::parse_str(id) {
+        let world: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT p.world_name, w.name FROM explore.world_scene_place p \
+             LEFT JOIN LATERAL (SELECT name FROM worlds.worlds WHERE name = p.world_name FOR SHARE) w ON true \
+             WHERE p.identity = $1",
+        )
+        .bind(identity)
+        .fetch_optional(&mut *conn)
+        .await?;
+        unlocked = world.and_then(|(world, row)| row.is_none().then_some(world));
+    }
+    super::ranking::lock_world_scenes(conn, &[id.to_owned()]).await?;
+    if let Some(world) = unlocked {
+        super::scene_identity::lock_carry(conn, &world).await?;
+    }
+    Ok(())
+}
+
+/// A 409 naming the scenes that stand on the parcels of the retired scene `id`.
+/// With none there its decision is the next one's (`places::scene_identity`).
+async fn refuse_replaced(conn: &mut PgConnection, id: &str) -> Result<(), ApiError> {
+    let current: Vec<String> = sqlx::query_scalar(
+        "SELECT c.identity::text FROM explore.world_scene_place r JOIN explore.world_scene_place c \
+           ON c.world_name = r.world_name AND c.active AND c.parcels && r.parcels \
+         WHERE r.identity = $1::uuid ORDER BY c.identity",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    if current.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::conflict(format!(
+        "The scene {id} was replaced by {}; decide on the current scene",
+        current.join(", ")
+    )))
 }
 
 /// The overlay upsert: only the decided field moves, the others keep their
@@ -244,7 +308,8 @@ fn disable_raw_patch(disabled: bool, reason: Option<&str>, at: DateTime<Utc>) ->
 }
 
 /// Records `decision` for `target` as `actor` and projects it onto the row.
-/// `Ok(None)` when no catalogue row matches (the old routes' 404).
+/// `Ok(None)` when no catalogue row matches (the old routes' 404); a scene
+/// replaced by another one is refused ([`refuse_replaced`]).
 pub async fn apply(
     pool: &PgPool,
     target: Target<'_>,
@@ -267,9 +332,16 @@ pub async fn apply_with(
     actor: &str,
     ctx: Context<'_>,
 ) -> Result<Option<Applied>, ApiError> {
-    let Some(row) = resolve(pool, &target).await? else {
+    let mut tx = pool.begin().await?;
+    if let Target::Place(id) = &target {
+        lock_world_scene(&mut tx, id).await?;
+    }
+    let Some(row) = resolve(&mut tx, &target).await? else {
         return Ok(None);
     };
+    if !row.active {
+        refuse_replaced(&mut tx, &row.id).await?;
+    }
     let id = row.id.clone();
     let at = Utc::now().trunc_subsecs(3);
     // `updatePlace` (`Place/model.ts:928-935`): a genesis place takes a
@@ -287,8 +359,6 @@ pub async fn apply_with(
         Decision::Highlighted(h) => (None, Some(*h), None, None),
         Decision::Rating(r) => (None, None, Some(r.clone()), None),
     };
-    let mut tx = pool.begin().await?;
-    super::ranking::lock_world_scenes(&mut tx, std::slice::from_ref(&id)).await?;
     if written {
         sqlx::query(OVERLAY)
             .bind(&id)
@@ -319,6 +389,14 @@ pub async fn apply_with(
                 .execute(&mut *tx)
                 .await?;
         }
+        if let (Decision::Highlighted(_), Some(image)) = (decision, ctx.highlighted_image) {
+            super::ranking::write_overlays(
+                &mut tx,
+                &[(id.clone(), json!({ "highlighted_image": image }))],
+                actor,
+            )
+            .await?;
+        }
     }
     if let Decision::Rating(r) = decision {
         // `PlaceContentRatingModel.create` beside the update, whatever the
@@ -339,6 +417,7 @@ pub async fn apply_with(
         .await?;
     }
     // A retired world-scene identity takes the decision without a notice.
+    let mut queued = false;
     if let Some(base) = ctx.notify.filter(|_| row.active) {
         let notice = match decision {
             // `notifyDisablePlaces` on a disable (`updateDisabled.ts:69-71`).
@@ -359,9 +438,13 @@ pub async fn apply_with(
         };
         if let Some((kind, message)) = notice {
             capture(&mut tx, &id, kind, &message).await?;
+            queued = true;
         }
     }
     tx.commit().await?;
+    if queued {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     tracing::info!(place = %id, field = decision.label(), actor, written, "place moderation recorded");
     Ok(Some(Applied { id, at, written }))
 }
@@ -375,7 +458,7 @@ fn where_label(row: &Resolved) -> &str {
 }
 
 /// Slack mrkdwn's three reserved characters, for the fixed line that carries a link.
-fn mrkdwn_escape(s: &str) -> String {
+pub(super) fn mrkdwn_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -438,19 +521,25 @@ async fn capture(
     enqueue(tx, Channel::Places, place_id, kind, message, None).await
 }
 
-/// The row as the read routes serve it after the decision.
+/// The row as the read routes serve it after the decision, its headcount
+/// included.
 pub async fn answer(
-    places: &super::PlacesComponent,
+    state: &crate::ExploreState,
     target: &Target<'_>,
     id: &str,
 ) -> Result<Option<PlaceRow>, ApiError> {
-    match target {
-        Target::Place(_) => places.find_by_id_for(id, None).await,
-        Target::World(_) => Ok(places
+    let mut row = match target {
+        Target::Place(_) => state.places.find_by_id_for(id, None).await?,
+        Target::World(_) => state
+            .places
             .find_world_by_id_for(id, None)
             .await?
-            .filter(PlaceRow::is_world_catalogue_row)),
+            .filter(PlaceRow::is_world_catalogue_row),
+    };
+    if let Some(row) = row.as_mut() {
+        super::live::fill_user_counts_or_null(std::slice::from_mut(row), &state.live.headcount());
     }
+    Ok(row)
 }
 
 /// The override in force for `id`, as the mirror re-applies it (for the
@@ -470,6 +559,265 @@ pub async fn overlay(pool: &PgPool, id: &str) -> Result<Option<Value>, ApiError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The notice of a World scene keeps to the title limit of the rows.
+    #[tokio::test]
+    async fn a_world_scenes_title_is_cut_as_its_row_is() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let id = Uuid::new_v4();
+        let world = format!("title-{}.dcl.eth", id.simple());
+        sqlx::query(
+            "WITH w AS (INSERT INTO worlds.worlds (name) VALUES ($1)), \
+             s AS (INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+                   VALUES ($1, 'scene', '[]', $2, '0xaa', ARRAY['1,1'], 1)) \
+             INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id) \
+             VALUES ($1, $3, ARRAY['1,1'], 'scene')",
+        )
+        .bind(&world)
+        .bind(json!({"metadata": {"scene": {"base": "1,1"}, "display": {"title": "é".repeat(600)}}}))
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let row = (resolve(
+            &mut pool.acquire().await.unwrap(),
+            &Target::Place(&id.to_string()),
+        )
+        .await)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.title.unwrap(),
+            "é".repeat(super::super::derive::MAX_TITLE_CHARS)
+        );
+    }
+
+    use super::super::scene_identity::{assign, retire_orphans};
+
+    async fn stand(conn: &mut PgConnection, entity: &str, parcels: &[&str]) -> String {
+        let parcels: Vec<String> = parcels.iter().map(|p| p.to_string()).collect();
+        let id = assign(conn, "turns.dcl.eth", entity, &parcels).await;
+        id.unwrap().unwrap().to_string()
+    }
+
+    /// A deployment's transaction, holding the World's row as each one does.
+    async fn deployment(pool: &PgPool) -> Transaction<'static, Postgres> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT name FROM worlds.worlds WHERE name = 'turns.dcl.eth' FOR UPDATE")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    }
+
+    async fn until_one_waits(pool: &PgPool, what: &str) {
+        let waits = async {
+            while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .fetch_one(pool)
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        (tokio::time::timeout(std::time::Duration::from_secs(10), waits).await).expect(what);
+    }
+
+    /// A decision waits for a deployment of the scene's World, one that replaces
+    /// the scene as well as one onto the parcels of a scene undeployed before,
+    /// and is then refused with the id of the scene that stands there. It leaves
+    /// no overlay, no rating row and no notice.
+    #[tokio::test]
+    async fn a_decision_waits_for_the_deployment_that_replaces_its_scene() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('turns.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let disable = Decision::Disabled {
+            disabled: true,
+            reason: Some("moderation".into()),
+        };
+        let decisions = [
+            disable,
+            Decision::Rating("R".into()),
+            Decision::Highlighted(true),
+        ];
+        // Whether the scenes are undeployed before, and the new footprint: it
+        // replaces two scenes, is new on one's parcel, or grows onto it.
+        let deployments = [
+            ("replaced", false, &["0,0", "0,1"][..]),
+            ("new", true, &["0,0"]),
+            ("grown", true, &["9,9", "0,0"]),
+        ];
+        for (case, undeployed, footprint) in deployments {
+            for decision in &decisions {
+                let mut conn = pool.acquire().await.unwrap();
+                sqlx::query("DELETE FROM explore.world_scene_place")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                let id = stand(&mut conn, "e1", &["0,0"]).await;
+                stand(&mut conn, "e2", &["0,1"]).await;
+                if undeployed {
+                    let world = ["turns.dcl.eth".to_owned()];
+                    retire_orphans(&mut conn, &world).await.unwrap();
+                }
+                stand(&mut conn, "e3", &["9,9"]).await;
+                drop(conn);
+
+                let mut tx = deployment(&pool).await;
+                let current = stand(&mut tx, "e4", footprint).await;
+                let deciding = tokio::spawn({
+                    let (pool, id, decision) = (pool.clone(), id.clone(), decision.clone());
+                    async move {
+                        let ctx = Context {
+                            notify: Some("https://places.example.org"),
+                            ..Default::default()
+                        };
+                        apply_with(&pool, Target::Place(&id), &decision, "operator", ctx).await
+                    }
+                });
+                until_one_waits(&pool, "the decision waits for the deployment").await;
+                tx.commit().await.unwrap();
+                let refused = deciding.await.unwrap();
+                assert!(
+                    matches!(&refused, Err(ApiError::Http { status: 409, message }) if message.contains(&current)),
+                    "{case}, {decision:?}: {refused:?}"
+                );
+                let left: i64 = sqlx::query_scalar(
+                    "SELECT (SELECT count(*) FROM explore.place_moderation) + (SELECT count(*) FROM explore.place_content_ratings) \
+                       + (SELECT count(*) FROM explore.moderation_hooks)",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(left, 0, "{case}, {decision:?}");
+            }
+        }
+    }
+
+    /// The same for a World whose row is gone: a decision on its retired scene
+    /// and the deployment that creates the World again wait for each other.
+    #[tokio::test]
+    async fn a_decision_and_the_deployment_of_a_removed_world_wait_for_each_other() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let disable = Decision::Disabled {
+            disabled: true,
+            reason: Some("moderation".into()),
+        };
+        let world = ["turns.dcl.eth".to_owned()];
+        let created = async || {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('turns.dcl.eth')")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let id = stand(&mut conn, "e1", &["0,0"]).await;
+        retire_orphans(&mut conn, &world).await.unwrap();
+        drop(conn);
+
+        // The deployment first: the decision is refused.
+        let mut tx = created().await;
+        let current = stand(&mut tx, "e2", &["0,0"]).await;
+        let deciding = tokio::spawn({
+            let (pool, id, disable) = (pool.clone(), id.clone(), disable.clone());
+            async move { apply(&pool, Target::Place(&id), &disable, "operator").await }
+        });
+        until_one_waits(&pool, "the decision waits for the deployment").await;
+        tx.commit().await.unwrap();
+        let refused = deciding.await.unwrap();
+        assert!(
+            matches!(&refused, Err(ApiError::Http { status: 409, message }) if message.contains(&current)),
+            "{refused:?}"
+        );
+
+        // The decision first: the deployment takes it.
+        let mut conn = pool.acquire().await.unwrap();
+        retire_orphans(&mut conn, &world).await.unwrap();
+        sqlx::query("DELETE FROM worlds.worlds")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+        let mut held = pool.begin().await.unwrap();
+        lock_world_scene(&mut held, &id).await.unwrap();
+        let mut tx = created().await;
+        let deploying = tokio::spawn(async move {
+            let id = stand(&mut tx, "e3", &["0,0"]).await;
+            tx.commit().await.unwrap();
+            id
+        });
+        until_one_waits(&pool, "the deployment waits for the decision").await;
+        sqlx::query("INSERT INTO explore.place_moderation (place_id, disabled, set_by, updated_at, disabled_at) VALUES ($1, true, 'operator', now(), now())")
+            .bind(&id)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+        let next = deploying.await.unwrap();
+        let overlay = overlay(&pool, &next).await.unwrap().unwrap();
+        assert_eq!(overlay["disabled"], json!(true));
+    }
+
+    /// A decision on an undeployed scene is taken while no scene stands on its
+    /// parcels, and a deployment onto them waits for it: the new identity has it.
+    #[tokio::test]
+    async fn a_deployment_waits_for_a_decision_on_the_scene_it_follows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('turns.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let id = stand(&mut conn, "e1", &["0,0"]).await;
+        let world = ["turns.dcl.eth".to_owned()];
+        retire_orphans(&mut conn, &world).await.unwrap();
+        stand(&mut conn, "e2", &["9,9"]).await;
+        drop(conn);
+        let target = Target::Place(&id);
+        let rated = apply(&pool, target, &Decision::Rating("R".into()), "operator").await;
+        assert_eq!(rated.unwrap(), Some(id.clone()));
+
+        // The locks and the write of a disable, held open.
+        let mut held = pool.begin().await.unwrap();
+        lock_world_scene(&mut held, &id).await.unwrap();
+        sqlx::query("UPDATE explore.place_moderation SET disabled = true, disabled_at = updated_at WHERE place_id = $1")
+            .bind(&id)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let deploying = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                let mut tx = deployment(&pool).await;
+                let id = stand(&mut tx, "e3", &["0,0"]).await;
+                tx.commit().await.unwrap();
+                id
+            }
+        });
+        until_one_waits(&pool, "the deployment waits for the decision").await;
+        held.commit().await.unwrap();
+        let current = deploying.await.unwrap();
+        assert_ne!(current, id);
+        let overlay = overlay(&pool, &current).await.unwrap().unwrap();
+        assert_eq!(
+            (&overlay["disabled"], &overlay["content_rating"]),
+            (&json!(true), &json!("R"))
+        );
+    }
 
     #[test]
     fn the_rating_rule_is_the_old_routes_with_both_pending_spellings() {
@@ -690,6 +1038,7 @@ mod tests {
             Context {
                 comment: Some(" reviewed "),
                 notify: None,
+                highlighted_image: None,
             },
         )
         .await
@@ -880,10 +1229,10 @@ mod tests {
         let to = |endpoint: Option<&str>| Endpoints {
             events: None,
             places: endpoint.map(str::to_owned),
+            places_ingestion: None,
         };
         let links = crate::events::hooks::Links {
             base: "https://example.org".into(),
-            jump_in_site_url: "https://decentraland.org/jump".into(),
             asset_base: "https://example.org/events".into(),
             public_base: Some("https://example.org".into()),
         };
@@ -920,6 +1269,7 @@ mod tests {
         let notify = Context {
             comment: None,
             notify: Some("https://decentraland.org/places"),
+            highlighted_image: None,
         };
         // No notice without the webhook, none for a highlight, a re-enable or
         // a rating that is not an upgrade.

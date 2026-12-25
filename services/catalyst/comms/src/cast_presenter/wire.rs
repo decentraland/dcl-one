@@ -1,6 +1,6 @@
 //! What clients parse: the data-channel packet, the bot's participant
 //! metadata and the state broadcasts, as upstream cast-presenter-server
-//! (`decentraland/cast-presenter-server` @ cae78612) writes them.
+//! (`decentraland/cast-presenter-server` @ 96178887) writes them.
 //!
 //! - Packet (`src/adapters/livekit-publisher/comms.ts:1-86`): every message is
 //!   UTF-8 JSON on the `presentation` topic, framed `[3][topic length, u16
@@ -10,20 +10,15 @@
 //!   message on another topic, is dropped.
 //! - Presenters (`comms.ts:35-48`): the room metadata's `presenters` array,
 //!   non-empty strings lowercased; the bot obeys only those identities
-//!   (`component.ts:83-107`), compared lowercased.
-//! - Bot metadata (`component.ts:62` and `208-211`): `{"role":"presentation",
-//!   "presentationId":<id>}` on connect, then that object followed by the
-//!   state's fields after every broadcast.
-//! - State (`src/logic/presentation-manager/component.ts:1432-1448`): `id`,
-//!   `fileName`, `slideCount`, `currentSlide`, `fileType`, `slideVideos`,
-//!   `videoState`, `overlay`, in that order; broadcast as
-//!   `{"type":"presentation:state", ...state}` (`component.ts:320-335`), and
-//!   `{"type":"presentation:stopped","id":<id>}` on stop
-//!   (`component.ts:1405`). Numbers print as `JSON.stringify` prints them.
-//! - Client composition (`component.ts:1450-1476`): after `overlay`, `slide`,
-//!   `presenterIdentity`, and `playingVideoIndex`, `videoPositionMs` and
-//!   `videoPositionAt`. This node plays no video: those three are `null`, and
-//!   `slideVideos` entries carry no `source`.
+//!   after normalizing case.
+//! - Metadata carries the presentation role and ID. See
+//!   `src/logic/presentation-manager/component.ts:265-276` for state updates.
+//! - State and stop packets follow `component.ts:265-276,982,1005-1048`.
+//!   `types.ts:41-59` defines the optional error fields and the position in
+//!   milliseconds with its server timestamp. The local wire order preserves
+//!   `slideVideos` before `videoState`. Upstream adds it with the other v2
+//!   fields. The picture and presenter depend on the public picture host here.
+//!   Numbers print as `JSON.stringify` prints them.
 
 use prost::Message;
 use serde::Serialize;
@@ -49,8 +44,9 @@ fn encode_comms_payload(topic: &str, json: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(3 + topic.len() + json.len());
     out.push(MSG_TYPE_COMMS_DATA);
     // As upstream: the low 16 bits of the length.
-    out.push((topic.len() & 0xff) as u8);
-    out.push(((topic.len() >> 8) & 0xff) as u8);
+    let [low, high, ..] = topic.len().to_le_bytes();
+    out.push(low);
+    out.push(high);
     out.extend_from_slice(topic);
     out.extend_from_slice(json.as_bytes());
     out
@@ -177,7 +173,7 @@ impl FileType {
 }
 
 /// A media link's box on the rendered slide, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Geometry {
     pub x: i64,
     pub y: i64,
@@ -186,10 +182,108 @@ pub struct Geometry {
 }
 
 /// One media link of the current slide (`SlideVideoInfo`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlideVideo {
     pub url: String,
     pub geometry: Geometry,
+}
+
+#[derive(Clone)]
+pub(super) struct ClientVideo {
+    pub url: String,
+    pub drive_id: Option<String>,
+}
+
+fn valid_id(id: &str, range: std::ops::RangeInclusive<usize>) -> bool {
+    range.contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Only canonical links to supported providers are played by clients.
+/// The node can probe provider metadata to schedule the end of playback.
+pub(super) fn client_video(raw: &str) -> Option<ClientVideo> {
+    let mut url = url::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let query = |key: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+    };
+    let mut drive_id = None;
+    let canonical = match url.host_str()? {
+        host @ ("youtube.com" | "www.youtube.com" | "youtu.be") => {
+            let id = if host == "youtu.be" {
+                url.path_segments()?.next()?.to_owned()
+            } else if url.path() == "/watch" {
+                query("v")?
+            } else {
+                let mut parts = url.path_segments()?;
+                if !matches!(parts.next()?, "shorts" | "live" | "embed") {
+                    return None;
+                }
+                let id = parts.next()?;
+                if parts.next().is_some() {
+                    return None;
+                }
+                id.to_owned()
+            };
+            if !valid_id(&id, 11..=11) {
+                return None;
+            }
+            format!("https://www.youtube.com/watch?v={id}")
+        }
+        "drive.google.com" | "drive.usercontent.google.com" | "docs.google.com" => {
+            let id = url
+                .path()
+                .split_once("/file/d/")
+                .and_then(|(_, tail)| tail.split('/').next())
+                .map(str::to_owned)
+                .or_else(|| query("id"))?;
+            if !valid_id(&id, 10..=128) {
+                return None;
+            }
+            let canonical = format!("https://drive.google.com/file/d/{id}/view");
+            drive_id = Some(id);
+            canonical
+        }
+        "player.vimeo.com" => {
+            let id = url
+                .path()
+                .strip_prefix("/external/")?
+                .strip_suffix(".m3u8")?;
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            url.set_scheme("https").ok()?;
+            url.set_fragment(None);
+            url.to_string()
+        }
+        _ => return None,
+    };
+    Some(ClientVideo {
+        url: canonical,
+        drive_id,
+    })
+}
+
+impl Serialize for SlideVideo {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let client = client_video(&self.url);
+        let mut video = serializer.serialize_struct("SlideVideo", 3)?;
+        video.serialize_field("url", client.as_ref().map_or(&self.url, |v| &v.url))?;
+        video.serialize_field("geometry", &self.geometry)?;
+        video.serialize_field("source", if client.is_some() { "client" } else { "stream" })?;
+        video.end()
+    }
 }
 
 /// The camera bubble's size preset.
@@ -263,11 +357,16 @@ pub fn parse_overlay_update(message: &serde_json::Map<String, Value>) -> Option<
     Some(patch)
 }
 
-/// The playback state; phase one never leaves `idle` (no video playback).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Playback state shared by the bot metadata and room data packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum VideoState {
+    #[default]
     Idle,
+    Loading,
+    Playing,
+    Paused,
+    Error,
 }
 
 /// The current slide as a picture clients fetch.
@@ -286,9 +385,6 @@ pub struct Composition {
     pub slide: Slide,
     /// The participant whose camera clients draw over the slide.
     pub presenter_identity: Option<String>,
-    pub playing_video_index: (),
-    pub video_position_ms: (),
-    pub video_position_at: (),
 }
 
 /// `PresentationState` (`types.ts:35-64`).
@@ -306,6 +402,13 @@ pub struct PresentationState {
     /// None with client composition off.
     #[serde(flatten)]
     pub composition: Option<Composition>,
+    pub playing_video_index: Option<usize>,
+    pub video_position_ms: Option<i64>,
+    pub video_position_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_error_code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_error_reason: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -334,9 +437,28 @@ pub fn state_message(state: &PresentationState) -> String {
     .expect("state serializes")
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct VideoError {
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+pub(super) const PLAYBACK_FAILED: VideoError = VideoError {
+    code: "video-playback-failed",
+    message: "Video unavailable",
+};
+pub(super) const UNSUPPORTED_VIDEO: VideoError = VideoError {
+    code: "video-invalid-format",
+    message: "Unsupported video link — use YouTube, Google Drive or a Vimeo .m3u8 link",
+};
+
 /// Upstream's `broadcastError` for a play that failed:
 /// `{"type":"presentation:error","code":"video-playback-failed","message":..,"videoIndex":..}`.
 pub fn video_unavailable_message(video_index: Option<u64>) -> String {
+    video_error_message(video_index, PLAYBACK_FAILED)
+}
+
+pub(super) fn video_error_message(video_index: Option<u64>, error: VideoError) -> String {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Failure {
@@ -348,8 +470,8 @@ pub fn video_unavailable_message(video_index: Option<u64>) -> String {
     serde_json::to_string(&Typed {
         kind: "presentation:error",
         body: &Failure {
-            code: "video-playback-failed",
-            message: "Video playback is not available on this server",
+            code: error.code,
+            message: error.message,
             video_index,
         },
     })
@@ -406,14 +528,12 @@ pub enum Command {
     GetState,
     Stop,
     Overlay(OverlayPatch),
-    /// `presentation:video:play` with its `videoIndex`: this node plays no
-    /// video, and says so with upstream's error event.
+    /// Start a video or resume the paused one.
     VideoPlay(Option<u64>),
     /// `presentation:presenter:claim`: the sender's camera is the presenter's.
     Claim,
-    /// The other `presentation:video:*`: known to upstream, not acted on
-    /// here (no video playback).
-    Unsupported(String),
+    VideoPause,
+    VideoStop,
 }
 
 /// What a presenter's message asks, or `None` when the bot ignores it:
@@ -446,9 +566,8 @@ pub fn parse_command(message: &serde_json::Map<String, Value>) -> Option<Command
             message.get("videoIndex").and_then(Value::as_u64),
         )),
         "presentation:presenter:claim" => Some(Command::Claim),
-        kind @ ("presentation:video:pause" | "presentation:video:stop") => {
-            Some(Command::Unsupported(kind.to_string()))
-        }
+        "presentation:video:pause" => Some(Command::VideoPause),
+        "presentation:video:stop" => Some(Command::VideoStop),
         _ => None,
     }
 }

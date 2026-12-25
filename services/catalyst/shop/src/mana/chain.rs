@@ -7,6 +7,7 @@
 //! (the quote says the fact is unknown); a revert is what the contract
 //! said and is read as such (`ownerOf` of a burned or unminted token).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use alloy_primitives::{Address, B256, Bytes, U256};
@@ -14,7 +15,7 @@ use alloy_sol_types::{SolCall, sol};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::evm::rpc::{Rpc, RpcError, decode_hex, parse_quantity_u64, parse_quantity_u128};
+use crate::evm::rpc::{Reads, Rpc, RpcError, decode_hex, parse_quantity_u64, parse_quantity_u128};
 use crate::evm::signer::ReceiptLog;
 use crate::http::Outbound;
 
@@ -133,7 +134,11 @@ pub async fn verified_reader(
     url: &str,
     expected: u64,
 ) -> Result<Reader, EndpointRefusal> {
-    let reader = Reader::new(http, url);
+    verified(Reader::new(http, url), url, expected).await
+}
+
+/// [`verified_reader`] of a reader already made over `url`.
+pub async fn verified(reader: Reader, url: &str, expected: u64) -> Result<Reader, EndpointRefusal> {
     let known = verified_endpoints().lock().get(url).copied();
     if known == Some(expected) {
         return Ok(reader);
@@ -156,6 +161,13 @@ impl Reader {
     pub fn new(http: Outbound, url: &str) -> Self {
         Self {
             rpc: Rpc::new(http, url, DEFAULT_TIMEOUT),
+        }
+    }
+
+    /// This reader for the reads of one request.
+    pub fn within(self, reads: Arc<Reads>) -> Self {
+        Self {
+            rpc: self.rpc.within(reads),
         }
     }
 

@@ -5,9 +5,7 @@ use clap::Args;
 /// Worlds: the worlds content server mirror and what every world loads.
 #[derive(Args, Clone, Debug)]
 pub struct WorldsContentConfig {
-    // worlds: the worlds content server mirror (scenes and files). The
-    // `WORLDS_CONTENT_MIRROR_*` family names the worlds-content-server
-    // upstream; `WORLDS_MIRROR_UPSTREAM` above is the places API world list.
+    /// Legacy option. Scheduled world content imports are disabled.
     #[arg(long, env = "WORLDS_CONTENT_MIRROR_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_content_mirror_enabled: bool,
 
@@ -46,6 +44,19 @@ pub struct WorldsContentConfig {
     #[arg(long, env = "WORLDS_CONTENT_MIRROR_NAMES", default_value = "")]
     pub worlds_content_mirror_names: String,
 
+    /// Further restrict scheduled scene passes to these comma-separated names.
+    #[arg(
+        long,
+        env = "WORLDS_CONTENT_MIRROR_SCHEDULED_NAMES",
+        default_value = ""
+    )]
+    pub worlds_content_mirror_scheduled_names: String,
+
+    /// Only mirror worlds the source serves and explicitly marks unrestricted.
+    /// Applies to scheduled passes and on-demand world fills.
+    #[arg(long, env = "WORLDS_CONTENT_MIRROR_PUBLIC_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub worlds_content_mirror_public_only: bool,
+
     /// A world read through from WORLDS_CONTENT_MIRROR_SOURCE whose scene was
     /// signed by someone other than the NAME holder is accepted when the
     /// upstream lists the signer on the world's deployment allow-list and names
@@ -74,7 +85,7 @@ pub struct WorldsContentConfig {
 }
 
 /// Worlds: the write surface, world and player storage, the scene host and archipelago.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct WorldsConfig {
     // worlds: the stage-5 worlds bundle (the old catalyrst-worlds write
     // surface, catalyrst-world-storage, catalyrst-scene-state, archipelago's
@@ -90,13 +101,6 @@ pub struct WorldsConfig {
     /// where only personal worlds take owner writes.
     #[arg(long, env = "WORLDS_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_writes_enabled: bool,
-
-    /// A worlds content server base URL every local world publish is sent on
-    /// to, unchanged, at `<url>/entities` once it committed here (the content
-    /// lane's engine and FORWARD_* knobs). Unset forwards nothing. A public
-    /// http(s) origin with no path that is not this node, checked at startup.
-    #[arg(long, env = "WORLDS_FORWARD_UPSTREAM_URL")]
-    pub worlds_forward_upstream_url: Option<String>,
 
     /// Bearer of the worlds `/admin/*` routes and the federation refresh/veto
     /// routes (or CATALYRST_WORLDS_ADMIN_TOKEN_FILE); unset refuses them.
@@ -116,7 +120,7 @@ pub struct WorldsConfig {
     pub worlds_personal_world_max_size_bytes: u64,
 
     /// Parcels a world scene may span unless `worlds.world_limit_overrides` says otherwise.
-    #[arg(long, env = "MAX_PARCELS", default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, env = "MAX_PARCELS", default_value_t = 90_000, value_parser = clap::value_parser!(u32).range(1..))]
     pub max_parcels: u32,
 
     /// Publish and own ENS (`*.eth`) worlds, their holder read on chain over ETH_RPC_URL.
@@ -339,7 +343,8 @@ pub struct WorldsConfig {
     #[arg(long, env = "SCENE_HOST_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub scene_host_enabled: bool,
 
-    /// A local `game.js` served as `localScene` (development).
+    /// A local `game.js` loaded once alongside HTTP startup as `localScene`
+    /// (development). A load error is logged and the server keeps running.
     #[arg(long, env = "SCENE_HOST_LOCAL_SCENE_PATH")]
     pub scene_host_local_scene_path: Option<String>,
 
@@ -464,7 +469,8 @@ pub struct WorldsConfig {
     #[arg(long, env = "SCENE_HOST_AUTOLOAD", default_value_t = true, action = clap::ArgAction::Set)]
     pub scene_host_autoload: bool,
 
-    /// The re-admission and redeploy sweep interval; 0 disables it.
+    /// Seconds between redeploy and idle unload checks. Set to 0 to disable
+    /// these checks. Admission recovery remains active.
     #[arg(long, env = "SCENE_HOST_SWEEP_INTERVAL_SECS", default_value_t = 30)]
     pub scene_host_sweep_interval_secs: u64,
 
@@ -491,7 +497,7 @@ pub struct WorldsConfig {
     #[arg(long, env = "WS_MAX_SOCKETS_PER_IP", default_value_t = 64)]
     pub ws_max_sockets_per_ip: u32,
 
-    /// Connected-wallet ban sweep cadence, ms; overlapping ticks are skipped.
+    /// Recovery delay in ms after a connected-wallet ban check. Changes wake the connector earlier.
     #[arg(
         long,
         env = "BAN_SWEEP_INTERVAL_MS",
@@ -528,9 +534,21 @@ pub struct WorldsConfig {
     #[arg(long, env = "BLOCKED_WORLD_NAMES", default_value = "")]
     pub blocked_world_names: String,
 
-    /// The NATS broker `serve` (comms' one link) and `catalyst pulse` meet on; unset, no island is ever delivered.
+    /// The NATS broker shared by Serve and Pulse. Required by Serve unless standalone mode is enabled.
     #[arg(long, env = "NATS_URL")]
     pub nats_url: Option<String>,
+
+    /// Permit one Serve process to run without a broker. A configured broker still carries fanout.
+    #[arg(
+        long,
+        env = "SERVE_STANDALONE",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false
+    )]
+    pub serve_standalone: bool,
 
     #[arg(
         long,
@@ -546,6 +564,10 @@ pub struct WorldsConfig {
 
     #[arg(long, env = "CLUSTER_DRAIN_TIMEOUT_MS", default_value_t = 5_000)]
     pub cluster_drain_timeout_ms: u64,
+
+    /// Time to tolerate lost broker readiness before yielding the connector lease.
+    #[arg(long, env = "CLUSTER_BROKER_GRACE_MS", default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(3_000..=300_000))]
+    pub cluster_broker_grace_ms: u64,
 
     /// Island JWT lifetime, capped at 60 s (the takeover quarantine waits it out).
     #[arg(long, env = "CLUSTER_ISLAND_TOKEN_TTL_SECONDS", default_value_t = 60)]
@@ -619,7 +641,7 @@ pub fn parse_island_changed_dedup_ms(input: &str) -> Result<f64, String> {
 pub fn parse_ban_sweep_interval_ms(input: &str) -> Result<u64, String> {
     let ms = parse_numeric_prefix(input, "BAN_SWEEP_INTERVAL_MS")?;
     Ok(if (1.0..=2_147_483_647.0).contains(&ms) {
-        ms as u64
+        catalyst_shared::casts::f64_to_u64(ms)
     } else {
         1
     })
@@ -680,6 +702,51 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn scene_parcel_limit_allows_large_worlds_and_remains_configurable() {
+        let config = parse(&["catalyst", "--database-url", "postgres:///test"]).unwrap();
+        assert_eq!(config.worlds.max_parcels, 90_000);
+        for cap in ["4", "100"] {
+            let config = parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres:///test",
+                "--max-parcels",
+                cap,
+            ])
+            .unwrap();
+            assert_eq!(config.worlds.max_parcels, cap.parse::<u32>().unwrap());
+        }
+        assert!(
+            parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres:///test",
+                "--max-parcels",
+                "0",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cluster_broker_grace_has_a_bounded_positive_window() {
+        let with = |value: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///c",
+                "--cluster-broker-grace-ms",
+                value,
+            ])
+        };
+        let defaults = parse(&["x", "--database-url", "postgres:///c"]).unwrap();
+        assert_eq!(defaults.worlds.cluster_broker_grace_ms, 10_000);
+        assert_eq!(with("3000").unwrap().worlds.cluster_broker_grace_ms, 3_000);
+        assert!(with("2999").is_err());
+        assert!(with("300001").is_err());
     }
 
     #[test]
@@ -930,10 +997,6 @@ mod tests {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         let c = cli;
         assert!(!c.worlds.worlds_writes_enabled, "worlds writes are opt-in");
-        assert!(
-            c.worlds.worlds_forward_upstream_url.is_none(),
-            "nothing is forwarded until an operator names an upstream"
-        );
         assert!(c.worlds.catalyrst_worlds_admin_token.is_none());
         assert_eq!(
             (

@@ -3,7 +3,7 @@ use bevy::{
     log::{debug, warn},
     platform::collections::HashMap,
 };
-use dcl_js::storage_address;
+use dcl_js::{storage_address, StorageRoot, SuperUserScene};
 use dcl_types::interface::crdt_context::CrdtContext;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,6 +35,8 @@ const STORAGE_FILE: &str = "data";
 // than a fresh lookup. Only the scene's own file: scene code can reach this runtime's memory and so
 // steer what it does with anything it holds, so it holds nothing wider.
 //
+// <scene> is the scene's hash. The super-user scene's is its storage root when that names a folder:
+// its realm's name, which a new build of the scene keeps.
 // The file sits alone in a directory of its own (STORAGE_DIR/<scene>/<player>/STORAGE_FILE): what a
 // file handle can reach is bounded by its directory, not by the one file.
 //
@@ -141,7 +143,11 @@ pub async fn init(state: &WorkerContext) {
     let (scene_urn, is_server) = {
         let state = state.state.borrow();
         let context = state.borrow::<CrdtContext>();
-        (context.hash.clone(), context.is_server)
+        let name = state
+            .try_borrow::<SuperUserScene>()
+            .and_then(|_| state.borrow::<StorageRoot>().folder())
+            .unwrap_or(context.hash.as_str());
+        (name.to_owned(), context.is_server)
     };
     // a scene server never has a player to open a file for
     if is_server {
@@ -182,7 +188,28 @@ fn write(state: &WorkerContext) {
     })
 }
 
-fn address(state: &WorkerContext) -> Result<String, WasmError> {
+/// The store of a scene in the interpreter guest (`dcl_js::local_storage`), over the same
+/// file: it begins with what was read of the player's file, and each change is written as the
+/// worker's own are. For once `address` says the file is open.
+pub fn for_guest(state: &WorkerContext) -> dcl_js::local_storage::LocalStorage {
+    let stored = state
+        .state
+        .borrow()
+        .try_borrow::<LocalStorage>()
+        .and_then(|storage| serde_json::to_string(storage).ok());
+    dcl_js::local_storage::LocalStorage::new(stored.as_deref(), |text| {
+        let text = text.to_owned();
+        spawn_local(async move {
+            if let Err(e) = store(&text).await {
+                warn!("failed to write storage: {e:?}");
+            }
+        })
+    })
+}
+
+/// The player the scene's storage is partitioned by, once their file is open; the error a call
+/// is to fail with until then.
+pub(crate) fn address(state: &WorkerContext) -> Result<String, WasmError> {
     let address = storage_address(&*state.state.borrow())?;
     let open_for_player =
         FILE.with(|file| file.borrow().as_ref().map(|(player, _)| *player == address));

@@ -41,44 +41,54 @@
 .VideosPage .playlist .content {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 20px;
 }
 
+/* Figma learn-video-card: the thumbnail above the title. These videos have no description. */
 .VideosPage .playlist .content .video {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  align-items: stretch;
-  justify-content: stretch;
-  margin-bottom: 24px;
   width: 280px;
-  cursor: pointer;
-  background-color: transparent;
-  padding: 12px;
   border-radius: 16px;
-  transition: background-color 0.2s ease-in-out;
+  overflow: hidden;
+  background-color: var(--palette-whiteTransparent-faint);
+  cursor: pointer;
+}
+
+/* Figma's inside stroke: drawn over the content so the thumbnail keeps its full size. */
+.VideosPage .playlist .content .video::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--palette-whiteTransparent-subtle);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .VideosPage .playlist .content .video:hover {
-  background-color: #ffffff1a;
+  background-color: var(--palette-whiteTransparent-soft);
+}
+
+.VideosPage .playlist .content .video:hover::after {
+  border-color: transparent;
 }
 
 .VideosPage .playlist .content .video .thumbnail {
-  width: 256px;
-  height: 143px;
+  display: block;
+  width: 100%;
+  aspect-ratio: 416 / 273;
   object-fit: cover;
   border-radius: 16px;
-  box-sizing: border-box;
-  border: 2px solid var(--transparent-gray-light);
-  flex: none;
 }
 
 .VideosPage .playlist .content .video .title {
-  flex: none;
+  padding: 20px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--palette-neutral-softWhite);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.25;
   white-space: nowrap;
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 24px;
+  text-overflow: ellipsis;
 }

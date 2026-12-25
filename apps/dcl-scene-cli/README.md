@@ -161,6 +161,30 @@ prebuilt-registry wire contracts and strict declaration check; this development 
 Node, Python 3 and the installed SDK TypeScript dependency. SDK CI runs it after installation.
 The normal scene build uses these bindings without npm.
 
+The vendored SDK has no `@dcl/sdk/cast` module, so the vendored smart-item chunk holds the asset pack
+from before its Admin Toolkit imported that module. Refresh both chunks with the `@dcl/sdk` release
+that has the module. A scene that installs such an SDK gets the `@dcl/sdk/cast` key from its own build.
+
+The prebuilt smart-item chunk (`@dcl/sdk/prebuilt/smart.js`) holds `@dcl/asset-packs` from
+`apps/creator-hub/packages/asset-packs` and the script runtime of `@dcl/sdk-commands`. The hidden
+`vendor-chunks` command builds it from an install tree that has both packages.
+
+The build bundles each script of a smart item (an entry of `asset-packs::Script` in a composite)
+into the scene chunk, and the scene starts it before `main()`. A scene with a script loads the
+smart-item chunk. The build reads the JSON form of an entry: a script entry in binary form is not
+started. With `--ignoreComposite` the build starts no script. With `--customEntryPoint` the build
+reads no script of a composite: the entry starts its scripts itself, and the build installs the
+smart-item chunk when the scene's code imports `~sdk/script-utils` or `@dcl/asset-packs`. Limit: with
+`--customEntryPoint` the build does not write `.dcl-one/script-utils.js`. A `node_modules` without
+the prebuilt chunks (an npm install) bundles the SDK chunk from source and reads that file, so there
+a custom entry point needs the file of an earlier build without the flag.
+
+The scene chunk is CommonJS. The bundler writes each `import()` of one argument as a promise of
+`require()`, also a computed `import(expr)`, whose value goes to the loader's `require` at run time.
+An `import()` with a second argument keeps its form, and the scene runtime has no module for it.
+
+Differences from `@dcl/sdk-commands`: when a scene has smart-item scripts, the startup system runs
+`_initializeScripts` even when the scene module exports no `main()`.
 
 The built-in pipeline bundles to `bin/index.js`, type-checks beside the build with incremental tsc
 (`.dcl-cache/`), and encodes `main.crdt` in Rust (`DCL_ONE_CRDT_VERIFY=1` compares with node).
@@ -216,7 +240,7 @@ dcl-scene-cli start [--dir D] [-p|--port N] [--skip-build] [--no-watch] [-m|--mo
                     [--no-livekit | --livekit-url WS_URL --livekit-api-key KEY
                      --livekit-api-secret SECRET|--livekit-api-secret-file F] [--livekit-room NAME]
                     [--no-asset-bundles] [--no-mcp] [--mcp-port N] [--error-source-lines-context N]
-                    [--no-host] [--tunnel WSS_URL] [--public-url URL] [--talk [--player URL]]
+                    [--no-host] [--tunnel WSS_URL] [--public-url URL]
                     [--skip-install] [--[no-]optimize-textures] [--[no-]keep-source-textures]
                     [-- EXPLORER_PARAMS...]
 ```
@@ -256,7 +280,7 @@ links, QR code) as the address each request arrived at, so one running `start` s
 
 | Reached as | What to do | Notes |
 | --- | --- | --- |
-| `http://127.0.0.1:8000`, `http://localhost:8000` | nothing | the only addresses that get the write token by page load, and a secure context for the web explorer |
+| `http://127.0.0.1:8000`, `http://localhost:8000` | open the `Edit:` link `start` prints to edit | the only addresses whose pages can get the write token ([Token](#token)), and a secure context for the web explorer. The link signs in the host it names, `127.0.0.1`: to edit at `localhost`, change the host in the link. A page opened without it shows `Read-only` in its bar |
 | `http://<LAN address>:8000` | nothing; `--mobile` prints the QR code | desktop and mobile clients join; the hosted web explorer cannot (below) |
 | `https://<your domain>` behind a reverse proxy | `--public-url https://<your domain>` (or `DCL_SCENE_CLI_PUBLIC_URL`) | prints that address's join links; voice needs `--livekit-url wss://…` |
 | a public URL with no proxy of your own | `--tunnel` ([Share it](#share-it)) | voice needs `--livekit-url` |
@@ -266,6 +290,14 @@ path, `X-Forwarded-Prefix` (the prefix stripped before forwarding) needs no flag
 covers the proxy that sends none of them: a request whose `Host` is that address is answered as that
 origin, scheme and path prefix included. Websockets (`/`, `/mini-comms/*`, `/data-layer`) must be
 proxied as upgrades.
+
+The preview has no login of its own: whoever reaches the proxy reads the preview, so put the access
+control you want on the proxy, or share with `--tunnel` ([Share it](#share-it)), which is the
+supported way to put a preview on the internet. A request that arrives with a proxy's headers
+(`Forwarded`, `Via`, `X-Forwarded-*`, `X-Real-IP`) is treated as remote: it can read and join, and
+cannot edit, write storage or publish (`--allow-remote-deploy` opens publishing only). `start` says
+so once when it sees such a request and no `--public-url` was given. Do not expose the port with a
+bare port forward (`ssh -R`, a router rule): that gives the same reach with no headers to tell it by.
 
 ```
 preview.example.com {
@@ -280,8 +312,9 @@ dcl-scene-cli start --public-url https://preview.example.com
 A browser lets a page served over https fetch plain http from loopback only. The hosted web explorer
 is https, so it plays a preview at `127.0.0.1`/`localhost` or one served over https, and is blocked
 on `http://<LAN address>`: the launch page says so in place of the hint and `/play` answers 409 with
-the same steps. Editing routes still need the token off loopback: open a link `start` printed, which
-carries `#token=`.
+the same steps. Editing routes need the token, which a page gets only in a browser on this machine
+that opened the `Edit:` link: edit from there, or send the `token` of the `start --json` `ready`
+event as a bearer.
 
 ### Problems
 
@@ -312,8 +345,6 @@ need a client with its MCP port on (the default deep link).
 A build with `PLAY_EMBED_DIR` serves the web explorer at `http://127.0.0.1:8000/play/`
 (cross-origin isolated, CSP from `engine/web/csp-policy.mts`; secure context only); otherwise `/play/`
 redirects to the hosted web explorer (`DCL_SCENE_CLI_WEB_EXPLORER`) with this preview as its realm.
-`--talk` opens it (else `DCL_SCENE_CLI_SITE`, `--player` or `DCL_SCENE_CLI_WEB_EXPLORER`) with
-the Scene assistant and prints a `Talk:` URL.
 
 - Cargo: `scripts/compose-play-embed.sh`, then
   `PLAY_EMBED_DIR=$ONE/engine/deploy/web cargo build -p dcl-scene-cli`.
@@ -321,12 +352,25 @@ the Scene assistant and prints a `Talk:` URL.
 
 ### Token
 
-Each `start` mints a capability token. Writes (`/api/project/{file,asset}`, assistant, debug
-commands, `/scene-json`, `/scene-thumbnail`, `/data-layer?token=`) need `Authorization: Bearer
-<token>`, else 401. Pages get it only by `<meta>` on a top-level loopback navigation or a `#token=`
-fragment. With `--data-layer`, the editor's host listens on a loopback port of its own and admits
-only the relay of `/data-layer`, which carries a secret made for each launch of the host: an upgrade
-without it, or with an `Origin`, gets 403. The host gets the secret in its environment
+Each `start` mints a capability token. Writes (`/scene-json`, `/scene-thumbnail`, the storage and
+env routes, `/data-layer?token=`) need `Authorization: Bearer <token>`, else 401, whoever sends
+them. The storage and env routes want it for reads as well (`GET /values`, `/players`, `/env`,
+`/usage/*`, `/storage/export` and the values the `/storage` page draws): they hold what a scene's server keeps to
+itself, and they answer only a direct request from this machine. A program gets it from the `ready` event of `start --json`. `dcl-scene-cli storage` and
+`dcl-scene-cli host` read it from `.dcl-one/preview-<port>.token` in the project folder, a file only
+its owner reads, there while the preview runs. `host` reads the file again when a write is refused,
+so it keeps writing through a preview that starts after it or restarts.
+
+A page gets it by `<meta>` only in a browser that opened the `Edit:` link `start` prints
+(`http://127.0.0.1:<port>/?edit=<key>`, `launchUrl` in the `ready` event). The link answers a
+direct request from this machine with a cookie no script reads and the same address without the
+key; a top-level loopback navigation with that cookie then carries the token. The same address
+without the link opens read-only (`/storage` without its values), and so does every address after a restart until the new link is
+opened: the key is made for each run. A request through a proxy, the tunnel or from another machine
+never gets the token, whatever its headers say.
+With `--data-layer`, the editor's host listens on a loopback port of its own and admits only the
+relay of `/data-layer`, which carries a secret made for each launch of the host: an upgrade without
+it, or with an `Origin`, gets 403. The host gets the secret in its environment
 (`DCL_SCENE_CLI_DATA_LAYER_SECRET`), never in its arguments: a program of the same user that can
 read the environment of the host process can read the secret. The file system that the host gives
 the editor refuses each path that leaves the scene folder, symbolic links followed, and works on the
@@ -348,14 +392,15 @@ Keys are camelCase and paths are absolute.
 `ready`, once, when the preview serves and its links are known:
 
 ```json
-{"event":"ready","port":8000,"url":"http://127.0.0.1:8000","editorUrl":"http://127.0.0.1:8000/inspector/","webUrl":"https://decentraland.org/bevy-web/?preview=true&realm=http://127.0.0.1:8000&position=0,0","deepLink":"decentraland://realm=http%3A%2F%2F127.0.0.1%3A8000&position=0%2C0&local-scene=true&dclenv=org&multi-instance=true&skip-auth-screen=true","dataLayerUrl":"ws://127.0.0.1:8000/data-layer","token":"…","clientsOpened":[]}
+{"event":"ready","port":8000,"url":"http://127.0.0.1:8000","launchUrl":"http://127.0.0.1:8000/?edit=…","editorUrl":"http://127.0.0.1:8000/inspector/?edit=…","webUrl":"https://decentraland.org/bevy-web/?preview=true&realm=http://127.0.0.1:8000&position=0,0","deepLink":"decentraland://realm=http%3A%2F%2F127.0.0.1%3A8000&position=0%2C0&local-scene=true&dclenv=org&multi-instance=true&skip-auth-screen=true","dataLayerUrl":"ws://127.0.0.1:8000/data-layer","token":"…","clientsOpened":[]}
 ```
 
 `deepLink` is the link of the `desktop:` row, with the flags of this run in it (`--skip-auth-screen`
 and `--multi-instance` included), and `webUrl` is the
-one `--web` opens. `dataLayerUrl` is `null` without `--data-layer`; `editorUrl` is `null` without
-`--data-layer` or with no `/inspector/*` UI installed. `clientsOpened` lists the clients (`talk`,
-`desktop`, `web`) for which the opener of the system (`xdg-open`, `open` on macOS, `explorer` on
+one `--web` opens. `launchUrl` is `url` with the page key of [Token](#token): open it, not `url`,
+in the browser that edits. `dataLayerUrl` is `null` without `--data-layer`; `editorUrl` is `null` without
+`--data-layer` or with no `/inspector/*` UI installed, and carries the page key too. `clientsOpened` lists the clients
+(`desktop`, `web`) for which the opener of the system (`xdg-open`, `open` on macOS, `explorer` on
 Windows) started: the `desktop:` row prints on every run, so read this field, not the row, to know
 whether a client was started. It is `[]` when the run opened nothing, as with `--explorer-alpha
 --no-client`. A started opener does not say that the client is installed or came up.
@@ -377,7 +422,7 @@ signal ends gives no line. On Linux and macOS the opener runs in a process group
 Ctrl-C in the terminal of the CLI does not go to it. On Windows the status of `explorer` is not
 read.
 
-`token` is the capability token of [Token](#token), the one `/data-layer?token=` and the project
+`token` is the capability token of [Token](#token), the one `/data-layer?token=` and the preview's
 writes ask for. It is on stdout for the parent process, which already owns the project folder; any
 program that can read that pipe can write to the project through this preview while it runs. Do
 not copy these lines into a log that others read. The token ends with the process.
@@ -440,9 +485,8 @@ parse prints no event: the exit code is 2 and the usage text is on stderr.
 `deploy --json` and `deploy --programmatic` print the same `error` event when the run fails
 ([Driving a deploy from a program](#driving-a-deploy-from-a-program)).
 
-The token is in the `ready` event only. With `--json`, the `Talk:` line of `--talk` on stderr shows
-`http://127.0.0.1:<port>/talk`, which has no token: that address sends a browser on this machine to
-the player with the token. Without `--json`, the `Talk:` line shows the player URL with the token.
+The token and the page key (`launchUrl`, `editorUrl`) are in the `ready` event only: stderr does
+not carry them.
 
 ### Voice and multiplayer
 
@@ -482,13 +526,11 @@ to browse larger listings.
 ```
 HTTP_SERVER_HOST=0.0.0.0 HTTP_SERVER_PORT=9000 TUNNEL_TOKENS=SECRET dcl-preview-tunnel  # public host
 dcl-scene-cli start --tunnel wss://tunnel.example:9000 --tunnel-token SECRET            # your machine
-dcl-scene-cli sync [--dir D] [--node URL] [--project ID] [--sign-key FILE] [--prefer local|remote] [--dry-run]
 ```
 
-The relay is configured by environment (`dcl-preview-tunnel --help`). It refuses to start without `TUNNEL_TOKENS` unless `TUNNEL_ALLOW_ANONYMOUS=true` (a local relay only). A trunk closed with 4401 had a wrong or missing token; 4409 means no free tunnel id or the relay is at `TUNNEL_MAX_AGENTS`.
+The relay is configured by environment (`dcl-preview-tunnel --help`). It refuses to start without `TUNNEL_TOKENS` unless `TUNNEL_ALLOW_ANONYMOUS=true` (a local relay only). A trunk closed with 4401 had a wrong or missing token; 4409 means no free tunnel id or the relay is at `TUNNEL_MAX_AGENTS`. A visitor's request body over `TUNNEL_BODY_MAX_BYTES` (8 MiB) gets `413`, and `503` while the relay is at its limit of bodies in memory.
 
-Prefer `--tunnel-token-file` or `DCL_SCENE_CLI_TUNNEL_TOKEN`. `sync` is a two-way content-hash sync
-with a catalyrst builder project (`.dcl-one/sync.json`).
+Prefer `--tunnel-token-file` or `DCL_SCENE_CLI_TUNNEL_TOKEN`.
 
 ## Publish it
 
@@ -507,7 +549,7 @@ dcl-scene-cli world access add|remove <name> --user U | --community C
 ```
 
 `deploy` signs in a browser on the preview server, or headlessly with `--sign-key FILE` or
-`DCL_PRIVATE_KEY` (the flag wins; every signing command, `unpublish`, `sync`, `storage` and the
+`DCL_PRIVATE_KEY` (the flag wins; every signing command, `unpublish`, `storage` and the
 `world` writes included, takes both). Worlds go to the worlds server, parcels to the first healthy
 public catalyst (`--target-server` / `DCL_SCENE_CLI_TARGET_SERVER` override); only content missing
 from `/available-content` is uploaded (`--force-upload` or `DCL_SCENE_CLI_UPLOAD_ALL=1` sends all).
@@ -537,6 +579,11 @@ itself for another address. Under the signing URL the CLI prints how another dev
 address does not print that note, because the flag wins and the variable does not open that run.
 With remote signing on, a server on `0.0.0.0` prints the note to replace `localhost` with the
 address of this machine. A server on one address prints no note: the URL names that address.
+The signing URL of a run on this machine alone is `/deploy?edit=<key>#token=…`: the key signs the
+browser in to edit ([Token](#token)). With remote signing on, the URL goes without the key, since
+another device opens it, and a server on `0.0.0.0` prints a second link with the key for a browser
+on this machine. A browser without the key signs the deployment all the same; it cannot change the
+target or the remembered wallet.
 The signing page of the `world` commands reads `DCL_SCENE_CLI_LINKER_HOST` by the same rule: the
 value is an IP address, and a value that is not one stops the command. Its URL and its note follow
 the same rules. The name `localhost` is the
@@ -547,7 +594,8 @@ one exception: `deploy` and the `world` commands read it as `127.0.0.1`. These c
 
 `deploy --programmatic` is the run the Creator Hub (or any script) drives: no browser, no
 narration, and stdout carries two JSON lines. The first, `{"event":"ready",…}`, arrives when the
-signing server is up and names its `url` (the signing page, `#token=` appended), the `api`
+signing server is up and names its `url` (the signing page: `/deploy?edit=<key>#token=…`, or
+`/deploy#token=…` with remote signing on), the `api`
 resource, the `deployToken`, the `entityId` to sign and, for a world overwrite, the
 `deleteScenesFromWorldPayload` to sign too. The last, `{"event":"state",…}`, is the final
 deployment state, after which the process exits (non-zero unless `phase` is `deployed`).
@@ -788,20 +836,12 @@ docs/testing.md.
 
 ### Creator Hub integration
 
+`--data-layer` serves the inspector at `/inspector/` and its data layer at `/data-layer`. An editor
+page on another origin that opens `/data-layer` needs its origin in `DCL_SCENE_CLI_ALLOWED_ORIGINS`:
+
 ```sh
-DCL_SCENE_CLI_ALLOWED_ORIGINS=https://example.org dcl-scene-cli start --dir ./my-scene
+DCL_SCENE_CLI_ALLOWED_ORIGINS=https://example.org dcl-scene-cli start --dir ./my-scene --data-layer
 ```
-
-**Edit in Creator Hub** opens `<site>/create?projectUrl=…#token=…` (`DCL_SCENE_CLI_CREATOR_HUB_URL`
-overrides). Loopback routes: `/api/project`, `/api/project/{files,file,assets,asset}`
-(revision-checked writes), `/api/project/assistant/{providers,turn,conversations,bridge}`,
-`/api/project/debug[/sessions|/events|/command]`, `/scene-inspector`.
-
-The Scene assistant runs a local `codex`, `claude`, `cursor-agent`, `gemini`, `opencode` or `hermes`;
-extra setups `{id, label, engine, command, model?, args?}` go in
-`$XDG_CONFIG_HOME/dcl-scene-cli/assistants.json` (or `DCL_SCENE_CLI_ASSISTANTS`). Scene tools need a
-separately started `dcl-scene-mcp --http` and `DCL_SCENE_CLI_SCENE_MCP_URL`, `DCL_SCENE_MCP_BEARER`,
-`DCL_SCENE_MCP_TOKEN`.
 
 UI Designer: install `@dcl/inspector` (verified 7.46.1), run
 `bash scripts/install-ui-designer-runtime.sh /path/to/@dcl/inspector`, set `DCL_ONE_INSPECTOR_DIR` and

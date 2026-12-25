@@ -28,6 +28,8 @@ const RATE_LIMITED_COUNTER: dcl_metrics::CounterFamily<1> = dcl_metrics::Counter
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[RATE_LIMITED_COUNTER.descriptor];
 
 const API_URL: &str = "https://api.magic.link/v1/admin/user/deletion/request";
+/// The deletion answer names the processed addresses of one request.
+const RESPONSE_CAP: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -203,11 +205,11 @@ async fn claim_attempt(
     Ok(Attempt::Claimed)
 }
 
-pub(super) async fn sweep_attempts(conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM explore_api.magic_deletion_attempts WHERE requested_at < now() - interval '1 day'")
+pub(super) async fn sweep_attempts(conn: &mut sqlx::PgConnection) -> sqlx::Result<u64> {
+    sqlx::query("DELETE FROM explore_api.magic_deletion_attempts WHERE token_key IN (SELECT token_key FROM explore_api.magic_deletion_attempts WHERE requested_at < now() - interval '1 day' ORDER BY requested_at LIMIT $1 FOR UPDATE SKIP LOCKED)")
+        .bind(super::SWEEP_BATCH)
         .execute(conn)
-        .await?;
-    Ok(())
+        .await.map(|r|r.rows_affected())
 }
 
 fn forbidden(code: &str, message: &str) -> Response {
@@ -381,7 +383,8 @@ async fn request_deletion(
             ),
         ));
     }
-    let result: Value = response.error_for_status()?.json().await?;
+    let body = crate::http::read_body_capped(response.error_for_status()?, RESPONSE_CAP).await?;
+    let result: Value = serde_json::from_slice(&body)?;
     let processed = result
         .get("processed")
         .and_then(Value::as_array)
@@ -637,7 +640,7 @@ mod tests {
                     sha256(('n' || i)::bytea), statement_timestamp()
              FROM generate_series(1, $1) AS i",
         )
-        .bind(TEST_LIMITS.global as i32)
+        .bind(i32::try_from(TEST_LIMITS.global).unwrap())
         .execute(&db.pool)
         .await
         .unwrap();

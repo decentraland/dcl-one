@@ -5,7 +5,8 @@ export type SwitchProps = Omit<
   InputHTMLAttributes<HTMLInputElement>,
   'type' | 'role' | 'children' | 'dangerouslySetInnerHTML' | 'size'
 > & {
-  /** The accessible name; shown before the switch unless `labelHidden`. */
+  /** The text shown before the switch (unless `labelHidden`), and its accessible name by default: an `aria-label`
+   *  passed to the input names it instead. */
   label: string
   labelHidden?: boolean
   ref?: Ref<HTMLInputElement>
@@ -17,12 +18,16 @@ export type SwitchProps = Omit<
    * `--toggle-pad`, `--toggle-off`, `--toggle-on`, `--toggle-knob`, `--toggle-knob-on` and
    * `--toggle-knob-shadow`. A visible label takes the caller's type.
    */
-  appearance?: 'default' | 'hud'
-  /** For `hud` only (ignored otherwise): `sm` is the compact 39 × 24 switch of the HUD's popovers. */
-  size?: 'md' | 'sm'
-  /** For `hud` only (ignored otherwise): `light` is a switch on a light panel, whose off track is dark. */
-  surface?: 'dark' | 'light'
-}
+} & (
+  | {
+      appearance?: 'default'
+      size?: 'sm' | 'md' | 'lg'
+      surface?: 'dark' | 'light'
+      /** A visible label's text style: `body` (body/md, the default) or `caps`, the button/md capitals of a title bar's filter. */
+      labelStyle?: 'body' | 'caps'
+    }
+  | { appearance: 'hud'; size?: 'sm' | 'md'; surface?: 'dark' | 'light'; labelStyle?: never }
+)
 
 /**
  * An on/off control: a native checkbox with the `switch` role, so Space toggles it, a form submits
@@ -37,6 +42,7 @@ export function Switch({
   appearance = 'default',
   size = 'md',
   surface = 'dark',
+  labelStyle = 'body',
   ...input
 }: SwitchProps) {
   const change = (event: ChangeEvent<HTMLInputElement>) => {
@@ -52,6 +58,7 @@ export function Switch({
       event.currentTarget.click()
     }
   }
+  const caps = appearance === 'default' && labelStyle === 'caps'
   return (
     <label
       className={[
@@ -63,9 +70,10 @@ export function Switch({
       ]
         .filter(Boolean)
         .join(' ')}
+      data-size={appearance === 'default' ? size : undefined}
       data-disabled={input.disabled || undefined}
     >
-      <span className={labelHidden ? styles.hiddenLabel : styles.label}>{label}</span>
+      <span className={labelHidden ? styles.hiddenLabel : caps ? styles.capsLabel : styles.label}>{label}</span>
       <span className={styles.control}>
         <input {...input} type="checkbox" role="switch" className={styles.input} onChange={change} onKeyDown={keyDown} />
         <span className={styles.track} aria-hidden="true" />

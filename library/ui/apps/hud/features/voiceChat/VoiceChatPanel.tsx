@@ -6,7 +6,7 @@
 // the People view in its place. Actions go to the engine, whose next snapshot
 // moves the panel.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, ControlButton, KebabMenu, SearchField, VerifiedBadge, type ContextMenuItem } from '../../design'
+import { Avatar, ControlButton, KebabMenu, SearchField, VerifiedBadge, showConfirmation, type ContextMenuItem } from '../../design'
 import type { VoiceChatParticipant, VoiceChatState } from '@explorer-core/engine/protocol'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { openProfileCard } from '../profileCard/ProfileCard'
@@ -28,6 +28,7 @@ import callErrorIcon from '../../assets/voice/call-error.png'
 import acceptRequestIcon from '../../assets/voice/accept-request.png'
 import rejectRequestIcon from '../../assets/voice/reject-request.png'
 import speakingFeedbackIcon from '../../assets/voice/speaking-feedback.png'
+import banIcon from '../../assets/confirmation/ban-icon.png'
 import { Mark } from '../../design/Glyphs'
 import styles from './VoiceChatPanel.module.css'
 import { MaskIcon, Tooltip } from '@dcl/one-ui'
@@ -49,8 +50,8 @@ export const VOICE_PANEL_SIZE = {
   scene: 50
 } as const
 
-/** The chat's shared area (738px): the voice panel sits at its top, the chat fills the rest. */
-const SHARED_AREA = 738
+/** The chat's shared area (643px): the voice panel sits at its top, the chat fills the rest. */
+const SHARED_AREA = 643
 const PANEL_GAP = 3
 /** The collapsed chat (its input row only). */
 const CHAT_INPUT_ROW = 46
@@ -253,8 +254,8 @@ function Face({ p, size }: { p: VoiceChatParticipant; size: number }): React.JSX
   )
 }
 
-function ParticipantMenu({ p, me, moderator }: { p: VoiceChatParticipant; me: boolean; moderator: boolean }): React.JSX.Element | null {
-  const { voiceChat } = useSession()
+function ParticipantMenu({ p, me, moderator, community }: { p: VoiceChatParticipant; me: boolean; moderator: boolean; community?: { id: string; name: string } }): React.JSX.Element | null {
+  const { voiceChat, communities } = useSession()
   const act = voiceChat.act
   const ref = useRef<HTMLSpanElement>(null)
   if (me) return null
@@ -272,9 +273,27 @@ function ParticipantMenu({ p, me, moderator }: { p: VoiceChatParticipant; me: bo
       list.push(
         p.isSpeaker
           ? { label: 'Demote to listener', onClick: then(() => act({ op: 'demoteSpeaker', address: p.address })) }
-          : { label: 'Promote to speaker', onClick: then(() => act({ op: 'promoteSpeaker', address: p.address })) },
-        { label: 'Remove from stream', danger: true, onClick: then(() => act({ op: 'kickPlayer', address: p.address })) }
+          : { label: 'Promote to speaker', onClick: then(() => act({ op: 'promoteSpeaker', address: p.address })) }
       )
+      // marks the speaker muted, and its client takes the mic down; only the speaker raises it again
+      if (p.isSpeaker && !p.isMuted) list.push({ label: 'Mute', onClick: then(() => act({ op: 'muteSpeaker', address: p.address, muted: true })) })
+      list.push({ label: 'Remove from stream', danger: true, onClick: then(() => act({ op: 'kickPlayer', address: p.address })) })
+    }
+    // other moderators included
+    if (moderator && community != null) {
+      const name = splitName(p.name || p.address).base
+      const ban = (): void => {
+        void showConfirmation({
+          text: `Are you sure you want to ban ${name} from ${community.name}?`,
+          image: banIcon,
+          user: { name, picture: p.profilePictureUrl || undefined, color: knownUserColor(p.address, p.name) },
+          cancelLabel: 'CANCEL',
+          confirmLabel: 'BAN'
+        }).then((yes) => {
+          if (yes) communities.memberAction(community.id, p.address, 'ban')
+        })
+      }
+      list.push({ label: 'Ban from Community', danger: true, onClick: then(ban) })
     }
     return list
   }
@@ -302,6 +321,12 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
   const thumbnail = community?.thumbnail ?? live?.communityImage
   const moderator = isModerator(state.localRole)
   const connected = state.status === 'inCall' && state.connection === 'connected'
+  const streamCommunity = useMemo(() => (state.communityId != null && state.communityId !== '' ? { id: state.communityId, name } : undefined), [state.communityId, name])
+  const endStream = (): void => {
+    void showConfirmation({ text: `Are you sure you want to end ${name}'s live voice stream?`, cancelLabel: 'NO', confirmLabel: 'YES' }).then((yes) => {
+      if (yes) act({ op: 'endCommunityCall' })
+    })
+  }
 
   const { speakers, hands, listeners, talking } = useMemo(() => {
     const speakers = state.participants.filter((p) => p.isSpeaker)
@@ -365,7 +390,7 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
           {collapsed && controls}
           {moderator && !collapsed && (
             <Tooltip appearance="hud" label="End stream for everyone" side="bottom" align="end">
-              <ControlButton variant="faint" size="sm" aria-label="End stream" onClick={() => act({ op: 'endCommunityCall' })}>
+              <ControlButton variant="faint" size="sm" aria-label="End stream" onClick={endStream}>
                 <MaskIcon src={endStreamIcon} size={16} />
               </ControlButton>
             </Tooltip>
@@ -426,7 +451,7 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
                     <Face p={p} size={30} />
                     <span className={styles.rowName}>{shown(p)}</span>
                     {isModerator(p.role) && <span className={styles.rowRole}>{p.role}</span>}
-                    <ParticipantMenu p={p} me={p.address.toLowerCase() === me} moderator={moderator} />
+                    <ParticipantMenu p={p} me={p.address.toLowerCase() === me} moderator={moderator} community={streamCommunity} />
                   </div>
                 ))}
               </>
@@ -442,7 +467,7 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
                   <Face p={p} size={30} />
                   <span className={styles.rowName}>{shown(p)}</span>
                   {isModerator(p.role) && <span className={styles.rowRole}>{p.role}</span>}
-                  <ParticipantMenu p={p} me={p.address.toLowerCase() === me} moderator={moderator} />
+                  <ParticipantMenu p={p} me={p.address.toLowerCase() === me} moderator={moderator} community={streamCommunity} />
                 </div>
               ))
             )}

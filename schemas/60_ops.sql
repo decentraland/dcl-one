@@ -18,17 +18,80 @@
 -- an economy broker purchase, reconciled on read.
 --
 -- Authority: the credits ledger, checkouts, authorizations and the operator
--- audit are LOCAL authority behind OPS_WRITES_ENABLED (default false; 503
--- envelope like src/social/writes.rs). The former `telemetry` schema (the
--- Sentry/Segment sink and its console) is retired: a database stamped before
--- the removal drops it through schemas/releases/telemetry-retired.sql;
--- client telemetry goes to Segment.
+-- audit use the owning route's write gate (OPS_WRITES_ENABLED defaults false;
+-- 503 envelope like src/social/writes.rs). Emergency relayer toggle/signer
+-- routes deliberately write shop.relayer_control and this audit even with
+-- DATA_WRITES_ENABLED and OPS_WRITES_ENABLED off, behind the economy bearer.
+-- Their committed control applies to every replica sharing this database.
+-- The former `telemetry` schema (the Sentry/Segment sink and its console) is
+-- retired: a database stamped before the removal drops it through
+-- schemas/releases/telemetry-retired.sql; client telemetry goes to Segment.
 --
 -- Domain agents append ONLY inside the `-- ==== section: ... ====` blocks at
 -- the end, after re-reading this file.
 
 CREATE SCHEMA credits;
 CREATE SCHEMA ops;
+
+-- Each serve replaces its diagnostic snapshot as a unit. This is not job authority.
+CREATE TABLE ops.process_jobs (
+    process_id uuid PRIMARY KEY,
+    process_label text NOT NULL CHECK (length(process_label) <= 256),
+    sampled_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp()),
+    jobs jsonb NOT NULL CHECK (jsonb_typeof(jobs) = 'array' AND jsonb_array_length(jobs) <= 512 AND octet_length(jobs::text) <= 4194304),
+    truncated boolean NOT NULL DEFAULT false
+);
+CREATE INDEX process_jobs_sampled_at_idx ON ops.process_jobs (sampled_at);
+
+-- The methods the EVM relay forwards (`ops::rpc`). NULL: the build's own list.
+CREATE TABLE ops.rpc_methods (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    methods text[] CHECK (cardinality(methods) <= 256),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO ops.rpc_methods (singleton) VALUES (true);
+
+-- The fencing generation of each fleet job lease (`catalyst-jobs`, `Leases`).
+-- The process that takes a lease raises `generation` on the session holding
+-- the lease's advisory lock; a transaction of a pass run under that lease
+-- reads its row FOR SHARE just before it commits and refuses a generation
+-- other than its own, so no write of a pass commits after its successor's
+-- claim. One row per lease name ever taken in a namespace. `name_hash` is the
+-- name's 32-bit lock key (`hashtext(name)`): two names of a namespace with one
+-- key would share one lock, and the second to claim is refused. `backend_pid`
+-- and `claimed_at` are diagnostics only.
+CREATE TABLE ops.job_lease_fence (
+    namespace text NOT NULL,
+    name text NOT NULL,
+    name_hash integer NOT NULL,
+    generation bigint NOT NULL CHECK (generation > 0),
+    backend_pid integer NOT NULL,
+    claimed_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp()),
+    PRIMARY KEY (namespace, name),
+    CONSTRAINT job_lease_fence_one_name_per_lock_key UNIQUE (namespace, name_hash)
+);
+
+-- Rate limit buckets every process of the node shares
+-- (`shared::fleet_limit`): one row per (limit, key) that has spent tokens.
+-- `full_at` is when the bucket is back to full, so a row whose `full_at` has
+-- passed and no row are the same bucket; the sweep deletes those. One
+-- conditional upsert per admitted spend, by primary key; the index orders
+-- the sweep. Rows are disposable: losing them re-opens the budgets once. The
+-- database clock supplies the time, so processes share it. No FK: a key is
+-- a wallet, a client address or a pair the limit's owner names.
+-- Unlogged: a spend then waits for no write-ahead log flush, which was most
+-- of its cost. The table is empty after a crash or a failover: a promoted
+-- replica starts with no buckets.
+CREATE UNLOGGED TABLE ops.rate_limit_buckets (
+    scope text NOT NULL,
+    key text NOT NULL,
+    full_at timestamp without time zone NOT NULL,
+    CONSTRAINT rate_limit_buckets_pkey PRIMARY KEY (scope, key),
+    CONSTRAINT rate_limit_buckets_scope_check CHECK (length(scope) BETWEEN 1 AND 64),
+    CONSTRAINT rate_limit_buckets_key_check CHECK (octet_length(key) <= 512)
+);
+CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
 
 -- ══════════════════════════════════════════════════════════════════════════
 -- credits
@@ -47,6 +110,7 @@ CREATE SCHEMA ops;
 CREATE TABLE credits.wallets (
     address text NOT NULL,
     has_started_program boolean NOT NULL DEFAULT true,
+    enrolled_at timestamp without time zone,
     available numeric NOT NULL DEFAULT 0,
     earned_available numeric NOT NULL DEFAULT 0,
     is_blocked_for_claiming boolean NOT NULL DEFAULT false,
@@ -77,6 +141,18 @@ CREATE TABLE credits.wallet_flags (
     CONSTRAINT wallet_flags_address_check CHECK (address ~ '^0x[0-9a-f]{40}$')
 );
 
+-- One receipt per keyed HTTP decision, retained across unflag and operator
+-- unblock. The hashes cover the operation key and normalized decision. Only
+-- DELETE needs a result independent of the request (whether a row existed).
+CREATE TABLE credits.wallet_flag_receipts (
+    key_hash bytea PRIMARY KEY,
+    decision_hash bytea NOT NULL,
+    deleted boolean NOT NULL DEFAULT false,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT wallet_flag_receipts_hashes_check CHECK (
+        octet_length(key_hash) = 32 AND octet_length(decision_hash) = 32)
+);
+
 -- The append-only money fact: every movement of a wallet's balance, tagged
 -- with the bucket it moved. credit = grant, claim, purchase, refund; debit =
 -- spend, consume, expire (the sign is the kind's, `amount` is never
@@ -104,8 +180,7 @@ CREATE TABLE credits.ledger (
 -- The wallet's ledger page (/admin/credits/ledger?address= ORDER BY id DESC
 -- LIMIT/OFFSET) and the reconciler's per-wallet signed sums.
 CREATE INDEX ledger_address_id_idx ON credits.ledger (address, id DESC);
--- The refund window: SUM(spend) - SUM(refund) of one tx_ref for one wallet
--- (refund_in_tx clamps a refund to what that cause actually debited).
+-- The rows of one cause (tx_ref) for one wallet, which the TS import reads.
 CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref IS NOT NULL;
 
 -- Idempotent money writes: the three old tables (grant / spend / refund
@@ -113,8 +188,10 @@ CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref 
 -- for a key records its result inside the write's transaction, a replay
 -- returns that result without moving money -- so they are one relation
 -- keyed by (scope, key). `amount` is what was REQUESTED (the replay guard
--- compares against it), `applied` what actually moved (a clamped refund),
--- `available` the balance the original answer carried.
+-- compares against it), `applied` what actually moved (a clamped refund or
+-- operator revoke), `available` the balance the original answer carried,
+-- `uncovered` the signed credits a revoke left beyond that balance (NULL on
+-- every other scope).
 CREATE TABLE credits.idempotency (
     scope text NOT NULL,
     idempotency_key text NOT NULL,
@@ -125,8 +202,9 @@ CREATE TABLE credits.idempotency (
     tx_ref text,
     actor text,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    uncovered numeric,
     CONSTRAINT idempotency_pkey PRIMARY KEY (scope, idempotency_key),
-    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund'))
+    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund', 'revoke'))
 );
 
 -- Studios (credits-server's studios, its migration 1786700000000_studios;
@@ -208,6 +286,153 @@ CREATE INDEX studio_budget_entries_inflow_idx
 CREATE INDEX studio_budget_entries_studio_idx
     ON credits.studio_budget_entries (studio_id, created_at) INCLUDE (usd_cents);
 
+-- Scene reward programs: what ops approved for a studio's scene to pay
+-- players from its authoritative server (`shop::credits::scene_rewards`).
+-- A program pins a world and a base parcel and names the wallets that may
+-- deploy the scene that pays there; the amount, the ceiling, the caps and the
+-- rules are the program's, never the scene's. `issued_cents` is what it paid,
+-- written only by a grant under the program's row lock in the transaction
+-- that writes the receipt. `revision` grows with every admin change. A Genesis
+-- City (`main`) program carries ops' approval of its footprint, all of it set
+-- or none; an edit of the pin, the deployers or the denylist clears it.
+-- Amounts are USD cents (1 Credit = 10 cents).
+CREATE TABLE credits.scene_reward_programs (
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    studio_id uuid NOT NULL,
+    name text NOT NULL,
+    world_name text NOT NULL,
+    base_parcel text NOT NULL,
+    deployers text[] NOT NULL DEFAULT '{}',
+    usd_cents_per_reward bigint NOT NULL,
+    ceiling_cents bigint NOT NULL,
+    issued_cents bigint NOT NULL DEFAULT 0,
+    daily_limit integer,
+    player_daily_limit integer NOT NULL DEFAULT 1,
+    player_total_limit integer,
+    requires_name boolean NOT NULL DEFAULT false,
+    denylist text[] NOT NULL DEFAULT '{}',
+    calendar_start date,
+    calendar_days integer,
+    calendar_grace_seconds integer NOT NULL DEFAULT 900,
+    status text NOT NULL DEFAULT 'paused',
+    revision integer NOT NULL DEFAULT 1,
+    approved_deployers_digest text,
+    approved_base_parcel text,
+    approved_parcels text[],
+    approved_denylist_digest text,
+    approved_requires_name boolean,
+    approved_validator text,
+    approved_by text,
+    approved_at timestamp without time zone,
+    created_by text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT scene_reward_programs_pkey PRIMARY KEY (id),
+    CONSTRAINT scene_reward_programs_studio_fkey FOREIGN KEY (studio_id)
+        REFERENCES credits.studios (id),
+    CONSTRAINT scene_reward_programs_status_check CHECK (status IN ('active', 'paused')),
+    CONSTRAINT scene_reward_programs_amounts_check CHECK (
+        usd_cents_per_reward > 0 AND usd_cents_per_reward % 10 = 0
+        AND ceiling_cents >= usd_cents_per_reward
+        AND issued_cents >= 0 AND issued_cents <= ceiling_cents),
+    CONSTRAINT scene_reward_programs_limits_check CHECK (
+        (daily_limit IS NULL OR daily_limit > 0) AND player_daily_limit > 0
+        AND (player_total_limit IS NULL OR player_total_limit > 0)),
+    CONSTRAINT scene_reward_programs_calendar_check CHECK (
+        (calendar_start IS NULL) = (calendar_days IS NULL)
+        AND (calendar_days IS NULL OR calendar_days BETWEEN 1 AND 366)
+        AND calendar_grace_seconds BETWEEN 0 AND 3600),
+    -- Locations and wallets are compared as stored.
+    CONSTRAINT scene_reward_programs_lowercase_check CHECK (
+        world_name = lower(world_name) AND denylist = lower(denylist::text)::text[]
+        AND deployers = lower(deployers::text)::text[]),
+    CONSTRAINT scene_reward_programs_deployers_check CHECK (
+        cardinality(deployers) <= 20 AND (status <> 'active' OR cardinality(deployers) > 0)),
+    CONSTRAINT scene_reward_programs_approval_check CHECK (
+        (approved_deployers_digest IS NULL) = (approved_base_parcel IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_parcels IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_denylist_digest IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_requires_name IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_validator IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_by IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_at IS NULL)
+        AND (approved_deployers_digest IS NULL OR (world_name = 'main'
+            AND cardinality(approved_parcels) > 0 AND approved_requires_name)))
+);
+
+-- A studio's programs, newest first.
+CREATE INDEX scene_reward_programs_studio_idx
+    ON credits.scene_reward_programs (studio_id, created_at);
+
+-- One row per reward paid, keyed by (program, outcome, recipient): a repeat
+-- is answered with it instead of paying again. It records where the reward
+-- was paid (world, scene entity, base parcel) and who deployed that scene,
+-- independent of where the program is pinned now, the revision it was paid
+-- under and the UTC day its caps count it for. The credit is a `grant` row
+-- of `credits.ledger` and a `grant` entry of the studio's budget, written in
+-- the same transaction; neither is ever removed.
+CREATE TABLE credits.scene_reward_receipts (
+    program_id uuid NOT NULL,
+    outcome_id text NOT NULL,
+    recipient text NOT NULL,
+    ledger_id bigint NOT NULL,
+    usd_cents bigint NOT NULL,
+    world_name text NOT NULL,
+    scene_id text NOT NULL,
+    base_parcel text NOT NULL,
+    deployer text NOT NULL,
+    program_revision integer NOT NULL,
+    reward_day date NOT NULL,
+    -- The NAME a program requiring one paid on (its token, as the NAME
+    -- authority answered it, and the block it had folded through); NULL for
+    -- a program requiring none.
+    name_contract text,
+    name_token_id text,
+    name_observed_block bigint,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT scene_reward_receipts_pkey PRIMARY KEY (program_id, outcome_id, recipient),
+    CONSTRAINT scene_reward_receipts_program_fkey FOREIGN KEY (program_id)
+        REFERENCES credits.scene_reward_programs (id),
+    CONSTRAINT scene_reward_receipts_ledger_fkey FOREIGN KEY (ledger_id)
+        REFERENCES credits.ledger (id),
+    CONSTRAINT scene_reward_receipts_ledger_uidx UNIQUE (ledger_id),
+    CONSTRAINT scene_reward_receipts_amount_check CHECK (usd_cents > 0),
+    CONSTRAINT scene_reward_receipts_wallets_check CHECK (
+        recipient ~ '^0x[0-9a-f]{40}$' AND deployer ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT scene_reward_receipts_name_check CHECK (
+        (name_contract IS NULL) = (name_token_id IS NULL)
+        AND (name_token_id IS NOT NULL OR name_observed_block IS NULL))
+);
+
+-- The caps: a program's rewards of a day, and a player's of a day.
+CREATE INDEX scene_reward_receipts_day_idx
+    ON credits.scene_reward_receipts (program_id, reward_day, recipient);
+-- A player's rewards over the program's life.
+CREATE INDEX scene_reward_receipts_recipient_idx
+    ON credits.scene_reward_receipts (program_id, recipient);
+-- The receipts page, newest first.
+CREATE INDEX scene_reward_receipts_created_idx
+    ON credits.scene_reward_receipts (program_id, created_at);
+
+-- The NAME tokens a program rewarded on a UTC reward day: one token pays at
+-- most one reward of a program a day, whoever holds it, so a NAME passed to
+-- another wallet pays nothing more that day. Written with the receipt it
+-- names, under the program's row lock; never deleted.
+CREATE TABLE credits.scene_reward_name_days (
+    program_id uuid NOT NULL,
+    reward_day date NOT NULL,
+    name_contract text NOT NULL,
+    name_token_id text NOT NULL,
+    outcome_id text NOT NULL,
+    recipient text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT scene_reward_name_days_pkey PRIMARY KEY (program_id, reward_day, name_contract, name_token_id),
+    CONSTRAINT scene_reward_name_days_receipt_fkey FOREIGN KEY (program_id, outcome_id, recipient)
+        REFERENCES credits.scene_reward_receipts (program_id, outcome_id, recipient),
+    CONSTRAINT scene_reward_name_days_token_check CHECK (
+        name_contract ~ '^0x[0-9a-f]{40}$' AND name_token_id ~ '^[0-9]{1,78}$')
+);
+
 -- Buyable Credit packs; `credits` is the numeric Credits granted on
 -- purchase, `price_cents` the fiat charge in minor units. Product
 -- configuration: the four tiers at the 0.10 USD/Credit peg are seeded here
@@ -248,8 +473,8 @@ CREATE TABLE credits.stripe_events (
 
 -- One row per pack purchase or Credits order: a PaymentIntent (`method` =
 -- 'card', the intent flow), a Checkout Session (`order_id` +
--- `stripe_checkout_session`, the explorer's order flow) or a MANA top-up
--- (`method` = 'mana', no Stripe columns). `credits` and `amount_cents` are
+-- `stripe_checkout_session`, the explorer's order flow) or a historical
+-- payment in MANA (`method` = 'mana'). `credits` and `amount_cents` are
 -- captured at creation and the webhook grants from THIS row, never from the
 -- event's metadata. `refunded_cents` is the cumulative fiat clawed back
 -- (charge.refunded carries a cumulative figure; each event refunds the
@@ -274,6 +499,11 @@ CREATE TABLE credits.purchases (
     stripe_payment_intent text,
     stripe_checkout_session text,
     stripe_event_id text,
+    card_request_key text,
+    card_checkout boolean,
+    paid_at timestamp without time zone,
+    card_provider_params text,
+    card_provider_attempts integer,
     refunded_cents bigint NOT NULL DEFAULT 0,
     revoked_credits numeric NOT NULL DEFAULT 0,
     failure_reason text,
@@ -298,6 +528,18 @@ CREATE UNIQUE INDEX purchases_checkout_session_uidx ON credits.purchases (stripe
 CREATE UNIQUE INDEX purchases_order_id_uidx ON credits.purchases (order_id) WHERE order_id IS NOT NULL;
 -- The reconciler's paid-vs-granted sums per wallet and /admin/credits/purchases?address=.
 CREATE INDEX purchases_address_idx ON credits.purchases (address, id DESC);
+CREATE UNIQUE INDEX purchases_card_request_uidx ON credits.purchases (card_request_key)
+    WHERE card_request_key IS NOT NULL;
+
+-- Admission-only imported dispute facts. They never drive ledger reversals.
+CREATE TABLE credits.imported_card_disputes (
+    payment_intent text NOT NULL,
+    dispute_id text NOT NULL,
+    outcome text,
+    inquiry boolean NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (payment_intent, dispute_id)
+);
 
 -- The purchase receipt email: one row per Stripe purchase, written in the
 -- transaction that grants it (`credits/receipts.rs`), so a grant that rolls
@@ -342,9 +584,172 @@ CREATE TABLE credits.payment_reversals (
     payment_intent text NOT NULL,
     refunded_cents bigint NOT NULL DEFAULT 0,
     disputed boolean NOT NULL DEFAULT false,
+    dispute_id text,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT payment_reversals_pkey PRIMARY KEY (payment_intent),
     CONSTRAINT payment_reversals_refunded_check CHECK (refunded_cents >= 0)
+);
+
+-- One row per App Store transaction (`transaction_id`, Apple's id, the
+-- idempotency key of the grant and of the refund). `paid` is credited by
+-- this node (`credited_by`): it holds the wallet, the credits granted and
+-- their USD value. `held` is a paid purchase not credited yet
+-- (`held_reason`: a wallet cap, the node's daily ceiling, an unknown
+-- product or quantity, an account token naming no wallet); `address` is
+-- the wallet it is meant for when known, and a later delivery or an
+-- operator credit turns it `paid`. `imported` was credited upstream before
+-- cutover, with its wallet, value and time, so it counts toward the caps.
+-- `refunded` is either a refunded credit (`credited_by` set) or a refund of
+-- a transaction never credited, which keeps a later delivery from being
+-- credited. `revoked_credits` is what the refund actually charged back
+-- (what a reversed refund grants again), bounded by the grant.
+CREATE TABLE credits.iap_transactions (
+    transaction_id text NOT NULL,
+    original_transaction_id text,
+    product_id text NOT NULL,
+    address text,
+    credits numeric,
+    amount_cents bigint,
+    status text NOT NULL,
+    -- notification | device | operator: the path that credited it.
+    credited_by text,
+    held_reason text,
+    quantity bigint,
+    -- A held purchase whose account token names no wallet keeps the token.
+    app_account_token text,
+    revoked_credits numeric NOT NULL DEFAULT 0,
+    revoked_earned numeric NOT NULL DEFAULT 0 CHECK (revoked_earned BETWEEN 0 AND revoked_credits),
+    refund_share bigint CHECK (refund_share BETWEEN 0 AND 100000),
+    refund_from_import boolean NOT NULL DEFAULT false,
+    disputed_share bigint CHECK (disputed_share BETWEEN 0 AND 100000),
+    import_debit_id text UNIQUE,
+    support_reversals text[] NOT NULL DEFAULT '{}',
+    -- The USD value Apple refunded (all of it, or its revocationPercentage share).
+    refunded_cents bigint NOT NULL DEFAULT 0,
+    refund_ref text,
+    refund_reason text,
+    -- A refund of an `imported` row keeps its status; `refunded_at` marks it.
+    refunded_at timestamp without time zone,
+    -- Every refund reference applied (notification uuid or operator refund id), kept across reversals.
+    refund_refs text[] NOT NULL DEFAULT '{}',
+    -- The refund blocked the wallet; its reversal lifts that block once the balance covers the live pledges.
+    -- An operator's block or unblock, or a later uncovered reversal, clears it.
+    raised_block boolean NOT NULL DEFAULT false,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT iap_transactions_pkey PRIMARY KEY (transaction_id),
+    CONSTRAINT iap_transactions_address_check CHECK (address IS NULL OR address ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT iap_transactions_status_check CHECK (status IN ('paid', 'held', 'imported', 'refunded')),
+    CONSTRAINT iap_transactions_value_check CHECK ((credits IS NULL) = (amount_cents IS NULL)),
+    CONSTRAINT iap_transactions_credited_check
+        CHECK (credited_by IS NULL OR (address IS NOT NULL AND credits IS NOT NULL)),
+    CONSTRAINT iap_transactions_paid_check CHECK (status <> 'paid' OR credited_by IS NOT NULL),
+    CONSTRAINT iap_transactions_held_check
+        CHECK ((status = 'held') = (held_reason IS NOT NULL) AND (status <> 'held' OR credited_by IS NULL)),
+    CONSTRAINT iap_transactions_imported_check
+        CHECK (status <> 'imported' OR (credited_by IS NULL AND address IS NOT NULL AND credits IS NOT NULL)),
+    CONSTRAINT iap_transactions_credited_by_check CHECK (credited_by IN ('notification', 'device', 'operator')),
+    CONSTRAINT iap_transactions_amount_check CHECK (credits IS NULL OR (credits > 0 AND amount_cents > 0)),
+    CONSTRAINT iap_transactions_revoked_check
+        CHECK (revoked_credits >= 0 AND (credits IS NULL OR revoked_credits <= credits)),
+    CONSTRAINT iap_transactions_refunded_check
+        CHECK (refunded_cents >= 0 AND refunded_cents <= COALESCE(amount_cents, 0))
+);
+
+-- A wallet's App Store purchases (the credit-order history, newest first,
+-- and the per-wallet caps over its rows), the node's daily total, and the
+-- held purchases an operator lists.
+CREATE INDEX iap_transactions_address_idx ON credits.iap_transactions (address, created_at DESC)
+    WHERE address IS NOT NULL;
+CREATE INDEX iap_transactions_created_idx ON credits.iap_transactions (created_at) WHERE address IS NOT NULL;
+CREATE INDEX iap_transactions_held_idx ON credits.iap_transactions (created_at) WHERE status = 'held'
+    OR (status = 'refunded' AND credited_by IS NULL AND refund_share < 100000)
+    OR refund_from_import OR disputed_share IS NOT NULL;
+
+-- The wallet behind an App Store `appAccountToken`: the token is a one-way
+-- derivation of the wallet (`credits::apple::account_token`), recorded when
+-- the signed-in wallet registers or quotes, so a server notification that
+-- carries only the token can be credited to it.
+CREATE TABLE credits.iap_account_tokens (
+    token text NOT NULL,
+    address text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT iap_account_tokens_pkey PRIMARY KEY (token),
+    CONSTRAINT iap_account_tokens_token_check
+        CHECK (token ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+    CONSTRAINT iap_account_tokens_address_check CHECK (address ~ '^0x[0-9a-f]{40}$')
+);
+
+-- One row per App Store server notification applied (`notificationUUID`),
+-- written in the transaction of its effects, so a redelivery applies nothing.
+-- A notification signed more than 7 days ago is refused
+-- (`credits::apple::NOTIFICATION_MAX_AGE_SECS`), so the outbox tick deletes
+-- rows by `signed_at` past that age plus a day (`NOTIFICATION_RECORD_SECS`).
+CREATE TABLE credits.iap_notifications (
+    notification_uuid text NOT NULL,
+    signed_at timestamp without time zone NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT iap_notifications_pkey PRIMARY KEY (notification_uuid)
+);
+
+CREATE INDEX iap_notifications_signed_idx ON credits.iap_notifications (signed_at);
+
+-- Apple's latest refund decision per transaction (a `REFUND` or a
+-- `REFUND_REVERSED` notification, by `signedDate`), written under the
+-- transaction lock even when no purchase row exists yet; a refund or reversal
+-- signed before it applies nothing. Kept as long as the transaction's row.
+CREATE TABLE credits.iap_refund_decisions (
+    transaction_id text NOT NULL,
+    decision text NOT NULL,
+    signed_at timestamp without time zone NOT NULL,
+    notification_uuid text NOT NULL,
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT iap_refund_decisions_pkey PRIMARY KEY (transaction_id),
+    CONSTRAINT iap_refund_decisions_decision_check CHECK (decision IN ('refund', 'reversal'))
+);
+
+-- What a dispute's reversal took from a credited purchase, written in the
+-- transaction that moves the purchase to `disputed`: its refund state before
+-- the dispute and the Credits the wallet actually lost, per bucket (a
+-- shortfall the buyer had already spent is not in `removed_*`). A won
+-- dispute (`charge.dispute.closed`, status `won`) puts back exactly that and
+-- stamps `restore_event_id` in the same transaction, so a redelivered or
+-- second closure restores nothing. One row per purchase: a purchase is
+-- disputed only from `paid`, and a restored row is overwritten if it is
+-- disputed again. Read by primary key once per won dispute.
+CREATE TABLE credits.dispute_revocations (
+    purchase_id bigint NOT NULL,
+    dispute_id text,
+    refunded_cents_before bigint NOT NULL,
+    revoked_credits_before numeric NOT NULL,
+    removed_paid numeric NOT NULL,
+    removed_earned numeric NOT NULL,
+    revoke_event_id text NOT NULL,
+    restore_event_id text,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    restored_at timestamp without time zone,
+    CONSTRAINT dispute_revocations_pkey PRIMARY KEY (purchase_id),
+    CONSTRAINT dispute_revocations_purchase_fkey FOREIGN KEY (purchase_id)
+        REFERENCES credits.purchases (id) ON DELETE CASCADE,
+    CONSTRAINT dispute_revocations_before_check
+        CHECK (refunded_cents_before >= 0 AND revoked_credits_before >= 0),
+    CONSTRAINT dispute_revocations_removed_check CHECK (removed_paid >= 0 AND removed_earned >= 0),
+    CONSTRAINT dispute_revocations_restored_check CHECK ((restore_event_id IS NULL) = (restored_at IS NULL))
+);
+
+-- The dispute Stripe closed as `won` for a PaymentIntent, written under the
+-- PaymentIntent's advisory lock whether or not its purchase is credited yet:
+-- a later `charge.dispute.created` / `funds_withdrawn` of the same dispute
+-- (Stripe does not order deliveries) revokes nothing, and a grant that lands
+-- after it does not apply the dispute `payment_reversals` latched. Stripe
+-- wins are retained separately by dispute identity. No foreign key, for
+-- the same reason as `payment_reversals`.
+CREATE TABLE credits.dispute_wins (
+    payment_intent text NOT NULL,
+    dispute_id text NOT NULL,
+    event_id text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT dispute_wins_pkey PRIMARY KEY (payment_intent, dispute_id)
 );
 
 -- One open cart per wallet; the address is the natural key.
@@ -407,10 +812,12 @@ CREATE TABLE credits.checkouts (
 
 -- /admin/credits/checkouts?address= and the wallet's own checkout history, newest first.
 CREATE INDEX checkouts_address_id_idx ON credits.checkouts (address, id DESC);
+CREATE INDEX checkouts_reversing_idx ON credits.checkouts (id) WHERE status = 'reversing';
 
--- The fulfilment outbox: one row per charged UNIT (a line of qty N is N
--- rows, one broker buy each), drained by the `credits-fulfillment` job.
--- `mode` selects the economy broker path; `token_id` + `basis_wei` pin a
+-- The fulfilment outbox of the retired server cart: one row per charged UNIT
+-- (a line of qty N is N rows, one broker buy each). No code writes or drains
+-- it any more; it stays until a release drops it. `mode` selected the economy
+-- broker path; `token_id` + `basis_wei` pin a
 -- secondary listing (MarketplaceV2 binds both on-chain, so fulfilment can
 -- never pay a different amount than the buyer was charged for), `trade_id`
 -- pins a v3 signed trade (re-fetched from shop.trades and checked
@@ -448,7 +855,7 @@ CREATE TABLE credits.fulfillment_outbox (
 CREATE INDEX fulfillment_outbox_pending_idx ON credits.fulfillment_outbox (id) WHERE status = 'pending';
 -- A checkout's lines (the checkout view, compensation, the confirmed sum the reconciler checks).
 CREATE INDEX fulfillment_outbox_checkout_idx ON credits.fulfillment_outbox (checkout_id, id);
--- The escrow grant lookup by broker reference (/admin/grants/{escrow_ref}/*, the reconciler's escrow pass).
+-- The escrow grant lookup by broker reference, from the retired server cart; nothing reads it now.
 CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (external_ref)
     WHERE external_ref IS NOT NULL;
 
@@ -471,6 +878,12 @@ CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (
 -- names the salt, however late. `submitted_tx_hash` is the transaction the
 -- client reported submitting the credit in: a fact about an attempt, never
 -- a verdict (the outcome is `status` and `usage_settlements`).
+-- `signature_withheld`: a credit holding a NAME line (it holds only that line)
+-- is reserved with its signature withheld. The signature leaves only with its
+-- NAME route, and the transaction that stores the route clears the flag
+-- (src/credits/name_route). Until then nothing spendable exists, so a cancel
+-- releases it outright, and its expiry releases it at once; neither waits
+-- for the index. A withheld credit is never submitted, alerted or revoked.
 CREATE TABLE credits.authorizations (
     id text NOT NULL,
     address text NOT NULL,
@@ -497,6 +910,7 @@ CREATE TABLE credits.authorizations (
     -- A request that names its purchase (operationId) keeps what it asked for, so the same
     -- operation with other lines is refused (src/credits/handlers/authorize.rs).
     request_digest text,
+    signature_withheld boolean NOT NULL DEFAULT false,
     CONSTRAINT authorizations_pkey PRIMARY KEY (id),
     CONSTRAINT authorizations_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT authorizations_status_check CHECK (status IN ('authorized', 'retired', 'released', 'consumed', 'expired')),
@@ -520,7 +934,9 @@ CREATE INDEX authorizations_address_created_idx ON credits.authorizations (addre
 -- The lines of one credit, in request order: what each line bought (the
 -- payment rule's derivation: `sale_kind`/`asset_kind` are what
 -- shop::policy derived from the mirrors and the decoded order, never a
--- client flag), what it was quoted and charged. SUM(charged_cents) over a
+-- client flag), what it was quoted and charged. A collection's publication
+-- fee is one line (`publication_fee`, `collection`, the contract the
+-- collection deploys at). SUM(charged_cents) over a
 -- credit's lines equals the credit's usd_cents by construction (the
 -- reconciler checks it). Lines share their credit's lifecycle: a group is
 -- settled, retired or expired as one.
@@ -544,8 +960,8 @@ CREATE TABLE credits.authorization_lines (
         REFERENCES credits.authorizations (id) ON DELETE CASCADE,
     CONSTRAINT authorization_lines_quoted_check CHECK (quoted_cents > 0),
     CONSTRAINT authorization_lines_charged_check CHECK (charged_cents >= quoted_cents AND charged_cents % 10 = 0),
-    CONSTRAINT authorization_lines_sale_kind_check CHECK (sale_kind IN ('primary_mint', 'primary_name_registration')),
-    CONSTRAINT authorization_lines_asset_kind_check CHECK (asset_kind IN ('wearable', 'emote', 'name')),
+    CONSTRAINT authorization_lines_sale_kind_check CHECK (sale_kind IN ('primary_mint', 'primary_name_registration', 'publication_fee')),
+    CONSTRAINT authorization_lines_asset_kind_check CHECK (asset_kind IN ('wearable', 'emote', 'name', 'collection')),
     CONSTRAINT authorization_lines_asset_contract_check CHECK (asset_contract ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT authorization_lines_position_check CHECK (position >= 0 AND position < 30)
 );
@@ -572,23 +988,129 @@ CREATE TABLE credits.usage_settlements (
     debited_credits numeric NOT NULL,
     tx_ref text NOT NULL,
     settled_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    route_name text,
     CONSTRAINT usage_settlements_pkey PRIMARY KEY (chain_id, block_number, log_index),
     CONSTRAINT usage_settlements_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
-    CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder')),
-    CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0)
+    CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder', 'name_route_other_credit', 'spent_elsewhere')),
+    CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0),
+    CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit')
 );
 
 -- A credit's settlements (the purchases history's txHash and settled MANA, the reconciler's per-credit sum).
 CREATE INDEX usage_settlements_authorization_idx ON credits.usage_settlements (authorization_id, block_number, log_index);
+
+-- The NAME routes this node co-signed (src/credits/name_route): `call_hash` is
+-- the manager's own identity hash of the custom external call,
+-- `keccak256(abi.encode(sender, chainid, manager, externalCall))`, so a call
+-- that differs in any field is another hash. `authorization_id` is the
+-- sender's live NAME authorization the route was issued for (a route is
+-- issued only with one); the relay accepts a `useCredits` to the NAME executor
+-- only for a row of its sender, chain and manager, before `expires_at`, once
+-- (`relayed_at`), spending that authorization's credit. A row issued before
+-- the column (none: routes were never enabled) has none and never relays.
+-- `data_hash` is `keccak256` of the call's `data` (the executor's arguments),
+-- which the usage index matches against the executor's `Executed` log when it
+-- indexes it (credits.name_route_executions): the log carries no `expiresAt`
+-- or `salt`, so `call_hash` cannot be recomputed from it. `target`,
+-- `call_data` and `salt` are the rest of the signed call, and `fill_secs`
+-- Across's fill estimate: what a repeated request for the same live route is
+-- answered with, the same call re-signed (both signatures are deterministic),
+-- never a new quote. No signature is kept. The maintenance tick purges a row a
+-- day past its expiry, and only once the usage index of its chain and manager
+-- has read past that expiry, so an execution is never indexed after its
+-- route is gone.
+CREATE TABLE credits.name_routes (
+    call_hash text NOT NULL,
+    sender text NOT NULL,
+    chain_id bigint NOT NULL,
+    manager text NOT NULL,
+    name text NOT NULL,
+    quote_id text NOT NULL,
+    expires_at timestamp without time zone NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    relayed_at timestamp without time zone,
+    authorization_id text,
+    data_hash text,
+    target text,
+    call_data text,
+    salt text,
+    fill_secs bigint,
+    CONSTRAINT name_routes_pkey PRIMARY KEY (call_hash),
+    CONSTRAINT name_routes_call_hash_check CHECK (call_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_sender_check CHECK (sender ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_routes_manager_check CHECK (manager ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_routes_name_check CHECK (name ~ '^[A-Za-z0-9]{2,15}$'),
+    CONSTRAINT name_routes_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_target_check CHECK (target ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_routes_call_data_check CHECK (call_data ~ '^0x([0-9a-f]{2})*$'),
+    CONSTRAINT name_routes_salt_check CHECK (salt ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_routes_fill_secs_check CHECK (fill_secs >= 0)
+);
+
+-- The maintenance tick's purge (expires_at a day ago and before the usage
+-- index's fold, oldest first).
+CREATE INDEX name_routes_expires_idx ON credits.name_routes (expires_at);
+
+-- The routes the usage index stamps on an indexed execution (one probe per
+-- `Executed` log, in the window's transaction).
+CREATE INDEX name_routes_data_hash_idx ON credits.name_routes (data_hash);
+-- A route request finds its authorization's live route by this (name_route::live_route).
+CREATE INDEX name_routes_authorization_idx ON credits.name_routes (authorization_id);
+
+-- The NAME executor's `Executed((address target, bytes data, bytes extra))`
+-- logs (src/credits/usage.rs), read in the usage index's request whenever the
+-- registry lists dcl-one's executor on the chain, one row per log, written in
+-- the window's transaction with its CreditUsed logs. The executor runs only
+-- for its credits manager, inside one `useCredits`, so the credits that call
+-- spent are the manager's CreditUsed logs after this one and before
+-- `credits_used_log_index`, the `CreditsUsed` log that closes the call;
+-- `sender` is that log's. `data_hash` is `keccak256` of the call's `data`, the
+-- executor's arguments re-encoded from the log, and `fee_wei` the fee buffer
+-- decoded from `extra`. `route_authorizations` and `route_name` are the
+-- authorizations and NAME of the routes this node issued for that call
+-- (credits.name_routes by data hash, sender, chain and manager), stamped when
+-- the row is written: settlement reads only this row, so a route purged after
+-- its execution is indexed still pays as its own. A call this node never
+-- signed has none. Chain facts, append-only, like credits.usages.
+CREATE TABLE credits.name_route_executions (
+    chain_id bigint NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    executor text NOT NULL,
+    manager text NOT NULL,
+    tx_hash text NOT NULL,
+    sender text NOT NULL,
+    credits_used_log_index integer NOT NULL,
+    data_hash text NOT NULL,
+    fee_wei numeric(78,0) NOT NULL,
+    route_authorizations text[] NOT NULL DEFAULT '{}',
+    route_name text,
+    indexed_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT name_route_executions_pkey PRIMARY KEY (chain_id, block_number, log_index),
+    CONSTRAINT name_route_executions_executor_check CHECK (executor ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_manager_check CHECK (manager ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_tx_hash_check CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_route_executions_sender_check CHECK (sender ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT name_route_executions_data_hash_check CHECK (data_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT name_route_executions_closed_check CHECK (credits_used_log_index > log_index),
+    CONSTRAINT name_route_executions_route_name_check CHECK (route_name ~ '^[A-Za-z0-9]{2,15}$'),
+    CONSTRAINT name_route_executions_route_check CHECK ((route_name IS NULL) = (cardinality(route_authorizations) = 0))
+);
 
 -- The revocation outbox: a credit hash to `revokeCredits` on the manager
 -- (docs/shop/CONTRACTS.md: as soon as a credit's first CreditUsed is
 -- indexed, and on a refund), drained by the `credits-revocations` job with
 -- the `CREDITS_REVOKER_KEY_FILE` signer when one is configured. The row is
 -- written in the transaction that decides the revocation; the broadcast
--- runs outside it, `tx_hash` is stored before `eth_sendRawTransaction`
--- (a kill between the two leaves a pollable row; re-sending revokeCredits
--- for an already revoked hash is a no-op on chain).
+-- runs outside it. Each transaction is recorded before
+-- `eth_sendRawTransaction`: `pending` becomes `sent` with `tx_hash`, its
+-- signed bytes (`signed_tx`) and `sent_at`, fenced on `pending`, so only one
+-- of two overlapping passes sends. A `sent` row without a receipt re-sends
+-- `signed_tx`; one that can never mine is first noted in `dead_seen_at` and
+-- returns to `pending` (hash and bytes cleared) only when a second look at
+-- least ten minutes later agrees. Every status change is fenced on the
+-- status and `tx_hash` the pass read. Re-sending revokeCredits for an
+-- already revoked hash is a no-op on chain.
 CREATE TABLE credits.revocations (
     credit_hash text NOT NULL,
     authorization_id text NOT NULL,
@@ -601,6 +1123,9 @@ CREATE TABLE credits.revocations (
     last_error text,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    signed_tx text,
+    sent_at timestamp without time zone,
+    dead_seen_at timestamp without time zone,
     CONSTRAINT revocations_pkey PRIMARY KEY (credit_hash),
     CONSTRAINT revocations_credit_hash_check CHECK (credit_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT revocations_contract_check CHECK (contract ~ '^0x[0-9a-f]{40}$'),
@@ -772,6 +1297,266 @@ CREATE TABLE credits.usage_index_cursor (
 -- ==== section: ops ====
 -- (ops agent: a persisted job report or sync-control row if a restart must
 -- keep them; both are process state today)
+
+-- The asset-bundle conversion queue (src/abgen.rs): one row per entity this
+-- node published itself, handed at least once to the abgen function named by
+-- ABGEN_LAMBDA_FUNCTION and then verified on the asset-bundle CDN. The leased
+-- `abgen-conversion` job inserts the rows (a reconcile over
+-- content.local_entities with content.deployments, for the scenes, wearables
+-- and emotes deployed against this node, and worlds.world_scenes; the publish
+-- path writes no queue row), claims one due row at a time and invokes the
+-- function; `attempts` fences a late finish. A send that describes the function
+-- or the node's identity rather than the entity (no credentials, any 4xx but
+-- 408 and 429, or a 408, 429, 5xx or a connection that could not be made) leaves a row
+-- 'queued' with its attempt uncounted and the reason in `last_error`, and
+-- pauses all sending with a doubling delay. A timeout or a connection that broke
+-- after it was made may have reached the function: the row is 'queued' and
+-- sending pauses the same way, but the attempt stays counted. `attempts` so counts
+-- claims whose outcome was never recorded or whose answer was lost: past 12 the row
+-- ends 'failed' unsent. `kind` picks the content address the
+-- function receives: 'content' for a Genesis scene, a wearable or an emote,
+-- 'world' for a world scene. No FK: the entity lives in the content or worlds schema.
+--
+-- Status 'sent' means the function accepted the event (HTTP 202), not that
+-- the conversion ran: the job then reads the CDN for the entity's manifests.
+-- `sent_at` is when the last send was accepted, `queued_at` when the row was
+-- inserted or last queued for a resend (the age of an open row counts from it),
+-- `sends` counts the accepted sends, and for a 'sent' row `next_attempt_at` is the time of its next check.
+-- A result found ends the row 'converted'; none by the end of a verification
+-- window queues the row for another send (`attempts` back to 0) until the
+-- sends are spent, then it ends 'failed'; a failure manifest on the CDN
+-- modified after the send ends that send's wait at once, the same way, but only
+-- when no earlier send can still be running: `answered` counts the sends whose
+-- failure manifest was seen, and a manifest is final when `answered = sends - 1`
+-- (a send ended by the window may still run, and the manifest may be its).
+-- `owner` is the world's name for a world scene, the deployer's lowercased
+-- address for a Genesis scene and that address followed by ':items' for a
+-- wearable or an emote, set when the row is inserted; at most 10 rows of
+-- one owner are 'sent' at once, a queued row of an owner at that cap is not
+-- claimed, and at most 30 'sent' rows are items, a queued item is not claimed
+-- at that cap. A check that could not tell (a CDN
+-- error) is not counted until three hours after the send, when the row ends
+-- 'failed'. Every state change is a conditional UPDATE: the claim's `attempts`
+-- and `sends` fence a send's outcome, `sends` fences a verification.
+--
+-- A 'sent', 'converted' or 'failed' row stays while its entity is active, so
+-- the reconcile, which inserts an entity only while it has no row, never
+-- sends it again; the catch-up reconcile deletes, a bounded batch at a time,
+-- those rows of entities that are no longer active (the queueing predicates,
+-- negated), never a `queued` or `sending` row. The sweep reads the table by a
+-- scan, which stays small: the node's active local scenes, wearables and emotes
+-- plus the open rows.
+-- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts,
+-- sends and answered 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id or
+-- one of its pointers on the content denylist, a world an operator blocked or
+-- one on the name deny list, or an entity no longer active) is not sent: it ends 'skipped', its attempt uncounted and the reason
+-- in `last_error`, and the catch-up reconcile deletes it after an hour so the
+-- entity is queued and checked again. The reconcile does not queue a scene of
+-- an operator-blocked world (worlds.worlds.blocked_since), nor an entity whose
+-- id (or, for a 'content' row, a pointer) the operator's table content.denylist lists.
+-- The function refuses, with no manifest, an entity a content server on its own
+-- owner list also holds; the node does not see that, so such a row ends 'converted'
+-- if that server's pipeline publishes the manifests and 'failed' if none appears.
+CREATE TABLE ops.abgen_conversion (
+    entity_id text NOT NULL,
+    kind text NOT NULL,
+    status text NOT NULL DEFAULT 'queued',
+    attempts integer NOT NULL DEFAULT 0,
+    sends integer NOT NULL DEFAULT 0,
+    answered integer NOT NULL DEFAULT 0,
+    owner text,
+    sent_at timestamp without time zone,
+    queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    next_attempt_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    last_error text,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT abgen_conversion_pkey PRIMARY KEY (entity_id),
+    CONSTRAINT abgen_conversion_kind_check CHECK (kind IN ('content', 'world')),
+    CONSTRAINT abgen_conversion_status_check CHECK (status IN ('queued', 'sending', 'sent', 'converted', 'failed', 'skipped')),
+    CONSTRAINT abgen_conversion_attempts_check CHECK (attempts >= 0),
+    CONSTRAINT abgen_conversion_sends_check CHECK (sends >= 0),
+    CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
+);
+
+-- The initial check compares the earliest queued or sending deadline to
+-- the current time. The claim takes the first eligible row
+-- in index order with FOR UPDATE SKIP LOCKED. The open count and oldest age
+-- use the same index, which stays proportional to the backlog as sent rows accumulate.
+CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
+    WHERE status IN ('queued', 'sending');
+-- The verification pass (status = 'sent' AND next_attempt_at <= $now ORDER BY
+-- next_attempt_at, entity_id LIMIT n), the count of rows awaiting
+-- verification and the send gate's count of them.
+CREATE INDEX abgen_conversion_verify_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
+    WHERE status = 'sent';
+-- The failed-rows count (count(*) WHERE status = 'failed').
+CREATE INDEX abgen_conversion_failed_idx ON ops.abgen_conversion USING btree (entity_id)
+    WHERE status = 'failed';
+
+-- Handoff pins (`storage::gc::pins`): a blob a request handed to a reader
+-- that opens it later, the gateway following an `X-Accel-Redirect`, stays on
+-- disk until `expires_at`. One row per (namespace, cid), written under the
+-- store's shared lock after the file was found stored, and only ever pushed
+-- later (GREATEST); every unlink check under the exclusive lock reads the live
+-- rows of its keys (`= ANY`, primary key) and keeps them. The database clock
+-- supplies the time, as in `rate_limit_buckets`, so every replica and the
+-- collector share it. The sweep deletes expired rows in batches of a
+-- sequential scan: no index holds `expires_at`, which every renewal changes. No
+-- FK: `cid` names a file, not a row. Logged, so a crash or a failover keeps the
+-- pins a collector on the recovered primary must honor. Fillfactor 70 leaves
+-- each page room for the new versions a renewal writes (HOT updates).
+CREATE TABLE ops.blob_handoff_pins (
+    namespace text NOT NULL,
+    cid text NOT NULL,
+    expires_at timestamp without time zone NOT NULL,
+    CONSTRAINT blob_handoff_pins_pkey PRIMARY KEY (namespace, cid),
+    CONSTRAINT blob_handoff_pins_namespace_check CHECK (length(namespace) BETWEEN 1 AND 64),
+    CONSTRAINT blob_handoff_pins_cid_check CHECK (length(cid) BETWEEN 1 AND 128)
+) WITH (fillfactor = 70);
+
+-- Which bytes each published key holds (`explore::publication`): the
+-- asset-bundle and imposter publications on their shared mounts. A writer
+-- reads the row and hashes the file outside any transaction, then locks the
+-- row FOR UPDATE and goes on only while `generation` is the one it read, so
+-- replicas decide one at a time; reads never touch it. Every write of a
+-- digest draws `generation` from `ops.file_publication_generation`, so a
+-- value never returns. A retirement locks the row, removes the file and
+-- deletes the row in one transaction. A row with no digest exists only
+-- inside the transaction that reserved it. One row per published file: at
+-- most the bundles and tiles a node publishes; publications are a few writes
+-- a minute. The hourly holding sweep walks the asset-bundle rows by primary
+-- key in batches of 1,000.
+CREATE SEQUENCE ops.file_publication_generation AS bigint;
+CREATE TABLE ops.file_publications (
+    namespace text NOT NULL,
+    key text NOT NULL,
+    sha256 bytea,
+    size bigint,
+    generation bigint NOT NULL DEFAULT 0,
+    published_at timestamp without time zone NOT NULL DEFAULT now(),
+    CONSTRAINT file_publications_pkey PRIMARY KEY (namespace, key),
+    CONSTRAINT file_publications_namespace_check CHECK (namespace IN ('asset-bundles', 'imposters')),
+    CONSTRAINT file_publications_key_check CHECK (length(key) BETWEEN 1 AND 2048),
+    CONSTRAINT file_publications_digest_check CHECK (
+        (sha256 IS NULL AND size IS NULL)
+        OR (sha256 IS NOT NULL AND size IS NOT NULL AND length(sha256) = 32 AND size >= 0)
+    )
+);
+
+-- The asset-bundle manifests of held entities (`explore::publication::manifests`),
+-- kept as rows, not files: one per `manifest/<entityId>_<platform>.json`
+-- with the producer's bytes as fetched. Written when a held entity's
+-- manifest is first fetched or converted, on reconversion and on removal: a
+-- few a minute. Read by primary key: `generation` alone before a fetch (at
+-- most one a minute per key and replica), `body` with `sha256` when no source
+-- answers and the replica's memory copy is gone; a body that does not hash to
+-- its `sha256` is not served. A writer stores its bytes in one
+-- statement, only while `generation` is the one it read before it fetched;
+-- every write and retirement draws it from `ops.file_publication_generation`.
+-- A retirement leaves a tombstone (no body, `retired_at` set) that the hourly
+-- staging-sweep job deletes after 7 days through the partial index. The
+-- hourly holding sweep joins `entity_id` against the catalogues, one
+-- statement over the live rows; nothing else reads by `entity_id`, so it has
+-- no index. `revision` is reserved for the manifest's
+-- `date`; nothing orders by it. Bodies were 0.2-32 KB in a sample of 20.
+-- `assets` is the shared bundle key (`<version>/assets/<file>`) of every
+-- file the manifest lists, written with the body; the tombstone of a denied
+-- entity keeps it, one merely not held drops it. A denial retires each
+-- shared bundle of the list that no live row lists: one probe of the GIN
+-- index per bundle, at the denial and in every holding sweep while the
+-- tombstone is kept. Every write sets the list; a live row without one (only
+-- a row written by hand) reads as listing every bundle, so none is retired while one is left; the
+-- holding sweep fills it from its body, or its next write does. A write locks the `ops.file_publications` rows of the
+-- shared bundles it relied on `FOR SHARE` in its transaction, which orders
+-- it against such a retirement.
+-- No FK: a manifest outlives its entity's holding until the sweep.
+CREATE TABLE ops.asset_bundle_manifests (
+    key text NOT NULL,
+    entity_id text NOT NULL,
+    body bytea,
+    sha256 bytea,
+    revision timestamp without time zone,
+    generation bigint NOT NULL,
+    published_at timestamp without time zone NOT NULL DEFAULT now(),
+    retired_at timestamp without time zone,
+    assets text[],
+    CONSTRAINT asset_bundle_manifests_pkey PRIMARY KEY (key),
+    CONSTRAINT asset_bundle_manifests_key_check CHECK (length(key) BETWEEN 1 AND 2048),
+    CONSTRAINT asset_bundle_manifests_entity_id_check CHECK (length(entity_id) BETWEEN 1 AND 128),
+    CONSTRAINT asset_bundle_manifests_body_check CHECK (
+        (body IS NULL AND sha256 IS NULL AND retired_at IS NOT NULL)
+        OR (body IS NOT NULL AND sha256 IS NOT NULL AND retired_at IS NULL
+            AND octet_length(body) BETWEEN 1 AND 4194304 AND length(sha256) = 32)
+    )
+);
+-- The tombstone sweep's scan: tombstones only, oldest first.
+CREATE INDEX asset_bundle_manifests_retired_at_idx ON ops.asset_bundle_manifests (retired_at)
+    WHERE retired_at IS NOT NULL;
+-- Whether a live row lists a shared bundle (`assets @> ARRAY[$1]`).
+CREATE INDEX asset_bundle_manifests_assets_idx ON ops.asset_bundle_manifests USING gin (assets)
+    WHERE retired_at IS NULL;
+-- The live rows without a list: none unless one was written by hand.
+CREATE INDEX asset_bundle_manifests_unlisted_idx ON ops.asset_bundle_manifests (key)
+    WHERE retired_at IS NULL AND assets IS NULL;
+-- The denied tombstones that still list shared bundles, in key order: the
+-- holding sweep's batches.
+CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (key)
+    WHERE retired_at IS NOT NULL AND assets IS NOT NULL;
+
+-- The bake queue of the imposter publications (`explore::imposters::bake_rows`):
+-- one row per tile of the bake realm that a replica missed. `queued`: any
+-- replica inserted it, claimable from `not_before`. `baking`: the lease
+-- holder claimed it (`FOR UPDATE SKIP LOCKED`) and `not_before` is the
+-- claim's expiry; the baker rests an expired row as a failed bake, and any
+-- replica's hourly sweep queues again one left an hour past its expiry.
+-- `resting`: not baked again before `not_before` (the cooldown, or the
+-- refusal once `failures` reaches the limit); a miss past it queues the row
+-- again with its failures kept, and a kept bake resets them. `claims` is the
+-- row's latest claim, drawn from `ops.imposter_bake_claims` (0: never
+-- claimed), and every write of a bake names the value it drew, so a late one
+-- writes nothing, also on a row deleted and inserted again. `rebake` is the
+-- row's class, set by the replica that queued it from the publication ledger
+-- (`ops.file_publications`, one probe of `file_publications_key_bytes_idx`
+-- per directory the realm reads): true when an archive of the tile is
+-- published under any crc. The claim takes the oldest row that is no rebake,
+-- and a rebake only when none is due. A rebake is queued while fewer than
+-- `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) rows of the realm are queued or
+-- baking, a tile never baked while fewer than that many such rows are no
+-- rebakes, so at most twice the depth is open across the fleet and rebakes
+-- never keep a tile never baked out; both counts read the partial index
+-- under an advisory lock of the realm. A bake takes minutes, so writes are a
+-- few a minute at most. The hourly sweep scans the table: rested rows of the
+-- last hour plus the failed tiles of the last 7 days. Times are UTC. No FK: a
+-- tile is no row of any other table.
+CREATE SEQUENCE ops.imposter_bake_claims AS bigint;
+CREATE TABLE ops.imposter_bakes (
+    realm text NOT NULL,
+    level smallint NOT NULL,
+    x integer NOT NULL,
+    y integer NOT NULL,
+    status text NOT NULL DEFAULT 'queued',
+    failures integer NOT NULL DEFAULT 0,
+    claims bigint NOT NULL DEFAULT 0,
+    not_before timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    last_error text,
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    rebake boolean NOT NULL DEFAULT false,
+    CONSTRAINT imposter_bakes_pkey PRIMARY KEY (realm, level, x, y),
+    CONSTRAINT imposter_bakes_status_check CHECK (status IN ('queued', 'baking', 'resting')),
+    CONSTRAINT imposter_bakes_realm_check CHECK (length(realm) BETWEEN 1 AND 63),
+    CONSTRAINT imposter_bakes_level_check CHECK (level BETWEEN 0 AND 5),
+    CONSTRAINT imposter_bakes_failures_check CHECK (failures >= 0)
+);
+-- The open rows, in claim order: the claim and the depth counts.
+CREATE INDEX imposter_bakes_claim_idx ON ops.imposter_bakes (rebake, queued_at, level, x, y)
+    WHERE status IN ('queued', 'baking');
+-- The keys of `ops.file_publications` in byte order, whatever the database's
+-- collation: the bake queue's probe for any archive of a tile (the first key
+-- at or after `realms/<dir>/<level>/<x>,<y>.`), one per missed tile and
+-- directory. One entry per published file.
+CREATE INDEX file_publications_key_bytes_idx ON ops.file_publications (namespace, (key COLLATE "C"));
 -- ==== end section: ops ====
 
 -- Seasonal goal rewards are MANA wei, independent of the paid USD ledger.
@@ -973,3 +1758,140 @@ CREATE TRIGGER goal_grants_balance_notify
 CREATE TRIGGER usages_balance_notify
     AFTER INSERT ON credits.usages
     FOR EACH ROW EXECUTE FUNCTION credits.notify_balance_of_sender();
+
+-- Commit-ordered publication marker for this owner's display cache.
+CREATE TABLE credits.packs_revision (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
+CREATE FUNCTION credits.advance_packs_revision() RETURNS trigger AS $$
+BEGIN
+    IF TG_NARGS = 0 THEN RETURN NULL; END IF;
+    -- Empty DML and unchanged updates never acquire the singleton row lock.
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT FROM changed_new) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT FROM changed_old) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NOT EXISTS (SELECT to_jsonb(r) FROM changed_new r
+                       EXCEPT ALL SELECT to_jsonb(r) FROM changed_old r) THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    INSERT INTO credits.packs_revision (singleton, revision) VALUES (true, 1)
+    ON CONFLICT (singleton) DO UPDATE SET revision = credits.packs_revision.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER packs_packs_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON credits.packs
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision();
+CREATE TRIGGER packs_packs_revision_changed_truncate
+    AFTER TRUNCATE ON credits.packs
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_insert
+    AFTER INSERT ON credits.packs
+    REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_update
+    AFTER UPDATE ON credits.packs
+    REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_delete
+    AFTER DELETE ON credits.packs
+    REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+
+-- Shop activity survives a rebuild of any one contributing fold. The
+-- shadow and live ledgers are disjoint, including their activation fences.
+-- Acknowledge suppressed and collapsed facts independently of the
+-- outbound identity. Late webhook commits remain discoverable.
+CREATE TABLE credits.shop_activity_input (
+    live boolean NOT NULL,
+    alert_id bigint NOT NULL,
+    logical_key text,
+    epoch bigint,
+    delivered boolean NOT NULL DEFAULT false,
+    transition bigint,
+    activity_owned boolean NOT NULL DEFAULT true,
+    processed boolean NOT NULL DEFAULT true,
+    PRIMARY KEY (live,alert_id)
+);
+CREATE UNIQUE INDEX shop_activity_input_owner_idx ON credits.shop_activity_input (logical_key)
+    WHERE live AND logical_key IS NOT NULL;
+CREATE INDEX shop_activity_input_due_idx ON credits.shop_activity_input (transition,alert_id)
+    WHERE live AND activity_owned AND NOT processed;
+CREATE TABLE credits.shop_activity_progress (
+    repair_revision text,
+    repair_after text,
+    seek_height bigint,
+    seek_hash text,
+    seek_time bigint,
+    revision text,
+    live boolean NOT NULL,
+    source text NOT NULL,
+    position bigint NOT NULL,
+    PRIMARY KEY (live, source)
+);
+CREATE TABLE credits.shop_activity (
+    epoch bigint NOT NULL DEFAULT 0,
+    saw_sale boolean NOT NULL DEFAULT false,
+    saw_raw boolean NOT NULL DEFAULT false,
+    -- The proof can move to another block without changing a frozen post.
+    canonical jsonb,
+    canonical_time bigint,
+    live boolean NOT NULL,
+    identity text NOT NULL,
+    kind text NOT NULL,
+    occurred bigint NOT NULL,
+    observed bigint NOT NULL,
+    due bigint NOT NULL,
+    data jsonb NOT NULL,
+    state text NOT NULL CHECK(state IN ('pending','reserved','expired','sent','uncertain','shadow','rejected')),
+    batch uuid,
+    slack_ts text,
+    PRIMARY KEY (live,identity)
+);
+CREATE INDEX shop_activity_pending_idx ON credits.shop_activity (live,due,identity) WHERE state='pending';
+CREATE INDEX shop_activity_reserved_idx ON credits.shop_activity (live,occurred) WHERE state='reserved';
+CREATE INDEX shop_activity_expired_headers_idx ON credits.shop_activity (live,epoch,(data->>'network'),(canonical_time/86400),due,identity)
+    WHERE kind='sale' AND state='expired' AND batch IS NULL AND canonical?'pendingHeader';
+CREATE INDEX shop_activity_day_idx ON credits.shop_activity (live,coalesce(canonical_time,occurred));
+CREATE INDEX shop_activity_repair_idx ON credits.shop_activity
+    (live,epoch,(data->>'network'),(coalesce(canonical_time,occurred)/86400),(data->>'hash')) WHERE kind='sale';
+CREATE INDEX shop_activity_receipt_idx ON credits.shop_activity
+    (live,(data->>'network'),(data->>'hash')) WHERE kind='sale';
+CREATE INDEX shop_activity_batch_idx ON credits.shop_activity (batch) WHERE batch IS NOT NULL;
+CREATE INDEX alerts_activity_sent_idx ON credits.alerts (kind,(COALESCE(payload->>'activityKey',payload->>'newest')))
+    WHERE status='sent' AND kind IN ('pack_credited','pack_reversed','repeated_expiry');
+CREATE INDEX alerts_apple_activity_idx ON credits.alerts (created_at,id)
+    WHERE kind IN ('iap_credited','iap_refunded','iap_restored');
+CREATE INDEX alerts_activity_created_idx ON credits.alerts (created_at,id)
+    WHERE kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary');
+
+-- Intake positions and observations commit together. Only a verified
+-- canonical receipt can turn an observation into a dispatch identity.
+CREATE TABLE credits.shop_activity_proof (
+    epoch bigint NOT NULL,
+    live boolean NOT NULL,
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    observed bigint NOT NULL,
+    due bigint NOT NULL,
+    fact jsonb NOT NULL,
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY
+);
+CREATE UNIQUE INDEX shop_activity_proof_target_idx ON credits.shop_activity_proof(live,network,block_number,log_index)
+    WHERE (fact->'facts'->>'unresolved') IS DISTINCT FROM 'true';
+CREATE INDEX shop_activity_proof_due_idx ON credits.shop_activity_proof(live,network,due);
+CREATE INDEX shop_activity_proof_repair_idx ON credits.shop_activity_proof
+    (live,epoch,network,(((fact->>'block_time')::bigint)/86400),(fact->>'tx_hash'))
+    WHERE (fact->'facts'->>'relocation') IS DISTINCT FROM 'true';
+CREATE INDEX shop_activity_proof_tx_idx ON credits.shop_activity_proof
+    (live,epoch,network,(fact->>'tx_hash'));
+CREATE INDEX shop_activity_reversal_source_idx ON credits.stripe_events
+    ((payload->'data'->'object'->>'payment_intent'), received_at, event_id)
+    WHERE type IN ('charge.refunded','charge.dispute.created','charge.dispute.funds_withdrawn');

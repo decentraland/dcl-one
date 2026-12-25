@@ -1,8 +1,9 @@
 //! `POST /scene-json` and `POST /scene-thumbnail` — the landing page's
 //! editors, registered outside the CORS layer behind the deploy gates plus
 //! the run's capability token. `/` is CORS-readable (it doubles as the
-//! reload websocket), so the token rides its HTML only for a same-origin
-//! navigation on a loopback host (`page_token`); a stranger's page fetching
+//! reload websocket), so the token rides its HTML only for a navigation on
+//! a loopback host by a browser that opened the edit link (`page_token`); a
+//! stranger's page fetching
 //! `/` gets no token, and the Origin gate holds besides. The body is an
 //! allowlist: an unnamed field is refused, not ignored.
 
@@ -409,7 +410,7 @@ fn xyz_value(xyz: &Xyz) -> Result<Value, String> {
             ));
         }
         Ok(if v.fract() == 0.0 {
-            json!(v as i64)
+            json!(crate::casts::trunc_i64(v))
         } else {
             json!(v)
         })

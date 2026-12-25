@@ -11,6 +11,8 @@ export type CreditLineRequest = {
    */
   creditsCents?: number;
   source?: "website" | "client";
+  shopSurface?: "mobile" | "in_world";
+  shopCheckout?: "cart" | "buy_now";
 };
 
 export type AuthorizedCredit = {
@@ -18,6 +20,10 @@ export type AuthorizedCredit = {
   amount: string;
   availableAmount: string;
   expiresAt: number;
+  /**
+   * The credits signer's signature. Every credit carries one except a NAME's, which the authorization answers unsigned:
+   * it is signed only with its route, which carries it signed (Sites' `NameCreditRoute.credit`, `routeCredit`).
+   */
   signature: string;
   contract: string;
 };
@@ -29,7 +35,15 @@ export type CreditAuthorization = {
   oracleRate: string;
 };
 
-export type CreditBatchRequest = { items: CreditLineRequest[]; source?: "website" | "client" };
+/**
+ * One credit for a settlement group. `operationId` (a UUID the caller keeps before posting) names the purchase: the node
+ * then keys the authorization by the signer and that id, so the same request posted again replays the same credit, and the
+ * same id with other lines is refused (`operation_reused`). Absent, the node keys it by the signed request as before.
+ */
+export type CreditBatchRequest = Pick<CreditLineRequest, "source" | "shopSurface" | "shopCheckout"> & { items: CreditLineRequest[]; operationId?: string };
+
+/** One line's credit (the line itself is the body), and the purchase it names, as on a batch (`CreditBatchRequest`). */
+export type CreditAuthorizeRequest = CreditLineRequest & { operationId?: string };
 
 export type CreditBatchLine = {
   usdCents: number;

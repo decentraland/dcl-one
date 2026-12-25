@@ -1,5 +1,6 @@
 use super::*;
 use crate::dto::{ScreenRect, User};
+use crate::storage::Storage;
 use std::sync::Arc;
 
 async fn state(pool: sqlx::PgPool) -> (SharedState, std::path::PathBuf) {
@@ -145,6 +146,57 @@ async fn upload_requires_metadata_address_to_be_the_signer_in_any_case() {
     .await
     .unwrap_err();
     assert!(matches!(error, ApiError::Internal(_)), "{error:?}");
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn publishing_an_upload_signals_photo_goals_without_sending_photo_data() {
+    check_upload_hint(false).await;
+}
+
+#[tokio::test]
+async fn a_trial_upload_with_inline_receipt_skips_the_photo_goal_hint() {
+    check_upload_hint(true).await;
+}
+
+async fn check_upload_hint(inline_receipt: bool) {
+    let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let (mut state, dir) = state(pool).await;
+    if inline_receipt {
+        Arc::get_mut(&mut state)
+            .unwrap()
+            .db
+            .attach_photo_receipt(|_, _, _, _, _| Box::pin(async { Ok(()) }));
+    }
+    let address = "0x0000000000000000000000000000000000000001";
+    let response = finalize_upload(
+        &state,
+        address,
+        png(),
+        Some("image/png".into()),
+        Some("shot.png"),
+        metadata(address, None),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let topic = crate::shared::notifications::wake::PHOTO_GOALS;
+    if inline_receipt {
+        crate::jobs::assert_no_hint(state.db.pool(), &mut listener, topic).await;
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while listener.recv().await.unwrap().payload() != topic {}
+        })
+        .await
+        .unwrap();
+    }
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }
 
@@ -656,5 +708,123 @@ async fn multipart_requires_named_form_data_and_refuses_nested_parts() {
     )]);
     let response = request(&state, "POST", "/api/images", body, Some(FORM_TYPE), true).await;
     assert_eq!(response.2, "Nested multipart is not supported");
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_image_names_never_reach_authority_or_redirect() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://unused:unused@127.0.0.1/unused")
+        .unwrap();
+    pool.close().await;
+    let (state, dir) = state(pool.clone()).await;
+    state.denylist.bind_authority(pool);
+    for name in [".", "..", "a/b", "a\\b"] {
+        let response = get_image(State(state.clone()), Path(name.into()))
+            .await
+            .unwrap_err()
+            .into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{name}");
+        assert!(response.headers().get(header::LOCATION).is_none());
+    }
+    let response = get_image(State(state.clone()), Path("legacy.png".into()))
+        .await
+        .unwrap_err()
+        .into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let response = get_image_bytes(State(state.clone()), Path("legacy.png".into()))
+        .await
+        .unwrap_err()
+        .into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn image_redirect_routes_preserve_names_and_encode_percent_as_literal() {
+    use tower::ServiceExt;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://unused:unused@127.0.0.1/unused")
+        .unwrap();
+    pool.close().await;
+    let (state, dir) = state(pool).await;
+    let app = axum::Router::new()
+        .route("/images/{image_id}", axum::routing::get(get_image))
+        .with_state(state);
+    let long_name = format!("{}.png", "x".repeat(600));
+    for name in [
+        "legacy.png",
+        "photo-original.webp",
+        "thumbnail_01.JPG",
+        long_name.as_str(),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/images/{name}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            format!("https://camera.example/api/files/{name}")
+        );
+    }
+    for name in [
+        "12345678-1234-1234-1234-123456789abc%252Doriginal.png",
+        "%252e%252e",
+        "a%252fb",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/images/{name}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            format!("https://camera.example/api/files/{name}")
+        );
+    }
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn metadata_rejects_malformed_uuids_before_sql_but_reports_authority_outages() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://unused:unused@127.0.0.1/unused")
+        .unwrap();
+    pool.close().await;
+    let (state, dir) = state(pool.clone()).await;
+    state.denylist.bind_authority(pool);
+    for id in [
+        "not-a-uuid",
+        "",
+        "12345678-1234-1234-1234-123456789abc-extra",
+    ] {
+        let response = get_metadata(State(state.clone()), Path(id.into()))
+            .await
+            .unwrap_err()
+            .into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    assert_eq!(state.denylist.authority_statement_count(), 0);
+    let response = get_metadata(State(state.clone()), Path(Uuid::new_v4().to_string()))
+        .await
+        .unwrap_err()
+        .into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }

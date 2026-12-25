@@ -49,6 +49,7 @@ async fn state_over(
     let state = catalyst::comms::archipelago::build_state(
         cfg,
         archipelago::gatekeeper(Some(link.clone())),
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
         jobs,
     )
     .await
@@ -438,12 +439,6 @@ struct CompletionFaultBus {
 
 #[async_trait::async_trait]
 impl NatsBus for CompletionFaultBus {
-    async fn statistics_control(
-        &self,
-        payload: Vec<u8>,
-    ) -> Result<Vec<u8>, catalyst::comms::gatekeeper::bus::RequestError> {
-        self.inner.statistics_control(payload).await
-    }
     fn is_enabled(&self) -> bool {
         self.inner.is_enabled()
     }
@@ -502,21 +497,33 @@ struct ControlledLivekit {
 }
 impl ControlledLivekit {
     async fn start() -> Self {
-        use axum::{Json, Router, http::StatusCode, routing::post};
+        use axum::{Json, http::StatusCode, routing::post};
         let removals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let unknown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let count = removals.clone();
         let fault = unknown.clone();
-        let app = Router::new()
-            .route("/twirp/livekit.RoomService/GetParticipant", post(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({"code":"not_found","msg":"participant does not exist"}))) }))
-            .route("/twirp/livekit.RoomService/RemoveParticipant", post(move || { let count = count.clone(); let fault = fault.clone(); async move {
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if fault.load(std::sync::atomic::Ordering::SeqCst) { (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"code":"internal","msg":"unknown outcome"}))) }
-                else { (StatusCode::OK, Json(serde_json::json!({}))) }
-            }}));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let rooms =
+            std::sync::Arc::new(catalyst::shared::livekit::test_support::FakeLivekit::default());
+        rooms.host_every_room();
+        let app = rooms.router().route(
+            "/twirp/livekit.RoomService/RemoveParticipant",
+            post(move || {
+                let count = count.clone();
+                let fault = fault.clone();
+                async move {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if fault.load(std::sync::atomic::Ordering::SeqCst) {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({"code":"internal","msg":"unknown outcome"})),
+                        )
+                    } else {
+                        (StatusCode::OK, Json(serde_json::json!({})))
+                    }
+                }
+            }),
+        );
+        let (url, task) = catalyst::shared::livekit::test_support::serve(app).await;
         Self {
             url,
             removals,
@@ -578,9 +585,14 @@ async fn real_state(
         )
         .unwrap()
         .with_bus(bus);
-    catalyst::comms::archipelago::build_state(config(), Arc::new(state), jobs)
-        .await
-        .unwrap()
+    catalyst::comms::archipelago::build_state(
+        config(),
+        Arc::new(state),
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        jobs,
+    )
+    .await
+    .unwrap()
 }
 
 async fn real_lookup(
@@ -992,7 +1004,7 @@ async fn real_pulse_configured_legacy_owner_completes_durable_fenced_takeover() 
     .await
     .unwrap();
     assert!(generation > 1 && floor > 0);
-    assert!(claims["nbf"].as_u64().unwrap() >= floor as u64);
+    assert!(claims["nbf"].as_u64().unwrap() >= u64::try_from(floor).unwrap());
     let client = async_nats::connect(broker.url()).await.unwrap();
     assert!(
         real_lookup(&client, &address, &session_b)

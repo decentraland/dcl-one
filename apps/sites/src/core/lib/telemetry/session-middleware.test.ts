@@ -8,7 +8,7 @@ type Seen = { root?: string | null; page?: string; wallet?: string | null };
 type Args = { request: Request; context: Readonly<RouterContextProvider> };
 
 /**
- * The request pipeline `react-router-serve` runs (`createRequestHandler`), over a minimal build: the
+ * The request pipeline the Sites server runs (`createRequestHandler`), over a minimal build: the
  * root route with Sites' session middleware and a loader that records its sid, and child pages that
  * answer, fail, redirect or throw and record theirs.
  */

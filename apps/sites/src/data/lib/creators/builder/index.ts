@@ -1,4 +1,12 @@
-export { ALREADY_PUBLISHED_STATUS, BuilderServerError, COLLECTION_LOCKED_STATUS, isRefusedRequest } from './transport'
+export {
+  ALREADY_PUBLISHED_STATUS,
+  BuilderServerError,
+  boundRefusal,
+  COLLECTION_LOCKED_STATUS,
+  isOutOfReach,
+  isRefusedRequest,
+  type BoundRefusal
+} from './transport'
 export * from './contents'
 export * from './collections'
 export * from './items'

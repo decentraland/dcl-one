@@ -6,6 +6,7 @@
 //! routes fold wei with.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -110,11 +111,13 @@ impl<'a> Params<'a> {
 
 /// `{"ok": false, "message": ...}`: the marketplace-server error envelope
 /// every market route answers with (distinct from the lambdas' `{error, message}`).
-#[derive(Debug)]
+/// Cloneable, so a memoized read can hand one failure to every request that
+/// waited on it: the database error is shared, not copied.
+#[derive(Debug, Clone)]
 pub enum ApiError {
     Http { code: u16, message: String },
     InvalidParameter(InvalidParameterError),
-    Database(sqlx::Error),
+    Database(Arc<sqlx::Error>),
     Internal(String),
 }
 
@@ -149,8 +152,18 @@ impl From<InvalidParameterError> for ApiError {
     }
 }
 
+/// A cancelled statement is counted here as the read request's cut
+/// ([`crate::db::read_scope::observe`]).
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
+        Self::from(Arc::new(e))
+    }
+}
+
+/// [`From<sqlx::Error>`] for an error already shared.
+impl From<Arc<sqlx::Error>> for ApiError {
+    fn from(e: Arc<sqlx::Error>) -> Self {
+        crate::db::read_scope::observe(&e);
         ApiError::Database(e)
     }
 }
@@ -192,6 +205,11 @@ impl std::fmt::Display for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let ApiError::Database(e) = &self {
+            // Also counts a cut constructed without `From`; a read route's
+            // layer answers it with the statement bound's 503.
+            crate::db::read_scope::observe(e);
+        }
         let code = match &self {
             ApiError::Http { code, .. } => *code,
             ApiError::InvalidParameter(_) => 400,
@@ -431,6 +449,44 @@ pub const NFT_CATEGORY_VALUES: &[&str] = &["parcel", "estate", "wearable", "ens"
 pub enum Network {
     Ethereum,
     Matic,
+}
+
+/// What an item's `price` counts, in wei: MANA, or the US dollars of an order
+/// that settles in MANA at the marketplace's rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "market/", rename_all = "UPPERCASE")
+)]
+pub enum PriceCurrency {
+    Mana,
+    Usd,
+}
+
+impl PriceCurrency {
+    /// The unit of an order's `received_asset_type`; the store's is MANA.
+    pub fn of(received_asset_type: Option<i32>) -> Self {
+        if received_asset_type == Some(crate::types::ASSET_TYPE_USD_PEGGED_MANA) {
+            Self::Usd
+        } else {
+            Self::Mana
+        }
+    }
+}
+
+/// `amount` of an order that asks `asset_type`, in MANA wei: a USD-pegged one
+/// at `rate`, a bound USD per MANA, as the marketplace settles it
+/// (`ManaWei::from_usd_wei`). Without a rate it stays as signed.
+pub(crate) fn mana_value_sql(asset_type: &str, amount: &str, rate: Option<&str>) -> String {
+    match rate {
+        Some(rate) => format!(
+            "(CASE WHEN {asset_type} = {usd} THEN div({amount}, {rate}::numeric) ELSE {amount} END)",
+            usd = crate::types::ASSET_TYPE_USD_PEGGED_MANA,
+        ),
+        None => amount.to_owned(),
+    }
 }
 
 impl Network {

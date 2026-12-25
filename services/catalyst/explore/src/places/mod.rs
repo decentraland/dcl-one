@@ -9,12 +9,15 @@
 pub mod admin;
 pub mod content_quality;
 pub mod derive;
+pub mod derive_control;
 pub mod destinations;
 pub mod handlers;
+pub mod ingestion_notices;
 pub mod interactions;
 pub mod live;
 pub mod mirror;
 pub mod moderation;
+pub mod poi;
 pub mod query;
 pub mod ranking;
 pub mod reports;
@@ -22,6 +25,8 @@ pub mod rows;
 pub mod scene_identity;
 pub mod social;
 pub mod v1;
+#[cfg(test)]
+mod visits;
 pub mod voting_power;
 pub mod world_scenes;
 
@@ -36,13 +41,16 @@ use crate::shared::cache::{TtlCache, cache_get, cache_put};
 use crate::shared::errors::ApiError;
 use query::{
     Bind, bind_param, build_active_lead, build_live_user_count_order, build_order_by,
-    build_where_from, destinations_lead_prefix, destinations_ranking_prefix,
-    like_score_recount_join, order_tail,
+    build_where_from, destinations_lead_prefix, destinations_newest_first,
+    destinations_ranking_prefix, like_score_recount_join, order_tail, user_count_sql,
 };
 pub use rows::{
     ActiveRows, CategoryTarget, PlaceListFilters, PlaceOrderBy, PlaceRow, PlaceStatusRow, WorldRow,
 };
-use rows::{WORLD_THUMBNAIL_JOIN, place_columns, place_image_url, row_to_place, viewer_columns};
+use rows::{
+    INTERACTIONS_JOIN, VISITS_JOIN, WORLD_THUMBNAIL_JOIN, place_columns, place_image_url,
+    row_to_place, viewer_columns,
+};
 
 type CategoryCounts = Vec<(String, i64)>;
 type ParcelAliases = Arc<HashMap<String, String>>;
@@ -58,6 +66,23 @@ const PARCEL_ALIAS_SQL: &str = "SELECT id, base_position FROM explore.place \
 /// the same id back to the parcel.
 pub fn parcel_place_id(base_position: &str) -> String {
     uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, base_position.as_bytes()).to_string()
+}
+
+/// The id of a Genesis place created by scene deployment `entity_id`: UUIDv5
+/// (URL namespace) of the entity id, verbatim. Places computes the same value
+/// for the same deployment (`decentraland/places`, `placeId.ts`), so the two
+/// catalogues agree on a new place without talking to each other. A place
+/// keeps the id through the redeployments that leave it the same place.
+pub fn deployment_place_id(entity_id: &str) -> uuid::Uuid {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, entity_id.as_bytes())
+}
+
+/// The id of a world scene place created by `entity_id` in `world`: UUIDv5 of
+/// `<lowercase world name>:<entity id>`. The world name is part of the seed
+/// because one entity can be published to several worlds.
+pub fn world_deployment_place_id(world: &str, entity_id: &str) -> uuid::Uuid {
+    let seed = format!("{}:{entity_id}", world.to_lowercase());
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, seed.as_bytes())
 }
 
 struct ListSource {
@@ -380,7 +405,7 @@ impl PlacesComponent {
         viewer: Option<&str>,
     ) -> Result<Option<PlaceRow>, ApiError> {
         let sql = format!(
-            "SELECT {}, world_thumbnail_hash{} FROM explore.place_indexed {WORLD_THUMBNAIL_JOIN} WHERE id = $1",
+            "SELECT {}, world_thumbnail_hash{} FROM explore.place_indexed {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} {VISITS_JOIN} WHERE id = $1",
             place_columns(),
             viewer.map(|_| viewer_columns(2)).unwrap_or_default()
         );
@@ -428,7 +453,7 @@ impl PlacesComponent {
         .bind(&catalogue_ids)
         .fetch_one(&self.pool)
         .await?;
-        Ok(catalogue + scene_ids.len() as i64)
+        Ok(catalogue + crate::casts::len_i64(scene_ids.len()))
     }
 
     /// `PlaceModel.findByIds` (`Place/model.ts:556-577`): the status columns,
@@ -588,7 +613,7 @@ impl PlacesComponent {
         viewer: Option<&str>,
     ) -> Result<Option<PlaceRow>, ApiError> {
         let sql = format!(
-            "SELECT {}, world_thumbnail_hash{} FROM explore.place_indexed {WORLD_THUMBNAIL_JOIN} \
+            "SELECT {}, world_thumbnail_hash{} FROM explore.place_indexed {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} {VISITS_JOIN} \
              WHERE world IS TRUE AND (id = $1 OR lower(world_name) = lower($1)) \
              ORDER BY (id = $1) DESC, {} DESC LIMIT 1",
             place_columns(),
@@ -769,7 +794,6 @@ fn list_sql_from(
     } else {
         ""
     };
-    let order = f.order_by.order_expr();
     let dir = if f.order_desc { "DESC" } else { "ASC" };
     // `Place/model.ts:323-328,631`: `ts_rank_cd(textsearch, query) as rank`,
     // selected and sorted first when a search is set.
@@ -789,7 +813,18 @@ fn list_sql_from(
         .unwrap_or_default();
     let search_count = if f.search.is_some() { 1 } else { 0 };
     let live_start = binds.len() + search_count + 1;
-    let (live_prefix, mut live_binds) = build_live_user_count_order(f, live_start);
+    let (user_count, mut live_binds) = match user_count_sql(f, live_start) {
+        Some((expr, binds)) => (Some(expr), binds),
+        None => (None, Vec::new()),
+    };
+    let live_prefix = user_count
+        .as_deref()
+        .map(|expr| build_live_user_count_order(f, expr))
+        .unwrap_or_default();
+    // `most_active` orders on the headcount itself where one is known.
+    let order = user_count
+        .as_deref()
+        .unwrap_or_else(|| f.order_by.order_expr());
     let (active_prefix, active_binds) = build_active_lead(f, live_start + live_binds.len());
     live_binds.extend(active_binds);
     let order_clause = build_order_by(
@@ -799,8 +834,7 @@ fn list_sql_from(
         ),
         destinations_ranking_prefix(f),
         &rank_prefix,
-        order,
-        dir,
+        (!destinations_newest_first(f)).then_some((order, dir)),
         order_tail(f),
     );
     let like_score_top_n = matches!(f.order_by, PlaceOrderBy::LikeScore)
@@ -845,7 +879,7 @@ fn list_sql_from(
             SELECT {cols}, world_thumbnail_hash{rank_col}{viewer_cols}{total}
             FROM explore.place_indexed{indexed_join}
             JOIN page USING (id)
-            {WORLD_THUMBNAIL_JOIN}
+            {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} {VISITS_JOIN}
             ORDER BY {order_clause}
             "#,
             cols = place_columns(),
@@ -871,7 +905,7 @@ fn list_sql_from(
             r#"
             {cte_lead} page AS (
                 SELECT id{window}
-                FROM {relation}{recount_join}
+                FROM {relation}{recount_join}{visit_order_join}
                 WHERE {where_clause}
                 ORDER BY {order_clause}
                 LIMIT ${limit} OFFSET ${offset}
@@ -879,10 +913,16 @@ fn list_sql_from(
             SELECT {projection}{cols}, world_thumbnail_hash{rank_col}{viewer_cols}{total}
             FROM {relation}{recount_join}
             JOIN page USING (id)
-            {WORLD_THUMBNAIL_JOIN}
+            {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} {VISITS_JOIN}
             ORDER BY {order_clause}
             "#,
             cols = place_columns(),
+            // Ranking must see the same totals as the returned rows before LIMIT.
+            visit_order_join = if matches!(f.order_by, PlaceOrderBy::UserVisits) {
+                format!(" {VISITS_JOIN}")
+            } else {
+                String::new()
+            },
             // A scene source is aliased `place_indexed` too.
             recount_join = like_score_recount_join(f.order_by, "place_indexed"),
         )
@@ -915,6 +955,45 @@ fn parcel_aliases(rows: Vec<(String, String)>) -> HashMap<String, String> {
         }
     }
     aliases
+}
+
+#[cfg(test)]
+mod place_id_tests {
+    use super::*;
+
+    /// The vectors `decentraland/places` asserts too: both services must
+    /// derive the same id from the same deployment.
+    #[test]
+    fn deployment_ids_match_the_vectors_shared_with_places() {
+        const V1: &str = "bafkreigaea5hghqlq2462z5ltdaeualenzjtm44xl3hhog4lxzoh7ooliy";
+        const V0: &str = "QmWbYwyUd1ykLz6VXfFA8mQgoAuP1oyvx4ZUpHDTzhFmUS";
+        assert_eq!(
+            deployment_place_id(V1).to_string(),
+            "57e94cd3-cc34-5d6e-aba8-05da75a8ff81"
+        );
+        assert_eq!(
+            deployment_place_id(V0).to_string(),
+            "9460b48d-f81c-5cbd-9f72-fc7b13aad6ca"
+        );
+        assert_eq!(
+            world_deployment_place_id("Harbour.DCL.eth", V1).to_string(),
+            "72da545e-167b-5188-8fe6-69ee1eaf141a"
+        );
+        assert_eq!(
+            world_deployment_place_id("harbour.dcl.eth", V0).to_string(),
+            "71ba31a9-b64f-5692-b85b-f3279f0f2db5"
+        );
+        // A world name outside ASCII is lowercased by Unicode case mapping.
+        assert_eq!(
+            world_deployment_place_id("Ñandú.DCL.eth", V1).to_string(),
+            "fb9e3830-77d5-5ff8-bd74-c6588dded4a7"
+        );
+        // A v0 entity id is case-sensitive and is never folded.
+        assert_ne!(
+            deployment_place_id(V0),
+            deployment_place_id(&V0.to_lowercase())
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1051,7 +1130,11 @@ mod list_sql_tests {
         let (sql, binds, live_binds) = list_sql(&f, false);
         assert!(sql.contains("WITH cand AS ("), "{sql}");
         assert_eq!(
-            sql.matches("LOWER(creator_address) = $1").count(),
+            sql.matches(
+                "(LOWER(creator_address) = $1 OR LOWER(raw->>'metadata_creator') = $1 \
+                 OR LOWER(raw->>'creator_address') = $1)"
+            )
+            .count(),
             4,
             "{sql}"
         );
@@ -1068,7 +1151,7 @@ mod list_sql_tests {
             let f = PlaceListFilters {
                 destinations_mode: true,
                 order_by,
-                place_user_counts: vec![("1,1".into(), 5)],
+                place_user_counts: vec![("place-a".into(), 5)],
                 ..default_list()
             };
             let (sql, _, _) = list_sql(&f, false);
@@ -1076,8 +1159,7 @@ mod list_sql_tests {
         };
         let most_active = order_of(PlaceOrderBy::MostActive);
         assert!(
-            most_active.find("CASE WHEN world THEN").unwrap()
-                < most_active.find("highlighted DESC").unwrap(),
+            most_active.find("->> id").unwrap() < most_active.find("highlighted DESC").unwrap(),
             "{most_active}"
         );
         let like_score = order_of(PlaceOrderBy::LikeScore);
@@ -1085,7 +1167,94 @@ mod list_sql_tests {
             like_score.starts_with("ORDER BY highlighted DESC, "),
             "{like_score}"
         );
-        assert!(!like_score.contains("CASE WHEN world THEN"), "{like_score}");
+        assert!(!like_score.contains("->> id"), "{like_score}");
+    }
+
+    #[test]
+    fn destinations_created_at_desc_lists_the_newest_above_the_featured_shelf() {
+        let order_of = |f: PlaceListFilters| {
+            let (sql, _, _) = list_sql(&f, false);
+            sql[sql.rfind("ORDER BY").unwrap()..].trim_end().to_string()
+        };
+        let destinations = |order_by, order_desc| PlaceListFilters {
+            destinations_mode: true,
+            order_by,
+            order_desc,
+            ..default_list()
+        };
+        let union_tail = "COALESCE(updated_at_ts, deployed_at) DESC, id ASC";
+        let newest = destinations(PlaceOrderBy::CreatedAt, true);
+        for (f, tail) in [
+            (newest.clone(), union_tail),
+            (
+                PlaceListFilters {
+                    only_places: true,
+                    ..newest.clone()
+                },
+                "deployed_at DESC, id ASC",
+            ),
+            (
+                PlaceListFilters {
+                    only_worlds: true,
+                    ..newest.clone()
+                },
+                union_tail,
+            ),
+        ] {
+            assert_eq!(
+                order_of(f),
+                format!(
+                    "ORDER BY created_at_ts DESC NULLS LAST, highlighted DESC, COALESCE(ranking_num, 0) DESC, {tail}"
+                )
+            );
+        }
+
+        // A search's text rank stays below the creation time, as under most_active.
+        let searched = order_of(PlaceListFilters {
+            search: Some("tower".into()),
+            ..newest
+        });
+        assert!(
+            searched.starts_with("ORDER BY created_at_ts DESC NULLS LAST, highlighted DESC, "),
+            "{searched}"
+        );
+        assert!(
+            searched.find("highlighted DESC").unwrap() < searched.find("ts_rank_cd").unwrap(),
+            "{searched}"
+        );
+        assert_eq!(searched.matches("created_at_ts").count(), 1, "{searched}");
+
+        // Ascending and updated_at keep the shelf on top and sort below the ranking.
+        for (f, column) in [
+            (
+                destinations(PlaceOrderBy::CreatedAt, false),
+                "created_at_ts ASC",
+            ),
+            (
+                destinations(PlaceOrderBy::UpdatedAt, true),
+                "updated_at_ts DESC",
+            ),
+            (
+                destinations(PlaceOrderBy::UpdatedAt, false),
+                "updated_at_ts ASC",
+            ),
+        ] {
+            assert_eq!(
+                order_of(f),
+                format!(
+                    "ORDER BY highlighted DESC, COALESCE(ranking_num, 0) DESC, {column} NULLS LAST, {union_tail}"
+                )
+            );
+        }
+
+        // A places listing has no shelf to outrank; its order is unchanged.
+        assert_eq!(
+            order_of(PlaceListFilters {
+                order_by: PlaceOrderBy::CreatedAt,
+                ..default_list()
+            }),
+            "ORDER BY created_at_ts DESC NULLS LAST, deployed_at DESC, id ASC"
+        );
     }
 
     #[test]
@@ -1138,7 +1307,7 @@ mod list_sql_tests {
         let (sql, binds, _) = list_sql(&f, true);
         let viewer_idx = binds.len() + 2;
         assert!(
-            sql.contains(&format!("lower(uf.\"user\") = ${viewer_idx}")),
+            sql.contains(&format!("uf.\"user\" = ${viewer_idx}")),
             "{sql}"
         );
         assert!(

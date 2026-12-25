@@ -1,4 +1,4 @@
-//! The badge processor: upstream's event consumer as leased periodic jobs
+//! The badge processor runs independently leased notification handlers
 //! over the tables that already hold its inputs, each feeding
 //! [`super::evaluators`] through [`super::apply_progress`].
 //!
@@ -6,8 +6,8 @@
 //!   traveler, walkabout, moves master, social butterfly, vertical voyager);
 //! - `badges-deployments`: `content.deployments` by `id` (the rarity badges,
 //!   profile pro, land architect, the store half of open for business);
-//! - `badges-sales`: the Polygon shop logs by chain position (emotionista,
-//!   fashionista);
+//! - `badges-sales`: the Polygon shop logs by chain position, paid purchases
+//!   only (emotionista, fashionista);
 //! - `badges-recount`: the creators' items, the creators' collections (the
 //!   other half of open for business) and the accepted referrals, recounted
 //!   against the stored progress.
@@ -31,6 +31,13 @@ mod client_events;
 mod deployments;
 mod recount;
 mod sales;
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +47,7 @@ use std::time::Duration;
 
 use chrono::NaiveDateTime;
 use sqlx::{PgConnection, PgPool};
+use tokio_util::sync::CancellationToken;
 
 use super::SharedState;
 use super::progress::{Applied, ApplyOptions, Progress, apply_progress_granting};
@@ -129,16 +137,35 @@ const POLYGON_CHAIN: i64 = 137;
 /// Batches one tick drains at most per source before yielding.
 const MAX_BATCHES_PER_TICK: usize = 50;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0} rows passed before interruption")]
+struct DrainProgress(u64);
+
 /// Runs `batch` (one transaction: rows passed, a full batch was passed) until
 /// it reports no more rows or the tick's budget is spent; returns the rows
 /// passed. An error stops the drain; the batches before it stay committed.
-async fn drain<F, Fut>(mut batch: F) -> Result<u64, sqlx::Error>
+async fn drain<F, Fut>(
+    cancel: &CancellationToken,
+    previous_sources: u64,
+    mut batch: F,
+) -> anyhow::Result<u64>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(u64, bool), sqlx::Error>>,
 {
     let mut passed = 0;
     for _ in 0..MAX_BATCHES_PER_TICK {
+        // Finish the current transaction, then yield the dispatcher on shutdown or lease loss.
+        if cancel.is_cancelled() {
+            let error = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            let total = previous_sources + passed;
+            // Keep the previous progress message if no batch made progress.
+            return Err(if total > 0 {
+                error.context(DrainProgress(total))
+            } else {
+                error
+            });
+        }
         let (n, more) = batch().await?;
         passed += n;
         if !more {
@@ -372,7 +399,7 @@ where
         gaps = subtract(&loaded, &found);
         // Expire only after a complete re-read: a truncated one did not look
         // at every gap.
-        if (rows.len() as i64) < limit {
+        if crate::casts::len_i64(rows.len()) < limit {
             let grace = grace(pass);
             gaps.retain(|g| !(g.restamped && g.horizon <= xmin && g.seen_at <= now - grace));
             restamp = gaps
@@ -380,9 +407,9 @@ where
                 .any(|g| !g.restamped && g.horizon <= xmin && g.seen_at <= now - grace);
         }
     }
-    let room = (limit - rows.len() as i64).max(0);
+    let room = (limit - crate::casts::len_i64(rows.len())).max(0);
     let mut position_after = position;
-    let mut more = rows.len() as i64 == limit;
+    let mut more = crate::casts::len_i64(rows.len()) == limit;
     let mut new_gaps = Vec::new();
     if room > 0 {
         let mut ahead: Vec<R> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -394,7 +421,7 @@ where
         .bind(room)
         .fetch_all(&mut *conn)
         .await?;
-        let full = ahead.len() as i64 == room;
+        let full = crate::casts::len_i64(ahead.len()) == room;
         let keys: Vec<i64> = ahead.iter().map(Keyed::key).collect();
         let (ranges, passable) = missing(position, &keys, MAX_GAPS.saturating_sub(gaps.len()));
         if passable < ahead.len() {
@@ -477,7 +504,7 @@ pub(crate) async fn report_id_lag(pool: &PgPool, source: &IdSource) {
         Ok(Some((lag, gaps, oldest))) => {
             report_lag(source.name, lag);
             dcl_metrics::gauge!("badges_processor_cursor_gaps", "source" => source.name)
-                .set(gaps as f64);
+                .set(crate::casts::approx_f64(gaps));
             dcl_metrics::gauge!("badges_processor_cursor_oldest_gap_seconds", "source" => source.name)
                 .set(oldest.unwrap_or(0.0).max(0.0));
         }
@@ -507,7 +534,8 @@ pub(crate) async fn id_lag(
 
 /// `badges_processor_cursor_lag` of `source`, in its own unit (ids, blocks).
 pub(crate) fn report_lag(source: &'static str, lag: i64) {
-    dcl_metrics::gauge!("badges_processor_cursor_lag", "source" => source).set(lag.max(0) as f64);
+    dcl_metrics::gauge!("badges_processor_cursor_lag", "source" => source)
+        .set(crate::casts::approx_f64(lag.max(0)));
 }
 
 /// The cursor of `source`, locked for this transaction; `None` when the
@@ -618,34 +646,38 @@ where
     Ok(applied)
 }
 
-/// Spawns the processor's jobs (leased: only the primary runs them).
+/// Register one handler per source. The recount runs on its deadline alone.
 pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.settings.processor.enabled {
         tracing::info!("BADGES_PROCESSOR_ENABLED=false: no badge processor");
         return;
     }
+    use crate::shared::notifications::wake;
     let pass = Arc::new(Pass::new(state));
     spawn_one(
         jobs,
         "badges-client-events",
+        &[crate::segment_webhooks::store::CLIENT_EVENTS_CHANNEL],
         Duration::from_secs(15),
         pass.clone(),
-        |p| Box::pin(async move { client_events::run(&p).await }),
+        |p, cancel| Box::pin(async move { client_events::run(&p, &cancel).await }),
     );
     spawn_one(
         jobs,
         "badges-deployments",
+        &[wake::DEPLOYMENT],
         Duration::from_secs(30),
         pass.clone(),
-        |p| Box::pin(async move { deployments::run(&p).await }),
+        |p, cancel| Box::pin(async move { deployments::run(&p, &cancel).await }),
     );
     if pass.settings.items_mirror_enabled || pass.settings.polygon_owned {
         spawn_one(
             jobs,
             "badges-sales",
+            &[wake::NFT, wake::SALES, wake::TRADES, wake::CATALOGUE],
             Duration::from_secs(60),
             pass.clone(),
-            |p| Box::pin(async move { sales::run(&p).await }),
+            |p, cancel| Box::pin(async move { sales::run(&p, &cancel).await }),
         );
     } else {
         tracing::warn!(
@@ -655,9 +687,10 @@ pub fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     spawn_one(
         jobs,
         "badges-recount",
+        &[],
         Duration::from_secs(300),
         pass,
-        |p| Box::pin(async move { recount::run(&p).await }),
+        |p, cancel| Box::pin(async move { recount::run(&p, &cancel).await }),
     );
     tracing::info!("badge processor up");
 }
@@ -667,24 +700,30 @@ type PassFuture = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<u64>> + S
 fn spawn_one(
     jobs: &crate::jobs::Jobs,
     name: &'static str,
+    topics: &[&'static str],
     every: Duration,
     pass: Arc<Pass>,
-    run: fn(Arc<Pass>) -> PassFuture,
+    run: fn(Arc<Pass>, CancellationToken) -> PassFuture,
 ) {
-    jobs.spawn_periodic_leased(
-        name,
-        crate::jobs::PeriodicCfg::every(every)
-            .with_jitter(every / 4)
-            .with_error_backoff(Duration::from_secs(600)),
-        move |ctx| {
-            let pass = pass.clone();
-            async move {
-                let written = run(pass).await?;
-                if written > 0 {
-                    ctx.progress(format!("{written} rows passed"));
+    let mut cfg = crate::jobs::PeriodicCfg::every(every)
+        .with_jitter(every / 4)
+        .with_error_backoff(Duration::from_secs(600));
+    for &topic in topics {
+        cfg = cfg.with_batched_wakes().with_wake(topic);
+    }
+    let handler = move |ctx: crate::jobs::JobContext| {
+        let pass = pass.clone();
+        async move {
+            let written = run(pass, ctx.cancel.clone()).await.inspect_err(|error| {
+                if let Some(progress) = error.downcast_ref::<DrainProgress>() {
+                    ctx.progress(progress.to_string());
                 }
-                Ok(())
+            })?;
+            if written > 0 {
+                ctx.progress(format!("{written} rows passed"));
             }
-        },
-    );
+            Ok(())
+        }
+    };
+    jobs.register_delivery(name, cfg, handler);
 }

@@ -76,8 +76,7 @@ async fn a_members_status_reaches_its_co_members_in_each_community() {
             .unwrap();
     }
     ctx.topology()
-        .receive(&pulse_frame(vec![x.clone()]))
-        .unwrap();
+        .set_members_for_tests(pulse_members(vec![x.clone()]).iter().map(String::as_str));
     let generation = ctx.topology().snapshot().generation;
     let mut receivers: Vec<_> = [&first_peer, &second_peer, &stranger]
         .iter()
@@ -85,12 +84,12 @@ async fn a_members_status_reaches_its_co_members_in_each_community() {
         .collect();
     let mut cursor = crate::rpc::context::ConnectivityCursor::default();
     for _ in 0..4 {
-        let (next, done) = ctx
+        let (next, outcome) = ctx
             .fan_topology_page(&x, true, generation, cursor)
             .await
             .unwrap();
         cursor = next;
-        if done {
+        if outcome == crate::rpc::context::FanOut::Done {
             break;
         }
     }
@@ -140,12 +139,11 @@ async fn a_live_update_published_after_subscribing_follows_the_snapshot() {
         .await
         .unwrap();
     seed_profiles(&server.state.ctx, &[&bob]).await;
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![alice.clone(), bob.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![alice.clone(), bob.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     let mut updates = subscribed(
         &server,
         &alice,
@@ -236,7 +234,7 @@ async fn a_membership_change_reaches_the_departed_wallet_and_the_members() {
             .is_none()
     );
 
-    ctx.topology().apply_world_event("PA_world", &joiner, true);
+    add_pulse_member(ctx.topology(), &joiner);
     let got = next_update(&mut updates).await;
     assert_eq!(
         (got.member.map(|m| m.address), got.status),
@@ -326,12 +324,11 @@ async fn rpc_friend_connectivity_preserves_a_profile_larger_than_sixteen_kib() {
         .apply_friendship_action(&me, &friend, "accept", true, None, None)
         .await
         .unwrap();
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![me.clone(), friend.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![me.clone(), friend.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     let mut updates = subscribed(
         &server,
         &me,
@@ -418,12 +415,12 @@ async fn a_large_guarded_profile_retires_a_real_socket_that_stops_reading() {
     gate.pause_after_response.store(true, Ordering::SeqCst);
     let _ = social.get_friendship_status(&friend).await;
     assert!(gate.paused.load(Ordering::SeqCst));
+    let peers = pulse_members(vec![me.clone(), friend.clone()]);
     server
         .state
         .ctx
         .topology()
-        .receive(&pulse_frame(vec![me.clone(), friend.clone()]))
-        .unwrap();
+        .set_members_for_tests(peers.iter().map(String::as_str));
     server.state.ctx.pubsub().publish(
         &me,
         SocialEvent::FriendConnectivity(FriendConnectivityUpdate {
@@ -432,9 +429,17 @@ async fn a_large_guarded_profile_retires_a_real_socket_that_stops_reading() {
             friend: Some(crate::rpc::profiles::friend_profile(&friend, None)),
         }),
     );
-    tokio::time::timeout(Duration::from_secs(10), async {
+    // The guard checks presence after loading the 8 MiB profile. Keep the
+    // peers online while that runs, or expiry can suppress the only write.
+    let ttl = Duration::from_secs(5);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut refresh = tokio::time::interval(ttl / 3);
+        refresh.tick().await;
         while server.state.ctx.live_connections() != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::select! {
+                _ = refresh.tick() => server.state.ctx.topology().set_members_for_tests(peers.iter().map(String::as_str)),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
         }
     })
     .await
@@ -477,12 +482,11 @@ async fn rpc_connectivity_enriches_historical_aliases_but_guards_the_requested_a
         .apply_friendship_action(&me, &actor, "accept", true, None, None)
         .await
         .unwrap();
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![me.clone(), actor.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![me.clone(), actor.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     assert!(!server.state.ctx.topology().snapshot().is_online(&alias));
     let mut updates = subscribed(
         &server,
@@ -509,4 +513,59 @@ async fn rpc_connectivity_enriches_historical_aliases_but_guards_the_requested_a
     drop_profile(&pool, &actor, &entity).await;
     cleanup_pair(server.state.ctx.db(), &me, &actor).await;
     server.jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+/// A wallet's status goes only to wallets with a stream on this replica, so
+/// the other friends and co-members do not fill the pages after the first.
+#[tokio::test]
+async fn a_status_pages_through_subscribed_wallets_only() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let ctx = test_ctx(
+        Db::new(pool.clone()),
+        Arc::new(FakeVoiceRooms::new(pool.clone())),
+    );
+    let x = addr("sub1");
+    seed_profiles(&ctx, &[&x]).await;
+    let community = seed_community(&pool, true, &x, "member").await;
+    // On the third page of 256 in address order.
+    let last = format!("0xffffffffffff{}", &addr("sub2")[14..]);
+    let mut wallets: Vec<_> = (0..600).map(|n| addr(&format!("sb{n}"))).collect();
+    wallets.push(last.clone());
+    sqlx::query("INSERT INTO social.community_members (community_id, member_address, role) SELECT $1, unnest($2::text[]), 'member'")
+        .bind(community)
+        .bind(&wallets)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO social.friendships (id, address_requester, address_requested, is_active, last_action, last_actor) SELECT gen_random_uuid(), $1, unnest($2::text[]), TRUE, 'accept', $1")
+        .bind(&x)
+        .bind(&wallets)
+        .execute(&pool)
+        .await
+        .unwrap();
+    ctx.topology().set_members_for_tests([x.as_str()]);
+    let generation = ctx.topology().snapshot().generation;
+    let mut heard = ctx.pubsub().subscribe(&last);
+    let mut cursor = crate::rpc::context::ConnectivityCursor::default();
+    let mut pages = 0;
+    loop {
+        let page = ctx.fan_topology_page(&x, true, generation, cursor).await;
+        let (next, outcome) = page.unwrap();
+        (cursor, pages) = (next, pages + 1);
+        if outcome == crate::rpc::context::FanOut::Done {
+            break;
+        }
+    }
+    assert_eq!(pages, 4, "two for the friends, two for the co-members");
+    let kinds: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+        .map(|event| match event.as_ref() {
+            SocialEvent::TopologyFriendConnectivity(..) => "friend",
+            SocialEvent::TopologyCommunityMember(..) => "member",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["friend", "member"]);
+    drop_community(&pool, community).await;
 }

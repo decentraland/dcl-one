@@ -1,14 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Middleware } from '@reduxjs/toolkit';
 import { ChainId } from '@dcl/schemas';
 import { localStorageGetIdentity } from '@dcl/single-sign-on-client';
 import { editor } from '#preload';
 import { FetchError } from '/shared/fetch';
 import { AuthServerProvider } from '../../../lib/auth';
 import { createTestStore } from '../../../../tests/utils/testStore';
-import { FeatureFlag, fetchFeatureFlags } from '../featureFlags';
+import { config } from '/@/config';
 import { DeploymentError } from '../../../lib/deploy';
 import { accountChanged } from '../account';
-import { actions, cancelDeployment, executeDeployment, initializeDeployment } from './slice';
+import {
+  actions,
+  cancelDeployment,
+  executeDeployment,
+  initializeDeployment,
+  statusRegistryPolled,
+} from './slice';
 
 const TEST_PATH = '/test/path';
 const TEST_WALLET = '0x123';
@@ -77,8 +84,8 @@ describe('deployment slice', () => {
   let store: ReturnType<typeof createTestStore>;
   let mockDate: number;
 
-  const initDeploymentStore = async () => {
-    const store = createTestStore();
+  const initDeploymentStore = async (middleware: Middleware[] = []) => {
+    const store = createTestStore(middleware);
     await store
       .dispatch(
         initializeDeployment({
@@ -539,7 +546,6 @@ describe('deployment slice', () => {
         expect(vi.mocked(fetchDeploymentStatus)).toHaveBeenCalledWith(
           expect.objectContaining({ rootCID: REBUILT_SCENE_INFO.rootCID }),
           expect.anything(),
-          false,
         );
       });
 
@@ -552,31 +558,40 @@ describe('deployment slice', () => {
       });
     });
 
-    describe('when the abgen pipeline flag is on', () => {
+    describe('when reading the status of the deployed entity', () => {
+      let announced: unknown[];
+
       beforeEach(async () => {
-        store = await initDeploymentStore();
-        store.dispatch(
-          fetchFeatureFlags.fulfilled(
-            { flags: { [FeatureFlag.ABGEN_PIPELINE]: true }, variants: {} },
-            'test-request-id',
-            undefined,
-          ),
-        );
+        announced = [];
+        const record: Middleware = () => next => action => {
+          if (statusRegistryPolled.match(action)) announced.push(action.payload);
+          return next(action);
+        };
+        store = await initDeploymentStore([record]);
         mockDeploySuccess();
         mockCheckStatus();
 
         await store.dispatch(executeDeployment(TEST_PATH));
-      });
-
-      it('should poll the abgen registry for the conversion status', async () => {
         const fetchStatus = vi.mocked(checkDeploymentStatus).mock.calls[0][2];
         await fetchStatus();
+        await fetchStatus();
+      });
 
+      it('should poll the abgen registry about that entity', () => {
         expect(vi.mocked(fetchDeploymentStatus)).toHaveBeenCalledWith(
+          expect.objectContaining({ rootCID: TEST_SCENE_INFO.rootCID }),
           expect.anything(),
-          expect.anything(),
-          true,
         );
+      });
+
+      it('should announce the abgen registry once, with the deployed entity', () => {
+        expect(announced).toEqual([
+          {
+            requestId: expect.any(String),
+            rootCID: TEST_SCENE_INFO.rootCID,
+            registry: config.get('ASSET_BUNDLE_REGISTRY_ABGEN_URL'),
+          },
+        ]);
       });
     });
 

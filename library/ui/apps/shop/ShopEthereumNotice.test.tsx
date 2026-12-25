@@ -1,0 +1,51 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { ShopEthereumNotice, type ShopEthereumNoticeReason } from './ShopEthereumNotice'
+
+describe('ShopEthereumNotice', () => {
+  it.each([
+    ['history', 'Allow site data for this page'],
+    ['listing-unread', 'It may have been sold or cancelled.'],
+    ['estate-unread', "We couldn't read this Estate's parcels"],
+    ['estate-changed', "isn't the one this page shows"],
+    ['not-in-mana', "isn't priced in MANA"],
+    ['unsupported', "can't be bought with an email account"],
+    ['off', "isn't available right now"],
+    ['offer-unread', "This offer couldn't be read. Try again in a moment."],
+    ['offer-changed', "We couldn't confirm that this is the offer you signed. Refresh to check it again."],
+    ['offer-closed', "This offer isn't open any more, so there's nothing left to cancel."]
+  ] satisfies [ShopEthereumNoticeReason, string][])('should say why when the reason is %s', (reason, text) => {
+    const onClose = vi.fn()
+    render(<ShopEthereumNotice reason={reason} onClose={onClose} />)
+    expect(screen.getByRole('status')).toHaveTextContent(text)
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('should name the other purchase it waits for, and look for it again', () => {
+    const onRetry = vi.fn()
+    render(<ShopEthereumNotice reason="waits" onRetry={onRetry} txUrl="https://etherscan.io/tx/0xa" onClose={() => undefined} />)
+    expect(screen.getByRole('dialog', { name: 'Another purchase is on its way' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('You can buy this one once it ends.')
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xa')
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+
+  it.each(['offer-changed', 'offer-closed'] as const)('should offer to refresh the page for an %s notice, not to try again', (reason) => {
+    const onRetry = vi.fn()
+    render(<ShopEthereumNotice reason={reason} onRetry={onRetry} onClose={() => undefined} />)
+    expect(screen.getByRole('dialog', { name: 'Cancel your offer' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+
+  it('should offer to try again when it can be read again', () => {
+    const onRetry = vi.fn()
+    render(<ShopEthereumNotice reason="listing-unread" onRetry={onRetry} onClose={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+})

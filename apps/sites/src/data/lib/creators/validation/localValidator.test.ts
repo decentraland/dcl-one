@@ -64,8 +64,8 @@ describe('local validator', () => {
       { type: ItemType.WEARABLE, category: 'hat', hides: ['hair'] }
     )
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      'https://builder-api.decentraland.zone/v1/storage/contents/bafyM',
-      'https://builder-api.decentraland.zone/v1/storage/contents/bafyF'
+      'http://localhost:3000/builder-api/v1/storage/contents/bafyM',
+      'http://localhost:3000/builder-api/v1/storage/contents/bafyF'
     ])
     const female = validate.mock.calls.find(([input]) => input.files.has('female/hat.glb'))!
     expect(female[0].metadata).toEqual({
@@ -147,7 +147,12 @@ describe('local validator', () => {
           }
         ]
       },
-      contents: { 'male/dance.glb': 'a', 'male/sound.mp3': 'b', 'female/dance.glb': 'a', 'female/sound.mp3': 'b' }
+      contents: {
+        'male/dance.glb': 'bafDance',
+        'male/sound.mp3': 'bafSound',
+        'female/dance.glb': 'bafDance',
+        'female/sound.mp3': 'bafSound'
+      }
     } as Item
     fetchMock.mockImplementation(async () => new Response(new Uint8Array([1])))
     await getValidator().validate({ kind: 'item', item: emote }, { type: ItemType.EMOTE })
@@ -180,7 +185,12 @@ describe('local validator', () => {
     validate.mockResolvedValue({ findings: [], checks: [{ check: 'skeleton', status: 'errored', skipReason: 'boom' }] })
     const result = await getValidator().validate({ kind: 'item', item: single }, { type: ItemType.WEARABLE })
     expect(result.issues).toEqual([
-      { code: 'file-format', severity: 'warning', message: englishMessage('item_editor.validation.check_crashed') }
+      {
+        code: 'file-format',
+        severity: 'warning',
+        message: englishMessage('item_editor.validation.check_crashed'),
+        messageId: 'item_editor.validation.check_crashed'
+      }
     ])
     // The raw exception goes to Sentry, never to the creator.
     expect(captureError).toHaveBeenCalled()
@@ -252,7 +262,7 @@ describe('thumbnail validation', () => {
   it('loads a saved item thumbnail from storage', async () => {
     validate.mockResolvedValue({ findings: [], checks: [] })
     const result = await getValidator().validateThumbnail({ kind: 'item', item })
-    expect(fetchMock.mock.calls[0][0]).toBe('https://builder-api.decentraland.zone/v1/storage/contents/bafyThumb')
+    expect(fetchMock.mock.calls[0][0]).toBe('http://localhost:3000/builder-api/v1/storage/contents/bafyThumb')
     expect(result.issues).toEqual([])
   })
 })

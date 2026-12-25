@@ -1,0 +1,105 @@
+/* from: shop@2d3bf62:app/src/components/LivePromo/LivePromo.styles.ts */
+.root {
+  /* The room over the card for the avatar's head. Kept while the picture shows too, so the card doesn't move. */
+  --lp-crest: 9%;
+  position: relative;
+  display: block;
+  aspect-ratio: 867 / 386;
+  color: var(--dcl-neutrals-white);
+  text-decoration: none;
+}
+.card {
+  position: absolute;
+  top: var(--lp-crest);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-radius: var(--dcl-radius-xl);
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 45%, #bf00ff 0%, #510884 78%);
+  box-shadow: 0 2.5px 6.875px rgba(0, 0, 0, 0.25);
+}
+.fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 0.4s ease;
+  pointer-events: none;
+}
+.fallback[data-hidden] {
+  opacity: 0;
+}
+.avatar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 55%;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+.avatar[data-ready] {
+  opacity: 1;
+}
+.avatar > * {
+  width: 100%;
+  height: 100%;
+}
+.inner {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--dcl-space-24);
+  padding: 0 var(--dcl-space-48);
+  pointer-events: none;
+}
+.title {
+  margin: 0;
+  max-width: 55%;
+  color: var(--dcl-neutrals-white);
+  font-size: clamp(20px, 2.2vw, 34px);
+  font-weight: 800;
+  line-height: 1.15;
+  text-transform: uppercase;
+  white-space: pre-line;
+}
+/* The library's primary button at md, from the face its call-to-action buttons share. A span, since the whole card is the
+   link: the card's hover and press are the button's. */
+.cta {
+  composes: face from '../../../components/CtaButton/CtaButton.module.css';
+  composes: md from '../../../components/CtaButton/CtaButton.module.css';
+  background: var(--dcl-primary-primary);
+  color: var(--dcl-neutrals-white);
+  transition: background-color 0.15s ease;
+}
+.root:hover .cta {
+  background: var(--dcl-primary-primary-light-1);
+}
+.root:active .cta {
+  background: var(--dcl-primary-primary-dark-2);
+}
+.root:focus-visible {
+  outline: 2px solid var(--dcl-primary-primary);
+  outline-offset: 4px;
+  border-radius: var(--dcl-radius-xl);
+}
+@media (max-width: 768px) {
+  .inner {
+    padding: 0 var(--dcl-space-24);
+    gap: 14px;
+  }
+  /* Its sm size, so the longest label stays clear of the figure. */
+  .cta {
+    --cta-height: 32px;
+    --cta-padding: var(--dcl-space-16);
+    --cta-radius: var(--dcl-radius-sm);
+    font-size: var(--dcl-font-size-button-sm);
+  }
+}

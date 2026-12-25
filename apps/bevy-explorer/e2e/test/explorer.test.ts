@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { ConsoleError, FakeConsole, commandOf, redactLine } from '../driver/console.ts'
-import { type AudioState, type CaptureSequence, type CommandRecord, Explorer, parseLiveScenes, parsePortables, parseSmartWearables, saveCaptureFrames, type WorldState } from '../driver/explorer.ts'
+import { type CameraModeChange, type CaptureSequence, type CommandRecord, Explorer, type MoveReport, parseLiveScenes, type PhotoPoseState, parsePortables, parseSceneLogs, parseSmartWearables, realmTarget, saveCaptureFrames, type WorldState } from '../driver/explorer.ts'
 import { enterWorld } from '../driver/session.ts'
 
 function world(overrides: Partial<WorldState> = {}): string {
@@ -262,6 +262,33 @@ describe('Explorer', () => {
     assert.deepEqual(await explorer.position(), { x: 8, y: 0.5, z: -3 })
   })
 
+  test('walkTo sends the walk with its timeout, and the input modifier bypass when asked', async () => {
+    const fake = new FakeConsole({ walk_player_to: 'arrived at (2395, 0, 2409)' })
+    const explorer = new Explorer(fake)
+    await explorer.walkTo(2395, 0, 2409)
+    await explorer.walkTo(-1.5, 0, 2, 4, { ignoreInputModifiers: true })
+    assert.deepEqual(fake.lines, ['/walk_player_to 2395 0 2409 20', '/walk_player_to -1.5 0 2 4 --ignore-input-modifiers'])
+  })
+
+  test('moveTo sends the waiting move with its targets and parses the report', async () => {
+    const moved: MoveReport = { position: [2400, 0, 2400], parcel: [150, 150], settled: true, settleMs: 83 }
+    const fake = new FakeConsole({ move_player_to: JSON.stringify(moved) })
+    const explorer = new Explorer(fake)
+    assert.deepEqual(await explorer.moveTo(2400, 0, 2400, { cameraTarget: [2388, 1.75, 2400], avatarTarget: [2388, 0, 2410] }), moved)
+    await explorer.moveTo(-1.5, 0, 2, { timeoutSeconds: 4 })
+    assert.deepEqual(fake.lines, [
+      '/move_player_to 2400 0 2400 --camera-target 2388 1.75 2400 --avatar-target 2388 0 2410 --wait',
+      '/move_player_to -1.5 0 2 --wait --timeout-seconds 4'
+    ])
+  })
+
+  test('setCameraMode sends the level and parses the change', async () => {
+    const switched: CameraModeChange = { before: 'third_person', after: 'first_person', changed: true }
+    const fake = new FakeConsole({ camera_mode: JSON.stringify(switched) })
+    assert.deepEqual(await new Explorer(fake).setCameraMode('first_person'), switched)
+    assert.deepEqual(fake.lines, ['/camera_mode first_person'])
+  })
+
   test('the voice chat actions compose their lines', async () => {
     const fake = new FakeConsole({ voice: 'queued' })
     const explorer = new Explorer(fake)
@@ -341,6 +368,26 @@ describe('Explorer', () => {
     assert.equal((await explorer.takePhoto()).captures, 1)
     await explorer.photoMode('off')
     assert.equal((await explorer.waitPhotoMode(false, 1000)).active, false)
+  })
+
+  test('placePhotoCamera sends the pose flags and parses the placed state', async () => {
+    const placed: PhotoPoseState = {
+      active: true, requested: true, position: [8, 4, -8], storage: [0, 500], storageLoaded: true, phase: 'idle', captures: 0, uploaded: 0, failed: 0, lastPhotoId: null, lastError: null,
+      fov: 40, placed: [8, 4, 8], settled: true, settleMs: 17
+    }
+    const fake = new FakeConsole({ photo_mode: JSON.stringify(placed) })
+    const explorer = new Explorer(fake)
+    assert.deepEqual(await explorer.placePhotoCamera({ position: [8, 4, 8], lookAt: [8, 1, 16], fov: 40 }), placed)
+    await explorer.placePhotoCamera({ lookAt: [-1, 0, 2], timeoutSeconds: 2 })
+    assert.deepEqual(fake.lines, ['/photo_mode --position 8 4 8 --look-at 8 1 16 --fov 40', '/photo_mode --look-at -1 0 2 --timeout-seconds 2'])
+    // a pose names at least one of position, lookAt and fov; never called, only typechecked
+    const notPoses = () => {
+      // @ts-expect-error no pose flag
+      void explorer.placePhotoCamera({})
+      // @ts-expect-error a timeout alone bounds nothing
+      void explorer.placePhotoCamera({ timeoutSeconds: 2 })
+    }
+    assert.equal(typeof notPoses, 'function')
   })
 
   test('connectedPlayers is empty on the no-players text', async () => {
@@ -558,20 +605,46 @@ describe('Explorer', () => {
     ])
   })
 
+  test('dragAt composes the line and reads the reply', async () => {
+    const reply = JSON.stringify({
+      from: { x: 400, y: 450 },
+      to: { x: 1200, y: 450 },
+      normalized: { from: { x: 0.25, y: 0.5 }, to: { x: 0.75, y: 0.5 } },
+      frames: 20,
+      button: 'left',
+      screen: { width: 1600, height: 900, scale: 2 },
+      input: 'trusted'
+    })
+    const fake = new FakeConsole({ drag_at: reply })
+    const explorer = new Explorer(fake)
+    const dragged = await explorer.dragAt(0.25, 0.5, 0.75, 0.5, { normalized: true })
+    assert.deepEqual(dragged.normalized.to, { x: 0.75, y: 0.5 })
+    assert.equal(dragged.frames, 20)
+    await explorer.dragAt(10, 20, 30, 40, { button: 'right', frames: 5 })
+    await explorer.dragAt(10, 20, 30, 40, { button: 'left' })
+    assert.deepEqual(fake.lines, [
+      '/drag_at 0.25 0.5 0.75 0.5 --normalized',
+      '/drag_at 10 20 30 40 --button right --frames 5',
+      '/drag_at 10 20 30 40'
+    ])
+  })
+
   test('hoverEntity, clickEntity, raycast and scene log commands compose the lines', async () => {
     const report = JSON.stringify({ hit: null, entries: [], events: [], diagnosis: 'blocked by entity 9' })
-    const fake = new FakeConsole({ hover_entity: report, click_entity: report, raycast_stats: JSON.stringify({ budgetMs: 1.67, ran: 1, deferred: 0, spentMs: 0.1, uncappedRan: 2, uncappedSpentMs: 0.2 }), raycast_budget: 'raycast budget: 0.00 ms (override)', scene_logs: '[1.00] Info: a\n[2.00] Info: b' })
+    const fake = new FakeConsole({ hover_entity: report, click_entity: report, raycast_stats: JSON.stringify({ budgetMs: 1.67, ran: 1, deferred: 0, spentMs: 0.1, uncappedRan: 2, uncappedSpentMs: 0.2 }), raycast_budget: 'raycast budget: 0.00 ms (override)', scene_logs: 'latestSeq=7 dropped=0 source=scene\n5 [1.00] [scene] info a\n7 [2.00] [scene] info b' })
     const explorer = new Explorer(fake)
     assert.equal((await explorer.hoverEntity(512, { bounds: true, frames: 10 })).diagnosis, 'blocked by entity 9')
     await explorer.clickEntity('512', { button: 'primary', event: 'down', timeoutFrames: 60 })
     await explorer.clearPointer()
+    await explorer.clickEntity(512, { button: 'action_3' })
     assert.equal((await explorer.raycastStats()).budgetMs, 1.67)
     assert.equal(await explorer.raycastBudget(0), 0)
-    assert.deepEqual(await explorer.sceneLogs(50), ['[1.00] Info: a', '[2.00] Info: b'])
+    assert.deepEqual(await explorer.sceneLogs(50), ['5 [1.00] [scene] info a', '7 [2.00] [scene] info b'])
     assert.deepEqual(fake.lines, [
       '/hover_entity 512 --bounds --frames 10',
       '/click_entity 512 --button primary --event down --timeout-frames 60',
       '/hover_entity --clear',
+      '/click_entity 512 --button action_3',
       '/raycast_stats',
       '/raycast_budget 0',
       '/scene_logs 50'
@@ -592,28 +665,18 @@ describe('Explorer', () => {
     assert.deepEqual(fake.lines, ['/media_state', '/media_retry_delay 100', '/media_retry_delay'])
   })
 
-  test('audioState reads the audio reply of /media_state and passes its filter', async () => {
-    const reply = {
-      scene: { hash: 'bafkreiscene', title: 'Sound check', parcel: { x: 10, y: -4 } },
-      sceneIsCurrent: true,
-      note: null,
-      listener: { x: 168, y: 0.88, z: -56 },
-      summary: { total: 2, playing: 1, audioSources: 1, streams: 0, videos: 1 },
-      onlyPlaying: false,
-      returned: 2,
-      entries: [
-        { kind: 'audio_source', crdtEntityId: 512, source: 'sounds/loop.mp3', state: 'playing', playing: true, requested: true, loop: true, spatial: true, volume: { authored: 1, live: 0.42 }, pitch: 1, currentTime: 3.5, duration: 12, distance: 4.2, position: { x: 170, y: 1, z: -52 } },
-        { kind: 'video_player', crdtEntityId: 513, source: 'media/intro.webm', state: 'loading', playing: false, requested: true, loop: false, spatial: false, volume: { authored: 0.5, live: null }, scheduled: true, currentTime: null, duration: null, distance: null, position: null }
-      ]
-    } satisfies AudioState
-    const fake = new FakeConsole({ media_state: JSON.stringify(reply) })
-    const explorer = new Explorer(fake)
-    const state = await explorer.audioState()
-    assert.deepEqual(state, reply)
-    assert.deepEqual(state.entries.map((entry) => entry.kind), ['audio_source', 'video_player'])
-    assert.equal(state.entries[0]!.volume.live, 0.42)
-    await explorer.audioState({ onlyPlaying: true })
-    assert.deepEqual(fake.lines, ['/media_state --audio', '/media_state --audio --only-playing'])
+  test('mediaState lists the scene audio clips with their last audio event', async () => {
+    const fake = new FakeConsole({
+      media_state: JSON.stringify({
+        backend: 'HTML media',
+        players: [],
+        clipCount: 1,
+        clips: [{ entity: '512', scene: 'audio', clip: 'assets/audio/tone_440_3s.mp3', requested: false, playing: false, loop: false, loadState: 'Loaded', lastEvent: 'MS_READY' }]
+      })
+    })
+    const [clip] = (await new Explorer(fake).mediaState()).clips
+    assert.equal(clip!.clip, 'assets/audio/tone_440_3s.mp3')
+    assert.deepEqual([clip!.requested, clip!.playing, clip!.loadState, clip!.lastEvent], [false, false, 'Loaded', 'MS_READY'])
   })
 
   test('mediaState exposes selected live video frames without an audio volume field', async () => {
@@ -624,6 +687,21 @@ describe('Explorer', () => {
     assert.equal(row!.source, 'livekit-video stream')
     assert.equal(row!.lastPlaybackState, 'VS_PLAYING')
     assert.deepEqual(row!.textureSize, [640, 360])
+  })
+
+  test('mediaState tells an NFT frame\'s engine video from a scene video', async () => {
+    const fake = new FakeConsole({
+      media_state: JSON.stringify({
+        backend: 'FFmpeg',
+        players: [
+          { type: 'engine video', entity: '513', scene: 'nft media', source: 'https://example.org', lastPlaybackState: 'VS_PAUSED', textureSize: [640, 360] },
+          { type: 'video', entity: '514', scene: 'nft media', source: 'media/screen.mp4', lastPlaybackState: 'VS_PLAYING' }
+        ]
+      })
+    })
+    const players = (await new Explorer(fake).mediaState()).players
+    assert.deepEqual(players.map((row) => row.type), ['engine video', 'video'])
+    assert.deepEqual(players[0]!.textureSize, [640, 360])
   })
 
   test("profileDeployWindow waits out the catalyst's window after the own profile changed, and only then", async () => {
@@ -768,6 +846,18 @@ describe('Explorer', () => {
   })
 })
 
+describe('realmTarget', () => {
+  test('a World is gone back to by its name, since its realm is the catalyst URL', () => {
+    assert.equal(realmTarget({ realm: 'https://peer.decentraland.zone', realmName: '33.dcl.eth' }), '33.dcl.eth')
+    assert.equal(realmTarget({ realm: 'https://peer.decentraland.zone', realmName: 'Pixelpixie.DCL.eth' }), 'Pixelpixie.DCL.eth')
+  })
+
+  test('Genesis City, or a realm with no name, is gone back to by its URL', () => {
+    assert.equal(realmTarget({ realm: 'https://peer.decentraland.zone', realmName: 'artemis' }), 'https://peer.decentraland.zone')
+    assert.equal(realmTarget({ realm: 'https://peer.decentraland.zone', realmName: null }), 'https://peer.decentraland.zone')
+  })
+})
+
 describe('smart wearables and live scenes', () => {
   const urn = 'urn:decentraland:off-chain:e2e:smart-wearable'
 
@@ -840,7 +930,7 @@ describe('smart wearables and live scenes', () => {
   test('setScene, sceneLogs and uiTexts read the targeted scene', async () => {
     const fake = new FakeConsole({
       set_scene: "active scene set to 'Smart Wearable Fixture'",
-      scene_logs: '(+3 older entries not retained)\n[1.25] Log: smart wearable fixture started\n[1.50] Warn: careful',
+      scene_logs: 'latestSeq=9 dropped=3 source=scene\n4 [1.25] [scene] info smart wearable fixture started\n6 [1.50] [scene] error careful',
       scene_entities: '512\n513',
       inspect_component: (line) => (line.includes(' 512 ') ? JSON.stringify({ value: 'Smart wearable running', fontSize: 20 }) : JSON.stringify({ value: 'other' }))
     })
@@ -848,15 +938,34 @@ describe('smart wearables and live scenes', () => {
     await explorer.setScene('e2e123')
     await explorer.setScene()
     assert.deepEqual(fake.sent('set_scene'), ['/set_scene e2e123', '/set_scene'])
-    assert.deepEqual(await explorer.sceneLogs(50), ['(+3 older entries not retained)', '[1.25] Log: smart wearable fixture started', '[1.50] Warn: careful'])
+    assert.deepEqual(await explorer.sceneLogs(50), ['4 [1.25] [scene] info smart wearable fixture started', '6 [1.50] [scene] error careful'])
     assert.deepEqual(fake.sent('scene_logs'), ['/scene_logs 50'])
     assert.deepEqual(await explorer.uiTexts(), ['Smart wearable running', 'other'])
     assert.deepEqual(fake.sent('scene_entities'), ['/scene_entities UiText'])
     assert.deepEqual(fake.sent('inspect_component'), ['/inspect_component 512 UiText', '/inspect_component 513 UiText'])
   })
 
-  test('sceneLogs is empty on the no-logs text', async () => {
-    assert.deepEqual(await new Explorer(new FakeConsole({ scene_logs: '(no logs)' })).sceneLogs(), [])
+  test('sceneLogs is empty when the header has no lines after it', async () => {
+    assert.deepEqual(await new Explorer(new FakeConsole({ scene_logs: 'latestSeq=0 dropped=0 source=scene' })).sceneLogs(), [])
+  })
+
+  test('sceneLogRead passes the cursor and parses the header', async () => {
+    const fake = new FakeConsole({ scene_logs: 'latestSeq=42 dropped=3 source=scene+client omitted=1\n40 [2.50] [scene] error boom\n    at line 2\n41 [12.75] [client:comms] warn w' })
+    const explorer = new Explorer(fake)
+    const page = await explorer.sceneLogRead({ since: 39, severity: 'warn', client: true })
+    assert.deepEqual(page, {
+      latestSeq: 42,
+      dropped: 3,
+      omitted: 1,
+      source: 'scene+client',
+      lines: ['40 [2.50] [scene] error boom', '    at line 2', '41 [12.75] [client:comms] warn w']
+    })
+    await explorer.sceneLogRead({ count: 5 })
+    assert.deepEqual(fake.sent('scene_logs'), ['/scene_logs --since 39 --severity warn --client', '/scene_logs 5'])
+    assert.throws(() => parseSceneLogs('(no logs)'), /unexpected \/scene_logs header/)
+    assert.throws(() => parseSceneLogs('latestSeq=x dropped=0 source=scene'), /unexpected \/scene_logs header/)
+    assert.throws(() => parseSceneLogs('latestSeq=1 source=scene'), /unexpected \/scene_logs header/)
+    assert.throws(() => parseSceneLogs('latestSeq=1 dropped=0 source=client'), /unexpected \/scene_logs header/)
   })
 })
 

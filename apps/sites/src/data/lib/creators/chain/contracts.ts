@@ -1,6 +1,8 @@
 // The contracts this app calls, per chain, with their EIP-712 domain and only the ABI functions used here.
 // Values from decentraland-transactions@3.3.0 (Apache-2.0).
 import { encodeFunctionData, parseAbi, type Abi } from 'viem'
+import { previousManagerAddresses } from '@shop/checkout/chain/selection'
+import { buildCreditsManager, configuredCreditsManager } from '@web-core/shop-chain-env'
 
 /** How a contract's `executeMetaTransaction` takes the call: r/s/v split, or one signature blob. */
 export type MetaTransactionStyle = 'functionSignature' | 'functionData'
@@ -349,11 +351,37 @@ export const ContractName = Object.fromEntries(Object.keys(REGISTRY).map(name =>
 
 export type ContractAbi<N extends ContractName> = (typeof REGISTRY)[N]['abi']
 
-/** Throws when the contract is not deployed on `chainId`. */
+/**
+ * @throws when the contract is not deployed on `chainId`
+ * @returns for CreditsManager, the manager selected by the deployment or build for
+ *   `chainId`, under the registry manager's EIP-712 domain, which the same contract hashes; the registry
+ *   deployment otherwise
+ */
 export function getContract<N extends ContractName>(name: N, chainId: number): ContractData<ContractAbi<N>> {
   const deployment = (REGISTRY[name].on as Partial<Record<number, Deployment>>)[chainId]
   if (!deployment) throw new Error(`Could not get a valid contract for ${name} using chain ${chainId}`)
-  return { ...deployment, chainId, abi: REGISTRY[name].abi }
+  const settled = name === ContractName.CreditsManager ? configuredCreditsManager(chainId) : null
+  return { ...deployment, address: settled ?? deployment.address, chainId, abi: REGISTRY[name].abi }
+}
+
+// Keep every displaced manager recognizable when reviewing signatures.
+export function replacedCreditsManagers(chainId: number): string[] {
+  const on: Partial<Record<number, Deployment>> = REGISTRY.CreditsManager.on
+  const registry = on[chainId]?.address
+  if (!registry) return []
+  return previousManagerAddresses(registry, buildCreditsManager(chainId), configuredCreditsManager(chainId) ?? registry)
+}
+
+export function isRegistryContract(chainId: number, address: string): boolean {
+  const wanted = address.toLowerCase()
+  if (replacedCreditsManagers(chainId).includes(wanted)) return true
+  return (Object.keys(REGISTRY) as ContractName[]).some(name => {
+    try {
+      return getContract(name, chainId).address.toLowerCase() === wanted
+    } catch {
+      return false
+    }
+  })
 }
 
 const COLLECTION = { name: 'Decentraland Collection', version: '2', metaTransaction: 'functionSignature' } as const

@@ -6,6 +6,7 @@
 //! requests, 1 h identities), so every API replica behind the gateway serves
 //! the same requests (DATABASE.md "Auth API relay state workload").
 
+use crate::shared::limits::{RateLimitDecision, RateLimiter};
 use crate::shared::routing::{delete, erase, get, post};
 use axum::Extension;
 use axum::body::{Body, Bytes};
@@ -17,15 +18,16 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, NaiveDateTime, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::api::Shared as AppState;
 use crate::api::internal_error;
 use crate::auth::AuthChain;
-use crate::shared::client_ip::{
-    client_ip, is_internal, is_trusted_proxy, normalize_ip, single_real_ip, source_key,
-};
+use crate::casts;
+use crate::shared::auth_relays::{self, RelayClaim};
+use crate::shared::client_ip::{LimitSource, client_ip, limit_source, normalize_ip, source_key};
 
 mod accounts;
 pub use accounts::FAMILIES;
@@ -38,6 +40,7 @@ mod validation;
 
 pub(crate) use accounts::MagicDeletion;
 pub use contract_checks::ContractChecks;
+pub(crate) use contract_checks::network_key;
 use contract_checks::{Budgeted, Offline, Spent};
 
 use identities::{create_identity, get_identity};
@@ -48,6 +51,7 @@ use validation::{
 
 const REQUEST_TTL_SECONDS: i64 = 300;
 const MAX_PENDING_REQUESTS: usize = 10_000;
+const SWEEP_BATCH: i32 = 1_000;
 const MAX_REQUESTS_PER_SOURCE: usize = 100;
 const DEFAULT_BODY_SIZE_BYTES: usize = 16 * 1024;
 const IDENTITY_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -103,28 +107,48 @@ async fn record_request_telemetry(req: Request, next: Next) -> Response {
 }
 
 /// Prunes expired requests and identities and aged tombstones on an
-/// interval instead of on every POST: one periodic job on every replica.
-/// Each pass is a set of idempotent `DELETE`s by expiry, so replicas
-/// sweeping the same rows at once delete each row once.
-pub fn spawn_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
+/// interval under the fleet lease. Every eligible owner can clean all shared
+/// rows, including deletion attempts created by a Magic-enabled API replica.
+pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
     let state = std::sync::Arc::downgrade(state);
-    jobs.spawn_periodic(
+    let relays = std::sync::Arc::new(tokio::sync::Mutex::new(auth_relays::RelayExpiry::default()));
+    jobs.register_expiry_with_delay(
         "auth-api-identity-sweep",
         crate::jobs::PeriodicCfg::every(IDENTITY_SWEEP_INTERVAL).after_first_interval(),
         move |_ctx| {
             let state = state.clone();
+            let relays = relays.clone();
             async move {
                 if let Some(state) = state.upgrade() {
+                    // First, so no other sweep's failure skips it: a relayed call whose session
+                    // stopped past its ceiling ends as unknown, with the node's indeterminate
+                    // outcome for the app. A failure is left to the next sweep (or the request's
+                    // next claim or outcome), not to the sweeps after it.
+                    let pace = crate::jobs::RetentionPace::start(&state.pool);
+                    let relay_full = match relays.lock().await.sweep(&state.pool).await {
+                        Ok(batch) => batch.more,
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "auth sweep: could not end stale relay claims; the next sweep retries"
+                            );
+                            false
+                        }
+                    };
                     let now = Utc::now();
                     let mut conn = state.pool.acquire().await?;
-                    sweep_expired_identities(&mut conn, now).await?;
-                    sweep_identity_tombstones(&mut conn, now).await?;
-                    sweep_expired_requests(&mut conn, now).await?;
-                    if state.settings.magic_deletion.is_some() {
-                        accounts::sweep_attempts(&mut conn).await?;
-                    }
+                    let rows = [
+                        sweep_expired_identities(&mut conn, now).await?,
+                        sweep_identity_tombstones(&mut conn, now).await?,
+                        sweep_expired_requests(&mut conn, now).await?,
+                        accounts::sweep_attempts(&mut conn).await?,
+                    ];
+                    return Ok(pace.after(crate::jobs::RetentionBatch::new(
+                        relay_full || rows.iter().any(|n| i32::try_from(*n) == Ok(SWEEP_BATCH)),
+                        IDENTITY_SWEEP_INTERVAL,
+                    )));
                 }
-                Ok(())
+                Ok(IDENTITY_SWEEP_INTERVAL)
             }
         },
     );
@@ -229,12 +253,16 @@ macro_rules! request_columns {
 /// Stores a new pending or fulfilled request (the create handler, inside its
 /// admission transaction; tests seed rows with it). A signed request only
 /// comes from [`submit_outcome`], which stores its outcome.
-async fn insert_request(conn: &mut PgConnection, record: &ChallengeRecord) -> sqlx::Result<()> {
+async fn insert_request(
+    conn: &mut PgConnection,
+    record: &ChallengeRecord,
+    resume_hash: Option<&[u8]>,
+) -> sqlx::Result<()> {
     let params = serde_json::to_string(&record.params).unwrap_or_else(|_| "[]".into());
     sqlx::query(
         "INSERT INTO explore_api.auth_requests (request_id, method, params, sender, code, \
-         challenge, created_at, expiration, requires_validation, status, source) \
-         VALUES ($1, $2, $3::json, $4, $5, $6, $7, $8, $9, $10, $11)",
+         challenge, created_at, expiration, requires_validation, status, source, resume_hash) \
+         VALUES ($1, $2, $3::json, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(&record.request_id)
     .bind(&record.method)
@@ -247,6 +275,7 @@ async fn insert_request(conn: &mut PgConnection, record: &ChallengeRecord) -> sq
     .bind(record.requires_validation)
     .bind(record.status.as_str())
     .bind(&record.source)
+    .bind(resume_hash)
     .execute(conn)
     .await
     .map(drop)
@@ -280,13 +309,15 @@ pub struct CreateRequestBody {
     pub unknown_fields: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct CreateRequestResponse {
     #[serde(rename = "requestId")]
     pub request_id: String,
     pub expiration: DateTime<Utc>,
     pub code: u32,
     pub challenge: String,
+    #[serde(rename = "resumeToken", skip_serializing_if = "Option::is_none")]
+    resume_token: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -298,6 +329,28 @@ pub struct RecoverResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender: Option<String>,
     pub challenge: String,
+    /// The request's relayed call, once the transactions relay has taken one for it
+    /// (`shared::auth_relays`): a page shows it instead of asking for a signature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RelayView>,
+}
+
+/// A request's relayed call as `GET /v2/requests/{id}` shows it.
+#[derive(Debug, Serialize)]
+pub struct RelayView {
+    /// `in_flight`, `sent` or `unknown`.
+    pub state: &'static str,
+    #[serde(rename = "txHash", skip_serializing_if = "Option::is_none")]
+    pub tx_hash: Option<String>,
+}
+
+impl From<RelayClaim> for RelayView {
+    fn from(claim: RelayClaim) -> Self {
+        Self {
+            state: claim.state.as_str(),
+            tx_hash: claim.tx_hash,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -372,6 +425,8 @@ pub struct LiveResponse {
 /// identities-list,identity-revoke}` calls (`ops::admin::explore`).
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/health/ready", get(health_ok))
+        .route("/health/startup", get(health_ok))
         .route("/health/live", get(health_live))
         .route("/health", get(health_live))
         .route("/accounts", delete(accounts::delete_account))
@@ -382,6 +437,8 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v2/requests/{id}", get(get_request_v2))
         .route("/v2/requests/{id}/outcome", post(post_request_outcome))
+        .route("/v2/requests/{id}/resume", post(resume_outcome))
+        .route("/v2/requests/{id}/acknowledge", post(acknowledge_outcome))
         .route(
             "/v2/requests/{id}/validation",
             post(post_request_validation).get(erase(get_request_validation)),
@@ -417,7 +474,7 @@ where
     }
 }
 
-fn invalid_json_body() -> Response {
+pub(super) fn invalid_json_body() -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(json!({ "error": "Bad request", "message": "Invalid JSON body" })),
@@ -585,78 +642,92 @@ pub async fn admin_revoke_identity(state: &AppState, id: &str) -> (StatusCode, V
     )
 }
 
+/// Readiness and startup deliberately check HTTP responsiveness only.
+/// The node's root `/health` checks database readiness.
+async fn health_ok() -> &'static str {
+    "OK"
+}
+
 async fn health_live() -> impl IntoResponse {
     Json(LiveResponse {
         timestamp: Utc::now().timestamp_millis(),
     })
 }
 
-/// Drops requests past their expiry.
+/// Sets the transaction just begun on `conn` to READ COMMITTED, whatever the database's default:
+/// each statement then reads what committed before it, which the request cleanup's locked
+/// re-read of claims relies on ([`delete_expired_requests`]).
+async fn read_committed(conn: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(conn)
+        .await
+        .map(drop)
+}
+
+/// The periodic sweep's [`delete_expired_requests`], in a READ COMMITTED transaction of its own.
 pub async fn sweep_expired_requests(
     conn: &mut PgConnection,
     now: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
-    sqlx::query("DELETE FROM explore_api.auth_requests WHERE expiration < $1")
-        .bind(naive(now))
-        .execute(conn)
-        .await
-        .map(|done| done.rows_affected())
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    read_committed(&mut tx).await?;
+    let removed = delete_expired_requests(&mut tx, now, i64::from(SWEEP_BATCH)).await?;
+    tx.commit().await?;
+    Ok(removed)
 }
 
-/// The network a request comes from, for the pending caps, IPv6 by its /64:
-/// a trusted proxy's `X-Real-IP` (the proxy itself when it sends none), or a
-/// public peer. An untrusted private peer is most likely an unlisted gateway
-/// whose address would put every client in one bucket, so it, like a request
-/// without a socket, has no source and only the global cap applies. The
-/// request chain is not bound to the request, so the caps never key on the
-/// signer.
+/// Drops requests past their expiry, but keeps one whose call was relayed (it has a claim) until
+/// [`auth_relays::kept_until`]: an hour past the later of its expiry and its claim's ceiling, so a
+/// later post of that call is answered from the claim and its relay can still settle it. Like
+/// every writer of a claim, it locks a request's row before reading whether it has one: a claim
+/// being taken has committed by then, and a row another transaction holds is left to the next
+/// sweep. `conn` is in a READ COMMITTED transaction ([`read_committed`]), so the second statement
+/// reads the claims committed before the rows were locked.
+async fn delete_expired_requests(
+    conn: &mut PgConnection,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> sqlx::Result<u64> {
+    const NOT_KEPT: &str = "NOT EXISTS (SELECT 1 FROM explore_api.auth_request_relays c \
+         WHERE c.request_id = r.request_id AND greatest(r.expiration, c.in_flight_until) >= $2)";
+    let retained = naive(now - auth_relays::CLAIM_RETENTION);
+    let expired: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT r.request_id FROM explore_api.auth_requests r \
+         WHERE r.expiration < $1 AND {NOT_KEPT} \
+         ORDER BY r.expiration LIMIT $3 FOR UPDATE OF r SKIP LOCKED"
+    )))
+    .bind(naive(now))
+    .bind(retained)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await?;
+    if expired.is_empty() {
+        return Ok(0);
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM explore_api.auth_requests r WHERE r.request_id = ANY($1) AND {NOT_KEPT}"
+    )))
+    .bind(&expired)
+    .bind(retained)
+    .execute(&mut *conn)
+    .await
+    .map(|done| done.rows_affected())
+}
+
+/// The network a request comes from, for the pending caps, IPv6 by its /64.
+/// An unlisted private peer is most likely a gateway whose address would put
+/// every client in one bucket, so it, like a request without a socket, has no
+/// source and only the global cap applies. The request chain is not bound to
+/// the request, so the caps never key on the signer.
 pub(super) fn request_source(
     headers: &HeaderMap,
     peer: Option<std::net::SocketAddr>,
     trusted_proxies: &[ipnet::IpNet],
 ) -> Option<String> {
-    request_source_with(headers, peer, trusted_proxies, &UNTRUSTED_PEER_WARNED)
-}
-
-fn request_source_with(
-    headers: &HeaderMap,
-    peer: Option<std::net::SocketAddr>,
-    trusted_proxies: &[ipnet::IpNet],
-    warned: &std::sync::atomic::AtomicBool,
-) -> Option<String> {
-    let peer = peer?.ip().to_canonical();
-    let ip = if is_trusted_proxy(peer, trusted_proxies) {
-        single_real_ip(headers).unwrap_or(peer)
-    } else if is_internal(peer) {
-        warn_untrusted_internal_peer_once(peer, warned);
-        return None;
-    } else {
-        peer
-    };
-    Some(source_key(&ip.to_string()))
-}
-
-/// Once per process, as content warns for deploys.
-static UNTRUSTED_PEER_WARNED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Once per process, for any untrusted private or loopback peer: a proxy
-/// missing from the setting, or clients that all arrive from private
-/// addresses. `true` when this call logged.
-fn warn_untrusted_internal_peer_once(
-    peer: std::net::IpAddr,
-    warned: &std::sync::atomic::AtomicBool,
-) -> bool {
-    use std::sync::atomic::Ordering;
-    if warned.load(Ordering::Relaxed) || warned.swap(true, Ordering::Relaxed) {
-        return false;
+    match limit_source(headers, peer, trusted_proxies)? {
+        LimitSource::Client(ip) | LimitSource::Proxied(ip) => Some(source_key(&ip.to_string())),
+        LimitSource::Unlisted(_) => None,
     }
-    tracing::warn!(
-        %peer,
-        "/auth-api: a private or loopback peer is not in HTTP_TRUSTED_PROXY_CIDRS, so \
-         sign-ins from it get no per-network cap; list the backend proxy networks there"
-    );
-    true
 }
 
 /// Takes the admission lock of `key` for the rest of the transaction: the
@@ -691,24 +762,32 @@ async fn request_counts(
 
 /// Refuses a new request once the relay or its network holds too many
 /// unexpired requests whose outcome has not been delivered. Runs inside the
-/// create's transaction, after [`admission_lock`].
+/// create's READ COMMITTED transaction ([`begin_admission`]), after
+/// [`admission_lock`].
 async fn request_capacity_refusal(
     conn: &mut PgConnection,
     source: Option<&str>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Option<Response>> {
-    let max = MAX_PENDING_REQUESTS as i64;
+    let max = casts::len_i64(MAX_PENDING_REQUESTS);
     let mut counts = request_counts(conn, source, now).await?;
     if counts.0 >= max {
-        sweep_expired_requests(conn, now).await?;
+        // Admission must reclaim capacity up to the global cap. Only the
+        // periodic sweep yields after a smaller batch.
+        delete_expired_requests(conn, now, max).await?;
         // Delivered records only answer 410; under pressure the oldest go,
-        // just enough to admit one more.
+        // just enough to admit one more. One whose call was relayed stays: a
+        // later post of that call is answered from its claim (a delivered
+        // request never takes a new claim, so no lock is needed to read it).
         let (len, ..) = request_counts(conn, source, now).await?;
         if len >= max {
             sqlx::query(
                 "DELETE FROM explore_api.auth_requests WHERE request_id IN ( \
-                     SELECT request_id FROM explore_api.auth_requests \
-                     WHERE status = 'fulfilled' ORDER BY created_at LIMIT $1)",
+                     SELECT r.request_id FROM explore_api.auth_requests r \
+                     WHERE r.status = 'fulfilled' AND NOT EXISTS ( \
+                         SELECT 1 FROM explore_api.auth_request_relays c \
+                         WHERE c.request_id = r.request_id) \
+                     ORDER BY r.created_at LIMIT $1)",
             )
             .bind(len + 1 - max)
             .execute(&mut *conn)
@@ -731,7 +810,7 @@ async fn request_capacity_refusal(
         ));
     }
     Ok(
-        (source.is_some() && from_source >= MAX_REQUESTS_PER_SOURCE as i64)
+        (source.is_some() && from_source >= casts::len_i64(MAX_REQUESTS_PER_SOURCE))
             .then(too_many_from_network),
     )
 }
@@ -746,10 +825,16 @@ fn too_many_from_network() -> Response {
         .into_response()
 }
 
+fn requests_receipt(uri: &axum::http::Uri) -> bool {
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .any(|(key, value)| key == "outcomeAck" && matches!(value.as_ref(), "1" | "true"))
+}
+
 async fn create_request(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     RelayJson(body): RelayJson<CreateRequestBody>,
 ) -> Response {
     let validated = match validate_request_message(&body) {
@@ -813,7 +898,18 @@ async fn create_request(
         status: ChallengeStatus::Pending,
         source: source.clone(),
     };
-    match admit_request(&state, &record, now).await {
+    // Only the capability negotiation is public. The private receipt goes
+    // straight to the creator, never into a URL or the wallet challenge.
+    let resume_token = requests_receipt(&uri).then(|| hex::encode(rand::random::<[u8; 32]>()));
+    let resume_hash = resume_token.as_deref().map(receipt_hash);
+    match admit_request(
+        &state,
+        &record,
+        now,
+        resume_hash.as_ref().map(|h| h.as_slice()),
+    )
+    .await
+    {
         Ok(None) => {}
         Ok(Some(refusal)) => return refusal,
         Err(err) => return internal_error("auth-api: storing the request", err),
@@ -824,11 +920,13 @@ async fn create_request(
 
     (
         StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
         Json(CreateRequestResponse {
             request_id,
             expiration,
             code,
             challenge,
+            resume_token,
         }),
     )
         .into_response()
@@ -881,7 +979,7 @@ async fn network_at_cap(
         .bind(naive(now))
         .fetch_one(&state.pool)
         .await?;
-    Ok(from_source >= table.cap() as i64)
+    Ok(from_source >= casts::len_i64(table.cap()))
 }
 
 /// The caps checked and the request stored in one transaction under the
@@ -890,17 +988,29 @@ async fn admit_request(
     state: &AppState,
     record: &ChallengeRecord,
     now: DateTime<Utc>,
+    resume_hash: Option<&[u8]>,
 ) -> sqlx::Result<Option<Response>> {
     // The caller already refused a network over its cap (`network_at_cap`);
     // under the lock the count is taken again, exactly.
-    let mut tx = state.pool.begin().await?;
+    let mut tx = begin_admission(&state.pool).await?;
     admission_lock(&mut tx, REQUEST_ADMISSION_LOCK).await?;
     if let Some(refusal) = request_capacity_refusal(&mut tx, record.source.as_deref(), now).await? {
         return Ok(Some(refusal));
     }
-    insert_request(&mut tx, record).await?;
+    insert_request(&mut tx, record, resume_hash).await?;
     tx.commit().await?;
     Ok(None)
+}
+
+/// A request create's transaction, READ COMMITTED whatever the database's default: its counts
+/// read what committed before the admission lock was granted, and its cleanup of expired requests
+/// re-reads claims after it locks their rows ([`delete_expired_requests`]).
+async fn begin_admission(
+    pool: &sqlx::PgPool,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    read_committed(&mut tx).await?;
+    Ok(tx)
 }
 
 /// The answer for a request that is not there to work with, or the record.
@@ -920,12 +1030,26 @@ async fn found_request(
 }
 
 async fn get_request_v2(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    let record = match found_request(&state, &id, now_micros()).await {
-        Ok(record) => record,
-        Err(answer) => return *answer,
+    let now = now_micros();
+    let (record, relay) = match load_request_with_relay(&state, &id, now).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(&id),
+        Err(err) => return internal_error("auth-api: reading the request", err),
     };
+    let relay = relay.map(RelayView::from);
     if record.status == ChallengeStatus::Fulfilled {
-        return gone_already_fulfilled(&id);
+        // The app has read its outcome; a relayed call's hash learned since stays on the relay.
+        return match relay {
+            Some(relay) => (
+                StatusCode::GONE,
+                Json(json!({
+                    "error": format!("Request with id \"{id}\" has already been fulfilled"),
+                    "relay": relay,
+                })),
+            )
+                .into_response(),
+            None => gone_already_fulfilled(&id),
+        };
     }
     let body = RecoverResponse {
         expiration: record.expiration,
@@ -934,6 +1058,7 @@ async fn get_request_v2(State(state): State<AppState>, Path(id): Path<String>) -
         params: record.params,
         sender: record.sender,
         challenge: record.challenge,
+        relay,
     };
     (StatusCode::OK, Json(body)).into_response()
 }
@@ -981,7 +1106,7 @@ async fn claim_outcome<'e>(
         "UPDATE explore_api.auth_requests AS r \
          SET status = 'fulfilled', outcome = NULL, params = '[]', challenge = '' \
          FROM (SELECT request_id, outcome FROM explore_api.auth_requests \
-               WHERE request_id = $1 AND status = 'signed' AND expiration >= $2 FOR UPDATE) AS signed \
+               WHERE request_id = $1 AND resume_hash IS NULL AND status = 'signed' AND expiration >= $2 FOR UPDATE) AS signed \
          WHERE r.request_id = signed.request_id \
          RETURNING signed.outcome::text",
     )
@@ -989,6 +1114,235 @@ async fn claim_outcome<'e>(
     .bind(naive(now))
     .fetch_optional(conn)
     .await
+}
+
+fn receipt_hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+/// The private resumeToken is accepted in the body only. Neither the token nor
+/// its digest is included in a diagnostic or in a deserialization error.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct ReceiptToken([u8; 32]);
+
+impl TryFrom<String> for ReceiptToken {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() != 64
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("invalid receipt");
+        }
+        Ok(Self(receipt_hash(&value)))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Receipt {
+    #[serde(default, deserialize_with = "present_request_id")]
+    request_id: Option<Uuid>,
+    resume_token: ReceiptToken,
+}
+
+// HTTP can omit the ID, but an explicit null is not a valid request ID.
+fn present_request_id<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Uuid>, D::Error> {
+    Uuid::deserialize(de).map(Some)
+}
+
+// In-memory budgets protect the pool before any SQL. A shared database
+// limiter would itself need a connection for every rejected attempt.
+pub(crate) struct ReceiptLimits {
+    http_network: RateLimiter,
+    http_replica: RateLimiter,
+    socket: RateLimiter,
+}
+
+const HTTP_BURST: u32 = 120;
+// Match the 100:1 ratio of global to network pending request caps for
+// sustained HTTP polling, with only one second of burst at that rate.
+const HTTP_REPLICA_BURST: u32 = 1_200;
+const SOCKET_BURST: u32 = 30;
+
+impl Default for ReceiptLimits {
+    fn default() -> Self {
+        Self {
+            http_network: RateLimiter::new(HTTP_BURST, std::time::Duration::from_secs(10)),
+            http_replica: RateLimiter::new(HTTP_REPLICA_BURST, std::time::Duration::from_secs(1))
+                .with_max_buckets(1),
+            socket: RateLimiter::new(SOCKET_BURST, std::time::Duration::from_secs(60)),
+        }
+    }
+}
+
+fn http_receipt(
+    state: &AppState,
+    id: &str,
+    receipt: Receipt,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: &HeaderMap,
+) -> Result<ReceiptToken, Box<Response>> {
+    if receipt
+        .request_id
+        .is_some_and(|body_id| body_id.to_string() != id)
+    {
+        return Err(Box::new(invalid_json_body()));
+    }
+    let source = request_source(
+        headers,
+        peer.map(|Extension(ConnectInfo(addr))| addr),
+        &state.settings.trusted_proxy_cidrs,
+    );
+    // An unlisted private gateway may represent many networks. Apply only
+    // the replica cap in that case. A network already over its limit must
+    // not be able to exhaust the replica budget with rejected requests.
+    let limits = &state.receipt_limits;
+    if source.is_some_and(|key| limits.http_network.check(&key) == RateLimitDecision::Deny)
+        || limits.http_replica.check("all") == RateLimitDecision::Deny
+    {
+        return Err(Box::new(
+            (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")]).into_response(),
+        ));
+    }
+    Ok(receipt.resume_token)
+}
+
+async fn receipt_expiry(
+    state: &AppState,
+    id: &str,
+    hash: &[u8],
+) -> sqlx::Result<Option<NaiveDateTime>> {
+    sqlx::query_scalar(
+        "SELECT expiration FROM explore_api.auth_requests
+         WHERE request_id = $1 AND resume_hash = $2 AND expiration >= $3",
+    )
+    .bind(id)
+    .bind(hash)
+    .bind(naive(now_micros()))
+    .fetch_optional(&state.pool)
+    .await
+}
+
+enum ReceiptOutcome {
+    Signed(String),
+    Pending,
+    NotFound,
+}
+
+/// Pin the first delivered reply under the same row lock used by settlement.
+/// A late hash can still update the relay, while a retry sees the same reply.
+async fn read_receipt(
+    conn: &mut PgConnection,
+    id: &str,
+    hash: &[u8],
+    now: DateTime<Utc>,
+) -> sqlx::Result<ReceiptOutcome> {
+    let first = sqlx::query_scalar::<_, String>(
+        "UPDATE explore_api.auth_requests SET resume_read = true
+         WHERE request_id = $1 AND resume_hash = $2 AND expiration >= $3
+           AND status = 'signed' AND NOT resume_read
+         RETURNING outcome::text",
+    )
+    .bind(id)
+    .bind(hash)
+    .bind(naive(now))
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(outcome) = first {
+        return Ok(ReceiptOutcome::Signed(outcome));
+    }
+    // An outcome signed after the first statement is still pending delivery.
+    // Another poll can pin it on the next pass.
+    let stored = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT CASE WHEN resume_read THEN outcome::text END FROM explore_api.auth_requests
+         WHERE request_id = $1 AND resume_hash = $2 AND expiration >= $3",
+    )
+    .bind(id)
+    .bind(hash)
+    .bind(naive(now))
+    .fetch_optional(conn)
+    .await?;
+    Ok(match stored {
+        Some(Some(outcome)) => ReceiptOutcome::Signed(outcome),
+        Some(None) => ReceiptOutcome::Pending,
+        None => ReceiptOutcome::NotFound,
+    })
+}
+
+/// A receipt holder may read the same outcome until acknowledgment or the
+/// original expiry. Reading it cannot initiate a signing or relay operation.
+async fn resume_outcome(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    RelayJson(receipt): RelayJson<Receipt>,
+) -> Response {
+    let token = match http_receipt(&state, &id, receipt, peer, &headers) {
+        Ok(token) => token,
+        Err(response) => return *response,
+    };
+    let mut conn = match state.pool.acquire().await {
+        Ok(conn) => conn,
+        Err(err) => return internal_error("auth-api: acquiring receipt connection", err),
+    };
+    match read_receipt(&mut conn, &id, &token.0, now_micros()).await {
+        Ok(ReceiptOutcome::Signed(outcome)) => (
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            outcome,
+        )
+            .into_response(),
+        Ok(ReceiptOutcome::Pending) => StatusCode::NO_CONTENT.into_response(),
+        Ok(ReceiptOutcome::NotFound) => not_found(&id),
+        Err(err) => internal_error("auth-api: resuming outcome", err),
+    }
+}
+
+async fn acknowledge_outcome(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    RelayJson(receipt): RelayJson<Receipt>,
+) -> Response {
+    let token = match http_receipt(&state, &id, receipt, peer, &headers) {
+        Ok(token) => token,
+        Err(response) => return *response,
+    };
+    acknowledge_receipt(&state, &id, &token.0).await
+}
+
+/// A missing, expired, pending or already acknowledged request needs no
+/// change. Never disclose whether a different receipt is valid.
+async fn acknowledge_receipt(state: &AppState, id: &str, hash: &[u8]) -> Response {
+    // Lock before checking resume_read. A fast client may acknowledge the
+    // frame while its relay is still committing the successful enqueue.
+    match sqlx::query(
+        "WITH locked AS MATERIALIZED (
+            SELECT request_id, resume_read FROM explore_api.auth_requests
+            WHERE request_id = $1 AND resume_hash = $2 AND status = 'signed' AND expiration >= $3
+            FOR UPDATE
+         )
+         UPDATE explore_api.auth_requests AS r SET status = 'fulfilled', outcome = NULL,
+         params = '[]', challenge = '', resume_hash = NULL
+         FROM locked WHERE r.request_id=locked.request_id AND locked.resume_read",
+    )
+    .bind(id)
+    .bind(hash)
+    .bind(naive(now_micros()))
+    .execute(&state.pool)
+    .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => internal_error("auth-api: acknowledging outcome", err),
+    }
 }
 
 async fn post_request_outcome(
@@ -1070,30 +1424,98 @@ async fn submit_outcome(
         Ok(outcome) => outcome,
         Err(err) => return internal_error("auth-api: encoding the outcome", err),
     };
-    // Only a pending request takes an outcome: of two wallets answering at
-    // once, the second finds it signed.
-    let stored = sqlx::query(
-        "UPDATE explore_api.auth_requests SET status = 'signed', outcome = $2::json \
-         WHERE request_id = $1 AND status = 'pending' AND expiration >= $3",
-    )
-    .bind(&id)
-    .bind(outcome)
-    .bind(naive(now_micros()))
-    .execute(&state.pool)
-    .await;
-    match stored {
-        Ok(done) if done.rows_affected() > 0 => {
+    match auth_relays::store_outcome(&state.pool, &id, &outcome).await {
+        Ok(auth_relays::OutcomeStore::Stored) => {
+            crate::jobs::hint(
+                &state.pool,
+                crate::shared::notifications::wake::AUTH_OUTCOMES,
+            );
             if let Some(budget) = budget {
                 budget.refund();
             }
             StatusCode::OK.into_response()
         }
-        Ok(_) => match found_request(&state, &id, now_micros()).await {
+        Ok(auth_relays::OutcomeStore::Answered(status)) => {
+            already_answered(&id, ChallengeStatus::parse(&status))
+        }
+        Ok(auth_relays::OutcomeStore::OwnedByRelay) => outcome_owned_by_relay(&id),
+        Ok(auth_relays::OutcomeStore::Gone) => match found_request(&state, &id, now_micros()).await
+        {
             Ok(record) => already_answered(&id, record.status),
             Err(answer) => *answer,
         },
         Err(err) => internal_error("auth-api: storing the outcome", err),
     }
+}
+
+/// The answer to an outcome posted for a request whose relayed call owns its outcome, while no
+/// outcome is stored: the node stores it once the call settles (`shared::auth_relays`). It is not
+/// an answered request (the text never says so, so a page does not count its post as delivered):
+/// the poster may post again, and meets an answered request once the node stored the outcome.
+fn outcome_owned_by_relay(id: &str) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": format!(
+                "Request with id \"{id}\" is answered by its relayed call; this outcome was not stored"
+            ),
+            "code": "outcome_owned_by_relay",
+        })),
+    )
+        .into_response()
+}
+
+/// An unexpired request and its relayed call, if the transactions relay took one, read in one
+/// statement: a request answered or revoked between two reads cannot show a stale claim.
+async fn load_request_with_relay(
+    state: &AppState,
+    id: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<(ChallengeRecord, Option<RelayClaim>)>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        request: RequestRow,
+        relay_state: Option<String>,
+        relay_tx_hash: Option<String>,
+        relay_call_hash: Option<String>,
+        relay_reviewed_call: Option<String>,
+        relay_in_flight_until: Option<NaiveDateTime>,
+    }
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT r.request_id, r.method, r.params::text AS params, r.sender, r.code, r.challenge, \
+         r.created_at, r.expiration, r.requires_validation, r.status, r.source, \
+         c.state AS relay_state, c.tx_hash AS relay_tx_hash, c.call_hash AS relay_call_hash, \
+         c.reviewed_call AS relay_reviewed_call, c.in_flight_until AS relay_in_flight_until \
+         FROM explore_api.auth_requests r \
+         LEFT JOIN explore_api.auth_request_relays c ON c.request_id = r.request_id \
+         WHERE r.request_id = $1 AND r.expiration >= $2",
+    )
+    .bind(id)
+    .bind(naive(now))
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row.map(|row| {
+        let relay = match (
+            row.relay_state,
+            row.relay_call_hash,
+            row.relay_reviewed_call,
+            row.relay_in_flight_until,
+        ) {
+            (Some(state), Some(call_hash), Some(reviewed_call), Some(until)) => {
+                Some(RelayClaim::read_at(
+                    &state,
+                    row.relay_tx_hash,
+                    call_hash,
+                    reviewed_call,
+                    until,
+                    now,
+                ))
+            }
+            _ => None,
+        };
+        (row.request.into_record(), relay)
+    }))
 }
 
 async fn post_request_validation(
@@ -1116,7 +1538,13 @@ async fn post_request_validation(
     .execute(&state.pool)
     .await;
     match marked {
-        Ok(done) if done.rows_affected() > 0 => StatusCode::NO_CONTENT.into_response(),
+        Ok(done) if done.rows_affected() > 0 => {
+            crate::jobs::hint(
+                &state.pool,
+                crate::shared::notifications::wake::AUTH_OUTCOMES,
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(_) => match found_request(&state, &id, now_micros()).await {
             Ok(_) => gone_already_fulfilled(&id),
             Err(answer) => *answer,
@@ -1834,7 +2262,7 @@ mod tests {
             "the signed-fetch chain is charged too"
         );
         assert_eq!(
-            wallet.calls() as u32,
+            u32::try_from(wallet.calls()).unwrap(),
             contract_checks::PER_SOURCE,
             "each call is charged"
         );
@@ -2103,15 +2531,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_fleet_owner_sweeps_shared_auth_rows_without_magic_credentials() {
+        use crate::jobs::{JobState, Jobs, LeaseSettings};
+        use std::time::Duration;
+
+        let sweep_report = |jobs: &Jobs| {
+            jobs.expiry_reports()
+                .into_iter()
+                .find(|job| job.name == "auth-api-identity-sweep")
+                .expect("registered Auth sweeper")
+        };
+        let Some((db, api)) = replica().await else {
+            return;
+        };
+        let owner = other_replica(&db).await;
+        assert!(owner.settings.magic_deletion.is_none());
+        sqlx::query(
+            "INSERT INTO explore_api.magic_deletion_attempts(token_key, address_key, requested_at)
+             VALUES ('old', 'wallet', now() - interval '2 days'), ('new', 'wallet', now())",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let api_jobs = Jobs::with_leases(api.pool.clone(), LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_first_pass_now(true);
+        register_identity_sweeper(&api, &api_jobs);
+        api_jobs.start_expiry_dispatcher();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sweep_report(&api_jobs).state != JobState::StoodDown {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let owner_jobs = Jobs::with_leases(owner.pool.clone(), LeaseSettings::default())
+            .with_first_pass_now(true);
+        register_identity_sweeper(&owner, &owner_jobs);
+        owner_jobs.start_expiry_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while sweep_report(&owner_jobs).passes == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(sweep_report(&owner_jobs).last_error.is_none());
+        let remaining: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT token_key FROM explore_api.magic_deletion_attempts")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, vec![b"new".to_vec()]);
+        assert_eq!(sweep_report(&api_jobs).passes, 0);
+        assert!(owner_jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        assert!(api_jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.teardown().await;
+    }
+
+    #[tokio::test]
     async fn socket_io_pushes_validation_and_outcome_written_by_another_replica() {
+        socket_outcome(false).await;
+    }
+
+    #[tokio::test]
+    async fn socket_io_resumes_on_another_replica_and_keeps_the_outcome_until_acknowledged() {
+        socket_outcome(true).await;
+    }
+
+    async fn socket_outcome(resume: bool) {
         use tower::ServiceExt;
 
         let Some((db, socket_state)) = replica().await else {
             return;
         };
+        let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        // Exercise several active polling intervals with no binding. Keep the
+        // database and cross-replica socket exchange on the real clock.
+        tokio::time::pause();
+        socket_state.auth_sockets.spawn(&socket_state, &jobs);
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::resume();
+        let idle = jobs
+            .cache_reports()
+            .into_iter()
+            .find(|job| job.name == "auth-api-socket-push")
+            .unwrap();
+        assert_eq!(idle.passes, 1);
+        assert!(
+            idle.progress
+                .is_some_and(|line| line.ends_with("no local bindings"))
+        );
+        // Observe the writer independently of the socket recovery timer.
+        let mut hints = sqlx::postgres::PgListener::connect_with(&socket_state.pool)
+            .await
+            .unwrap();
+        hints.listen("catalyst_jobs").await.unwrap();
+        async fn assert_hint(hints: &mut sqlx::postgres::PgListener) {
+            let hint = tokio::time::timeout(std::time::Duration::from_secs(5), hints.recv())
+                .await
+                .expect("auth writer did not notify")
+                .unwrap();
+            assert_eq!(
+                hint.payload(),
+                crate::shared::notifications::wake::AUTH_OUTCOMES
+            );
+        }
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
-        let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";
+        let endpoint = if resume {
+            "/auth-api/socket.io/?EIO=4&transport=polling&outcomeAck=1"
+        } else {
+            "/auth-api/socket.io/?EIO=4&transport=polling"
+        };
         let exchange = |method: &'static str, uri: String, body: String| {
             let app = socket_router.clone();
             async move {
@@ -2137,12 +2669,33 @@ mod tests {
         let open = exchange("GET", endpoint.into(), String::new()).await;
         let handshake: Value = serde_json::from_str(open.strip_prefix('0').unwrap()).unwrap();
         let session = format!("{endpoint}&sid={}", handshake["sid"].as_str().unwrap());
+        // Engine.IO may send a ping before any reply, or in the same
+        // polling payload. Only a single Socket.IO packet is expected per step.
+        let receive = async || {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let packet = exchange("GET", session.clone(), String::new()).await;
+                    let mut message = None;
+                    for part in packet.split('\x1e') {
+                        if part == "2" {
+                            exchange("POST", session.clone(), "3".into()).await;
+                        } else {
+                            assert!(
+                                message.replace(part.to_owned()).is_none(),
+                                "unexpected additional packet in {packet:?}"
+                            );
+                        }
+                    }
+                    if let Some(message) = message {
+                        return message;
+                    }
+                }
+            })
+            .await
+            .expect("timed out awaiting a Socket.IO packet")
+        };
         exchange("POST", session.clone(), "40".into()).await;
-        assert!(
-            exchange("GET", session.clone(), String::new())
-                .await
-                .starts_with("40")
-        );
+        assert!(receive().await.starts_with("40"));
 
         let ephemeral = alloy_signer_local::PrivateKeySigner::random();
         let chain = delegated(&format!("{:#x}", ephemeral.address()));
@@ -2150,20 +2703,42 @@ mod tests {
             "method": "eth_sendTransaction", "params": [{}], "authChain": chain
         }]);
         exchange("POST", session.clone(), format!("421{request}")).await;
-        let ack = loop {
-            let packet = exchange("GET", session.clone(), String::new()).await;
-            if packet != "2" {
-                break packet;
-            }
-            exchange("POST", session.clone(), "3".into()).await;
-        };
+        let ack = receive().await;
         let reply: Value = serde_json::from_str(
             ack.strip_prefix("431")
                 .unwrap_or_else(|| panic!("expected request acknowledgement, got {ack:?}")),
         )
         .unwrap();
-        let id = reply[0]["requestId"].as_str().unwrap();
-
+        let mut created = &reply[0];
+        let remote;
+        if resume {
+            assert!(created["resumeToken"].is_string());
+            // The original socket's request was created on another replica.
+            // A wallet knowing the request ID alone cannot bind this socket.
+            let (status, body) = call(
+                &http_router,
+                json_post("/auth-api/requests?outcomeAck=1", request_body()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            remote = body;
+            created = &remote;
+            for (token, accepted) in [
+                (&reply[0]["resumeToken"], false),
+                (&created["resumeToken"], true),
+            ] {
+                let event =
+                    json!(["resume", {"requestId":created["requestId"],"resumeToken": token}]);
+                exchange("POST", session.clone(), format!("422{event}")).await;
+                let ack = receive().await;
+                let receipt: Value =
+                    serde_json::from_str(ack.strip_prefix("432").unwrap()).unwrap();
+                assert_eq!(receipt[0]["resumed"], accepted);
+            }
+        } else {
+            assert!(created.get("resumeToken").is_none());
+        }
+        let id = created["requestId"].as_str().unwrap();
         let path = format!("/auth-api/v2/requests/{id}");
         let (status, _) = call(
             &http_router,
@@ -2171,27 +2746,64 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        socket_state.auth_sockets.push(&socket_state).await.unwrap();
-        let push = exchange("GET", session.clone(), String::new()).await;
-        let event: Value = serde_json::from_str(push.strip_prefix("42").unwrap()).unwrap();
+        assert_hint(&mut hints).await;
+        let push = receive().await;
+        let event: Value = serde_json::from_str(
+            push.strip_prefix("42")
+                .unwrap_or_else(|| panic!("expected event, got {push:?}")),
+        )
+        .unwrap();
         assert_eq!(
             event,
-            json!(["request-validation-status", { "requestId": id, "code": reply[0]["code"] }])
+            json!(["request-validation-status", { "requestId": id, "code": created["code"] }])
         );
+
+        if resume {
+            let event = json!(["resume",{"requestId":id,"resumeToken":created["resumeToken"]}]);
+            exchange("POST", session.clone(), format!("424{event}")).await;
+            assert_eq!(receive().await, r#"434[{"resumed":true}]"#);
+            // The next event must be the outcome, never another validation.
+        }
 
         let sender = "0x1234567890123456789012345678901234567890";
         let outcome = serde_json::to_vec(&json!({ "sender": sender, "result": null })).unwrap();
         let (status, _) = call(&http_router, json_post(&format!("{path}/outcome"), outcome)).await;
         assert_eq!(status, StatusCode::OK);
-        socket_state.auth_sockets.push(&socket_state).await.unwrap();
-        let push = exchange("GET", session, String::new()).await;
-        let event: Value = serde_json::from_str(push.strip_prefix("42").unwrap()).unwrap();
+        assert_hint(&mut hints).await;
+        let push = receive().await;
+        let event: Value = serde_json::from_str(
+            push.strip_prefix("42")
+                .unwrap_or_else(|| panic!("expected event, got {push:?}")),
+        )
+        .unwrap();
         assert_eq!(
             event,
             json!(["outcome", { "requestId": id, "sender": sender, "result": null }])
         );
+        drop(hints);
+        if resume {
+            let proof = json!({"requestId":id, "resumeToken":created["resumeToken"]});
+            let read = || {
+                json_post(
+                    &format!("{path}/resume"),
+                    serde_json::to_vec(&proof).unwrap(),
+                )
+            };
+            let (status, body) = call(&http_router, read()).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, event[1]);
+            let ack = json!(["acknowledge", proof]);
+            exchange("POST", session.clone(), format!("423{ack}")).await;
+            assert_eq!(receive().await, "433[{}]");
+            assert_eq!(call(&http_router, read()).await.0, StatusCode::NOT_FOUND);
+        }
         let (status, _) = call(&http_router, get_req(&format!("/auth-api/requests/{id}"))).await;
         assert_eq!(status, StatusCode::GONE);
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
         db.teardown().await;
     }
 
@@ -2327,7 +2939,12 @@ mod tests {
         });
         let body = serde_json::to_vec(&json!({ "identity": identity })).unwrap();
         let unsigned = call(&app, json_post("/auth-api/identities", body.clone())).await;
-        assert_eq!(unsigned.0, StatusCode::UNAUTHORIZED, "{}", unsigned.1);
+        assert_eq!(
+            (unsigned.0, unsigned.1["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("Invalid Auth Chain")),
+            "{}",
+            unsigned.1
+        );
 
         let headers = crate::shared::signed_fetch::test_support::signed_headers(
             "post",
@@ -2488,30 +3105,6 @@ mod tests {
     }
 
     #[test]
-    fn an_untrusted_private_peer_without_x_real_ip_warns() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let peer = |s: &str| Some(s.parse::<std::net::SocketAddr>().unwrap());
-        let warned = AtomicBool::new(false);
-        let public = request_source_with(&HeaderMap::new(), peer("203.0.113.5:1"), &[], &warned);
-        assert_eq!(public.as_deref(), Some("203.0.113.5"));
-        assert!(
-            !warned.load(Ordering::Relaxed),
-            "a public peer is not warned about"
-        );
-        let private = request_source_with(&HeaderMap::new(), peer("172.17.0.1:1"), &[], &warned);
-        assert_eq!(private, None);
-        assert!(warned.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn the_untrusted_peer_warning_is_logged_once() {
-        let warned = std::sync::atomic::AtomicBool::new(false);
-        let peer: std::net::IpAddr = "10.0.0.5".parse().unwrap();
-        assert!(warn_untrusted_internal_peer_once(peer, &warned));
-        assert!(!warn_untrusted_internal_peer_once(peer, &warned));
-    }
-
-    #[test]
     fn request_sources_group_ipv6_by_64_and_trust_only_listed_proxies() {
         let none = HeaderMap::new();
         let peer = |s: &str| Some(s.parse::<std::net::SocketAddr>().unwrap());
@@ -2539,6 +3132,12 @@ mod tests {
             Some("10.0.0.5"),
             "a trusted proxy without X-Real-IP is its own source"
         );
+        let private = headers(&[("x-real-ip", "172.17.0.3")]);
+        assert_eq!(
+            request_source(&private, peer("10.0.0.5:1"), &proxies).as_deref(),
+            Some("172.17.0.3"),
+            "a forwarded private address is a source"
+        );
         assert_eq!(
             request_source(&spoofed, peer("10.0.0.5:1"), &[]),
             None,
@@ -2563,7 +3162,7 @@ mod tests {
                     $3 - make_interval(secs => $1 - i), $2, $4, 's' || i \
              FROM generate_series(0, $1 - 1) AS i",
         )
-        .bind(n as i32)
+        .bind(i32::try_from(n).unwrap())
         .bind(naive(expiration))
         .bind(naive(now))
         .bind(status.as_str())
@@ -2577,7 +3176,7 @@ mod tests {
         source: Option<&str>,
         now: DateTime<Utc>,
     ) -> Option<StatusCode> {
-        let mut tx = state.pool.begin().await.unwrap();
+        let mut tx = begin_admission(&state.pool).await.unwrap();
         admission_lock(&mut tx, REQUEST_ADMISSION_LOCK)
             .await
             .unwrap();
@@ -2647,6 +3246,7 @@ mod tests {
                     "203.0.113.5",
                     now + Duration::seconds(REQUEST_TTL_SECONDS),
                 ),
+                None,
             )
             .await
             .unwrap();
@@ -2680,7 +3280,7 @@ mod tests {
         .fetch_one(&state.pool)
         .await
         .unwrap();
-        assert_eq!(held, MAX_REQUESTS_PER_SOURCE as i64);
+        assert_eq!(held, casts::len_i64(MAX_REQUESTS_PER_SOURCE));
         db.teardown().await;
     }
 
@@ -2715,6 +3315,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relay_expiry_reaches_the_tail_after_a_full_page_of_failures() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let now = now_micros();
+        seed_requests(
+            &state,
+            101,
+            ChallengeStatus::Pending,
+            now - Duration::minutes(1),
+            now,
+        )
+        .await;
+        sqlx::query("INSERT INTO explore_api.auth_request_relays (request_id,call_hash,reviewed_call,verified_as,token,state,claimed_at,in_flight_until)
+             SELECT request_id,'hash','review','wallet','token','in_flight',now()-interval '1 hour',now()-interval '1 minute' FROM explore_api.auth_requests")
+             .execute(&state.pool).await.unwrap();
+        // All 101 share a deadline. Only the last key in sort order can end.
+        sqlx::raw_sql("CREATE FUNCTION explore_api.reject_early() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+             IF NEW.request_id <> 'r99' THEN RAISE EXCEPTION 'test rejection'; END IF; RETURN NEW; END $$;
+             CREATE TRIGGER reject_early BEFORE UPDATE ON explore_api.auth_request_relays FOR EACH ROW EXECUTE FUNCTION explore_api.reject_early()")
+             .execute(&state.pool).await.unwrap();
+        let mut cursor = auth_relays::RelayExpiry::default();
+        let first = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(first.ended, 0);
+        assert!(first.more);
+        assert_eq!(
+            crate::jobs::RetentionBatch::new(first.more, IDENTITY_SWEEP_INTERVAL),
+            crate::jobs::RetentionBatch::More
+        );
+        let tail = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(tail.ended, 1);
+        assert!(!tail.more);
+        sqlx::query("DROP TRIGGER reject_early ON explore_api.auth_request_relays")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        // A fast continuation from an unrelated auth backlog must not spin.
+        let cooldown = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(cooldown.ended, 0);
+        assert!(!cooldown.more);
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn scheduled_auth_sweep_caps_requests_but_admission_can_reclaim_the_rest() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let now = now_micros();
+        seed_requests(
+            &state,
+            MAX_PENDING_REQUESTS + 1000,
+            ChallengeStatus::Pending,
+            now - Duration::seconds(1),
+            now,
+        )
+        .await;
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert_eq!(sweep_expired_requests(&mut conn, now).await.unwrap(), 1000);
+        drop(conn);
+        assert_eq!(refusal(&state, Some("new"), now).await, None);
+        assert!(request_ids(&state).await.is_empty());
+        db.teardown().await;
+    }
+
+    #[tokio::test]
     async fn the_sweep_removes_expired_requests() {
         let Some((db, state)) = replica().await else {
             return;
@@ -2726,7 +3392,7 @@ mod tests {
             ("just-expired", now - Duration::seconds(1)),
             ("live", now + Duration::seconds(60)),
         ] {
-            insert_request(&mut conn, &record(id, "", expiration))
+            insert_request(&mut conn, &record(id, "", expiration), None)
                 .await
                 .unwrap();
         }
@@ -2866,6 +3532,239 @@ mod tests {
         req
     }
 
+    #[test]
+    fn receipt_opt_in_is_explicit() {
+        for (query, opted) in [
+            ("", false),
+            ("a=1&outcomeAck=true", true),
+            ("outcomeAck=%31", true),
+            ("outcomeAck=false", false),
+            ("outcomeAck=0", false),
+        ] {
+            assert_eq!(
+                requests_receipt(&format!("/requests?{query}").parse().unwrap()),
+                opted
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_receipts_are_rejected_before_sql() {
+        let app = router().await;
+        for body in [
+            json!({"resumeToken":"f".repeat(63)}),
+            json!({"resumeToken":"F".repeat(64)}),
+            json!({"resumeToken":"g".repeat(64)}),
+            json!({"resumeToken":"a".repeat(64),"unknown":1}),
+            json!({"resumeToken":"a".repeat(64),"requestId":null}),
+            json!({"resumeToken":"a".repeat(64),"requestId":Uuid::new_v4().to_string()}),
+        ] {
+            for action in ["resume", "acknowledge"] {
+                let path = format!("/v2/requests/{}/{action}", Uuid::new_v4());
+                let (status, _) =
+                    call(&app, json_post(&path, serde_json::to_vec(&body).unwrap())).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn receipt_calls_are_limited_per_network_and_socket_before_sql() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let app = routes().with_state(state.clone());
+        let network = source_key("203.0.113.10");
+        // Leave a full window of debt so scheduling cannot refill the first
+        // token between seeding the limiter and calling the router.
+        let now = std::time::Instant::now();
+        state
+            .receipt_limits
+            .http_network
+            .charge_at(&network, 2 * HTTP_BURST, now);
+        for action in ["resume", "acknowledge"] {
+            let path = format!("/v2/requests/{}/{action}", Uuid::new_v4());
+            let body = serde_json::to_vec(&json!({"resumeToken":"f".repeat(64)})).unwrap();
+            let (status, _) = call(&app, from_peer(json_post(&path, body), "203.0.113.10:1")).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        }
+        assert!(state.receipt_limits.http_replica.is_empty());
+        state
+            .receipt_limits
+            .socket
+            .charge_at("one", 2 * SOCKET_BURST, now);
+        assert_eq!(
+            state.receipt_limits.socket.check("one"),
+            RateLimitDecision::Deny
+        );
+        assert_eq!(
+            state.receipt_limits.socket.check("two"),
+            RateLimitDecision::Allow
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_receipt_sources_use_only_the_replica_budget() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let limits = &state.receipt_limits;
+        let private = Extension(ConnectInfo("10.0.0.5:1".parse().unwrap()));
+        let spoofed = headers(&[("x-real-ip", "198.51.100.7")]);
+        for peer in [None, Some(private)] {
+            let receipt = Receipt {
+                request_id: None,
+                resume_token: ReceiptToken([0; 32]),
+            };
+            assert!(http_receipt(&state, "id", receipt, peer, &spoofed).is_ok());
+        }
+        assert!(limits.http_network.is_empty());
+        assert!(!limits.http_replica.is_empty());
+
+        // All HTTP sources must be refused before SQL when the replica is
+        // saturated, including a known network with its own budget left.
+        limits
+            .http_replica
+            .charge_at("all", 10 * HTTP_REPLICA_BURST, std::time::Instant::now());
+        let app = routes().with_state(state.clone());
+        for action in ["resume", "acknowledge"] {
+            let path = format!("/v2/requests/{}/{action}", Uuid::new_v4());
+            let body = serde_json::to_vec(&json!({"resumeToken":"f".repeat(64)})).unwrap();
+            for peer in ["10.0.0.5:1", "203.0.113.10:1"] {
+                let req = from_peer(json_post(&path, body.clone()), peer);
+                assert_eq!(call(&app, req).await.0, StatusCode::TOO_MANY_REQUESTS);
+            }
+        }
+        assert_eq!(limits.socket.check("one"), RateLimitDecision::Allow);
+    }
+
+    #[tokio::test]
+    async fn a_rolled_back_receipt_delivery_does_not_pin_a_result_at_expiry() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let (_, created) = call(
+            &app,
+            json_post("/auth-api/requests?outcomeAck=true", request_body()),
+        )
+        .await;
+        let id = created["requestId"].as_str().unwrap();
+        let hash = receipt_hash(created["resumeToken"].as_str().unwrap());
+        let expires: DateTime<Utc> = serde_json::from_value(created["expiration"].clone()).unwrap();
+        let signed = serde_json::to_vec(
+            &json!({"sender":"0x1234567890123456789012345678901234567890","result":"0xsig"}),
+        )
+        .unwrap();
+        assert_eq!(
+            call(
+                &app,
+                json_post(&format!("/auth-api/v2/requests/{id}/outcome"), signed)
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let mut tx = db.pool.begin().await.unwrap();
+        assert!(matches!(
+            read_receipt(&mut tx, id, &hash, expires).await.unwrap(),
+            ReceiptOutcome::Signed(_)
+        ));
+        tx.rollback().await.unwrap();
+        let pinned: bool = sqlx::query_scalar(
+            "SELECT resume_read FROM explore_api.auth_requests WHERE request_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(!pinned);
+        let mut conn = db.pool.acquire().await.unwrap();
+        assert!(matches!(
+            read_receipt(&mut conn, id, &hash, expires + Duration::microseconds(1))
+                .await
+                .unwrap(),
+            ReceiptOutcome::NotFound
+        ));
+        drop(conn);
+        db.teardown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_the_requester_can_resume_across_replicas_until_ack_or_expiry() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let (a, b) = (app(&state), app(&other_replica(&db).await));
+        let create = || json_post("/auth-api/requests?outcomeAck=1", request_body());
+        let (status, created) = call(&a, create()).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = created["requestId"].as_str().unwrap();
+        let token = created["resumeToken"].as_str().unwrap();
+        let path = format!("/auth-api/v2/requests/{id}");
+        let (_, wallet) = call(&b, get_req(&path)).await;
+        assert!(!wallet.to_string().contains(token));
+        let request = |action: &str, secret: &str| {
+            json_post(
+                &format!("{path}/{action}"),
+                serde_json::to_vec(&json!({"resumeToken":secret})).unwrap(),
+            )
+        };
+        let read = || request("resume", token);
+        assert_eq!(call(&b, read()).await.0, StatusCode::NO_CONTENT);
+        let signed = serde_json::to_vec(
+            &json!({"sender":"0x1234567890123456789012345678901234567890","result":"0xsig"}),
+        )
+        .unwrap();
+        assert_eq!(
+            call(&b, json_post(&format!("{path}/outcome"), signed))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&b, request("resume", &"1".repeat(64))).await.0,
+            StatusCode::NOT_FOUND
+        );
+        call(&a, request("acknowledge", &"1".repeat(64))).await;
+        // This is also what a pre-upgrade binary does without the new filter.
+        let old_claim = sqlx::query_scalar::<_, String>(
+            "UPDATE explore_api.auth_requests AS r
+             SET status = 'fulfilled', outcome = NULL, params = '[]', challenge = ''
+             FROM (SELECT request_id, outcome FROM explore_api.auth_requests
+                   WHERE request_id = $1 AND status = 'signed' AND expiration >= $2 FOR UPDATE) AS signed
+             WHERE r.request_id = signed.request_id RETURNING signed.outcome::text",
+        )
+        .bind(id)
+        .bind(naive(now_micros()))
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap();
+        assert!(old_claim.is_none());
+        assert_eq!(
+            call(&b, get_req(&format!("/auth-api/requests/{id}")))
+                .await
+                .0,
+            StatusCode::GONE
+        );
+        let ((status, outcome), other) = tokio::join!(call(&a, read()), call(&b, read()));
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(outcome["result"], "0xsig");
+        assert_eq!(other, (status, outcome));
+        for peer in [&a, &b] {
+            assert_eq!(
+                call(peer, request("acknowledge", token)).await.0,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(call(peer, read()).await.0, StatusCode::NOT_FOUND);
+        }
+        let (_, expired) = call(&b, create()).await;
+        let id = expired["requestId"].as_str().unwrap();
+        sqlx::query("UPDATE explore_api.auth_requests SET expiration = now() - interval '1 second' WHERE request_id=$1").bind(id).execute(&db.pool).await.unwrap();
+        let expired = json_post(
+            &format!("/auth-api/v2/requests/{id}/resume"),
+            serde_json::to_vec(&json!({"resumeToken":expired["resumeToken"]})).unwrap(),
+        );
+        assert_eq!(call(&a, expired).await.0, StatusCode::NOT_FOUND);
+        db.teardown().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_request_created_on_one_replica_is_recovered_answered_and_polled_on_another() {
         let Some((db, state)) = replica().await else {
@@ -2966,6 +3865,7 @@ mod tests {
         insert_request(
             &mut conn,
             &record("expired", "203.0.113.5", now - Duration::seconds(1)),
+            None,
         )
         .await
         .unwrap();
@@ -3024,6 +3924,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn auth_health_probes_keep_their_distinct_response_formats() {
+        use tower::ServiceExt;
+        let app = crate::api::router(crate::api::tests_support::state_without_db().await);
+        for path in ["/auth-api/health/ready", "/auth-api/health/startup"] {
+            let response = app.clone().oneshot(get_req(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/plain; charset=utf-8",
+                "{path}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), b"OK", "{path}");
+        }
+        for path in ["/auth-api/health/live", "/auth-api/health"] {
+            let (status, body) = call(&app, get_req(path)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(body["timestamp"].is_i64(), "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn auth_routes_use_the_allowlist_for_preflight_and_responses() {
         use tower::ServiceExt;
         let state = crate::api::tests_support::state_without_db().await;
@@ -3075,7 +3999,6 @@ mod tests {
             "/auth-api/requests",
             "/auth-api/requests/test",
             "/auth-api/v2/requests/test/outcome",
-            "/auth-api/identities",
         ] {
             for request in [
                 json_post(uri, b"{".to_vec()),
@@ -3094,6 +4017,62 @@ mod tests {
                 );
             }
         }
+        let signed = crate::shared::signed_fetch::test_support::signed_headers(
+            "post",
+            "/auth-api/identities",
+            "{}",
+            true,
+        )
+        .await;
+        for mut request in [
+            json_post("/auth-api/identities", b"{".to_vec()),
+            json_post("/auth-api/identities", b"[]".to_vec()),
+            Request::builder()
+                .method("POST")
+                .uri("/auth-api/identities")
+                .body(Body::from("{}"))
+                .unwrap(),
+        ] {
+            request.headers_mut().extend(signed.clone());
+            let (status, body) = call(&app, request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body,
+                json!({ "error": "Bad request", "message": "Invalid JSON body" })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unsigned_identity_posts_fail_auth_before_json_parsing() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let app = app(&state);
+        for request in [
+            json_post("/auth-api/identities", b"{}".to_vec()),
+            json_post("/auth-api/identities", b"{".to_vec()),
+            json_post("/auth-api/identities", b"[]".to_vec()),
+        ] {
+            let (status, body) = call(&app, request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body,
+                json!({
+                    "error": "Invalid Auth Chain",
+                    "message": "This endpoint requires a signed fetch request. See ADR-44.",
+                })
+            );
+        }
+        let bad_sig = crate::shared::signed_fetch::test_support::signed_headers(
+            "post",
+            "/auth-api/wrong",
+            "{}",
+            true,
+        )
+        .await;
+        let mut req = json_post("/auth-api/identities", b"{".to_vec());
+        req.headers_mut().extend(bad_sig);
+        let (status, body) = call(&app, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     }
 
     #[tokio::test]
@@ -3359,5 +4338,914 @@ mod tests {
 
         let res = app.oneshot(json_post("/requests", accepted)).await.unwrap();
         assert_ne!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    // A request whose call the transactions relay took (`shared::auth_relays`).
+
+    const RELAY_SENDER: &str = "0x1234567890123456789012345678901234567890";
+    /// The contract `relayed_request` reviews a call to.
+    const RELAY_CONTRACT: &str = "0x00000000000000000000000000000000000000c1";
+
+    /// A relay claim to seed: its state, its hash, and how long it stays in flight.
+    type ClaimSeed<'a> = (&'a str, Option<&'a str>, Duration);
+
+    /// A pending request for `RELAY_SENDER` reviewing a call to `RELAY_CONTRACT` with data
+    /// `0x02`, with a relay claim seeded as `claim` when one is given; its id.
+    async fn relayed_request(state: &AppState, claim: Option<ClaimSeed<'_>>) -> String {
+        let id = Uuid::new_v4().to_string();
+        let now = now_micros();
+        let params = json!([{ "to": RELAY_CONTRACT, "data": "0x02" }]);
+        sqlx::query(
+            "INSERT INTO explore_api.auth_requests (request_id, method, params, sender, code, \
+             challenge, created_at, expiration, requires_validation, status, source) \
+             VALUES ($1, 'eth_sendTransaction', $5::json, $2, 1, 'c', $3, $4, false, 'pending', \
+                     NULL)",
+        )
+        .bind(&id)
+        .bind(RELAY_SENDER)
+        .bind(naive(now))
+        .bind(naive(now + Duration::minutes(5)))
+        .bind(params.to_string())
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        if let Some((claim_state, tx_hash, in_flight_for)) = claim {
+            sqlx::query(
+                "INSERT INTO explore_api.auth_request_relays \
+                 (request_id, call_hash, reviewed_call, verified_as, token, state, tx_hash, \
+                  claimed_at, in_flight_until) \
+                 VALUES ($1, '0x00', '0x00', '0:0x00:s', 'session', $2, $3, $4, $5)",
+            )
+            .bind(&id)
+            .bind(claim_state)
+            .bind(tx_hash)
+            .bind(naive(now))
+            .bind(naive(now + in_flight_for))
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        id
+    }
+
+    /// Claims `id` for the relayed call `relayed_request` reviews, as the transactions relay
+    /// would, in flight for `ceiling`.
+    async fn claim_relayed(state: &AppState, id: &str, ceiling: Duration) {
+        let claimed = auth_relays::claim(
+            &state.pool,
+            &auth_relays::CallClaim {
+                request_id: id,
+                sender: RELAY_SENDER,
+                call: auth_relays::RelayedCall {
+                    contract: RELAY_CONTRACT,
+                    inner: &[2],
+                    chain_id: 137,
+                },
+                call_hash: "0x00",
+                token: "session",
+                verified_as: "0:0x00:s",
+                ceiling,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(claimed, auth_relays::Claim::Taken { .. }),
+            "{claimed:?}"
+        );
+    }
+
+    fn outcome_post(id: &str, body: Value) -> Request {
+        json_post(
+            &format!("/auth-api/v2/requests/{id}/outcome"),
+            serde_json::to_vec(&body).unwrap(),
+        )
+    }
+
+    fn declined() -> Value {
+        json!({ "sender": RELAY_SENDER, "error": { "code": 4001, "message": "declined" } })
+    }
+
+    fn unconfirmed() -> Value {
+        json!({ "sender": RELAY_SENDER, "error": { "code": 999, "message": auth_relays::UNCONFIRMED_MESSAGE } })
+    }
+
+    /// The app's poll of `id`'s outcome.
+    async fn polled(app: &Router, id: &str) -> (StatusCode, Value) {
+        call(app, get_req(&format!("/auth-api/requests/{id}"))).await
+    }
+
+    /// While the relay is sending a request's call no page's outcome is taken, and the refusal
+    /// is not an answered request (`outcome_owned_by_relay`, without "already has a response"): the page
+    /// may post again. A request with no relayed call takes one as before.
+    #[tokio::test]
+    async fn an_outcome_waits_while_the_requests_call_is_relayed() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let plain = relayed_request(&state, None).await;
+        let (status, body) = call(&app, outcome_post(&plain, declined())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let relayed =
+            relayed_request(&state, Some(("in_flight", None, Duration::minutes(3)))).await;
+        for outcome in [
+            declined(),
+            unconfirmed(),
+            json!({ "sender": RELAY_SENDER, "result": format!("0x{:064x}", 1) }),
+        ] {
+            let (status, body) = call(&app, outcome_post(&relayed, outcome)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["code"], "outcome_owned_by_relay", "{body}");
+            let error = body["error"].as_str().unwrap();
+            assert!(!error.contains("already has a response"), "{error}");
+            assert!(!error.contains("already been fulfilled"), "{error}");
+        }
+        let (status, _) = polled(&app, &relayed).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "nothing stored");
+    }
+
+    /// The sole page that submitted the call gives up before the relay answers (its post deadline)
+    /// and posts that the outcome is unknown: refused while the call is in flight. Once the relay
+    /// settles the call with its hash, the node stores it, and the app's poll gets it.
+    #[tokio::test]
+    async fn a_late_hash_reaches_the_app_after_its_submitter_gave_up() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let id = relayed_request(&state, None).await;
+        claim_relayed(&state, &id, Duration::minutes(3)).await;
+        let (status, body) = call(&app, outcome_post(&id, unconfirmed())).await;
+        assert_eq!(
+            (status, body["code"].clone()),
+            (StatusCode::CONFLICT, json!("outcome_owned_by_relay")),
+            "{body}"
+        );
+        let (status, _) = polled(&app, &id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let hash = format!("0x{:064x}", 0xabc);
+        auth_relays::settle(
+            &state.pool,
+            &id,
+            "session",
+            auth_relays::Settled::Sent(&hash),
+        )
+        .await
+        .unwrap();
+        let (status, outcome) = polled(&app, &id).await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert_eq!(outcome["result"], hash.as_str(), "{outcome}");
+        assert_eq!(outcome["sender"], RELAY_SENDER, "{outcome}");
+        // The page posting again now meets an answered request.
+        let (status, body) = call(&app, outcome_post(&id, unconfirmed())).await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+    }
+
+    /// A relayed call whose fate is unknown stores the node's indeterminate outcome; one proven
+    /// not sent stores nothing and lets the request be answered by a page.
+    #[tokio::test]
+    async fn a_settled_call_answers_the_app_and_a_released_one_lets_a_page_answer() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let unknown = relayed_request(&state, None).await;
+        claim_relayed(&state, &unknown, Duration::minutes(3)).await;
+        auth_relays::settle(
+            &state.pool,
+            &unknown,
+            "session",
+            auth_relays::Settled::Unknown,
+        )
+        .await
+        .unwrap();
+        let (status, outcome) = polled(&app, &unknown).await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert_eq!(outcome["error"]["code"], 999, "{outcome}");
+        assert!(outcome.get("result").is_none(), "{outcome}");
+
+        let released = relayed_request(&state, None).await;
+        claim_relayed(&state, &released, Duration::minutes(3)).await;
+        auth_relays::settle(
+            &state.pool,
+            &released,
+            "session",
+            auth_relays::Settled::Released,
+        )
+        .await
+        .unwrap();
+        let (status, body) = call(&app, outcome_post(&released, declined())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, outcome) = polled(&app, &released).await;
+        assert_eq!(outcome["error"]["code"], 4001, "{outcome}");
+    }
+
+    /// A release its session reports past the claim's ceiling (the call proven not sent, too late)
+    /// ends the same whether the sweeper ran first or not: the claim stays unknown, with the
+    /// node's indeterminate outcome, and no page's decline is taken. Before the ceiling a release
+    /// lets go of the request, and a page answers it.
+    #[tokio::test]
+    async fn a_release_past_the_ceiling_ends_as_unknown_whichever_runs_first() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let claim_state = |id: String| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT state FROM explore_api.auth_request_relays WHERE request_id = $1",
+                )
+                .bind(id)
+                .fetch_optional(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        for swept_first in [true, false] {
+            let id = relayed_request(&state, None).await;
+            claim_relayed(&state, &id, Duration::minutes(-1)).await;
+            if swept_first {
+                assert!(
+                    auth_relays::RelayExpiry::default()
+                        .sweep(&state.pool)
+                        .await
+                        .unwrap()
+                        .ended
+                        >= 1
+                );
+            }
+            auth_relays::settle(&state.pool, &id, "session", auth_relays::Settled::Released)
+                .await
+                .unwrap();
+            assert_eq!(
+                claim_state(id.clone()).await.as_deref(),
+                Some("unknown"),
+                "swept first: {swept_first}"
+            );
+            let (status, body) = call(&app, outcome_post(&id, declined())).await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "swept first: {swept_first}: {body}"
+            );
+            let (status, outcome) = polled(&app, &id).await;
+            assert_eq!(status, StatusCode::OK, "swept first: {swept_first}");
+            assert_eq!(
+                outcome["error"]["code"], 999,
+                "swept first: {swept_first}: {outcome}"
+            );
+        }
+
+        let id = relayed_request(&state, None).await;
+        claim_relayed(&state, &id, Duration::minutes(3)).await;
+        auth_relays::settle(&state.pool, &id, "session", auth_relays::Settled::Released)
+            .await
+            .unwrap();
+        assert_eq!(claim_state(id.clone()).await, None, "released");
+        let (status, body) = call(&app, outcome_post(&id, declined())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A claim of `id` for the call `relayed_request` reviews, by the relay session `token`, as
+    /// the relay asks for it: what it answers.
+    async fn relay_claim(state: &AppState, id: &str, token: &str) -> auth_relays::Claim {
+        auth_relays::claim(
+            &state.pool,
+            &auth_relays::CallClaim {
+                request_id: id,
+                sender: RELAY_SENDER,
+                call: auth_relays::RelayedCall {
+                    contract: RELAY_CONTRACT,
+                    inner: &[2],
+                    chain_id: 137,
+                },
+                call_hash: "0x00",
+                token,
+                verified_as: "0:0x00:s",
+                ceiling: Duration::minutes(3),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Sets the expiration of the requests `ids`.
+    async fn expire_requests(state: &AppState, ids: &[&str], expiration: DateTime<Utc>) {
+        sqlx::query(
+            "UPDATE explore_api.auth_requests SET expiration = $2 WHERE request_id = ANY($1)",
+        )
+        .bind(ids)
+        .bind(naive(expiration))
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    /// A claim taken late can outlive its request, and its call may land after the request
+    /// expired: the claim answers that call's posts past the expiry (a claim, or the relay's
+    /// recovery read), and the sweep keeps the request with its claim until `kept_until`, an hour
+    /// past the later of its expiry and its claim's ceiling (here the ceiling). An expired
+    /// request without a claim is refused (`Expired`) and swept at once. A request with no record
+    /// left is `Missing`, never a refusal: nothing shows what was sent for it.
+    #[tokio::test]
+    async fn a_claimed_request_answers_its_posts_past_expiry_until_its_retention() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let claimed = relayed_request(&state, None).await;
+        let taken = relay_claim(&state, &claimed, "session").await;
+        let unclaimed = relayed_request(&state, None).await;
+        let expiry = now_micros() - Duration::seconds(1);
+        expire_requests(&state, &[&claimed, &unclaimed], expiry).await;
+        let ceiling: chrono::NaiveDateTime = sqlx::query_scalar(
+            "SELECT in_flight_until FROM explore_api.auth_request_relays WHERE request_id = $1",
+        )
+        .bind(&claimed)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let kept = auth_relays::kept_until(naive(expiry), ceiling);
+        assert_eq!(
+            kept,
+            ceiling + auth_relays::CLAIM_RETENTION,
+            "the ceiling is later"
+        );
+        assert!(
+            matches!(taken, auth_relays::Claim::Taken { kept_until, .. } if kept_until > naive(now_micros())),
+            "{taken:?}"
+        );
+
+        let held = relay_claim(&state, &claimed, "late").await;
+        assert!(
+            matches!(&held, auth_relays::Claim::Held(c) if c.state == auth_relays::RelayState::InFlight),
+            "{held:?}"
+        );
+        assert!(
+            auth_relays::recover(&state.pool, &claimed)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(matches!(
+            auth_relays::recover_settled(&state.pool, &claimed)
+                .await
+                .unwrap(),
+            auth_relays::Lookup::Claimed(_)
+        ));
+        assert_eq!(
+            relay_claim(&state, &unclaimed, "late").await,
+            auth_relays::Claim::Refused(auth_relays::Refusal::Expired)
+        );
+        assert_eq!(
+            auth_relays::recover_settled(&state.pool, &unclaimed)
+                .await
+                .unwrap(),
+            auth_relays::Lookup::Unclaimed
+        );
+
+        let mut conn = state.pool.acquire().await.unwrap();
+        let now = now_micros();
+        assert_eq!(
+            sweep_expired_requests(&mut conn, now).await.unwrap(),
+            1,
+            "the unclaimed request goes"
+        );
+        assert_eq!(
+            auth_relays::recover_settled(&state.pool, &unclaimed)
+                .await
+                .unwrap(),
+            auth_relays::Lookup::Missing
+        );
+        let retention = auth_relays::CLAIM_RETENTION;
+        let at = |t: chrono::NaiveDateTime| t.and_utc();
+        assert_eq!(
+            sweep_expired_requests(&mut conn, expiry + retention + Duration::seconds(1))
+                .await
+                .unwrap(),
+            0,
+            "past an hour after its expiry, the claim's ceiling still keeps it"
+        );
+        assert_eq!(
+            sweep_expired_requests(&mut conn, at(kept) - Duration::seconds(1))
+                .await
+                .unwrap(),
+            0,
+            "the claimed one stays until kept_until"
+        );
+        assert!(matches!(
+            relay_claim(&state, &claimed, "late").await,
+            auth_relays::Claim::Held(_)
+        ));
+        assert_eq!(
+            sweep_expired_requests(&mut conn, at(kept) + Duration::seconds(1))
+                .await
+                .unwrap(),
+            1,
+            "past kept_until it goes"
+        );
+        drop(conn);
+        assert_eq!(
+            relay_claim(&state, &claimed, "late").await,
+            auth_relays::Claim::Missing
+        );
+        assert_eq!(
+            auth_relays::recover_settled(&state.pool, &claimed)
+                .await
+                .unwrap(),
+            auth_relays::Lookup::Missing
+        );
+    }
+
+    /// The cleanup of expired requests runs READ COMMITTED whatever the database's default, at
+    /// both of its entries. Under a REPEATABLE READ default, a create's admission transaction
+    /// that took its snapshot before a claim committed would select the claimed request, delete
+    /// it with that old snapshot and fail on the claim (40001). Both the capacity check of a
+    /// create and the periodic sweep keep the claimed request and remove the unclaimed one.
+    #[tokio::test]
+    async fn the_request_cleanup_reads_committed_claims_under_a_repeatable_read_default() {
+        let Some((db, _)) = replica().await else {
+            return;
+        };
+        let pool = db
+            .pool_with_settings(&[("default_transaction_isolation", "repeatable read")])
+            .await;
+        let state = crate::api::tests_support::state_on_pool(pool.clone()).await;
+        let now = now_micros();
+        seed_requests(
+            &state,
+            MAX_PENDING_REQUESTS,
+            ChallengeStatus::Fulfilled,
+            now + Duration::seconds(REQUEST_TTL_SECONDS),
+            now,
+        )
+        .await;
+        let claimed = relayed_request(&state, None).await;
+        expire_requests(&state, &[&claimed], now - Duration::minutes(2)).await;
+
+        // The create's transaction takes its snapshot, then a claim on the expired request
+        // commits (inserted as a relay would have, before the request expired).
+        let mut admitting = begin_admission(&pool).await.unwrap();
+        admission_lock(&mut admitting, REQUEST_ADMISSION_LOCK)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO explore_api.auth_request_relays \
+             (request_id, call_hash, reviewed_call, verified_as, token, state, claimed_at, \
+              in_flight_until) \
+             VALUES ($1, '0x00', '0x00', '0:0x00:s', 'session', 'unknown', $2, $2)",
+        )
+        .bind(&claimed)
+        .bind(naive(now - Duration::minutes(3)))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refused = request_capacity_refusal(&mut admitting, Some("new"), now)
+            .await
+            .unwrap();
+        assert!(refused.is_none());
+        admitting.commit().await.unwrap();
+        assert!(
+            request_ids(&state).await.contains(&claimed),
+            "the claimed request stays"
+        );
+
+        let unclaimed = relayed_request(&state, None).await;
+        expire_requests(&state, &[&unclaimed], now - Duration::minutes(2)).await;
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(sweep_expired_requests(&mut conn, now).await.unwrap(), 1);
+        drop(conn);
+        let ids = request_ids(&state).await;
+        assert!(ids.contains(&claimed) && !ids.contains(&unclaimed));
+        db.teardown().await;
+    }
+
+    /// The sweep never deletes a request whose claim is being taken: it locks the expired rows
+    /// before it reads whether they have a claim, and leaves a row another transaction holds to
+    /// the next sweep, which then reads the committed claim.
+    #[tokio::test]
+    async fn the_sweep_never_takes_a_claim_being_taken() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let id = relayed_request(&state, None).await;
+        let mut claiming = auth_relays::begin(&state.pool).await.unwrap();
+        sqlx::query("SELECT 1 FROM explore_api.auth_requests WHERE request_id = $1 FOR UPDATE")
+            .bind(&id)
+            .execute(&mut *claiming)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO explore_api.auth_request_relays \
+             (request_id, call_hash, reviewed_call, verified_as, token, state, claimed_at, \
+              in_flight_until) \
+             VALUES ($1, '0x00', '0x00', '0:0x00:s', 'session', 'in_flight', $2, $3)",
+        )
+        .bind(&id)
+        .bind(naive(now_micros()))
+        .bind(naive(now_micros() + Duration::minutes(3)))
+        .execute(&mut *claiming)
+        .await
+        .unwrap();
+        // A sweep at a time past the request's expiry, while the claim is uncommitted.
+        let past_expiry = now_micros() + Duration::minutes(10);
+        let sweep = tokio::spawn({
+            let pool = state.pool.clone();
+            async move {
+                let mut conn = pool.acquire().await.unwrap();
+                sweep_expired_requests(&mut conn, past_expiry)
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        claiming.commit().await.unwrap();
+        assert_eq!(sweep.await.unwrap(), 0, "the held row is left alone");
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert_eq!(
+            sweep_expired_requests(&mut conn, past_expiry)
+                .await
+                .unwrap(),
+            0,
+            "the next sweep reads the claim and keeps the request"
+        );
+        drop(conn);
+        assert!(
+            auth_relays::recover(&state.pool, &id)
+                .await
+                .unwrap()
+                .is_some(),
+            "the claim stands"
+        );
+    }
+
+    /// Under pressure the eviction of delivered requests skips one whose call was relayed: a
+    /// later post of that call is still answered from its claim. The next oldest goes instead.
+    #[tokio::test]
+    async fn the_eviction_keeps_a_delivered_request_whose_call_was_relayed() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let now = now_micros();
+        let live = now + Duration::seconds(REQUEST_TTL_SECONDS);
+        seed_requests(
+            &state,
+            MAX_PENDING_REQUESTS,
+            ChallengeStatus::Fulfilled,
+            live,
+            now,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO explore_api.auth_request_relays \
+             (request_id, call_hash, reviewed_call, verified_as, token, state, tx_hash, \
+              claimed_at, in_flight_until) \
+             VALUES ('r0', '0x00', '0x00', '0:0x00:s', 'session', 'sent', $1, $2, $2)",
+        )
+        .bind(format!("0x{:064x}", 0xe1))
+        .bind(naive(now))
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(refusal(&state, Some("new"), now).await, None);
+        let ids = request_ids(&state).await;
+        assert_eq!(ids.len(), MAX_PENDING_REQUESTS - 1);
+        assert!(ids.iter().any(|id| id == "r0"), "the relayed one stays");
+        assert!(
+            !ids.iter().any(|id| id == "r1"),
+            "the next oldest goes instead"
+        );
+        db.teardown().await;
+    }
+
+    /// Two posts claiming one request at the same moment contend for its row lock: one takes it,
+    /// and the other is answered the claim it holds. Neither fails.
+    #[tokio::test]
+    async fn two_claims_at_once_take_a_request_once() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        for _ in 0..20 {
+            let id = relayed_request(&state, None).await;
+            let (a, b) = tokio::join!(
+                relay_claim(&state, &id, "computer"),
+                relay_claim(&state, &id, "phone")
+            );
+            let taken = [&a, &b]
+                .iter()
+                .filter(|c| matches!(c, auth_relays::Claim::Taken { .. }))
+                .count();
+            let held = [&a, &b]
+                .iter()
+                .filter(|c| matches!(c, auth_relays::Claim::Held(_)))
+                .count();
+            assert_eq!((taken, held), (1, 1), "{a:?} {b:?}");
+        }
+    }
+
+    /// Past its ceiling a claim in flight ends as unknown (the sweeper, or the next outcome
+    /// posted), with the node's indeterminate outcome: a page's decline is never stored for it.
+    /// A hash the stopped session learns late replaces that outcome while it is undelivered, and
+    /// leaves a delivered one alone: the app is never told a decline, nor two outcomes.
+    #[tokio::test]
+    async fn past_its_ceiling_a_claim_takes_no_decline_and_a_late_hash_never_contradicts() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let hash = format!("0x{:064x}", 0xdef);
+
+        // Undelivered: the late hash replaces the indeterminate outcome.
+        let undelivered = relayed_request(&state, None).await;
+        claim_relayed(&state, &undelivered, Duration::minutes(-1)).await;
+        assert!(
+            auth_relays::RelayExpiry::default()
+                .sweep(&state.pool)
+                .await
+                .unwrap()
+                .ended
+                >= 1
+        );
+        let (status, body) = call(&app, outcome_post(&undelivered, declined())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("already has a response"),
+            "{body}"
+        );
+        auth_relays::settle(
+            &state.pool,
+            &undelivered,
+            "session",
+            auth_relays::Settled::Sent(&hash),
+        )
+        .await
+        .unwrap();
+        let (status, outcome) = polled(&app, &undelivered).await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert_eq!(outcome["result"], hash.as_str(), "{outcome}");
+
+        // The next outcome posted ends it too; once the app has the indeterminate outcome, the
+        // late hash updates only the claim.
+        let delivered = relayed_request(&state, None).await;
+        claim_relayed(&state, &delivered, Duration::minutes(-1)).await;
+        let (status, body) = call(&app, outcome_post(&delivered, declined())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, outcome) = polled(&app, &delivered).await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert_eq!(
+            outcome["error"]["code"], 999,
+            "the node's, not the decline: {outcome}"
+        );
+        auth_relays::settle(
+            &state.pool,
+            &delivered,
+            "session",
+            auth_relays::Settled::Sent(&hash),
+        )
+        .await
+        .unwrap();
+        let (status, _) = polled(&app, &delivered).await;
+        assert_eq!(status, StatusCode::GONE, "delivered once");
+        let (status, shown) =
+            call(&app, get_req(&format!("/auth-api/v2/requests/{delivered}"))).await;
+        assert_eq!(status, StatusCode::GONE, "{shown}");
+        assert_eq!(
+            shown["relay"],
+            json!({ "state": "sent", "txHash": hash }),
+            "{shown}"
+        );
+    }
+
+    /// A claim and an outcome for one request are ordered by the request row's lock, whatever
+    /// the database's default isolation: an outcome posted while a relay holds the lock to claim
+    /// the request waits, and then finds the claim; a claim attempted after an outcome is stored
+    /// finds the request answered. Under a REPEATABLE READ default, an outcome writer that kept
+    /// its first snapshot would miss the claim committed while it waited.
+    #[tokio::test]
+    async fn a_claim_and_an_outcome_are_ordered_by_the_request_row() {
+        let Some((db, _)) = replica().await else {
+            return;
+        };
+        for isolation in ["read committed", "repeatable read"] {
+            let pool = db
+                .pool_with_settings(&[("default_transaction_isolation", isolation)])
+                .await;
+            let state = crate::api::tests_support::state_on_pool(pool.clone()).await;
+            let app = app(&state);
+            let id = relayed_request(&state, None).await;
+            let mut claiming = auth_relays::begin(&pool).await.unwrap();
+            sqlx::query("SELECT 1 FROM explore_api.auth_requests WHERE request_id = $1 FOR UPDATE")
+                .bind(&id)
+                .execute(&mut *claiming)
+                .await
+                .unwrap();
+            let posting = tokio::spawn({
+                let (app, id) = (app.clone(), id.clone());
+                async move { call(&app, outcome_post(&id, declined())).await }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(
+                !posting.is_finished(),
+                "{isolation}: the outcome waits on the request row"
+            );
+            sqlx::query(
+                "INSERT INTO explore_api.auth_request_relays \
+                 (request_id, call_hash, reviewed_call, verified_as, token, state, claimed_at, \
+                  in_flight_until) \
+                 VALUES ($1, '0x00', '0x00', '0:0x00:s', 'session', 'in_flight', $2, $3)",
+            )
+            .bind(&id)
+            .bind(naive(now_micros()))
+            .bind(naive(now_micros() + Duration::minutes(3)))
+            .execute(&mut *claiming)
+            .await
+            .unwrap();
+            claiming.commit().await.unwrap();
+            let (status, body) = posting.await.unwrap();
+            assert_eq!(status, StatusCode::CONFLICT, "{isolation}: {body}");
+            assert_eq!(
+                body["code"], "outcome_owned_by_relay",
+                "{isolation}: {body}"
+            );
+
+            // The other order: an answered request is not claimed.
+            let answered = relayed_request(&state, None).await;
+            let (status, body) = call(&app, outcome_post(&answered, declined())).await;
+            assert_eq!(status, StatusCode::OK, "{isolation}: {body}");
+            let claimed = auth_relays::claim(
+                &pool,
+                &auth_relays::CallClaim {
+                    request_id: &answered,
+                    sender: RELAY_SENDER,
+                    call: auth_relays::RelayedCall {
+                        contract: RELAY_CONTRACT,
+                        inner: &[2],
+                        chain_id: 137,
+                    },
+                    call_hash: "0x00",
+                    token: "session",
+                    verified_as: "0:0x00:s",
+                    ceiling: Duration::minutes(3),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                claimed,
+                auth_relays::Claim::Refused(auth_relays::Refusal::Answered),
+                "{isolation}"
+            );
+        }
+    }
+
+    /// A request's relayed call shows on `GET /v2/requests/{id}` once the relay took one, so a page
+    /// can show it instead of asking for a signature; a request without one has no `relay`.
+    #[tokio::test]
+    async fn a_requests_relayed_call_shows_with_it() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let hash = format!("0x{:064x}", 0xabc);
+        let sent = relayed_request(&state, Some(("sent", Some(&hash), Duration::minutes(3)))).await;
+        let (status, body) = call(&app, get_req(&format!("/auth-api/v2/requests/{sent}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["relay"],
+            json!({ "state": "sent", "txHash": hash }),
+            "{body}"
+        );
+        let stale = relayed_request(&state, Some(("in_flight", None, Duration::minutes(-1)))).await;
+        let (_, body) = call(&app, get_req(&format!("/auth-api/v2/requests/{stale}"))).await;
+        assert_eq!(body["relay"], json!({ "state": "unknown" }), "{body}");
+        let plain = relayed_request(&state, None).await;
+        let (status, body) = call(&app, get_req(&format!("/auth-api/v2/requests/{plain}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.get("relay").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_first_receipt_read_pins_the_reply_but_a_late_hash_still_reaches_the_relay() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let (a, b) = (app(&state), app(&other_replica(&db).await));
+        let hash = format!("0x{:064x}", 0x123);
+        for read_first in [false, true] {
+            let id = relayed_request(&state, None).await;
+            sqlx::query("UPDATE explore_api.auth_requests SET resume_hash=$2 WHERE request_id=$1")
+                .bind(&id)
+                .bind(receipt_hash(&"f".repeat(64)).as_slice())
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            claim_relayed(&state, &id, Duration::minutes(3)).await;
+            auth_relays::settle(&state.pool, &id, "session", auth_relays::Settled::Unknown)
+                .await
+                .unwrap();
+            let path = format!("/auth-api/v2/requests/{id}");
+            let request = |action: &str| {
+                json_post(
+                    &format!("{path}/{action}"),
+                    serde_json::to_vec(&json!({"resumeToken":"f".repeat(64)})).unwrap(),
+                )
+            };
+            // Even a valid receipt cannot consume an unread result.
+            call(&a, request("acknowledge")).await;
+            if read_first {
+                let (_, reply) = call(&a, request("resume")).await;
+                assert_eq!(reply["error"]["code"], 999);
+            }
+            auth_relays::settle(
+                &state.pool,
+                &id,
+                "session",
+                auth_relays::Settled::Sent(&hash),
+            )
+            .await
+            .unwrap();
+            let (_, reply) = call(&b, request("resume")).await;
+            if read_first {
+                assert_eq!(reply["error"]["code"], 999);
+            } else {
+                assert_eq!(reply["result"], hash.as_str());
+            }
+            assert_eq!(
+                call(&a, request("acknowledge")).await.0,
+                StatusCode::NO_CONTENT
+            );
+            let (status, shown) = call(&b, get_req(&path)).await;
+            assert_eq!(status, StatusCode::GONE);
+            assert_eq!(shown["relay"], json!({"state":"sent","txHash":hash}));
+        }
+        db.teardown().await;
+    }
+
+    /// A relayed call settled as unknown stores the node's indeterminate outcome; a hash the
+    /// session learns later replaces it while the app has not read it (`signed`), under the
+    /// request's lock. Once the app read it (`fulfilled`), the hash goes on the relay only, and
+    /// `GET /v2/requests/{id}` shows it with its 410.
+    #[tokio::test]
+    async fn an_unknown_outcome_takes_a_late_hash_until_the_app_reads_it() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let hash = format!("0x{:064x}", 0x123);
+
+        let unread = relayed_request(&state, None).await;
+        claim_relayed(&state, &unread, Duration::minutes(3)).await;
+        auth_relays::settle(
+            &state.pool,
+            &unread,
+            "session",
+            auth_relays::Settled::Unknown,
+        )
+        .await
+        .unwrap();
+        auth_relays::settle(
+            &state.pool,
+            &unread,
+            "session",
+            auth_relays::Settled::Sent(&hash),
+        )
+        .await
+        .unwrap();
+        let (status, outcome) = polled(&app, &unread).await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert_eq!(outcome["result"], hash.as_str(), "{outcome}");
+        assert!(outcome.get("error").is_none(), "{outcome}");
+
+        let read = relayed_request(&state, None).await;
+        claim_relayed(&state, &read, Duration::minutes(3)).await;
+        auth_relays::settle(&state.pool, &read, "session", auth_relays::Settled::Unknown)
+            .await
+            .unwrap();
+        let (status, outcome) = polled(&app, &read).await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert_eq!(outcome["error"]["code"], 999, "{outcome}");
+        auth_relays::settle(
+            &state.pool,
+            &read,
+            "session",
+            auth_relays::Settled::Sent(&hash),
+        )
+        .await
+        .unwrap();
+        let (status, _) = polled(&app, &read).await;
+        assert_eq!(status, StatusCode::GONE, "the app read one outcome");
+        let (status, shown) = call(&app, get_req(&format!("/auth-api/v2/requests/{read}"))).await;
+        assert_eq!(status, StatusCode::GONE, "{shown}");
+        assert_eq!(
+            shown["relay"],
+            json!({ "state": "sent", "txHash": hash }),
+            "{shown}"
+        );
     }
 }

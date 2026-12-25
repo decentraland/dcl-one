@@ -11,7 +11,7 @@ and CEF input give it:
   document is replaced or closed before it answers (a click that loads the page again) rejects at
   once with the exported `APP_GONE` message; the next command runs in the new document once it is
   ready.
-- **Trusted input.** `/hud_click`, `/hud_fill`, `/press_key` and `/click_at` (page side:
+- **Trusted input.** `/hud_click`, `/hud_fill`, `/press_key`, `/click_at` and `/drag_at` (page side:
   `library/explorer-core/lib/hudAutomation.ts`) ask the runner for real input instead of dispatching DOM
   events, so the page sees `isTrusted` events.
 
@@ -86,6 +86,7 @@ JSON is `{"id", "op", ...}`:
 | `op` | fields |
 | --- | --- |
 | `click` | `x`, `y` (CSS pixels in the calling frame's viewport), `button`: `left`, `right` or `middle` |
+| `mouse` | `type`: `down` (move there, then press), `move` (move there with the button held) or `up` (release there); `x`, `y` and `button` as for `click` |
 | `key` | `code`, `key`, `keyCode` (Windows virtual key code), `text` (optional), `location` (0, 1 left, 2 right), `state` (optional, `down` or `up`; absent presses and releases) |
 | `insertText` | `text` |
 

@@ -12,8 +12,9 @@ import { resolveEquippedSet, resolveWearables } from './wearables'
 import { resolveEquippedEmotes } from './emotes'
 import { equippedSlots } from './emoteSlots'
 import { officialWallets } from './gallery'
-import type { Badge, Profile, ProfileInfo, SaveProfileRequest } from '@explorer-core/engine/protocol'
+import type { Badge, BadgeTextures3d, Profile, ProfileInfo, SaveProfileRequest } from '@explorer-core/engine/protocol'
 import type { SetAvatarData } from '@explorer-core/engine/generated'
+import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 // Not via the generated barrel: it only re-exports the top-level files, not serde_json/.
 import type { JsonValue } from '@explorer-core/engine/generated/serde_json/JsonValue'
 import { BevyApi } from '../bevy-api'
@@ -55,6 +56,12 @@ export type SerializedProfile = {
   birthdate?: number
   avatar?: {
     snapshots?: { face256?: string; body?: string }
+    /** What the avatar is drawn from (`common::profile::AvatarWireFormat`). */
+    bodyShape?: string
+    eyes?: { color?: { r: number; g: number; b: number } }
+    hair?: { color?: { r: number; g: number; b: number } }
+    skin?: { color?: { r: number; g: number; b: number } }
+    forceRender?: string[]
     /** Deployed equipped-wearables urns — resolved into the passport's Equipped Wearables section. */
     wearables?: string[]
     /** Deployed equipped-emotes wheel slots — resolved into the passport's Equipped Emotes section. */
@@ -74,8 +81,9 @@ export async function fetchProfile(address: string): Promise<SerializedProfile |
   return await BevyApi.getUserProfile(profileKey(address)).catch(() => undefined)
 }
 
-/** What a list row needs to show a person: their name, face, and claimed-name seal. */
-export type ProfileIdentity = { name: string; picture?: string; hasClaimedName: boolean }
+/** What a list row needs to show a person: their name, face, claimed-name seal, and the colour
+ *  they chose for a claimed name. */
+export type ProfileIdentity = { name: string; picture?: string; hasClaimedName: boolean; nameColor?: { r: number; g: number; b: number } }
 
 /** A profile's compact tier as the engine returns it (`common::profile::CompactProfile`). */
 export type CompactProfile = {
@@ -111,7 +119,8 @@ function identityOf(data: CompactProfile | undefined, address: string): ProfileI
   return {
     name: data != null && data.name !== '' ? data.name : shortAddress(address),
     picture: httpOrUndef(data?.thumbnailUrl),
-    hasClaimedName: data?.hasClaimedName ?? false
+    hasClaimedName: data?.hasClaimedName ?? false,
+    ...(data?.nameColor != null ? { nameColor: { r: data.nameColor.r, g: data.nameColor.g, b: data.nameColor.b } } : {})
   }
 }
 
@@ -125,6 +134,21 @@ export const httpOrUndef = (s?: string | null): string | undefined => (typeof s 
 const withAddressTag = (name: string, address: string, claimed: boolean): string =>
   claimed || name.includes('#') ? name : `${name}#${address.slice(-4)}`
 
+/** What a profile's avatar wears, as the passport's avatar is drawn from it; none without a body shape. */
+export function lookOf(av: SerializedProfile | undefined): AvatarLook | undefined {
+  const avatar = av?.avatar
+  if (avatar?.bodyShape == null || avatar.bodyShape === '') return undefined
+  return {
+    bodyShape: avatar.bodyShape,
+    eyes: avatar.eyes?.color ?? null,
+    hair: avatar.hair?.color ?? null,
+    skin: avatar.skin?.color ?? null,
+    wearables: avatar.wearables ?? [],
+    emotes: (avatar.emotes ?? []).map(({ urn }) => urn),
+    forceRender: avatar.forceRender ?? []
+  }
+}
+
 function toProfile(av: SerializedProfile | undefined, address: string, isGuest: boolean, fallbackName: string): Profile {
   const snaps = av?.avatar?.snapshots
   const claimed = av?.hasClaimedName ?? !fallbackName.includes('#')
@@ -133,6 +157,7 @@ function toProfile(av: SerializedProfile | undefined, address: string, isGuest: 
     name: withAddressTag(av?.name != null && av.name !== '' ? av.name : fallbackName, address, claimed),
     picture: httpOrUndef(snaps?.face256),
     bodyImage: httpOrUndef(snaps?.body),
+    look: lookOf(av),
     hasClaimedName: claimed,
     nameColor: claimed ? av?.nameColor : undefined,
     isGuest,
@@ -193,11 +218,12 @@ function toInfo(av: SerializedProfile | undefined): ProfileInfo | undefined {
 }
 
 // --- badges --------------------------------------------------------------------
-type BadgeAssets = { '2d'?: Partial<Record<string, string>> }
+type BadgeAssets = { '2d'?: Partial<Record<string, string>>; '3d'?: Partial<Record<string, string>> }
 type ApiBadge = {
   id: string
   name: string
   description?: string
+  category?: string
   isTier?: boolean
   assets?: BadgeAssets
   /** Unix millis as a string; null until complete (the top tier, for tiered badges). */
@@ -236,6 +262,15 @@ async function fetchTiers(badgeId: string): Promise<ApiTier[] | undefined> {
   return await tiers
 }
 
+// The 3D picture needs all three textures; the service spells the first `basecolor`.
+function textures3d(assets: BadgeAssets | undefined): BadgeTextures3d | undefined {
+  const t = assets?.['3d']
+  const baseColor = httpOrUndef(t?.basecolor ?? t?.baseColor)
+  const normal = httpOrUndef(t?.normal)
+  const hrm = httpOrUndef(t?.hrm)
+  return baseColor != null && normal != null && hrm != null ? { baseColor, normal, hrm } : undefined
+}
+
 function toBadge(b: ApiBadge, locked: boolean): Badge {
   const p = b.progress
   const done = p?.stepsDone ?? 0
@@ -251,27 +286,33 @@ function toBadge(b: ApiBadge, locked: boolean): Badge {
     id: b.id,
     name: b.name,
     description: b.description,
+    category: b.category?.trim() || undefined,
     tier: p?.lastCompletedTierName ?? undefined,
     image: httpOrUndef(p?.lastCompletedTierImage) ?? httpOrUndef(b.assets?.['2d']?.normal),
+    textures3d: b.isTier ? undefined : textures3d(b.assets),
     // Unity shows the latest tier's date where there is one, else the badge's own.
     unlockedAt: millis(p?.lastCompletedTierAt ?? b.completedAt),
     locked: locked || undefined,
-    progress
+    progress,
+    tiersPending: b.isTier === true || undefined
   }
 }
 
 async function withTiers(badge: Badge, b: ApiBadge): Promise<Badge> {
   const tierDefs = b.isTier ? await fetchTiers(b.id).catch(() => undefined) : undefined
-  if (tierDefs == null) return badge
+  // Settled either way: a badge whose tiers failed shows what it has.
+  const settled: Badge = { ...badge, tiersPending: undefined }
+  if (tierDefs == null) return settled
   const reached = new Map((b.progress?.achievedTiers ?? []).map((t) => [t.tierId, millis(t.completedAt)]))
   const tiers = tierDefs.map((t) => ({
     id: t.tierId,
     name: t.tierName,
     description: t.description ?? '',
     image: httpOrUndef(t.assets?.['2d']?.normal),
+    textures3d: textures3d(t.assets),
     unlockedAt: reached.get(t.tierId)
   }))
-  return { ...badge, tiers }
+  return { ...settled, tiers }
 }
 
 type BadgesFetch = {
@@ -292,10 +333,9 @@ async function fetchBadges(address: string, includeLocked: boolean): Promise<Bad
     .catch(() => undefined)
   const achieved = r?.data?.achieved
   if (achieved == null) return undefined
-  // Newest first: the service's order is its badge catalogue, which means nothing to a reader.
-  // Locked badges follow in catalogue order, as in unity-explorer.
+  // The service's order, its badge catalogue, is the order of a category's cards: the earned ones, then
+  // the locked. A reader that wants the latest ones sorts them itself.
   const unlocked = achieved.map((b): [Badge, ApiBadge] => [toBadge(b, false), b])
-  unlocked.sort(([a], [b]) => (b.unlockedAt ?? 0) - (a.unlockedAt ?? 0))
   const all = [...unlocked, ...(r?.data?.notAchieved ?? []).map((b): [Badge, ApiBadge] => [toBadge(b, true), b])]
   return {
     badges: all.map(([badge]) => badge),
@@ -505,7 +545,7 @@ export function registerProfile(ctx: Ctx): void {
     const [equippedWearables, equippedEmotes] = await Promise.all([
       // Only our OWN urns go through resolveEquippedSet (it indexes tokens for the equip handler);
       // shopUrls because the passport is the only surface that renders a SHOP action.
-      (isSelf ? resolveEquippedSet : resolveWearables)(wearableUrns, { shopUrls: true, dropFailed: true }).catch(() => undefined),
+      (isSelf ? resolveEquippedSet : resolveWearables)(wearableUrns, { shopUrls: true, dropFailed: true, bodyShape: av?.avatar?.bodyShape }).catch(() => undefined),
       resolveEquippedEmotes(emoteEntries).catch(() => undefined)
     ])
     const profile: Profile = {

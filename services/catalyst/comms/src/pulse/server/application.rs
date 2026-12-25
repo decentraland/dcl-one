@@ -1,5 +1,6 @@
 use super::*;
 use crate::pulse::application_relay::state::Delivery;
+use crate::pulse::metrics::traffic::SendFailure;
 use std::collections::{HashSet, VecDeque};
 
 impl PulseServer {
@@ -15,7 +16,7 @@ impl PulseServer {
         let mut retire = vec![];
         let out = match message {
             client_message::Message::ApplicationJoin(join) => {
-                relay.join(peer, join, chrono::Utc::now().timestamp().max(0) as u64)
+                relay.join(peer, join, crate::casts::unix_secs())
             }
             client_message::Message::ApplicationLeave(leave) => relay.leave(peer, leave.room_id),
             client_message::Message::ApplicationSend(send) => {
@@ -52,12 +53,15 @@ impl PulseServer {
         retire: Vec<u32>,
     ) -> anyhow::Result<()> {
         let mut queue = VecDeque::from(out);
-        let mut retire = VecDeque::from(retire);
+        // Each peer to retire says whether the server ends it by choice: a peer whose delivery
+        // failed because it is no longer connected has left on its own.
+        let mut retire: VecDeque<(u32, bool)> =
+            retire.into_iter().map(|peer| (peer, true)).collect();
         let mut retired = HashSet::new();
         let mut noticed = HashSet::new();
         let mut departures = Ok(());
         loop {
-            while let Some(peer) = retire.pop_front() {
+            while let Some((peer, server_ended)) = retire.pop_front() {
                 if !retired.insert(peer) {
                     continue;
                 }
@@ -65,8 +69,11 @@ impl PulseServer {
                     queue.extend(relay.disconnect(peer));
                 }
                 let observers = self.remove_peer_state(peer);
+                if server_ended {
+                    self.count_disconnect(peer, DisconnectReason::AuthFailed);
+                }
                 let disconnected = transports
-                    .disconnect_now(peer, DisconnectReason::AuthFailed.code())
+                    .disconnect_now(peer, DisconnectReason::AuthFailed)
                     .await;
                 // ENet resets immediately and emits no local Disconnect callback. WT keeps
                 // its slot until its worker emits Disconnect, so retain that reservation.
@@ -96,8 +103,15 @@ impl PulseServer {
                 transports.send_control(delivery.target, packet).await
             };
             let Err(error) = sent else {
+                if let Some(message) = &delivery.message.message {
+                    self.traffic.message_sent(message);
+                }
                 continue;
             };
+            self.traffic.send_failed(
+                Transport::of(transports, delivery.target),
+                SendFailure::Application,
+            );
             if delivery.unreliable {
                 continue;
             }
@@ -118,7 +132,10 @@ impl PulseServer {
                     queue.extend(relay.leave(delivery.target, room));
                     queue.extend(failed);
                 }
-                _ => retire.push_back(delivery.target),
+                _ => retire.push_back((
+                    delivery.target,
+                    error.kind() != std::io::ErrorKind::NotConnected,
+                )),
             }
         }
         if let Some(relay) = self.application_relay.as_ref() {
@@ -137,6 +154,10 @@ impl PulseServer {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
 mod tests {
     use super::*;
     use crate::protocol::pulse::decentraland::pulse::{
@@ -491,7 +512,7 @@ mod tests {
 
     async fn admit_avatar_peer(rig: &mut Rig, peer: u32, action: Action, now: u32) {
         rig.server
-            .connect_pending(peer, "127.0.0.1".into(), now)
+            .connect_pending(peer, "127.0.0.1".into(), now, Transport::Enet)
             .unwrap();
         rig.server
             .apply(&mut rig.transports, peer, action, now)
@@ -544,6 +565,7 @@ mod tests {
                 &rig.server.encoder,
                 &SceneListenerCellMapper::new(&rig.server.grids, &rig.server.encoder),
             )),
+            scope: None,
             features: 0,
         };
         for (peer, action) in [
@@ -577,7 +599,7 @@ mod tests {
         rig.server
             .reject_gameplay(closing, DisconnectReason::PacketCorrupted);
         rig.server
-            .connect_pending(pending, "127.0.0.1".into(), 100)
+            .connect_pending(pending, "127.0.0.1".into(), 100, Transport::Enet)
             .unwrap();
         rig.server
             .on_disconnect(&mut rig.transports, pending)
@@ -673,7 +695,7 @@ mod tests {
         rig.server.ip_limiter_options.enabled = true;
         rig.server.ip_limiter_options.max_concurrency = 1;
         rig.server
-            .connect_pending(peer, "192.0.2.1".into(), 0)
+            .connect_pending(peer, "192.0.2.1".into(), 0, Transport::Enet)
             .unwrap();
         rig.server
             .deliver_application(&mut rig.transports, vec![], vec![peer])
@@ -682,12 +704,13 @@ mod tests {
         assert!(!rig.server.peers.contains_key(&peer));
         // ENet disconnect_now does not yield a server Disconnect event. Its ID can be reused.
         assert_eq!(
-            rig.server.connect_pending(peer, "192.0.2.1".into(), 1),
+            rig.server
+                .connect_pending(peer, "192.0.2.1".into(), 1, Transport::Enet),
             Ok(())
         );
         assert!(
             rig.server
-                .connect_pending(peer + 1, "192.0.2.1".into(), 1)
+                .connect_pending(peer + 1, "192.0.2.1".into(), 1, Transport::Enet)
                 .is_err()
         );
     }

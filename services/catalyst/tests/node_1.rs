@@ -6,13 +6,17 @@
     clippy::print_stderr,
     reason = "test support"
 )]
-// explore_parity needs it.
 #![recursion_limit = "256"]
 
-// Support shared by several modules, loaded once; the modules `use crate::<name>`.
 #[path = "support/db.rs"]
 mod db;
+#[path = "support/serve.rs"]
+mod serve;
 
+#[path = "builder_conformance.rs"]
+mod builder_conformance;
+#[path = "connector_takeover.rs"]
+mod connector_takeover;
 #[path = "content_live.rs"]
 mod content_live;
 #[path = "explore_mirrors.rs"]
@@ -21,6 +25,10 @@ mod explore_mirrors;
 mod explore_node_origin;
 #[path = "explore_parity.rs"]
 mod explore_parity;
+#[path = "fleet_lease_takeover.rs"]
+mod fleet_lease_takeover;
+#[path = "fleet_limits_two_serve.rs"]
+mod fleet_limits_two_serve;
 #[path = "gatekeeper_policy.rs"]
 mod gatekeeper_policy;
 #[path = "index_process.rs"]
@@ -29,7 +37,13 @@ mod index_process;
 mod node_readiness;
 #[path = "notifier_parity.rs"]
 mod notifier_parity;
+#[path = "schema_rollout.rs"]
+mod schema_rollout;
+#[path = "serve_routes_startup.rs"]
+mod serve_routes_startup;
 #[path = "social_live.rs"]
 mod social_live;
 #[path = "worlds_mirror.rs"]
 mod worlds_mirror;
+#[path = "worlds_name_publish.rs"]
+mod worlds_name_publish;

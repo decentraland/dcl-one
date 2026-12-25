@@ -78,10 +78,10 @@ pub fn spawn_scene(
     super_user: Option<tokio::sync::mpsc::UnboundedSender<SystemApi>>,
     scene_origin: bevy::prelude::Vec3,
     wake: SceneWake,
-) -> (
+) -> anyhow::Result<(
     UnboundedSender<RendererResponse>,
     Option<tokio::sync::oneshot::Sender<()>>,
-) {
+)> {
     let scene_id = scene_context.scene_id;
     // create engine channel
     let (thread_sx, thread_rx) = unbounded_channel();
@@ -127,7 +127,7 @@ pub fn spawn_scene(
         })
         .detach();
 
-    (thread_sx, Some(kill_guard))
+    Ok((thread_sx, Some(kill_guard)))
 }
 
 use wasm_bindgen::prelude::*;
@@ -348,6 +348,9 @@ pub fn builtin_module(state: &WorkerContext, path: &str) -> Result<String, Strin
         "~system/Scene" => Ok(include_str!("../../../dcl_js/src/modules/Scene.js").to_owned()),
         "~system/SignedFetch" => {
             Ok(include_str!("../../../dcl_js/src/modules/SignedFetch.js").to_owned())
+        }
+        "~system/SceneCredits" => {
+            Ok(include_str!("../../../dcl_js/src/modules/SceneCredits.js").to_owned())
         }
         "~system/Testing" => Ok(include_str!("../../../dcl_js/src/modules/Testing.js").to_owned()),
         "~system/UserActionModule" => {

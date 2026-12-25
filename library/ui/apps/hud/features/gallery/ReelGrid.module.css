@@ -1,11 +1,32 @@
 /* In canvas px. Rows are absolutely placed on a canvas as tall as the whole reel; only the ones near
    the viewport exist. */
+.grid {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
 .scroll {
   position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+}
+/* The photos fade out towards the scroller's top and bottom edges. */
+.fade {
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--edge-fade), #000 calc(100% - var(--edge-fade)), transparent);
+}
+/* The handle replaces the browser's scrollbar. */
+.bare {
+  scrollbar-width: none;
+}
+.bare::-webkit-scrollbar {
+  display: none;
+}
+.grid .thumb {
+  right: 8px;
 }
 .canvas {
   position: relative;
@@ -19,6 +40,10 @@
   padding-bottom: 30px;
   color: var(--ink-7);
   font-size: var(--type-14);
+}
+/* The row stays clear of the fade at the scroller's end. */
+.fade .retry {
+  padding-bottom: max(30px, var(--edge-fade));
 }
 
 .month {
@@ -37,120 +62,25 @@
   display: flex;
 }
 
-.tile {
-  position: relative;
-  flex: none;
-}
-.open {
+/* A month heading with its checkbox (Figma gallery-month): the box shows on hover and stays while picking. */
+.monthRow {
   position: absolute;
-  inset: 0;
-  padding: 0;
-  border: none;
-  background: none;
-  overflow: hidden;
-  cursor: pointer;
-}
-.open:disabled {
-  cursor: default;
-}
-.image {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0;
-  transition: opacity var(--dur-mid) linear, filter var(--dur-tap) linear;
-}
-.ready .image {
-  opacity: 1;
-}
-.ready:hover .image,
-.active .image {
-  filter: brightness(0.96);
-}
-.ready .open:active .image {
-  filter: brightness(0.78);
-}
-
-.loading {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  background: var(--fill-1);
-}
-.loading::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(50% - 136px);
-  width: 272px;
-  background: linear-gradient(90deg, transparent, var(--fill-2), transparent);
-  animation: sweep var(--dur-shimmer) linear infinite;
-}
-@keyframes sweep {
-  from {
-    transform: translateX(-100cqw);
-  }
-  to {
-    transform: translateX(100cqw);
-  }
-}
-.tile {
-  container-type: inline-size;
-}
-
-.outline {
-  position: absolute;
-  inset: 0;
-  border: 4px solid var(--accent);
-  pointer-events: none;
-  visibility: hidden;
-}
-.ready:hover .outline,
-.ready:focus-within .outline,
-.active .outline {
-  visibility: visible;
-}
-
-.options {
-  position: absolute;
-  right: 12px;
-  width: 16px;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-xs);
-  background: var(--black-60);
-  cursor: pointer;
-  transition: background-color var(--dur-tap) linear;
-}
-.options:hover {
-  background: var(--black-80);
-}
-.options:active {
-  background: var(--black-70);
-}
-.options:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.ready:hover .options,
-.ready:focus-within .options,
-.active .options {
   display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 24px;
 }
-.optionsIcon {
-  color: var(--pearl);
+.monthRow .month {
+  position: static;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .loading::after {
-    animation: none;
-  }
-  .image {
-    transition: none;
+/* The box is 24px inside the checkbox's 36px target. At rest only the title shows, where the photos start; the box
+   takes its place before the title on hover, keyboard focus and while picking. */
+.monthPick {
+  margin: -6px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .monthRow:not(:hover, :focus-within, .monthPicking) .monthPick {
+    position: absolute;
+    opacity: 0;
   }
 }

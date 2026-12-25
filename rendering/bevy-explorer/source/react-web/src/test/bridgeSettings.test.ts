@@ -36,7 +36,11 @@ const webDefaults = (): Setting[] => [
   setting('Depth of Field', 2, ['Off', 'Low', 'High']),
   setting('Fog', 1, OFF_ON),
   setting('Sky Reflections', 1, ['Low', 'High']),
-  setting('Scene Load Distance', 10)
+  setting('Distant Scene Rendering', 1, ['Off', 'Normal', 'Ultra']),
+  setting('Live Scene Ring', 1),
+  setting('Near LOD Ring', 3),
+  setting('Far LOD Ring', 20),
+  setting('Imposter Ring', 150)
 ]
 const nativeDefaults = (): Setting[] => [
   ...webDefaults().filter((s) => s.name !== 'Anti-aliasing'),
@@ -54,6 +58,20 @@ describe('graphics presets', () => {
     expect(currentPreset(webDefaults())).toBe(3)
     expect(currentPreset(withValue(webDefaults(), 'Jiggle Bones', 1))).toBe(1)
     expect(currentPreset(withValue(nativeDefaults(), 'Jiggle Bones', 1))).toBe(1)
+  })
+
+  it('a setting disabled for the run does not stop its preset matching', () => {
+    const medium = withValue(webDefaults(), 'Jiggle Bones', 1)
+    const fpsForTheRun = withValue(medium, 'Target Frame Rate', 4)
+    expect(currentPreset(fpsForTheRun)).toBe(3)
+    const disabled = fpsForTheRun.map((s) => (s.name === 'Target Frame Rate' ? { ...s, disabled: true } : s))
+    expect(currentPreset(disabled)).toBe(1)
+  })
+
+  it('a setting disabled by another one leaves that one to decide the match', () => {
+    const msaa = withValue(withValue(nativeDefaults(), 'Jiggle Bones', 1), 'Anti-aliasing', 3)
+    const dofOff = msaa.map((s) => (s.name === 'Depth of Field' ? { ...s, value: 0, disabled: true } : s))
+    expect(currentPreset(dofOff)).toBe(3)
   })
 
   it('Medium reads each setting off its published default', () => {
@@ -88,9 +106,18 @@ describe('graphics presets', () => {
     })
   })
 
-  it('leaves load distance to the player, and skips what the engine does not publish', () => {
+  it('presets include the scene loading rings, and skip what the engine does not publish', () => {
     const names = presetTargets(nativeDefaults(), 2).map((t) => t.name)
-    expect(names).not.toContain('Scene Load Distance')
+    expect(names).toEqual(expect.arrayContaining(['Distant Scene Rendering', 'Live Scene Ring', 'Near LOD Ring', 'Far LOD Ring', 'Imposter Ring']))
+    expect(presetTargets(webDefaults(), 0).map((t) => t.name)).not.toContain('SSAO')
+    expect(presetTargets(nativeDefaults(), 0).map((t) => t.name)).toContain('SSAO')
+  })
+
+  it('Low and High load scenes differently: Low keeps far scenes cheap, High reaches further', () => {
+    const scene = (preset: number): Record<string, number | undefined> =>
+      Object.fromEntries(['Distant Scene Rendering', 'Live Scene Ring', 'Near LOD Ring', 'Far LOD Ring', 'Imposter Ring'].map((n) => [n, target(webDefaults(), preset, n)]))
+    expect(scene(0)).toEqual({ 'Distant Scene Rendering': 1, 'Live Scene Ring': 1, 'Near LOD Ring': 2, 'Far LOD Ring': 12, 'Imposter Ring': 50 })
+    expect(scene(2)).toEqual({ 'Distant Scene Rendering': 2, 'Live Scene Ring': 2, 'Near LOD Ring': 4, 'Far LOD Ring': 30, 'Imposter Ring': 150 })
   })
 
   it('reads as Custom once a preset setting differs', () => {

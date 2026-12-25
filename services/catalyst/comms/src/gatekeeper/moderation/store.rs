@@ -20,6 +20,7 @@ use crate::interfaces::{
 use crate::{Address, PermissionDecision};
 
 use crate::gatekeeper::errors::ApiError;
+use crate::gatekeeper::room_metadata::{AdminRole, end_admin_role_on};
 
 pub const PLATFORM_BANNED_MSG: &str = "Access denied, platform-banned user";
 pub const SCENE_BANNED_MSG: &str = "User is banned from this scene";
@@ -92,9 +93,22 @@ fn scene_source(place_id: &str, version: NaiveDateTime) -> String {
         .expect("scene source identity contains a string and integer")
 }
 
+/// Whether `admin`'s grant on `place_id` is active, also for a transaction.
+pub(in crate::gatekeeper) async fn holds_grant(
+    db: impl sqlx::PgExecutor<'_>,
+    place_id: &str,
+    admin: &Address,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active)")
+        .bind(place_id)
+        .bind(admin)
+        .fetch_one(db)
+        .await
+}
+
 #[derive(Clone)]
 pub struct Moderation {
-    pool: PgPool,
+    pub(super) pool: PgPool,
     social: Option<Arc<dyn SocialDirectory>>,
 }
 
@@ -172,7 +186,10 @@ impl Moderation {
         place_id: &str,
         admin: &Address,
         added_by: &Address,
+        lobby: Option<&str>,
     ) -> Result<Uuid, ApiError> {
+        let mut tx = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
+        let at = super::lobby::prepare(&mut tx, lobby).await?;
         sqlx::query(
             "INSERT INTO social.scene_admins (place_id, admin_address, added_by, added_at, active, removed_at) \
              VALUES ($1, $2, $3, $4, TRUE, NULL) \
@@ -182,22 +199,40 @@ impl Moderation {
         .bind(place_id)
         .bind(admin)
         .bind(added_by)
-        .bind(now_utc())
-        .execute(&self.pool)
+        .bind(at)
+        .execute(&mut *tx)
         .await?;
+        super::lobby::apply(&mut tx, lobby, "sceneAdmins", admin.as_str(), true, at).await?;
+        tx.commit().await?;
         Ok(scene_admin_id(place_id, admin.as_str()))
     }
 
-    pub async fn remove_admin(&self, place_id: &str, admin: &Address) -> Result<u64, ApiError> {
+    /// Ends the grant and, with it, the presenter role it carried.
+    pub async fn remove_admin(
+        &self,
+        place_id: &str,
+        admin: &Address,
+        lobby: Option<&str>,
+        role: Option<&AdminRole<'_>>,
+    ) -> Result<u64, ApiError> {
+        let mut tx = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
+        let at = super::lobby::prepare(&mut tx, lobby).await?;
         let res = sqlx::query(
             "UPDATE social.scene_admins SET active = FALSE, removed_at = $3 \
              WHERE place_id = $1 AND admin_address = $2 AND active",
         )
         .bind(place_id)
         .bind(admin)
-        .bind(now_utc())
-        .execute(&self.pool)
+        .bind(at)
+        .execute(&mut *tx)
         .await?;
+        super::lobby::apply(&mut tx, lobby, "sceneAdmins", admin.as_str(), false, at).await?;
+        if let Some(role) = role
+            && res.rows_affected() > 0
+        {
+            end_admin_role_on(&mut tx, role, admin).await?;
+        }
+        tx.commit().await?;
         Ok(res.rows_affected())
     }
 
@@ -219,13 +254,7 @@ impl Moderation {
 
     /// A database fault is an undetermined authority, not "not an admin".
     pub async fn admin_decision(&self, place_id: &str, admin: &Address) -> PermissionDecision {
-        let found: Result<bool, sqlx::Error> =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active)")
-                .bind(place_id)
-                .bind(admin)
-                .fetch_one(&self.pool)
-                .await;
-        match found {
+        match holds_grant(&self.pool, place_id, admin).await {
             Ok(true) => PermissionDecision::Allowed,
             Ok(false) => {
                 PermissionDecision::refused("signer is not an owner or admin of this scene")
@@ -253,7 +282,7 @@ impl Moderation {
     ) -> Result<(Vec<String>, i64), ApiError> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT banned_address, count(*) OVER () FROM social.scene_bans WHERE place_id = $1 \
-             ORDER BY banned_at DESC LIMIT $2 OFFSET $3",
+             ORDER BY banned_at DESC, banned_address LIMIT $2 OFFSET $3",
         )
         .bind(place_id)
         .bind(limit)
@@ -275,10 +304,12 @@ impl Moderation {
         banned_by: &Address,
         rooms: &[String],
         place_title: &str,
+        lobby: Option<&str>,
     ) -> Result<(), ApiError> {
-        let mut txn = self.pool.begin().await?;
+        let mut txn = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
+        let at = super::lobby::prepare(&mut txn, lobby).await?;
         let version:NaiveDateTime=sqlx::query_scalar("INSERT INTO social.scene_bans (place_id,banned_address,banned_by,banned_at) VALUES ($1,$2,$3,$4) ON CONFLICT (place_id,banned_address) DO UPDATE SET banned_by=EXCLUDED.banned_by,banned_at=EXCLUDED.banned_at RETURNING banned_at")
-            .bind(place_id).bind(banned).bind(banned_by).bind(now_utc()).fetch_one(&mut *txn).await?;
+            .bind(place_id).bind(banned).bind(banned_by).bind(at).fetch_one(&mut *txn).await?;
         super::super::removal::scene(&mut txn, place_id, banned.as_str(), version, rooms).await?;
         self.social()?
             .notify_moderation_notification(
@@ -293,7 +324,17 @@ impl Moderation {
                 },
             )
             .await?;
+        super::lobby::apply(
+            &mut txn,
+            lobby,
+            "bannedAddresses",
+            banned.as_str(),
+            true,
+            at,
+        )
+        .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(())
     }
 
@@ -302,8 +343,10 @@ impl Moderation {
         place_id: &str,
         banned: &Address,
         place_title: &str,
+        lobby: Option<&str>,
     ) -> Result<u64, ApiError> {
-        let mut txn = self.pool.begin().await?;
+        let mut txn = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
+        let at = super::lobby::prepare(&mut txn, lobby).await?;
         let version:Option<NaiveDateTime>=sqlx::query_scalar("DELETE FROM social.scene_bans WHERE place_id=$1 AND banned_address=$2 RETURNING banned_at")
             .bind(place_id).bind(banned).fetch_optional(&mut *txn).await?;
         if let Some(version) = version {
@@ -323,7 +366,17 @@ impl Moderation {
                 )
                 .await?;
         }
+        super::lobby::apply(
+            &mut txn,
+            lobby,
+            "bannedAddresses",
+            banned.as_str(),
+            false,
+            at,
+        )
+        .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(u64::from(version.is_some()))
     }
 
@@ -458,7 +511,11 @@ impl Moderation {
         match idx {
             Ok(None) => PermissionDecision::Allowed,
             Ok(Some(i)) => {
-                tracing::warn!(address = %addresses[i as usize], "rejected voice credentials for a platform-banned user");
+                let address = usize::try_from(i).ok().and_then(|i| addresses.get(i));
+                tracing::warn!(
+                    address = address.map_or("", Address::as_str),
+                    "rejected voice credentials for a platform-banned user"
+                );
                 PermissionDecision::refused(PLATFORM_BANNED_MSG)
             }
             Err(e) => PermissionDecision::undetermined("social.user_bans", &e),
@@ -584,6 +641,8 @@ impl Moderation {
             )
             .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::interfaces::CONNECTED_BANS).await;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(ban_from_row(row))
     }
 
@@ -620,6 +679,7 @@ impl Moderation {
             )
             .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(ban_from_row(row))
     }
 
@@ -663,6 +723,7 @@ impl Moderation {
             )
             .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(warning_from_row(row))
     }
 
@@ -685,20 +746,28 @@ impl Moderation {
     ) -> Result<(), sqlx::Error> {
         let ip_address = input.ip_address.filter(|s| !s.is_empty());
         let device_id = input.device_id.filter(|s| !s.is_empty());
-        sqlx::query(
+        // An ordinary token mint must not wake every connector.
+        let banned_device: bool = sqlx::query_scalar(
             "INSERT INTO social.player_connections (address, ip_address, device_id, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $4) \
              ON CONFLICT (address) DO UPDATE SET \
                ip_address = COALESCE(EXCLUDED.ip_address, social.player_connections.ip_address), \
                device_id = COALESCE(EXCLUDED.device_id, social.player_connections.device_id), \
-               updated_at = EXCLUDED.updated_at",
+               updated_at = EXCLUDED.updated_at
+             RETURNING $3::text IS NOT NULL AND EXISTS (
+               SELECT 1 FROM social.user_bans WHERE banned_device_id = $3
+                 AND lifted_at IS NULL AND (expires_at IS NULL OR expires_at > $4)
+             )",
         )
         .bind(&input.address)
         .bind(&ip_address)
         .bind(&device_id)
         .bind(now_utc())
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
+        if banned_device {
+            crate::jobs::notify(&self.pool, crate::interfaces::CONNECTED_BANS).await;
+        }
         Ok(())
     }
 }
@@ -935,6 +1004,28 @@ pub struct UpsertPlayerConnection {
 
 #[async_trait::async_trait]
 impl super::BanStatus for Moderation {
+    async fn ban_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, crate::AuthorityNotEstablished> {
+        sqlx::query_scalar(
+            "WITH active AS NOT MATERIALIZED (
+                SELECT banned_address, banned_device_id FROM social.user_bans
+                WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
+             )
+             SELECT banned_address FROM active WHERE banned_address = ANY($1::text[])
+             UNION ALL
+             SELECT address FROM social.player_connections
+             WHERE address = ANY($1::text[]) AND NULLIF(device_id, '') IN
+                 (SELECT banned_device_id FROM active WHERE banned_device_id IS NOT NULL)",
+        )
+        .bind(wallets)
+        .bind(now_utc())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| crate::AuthorityNotEstablished::store_unavailable("social.user_bans", &e))
+    }
+
     async fn ban(
         &self,
         actor: &Address,

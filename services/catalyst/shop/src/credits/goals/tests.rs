@@ -43,19 +43,13 @@ fn the_goal_notice_names_whichever_goal_completed() {
             week: 3,
             amount: "40000000000000000000",
         };
-        goal_completed_notification(
-            owner,
-            &completed,
-            "https://cdn.example.org/",
-            NaiveDateTime::default(),
-        )
-        .unwrap()
+        goal_completed_notification(owner, &completed, NaiveDateTime::default()).unwrap()
     };
     let (key, photo) = notice(GOAL);
     assert_eq!(key, format!("{owner}-take-photo-7-3"));
     assert_eq!(
         photo.metadata,
-        json!({"goalId":"take-photo","creditsObtained":40.0,"image":"https://cdn.example.org/credits/notification-icon.png","title":"Weekly Goal Completed!","description":"Claim your Credits to unlock them"})
+        json!({"goalId":"take-photo","creditsObtained":40.0,"title":"Weekly Goal Completed!","description":"Claim your Credits to unlock them"})
     );
     let (other_key, other) = notice("visit-scene");
     assert_eq!(other_key, format!("{owner}-visit-scene-7-3"));
@@ -88,6 +82,155 @@ use crate::test_db::OwnDatabase;
 const OWNER: &str = "0x00000000000000000000000000000000000000a1";
 const OTHER: &str = "0x00000000000000000000000000000000000000a2";
 const MANAGER: &str = "0x00000000000000000000000000000000000000b1";
+#[tokio::test]
+async fn disabled_goal_flags_do_not_read_shared_documents() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    pool.close().await;
+    let flags = flags::Flags::new(flags::Source::default(), pool);
+    flags.refresh().await.unwrap();
+    assert_eq!(flags.documents(), [None, None]);
+}
+
+#[tokio::test]
+async fn a_failed_database_read_clears_previous_goal_policies() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    pool.close().await;
+    let flags = flags::Flags::new(
+        flags::Source {
+            enabled: true,
+            ..Default::default()
+        },
+        pool,
+    );
+    flags.set_documents(Some(json!({})), Some(json!({})));
+    assert!(flags.refresh().await.is_err());
+    assert_eq!(flags.documents(), [None, None]);
+}
+
+#[tokio::test]
+async fn readers_skip_timed_notices_and_photo_goals_even_with_a_flag_source() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let mut state = fixture_state(pool.clone(), false);
+    let settings = Arc::get_mut(&mut state).unwrap();
+    settings.settings.writes_enabled = false;
+    settings.goal_flags = flags::Flags::new(
+        flags::Source {
+            enabled: true,
+            ..Default::default()
+        },
+        pool,
+    );
+    let jobs = Jobs::new();
+    spawn_job(&state, &jobs);
+    crate::credits::daily_summary::spawn(
+        &jobs,
+        state.credits.clone(),
+        state.daily_summary.clone(),
+        state.settings.writes_enabled,
+    );
+    jobs.start_notification_dispatcher();
+    assert!(jobs.delivery_names().is_empty());
+    assert!(jobs.report().is_empty());
+    jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn writers_share_a_dispatcher_for_timed_notices_without_a_flag_source() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let state = fixture_state(pool, false);
+    let jobs = Jobs::new();
+    spawn_job(&state, &jobs);
+    crate::credits::daily_summary::spawn(
+        &jobs,
+        state.credits.clone(),
+        state.daily_summary.clone(),
+        state.settings.writes_enabled,
+    );
+    assert_eq!(
+        jobs.delivery_names(),
+        [
+            "credits-reminders",
+            "credits-photo-goals",
+            "credits-daily-summary"
+        ]
+    );
+    jobs.start_notification_dispatcher();
+    let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    assert_eq!(names, ["notification-dispatch"]);
+    jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn photo_goals_and_reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
+    use crate::credits::daily_summary::{self, DailySummary, NoChain};
+    use crate::jobs::LeaseSettings;
+
+    let Some(db) = OwnDatabase::create("credits_timed").await else {
+        return;
+    };
+    let settings = LeaseSettings {
+        namespace: Uuid::new_v4().to_string(),
+        poll: Duration::from_millis(100),
+        keepalive: Duration::from_secs(5),
+    };
+    let old = Jobs::with_leases(db.another_pool(2).await, settings.clone());
+    let legacy = old
+        .leases()
+        .unwrap()
+        .try_acquire("credits-daily-summary")
+        .await
+        .unwrap()
+        .unwrap();
+    let jobs = Jobs::with_leases(db.pool.clone(), settings).with_first_pass_now(true);
+    let state = fixture_state(db.pool.clone(), false);
+    spawn_job(&state, &jobs);
+    daily_summary::spawn(
+        &jobs,
+        state.credits.clone(),
+        DailySummary {
+            hour_utc: 0,
+            chain: Arc::new(NoChain),
+        },
+        true,
+    );
+    jobs.start_notification_dispatcher();
+    let wait_for_pass = async |name: &str| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(report) = jobs
+                    .delivery_reports()
+                    .iter()
+                    .find(|job| job.name == name && job.passes > 0)
+                {
+                    assert_eq!(report.last_error, None);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_pass("credits-reminders").await;
+    wait_for_pass("credits-photo-goals").await;
+    let queued = "SELECT count(*) FROM credits.alerts WHERE kind = 'daily_summary'";
+    assert_eq!(count(&db.pool, queued).await, 0);
+    legacy.release().await;
+    wait_for_pass("credits-daily-summary").await;
+    assert_eq!(count(&db.pool, queued).await, 1);
+    for replica in [&old, &jobs] {
+        assert!(replica.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+}
+
 fn fixture_state(pool: sqlx::PgPool, signing: bool) -> SharedState {
     let settings = Settings::parse(RawSettings {
         writes_enabled: true,
@@ -101,7 +244,6 @@ fn fixture_state(pool: sqlx::PgPool, signing: bool) -> SharedState {
         crate::http::Outbound::for_tests(),
         settings,
         Arc::new(crate::credits::tests::FakeMarket::default()),
-        Arc::new(crate::credits::tests::MockBroker::configured()),
         None,
     ));
     state.goal_flags.set_documents(
@@ -301,12 +443,7 @@ async fn completion_rolls_back_without_signer_and_late_commits_are_not_skipped()
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 1);
     late.commit().await.unwrap();
     assert!(older < newer);
-    // The late commit sits behind the cursor; the next reconcile round, five
-    // minutes after the last one, picks it up.
-    assert_eq!(process_batch(&signed, 100).await.unwrap(), 0);
-    signed
-        .goal_scan_reconcile_at_ms
-        .store(0, std::sync::atomic::Ordering::Relaxed);
+    // A late receipt inside the overlapping tail is visible on the next pass.
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 1);
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 0);
     assert_eq!(
@@ -432,7 +569,6 @@ fn trial_state(pool: sqlx::PgPool) -> SharedState {
         crate::http::Outbound::for_tests(),
         settings,
         Arc::new(crate::credits::tests::FakeMarket::default()),
-        Arc::new(crate::credits::tests::MockBroker::configured()),
         None,
     ));
     state.goal_flags.set_documents(
@@ -440,6 +576,19 @@ fn trial_state(pool: sqlx::PgPool) -> SharedState {
         Some(json!({"flags":{},"variants":{}})),
     );
     state
+}
+
+#[tokio::test]
+async fn a_trial_writer_registers_only_the_photo_goal_handler() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let state = trial_state(pool);
+    let jobs = Jobs::new();
+    spawn_job(&state, &jobs);
+    assert!(jobs.report().is_empty());
+    assert_eq!(jobs.delivery_names(), ["credits-photo-goals"]);
+    jobs.shutdown(Duration::from_secs(2)).await;
 }
 
 #[tokio::test]
@@ -486,6 +635,56 @@ async fn a_credits_trial_signs_no_goal_credit_even_for_its_buyers() {
         count(&db.pool, "SELECT count(*) FROM credits.goal_progress").await,
         0
     );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn trial_publication_records_terminal_outcomes_and_keeps_the_scan_for_old_events() {
+    let Some(db) = OwnDatabase::create("trial_inline_photos").await else {
+        return;
+    };
+    let trial = trial_state(db.pool.clone());
+    let normal = fixture_state(db.pool.clone(), true);
+    assert!(!can_skip_photo_scan(&normal, true).await);
+    assert!(!can_skip_photo_scan(&trial, false).await);
+    assert!(can_skip_photo_scan(&trial, true).await);
+
+    async fn publish(pool: &sqlx::PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let event = photo(&mut *tx, OWNER).await;
+        let (id, created): (Uuid, chrono::DateTime<chrono::Utc>) =
+            sqlx::query_as("SELECT photo_id, created_at FROM camera_reel.photo_events WHERE id=$1")
+                .bind(event)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        record_trial_photo(&mut tx, id, event, OWNER.into(), created.naive_utc())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    publish(&db.pool).await;
+
+    seed(&db.pool, 1, "1000000000000000000", "1000000000000000000000").await;
+    publish(&db.pool).await;
+    assert!(can_skip_photo_scan(&trial, true).await);
+    assert_eq!(process_batch(&normal, 10).await.unwrap(), 0);
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM credits.goal_grants").await,
+        0
+    );
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM credits.goal_progress").await,
+        0
+    );
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts WHERE outcome='no-season' AND season_id IS NULL AND week_id IS NULL AND ordinal IS NULL").await, 1);
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts WHERE outcome='disabled' AND season_id=1 AND week_id IS NOT NULL AND ordinal IS NULL").await, 1);
+
+    // A publisher from the previous release committed without a receipt.
+    photo(&db.pool, OWNER).await;
+    assert!(!can_skip_photo_scan(&trial, true).await);
+    assert_eq!(process_batch(&trial, 10).await.unwrap(), 1);
+    assert!(can_skip_photo_scan(&trial, true).await);
     db.drop().await;
 }
 
@@ -904,45 +1103,34 @@ async fn captcha_requires_solve_time_and_blocks_three_failures_for_a_day() {
 }
 
 #[tokio::test]
-async fn feature_flags_use_the_credits_referer_and_not_the_social_mirror() {
-    use axum::{Json, Router, extract::Path, http::HeaderMap, routing::get};
-    async fn serve(Path(app): Path<String>, headers: HeaderMap) -> Json<Value> {
-        let credits = headers.get("referer").and_then(|v| v.to_str().ok())
-            == Some("https://credits.example.org");
-        Json(if app == "dapps.json" {
-            json!({"flags":{"dapps-credits-server":credits},"variants":{}})
-        } else {
-            json!({"flags":{"explorer-alfa-marketplace-credits":true},"variants":{"explorer-alfa-marketplace-credits":{"payload":{"value":if credits{OWNER}else{OTHER}}}}})
-        })
-    }
+async fn goals_require_successful_shared_publications_and_enforce_the_published_allowlist() {
     let Some(db) = OwnDatabase::create("photo_goal_flags_context").await else {
         return;
     };
     seed(&db.pool, 1, "1000000000000000000", "1000000000000000000000").await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/{app}", get(serve)))
-            .await
-            .unwrap()
-    });
     let mut state = fixture_state(db.pool.clone(), true);
     Arc::get_mut(&mut state).unwrap().goal_flags = flags::Flags::new(
         flags::Source {
-            url: base.clone(),
-            origin: "credits.example.org".into(),
+            enabled: true,
             ..Default::default()
-        }
-        .normalize()
-        .unwrap(),
-        crate::http::Outbound::for_tests(),
+        },
+        db.pool.clone(),
     );
     state.goal_flags.refresh().await.unwrap();
-    sqlx::query("UPDATE explore_api.feature_flags SET document=$1")
-        .bind(json!({"flags":{"dapps-credits-server":false},"variants":{}}))
+    assert_eq!(
+        state.goal_flags.documents(),
+        [None, None],
+        "unmarked rows are not shared publications"
+    );
+
+    sqlx::query("UPDATE explore_api.feature_flags SET published_at=fetched_at,
+        document=CASE WHEN app='explorer' THEN $1 ELSE document END
+        WHERE app IN ('dapps','explorer')")
+        .bind(json!({"flags":{"explorer-alfa-marketplace-credits":true},"variants":{"explorer-alfa-marketplace-credits":{"payload":{"value":OWNER}}}}))
         .execute(&db.pool)
         .await
         .unwrap();
+    state.goal_flags.refresh().await.unwrap();
     let owner = photo(&db.pool, OWNER).await;
     let other = photo(&db.pool, OTHER).await;
     process_event(&state, owner, super::super::store::now())
@@ -963,11 +1151,20 @@ async fn feature_flags_use_the_credits_referer_and_not_the_social_mirror() {
         .await,
         1
     );
-    // An observed disabled Credits-context response is terminal even without Explorer.
-    state.goal_flags.set_documents(
-        Some(json!({"flags":{"dapps-credits-server":false},"variants":{}})),
-        None,
-    );
+    // A failed Explorer attempt removes its allowlist. A disabled dapps policy remains terminal.
+    sqlx::query(
+        "UPDATE explore_api.feature_flags SET failed=(app='explorer'),
+        document=CASE WHEN app='dapps' THEN $1 ELSE document END
+        WHERE app IN ('dapps','explorer')",
+    )
+    .bind(json!({"flags":{"dapps-credits-server":false},"variants":{}}))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    state.goal_flags.refresh().await.unwrap();
+    let [dapps, explorer] = state.goal_flags.documents();
+    assert!(dapps.is_some());
+    assert!(explorer.is_none());
     let id = photo(&db.pool, OWNER).await;
     process_event(&state, id, super::super::store::now())
         .await
@@ -980,17 +1177,18 @@ async fn feature_flags_use_the_credits_referer_and_not_the_social_mirror() {
         .await,
         1
     );
-    state.goal_flags.set_documents(
-        Some(json!({"flags":{"dapps-credits-server":true},"variants":{}})),
-        None,
-    );
+    sqlx::query("UPDATE explore_api.feature_flags SET document=$1 WHERE app='dapps'")
+        .bind(json!({"flags":{"dapps-credits-server":true},"variants":{}}))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    state.goal_flags.refresh().await.unwrap();
     let id = photo(&db.pool, OWNER).await;
     assert!(
         process_event(&state, id, super::super::store::now())
             .await
             .is_err()
     );
-    server.abort();
     db.drop().await;
 }
 
@@ -1066,6 +1264,7 @@ async fn signed_http_progress_claim_credits_and_native_aliases_keep_source_units
     let storage_root =
         std::env::temp_dir().join(format!("shop-goals-http-{}", uuid::Uuid::new_v4()));
     let app = crate::paths::tests::mounted_with_credits(&storage_root, state.clone()).await;
+    let before = super::super::store::now();
     let (status, body) = call(
         &app,
         &wallet,
@@ -1075,9 +1274,26 @@ async fn signed_http_progress_claim_credits_and_native_aliases_keep_source_units
         None,
     )
     .await;
+    let after = super::super::store::now();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["season"]["seasonState"], "RUNNING");
-    assert!(body["currentWeek"]["timeLeft"].as_i64().unwrap() > 0);
+    // The week's whole seconds left at the route's own clock, which it reads
+    // between `before` and `after`: 0 in the week's last second.
+    let season = current(&mut db.pool.acquire().await.unwrap(), before)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, _, end) = season.week(before);
+    let left = body["currentWeek"]["timeLeft"].as_i64().unwrap();
+    if season.week(after).2 == end {
+        assert!(
+            ((end - after).num_seconds()..=(end - before).num_seconds()).contains(&left),
+            "{left} s left of the week ending {end}"
+        );
+    } else {
+        // The request crossed into the next week: either week's count.
+        assert!((0..=7 * 86_400).contains(&left), "{left} s left");
+    }
     assert_eq!(body["credits"]["available"], 0);
     assert_eq!(body["goals"][0]["id"], "take-photo");
     assert_eq!(body["goals"][0]["reward"], 100);
@@ -1409,6 +1625,44 @@ async fn captcha_get_without_an_active_season_keeps_the_source_error() {
 }
 
 #[tokio::test]
+async fn tail_scans_do_not_postpone_reconciliation_of_older_photos() {
+    use std::sync::atomic::Ordering;
+    let Some(db) = OwnDatabase::create("photo_goal_old_gap").await else {
+        return;
+    };
+    seed(&db.pool, 1, "1000000000000000000", "1000000000000000000000").await;
+    let state = fixture_state(db.pool.clone(), true);
+    let mut late = db.pool.begin().await.unwrap();
+    photo(&mut *late, OWNER).await;
+    // Sequence values survive abandoned transactions. Move the next
+    // committed upload beyond the overlapping 100-ID scan.
+    sqlx::query(
+        "SELECT nextval(pg_get_serial_sequence('camera_reel.photo_events','id'))
+         FROM generate_series(1, 100)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    photo(&db.pool, OTHER).await;
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 1);
+    late.commit().await.unwrap();
+
+    let previous = chrono::Utc::now().timestamp_millis() - 60_000;
+    state
+        .goal_scan_reconcile_at_ms
+        .store(previous, Ordering::Relaxed);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 0);
+    assert_eq!(
+        state.goal_scan_reconcile_at_ms.load(Ordering::Relaxed),
+        previous
+    );
+    state.goal_scan_reconcile_at_ms.store(0, Ordering::Relaxed);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 1);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 0);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_every_tick() {
     let Some(db) = OwnDatabase::create("photo_goal_diagnostic_failure").await else {
         return;
@@ -1422,11 +1676,10 @@ async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_
         1
     );
 
-    // With nothing new to process the pass leaves the receipts alone; the
-    // oldest-age query needs them and times out behind this lock.
-    let mut blocker = db.pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE credits.photo_goal_receipts IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *blocker)
+    // With the tail drained only the diagnostic needs the event timestamp.
+    // Hide it for one pass without blocking the receipt anti-join.
+    sqlx::query("ALTER TABLE camera_reel.photo_events RENAME created_at TO hidden_created_at")
+        .execute(&db.pool)
         .await
         .unwrap();
     let timer = parking_lot::Mutex::new(None);
@@ -1436,7 +1689,10 @@ async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_
         sample.is_none(),
         "a failed query cannot invent an oldest age"
     );
-    blocker.rollback().await.unwrap();
+    sqlx::query("ALTER TABLE camera_reel.photo_events RENAME hidden_created_at TO created_at")
+        .execute(&db.pool)
+        .await
+        .unwrap();
 
     photo(&db.pool, OTHER).await;
     let (processed, sample) = process_pass(&state, &timer).await.unwrap();
@@ -1484,3 +1740,51 @@ async fn backlog_diagnostic_timeout_is_bounded_and_keeps_the_pool_usable() {
 }
 
 mod room_goals;
+
+async fn assert_early_goal_pass(
+    jobs: &Jobs,
+    publish_and_verify: impl std::future::Future<Output = ()>,
+) {
+    assert_eq!(jobs.delivery_names().len(), 1);
+    // Let the initial reconnect signal arrive before starting the dispatcher.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !jobs
+            .report()
+            .iter()
+            .any(|job| job.progress.as_deref() == Some("listening"))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    jobs.start_notification_dispatcher();
+    tokio::time::timeout_at(deadline, async {
+        while jobs.delivery_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        publish_and_verify.await;
+    })
+    .await
+    .expect("the normal five-second timer cannot process this event in time");
+}
+
+#[tokio::test]
+async fn photo_hint_advances_a_pass_before_the_recovery_deadline() {
+    let Some(db) = OwnDatabase::create("photo_goal_hint").await else {
+        return;
+    };
+    let state = trial_state(db.pool.clone());
+    let jobs = Jobs::new().with_wake_pool(db.pool.clone());
+    spawn_job(&state, &jobs);
+    assert_early_goal_pass(&jobs, async {
+        photo(&db.pool, OWNER).await;
+        crate::jobs::hint(&db.pool, crate::shared::notifications::wake::PHOTO_GOALS);
+        while count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts").await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+}

@@ -10,10 +10,12 @@ import {
   type TradeCreation
 } from '@dcl/schemas'
 import { ContractName, getContract, getMarketplaceName } from './chain/contracts'
-import { numberToHex, zeroAddress } from 'viem'
+import { numberToHex, recoverTypedDataAddress, zeroAddress, type Hex } from 'viem'
 import { toBytes32 } from './bytes32'
+import { MARKET_PREFIX, catalystUrl } from '../catalyst/bases'
 import { config } from './config'
 import { readContract, signedFetch, type ContractData, type TypedDataDomain, type TypedDataTypes } from './auth'
+import type { ReviewToken } from '@shop/model/review'
 
 export type UnsignedTrade = Omit<TradeCreation, 'signature'>
 
@@ -171,6 +173,31 @@ export function getTradeContract(trade: Pick<Trade, 'contract' | 'chainId'>) {
   return contract
 }
 
+/**
+ * Whether `account` provably signed `trade`: its signature recovers to `account` over the typed data the trade's own
+ * marketplace signs. What a stored order says about itself (its `signer`, its terms) is the server's word until then.
+ */
+export async function isTradeSignedBy(trade: Trade, account: string): Promise<boolean> {
+  try {
+    const contract = getTradeContract(trade)
+    const recovered = await recoverTypedDataAddress({
+      domain: {
+        name: contract.name,
+        version: contract.version,
+        salt: numberToHex(Number(trade.chainId), { size: 32 }),
+        verifyingContract: contract.address
+      },
+      types: OFFCHAIN_MARKETPLACE_TYPES,
+      primaryType: 'Trade',
+      message: toTradeTypedValues(trade),
+      signature: trade.signature as Hex
+    } as Parameters<typeof recoverTypedDataAddress>[0])
+    return recovered.toLowerCase() === account.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
 /** A stored trade in the struct the marketplace contract takes for `cancelSignature` / `accept`. */
 export function toOnChainTrade(trade: Trade): OnChainTrade {
   const values = toTradeTypedValues(trade) as Omit<OnChainTrade, 'signer' | 'signature'>
@@ -200,6 +227,8 @@ export async function readSignatureIndexes(contract: ContractData, signer: strin
   return { contractSignatureIndex: Number(contractIndex), signerSignatureIndex: Number(signerIndex) }
 }
 
+export const marketplaceUrl = () => `${catalystUrl()}${MARKET_PREFIX}`
+
 /** The server retires an order (re-signing it as supply shrinks, or after it is cancelled), so a cached id can vanish. */
 export class TradeNotFoundError extends Error {
   constructor(tradeId: string) {
@@ -210,7 +239,7 @@ export class TradeNotFoundError extends Error {
 
 /** A stored order: GET /v1/trades/:id. */
 export async function fetchTrade(tradeId: string): Promise<Trade> {
-  const response = await fetch(`${config.get('MARKETPLACE_SERVER_URL')}/v1/trades/${encodeURIComponent(tradeId)}`)
+  const response = await fetch(`${marketplaceUrl()}/v1/trades/${encodeURIComponent(tradeId)}`)
   if (response.status === 404) {
     await response.body?.cancel()
     throw new TradeNotFoundError(tradeId)
@@ -229,14 +258,18 @@ export class TradeConflictError extends Error {
   }
 }
 
-/** Stores a signed order: POST /v1/trades. Answers the stored trade id. */
-export async function createTrade(address: string, trade: TradeCreation): Promise<string> {
+/**
+ * Stores a signed order: POST /v1/trades. Answers the stored trade id. With `review`, it is sent, a clock retry included,
+ * only while that lasts (`signedFetch`).
+ */
+export async function createTrade(address: string, trade: TradeCreation, review?: ReviewToken): Promise<string> {
   const response = await signedFetch(
     address,
-    config.get('MARKETPLACE_SERVER_URL'),
+    marketplaceUrl(),
     '/v1/trades',
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(trade) },
-    TRADE_AUTH_METADATA
+    TRADE_AUTH_METADATA,
+    review
   )
   const body = (await response.json().catch(() => null)) as {
     ok?: boolean

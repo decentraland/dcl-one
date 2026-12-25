@@ -7,16 +7,14 @@
 //!
 //! Where the values live is a per-project switch (`crate::storage::Target`):
 //! this project's SQLite file, or a storage service the preview forwards to
-//! with signed-fetch headers (`crate::storage_remote`). Writes, and every
-//! request while a service is the target, only work from the machine hosting
-//! the preview and from this origin, like the other editing routes.
+//! with signed-fetch headers (`crate::storage_remote`). Reads and writes
+//! alike only work from the machine hosting the preview, from this origin
+//! and with the run's token, like the other editing routes: the values are
+//! what a scene's server keeps to itself in production.
 
 use super::chrome::esc;
 use super::deploy_page::{deploy_document, form_token, post_gate, remote_notice, reply};
-use super::{
-    AppState, TOKEN_HINT, bearer_ok, browser_marked, cross_origin_refusal, forwarded_prefix,
-    remote_peer,
-};
+use super::{AppState, TOKEN_HINT, bearer_ok, cross_origin_refusal, forwarded_prefix, remote_peer};
 use crate::scene::Project;
 use crate::storage::{self, Activity, Db, Entry, EnvSource, Scope, Store, Target};
 use crate::storage_remote::{self as remote, Outgoing, Reply, SceneMetadata, Signer};
@@ -182,26 +180,41 @@ fn open_ctx(st: &AppState) -> Result<Ctx, Box<Response>> {
     })
 }
 
-/// The write gate the editing routes share, with no remote escape: storage
-/// is the developer's data, and a service target signs as their wallet. A
-/// browser's request (`Sec-Fetch-Site` or `Origin`) must also hold the run's
-/// token: the embedded player makes a scene same-origin with these routes,
-/// and the origin gate alone would let it wipe the store. The host isolate
-/// and the `storage` CLI send neither header and keep writing as the local
-/// processes the loopback gate trusts.
-fn gate(st: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Option<Response> {
+/// The gate every storage route shares, reads included, with no remote
+/// escape: storage is the developer's data (the environment variables are
+/// secrets), and a service target signs as their wallet.
+/// Every caller must also hold the run's token: the embedded player makes a
+/// scene same-origin with these routes, and a request without a browser's
+/// headers is not thereby this user's own program — a port forward, a scene
+/// in a native client and another account on this machine send such
+/// requests too. The host isolate and the `storage` CLI send the token
+/// ([`crate::preview_token`]). `mutating` only picks the words of a refusal.
+fn gate(st: &AppState, peer: SocketAddr, headers: &HeaderMap, mutating: bool) -> Option<Response> {
     if remote_peer(false, peer, headers) {
         return Some(message(
             StatusCode::FORBIDDEN,
-            "storage edits run only on the machine hosting this preview",
+            match mutating {
+                true => "storage edits run only on the machine hosting this preview",
+                false => "storage is read only on the machine hosting this preview",
+            },
         ));
     }
     if let Some(why) = cross_origin_refusal(headers) {
         return Some(message(StatusCode::FORBIDDEN, why));
     }
-    (browser_marked(headers) && !bearer_ok(st, headers))
-        .then(|| message(StatusCode::UNAUTHORIZED, TOKEN_HINT))
+    (!bearer_ok(st, headers)).then(|| {
+        message(
+            StatusCode::UNAUTHORIZED,
+            match mutating {
+                true => TOKEN_HINT,
+                false => READ_HINT,
+            },
+        )
+    })
 }
+
+/// What a reader without the token is told.
+const READ_HINT: &str = "reading storage needs the preview's capability token: open the edit link dcl-scene-cli start printed (http://127.0.0.1:<port>/?edit=…) in this browser, on the machine running it, or send Authorization: Bearer <token> with the token of the ready event of start --json";
 
 /// Who signs forwarded requests: the environment's key, else the session the
 /// header's Connect-with-DCL flow delegated.
@@ -214,7 +227,8 @@ fn client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| remote::client().expect("building the storage client"))
 }
 
-/// Every storage route starts here. A local target hands the context back;
+/// Every storage route starts here, behind [`gate`] whatever the target and
+/// the method. A local target hands the context back;
 /// a service target answers the request itself (forwarded and signed), and a
 /// refused one answers with the refusal — both as `Err`, the handler's reply.
 async fn route(
@@ -227,9 +241,7 @@ async fn route(
     mutating: bool,
 ) -> Result<Ctx, Box<Response>> {
     let ctx = open_ctx(st)?;
-    if (mutating || !ctx.target.is_local())
-        && let Some(refused) = gate(st, peer, headers)
-    {
+    if let Some(refused) = gate(st, peer, headers, mutating) {
         return Err(Box::new(refused));
     }
     let Some(base) = ctx.target.url() else {
@@ -244,6 +256,7 @@ async fn route(
         body: body.map(|b| b.to_vec()),
         confirm_all: confirmed(headers),
         source: &source,
+        bearer: None,
     };
     Err(Box::new(
         match remote::forward(client(), base, signer(st).as_ref(), &metadata, out).await {
@@ -286,9 +299,6 @@ fn parse_body(body: &Bytes, scope: Scope<'_>) -> Result<Value, Box<Response>> {
     if matches!(scope, Scope::Env) && !value.is_string() {
         return Err(message(StatusCode::BAD_REQUEST, "Environment variables are strings").into());
     }
-    if let Err(why) = storage::check_value(scope, value) {
-        return Err(message(StatusCode::BAD_REQUEST, why).into());
-    }
     Ok(value.clone())
 }
 
@@ -307,14 +317,12 @@ fn put_value(
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match ctx.db.check_fits(scope, key, storage::value_size(&value)) {
-        Ok(Ok(())) => {}
-        Ok(Err(why)) => return message(StatusCode::BAD_REQUEST, why),
-        Err(e) => return failed(e),
-    }
     match ctx.db.set(scope, key, &value, &source_of(headers)) {
         Ok(()) if env => StatusCode::NO_CONTENT.into_response(),
         Ok(()) => json_ok(StatusCode::OK, json!({ "value": value })),
+        Err(e) if e.is::<storage::InvalidValue>() => {
+            message(StatusCode::BAD_REQUEST, e.to_string())
+        }
         Err(e) => failed(e),
     }
 }
@@ -699,7 +707,15 @@ pub(super) async fn env_delete(
 
 /// `GET /storage/export`: the local database as upstream's
 /// `server-storage.json`, so it drops into an sdk-commands preview as-is.
-pub(super) async fn export(State(st): State<Arc<AppState>>) -> Response {
+/// The page fetches it with the token ([`gate`]) and saves the answer.
+pub(super) async fn export(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(refused) = gate(&st, peer, &headers, false) {
+        return refused;
+    }
     let ctx = match open_ctx(&st) {
         Ok(ctx) => ctx,
         Err(r) => return *r,
@@ -742,7 +758,7 @@ pub(super) async fn import(
     Query(q): Query<ImportQuery>,
     body: Bytes,
 ) -> Response {
-    if let Some(refused) = gate(&st, peer, &headers) {
+    if let Some(refused) = gate(&st, peer, &headers, true) {
         return refused;
     }
     let ctx = match open_ctx(&st) {
@@ -806,7 +822,7 @@ pub(super) async fn set_target(
         &headers,
         &form.token,
         "the storage target only changes on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /storage and try again",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -997,7 +1013,7 @@ fn listing_from_reply(reply: Result<Reply, anyhow::Error>) -> Listing {
             let total = body
                 .pointer("/pagination/total")
                 .and_then(Value::as_u64)
-                .map(|n| n as usize)
+                .map(crate::casts::to_usize)
                 .unwrap_or(rows.len());
             Listing {
                 rows,
@@ -1038,6 +1054,7 @@ async fn fetch_listing(st: &AppState, ctx: &Ctx, path: &str, query: Option<&str>
             body: None,
             confirm_all: false,
             source: "ui",
+            bearer: None,
         },
     )
     .await;
@@ -1095,9 +1112,14 @@ pub(super) async fn page(
     {
         return message(StatusCode::FORBIDDEN, why);
     }
+    // The page draws the values, so it is a read like the routes: for the
+    // browser that opened the edit link, or a redraw fetched with the token.
+    let reader = local
+        && cross_origin_refusal(&headers).is_none()
+        && super::page_token(&st, &headers).is_some();
     if !ctx.target.is_local()
-        && (!local || super::page_token(&st, &headers).is_none())
-        && let Some(refused) = gate(&st, peer, &headers)
+        && !reader
+        && let Some(refused) = gate(&st, peer, &headers, false)
     {
         return refused;
     }
@@ -1110,7 +1132,10 @@ pub(super) async fn page(
         .player
         .as_deref()
         .and_then(|p| storage::normalize_address(p).ok());
-    let view = gather(&st, &ctx, tab, player.as_deref(), q.offset.unwrap_or(0)).await;
+    let view = match reader || !ctx.target.is_local() {
+        true => gather(&st, &ctx, tab, player.as_deref(), q.offset.unwrap_or(0)).await,
+        false => View::withheld(tab, local),
+    };
     let body = render(&st, &ctx, &prefix, form_token(&st, &headers), local, &view);
     deploy_document(
         &st,
@@ -1132,6 +1157,31 @@ struct View {
     /// Who has player values, with how many when the local database says.
     players: Vec<(String, Option<usize>)>,
     activity: Vec<Activity>,
+}
+
+impl View {
+    /// The page for someone who may not read the values: its frame, with
+    /// no value, key, player or activity in it, and why.
+    fn withheld(tab: Tab, local: bool) -> Self {
+        View {
+            offset: 0,
+            tab,
+            player: None,
+            listing: Listing {
+                problem: Some(
+                    match local {
+                        true => READ_HINT,
+                        false => "storage is read only on the machine hosting this preview",
+                    }
+                    .to_string(),
+                ),
+                ..Listing::empty()
+            },
+            counts: None,
+            players: Vec::new(),
+            activity: Vec::new(),
+        }
+    }
 }
 
 async fn gather(st: &AppState, ctx: &Ctx, tab: Tab, player: Option<&str>, offset: usize) -> View {
@@ -1631,7 +1681,7 @@ fn tools_drawer(prefix: &str, local: bool) -> String {
     format!(
         r#"<details class="drawer"><summary>Import and export</summary><div class="drawer__body">
       <span class="note">A snapshot is upstream's <code>server-storage.json</code> (<code>env</code>, <code>world</code>, <code>players</code>), so it drops into an sdk-commands preview as-is.</span>
-      <div class="sto__tools"><a class="btn btn--secondary btn--sm sto__export" href="{export}" download="server-storage.json">Download snapshot</a>
+      <div class="sto__tools"><a class="btn btn--secondary btn--sm sto__export" data-act="export" href="{export}" download="server-storage.json">Download snapshot</a>
       <form class="sto__tools" data-import><input class="sto__in sto__file" type="file" name="file" accept="application/json,.json" aria-label="Snapshot file"><label class="sto__merge"><input type="checkbox" name="merge" checked> Merge with existing values</label><button class="btn btn--secondary btn--sm" type="submit">Import snapshot</button></form></div>
       <p class="note">Merge keeps keys missing from the snapshot and overwrites matching keys. Uncheck Merge to replace all local scene, player and runtime environment values; replacement asks for confirmation.</p>
     </div></details>"#,

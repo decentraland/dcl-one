@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { fakeProfileState, fakeSession } from '../harness'
@@ -22,7 +22,30 @@ describe('avatar preview focus', () => {
     expect(backpack.focus).toHaveBeenLastCalledWith('head')
     fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
     expect(backpack.focus).toHaveBeenLastCalledWith('shoes')
-    fireEvent.click(screen.getByRole('tab', { name: /emotes/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(backpack.focus).toHaveBeenLastCalledWith('body')
+  })
+
+  it('hands the wheel and the right drag over the avatar to the camera on the wearables, and neither on the emotes', async () => {
+    const s = fakeSession()
+    const backpack = { ...s.backpack, open: true, scroll: vi.fn(), pan: vi.fn() }
+    render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+    const surface = screen.getByTestId('avatar-drag-surface')
+    const drag = (): void => {
+      fireEvent.pointerDown(surface, { button: 2, pointerId: 1, clientX: 0, clientY: 100 })
+      fireEvent.pointerMove(surface, { pointerId: 1, clientX: 0, clientY: 110 })
+      fireEvent.pointerUp(surface, { pointerId: 1 })
+    }
+    fireEvent.wheel(surface, { deltaY: -100 })
+    drag()
+    await waitFor(() => expect(backpack.scroll).toHaveBeenCalledWith(6))
+    expect(backpack.pan).toHaveBeenCalledWith(10)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    fireEvent.wheel(surface, { deltaY: -100 })
+    drag()
+    await new Promise((r) => setTimeout(r, 40))
+    expect(backpack.scroll).toHaveBeenCalledTimes(1)
+    expect(backpack.pan).toHaveBeenCalledTimes(1)
   })
 })

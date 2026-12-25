@@ -44,6 +44,7 @@ export type CliErrorName =
   | 'BUNDLE_TSCONFIG_REQUIRED'
   | 'BUNDLE_NO_INPUT_FILES'
   | 'BUNDLE_REBUILD_FAILED'
+  | 'BUNDLE_COMPOSITE_FAILED'
   | 'BUNDLE_TYPE_CHECKER_FAILED'
   // Portable experience errors
   | 'PORTABLE_EXPERIENCE_SW_INVALID_SCENE_JSON'
@@ -65,7 +66,11 @@ export type CliErrorName =
   | 'CODE_TO_COMPOSITE_EXECUTION_FAILED'
 
 export class CliError<T extends CliErrorName> extends Error {
-  constructor(public name: T = 'CliError' as T, public message: string = '', public stack?: string) {
+  constructor(
+    public name: T = 'CliError' as T,
+    public message: string = '',
+    public stack?: string
+  ) {
     super()
   }
 }

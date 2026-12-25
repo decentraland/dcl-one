@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch } from 'react'
+import { publicItemFileSrc, useItemFile } from '../../../hooks/useItemFileSrc'
 import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
 import { Button } from '../../Button'
 import { CategorySelect } from '../../CategorySelect'
@@ -19,7 +20,7 @@ import {
   TextureIcon,
   ThirtyFpsSelectIcon as FpsIcon
 } from '../../Icons'
-import { ItemThumbnail } from '../../ItemThumbnail'
+import { ItemFileThumbnail } from '../../ItemThumbnail'
 import { RaritySelect } from '../../RaritySelect'
 import { RequiredPermissions } from '../../RequiredPermissions'
 import { Switch } from '../../Switch'
@@ -28,11 +29,9 @@ import { VideoDropzone, VideoModal } from '../../VideoModal'
 import { useCampaign } from '../../../hooks/useCampaign'
 import { useFeatureFlag } from '../../../hooks/useFeatureFlag'
 import { useObjectURL } from '../../../hooks/useObjectURL'
-import { useItemVideo } from '../../../hooks/useItem'
 import { useDeleteItem } from '../../../hooks/usePublishCollection'
 import { useThumbnailEditor } from '../../../hooks/useThumbnailEditor'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
 import {
   ITEM_DESCRIPTION_MAX_LENGTH,
@@ -168,16 +167,19 @@ export function PropertiesPanel({
   )
   const nameInvalid = draft.name.length > 0 && !isValidItemName(draft.name)
   const descriptionInvalid = !isValidItemDescription(draft.description)
+  const hasData = item.unsentChanges !== 'withheld'
   const thumbnailHash = item.contents[item.thumbnail]
   const videoHash = item.contents[VIDEO_PATH]
   const draftVideoUrl = useObjectURL(draft.video)
-  const videoUrl = draftVideoUrl ?? (videoHash ? getContentsStorageUrl(videoHash) : null)
+  const publicVideoUrl = publicItemFileSrc(item, videoHash)
+  const storedVideo = useItemFile(videoHash, isVideoOpen && !draft.video)
+  const readVideoUrl = useObjectURL(storedVideo.data)
+  const videoUrl = draftVideoUrl ?? publicVideoUrl ?? readVideoUrl
+  const hasVideo = !!draft.video || !!videoHash
   const canEditVideo = editable
   const videoName = draft.video instanceof File ? draft.video.name : VIDEO_PATH
   const [videoDuration, setVideoDuration] = useState<number | null>(null)
-  // A new video must not flash the previous one's duration until its metadata loads.
   useEffect(() => setVideoDuration(null), [videoUrl])
-  const storedVideo = useItemVideo(videoHash, isVideoOpen && !draft.video)
   const metrics = item.metrics
   const sizeText = useMemo(() => (size ? formatItemSize(size) : null), [size])
   const sizeExceeded = !!size && isOverSizeLimit(size)
@@ -298,7 +300,7 @@ export function PropertiesPanel({
             data-testid={`${testId}-thumbnail`}
             onClick={() => thumbnailEditor.edit({ kind: 'item', item })}
           >
-            <ItemThumbnail src={thumbnailHash ? getContentsStorageUrl(thumbnailHash) : null} rarity={item.rarity} />
+            <ItemFileThumbnail item={item} hash={thumbnailHash} rarity={item.rarity} />
             {editable && (
               <span className={styles.thumbOverlay} aria-hidden>
                 <CameraIcon />
@@ -360,7 +362,7 @@ export function PropertiesPanel({
                 <InfoTooltip content={t('item_editor.details.video_hint')} testId={`${testId}-video-hint`} />
               </span>
             </span>
-            {videoUrl ? (
+            {hasVideo ? (
               <div className={styles.detailsRow}>
                 <button
                   className={styles.thumbButton}
@@ -369,19 +371,20 @@ export function PropertiesPanel({
                   data-testid={`${testId}-video-preview`}
                   onClick={() => setVideoOpen(true)}
                 >
-                  <video
-                    className={styles.videoPoster}
-                    key={videoUrl}
-                    src={videoUrl}
-                    preload="metadata"
-                    muted
-                    playsInline
-                    onLoadedMetadata={event => {
-                      const { duration } = event.currentTarget
-                      setVideoDuration(Number.isFinite(duration) ? duration : null)
-                    }}
-                  />
-                  {/* Storage streams the mp4 without ranges, so the first frame can take a while: mark the wait. */}
+                  {videoUrl && (
+                    <video
+                      className={styles.videoPoster}
+                      key={videoUrl}
+                      src={videoUrl}
+                      preload="metadata"
+                      muted
+                      playsInline
+                      onLoadedMetadata={event => {
+                        const { duration } = event.currentTarget
+                        setVideoDuration(Number.isFinite(duration) ? duration : null)
+                      }}
+                    />
+                  )}
                   {videoDuration === null ? (
                     <span className={styles.posterPlaceholder} aria-hidden data-testid={`${testId}-video-loading`}>
                       <VideoIcon />
@@ -501,17 +504,19 @@ export function PropertiesPanel({
             />
           </label>
         )}
-        <div className={styles.field}>
-          <span className={styles.fieldLabel}>{t('item_editor.basics.category')}</span>
-          <CategorySelect
-            value={draft.category}
-            categories={categories}
-            disabled={disabled}
-            tone="dark"
-            testId={`${testId}-category`}
-            onChange={category => dispatch({ type: 'setCategory', category })}
-          />
-        </div>
+        {hasData && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>{t('item_editor.basics.category')}</span>
+            <CategorySelect
+              value={draft.category}
+              categories={categories}
+              disabled={disabled}
+              tone="dark"
+              testId={`${testId}-category`}
+              onChange={category => dispatch({ type: 'setCategory', category })}
+            />
+          </div>
+        )}
         {!isLinked && (
           <div className={styles.field}>
             <span className={styles.fieldLabel}>
@@ -531,7 +536,7 @@ export function PropertiesPanel({
         )}
       </EditorSection>
 
-      {isLinked && linkedContract && (
+      {hasData && isLinked && linkedContract && (
         <EditorSection title={t('mapping_editor.label')} testId={`${testId}-mapping`}>
           <MappingEditor
             key={`${item.id}:${revision}`}
@@ -548,7 +553,7 @@ export function PropertiesPanel({
         </EditorSection>
       )}
 
-      {isWearable && (
+      {hasData && isWearable && (
         <EditorSection title={t('item_editor.overrides.title')} testId={`${testId}-overrides`}>
           <HidesEditor
             contents={contents}
@@ -561,7 +566,7 @@ export function PropertiesPanel({
         </EditorSection>
       )}
 
-      {isEmote && (
+      {hasData && isEmote && (
         <EditorSection title={t('item_editor.animation.title')} testId={`${testId}-animation`}>
           <div className={styles.segmented} role="radiogroup" aria-label={t('add_items_modal.play_mode')}>
             {[EmotePlayMode.LOOP, EmotePlayMode.SIMPLE].map(mode => {
@@ -645,7 +650,7 @@ export function PropertiesPanel({
         )}
       </EditorSection>
 
-      {isWearable && (
+      {hasData && isWearable && (
         <EditorSection title={t('item_editor.options.title')} testId={`${testId}-options`}>
           {vrmFlag.enabled && (
             <div className={styles.toggle}>
@@ -673,6 +678,22 @@ export function PropertiesPanel({
               label={t('item_editor.options.outline')}
               testId={`${testId}-outline`}
               onChange={checked => dispatch({ type: 'setFlag', field: 'outlineCompatible', value: checked })}
+            />
+          </div>
+          <div className={styles.toggle}>
+            <span className={styles.labelText}>
+              {t('item_editor.options.vertex_colors')}
+              <InfoTooltip
+                content={t('item_editor.options.vertex_colors_hint')}
+                testId={`${testId}-vertex-colors-hint`}
+              />
+            </span>
+            <Switch
+              checked={draft.useVertexColor}
+              disabled={disabled}
+              label={t('item_editor.options.vertex_colors')}
+              testId={`${testId}-vertex-colors`}
+              onChange={checked => dispatch({ type: 'setFlag', field: 'useVertexColor', value: checked })}
             />
           </div>
         </EditorSection>

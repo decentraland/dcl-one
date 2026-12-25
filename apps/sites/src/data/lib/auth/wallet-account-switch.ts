@@ -8,7 +8,7 @@ import {
 } from "./session";
 import { browserWalletRdnsFor, recordSignIn, UNRECORDED_BROWSER_WALLET } from "./signin-kind";
 import { sharedIdentityFor, walletSessionFor } from "./single-sign-on";
-import { browserWalletProvider, selectWallet } from "./wallet";
+import { browserWalletProvider, selectWallet, type Eip1193Provider } from "./wallet";
 
 const ADDRESS = /^0x[\da-f]{40}$/i;
 const ANNOUNCE_PROVIDER = "eip6963:announceProvider";
@@ -20,6 +20,28 @@ function exposedAccount(value: unknown): string | null | undefined {
   if (value.length === 0) return null;
   const first: unknown = value[0];
   return typeof first === "string" && ADDRESS.test(first) ? first.toLowerCase() : undefined;
+}
+
+/** The wallet's event methods, or null for one that has none or throws when they are read. */
+function eventMethods(provider: Eip1193Provider): Required<Pick<Eip1193Provider, "on" | "removeListener">> | null {
+  try {
+    const { on, removeListener } = provider;
+    return typeof on === "function" && typeof removeListener === "function" ? { on, removeListener } : null;
+  } catch {
+    return null;
+  }
+}
+
+// The wallet this page's watcher follows, for what it answers to anyone else (`noteWalletAccounts`).
+let watched: { provider: Eip1193Provider; signer: string; apply: (accounts: unknown) => void } | null = null;
+
+/**
+ * Tells the watcher what `provider` answered when a page asked for its accounts: a wallet can move to another account
+ * without an `accountsChanged`, and is then followed from here. The signed-in account, or none (locked), changes nothing.
+ */
+export function noteWalletAccounts(provider: Eip1193Provider, accounts: unknown): void {
+  const account = exposedAccount(accounts);
+  if (account && watched?.provider === provider && account !== watched.signer) watched.apply(accounts);
 }
 
 export function watchBrowserWalletAccount(win: Window, onChange: (change: WalletAccountChange) => void): () => void {
@@ -41,8 +63,7 @@ export function watchBrowserWalletAccount(win: Window, onChange: (change: Wallet
     try {
       const provider = browserWalletProvider(rdns);
       if (!provider) return;
-      const { on, removeListener } = provider;
-      if (typeof on !== "function" || typeof removeListener !== "function") return;
+      const events = eventMethods(provider);
 
       let live = true;
       let sawEvent = false;
@@ -77,13 +98,14 @@ export function watchBrowserWalletAccount(win: Window, onChange: (change: Wallet
         if (exposedAccount(accounts) !== undefined) sawEvent = true;
         apply(accounts);
       };
-      on.call(provider, "accountsChanged", changed);
+      events?.on.call(provider, "accountsChanged", changed);
       boundSigner = signer;
       boundRdns = rdns;
+      watched = { provider, signer, apply };
       unbind = () => {
         live = false;
         try {
-          removeListener.call(provider, "accountsChanged", changed);
+          events?.removeListener.call(provider, "accountsChanged", changed);
         } catch {
           // An extension can revoke access to its provider while the page is open.
         }
@@ -103,7 +125,7 @@ export function watchBrowserWalletAccount(win: Window, onChange: (change: Wallet
         })
         .catch(() => {});
     } catch {
-      // Some extensions throw even when reading the injected provider's event methods.
+      // Some extensions throw when a listener is added.
     }
   }
 

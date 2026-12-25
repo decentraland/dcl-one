@@ -6,7 +6,7 @@
 //! routes and the probes ([`meta`]), and `/satellite/{z}/{x}/{y}` painted
 //! over this grid (`super::satellite`). The grid is ~92k tiles, 38 MB of
 //! JSON: the leased `explorer-map-grid` job rebuilds it when the marks of its
-//! inputs move ([`Watcher`], read every 5 s; [`run_pass`]), reading every
+//! inputs move ([`Watcher`], checked on hints and deadlines; [`run_pass`]), reading every
 //! input in one snapshot of the database, and
 //! stores it, gzipped, as the one row of `explore_api.map_grid`, the grid's
 //! revision, only when its body differs from the stored one, with a new
@@ -16,14 +16,37 @@
 //! a newer revision. A pass whose sources are not all published builds
 //! nothing and keeps the held grid; until a grid exists the map routes answer
 //! the unavailable envelope naming the source the build waits for.
+//!
+//! Not carried: the atlas's status checks (`/health/live`, `/health/ready`,
+//! `/health/startup`). The map reports its readiness in the node's own
+//! readiness report, the root `/health`, which requires a `map` check (the
+//! grid is held) wherever the map is configured, so the map mounts no
+//! `/health/*` of its own under `/api`.
+//!
+//! Not carried either: the atlas's S3 tile snapshots. It wrote `tiles/v1/latest.json`,
+//! `tiles/v2/latest.json` and `tiles/timestamp.json` to `AWS_S3_BUCKET`
+//! (served through assets-cdn.decentraland.org) and, behind the
+//! `atlas-redirect-to-s3` flag, redirected unfiltered `/v{1,2}/tiles` there
+//! with a 302. This node answers those routes directly with 200, so it
+//! writes none. The other references found in the organization are
+//! `decentraland/explorer-e2e-infra`'s map fixture, which stubs that 302's
+//! target (`/tiles/v1/latest.json` and `/assets-cdn/tiles/v1/latest.json`)
+//! for its local stack, and atlas-server's own tests; Unity Explorer's URL
+//! table (`DecentralandUrlsSource.cs`) names no tile object. At cutover,
+//! operations should confirm no explorer build requests the CDN objects
+//! directly and then expire `tiles/*` in the atlas's bucket, so a reader that
+//! was missed fails visibly instead of reading frozen tiles.
 
 pub mod build;
 pub mod http_cache;
+#[cfg(test)]
+mod index_bench;
 pub mod meta;
 pub mod png;
 pub use png::FAMILIES;
 pub mod render;
 pub mod tiles;
+pub use tiles::FAMILIES as TILE_FAMILIES;
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -33,7 +56,8 @@ use std::time::{Duration, Instant};
 use crate::shared::routing::get;
 use anyhow::Context as _;
 use axum::Router;
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use chrono::NaiveDateTime;
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -41,20 +65,19 @@ use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 
 use super::{Shared, mirror};
+use crate::casts;
 use crate::chain_index::source::{Source, unavailable};
 use crate::jobs::JobContext;
-pub use build::{LandMarket, LandMarketError, LandMarketSnapshot};
+pub use build::{LandMarket, LandMarketError, LandMarketSnapshot, ParcelData};
 use tiles::{Tile, TileType};
 
 /// The pass marker in `explore_api.mirror_passes` (`GET /mirrors`).
 pub const MIRROR: &str = "map-grid";
 /// The leased job that builds the grid.
 pub const JOB: &str = "explorer-map-grid";
-/// The job, in every process, that reloads a grid another process built.
-pub const RELOAD_JOB: &str = "explorer-map-grid-reload";
-/// How often every process looks for a newer stored grid ([`follow`]).
-pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(10);
-/// How often the build job reads the marks of its inputs ([`Watcher`]).
+/// The shared cache topic for grid rows and the builder's pass marker.
+const RELOAD_TOPIC: &str = "explorer-map-grid-reload";
+/// Minimum spacing between checks and the fallback for uncertain inputs.
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 /// A build even when the marks did not move, for any change they miss.
 pub const SAFETY_INTERVAL: Duration = Duration::from_secs(600);
@@ -69,14 +92,209 @@ pub const CHECK_RECORD_INTERVAL: Duration = Duration::from_secs(60);
 /// many times a minute does not cost that each time.
 pub const MIN_PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
 const RESPONSE_CACHE_TTL: Duration = Duration::from_secs(120);
+/// How long a parcel data document Shop answered is reused
+/// ([`meta::parcel_document`]), and how many are held.
+const PARCEL_DOC_TTL: Duration = Duration::from_secs(60);
+const PARCEL_DOC_ENTRIES: usize = 8192;
+/// Parcel data reads in flight at once, and how long a request waits for a
+/// slot before answering without the document.
+const PARCEL_READS: usize = 4;
+const PARCEL_READ_WAIT: Duration = Duration::from_secs(2);
+/// After a refused or failed read, how long requests answer without asking.
+const PARCEL_REFUSED_BACKOFF: Duration = Duration::from_secs(5);
 const PNG_CACHE_ENTRIES: usize = 256;
 const TILES_CACHE_ENTRIES: usize = 512;
 const PNG_CACHE_BYTES: usize = 128 << 20;
 const TILES_CACHE_BYTES: usize = 256 << 20;
 const FLIGHT_PRUNE_AT: usize = 64;
 
+/// A cached body as a response body that shares the cache's allocation: a
+/// slow reader of a large body holds a reference, not a copy of its own.
+pub(super) fn shared_body(body: Arc<Vec<u8>>) -> bytes::Bytes {
+    struct Held(Arc<Vec<u8>>);
+    impl AsRef<[u8]> for Held {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+    bytes::Bytes::from_owner(Held(body))
+}
+
+/// The answer to a miss that could not start its render or build in time.
+pub(crate) fn busy(what: &'static str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [
+            (axum::http::header::RETRY_AFTER, "5"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        what,
+    )
+        .into_response()
+}
+
+/// Maximum dense cell count before coordinate lookups fall back to a hash map.
+const DENSE_COORD_MAX_CELLS: u64 = 1_048_576;
+const EMPTY_COORD_SLOT: u32 = u32::MAX;
+
+fn is_canonical_i32(s: &str, v: i32) -> bool {
+    if v == 0 {
+        s == "0"
+    } else if v > 0 {
+        !s.starts_with('+') && !s.starts_with('0')
+    } else {
+        s.starts_with('-') && !s[1..].starts_with('0')
+    }
+}
+
+fn parse_canonical_coord_id(id: &str) -> Option<(i32, i32)> {
+    let (xs, ys) = id.split_once(',')?;
+    let x: i32 = xs.parse().ok()?;
+    let y: i32 = ys.parse().ok()?;
+    (is_canonical_i32(xs, x) && is_canonical_i32(ys, y)).then_some((x, y))
+}
+
+#[derive(Clone)]
+enum CoordIndex {
+    Empty,
+    Dense {
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        width: usize,
+        slots: Vec<u32>,
+    },
+    Sparse(HashMap<(i32, i32), usize>),
+}
+
+impl CoordIndex {
+    fn build(entries: &[(String, Tile)]) -> Self {
+        let mut bounds: Option<(i32, i32, i32, i32)> = None;
+        let mut coord_count = 0usize;
+        for (id, _) in entries {
+            if let Some((x, y)) = parse_canonical_coord_id(id) {
+                coord_count += 1;
+                bounds = Some(match bounds {
+                    None => (x, x, y, y),
+                    Some((x1, x2, y1, y2)) => (x1.min(x), x2.max(x), y1.min(y), y2.max(y)),
+                });
+            }
+        }
+        let Some((min_x, max_x, min_y, max_y)) = bounds else {
+            return Self::Empty;
+        };
+        let width_u64 = u64::from(max_x.abs_diff(min_x)) + 1;
+        let height_u64 = u64::from(max_y.abs_diff(min_y)) + 1;
+        if let Some(cells) = width_u64.checked_mul(height_u64)
+            && cells <= DENSE_COORD_MAX_CELLS
+            && let (Ok(width), Ok(total)) = (usize::try_from(width_u64), usize::try_from(cells))
+            && u32::try_from(entries.len()).is_ok_and(|n| n < EMPTY_COORD_SLOT)
+        {
+            let mut slots = vec![EMPTY_COORD_SLOT; total];
+            for (idx, (id, _)) in entries.iter().enumerate() {
+                if let Some((x, y)) = parse_canonical_coord_id(id)
+                    && let (Ok(col), Ok(row), Ok(slot)) = (
+                        usize::try_from(i64::from(x) - i64::from(min_x)),
+                        usize::try_from(i64::from(y) - i64::from(min_y)),
+                        u32::try_from(idx),
+                    )
+                {
+                    slots[row * width + col] = slot;
+                }
+            }
+            return Self::Dense {
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                width,
+                slots,
+            };
+        }
+        let mut map = HashMap::with_capacity(coord_count);
+        for (idx, (id, _)) in entries.iter().enumerate() {
+            if let Some(coord) = parse_canonical_coord_id(id) {
+                map.insert(coord, idx);
+            }
+        }
+        Self::Sparse(map)
+    }
+
+    #[inline]
+    fn get_index(&self, x: i32, y: i32) -> Option<usize> {
+        match self {
+            Self::Empty => None,
+            Self::Dense {
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                width,
+                slots,
+            } => {
+                if x < *min_x || x > *max_x || y < *min_y || y > *max_y {
+                    return None;
+                }
+                let col = usize::try_from(i64::from(x) - i64::from(*min_x)).ok()?;
+                let row = usize::try_from(i64::from(y) - i64::from(*min_y)).ok()?;
+                let slot = slots[row * *width + col];
+                (slot != EMPTY_COORD_SLOT)
+                    .then(|| usize::try_from(slot).ok())
+                    .flatten()
+            }
+            Self::Sparse(map) => map.get(&(x, y)).copied(),
+        }
+    }
+}
+
+/// Tiles stored in lexicographic key order alongside a coordinate index so
+/// `(x, y)` lookups avoid string formatting and full-grid serialization walks
+/// sorted keys directly.
+#[derive(Clone)]
+pub struct TileStore {
+    entries: Vec<(String, Tile)>,
+    coords: CoordIndex,
+}
+
+impl TileStore {
+    pub fn from_map(tiles: HashMap<String, Tile>) -> Self {
+        let mut entries: Vec<(String, Tile)> = tiles.into_iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let coords = CoordIndex::build(&entries);
+        Self { entries, coords }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    fn get_index_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.coords.get_index(x, y)
+    }
+
+    #[inline]
+    pub fn get_at(&self, x: i32, y: i32) -> Option<&Tile> {
+        let idx = self.coords.get_index(x, y)?;
+        Some(&self.entries[idx].1)
+    }
+
+    fn entries(&self) -> &[(String, Tile)] {
+        &self.entries
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Tile> {
+        self.entries.iter().map(|(_, v)| v)
+    }
+}
+
 pub struct Grid {
-    pub tiles: HashMap<String, Tile>,
+    pub tiles: TileStore,
     /// The grid's stamp (`/v2/tiles/info`'s `lastUpdatedAt`, ms): it moves
     /// only when the body changes.
     pub last_updated_at: i64,
@@ -87,12 +305,26 @@ pub struct Grid {
     pub digest: [u8; 32],
     /// Mixed into ETags and cache keys, so two grids with one stamp still differ.
     pub content_tag: u64,
+    /// `/v2/tiles/info`'s `landVersion` ([`tiles::land_version`]) and
+    /// `overlayVersion` ([`tiles::overlay_version`]), computed once when the
+    /// grid is built or loaded, so every process serving a revision answers
+    /// the same pair; never stored in the row.
+    pub land_version: String,
+    /// 64-bit numeric form of [`Self::land_version`], used to key caches that
+    /// depend only on parcel land/estate layout and not on prices or listings.
+    pub(crate) land_tag: u64,
+    pub overlay_version: String,
     /// estate id -> coords of its owned parcels (estate map.png selection).
     pub estates_owned: HashMap<String, Vec<(i32, i32)>>,
     /// estate id -> coords of every parcel carrying it (the fallback selection).
     pub estates_all: HashMap<String, Vec<(i32, i32)>>,
+    /// Names and descriptions keyed by estate ID, independent of parcel labels.
+    pub estate_documents: build::EstateDocuments,
     /// `(min_x, max_x, min_y, max_y)` over every tile; `None` for an empty grid.
     pub bounds: Option<(i32, i32, i32, i32)>,
+    /// The unfiltered `/v1/tiles` and `/v2/tiles` bodies, gzipped once here;
+    /// every representation of those routes is served from them.
+    pub default_tiles: tiles::DefaultBodies,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +332,8 @@ struct TilesDocument {
     #[serde(default)]
     ok: bool,
     data: HashMap<String, Tile>,
+    #[serde(flatten)]
+    estate_documents: build::EstateDocuments,
 }
 
 impl Grid {
@@ -120,6 +354,7 @@ impl Grid {
             .unwrap_or_else(|| Sha256::digest(body).into());
         Ok(Self::from_parts(
             doc.data,
+            doc.estate_documents,
             last_updated_at,
             fetched_at,
             digest,
@@ -131,12 +366,33 @@ impl Grid {
         last_updated_at: i64,
         fetched_at: NaiveDateTime,
     ) -> Self {
-        let digest = Sha256::digest(build::canonical_body(&tiles)).into();
-        Self::from_parts(tiles, last_updated_at, fetched_at, digest)
+        Self::from_tiles_with_estates(
+            tiles,
+            build::EstateDocuments::default(),
+            last_updated_at,
+            fetched_at,
+        )
     }
 
+    pub fn from_tiles_with_estates(
+        tiles: HashMap<String, Tile>,
+        estate_documents: build::EstateDocuments,
+        last_updated_at: i64,
+        fetched_at: NaiveDateTime,
+    ) -> Self {
+        let digest = Sha256::digest(build::canonical_body_with_estates(
+            &tiles,
+            &estate_documents,
+        ))
+        .into();
+        Self::from_parts(tiles, estate_documents, last_updated_at, fetched_at, digest)
+    }
+
+    /// Walks and serializes every tile: the build and the load call it off
+    /// the async workers.
     fn from_parts(
         tiles: HashMap<String, Tile>,
+        estate_documents: build::EstateDocuments,
         last_updated_at: i64,
         fetched_at: NaiveDateTime,
         digest: [u8; 32],
@@ -177,15 +433,25 @@ impl Grid {
             content_tag ^= b as u64;
             content_tag = content_tag.wrapping_mul(0x0000_0100_0000_01b3);
         }
+        let tiles = TileStore::from_map(tiles);
+        let land_version = tiles::land_version(tiles.entries());
+        let land_tag = u64::from_str_radix(&land_version, 16).unwrap_or(0);
+        let overlay_version = tiles::overlay_version(&land_version, tiles.entries());
+        let default_tiles = tiles::DefaultBodies::build(&tiles);
         Self {
             tiles,
             last_updated_at,
             fetched_at,
             digest,
             content_tag,
+            land_version,
+            land_tag,
+            overlay_version,
             estates_owned,
             estates_all,
+            estate_documents,
             bounds,
+            default_tiles,
         }
     }
 }
@@ -286,8 +552,31 @@ impl ResponseCache {
     }
 }
 
+/// A pass's inputs, held for the next pass to continue: the LAND and estate
+/// rows with the land-authz generation they were read at, and Shop's rows
+/// with the generation Shop gave for them (`None`: Shop gave none, so the
+/// next read of them is whole). A pass reads only what changed since and
+/// applies it to these ([`build::read_land_since`],
+/// [`build::LandMarketSnapshot::patched`]); the grid is composed from the
+/// whole of them every time.
+pub(super) struct PassInputs {
+    land_generation: build::LandGeneration,
+    land: Arc<build::LandSnapshot>,
+    market_generation: Option<build::MarketGeneration>,
+    market: Arc<LandMarketSnapshot>,
+}
+
+#[derive(Clone, Copy)]
+struct ReloadFailure {
+    stamp: i64,
+    retry_at: Instant,
+    delay: Duration,
+}
+
 pub struct MapState {
     grid: RwLock<Option<Arc<Grid>>>,
+    /// A failed body load delays only another attempt at that revision.
+    reload_failure: parking_lot::Mutex<Option<ReloadFailure>>,
     /// The source the last pass found unpublished, and why: what the map
     /// routes name while no grid is held.
     waiting: parking_lot::Mutex<Option<(Source, String)>>,
@@ -306,14 +595,31 @@ pub struct MapState {
     /// snapshot at its clock; `None` when it could not read them. What the
     /// [`Watcher`] compares later marks with.
     pass_marks: parking_lot::Mutex<Option<String>>,
+    /// The inputs the last pass read and what they cover, which the next
+    /// pass continues ([`PassInputs`]); `None` before the first read of
+    /// this process, so its first pass reads everything.
+    pass_inputs: parking_lot::Mutex<Option<Arc<PassInputs>>>,
     /// The last pass found its body current but could not record the check
     /// (`checked_at`): the [`Watcher`] retries it on the backoff.
     unrecorded: std::sync::atomic::AtomicBool,
     png_cache: ResponseCache,
     tiles_cache: ResponseCache,
     tiles_flights: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The tile bodies being built ([`tiles::MAX_CONCURRENT_BUILDS`]).
+    tile_builds: Arc<tokio::sync::Semaphore>,
+    /// Parcel data documents Shop answered, by LAND token id (`None`: the
+    /// token has none), so a document request rarely takes a connection.
+    parcel_docs: crate::shared::cache::TtlMap<String, Option<ParcelData>>,
+    /// The parcel data reads in flight ([`PARCEL_READS`]).
+    parcel_reads: tokio::sync::Semaphore,
+    /// Until when no parcel data read is made after one was refused.
+    parcel_refused_until: parking_lot::Mutex<Option<Instant>>,
     #[cfg(test)]
     tiles_builds: std::sync::atomic::AtomicUsize,
+    /// The passes that continued the held land rows rather than reading
+    /// them whole.
+    #[cfg(test)]
+    pub(crate) continued_land_reads: std::sync::atomic::AtomicUsize,
     /// Awaited by the next [`watch_marks`] right after it reads the cursor:
     /// a test commits a write there, between the reads of one observation.
     #[cfg(test)]
@@ -331,11 +637,13 @@ impl MapState {
     pub fn new() -> Self {
         Self {
             grid: RwLock::new(None),
+            reload_failure: Default::default(),
             waiting: parking_lot::Mutex::new(None),
             checked_at: Default::default(),
             held_until: parking_lot::Mutex::new(None),
             confirmed: parking_lot::Mutex::new(None),
             pass_marks: parking_lot::Mutex::new(None),
+            pass_inputs: parking_lot::Mutex::new(None),
             unrecorded: Default::default(),
             png_cache: ResponseCache::new(RESPONSE_CACHE_TTL, PNG_CACHE_ENTRIES, PNG_CACHE_BYTES),
             tiles_cache: ResponseCache::new(
@@ -344,8 +652,14 @@ impl MapState {
                 TILES_CACHE_BYTES,
             ),
             tiles_flights: Default::default(),
+            tile_builds: Arc::new(tokio::sync::Semaphore::new(tiles::MAX_CONCURRENT_BUILDS)),
+            parcel_docs: crate::shared::cache::TtlMap::bounded(PARCEL_DOC_TTL, PARCEL_DOC_ENTRIES),
+            parcel_reads: tokio::sync::Semaphore::new(PARCEL_READS),
+            parcel_refused_until: parking_lot::Mutex::new(None),
             #[cfg(test)]
             tiles_builds: Default::default(),
+            #[cfg(test)]
+            continued_land_reads: Default::default(),
             #[cfg(test)]
             observation_hook: Default::default(),
         }
@@ -398,6 +712,11 @@ impl MapState {
             axum::http::HeaderValue::from_static("no-store"),
         );
         resp
+    }
+
+    /// The slots a tiles miss builds its body in.
+    pub(super) fn tile_builds(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.tile_builds
     }
 
     /// The lock a tiles miss holds while building `key`'s body.
@@ -485,9 +804,16 @@ impl MapState {
 
 /// The stored grid, inflated and parsed; `None` before the first build.
 pub async fn fetch_stored(pool: &PgPool) -> anyhow::Result<Option<Grid>> {
+    fetch_revision(pool, None).await
+}
+
+// A publication between observation and download supersedes this attempt.
+// Let its own hint or the next probe fetch it with independent backoff.
+async fn fetch_revision(pool: &PgPool, expected: Option<i64>) -> anyhow::Result<Option<Grid>> {
     let row: Option<(i64, Option<String>, Vec<u8>, NaiveDateTime)> = sqlx::query_as(
-        "SELECT last_updated_at, etag, body_gzip, fetched_at FROM explore_api.map_grid WHERE id = 1",
+        "SELECT last_updated_at, etag, body_gzip, fetched_at FROM explore_api.map_grid WHERE id = 1 AND ($1::bigint IS NULL OR last_updated_at=$1)",
     )
+    .bind(expected)
     .fetch_optional(pool)
     .await
     .context("reading explore_api.map_grid")?;
@@ -561,6 +887,7 @@ pub(super) async fn store_guarded<'e, E>(
 where
     E: sqlx::PgExecutor<'e>,
 {
+    let tile_count = i32::try_from(tile_count).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     let written = match prev {
         None => {
             sqlx::query(
@@ -569,7 +896,7 @@ where
             )
             .bind(stamp)
             .bind(digest_hex)
-            .bind(tile_count as i32)
+            .bind(tile_count)
             .bind(body_gzip)
             .bind(built_at)
             .execute(executor)
@@ -583,7 +910,7 @@ where
             )
             .bind(stamp)
             .bind(digest_hex)
-            .bind(tile_count as i32)
+            .bind(tile_count)
             .bind(body_gzip)
             .bind(built_at)
             .bind(prev.stamp)
@@ -619,29 +946,31 @@ where
     Ok(written.rows_affected() == 1)
 }
 
-/// [`confirm_checked`] for the build job: on its lease's session when it has
-/// one (the write commits while it holds the lease, or not at all), and the
-/// time noted for `/v2/tiles/info` when this process serves that revision.
-async fn confirm_current(
+/// [`confirm_checked`] for the build job, in a transaction of the pool that
+/// commits only while the job's lease is the latest claim
+/// ([`JobContext::check_fence`]), and the time noted for `/v2/tiles/info`
+/// when this process serves that revision.
+pub(super) async fn confirm_current(
     state: &Shared,
     ctx: &JobContext,
     rev: &Current,
     at: NaiveDateTime,
 ) -> anyhow::Result<bool> {
-    let confirmed = match ctx.lease() {
-        Some(lease) => {
-            let owned = rev.clone();
-            lease
-                .with_connection(move |conn| {
-                    Box::pin(async move { confirm_checked(conn, &owned, at).await })
-                })
-                .await
-                .context("recording the map grid checked on the lease session")?
-        }
-        None => confirm_checked(&state.pool, rev, at)
-            .await
-            .context("recording the map grid checked")?,
-    };
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .context("recording the map grid checked")?;
+    let confirmed = confirm_checked(&mut *tx, rev, at)
+        .await
+        .context("recording the map grid checked")?;
+    ctx.check_fence(&mut tx).await?;
+    tx.commit()
+        .await
+        .context("recording the map grid checked")?;
+    if confirmed {
+        crate::jobs::shared_cache::hint(&state.pool, RELOAD_TOPIC);
+    }
     if confirmed && state.map.last_updated_at() == rev.stamp {
         state.map.note_checked(at.and_utc().timestamp_millis());
     }
@@ -663,17 +992,99 @@ async fn reload_past(state: &Shared, stored: Option<i64>) -> anyhow::Result<bool
     if stored.is_none_or(|stamp| stamp <= state.map.last_updated_at()) {
         return Ok(false);
     }
-    Ok(fetch_stored(&state.pool)
+    Ok(fetch_revision(&state.pool, stored)
         .await?
         .is_some_and(|grid| state.map.install_newer(grid)))
 }
 
-/// The `explorer-map-grid-reload` job's pass, in every process: one
-/// primary-key read of the stored revision's stamp and `checked_at`, a
-/// reload when it is newer than the held grid, and the check time when it is
-/// the served one; then what the last build waits for, as
-/// `explore_api.mirror_passes` records it, so a process that does not hold
-/// the build's lease names the same source while no grid exists.
+// The shared probe reads PostgreSQL text records. Keep a non-null final
+// field so an absent error cannot look like an incomplete record.
+type GridHead = (Option<i64>, Option<NaiveDateTime>, String);
+
+#[derive(PartialEq, Debug)]
+enum GridAction {
+    Keep,
+    Check(i64),
+    Load(i64),
+}
+
+fn grid_action(
+    installed: i64,
+    checked_ms: i64,
+    revision: Option<i64>,
+    checked: Option<NaiveDateTime>,
+) -> GridAction {
+    match revision {
+        Some(stamp) if stamp > installed => GridAction::Load(stamp),
+        Some(stamp) if stamp == installed => checked
+            .map(|at| at.and_utc().timestamp_millis())
+            .filter(|ms| *ms > checked_ms)
+            .map_or(GridAction::Keep, GridAction::Check),
+        _ => GridAction::Keep,
+    }
+}
+
+/// Compare against the installed grid. A failed or interrupted load leaves
+/// its stamp behind and the same observation will retry the read.
+pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration) {
+    let replica = state.clone();
+    jobs.watch_cache(
+        &state.pool,
+        RELOAD_TOPIC,
+        // Keep the static SQL literal aligned with MIRROR.
+        "(SELECT ROW(g.last_updated_at, g.checked_at, COALESCE(p.last_error, '')) FROM (VALUES (1)) v(id)
+          LEFT JOIN explore_api.map_grid g ON g.id = v.id
+          LEFT JOIN explore_api.mirror_passes p ON p.mirror = 'map-grid')",
+        every,
+        move |head: Option<GridHead>| {
+            let state = replica.clone();
+            async move {
+                if let Some((revision, checked, error)) = head
+                    && grid_action(state.map.last_updated_at(), state.map.checked_at(), revision, checked) == GridAction::Keep
+                    && *state.map.waiting.lock() == recorded_wait(&error)
+                {
+                    return Ok(());
+                }
+                // This observer runs independently. Await the whole decode so
+                // slow blocking work cannot be abandoned and retried in parallel.
+                follow(&state).await
+            }
+        },
+    );
+}
+
+/// None suppresses an early hint for the same broken revision. Otherwise
+/// return the delay to record if the next attempt also fails.
+fn grid_retry_delay(previous: Option<ReloadFailure>, stamp: i64, now: Instant) -> Option<Duration> {
+    match previous {
+        Some(failure) if failure.stamp == stamp && now < failure.retry_at => None,
+        Some(failure) if failure.stamp == stamp => {
+            Some((failure.delay * 2).min(Duration::from_secs(60)))
+        }
+        _ => Some(Duration::from_secs(2)),
+    }
+}
+
+/// The follower retries corrupt or unavailable bodies on a bounded backoff.
+/// New revisions bypass an older failure. Stagger body downloads across replicas.
+async fn reload_observed(state: &Shared, stamp: i64) -> anyhow::Result<()> {
+    let previous = *state.map.reload_failure.lock();
+    let Some(delay) = grid_retry_delay(previous, stamp, Instant::now()) else {
+        anyhow::bail!("map grid revision {stamp} waiting to retry after a failed load");
+    };
+    tokio::time::sleep(Duration::from_millis(u64::from(rand::random::<u8>()))).await;
+    let result = reload_past(state, Some(stamp)).await;
+    *state.map.reload_failure.lock() = result.is_err().then(|| ReloadFailure {
+        stamp,
+        retry_at: Instant::now() + delay,
+        delay,
+    });
+    result.map(|_| ())
+}
+
+/// A hint, changed observation or failed probe triggers an independent read.
+/// Apply check times only for the served revision. Retain the last good
+/// grid and update the reason for a missing grid independently.
 pub async fn follow(state: &Shared) -> anyhow::Result<()> {
     // Each half runs whatever the other did; the first failure is reported.
     let stored = sqlx::query_as::<_, (i64, Option<NaiveDateTime>)>(
@@ -683,14 +1094,27 @@ pub async fn follow(state: &Shared) -> anyhow::Result<()> {
     .await
     .context("reading explore_api.map_grid's revision");
     let reloaded = match &stored {
-        Ok(row) => reload_past(state, row.map(|(stamp, _)| stamp)).await,
-        Err(_) => Ok(false),
+        Ok(Some((stamp, checked))) => match grid_action(
+            state.map.last_updated_at(),
+            state.map.checked_at(),
+            Some(*stamp),
+            *checked,
+        ) {
+            GridAction::Load(revision) => reload_observed(state, revision).await,
+            _ => Ok(()),
+        },
+        _ => Ok(()),
     };
-    // A check of the served revision, never of one this process has not loaded.
-    if let Ok(Some((stamp, Some(at)))) = &stored
-        && *stamp == state.map.last_updated_at()
+    // Recheck after loading. A concurrent publication may already have won.
+    if let Ok(Some((stamp, checked))) = &stored
+        && let GridAction::Check(ms) = grid_action(
+            state.map.last_updated_at(),
+            state.map.checked_at(),
+            Some(*stamp),
+            *checked,
+        )
     {
-        state.map.note_checked(at.and_utc().timestamp_millis());
+        state.map.note_checked(ms);
     }
     let marker = sqlx::query_scalar::<_, Option<String>>(
         "SELECT last_error FROM explore_api.mirror_passes WHERE mirror = $1",
@@ -724,7 +1148,7 @@ async fn reload_quietly(state: &Shared) {
 fn served(state: &Shared) -> mirror::PassOutcome {
     match state.map.snapshot() {
         Some(g) => mirror::PassOutcome {
-            items: g.tiles.len() as i64,
+            items: casts::len_i64(g.tiles.len()),
             cursor: Some(g.last_updated_at.to_string()),
         },
         None => mirror::PassOutcome {
@@ -763,8 +1187,8 @@ fn next_stamp(stored: Option<i64>, now_ms: i64) -> i64 {
 /// writes nothing (and a process holding an older grid reloads the stored
 /// one); a different one waits until that revision is
 /// [`MIN_PUBLISH_INTERVAL`] old, then is stored with a write guarded on it
-/// and served only if newer than what this process holds; a leased build
-/// writes on its lease's session. The build's clock is the snapshot's
+/// and served only if newer than what this process holds; a leased build's
+/// write commits only while its lease is the latest claim. The build's clock is the snapshot's
 /// (`now()`), one PostgreSQL transaction clock for all its comparisons. A build whose
 /// revision another publisher replaced after its snapshot began is
 /// discarded: a pass never overwrites a revision published since its
@@ -774,7 +1198,7 @@ fn next_stamp(stored: Option<i64>, now_ms: i64) -> i64 {
 /// also reads its inputs' marks ([`read_marks`]) in the snapshot, for the
 /// [`Watcher`].
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
-    mirror::run(&state.pool, MIRROR, ctx, || async {
+    let result = mirror::run(&state.pool, MIRROR, ctx, || async {
         let (land, market) = match (state.land_authz.get(), state.land_market.get()) {
             (Some(land), Some(market)) => (land.clone(), market.clone()),
             (None, _) => {
@@ -824,15 +1248,68 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         let expected = stored_revision(&mut *snapshot.tx).await?;
         // A ready cursor has folded (`indexer::observation_ready`).
         let folded_block = snapshot.cursor.folded_block.unwrap_or(-1);
-        let land_rows = build::read_land(
+        let land_generation = build::LandGeneration::read(
             &mut snapshot.tx,
+            &land.settings.network,
             &land_registry,
             &estate_registry,
             folded_block,
         )
         .await?;
-        let listings = match market
-            .snapshot(&mut snapshot.tx, chain_id, &land_registry, &estate_registry, now)
+        // The last pass's inputs, when they are of these registries: this
+        // pass reads only what changed since them. A process's first pass
+        // reads everything, and a rewrite of either index reads that
+        // index's side whole.
+        let held = state
+            .map
+            .pass_inputs
+            .lock()
+            .clone()
+            .filter(|h| h.land_generation.same_source(&land_generation));
+        let land_rows = match held
+            .as_ref()
+            .filter(|h| land_generation.continues(&h.land_generation))
+        {
+            Some(h) => {
+                #[cfg(test)]
+                state
+                    .map
+                    .continued_land_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                build::read_land_since(
+                    &mut snapshot.tx,
+                    &land_registry,
+                    &estate_registry,
+                    folded_block,
+                    &h.land,
+                    h.land_generation.folded_block,
+                )
+                .await?
+            }
+            None => {
+                build::read_land(
+                    &mut snapshot.tx,
+                    &land_registry,
+                    &estate_registry,
+                    folded_block,
+                )
+                .await?
+            }
+        };
+        let build::LandMarketRead {
+            complete,
+            rows,
+            generation: market_generation,
+            price_mark,
+        } = match market
+            .snapshot_since(
+                &mut snapshot.tx,
+                chain_id,
+                &land_registry,
+                &estate_registry,
+                now,
+                held.as_ref().and_then(|h| h.market_generation),
+            )
             .await
         {
             Ok(m) => m,
@@ -841,12 +1318,24 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
                 return Err(e.context("reading Shop's LAND listings"));
             }
         };
+        let listings = match (complete, &held) {
+            (true, _) => rows,
+            (false, Some(h)) => h.market.patched(rows),
+            (false, None) => anyhow::bail!("Shop answered changes to LAND listings this pass does not hold"),
+        };
+        let (land_rows, listings) = (Arc::new(land_rows), Arc::new(listings));
+        *state.map.pass_inputs.lock() = Some(Arc::new(PassInputs {
+            land_generation,
+            land: land_rows.clone(),
+            market_generation,
+            market: listings.clone(),
+        }));
         // The marks of these very inputs, in this snapshot at its clock: the
         // build job compares later marks with them, so a change that lands
         // after the snapshot moves them even when a later one reverts it. A
         // pass that cannot read them leaves none and builds anyway.
         *state.map.pass_marks.lock() =
-            match read_marks(&mut snapshot.tx, &land, market.as_ref(), true, now).await {
+            match read_marks(&mut snapshot.tx, &land, market.as_ref(), true, now, price_mark.as_deref()).await {
                 Ok(read) => Some(read.marks),
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"), "reading the map grid's marks in its snapshot failed");
@@ -858,26 +1347,36 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         anyhow::ensure!(!ctx.is_cancelled(), "cancelled before the grid build");
         *state.map.waiting.lock() = None;
         let now_ms = now.timestamp_millis();
-        let (tiles, body, digest) = tokio::task::spawn_blocking(move || {
-            let tiles = build::compose(&land_registry, &estate_registry, &land_rows, &listings, now_ms);
-            let body = build::canonical_body(&tiles);
+        let (tiles, estate_documents, body, digest) = tokio::task::spawn_blocking(move || {
+            let (tiles, estate_documents) = build::compose_grid(
+                &land_registry, &estate_registry, &land_rows, &listings, now_ms, folded_block,
+            );
+            let body = build::canonical_body_with_estates(&tiles, &estate_documents);
             let digest: [u8; 32] = Sha256::digest(&body).into();
-            (tiles, body, digest)
+            (tiles, estate_documents, body, digest)
         })
         .await
         .context("grid build task")?;
-        publish(state, ctx, expected, tiles, body, digest, now).await
+        publish(state, ctx, expected, tiles, estate_documents, body, digest, now).await
     })
-    .await
+    .await;
+    // The pass marker commits after the grid and can change even on failure.
+    crate::jobs::shared_cache::hint(&state.pool, RELOAD_TOPIC);
+    result
 }
 
 /// Stores and serves a built grid against `expected`, the revision its input
 /// snapshot saw ([`run_pass`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries built grid inputs to publish"
+)]
 async fn publish(
     state: &Shared,
     ctx: &JobContext,
     expected: Option<Revision>,
     tiles: HashMap<String, Tile>,
+    estate_documents: build::EstateDocuments,
     body: Vec<u8>,
     digest: [u8; 32],
     now: chrono::DateTime<chrono::Utc>,
@@ -940,44 +1439,30 @@ async fn publish(
         .context("grid gzip task")??;
     anyhow::ensure!(!ctx.is_cancelled(), "cancelled before storing the grid");
     let built_at = now.naive_utc();
-    let tile_count = tiles.len() as i64;
-    let stored_it = match ctx.lease() {
-        // On the lease's own session: the write commits while this process
-        // holds the lease, or not at all; a lease lost while the statement
-        // waits takes the statement with it.
-        Some(lease) => {
-            let (prev, digest_hex) = (expected.clone(), digest_hex.clone());
-            lease
-                .with_connection(move |conn| {
-                    Box::pin(async move {
-                        store_guarded(
-                            conn,
-                            prev.as_ref(),
-                            stamp,
-                            &digest_hex,
-                            tile_count,
-                            &gz,
-                            built_at,
-                        )
-                        .await
-                    })
-                })
-                .await
-                .context("storing explore_api.map_grid on the lease session")?
-        }
-        // An unleased run (tests, a single-process node) has no lease to lose.
-        None => store_guarded(
-            &state.pool,
-            expected.as_ref(),
-            stamp,
-            &digest_hex,
-            tile_count,
-            &gz,
-            built_at,
-        )
+    let tile_count = casts::len_i64(tiles.len());
+    // A transaction of the pool, not the lease's session: the body is the
+    // whole compressed grid, and a slow statement there would hold the one
+    // session every lease of this process is kept alive on. The fence check
+    // keeps what that session gave: the write commits while this job's lease
+    // is the latest claim, or not at all.
+    let mut tx = state
+        .pool
+        .begin()
         .await
-        .context("storing explore_api.map_grid")?,
-    };
+        .context("storing explore_api.map_grid")?;
+    let stored_it = store_guarded(
+        &mut *tx,
+        expected.as_ref(),
+        stamp,
+        &digest_hex,
+        tile_count,
+        &gz,
+        built_at,
+    )
+    .await
+    .context("storing explore_api.map_grid")?;
+    ctx.check_fence(&mut tx).await?;
+    tx.commit().await.context("storing explore_api.map_grid")?;
     if !stored_it {
         // Another publisher stored a revision after this build's snapshot
         // began: its grid is served and this build discarded; the next pass
@@ -992,12 +1477,17 @@ async fn publish(
         "tile grid built"
     );
     let out = mirror::PassOutcome {
-        items: tiles.len() as i64,
+        items: casts::len_i64(tiles.len()),
         cursor: Some(stamp.to_string()),
     };
-    state
-        .map
-        .install_newer(Grid::from_parts(tiles, stamp, built_at, digest));
+    // Indexing the grid and hashing its versions walks every tile: off the
+    // async workers, as the load path does.
+    let grid = tokio::task::spawn_blocking(move || {
+        Grid::from_parts(tiles, estate_documents, stamp, built_at, digest)
+    })
+    .await
+    .context("indexing the built grid")?;
+    state.map.install_newer(grid);
     if state.map.last_updated_at() == stamp {
         state
             .map
@@ -1019,6 +1509,7 @@ fn waiting(state: &Shared, source: Source, why: String) -> anyhow::Result<mirror
 /// What [`watch_marks`] read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Watched {
+    pub can_idle: bool,
     /// Every source a build needs is ready.
     pub ready: bool,
     /// Moves whenever an input of a build changes; compared for equality.
@@ -1069,7 +1560,7 @@ pub async fn watch_marks(state: &Shared) -> anyhow::Result<Option<Watched>> {
         .await
         .context("reading the database clock")?;
     // A read-only snapshot: dropping it rolls it back.
-    read_marks(&mut tx, land, market.as_ref(), land_ready, now)
+    read_marks(&mut tx, land, market.as_ref(), land_ready, now, None)
         .await
         .map(Some)
 }
@@ -1086,6 +1577,7 @@ async fn read_marks(
     market: &dyn LandMarket,
     land_ready: bool,
     now: chrono::DateTime<chrono::Utc>,
+    snapshot_price: Option<&str>,
 ) -> anyhow::Result<Watched> {
     let chain_id = build::land_chain_id(&land.settings.network).with_context(|| {
         format!(
@@ -1101,7 +1593,14 @@ async fn read_marks(
         .await
         .context("reading the land-authz marks")?;
     let shop = market
-        .marks(conn, chain_id, &land_registry, &estate_registry, now)
+        .marks(
+            conn,
+            chain_id,
+            &land_registry,
+            &estate_registry,
+            now,
+            snapshot_price,
+        )
         .await
         .map_err(|e| match e {
             LandMarketError::Unready(source, why) => {
@@ -1111,6 +1610,7 @@ async fn read_marks(
         })?;
     Ok(Watched {
         ready: land_ready && shop.ready,
+        can_idle: shop.can_idle,
         marks: format!(
             "{land_ready}|{}|{}",
             land_marks.as_deref().unwrap_or("-"),
@@ -1134,7 +1634,8 @@ pub enum Tick {
     Idle,
 }
 
-/// The build job's decisions, one [`Self::tick`] every [`WATCH_INTERVAL`]:
+/// The build job checks on input wakes or the next freshness deadline,
+/// with [`WATCH_INTERVAL`] as the minimum gap. Each [`Self::tick`] decides on
 /// a pass ([`run_pass`]) when it is due (a held-back publication, a retry,
 /// a pass that another publisher overtook, or [`SAFETY_INTERVAL`] without
 /// one), or when the marks moved since the ones the last pass read in its
@@ -1177,6 +1678,7 @@ pub struct Watcher {
     /// marks are `seen`; `None` after a failed, held-back or overtaken pass.
     current: Option<Current>,
     last_checked: Option<Instant>,
+    can_idle: bool,
 }
 
 impl Default for Watcher {
@@ -1191,11 +1693,60 @@ impl Default for Watcher {
             held_until: None,
             current: None,
             last_checked: None,
+            can_idle: false,
         }
     }
 }
 
 impl Watcher {
+    // Nothing can be published while the floor holds. The pass at its
+    // deadline re-reads every input, including changes during the hold.
+    fn hold_wait(&self, now: Instant) -> Option<Duration> {
+        if self.failing || self.unmarked {
+            return None;
+        }
+        let remaining = self
+            .held_until?
+            .min(self.due?)
+            .saturating_duration_since(now);
+        Some(remaining.clamp(WATCH_INTERVAL, CHECK_RECORD_INTERVAL))
+    }
+
+    pub(super) async fn wait(
+        &self,
+        ctx: &JobContext,
+        signal: Option<&tokio::sync::Notify>,
+        tick: Tick,
+        now: Instant,
+    ) -> bool {
+        let (delay, wake) = match self.hold_wait(now) {
+            Some(delay) => (delay, None),
+            None => (self.next_check(tick, now), signal),
+        };
+        crate::jobs::wait_for_wake(&ctx.cancel, delay, wake, WATCH_INTERVAL).await
+    }
+
+    // A build reads a separate snapshot. Recheck at the original cadence
+    // before trusting a clock bound. Never postpone a retry or a held revision.
+    pub(super) fn next_check(&self, tick: Tick, now: Instant) -> Duration {
+        if !self.can_idle
+            || self.current.is_none()
+            || self.failing
+            || self.unmarked
+            || self.held_until.is_some()
+            || matches!(tick, Tick::Built | Tick::Failed)
+        {
+            return WATCH_INTERVAL;
+        }
+        match (self.last_checked, self.due) {
+            (Some(checked), Some(due)) => (checked + CHECK_RECORD_INTERVAL)
+                .min(due)
+                .saturating_duration_since(now)
+                .max(WATCH_INTERVAL),
+            _ => WATCH_INTERVAL,
+        }
+    }
+
     /// One decision at `now`.
     pub async fn tick(&mut self, state: &Shared, ctx: &JobContext, now: Instant) -> Tick {
         let watched = match watch_marks(state).await {
@@ -1207,6 +1758,7 @@ impl Watcher {
         };
         let marks = watched.as_ref().map(|w| w.marks.clone());
         let ready = watched.as_ref().is_some_and(|w| w.ready);
+        self.can_idle = watched.as_ref().is_some_and(|w| w.ready && w.can_idle);
         // Unreadable marks move nothing: `due` decides.
         let moved = marks.is_some() && marks != self.seen;
         let due = self.due.is_none_or(|d| now >= d);
@@ -1309,15 +1861,18 @@ impl Watcher {
     }
 }
 
-/// The leased build job's body: a [`Watcher`] ticking every
-/// [`WATCH_INTERVAL`] until cancelled.
-pub async fn watch(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
+/// Check immediately on takeover and on coalesced input changes. The
+/// independent confirmation and full-build deadlines survive lost hints.
+pub async fn watch(
+    state: &Shared,
+    ctx: &JobContext,
+    signal: Option<&tokio::sync::Notify>,
+) -> anyhow::Result<()> {
     let mut watcher = Watcher::default();
     loop {
-        watcher.tick(state, ctx, Instant::now()).await;
-        tokio::select! {
-            _ = ctx.cancel.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(WATCH_INTERVAL) => {}
+        let tick = watcher.tick(state, ctx, Instant::now()).await;
+        if !watcher.wait(ctx, signal, tick, Instant::now()).await {
+            return Ok(());
         }
     }
 }
@@ -1354,6 +1909,137 @@ pub fn routes() -> Router<Shared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_deadlines_respect_the_build_floor_and_retry_state() {
+        let now = Instant::now();
+        let due = Duration::from_secs(25);
+        let mut watcher = Watcher {
+            current: Some(Current {
+                stamp: 1,
+                etag: None,
+            }),
+            last_checked: Some(now),
+            due: Some(now + due),
+            can_idle: true,
+            ..Watcher::default()
+        };
+        assert_eq!(watcher.next_check(Tick::Idle, now), due);
+        assert_eq!(watcher.next_check(Tick::Built, now), WATCH_INTERVAL);
+        watcher.held_until = Some(now + CHECK_RECORD_INTERVAL);
+        assert_eq!(watcher.hold_wait(now), Some(due));
+        assert_eq!(watcher.hold_wait(now + due), Some(WATCH_INTERVAL));
+        watcher.failing = true;
+        assert_eq!(watcher.hold_wait(now), None);
+        assert_eq!(watcher.next_check(Tick::Idle, now), WATCH_INTERVAL);
+    }
+
+    #[test]
+    fn only_the_installed_grid_can_receive_a_new_check_time() {
+        let time = Some(
+            chrono::DateTime::from_timestamp_millis(12)
+                .unwrap()
+                .naive_utc(),
+        );
+        assert_eq!(grid_action(5, 10, Some(4), time), GridAction::Keep);
+        assert_eq!(grid_action(5, 10, Some(5), time), GridAction::Check(12));
+        assert_eq!(grid_action(5, 12, Some(5), time), GridAction::Keep);
+        assert_eq!(grid_action(5, 12, Some(6), time), GridAction::Load(6));
+        assert_eq!(MIRROR, "map-grid");
+    }
+
+    #[test]
+    fn map_grid_backoff_suppresses_repeated_hints_but_allows_new_revisions() {
+        let mut previous = None;
+        let mut now = Instant::now();
+        for seconds in [2, 4, 8, 16, 32, 60, 60] {
+            let delay = grid_retry_delay(previous, 42, now).unwrap();
+            assert_eq!(delay, Duration::from_secs(seconds));
+            previous = Some(ReloadFailure {
+                stamp: 42,
+                retry_at: now + delay,
+                delay,
+            });
+            assert_eq!(grid_retry_delay(previous, 42, now), None);
+            assert_eq!(
+                grid_retry_delay(previous, 43, now),
+                Some(Duration::from_secs(2))
+            );
+            now += delay;
+        }
+    }
+
+    #[tokio::test]
+    async fn map_grid_backoff_only_decodes_the_observed_revision() {
+        use crate::api::{Settings, Sources, tests::node_with_db_state};
+        let Some(db) = crate::api::tests::scratch_database().await else {
+            return;
+        };
+        let state =
+            node_with_db_state(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+        let checked = chrono::Utc::now().naive_utc();
+        let stamp = checked.and_utc().timestamp_millis();
+        assert!(
+            store_guarded(&db.pool, None, stamp, "grid", 0, b"invalid", checked)
+                .await
+                .unwrap()
+        );
+        assert!(
+            fetch_revision(&db.pool, Some(stamp - 1))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(fetch_revision(&db.pool, Some(stamp)).await.is_err());
+
+        // Publish between observation and the staggered download. The stale
+        // observation should neither install a grid nor start a backoff.
+        let observed = stored_revision(&db.pool).await.unwrap().unwrap();
+        let body = gzip(
+            br#"{"ok":true,"data":{"0,0":{"id":"0,0","x":0,"y":0,"type":"road",
+            "top":false,"left":false,"topLeft":false}}}"#,
+        )
+        .unwrap();
+        assert!(
+            store_guarded(
+                &db.pool,
+                Some(&observed),
+                stamp + 1,
+                "replacement",
+                1,
+                &body,
+                checked
+            )
+            .await
+            .unwrap()
+        );
+        reload_observed(&state, observed.stamp).await.unwrap();
+        assert!(state.map.reload_failure.lock().is_none());
+        assert!(!state.map.is_ready());
+        follow(&state).await.unwrap();
+        assert_eq!(state.map.last_updated_at(), stamp + 1);
+        drop(state);
+        db.teardown().await;
+    }
+
+    // What the tests of this crate ask a grid's tiles, kept out of the
+    // serving code: the tiles as the map a grid is made from, and the tile
+    // under its `"x,y"` id.
+    impl TileStore {
+        pub(crate) fn to_hash_map(&self) -> HashMap<String, Tile> {
+            self.entries.iter().cloned().collect()
+        }
+    }
+
+    impl std::ops::Index<&str> for TileStore {
+        type Output = Tile;
+
+        fn index(&self, key: &str) -> &Self::Output {
+            parse_canonical_coord_id(key)
+                .and_then(|(x, y)| self.get_at(x, y))
+                .expect("tile key not found in grid")
+        }
+    }
 
     #[test]
     fn response_cache_stays_within_its_byte_budget() {
@@ -1448,5 +2134,68 @@ mod tests {
             .collect();
         let grid = Grid::from_tiles(tiles, 1, chrono::Utc::now().naive_utc());
         assert_eq!(grid.bounds, Some((-3, 5, -7, 9)));
+    }
+
+    fn store_at(coords: &[(i32, i32)]) -> TileStore {
+        TileStore::from_map(
+            coords
+                .iter()
+                .map(|&(x, y)| {
+                    let id = format!("{x},{y}");
+                    let tile: Tile = serde_json::from_value(serde_json::json!({
+                        "id": id, "x": x, "y": y, "type": "owned",
+                        "top": false, "left": false, "topLeft": false,
+                    }))
+                    .unwrap();
+                    (id, tile)
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_tile_is_found_by_its_coordinates_in_a_compact_and_in_a_spread_grid() {
+        assert!(store_at(&[]).get_at(0, 0).is_none(), "no tile, no answer");
+        let compact = [(-2, 3), (0, 0), (10, -7)];
+        // One tile far away puts the bounds past the dense index's limit.
+        let spread = [(-2, 3), (0, 0), (10, -7), (2_000_000, 2_000_000)];
+        for coords in [&compact[..], &spread[..]] {
+            let store = store_at(coords);
+            for &(x, y) in coords {
+                let tile = store.get_at(x, y).expect("a tile at its coordinates");
+                assert_eq!((tile.x, tile.y), (x, y));
+            }
+            for (x, y) in [(1, 1), (-3, 3), (11, -7), (i32::MIN, i32::MAX)] {
+                assert!(store.get_at(x, y).is_none(), "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_is_found_by_coordinates_only_under_the_id_that_names_them() {
+        // The coordinates of a tile are the ones its id names in the form
+        // `coords_to_id` writes. A lookup of `"x,y"` in the map this store
+        // replaced found no tile under another spelling either.
+        let ids = [
+            "1,2", "01,3", "+4,5", "-0,7", "0,-07", "8,+9", "1,2,3", "x,y", "10", " 6,6",
+        ];
+        let store = TileStore::from_map(
+            ids.iter()
+                .map(|id| {
+                    let tile: Tile = serde_json::from_value(serde_json::json!({
+                        "id": id, "x": 0, "y": 0, "type": "owned",
+                        "top": false, "left": false, "topLeft": false,
+                    }))
+                    .unwrap();
+                    ((*id).to_string(), tile)
+                })
+                .collect(),
+        );
+        // Each tile is stored, and served in a body, under its id.
+        assert_eq!(store.len(), ids.len());
+        assert_eq!(store.get_at(1, 2).map(|tile| tile.id.as_str()), Some("1,2"));
+        for (x, y) in [(1, 3), (4, 5), (0, 7), (0, -7), (8, 9), (6, 6), (0, 0)] {
+            assert!(store.get_at(x, y).is_none(), "{x},{y}");
+        }
     }
 }

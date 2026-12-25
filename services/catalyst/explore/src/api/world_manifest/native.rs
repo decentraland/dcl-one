@@ -1,0 +1,976 @@
+//! The world manifest computed from this node's own rows, as decentraland's
+//! places server computes it (`decentraland/places` at `2269acb`,
+//! `src/entities/CheckScenes/utils.ts`, `calculateGenesisCityManifestPositions`):
+//! `roads` is the road list (`explore.road_positions`), `occupied` every
+//! parcel of an active Genesis scene (`content.active_pointers`, the scene
+//! pointers; a world's scenes are `worlds.world_scenes` rows and never
+//! reach it) and `empty` the rest of the city ([`universe`]). As there, a
+//! road scene's parcels are in both `roads` and `occupied`, an occupied
+//! parcel outside the city is still listed, and no denylist is read. Each
+//! list is sorted, which the places server does not do, so equal sets give
+//! equal bytes and one blob id.
+//!
+//! [`watch`] checks on scene changes and deadlines under the
+//! `explorer-world-manifest` lease. Each pass reads an [`InputDigest`] of the
+//! scene pointers, roads, stored blob id and served blob id. After a `current`
+//! or `empty` result, unchanged inputs repeat that report until
+//! [`RECOMPUTE_INTERVAL`] has elapsed. All other outcomes force another
+//! computation once scenes are ready, including during a shrink hold. A
+//! changed document replaces the row once it is [`MIN_PUBLISH_INTERVAL`] old.
+//! Each process serves it on its next reload.
+//!
+//! Explorers read `occupied` as the whole city, so three guards keep a
+//! partial one from being published:
+//!
+//! - A node that syncs content (`SYNC_ENABLED`) computes nothing until its
+//!   sync reports scenes ready. A node that does not sync publishes what it
+//!   holds, since nothing more is coming; unless it reads content through
+//!   on demand (`READ_THROUGH_ENABLED`), which never holds the whole city
+//!   and computes nothing.
+//! - A document with under half the held one's occupied parcels is not
+//!   published until it has been computed for [`SHRINK_HOLD`] without a
+//!   break. The marker records when the count began, so the next holder of
+//!   the lease goes on with it.
+//! - No occupied parcel is no manifest: nothing is written, and a held one
+//!   is removed after the same hold, so the route answers unavailable.
+//!
+//! Every process reads the last pass from the `world-manifest-native` marker
+//! of `explore_api.mirror_passes`, whose `cursor` is the [`Report`] as JSON
+//! (`GET /mirrors`, `worldManifestNative`).
+//!
+//! The decision, and which clients read the manifest from somewhere other
+//! than a node, is `docs/adr/2026-12-04-world-manifest-computed-natively.md`.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use bytes::Bytes;
+use chrono::NaiveDateTime;
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::PgPool;
+
+use super::Counts;
+use super::universe::{self, Parcel};
+use crate::api::{Shared, mirror};
+use crate::jobs::JobContext;
+
+/// The pass marker in `explore_api.mirror_passes` (`GET /mirrors`).
+pub const MIRROR: &str = "world-manifest-native";
+const REPORT_MODE: &str = "serve";
+/// The leased job that computes the manifest.
+pub const JOB: &str = "explorer-world-manifest";
+/// Minimum spacing between passes and the interval while non-steady.
+pub const WATCH_INTERVAL: Duration = Duration::from_secs(15);
+/// The least age of the held manifest before a different one replaces it
+/// (`Settings::world_manifest_min_publish_interval`): each one is a ~1.2 MB
+/// blob every process reads again.
+pub const MIN_PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
+/// How long a manifest with under half the held one's occupied parcels must
+/// keep being computed before it replaces the held one
+/// (`Settings::world_manifest_shrink_hold`).
+pub const SHRINK_HOLD: Duration = Duration::from_secs(3600);
+/// The least time between two records of an unchanged report.
+pub const RECORD_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest a pass repeats the last computation over an unchanged
+/// [`InputDigest`] before it computes again.
+pub const RECOMPUTE_INTERVAL: Duration = Duration::from_secs(300);
+/// The longest wait after failed passes, doubling from [`WATCH_INTERVAL`].
+pub const RETRY_MAX: Duration = Duration::from_secs(300);
+/// The shrink guard's ratio: a manifest holds back when its occupied count
+/// times this is under the held one's.
+const SHRINK_FACTOR: i64 = 2;
+
+/// The three lists of a manifest, as sets.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Sets {
+    pub occupied: BTreeSet<Parcel>,
+    pub roads: BTreeSet<Parcel>,
+    pub empty: BTreeSet<Parcel>,
+}
+
+impl Sets {
+    /// The places server's arithmetic: `empty` is the city less the roads
+    /// and the occupied parcels; `occupied` is left as given, roads and
+    /// parcels outside the city included.
+    pub fn compose(occupied: BTreeSet<Parcel>, roads: BTreeSet<Parcel>) -> Self {
+        // All three inputs are ordered. Walk the union once, skipping any
+        // out-of-city entries without removing them from the output lists.
+        let empty = {
+            let mut taken = roads.union(&occupied).copied().peekable();
+            universe::parcels()
+                .filter(|parcel| {
+                    while taken.next_if(|p| p < parcel).is_some() {}
+                    taken.peek() != Some(parcel)
+                })
+                .collect()
+        };
+        Self {
+            occupied,
+            roads,
+            empty,
+        }
+    }
+
+    pub fn counts(&self) -> Counts {
+        let len = |set: &BTreeSet<Parcel>| i32::try_from(set.len()).unwrap_or(i32::MAX);
+        Counts {
+            occupied: len(&self.occupied),
+            roads: len(&self.roads),
+            empty: len(&self.empty),
+        }
+    }
+
+    /// The document: the places server's keys in its order, each list
+    /// ascending.
+    pub fn body(&self) -> Vec<u8> {
+        let parcels = self.occupied.len() + self.roads.len() + self.empty.len();
+        let mut out = String::with_capacity(parcels * 11 + 64);
+        for (at, (key, set)) in [
+            ("roads", &self.roads),
+            ("occupied", &self.occupied),
+            ("empty", &self.empty),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            out.push(if at == 0 { '{' } else { ',' });
+            let _ = write!(out, "\"{key}\":[");
+            for (i, (x, y)) in set.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "\"{x},{y}\"");
+            }
+            out.push(']');
+        }
+        out.push('}');
+        out.into_bytes()
+    }
+}
+
+/// `"x,y"` with both halves integers; anything else is not a parcel.
+pub fn parse_parcel(text: &str) -> Option<Parcel> {
+    let (x, y) = text.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// What a pass ended as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    /// This node's scenes are not all here: nothing was computed.
+    Waiting,
+    /// No occupied parcel and nothing held: there is no manifest.
+    Empty,
+    /// The held manifest is the computed one.
+    Current,
+    /// The computed manifest replaced the held one.
+    Published,
+    /// The held manifest is younger than the publish interval.
+    HeldBack,
+    /// The shrink guard keeps the held manifest.
+    ShrinkHeld,
+    /// No occupied parcel is left: the held manifest was removed.
+    Withdrawn,
+    /// Another process replaced the row during the pass; its manifest stays.
+    Overtaken,
+}
+
+/// The computed manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Computed {
+    pub blob: String,
+    pub occupied: i32,
+    pub roads: i32,
+    pub empty: i32,
+}
+
+/// One pass, as the marker's `cursor` and `GET /mirrors` carry it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    /// Retained for readers of `worldManifestNative`.
+    pub mode: &'static str,
+    pub state: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<Computed>,
+    /// When the shrink hold began (UTC), while it lasts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_since: Option<NaiveDateTime>,
+}
+
+/// The row a pass's inputs follow.
+struct HeldRow {
+    cid: String,
+    occupied: i32,
+    fetched_at: NaiveDateTime,
+}
+
+struct Inputs {
+    occupied: BTreeSet<Parcel>,
+    roads: BTreeSet<Parcel>,
+    row: Option<HeldRow>,
+    /// The snapshot's clock, UTC.
+    now: NaiveDateTime,
+}
+
+/// The rows a pass reads as scene pointers: the type index, as the active
+/// scenes list reads them. The input digest covers the same rows.
+macro_rules! scene_pointers {
+    () => {
+        "FROM content.active_pointers WHERE entity_type = 'scene' AND pointer ~ '^-?[0-9]+,-?[0-9]+$'"
+    };
+}
+
+/// A list's count and the md5 of its sorted entries.
+macro_rules! digest {
+    ($column:literal) => {
+        concat!(
+            "count(*) || ':' || coalesce(md5(string_agg(",
+            $column,
+            ", ';' ORDER BY ",
+            $column,
+            " COLLATE \"C\")), '')"
+        )
+    };
+}
+
+/// Everything a computation depends on: the count and an md5 of the sorted
+/// scene pointers and road positions (each entry holds one comma, so `;`
+/// joins them unambiguously), the held row's blob id and the blob id this
+/// process serves. Equal digests compute the same manifest and meet the same
+/// row, whoever wrote the pointers (a deployment, an unpublish, a repair).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputDigest {
+    scenes: String,
+    roads: String,
+    row: Option<String>,
+    served: Option<String>,
+}
+
+/// Every input in one REPEATABLE READ, READ ONLY snapshot, the held row
+/// included: a deployment that commits meanwhile is in all of them or none.
+/// When the snapshot's digest is `unchanged`, the inputs themselves are not
+/// read.
+async fn read_inputs(
+    pool: &PgPool,
+    served: Option<String>,
+    unchanged: Option<&InputDigest>,
+) -> anyhow::Result<(InputDigest, Option<Inputs>)> {
+    let mut tx = pool
+        .begin()
+        .await
+        .context("opening the manifest snapshot")?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .context("opening the manifest snapshot")?;
+    let now: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', now())")
+        .fetch_one(&mut *tx)
+        .await
+        .context("reading the snapshot's clock")?;
+    let row: Option<(String, i32, NaiveDateTime)> = sqlx::query_as(
+        "SELECT blob_cid, occupied_count, fetched_at FROM explore.world_manifest WHERE id = 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .context("reading explore.world_manifest")?;
+    let (scenes, roads): (String, String) = sqlx::query_as(concat!(
+        "SELECT (SELECT ",
+        digest!("pointer"),
+        " ",
+        scene_pointers!(),
+        "), (SELECT ",
+        digest!("position"),
+        " FROM explore.road_positions)"
+    ))
+    .fetch_one(&mut *tx)
+    .await
+    .context("reading the world manifest's input digest")?;
+    let digest = InputDigest {
+        scenes,
+        roads,
+        row: row.as_ref().map(|(cid, ..)| cid.clone()),
+        served,
+    };
+    if unchanged == Some(&digest) {
+        return Ok((digest, None));
+    }
+    let pointers: Vec<String> = sqlx::query_scalar(concat!("SELECT pointer ", scene_pointers!()))
+        .fetch_all(&mut *tx)
+        .await
+        .context("reading the active scene pointers")?;
+    let roads: Vec<String> = sqlx::query_scalar("SELECT position FROM explore.road_positions")
+        .fetch_all(&mut *tx)
+        .await
+        .context("reading explore.road_positions")?;
+    // A read-only snapshot: nothing to commit.
+    drop(tx);
+    let parcels = |list: &[String]| list.iter().filter_map(|p| parse_parcel(p)).collect();
+    let inputs = Inputs {
+        occupied: parcels(&pointers),
+        roads: parcels(&roads),
+        row: row.map(|(cid, occupied, fetched_at)| HeldRow {
+            cid,
+            occupied,
+            fetched_at,
+        }),
+        now,
+    };
+    Ok((digest, Some(inputs)))
+}
+
+/// Why a pass computes nothing yet. A node that syncs content waits for its
+/// sync to report scenes ready (the leader's state, which every process
+/// mirrors). A node with no sync worker is never waited for, whatever that
+/// state says, since nothing would ever move it; unless it reads content
+/// through from its peers on demand, which leaves it a part of their city
+/// for good.
+async fn waiting_for_content(state: &Shared) -> Option<String> {
+    let sync = &state.content.sync;
+    if state.settings.content_sync_enabled {
+        sync.refresh().await;
+        return (!sync.is_type_ready("scene")).then(|| {
+            format!(
+                "content sync has not caught up on scenes (it reports {})",
+                sync.state().to_property()
+            )
+        });
+    }
+    state.settings.content_read_through.then(|| {
+        "content is read through from peers on demand with no sync (READ_THROUGH_ENABLED without \
+         SYNC_ENABLED): this node never holds every scene"
+            .to_string()
+    })
+}
+
+/// The job's memory between passes.
+#[derive(Default)]
+pub struct Watcher {
+    /// When the shrink guard first held the manifest it still holds, on the
+    /// job's clock and the database's. Any pass that does not compute the
+    /// smaller manifest again clears it.
+    shrink_since: Option<(Instant, NaiveDateTime)>,
+    /// A pass has ended: only the first one goes on with an earlier
+    /// holder's shrink hold ([`stored_hold`]).
+    started: bool,
+    /// The report last recorded on the marker, and when.
+    recorded: Option<(Instant, String)>,
+    /// The last pass that left nothing to do: its input digest, its report
+    /// and when it computed. Passes over the same digest repeat it.
+    steady: Option<(InputDigest, Report, Instant)>,
+    /// How many passes composed a manifest.
+    computations: u64,
+}
+
+impl Watcher {
+    pub(in crate::api) async fn wait(
+        &self,
+        ctx: &JobContext,
+        signal: Option<&tokio::sync::Notify>,
+        failures: u32,
+        now: Instant,
+    ) -> bool {
+        let (delay, wake) = if failures == 0 {
+            (self.next_check(now), signal)
+        } else {
+            let backoff = WATCH_INTERVAL
+                .saturating_mul(1 << failures.min(8))
+                .min(RETRY_MAX);
+            (backoff, None)
+        };
+        crate::jobs::wait_for_wake(&ctx.cancel, delay, wake, WATCH_INTERVAL).await
+    }
+
+    // A hold or a failed record must be revisited at the original cadence.
+    pub(in crate::api) fn next_check(&self, now: Instant) -> Duration {
+        match (&self.steady, &self.recorded) {
+            (Some((_, _, computed)), Some((recorded, _))) => (*recorded + RECORD_INTERVAL)
+                .min(*computed + RECOMPUTE_INTERVAL)
+                .saturating_duration_since(now)
+                .max(WATCH_INTERVAL),
+            _ => WATCH_INTERVAL,
+        }
+    }
+
+    async fn failed_pass(&mut self, state: &Shared, ctx: &JobContext, error: &anyhow::Error) {
+        self.recorded = None;
+        // The hold counts unbroken computation: a failed pass ends it.
+        self.shrink_since = None;
+        self.steady = None;
+        if let Err(e) = record_failure(&state.pool, ctx, &format!("{error:#}")).await {
+            tracing::warn!(error = %e, "recording the world manifest pass failure failed");
+        }
+    }
+
+    /// One pass and its record. `now` is the job's clock, a parameter so
+    /// tests can move it.
+    pub async fn tick(
+        &mut self,
+        state: &Shared,
+        ctx: &JobContext,
+        now: Instant,
+    ) -> anyhow::Result<Report> {
+        let result = self.pass(state, ctx, now).await;
+        self.started = true;
+        match result {
+            Ok(report) => {
+                self.record(state, ctx, &report, now).await;
+                Ok(report)
+            }
+            // A pass that a stop cut short is not a failure: the next holder goes on with its hold.
+            Err(error) if ctx.is_cancelled() => Err(error),
+            Err(error) => {
+                self.failed_pass(state, ctx, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn pass(
+        &mut self,
+        state: &Shared,
+        ctx: &JobContext,
+        now: Instant,
+    ) -> anyhow::Result<Report> {
+        if let Some(why) = waiting_for_content(state).await {
+            // Nothing was computed: the shrink hold starts again.
+            self.shrink_since = None;
+            self.steady = None;
+            return Ok(Report {
+                mode: REPORT_MODE,
+                state: Outcome::Waiting,
+                detail: Some(why),
+                native: None,
+                held_since: None,
+            });
+        }
+        let served = state.world_manifest.snapshot().map(|held| held.cid.clone());
+        let unchanged = self
+            .steady
+            .as_ref()
+            .filter(|(_, _, at)| now.saturating_duration_since(*at) < RECOMPUTE_INTERVAL)
+            .map(|(digest, ..)| digest);
+        let (digest, inputs) = read_inputs(&state.pool, served, unchanged).await?;
+        let Some(Inputs {
+            occupied,
+            roads,
+            row,
+            now: clock,
+        }) = inputs
+        else {
+            // The inputs, the row and the served document are the ones the
+            // steady pass met: it would end the same way.
+            return self
+                .steady
+                .as_ref()
+                .map(|(_, report, _)| report.clone())
+                .context("an unchanged world manifest digest with no pass to repeat");
+        };
+        self.steady = None;
+        self.computations += 1;
+        let (counts, body, cid) = tokio::task::spawn_blocking(move || {
+            let sets = Sets::compose(occupied, roads);
+            let body = Bytes::from(sets.body());
+            let cid = crate::auth::hash::hash_bytes_v1(&body);
+            (sets.counts(), body, cid)
+        })
+        .await
+        .context("manifest compute task")?;
+        anyhow::ensure!(
+            !ctx.is_cancelled(),
+            "cancelled after computing the manifest"
+        );
+        let native = Computed {
+            blob: cid,
+            occupied: counts.occupied,
+            roads: counts.roads,
+            empty: counts.empty,
+        };
+        let report = self
+            .publish(state, ctx, row, clock, body, native, now)
+            .await?;
+        // Only an outcome that neither the clock nor a write of this pass
+        // moves is repeated: a published manifest is checked once more as
+        // current, and a held one keeps being computed for its hold.
+        if matches!(report.state, Outcome::Current | Outcome::Empty) {
+            self.steady = Some((digest, report.clone(), now));
+        }
+        Ok(report)
+    }
+
+    /// How many passes composed a manifest rather than repeating one.
+    pub fn computations(&self) -> u64 {
+        self.computations
+    }
+
+    /// This job owns the row: the computed manifest against the row the
+    /// snapshot saw. The bytes go to the blob store in the transaction that
+    /// names them, the write is guarded on that row and commits only while
+    /// this job's lease is the latest claim.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one pass's inputs, read once and used once"
+    )]
+    async fn publish(
+        &mut self,
+        state: &Shared,
+        ctx: &JobContext,
+        row: Option<HeldRow>,
+        clock: NaiveDateTime,
+        body: Bytes,
+        native: Computed,
+        now: Instant,
+    ) -> anyhow::Result<Report> {
+        let storage = &state.content.storage;
+        let report = |outcome, detail: Option<String>| Report {
+            mode: REPORT_MODE,
+            state: outcome,
+            detail,
+            native: Some(native.clone()),
+            held_since: None,
+        };
+        if let Some(row) = &row
+            && row.cid == native.blob
+        {
+            self.shrink_since = None;
+            if state
+                .world_manifest
+                .snapshot()
+                .is_none_or(|held| held.cid != row.cid)
+            {
+                // The row names these bytes and this process does not serve
+                // them: the store may have lost them, and no other pass
+                // would bring them back.
+                let (tx, _) =
+                    crate::storage::gc::begin_for_rows(&state.pool, storage, &[(&row.cid, body)])
+                        .await
+                        .context("restoring the manifest blob")?;
+                tx.commit().await.context("restoring the manifest blob")?;
+                state.world_manifest.load(&state.pool, storage).await?;
+            }
+            return Ok(report(Outcome::Current, None));
+        }
+        let shrunk = row.as_ref().is_some_and(|row| {
+            i64::from(native.occupied) * SHRINK_FACTOR < i64::from(row.occupied)
+        });
+        if let Some(row) = row.as_ref().filter(|_| shrunk) {
+            let hold = state.settings.world_manifest_shrink_hold;
+            if self.shrink_since.is_none() && !self.started {
+                self.shrink_since = stored_hold(&state.pool, row, clock, now).await?;
+            }
+            let (since, began) = *self.shrink_since.get_or_insert_with(|| {
+                tracing::error!(
+                    computed = native.occupied,
+                    held = row.occupied,
+                    hold_secs = hold.as_secs(),
+                    "the computed world manifest has under half the held one's occupied parcels; \
+                     keeping the held one"
+                );
+                (now, clock)
+            });
+            if now.duration_since(since) < hold {
+                return Ok(Report {
+                    held_since: Some(began),
+                    ..report(
+                        Outcome::ShrinkHeld,
+                        Some(format!(
+                            "{} occupied parcels computed against {} held: kept back until computed for {} s",
+                            native.occupied,
+                            row.occupied,
+                            hold.as_secs()
+                        )),
+                    )
+                });
+            }
+            tracing::warn!(
+                computed = native.occupied,
+                held = row.occupied,
+                "the smaller world manifest outlasted the shrink guard; accepting it"
+            );
+        } else {
+            self.shrink_since = None;
+        }
+        if native.occupied == 0 {
+            let Some(row) = row else {
+                return Ok(report(
+                    Outcome::Empty,
+                    Some("no Genesis scene is active on this node".into()),
+                ));
+            };
+            // The table admits no manifest without an occupied parcel, and
+            // explorers would read one as an empty city.
+            let mut tx = state
+                .pool
+                .begin()
+                .await
+                .context("removing explore.world_manifest")?;
+            let removed =
+                sqlx::query("DELETE FROM explore.world_manifest WHERE id = 1 AND blob_cid = $1")
+                    .bind(&row.cid)
+                    .execute(&mut *tx)
+                    .await
+                    .context("removing explore.world_manifest")?
+                    .rows_affected();
+            ctx.check_fence(&mut tx).await?;
+            tx.commit()
+                .await
+                .context("removing explore.world_manifest")?;
+            if removed > 0 {
+                crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
+            }
+            self.shrink_since = None;
+            state.world_manifest.load(&state.pool, storage).await?;
+            if removed == 0 {
+                return Ok(report(Outcome::Overtaken, None));
+            }
+            tracing::warn!("no Genesis scene is active: the held world manifest was removed");
+            return Ok(report(Outcome::Withdrawn, None));
+        }
+        let floor = state.settings.world_manifest_min_publish_interval;
+        if let Some(row) = &row
+            && clock
+                < row
+                    .fetched_at
+                    .checked_add_signed(
+                        chrono::Duration::from_std(floor).unwrap_or(chrono::Duration::MAX),
+                    )
+                    .unwrap_or(NaiveDateTime::MAX)
+        {
+            return Ok(report(
+                Outcome::HeldBack,
+                Some(format!(
+                    "the held manifest is under {} s old",
+                    floor.as_secs()
+                )),
+            ));
+        }
+        // A transaction of the pool, not the lease's session; the fence
+        // check keeps what that session gave.
+        let (mut tx, _) = crate::storage::gc::begin_for_rows(
+            &state.pool,
+            storage,
+            &[(&native.blob, body.clone())],
+        )
+        .await
+        .context("storing the manifest blob")?;
+        // Clear any inherited HTTP validators so a rollback cannot reuse
+        // them for a different blob.
+        let stored = sqlx::query(
+            "INSERT INTO explore.world_manifest AS m
+                 (id, blob_cid, byte_size, occupied_count, roads_count, empty_count, etag, last_modified, fetched_at, checked_at)
+             VALUES (1, $1, $2, $3, $4, $5, NULL, NULL, timezone('UTC', now()), timezone('UTC', now()))
+             ON CONFLICT (id) DO UPDATE
+             SET blob_cid = EXCLUDED.blob_cid, byte_size = EXCLUDED.byte_size,
+                 occupied_count = EXCLUDED.occupied_count, roads_count = EXCLUDED.roads_count,
+                 empty_count = EXCLUDED.empty_count, etag = NULL, last_modified = NULL,
+                 fetched_at = EXCLUDED.fetched_at, checked_at = EXCLUDED.checked_at
+             WHERE m.blob_cid = $6",
+        )
+        .bind(&native.blob)
+        .bind(crate::casts::len_i64(body.len()))
+        .bind(native.occupied)
+        .bind(native.roads)
+        .bind(native.empty)
+        .bind(row.as_ref().map(|row| row.cid.as_str()))
+        .execute(&mut *tx)
+        .await
+        .context("storing explore.world_manifest")?
+        .rows_affected();
+        ctx.check_fence(&mut tx).await?;
+        tx.commit()
+            .await
+            .context("storing explore.world_manifest")?;
+        if stored > 0 {
+            crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
+        }
+        self.shrink_since = None;
+        state.world_manifest.load(&state.pool, storage).await?;
+        if stored == 0 {
+            return Ok(report(Outcome::Overtaken, None));
+        }
+        tracing::info!(
+            occupied = native.occupied,
+            roads = native.roads,
+            empty = native.empty,
+            bytes = body.len(),
+            "world-manifest.json computed"
+        );
+        Ok(report(Outcome::Published, None))
+    }
+
+    /// Records the pass on the marker when its report changed or
+    /// [`RECORD_INTERVAL`] passed since the last record, so an idle job
+    /// writes one small row a minute. A current manifest is restamped
+    /// checked with it. A failed record is bookkeeping, not a failed pass.
+    async fn record(&mut self, state: &Shared, ctx: &JobContext, report: &Report, now: Instant) {
+        let Ok(json) = serde_json::to_string(report) else {
+            return;
+        };
+        let changed = self.recorded.as_ref().is_none_or(|(_, last)| *last != json);
+        if !changed
+            && self
+                .recorded
+                .as_ref()
+                .is_some_and(|(at, _)| now.duration_since(*at) < RECORD_INTERVAL)
+        {
+            return;
+        }
+        if changed {
+            ctx.progress(format!("{MIRROR}: {json}"));
+        }
+        let stored = async {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO explore_api.mirror_passes AS p
+                     (mirror, passes, items, cursor, started_at, completed_at, last_error)
+                 VALUES ($1, 1, $2, $3, timezone('UTC', now()), timezone('UTC', now()), NULL)
+                 ON CONFLICT (mirror) DO UPDATE
+                 SET passes = p.passes + 1, items = EXCLUDED.items, cursor = EXCLUDED.cursor,
+                     started_at = EXCLUDED.started_at, completed_at = EXCLUDED.completed_at,
+                     last_error = NULL",
+            )
+            .bind(MIRROR)
+            .bind(report.native.as_ref().map_or(0, |n| i64::from(n.occupied)))
+            .bind(&json)
+            .execute(&mut *tx)
+            .await?;
+            if report.state == Outcome::Current
+                && let Some(native) = &report.native
+            {
+                sqlx::query(
+                    "UPDATE explore.world_manifest SET checked_at = timezone('UTC', now())
+                     WHERE id = 1 AND blob_cid = $1",
+                )
+                .bind(&native.blob)
+                .execute(&mut *tx)
+                .await?;
+            }
+            mirror::commit(tx, ctx).await
+        }
+        .await;
+        match stored {
+            Ok(()) => self.recorded = Some((now, json)),
+            Err(e) => {
+                self.recorded = None;
+                tracing::warn!(error = %e, "recording the world manifest pass failed");
+            }
+        }
+    }
+}
+
+/// The shrink hold of the marker's last pass, when that pass completed and is
+/// recent enough that no holder of the lease stopped computing meanwhile. One
+/// begun before `held` was published guarded an earlier manifest.
+async fn stored_hold(
+    pool: &PgPool,
+    held: &HeldRow,
+    clock: NaiveDateTime,
+    now: Instant,
+) -> anyhow::Result<Option<(Instant, NaiveDateTime)>> {
+    let cursor: Option<String> = sqlx::query_scalar(
+        "SELECT cursor FROM explore_api.mirror_passes
+         WHERE mirror = $1 AND last_error IS NULL AND completed_at >= $2",
+    )
+    .bind(MIRROR)
+    .bind(clock - RETRY_MAX)
+    .fetch_optional(pool)
+    .await
+    .context("reading the stored shrink hold")?
+    .flatten();
+    let report = recorded_report(cursor.as_deref());
+    let began: Option<NaiveDateTime> =
+        serde_json::from_value(report["heldSince"].clone()).unwrap_or_default();
+    Ok(began
+        .filter(|began| *began >= held.fetched_at)
+        .and_then(|began| {
+            let age = (clock - began).to_std().ok()?;
+            Some((now.checked_sub(age)?, began))
+        }))
+}
+
+/// A failed pass on the marker: started and not complete, with its error.
+async fn record_failure(pool: &PgPool, ctx: &JobContext, error: &str) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO explore_api.mirror_passes (mirror, started_at, last_error)
+         VALUES ($1, timezone('UTC', now()), $2)
+         ON CONFLICT (mirror) DO UPDATE
+         SET started_at = EXCLUDED.started_at, last_error = EXCLUDED.last_error",
+    )
+    .bind(MIRROR)
+    .bind(error)
+    .execute(&mut *tx)
+    .await?;
+    mirror::commit(tx, ctx).await
+}
+
+/// The last publisher report for `GET /mirrors`. An upgraded node may
+/// still hold a comparison from a previous writer until its first pass.
+pub fn recorded_report(cursor: Option<&str>) -> Value {
+    cursor
+        .and_then(|cursor| serde_json::from_str::<Value>(cursor).ok())
+        .filter(|report| report["mode"] == REPORT_MODE)
+        .unwrap_or(Value::Null)
+}
+
+/// Native publishers wake for scene changes. Failure backoff is uninterruptible by hints.
+pub async fn watch(
+    state: &Shared,
+    ctx: &JobContext,
+    signal: Option<&tokio::sync::Notify>,
+) -> anyhow::Result<()> {
+    let mut watcher = Watcher::default();
+    let mut failures = 0u32;
+    loop {
+        match watcher.tick(state, ctx, Instant::now()).await {
+            Ok(_) => failures = 0,
+            Err(e) => {
+                failures = failures.saturating_add(1);
+                tracing::warn!(error = %format!("{e:#}"), "world manifest pass failed");
+                ctx.error(format!("{MIRROR}: {e:#}"));
+            }
+        }
+        if !watcher.wait(ctx, signal, failures, Instant::now()).await {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(parcels: &[Parcel]) -> BTreeSet<Parcel> {
+        parcels.iter().copied().collect()
+    }
+
+    fn schema_roads() -> BTreeSet<Parcel> {
+        const SCHEMA: &str = include_str!(concat!(env!("DCL_ONE_ROOT"), "/schemas/10_explore.sql"));
+        let mut roads = BTreeSet::new();
+        for insert in SCHEMA
+            .split("INSERT INTO explore.road_positions (position) VALUES")
+            .skip(1)
+        {
+            let values = insert.split(';').next().unwrap();
+            for entry in values.split("('").skip(1) {
+                let parcel = parse_parcel(entry.split('\'').next().unwrap()).unwrap();
+                assert!(roads.insert(parcel), "{parcel:?} is seeded twice");
+            }
+        }
+        roads
+    }
+
+    /// `RoadCoordinates.json` at `decentraland/places` `2269acb`, its 9,434
+    /// entries sorted by `x` then `y` and hashed as `universe::digest` does.
+    const PLACES_ROADS_DIGEST: &str =
+        "96353b484809a1528da8105f8b17f65bb4867245fa95f674cec569fe4158eca5";
+
+    #[test]
+    fn the_seeded_roads_are_the_places_servers_list_and_lie_inside_the_city() {
+        let roads = schema_roads();
+        assert_eq!(roads.len(), 9_434);
+        assert_eq!(universe::digest(roads.iter().copied()), PLACES_ROADS_DIGEST);
+        assert!(roads.iter().all(|&road| universe::contains(road)));
+    }
+
+    #[test]
+    fn empty_is_the_city_less_the_roads_and_the_occupied_parcels() {
+        let roads = schema_roads();
+        let road = *roads.first().unwrap();
+        let plain = universe::parcels().find(|p| !roads.contains(p)).unwrap();
+        let outside = (500, 500);
+        assert!(!universe::contains(outside));
+        let sets = Sets::compose(set(&[road, plain, outside]), roads.clone());
+
+        assert_eq!(
+            sets.occupied,
+            set(&[road, plain, outside]),
+            "a road scene stays occupied and a parcel outside the city is not dropped"
+        );
+        assert_eq!(
+            sets.roads, roads,
+            "roads are not made disjoint from occupied"
+        );
+        assert!(!sets.empty.contains(&road) && !sets.empty.contains(&plain));
+        assert_eq!(
+            sets.empty.len(),
+            universe::PARCELS - roads.len() - 1,
+            "the road scene's parcel is removed once and the outside parcel never was there"
+        );
+        assert!(sets.empty.iter().all(|&p| universe::contains(p)));
+        assert_eq!(
+            sets.counts(),
+            Counts {
+                occupied: 3,
+                roads: 9_434,
+                empty: 83_163
+            }
+        );
+    }
+
+    #[test]
+    fn equal_sets_give_equal_bytes_in_the_places_servers_shape() {
+        let roads = set(&[(2, 0), (-1, 5)]);
+        let a = Sets::compose(set(&[(10, -3), (-2, 7), (2, 0)]), roads.clone());
+        let b = Sets::compose([(2, 0), (-2, 7), (10, -3)].into_iter().collect(), roads);
+        assert_eq!(a.body(), b.body());
+
+        let body = a.body();
+        let text = std::str::from_utf8(&body).unwrap();
+        assert!(
+            text.starts_with(
+                r#"{"roads":["-1,5","2,0"],"occupied":["-2,7","2,0","10,-3"],"empty":["-150,-150","#
+            ),
+            "{}",
+            &text[..120]
+        );
+        let doc: Value = serde_json::from_slice(&body).unwrap();
+        for (key, parcels) in [
+            ("roads", a.roads),
+            ("occupied", a.occupied),
+            ("empty", a.empty),
+        ] {
+            let list = doc[key].as_array().unwrap();
+            assert_eq!(list.len(), parcels.len());
+            for (entry, (x, y)) in list.iter().zip(parcels) {
+                assert_eq!(entry, &format!("{x},{y}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_is_the_marker_cursor_and_reads_back() {
+        let report = Report {
+            mode: REPORT_MODE,
+            state: Outcome::Current,
+            detail: None,
+            native: Some(Computed {
+                blob: "bafy-native".into(),
+                occupied: 3,
+                roads: 2,
+                empty: 1,
+            }),
+            held_since: None,
+        };
+        let cursor = serde_json::to_string(&report).unwrap();
+        assert_eq!(
+            recorded_report(Some(&cursor)),
+            serde_json::json!({
+                "mode": "serve", "state": "current",
+                "native": {"blob": "bafy-native", "occupied": 3, "roads": 2, "empty": 1}
+            })
+        );
+        assert_eq!(recorded_report(None), Value::Null);
+        assert_eq!(recorded_report(Some("not a report")), Value::Null);
+        assert_eq!(
+            recorded_report(Some(r#"{"mode":"compare","state":"compared"}"#)),
+            Value::Null
+        );
+    }
+}

@@ -7,7 +7,11 @@ import {
   definitionToBase64,
   getPreviewZoom,
   itemToDefinition,
+  isDraftModelFailure,
+  isModelFailure,
   retryWhilePreviewReloads,
+  toEmoteWithBlobs,
+  toWearableWithBlobs,
   type UnsavedFiles
 } from './preview'
 import { ItemType, type Item } from './items'
@@ -19,8 +23,8 @@ const wearable: Item = {
   description: 'A hat',
   thumbnail: 'thumbnail.png',
   owner: '0xabc',
-  isPublished: false,
-  isApproved: false,
+  isPublished: true,
+  isApproved: true,
   inCatalyst: false,
   type: ItemType.WEARABLE,
   data: {
@@ -56,12 +60,29 @@ const avatar: AvatarAttributes = {
   hasOutfit: true
 }
 
+describe('toEmoteWithBlobs', () => {
+  it('plays the emote once unless asked to loop it', () => {
+    const contents = { 'dance.glb': new Blob(['glb']) }
+    expect(toEmoteWithBlobs(contents).emoteDataADR74.loop).toBe(false)
+    expect(toEmoteWithBlobs(contents, 'draft', { loop: true }).emoteDataADR74.loop).toBe(true)
+    expect(toEmoteWithBlobs(contents, 'draft', { loop: true }).id).toBe('draft')
+  })
+})
+
+describe('toWearableWithBlobs', () => {
+  it('tells the renderer whether the item draws its vertex colours, off unless asked', () => {
+    const contents = { 'hat.glb': new Blob(['glb']) }
+    expect(toWearableWithBlobs(contents).data).toMatchObject({ useVertexColor: false })
+    expect(toWearableWithBlobs(contents, 'draft', { useVertexColor: true }).data).toMatchObject({ useVertexColor: true })
+  })
+})
+
 describe('itemToDefinition', () => {
   it('resolves every content path to its storage url and keeps the item id', () => {
     const definition = itemToDefinition(wearable)
     expect(definition.id).toBe('w1')
     expect('data' in definition && definition.data.representations[0].contents).toEqual([
-      { key: 'male/hat.glb', url: 'https://builder-api.decentraland.zone/v1/storage/contents/bafyglb' }
+      { key: 'male/hat.glb', url: 'http://localhost:3000/builder-api/v1/storage/contents/bafyglb' }
     ])
     expect('data' in definition && definition.data.hides).toEqual(['hair'])
   })
@@ -74,6 +95,24 @@ describe('itemToDefinition', () => {
   it('encodes definitions the way the preview url expects', () => {
     const definition = itemToDefinition(wearable)
     expect(JSON.parse(atob(definitionToBase64(definition)))).toEqual(definition)
+  })
+})
+
+describe('an item with changes never sent to review', () => {
+  const source = (unsentChanges: Item['unsentChanges']) => ({
+    kind: 'items' as const,
+    items: [{ ...wearable, unsentChanges }]
+  })
+
+  it('never goes by URL while the changes are what shows', () => {
+    expect(buildPreviewOptions(source('visible'), avatar, PreviewEmote.IDLE).base64s).toEqual([])
+    const drafts = { w1: { 'male/hat.glb': new Blob(['glb']) } }
+    const male = { ...avatar, bodyShape: BodyShape.MALE }
+    expect(buildPreviewOptions({ ...source('visible'), drafts }, male, PreviewEmote.IDLE).blobs).toHaveLength(1)
+  })
+
+  it('goes by URL as its approved version', () => {
+    expect(buildPreviewOptions(source('approved'), avatar, PreviewEmote.IDLE).base64s).toHaveLength(1)
   })
 })
 
@@ -222,5 +261,96 @@ describe('retryWhilePreviewReloads', () => {
     await expect(retryWhilePreviewReloads(query, { delayMs: 5, maxWaitMs: 20 })).rejects.toThrow(
       'The preview is reloading'
     )
+  })
+})
+
+describe('isDraftModelFailure', () => {
+  it("is true for the Bevy page's error about the draft's own wearable or emote model", () => {
+    expect(
+      isDraftModelFailure(
+        new Error("the requested item's model could not be loaded: urn:decentraland:off-chain:base-avatars:preview-3f2a-B1"),
+        '3f2a-b1'
+      )
+    ).toBe(true)
+    expect(
+      isDraftModelFailure(
+        new Error("the requested emote's model could not be loaded: urn:decentraland:off-chain:base-emotes:preview-draft_1"),
+        'draft_1'
+      )
+    ).toBe(true)
+  })
+
+  it("is false for another draft's model, a failed profile lookup and errors without a message", () => {
+    const other = new Error("the requested item's model could not be loaded: urn:decentraland:off-chain:base-avatars:preview-draft-1")
+    expect(isDraftModelFailure(other, 'draft-2')).toBe(false)
+    expect(isDraftModelFailure(other, 'draft')).toBe(false)
+    expect(isDraftModelFailure(new Error('profile default17: 503 Service Unavailable'), 'draft-1')).toBe(false)
+    expect(isDraftModelFailure(new Error(), 'draft-1')).toBe(false)
+    expect(isDraftModelFailure(undefined, 'draft-1')).toBe(false)
+  })
+
+  it("tells any item's failed model from other errors", () => {
+    expect(
+      isModelFailure(new Error("the requested item's model could not be loaded: urn:decentraland:off-chain:base-avatars:preview-x"))
+    ).toBe(true)
+    expect(isModelFailure(new Error('profile default17: 503 Service Unavailable'))).toBe(false)
+  })
+})
+
+describe('buildPreviewOptions with a draft the node keeps private', () => {
+  const draft: Item = { ...wearable, id: 'd1', isPublished: false, isApproved: false }
+  const blobs = { 'male/hat.glb': new Blob(['hat']) }
+  const storageUrl = '/storage/contents/bafyglb'
+  const male = { ...avatar, bodyShape: BodyShape.MALE }
+
+  it('leaves the draft out until its files are read, as the preview would fetch its URLs unsigned', () => {
+    const options = buildPreviewOptions({ kind: 'items', items: [draft, emote] }, avatar, PreviewEmote.IDLE)
+    expect(options.base64s).toEqual([definitionToBase64(itemToDefinition(emote))])
+    expect(options.blob).toBeUndefined()
+  })
+
+  it('sends the draft as blobs once its files are read, with no URL to its stored files', () => {
+    const options = buildPreviewOptions(
+      { kind: 'items', items: [draft], unsaved: { itemId: draft.id, blobs } },
+      male,
+      PreviewEmote.IDLE
+    )
+    expect(options.base64s).toEqual([])
+    expect((options.blob as WearableWithBlobs).data.representations[0].contents).toEqual([
+      { key: 'male/hat.glb', blob: blobs['male/hat.glb'] }
+    ])
+    const decoded = (options.base64s ?? []).map(base64 => atob(base64))
+    expect([JSON.stringify(options), ...decoded].some(text => text.includes(storageUrl))).toBe(false)
+  })
+
+  it('sends the other worn drafts as `blobs`, keeping the edited one as `blob`', () => {
+    const other: Item = { ...draft, id: 'd2' }
+    const options = buildPreviewOptions(
+      { kind: 'items', items: [draft, other], unsaved: { itemId: draft.id, blobs }, drafts: { [other.id]: blobs } },
+      male,
+      PreviewEmote.IDLE
+    )
+    expect(options.blob?.id).toMatch(/^d1:/)
+    expect(options.blobs?.map(item => item.id.split(':')[0])).toEqual(['d2'])
+    expect(options.base64s).toEqual([])
+  })
+
+  it('sends a private emote draft as blobs too', () => {
+    const emoteDraft: Item = { ...emote, id: 'e1', isPublished: false, isApproved: false }
+    const files = Object.fromEntries(
+      emoteDraft.data.representations.flatMap(representation => representation.contents).map(path => [path, new Blob([path])])
+    )
+    const options = buildPreviewOptions(
+      { kind: 'items', items: [emoteDraft], unsaved: { itemId: emoteDraft.id, blobs: files } },
+      avatar,
+      PreviewEmote.IDLE
+    )
+    expect(options.base64s).toEqual([])
+    expect(options.blob && 'emoteDataADR74' in options.blob).toBe(true)
+  })
+
+  it('keeps a published item on its storage URL', () => {
+    const options = buildPreviewOptions({ kind: 'items', items: [wearable] }, avatar, PreviewEmote.IDLE)
+    expect(atob(options.base64s![0])).toContain(storageUrl)
   })
 })

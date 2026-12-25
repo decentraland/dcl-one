@@ -218,6 +218,8 @@ pub trait RealmAssignmentLease: Send {
     fn previous_token_expires_at_unix(&self) -> Option<u64> {
         None
     }
+    /// The assignment this lease found is still current: nothing is left to commit.
+    async fn confirm(&mut self) {}
     async fn commit(self: Box<Self>, assignment: AssignmentDocument) -> Result<(), FenceError>;
 }
 
@@ -277,6 +279,15 @@ pub trait AssignmentFence: Send + Sync {
     fn selected_maintenance_urgent(&self, _wallet: &str) -> bool {
         false
     }
+    /// The wallet's desire, taken before an island occupant read.
+    fn selected_occupant_generation(&self, _wallet: &str) -> Option<u64> {
+        None
+    }
+    /// A failed island occupant read begun at `generation`: the wallet's next maintenance pass
+    /// waits longer, unless a new desire came since.
+    fn selected_occupant_failed(&self, _wallet: &str, _generation: Option<u64>) {}
+    /// A completed island occupant read: maintenance returns to its usual pace.
+    fn selected_occupant_read(&self, _wallet: &str) {}
     fn observe_selected_hint(
         &self,
         _wallet: &str,
@@ -354,6 +365,7 @@ pub struct PgAssignmentFence {
 }
 
 pub const FENCE_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+const RELEASE_BATCH: usize = 1_000;
 
 fn validate_audience(audience: &str) -> Result<(), FenceError> {
     if audience.is_empty() || audience.len() > 256 {
@@ -618,6 +630,7 @@ impl AssignmentFence for PgAssignmentFence {
                     }
                     let desired = slot.desired.lock();
                     let healthy = state.attempt.is_none()
+                        && !state.unsettled
                         && state
                             .owned
                             .as_ref()
@@ -670,6 +683,33 @@ impl AssignmentFence for PgAssignmentFence {
         slot.state.try_lock().map_or(true, |state| {
             state.owned.is_some() || state.attempt.is_some()
         })
+    }
+    fn selected_occupant_generation(&self, wallet: &str) -> Option<u64> {
+        let slot = self.selected.lock().get(wallet).cloned()?;
+        let generation = slot.desired.lock().generation;
+        Some(generation)
+    }
+    fn selected_occupant_failed(&self, wallet: &str, generation: Option<u64>) {
+        let Some(slot) = self.selected.lock().get(wallet).cloned() else {
+            return;
+        };
+        // `retry_at` before `desired`, as the reconciliation batch takes them.
+        let mut retry_at = slot.retry_at.lock();
+        if generation != Some(slot.desired.lock().generation) {
+            return;
+        }
+        let failures = slot
+            .occupant_failures
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        let wait = occupant_backoff(failures);
+        *retry_at = (*retry_at).max(tokio::time::Instant::now() + wait);
+    }
+    fn selected_occupant_read(&self, wallet: &str) {
+        if let Some(slot) = self.selected.lock().get(wallet) {
+            slot.occupant_failures
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     fn observe_selected_hint(
         &self,
@@ -867,8 +907,16 @@ impl SelectedDesire {
         };
     }
 }
+/// 10 s, 20 s, then 30 s: well under the realm row's 90 s lapse.
+fn occupant_backoff(failures: u32) -> Duration {
+    Duration::from_secs(5)
+        .saturating_mul(1 << failures.min(3))
+        .min(Duration::from_secs(30))
+}
 struct SelectedWallet {
     owned_first: std::sync::atomic::AtomicBool,
+    /// Consecutive failed island occupant reads, for [`occupant_backoff`].
+    occupant_failures: std::sync::atomic::AtomicU32,
     retry_at: parking_lot::Mutex<tokio::time::Instant>,
     desired: parking_lot::Mutex<SelectedDesire>,
     state: tokio::sync::Mutex<SelectedBinding>,
@@ -903,6 +951,9 @@ impl SelectedRetirementTarget {
 #[derive(Default)]
 struct SelectedBinding {
     renewed_at: Option<tokio::time::Instant>,
+    /// The row was leased and its assignment is neither committed nor confirmed yet:
+    /// maintenance stays due, so work that stopped in between is retried.
+    unsettled: bool,
     allocator_below: Option<i64>,
     key: Option<SelectedKey>,
     owned: Option<RealmRow>,
@@ -970,6 +1021,8 @@ impl PgAssignmentFence {
                 let changed = generation != desired.generation;
                 drop(desired);
                 if changed {
+                    slot.occupant_failures
+                        .store(0, std::sync::atomic::Ordering::Relaxed);
                     *slot.retry_at.lock() = tokio::time::Instant::now();
                 }
             }
@@ -1013,6 +1066,7 @@ impl PgAssignmentFence {
         }
         let slot = std::sync::Arc::new(SelectedWallet {
             owned_first: std::sync::atomic::AtomicBool::new(false),
+            occupant_failures: std::sync::atomic::AtomicU32::new(0),
             retry_at: parking_lot::Mutex::new(tokio::time::Instant::now()),
             desired: parking_lot::Mutex::new(SelectedDesire {
                 session: session.into(),
@@ -1085,6 +1139,8 @@ impl PgAssignmentFence {
         if let Some(attempt) = slot.attempt.take() {
             if current.is_some_and(|row| row.same_fact(&attempt.after)) {
                 slot.owned = Some(attempt.after.compact());
+                // As after a commit that answered: its assignment is still to be written.
+                slot.unsettled = true;
                 if let Some(key) = attempt.key {
                     slot.key = Some(key);
                 }
@@ -1261,6 +1317,8 @@ impl PgAssignmentFence {
         } else {
             tx.commit().await.map_err(|_| FenceError::Unavailable)?;
         }
+        // Also without a renewal: this lease may have to mint again.
+        slot.unsettled = true;
         let owned = slot.owned.clone().ok_or(FenceError::Conflict)?;
         drop(slot);
         let mut lease = self.lock(&snapshot.wallet, &snapshot.session).await?;
@@ -1304,6 +1362,92 @@ impl PgAssignmentFence {
             slot.key = None;
         }
         Ok(())
+    }
+
+    /// Lapses the realm rows this process still owns, so the next connector claims them at once
+    /// instead of 90 s after their last renewal. Call it once the subscriber has stopped, while
+    /// `lease` is held. A row that changed, that another transaction holds or whose last write is
+    /// unresolved is left to lapse on its own, as is the rest after [`FENCE_CALL_TIMEOUT`].
+    pub async fn release_owned(&self, lease: &crate::jobs::Fence) -> Result<u64, FenceError> {
+        let mut owned: Vec<(String, RealmRow)> = self
+            .retired
+            .lock()
+            .iter()
+            .map(|(wallet, row)| (wallet.clone(), row.clone()))
+            .collect();
+        for (wallet, slot) in self.selected.lock().iter() {
+            let Ok(mut state) = slot.state.try_lock() else {
+                continue;
+            };
+            // A later term here must read the row again before it trusts these facts.
+            state.renewed_at = None;
+            if state.attempt.is_none()
+                && let Some(row) = &state.owned
+            {
+                owned.push((wallet.clone(), row.clone()));
+            }
+        }
+        let mut released = 0;
+        let outcome = tokio::time::timeout(FENCE_CALL_TIMEOUT, async {
+            for rows in owned.chunks(RELEASE_BATCH) {
+                released += self.release_rows(lease, rows).await?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or(Err(FenceError::Unavailable));
+        if let Err(error) = outcome {
+            tracing::warn!(%error, owned = owned.len(), released, "realm rows left to lapse");
+            return Err(error);
+        }
+        Ok(released)
+    }
+
+    async fn release_rows(
+        &self,
+        lease: &crate::jobs::Fence,
+        rows: &[(String, RealmRow)],
+    ) -> Result<u64, FenceError> {
+        let unavailable = |_| FenceError::Unavailable;
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
+        sqlx::query("SET LOCAL statement_timeout='1500ms'")
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+        // The revision stands for the assignment: every write of one raises it.
+        let released = sqlx::query(
+            "WITH owned AS (
+                SELECT held.owner_address FROM social.archipelago_v4_assignments held
+                JOIN unnest($2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bigint[],$7::text[],$8::timestamp[])
+                    AS fact(wallet,session,epoch,revision,token,incarnation,renewed)
+                    ON held.owner_address=fact.wallet AND held.owner_session=fact.session
+                    AND held.owner_epoch=fact.epoch AND held.assignment_revision=fact.revision
+                    AND held.fencing_token=fact.token AND held.authority_incarnation=fact.incarnation
+                    AND held.updated_at=fact.renewed
+                WHERE held.deployment_audience=$1 AND held.lane_key='realm'
+                FOR UPDATE OF held SKIP LOCKED)
+             UPDATE social.archipelago_v4_assignments released SET updated_at='-infinity' FROM owned
+             WHERE released.deployment_audience=$1 AND released.owner_address=owned.owner_address
+                AND released.lane_key='realm'",
+        )
+        .bind(&self.audience)
+        .bind(rows.iter().map(|(wallet, _)| wallet.as_str()).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.session.as_str()).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.epoch).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.revision).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.token).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.incarnation.as_str()).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.renewed).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?
+        .rows_affected();
+        lease.check(&mut tx).await.map_err(|error| match error {
+            crate::jobs::FenceError::Fenced { .. } => FenceError::Conflict,
+            crate::jobs::FenceError::Database(_) => FenceError::Unavailable,
+        })?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(released)
     }
 
     async fn retire_obsolete(
@@ -1461,6 +1605,8 @@ impl PgAssignmentFence {
 }
 
 struct PgRealmLease {
+    // Read only by the unfenced test store.
+    #[cfg(any(test, feature = "test-support"))]
     generation_required: bool,
     selected: Option<SelectedLease>,
     read_only: bool,
@@ -1563,6 +1709,7 @@ impl PgAssignmentFence {
             .filter(PulseAdmissionStamp::valid);
         tx.commit().await.map_err(|_| FenceError::Unavailable)?;
         Ok(Box::new(PgRealmLease {
+            #[cfg(any(test, feature = "test-support"))]
             generation_required: self.generation_required,
             selected: None,
             read_only: false,
@@ -1681,9 +1828,9 @@ impl PgAssignmentFence {
             lane,
             authority_incarnation,
             owner_session,
-            owner_epoch: owner_epoch as u64,
-            assignment_revision: assignment_revision as u64,
-            fencing_token: fencing_token as u64,
+            owner_epoch: crate::casts::non_negative(owner_epoch),
+            assignment_revision: crate::casts::non_negative(assignment_revision),
+            fencing_token: crate::casts::non_negative(fencing_token),
             island_id,
         })
     }
@@ -1702,9 +1849,9 @@ impl RealmAssignmentLease for PgRealmLease {
             audience: self.audience.clone(),
             lane: REALM_LANE.to_string(),
             owner_session: self.session.clone(),
-            owner_epoch: self.owner_epoch as u64,
-            assignment_revision: (self.assignment_revision + 1) as u64,
-            fencing_token: self.fencing_token as u64,
+            owner_epoch: crate::casts::non_negative(self.owner_epoch),
+            assignment_revision: crate::casts::non_negative(self.assignment_revision + 1),
+            fencing_token: crate::casts::non_negative(self.fencing_token),
         }
     }
 
@@ -1714,6 +1861,20 @@ impl RealmAssignmentLease for PgRealmLease {
 
     fn previous_token_expires_at_unix(&self) -> Option<u64> {
         self.previous_token_expires_at_unix
+    }
+
+    async fn confirm(&mut self) {
+        let Some(selected) = &self.selected else {
+            return;
+        };
+        let mut slot = selected.slot.state.lock().await;
+        if slot
+            .owned
+            .as_ref()
+            .is_some_and(|row| row.same_fact(&selected.row))
+        {
+            slot.unsettled = false;
+        }
     }
 
     async fn commit(self: Box<Self>, assignment: AssignmentDocument) -> Result<(), FenceError> {
@@ -1867,6 +2028,7 @@ impl PgRealmLease {
             && let Some(attempt) = slot.attempt.take()
         {
             slot.owned = Some(attempt.after.compact());
+            slot.unsettled = false;
         }
         Ok(())
     }
@@ -1993,6 +2155,107 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn failed_occupant_reads_slow_a_wallet_to_a_bounded_pace() {
+        use crate::protocol::pulse::decentraland::pulse::PeerClusterChange;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
+            .unwrap();
+        let fence =
+            PgAssignmentFence::unfenced_test_with_limit(pool, "backoff-test".into(), 2).unwrap();
+        let wallet = "0x1111111111111111111111111111111111111111";
+        let hint = PeerClusterChange {
+            session: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            source_incarnation: "pulse".into(),
+            assignment_version: 1,
+            ..Default::default()
+        };
+        let due = vec![(wallet.to_owned(), hint.session.clone())];
+        fence.observe_selected_hint(wallet, &hint);
+        // An owned row this process has not renewed yet, as after a restart.
+        {
+            let slot = fence.selected.lock().get(wallet).unwrap().clone();
+            let mut state = slot.state.lock().await;
+            state.key = Some(SelectedKey {
+                session: hint.session.clone(),
+                source: "pulse".into(),
+                version: 1,
+                origin: 1,
+                identity: 1,
+            });
+            state.owned = Some(RealmRow {
+                session: hint.session.clone(),
+                epoch: 1,
+                revision: 1,
+                token: 1,
+                incarnation: "gatekeeper".into(),
+                assignment: None,
+                assignment_hash: None,
+                renewed: Some(chrono::Utc::now().naive_utc()),
+                lapsed: false,
+                renewal_due: false,
+            });
+        }
+        assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
+        let generation = fence.selected_occupant_generation(wallet);
+        for wait in [10, 20, 30, 30] {
+            fence.selected_occupant_failed(wallet, generation);
+            tokio::time::advance(Duration::from_secs(wait - 1)).await;
+            assert!(
+                fence
+                    .selected_reconciliation_batch(128, 128)
+                    .await
+                    .is_empty(),
+                "{wait}"
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
+        }
+        fence.selected_occupant_read(wallet);
+        fence.selected_occupant_failed(wallet, generation);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            due,
+            "a completed read restarts the pace"
+        );
+        fence.selected_occupant_failed(wallet, generation);
+        fence.observe_selected_hint(
+            wallet,
+            &PeerClusterChange {
+                assignment_version: 2,
+                ..hint.clone()
+            },
+        );
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            due,
+            "a new desire is due at once"
+        );
+        assert_eq!(
+            fence.selected.lock()[wallet]
+                .occupant_failures
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        // A read begun before the new desire fails late: the usual 5 s pace, no backoff.
+        fence.selected_occupant_failed(wallet, generation);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            due,
+            "a late failure from an older desire"
+        );
+        assert_eq!(
+            fence.selected.lock()[wallet]
+                .occupant_failures
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn healthy_owned_replay_waits_for_renewal_but_a_new_desire_is_due_immediately() {
         use crate::protocol::pulse::decentraland::pulse::PeerClusterChange;
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -2045,7 +2308,32 @@ mod tests {
                 .await
                 .is_empty()
         );
-        tokio::time::advance(Duration::from_secs(1)).await;
+        slot.state.lock().await.unsettled = true;
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            vec![(wallet.into(), hint.session.clone())],
+            "a renewed row without its assignment is due"
+        );
+        {
+            let mut state = slot.state.lock().await;
+            state.unsettled = false;
+            let mut moved = state.owned.clone().unwrap();
+            moved.revision += 1;
+            state.attempt = Some(RealmAttempt {
+                before: state.owned.clone(),
+                after: moved.clone(),
+                key: None,
+                _credit: fence.mutation_credit().unwrap(),
+            });
+            PgAssignmentFence::reconcile_attempt(&mut state, Some(&moved));
+            assert!(state.owned.as_ref().unwrap().same_fact(&moved));
+            assert!(
+                state.unsettled,
+                "so is one whose commit was found to have landed"
+            );
+        }
+        slot.state.lock().await.unsettled = false;
+        tokio::time::advance(Duration::from_secs(5)).await;
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())]

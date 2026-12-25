@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { ChevronLeftIcon } from '../../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { config } from '@/data/lib/creators/config'
+import { siteUrl } from '@/data/lib/catalyst/bases'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useManaBalance } from '../../../../hooks/useBalances'
 import type { Session } from '@/data/lib/creators/auth'
@@ -181,10 +182,10 @@ export function LinkedPaymentStep({
                 <h4 className={styles.lead}>{t('publish_collection_modal.payment_step.payment_method')}</h4>
                 <PaymentMethodCard
                   method="mana"
-                  price={formatMana(fee.manaWei)}
-                  balance={formatMana(balance)}
+                  price={formatMana(fee.manaWei, intl.locale)}
+                  balance={formatMana(balance, intl.locale)}
                   hasEnough={hasEnough}
-                  getMoreUrl={config.get('ACCOUNT_URL')}
+                  getMoreUrl={siteUrl('/account')}
                   selected
                   showCheckbox={false}
                   compactBuy={false}

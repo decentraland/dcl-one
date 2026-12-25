@@ -1,12 +1,6 @@
 //! DAPPS decisions from the shared flags mirror. Source: social-service-ea
 //! b6b2cef, adapters/feature-flags.ts and @dcl/features-component 1.0.2.
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
-
-use crate::jobs::{Jobs, PeriodicCfg};
+use std::collections::{HashMap, HashSet};
 
 pub const AI_COMPLIANCE: &str = "communities_ai_compliance";
 pub const DEV_AI_COMPLIANCE: &str = "dev_communities_ai_compliance";
@@ -14,7 +8,6 @@ pub const GLOBAL_MODERATORS: &str = "communities_global_moderators";
 pub const REFERRAL_REGISTRATION_DISABLED: &str = "referral_registration_disabled";
 /// The explorer flag whose `wallets` variant names the official wallets.
 pub const OFFICIAL_WALLETS: &str = "explorer-alfa-official-wallets";
-
 /// The official wallets in an explorer flags document, lowercased: while the flag is on, its
 /// variant named `wallets` with a `csv` payload, of which only the first line counts (as the
 /// Explorer clients read it). Anything else names none.
@@ -44,26 +37,11 @@ pub fn official_wallets_in(doc: &serde_json::Value) -> HashSet<String> {
         .collect()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Settings {
     pub base_url: String,
-    pub audience: String,
-    pub interval: Duration,
-    pub timeout: Duration,
     /// The SDK treats a nonempty override as enabled only for literal `1`.
     pub overrides: HashMap<String, String>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            base_url: String::new(),
-            audience: "https://social-service-ea.decentraland.zone".into(),
-            interval: Duration::from_secs(240),
-            timeout: Duration::from_secs(10),
-            overrides: HashMap::new(),
-        }
-    }
 }
 
 impl super::State {
@@ -89,64 +67,34 @@ impl super::State {
         self.flags.enabled("dapps", feature)
     }
 
+    /// This process's snapshot from the stored document and this node's
+    /// overrides, and the refresh gauge. A
+    /// failed read keeps the held snapshot.
     pub async fn load_flags(&self) -> sqlx::Result<()> {
-        crate::explore::api::feature_flags::reload(&self.flags, &self.pool, "dapps").await
-    }
-
-    /// Whether a flags service is configured (`FF_URL`): the refresh job and every
-    /// reader of this snapshot that falls back to local settings key on it.
-    pub fn flags_configured(&self) -> bool {
-        !self.settings.features.base_url.is_empty()
-    }
-
-    /// One refresh. On success it sets `social_dapps_flags_last_refresh_timestamp_seconds`;
-    /// a failure keeps the held document, so that gauge shows how stale it is. The gauge
-    /// exists only after this process's first successful refresh: a staleness alert must
-    /// also fire while it is absent.
-    pub async fn refresh_flags(&self, api: &crate::explore::api::Shared) -> anyhow::Result<()> {
         if !self.flags_configured() {
+            // Shop and Credits can populate dapps even if Social never opted in.
+            // Preserve explicit local switches without importing remote variants.
+            let doc = crate::shared::feature_flags::with_local_overrides(
+                &self.pool,
+                "dapps",
+                serde_json::json!({"flags": {}, "variants": {}}),
+            )
+            .await?;
+            self.flags.replace_sourced(doc, false);
             return Ok(());
         }
-        let settings = &self.settings.features;
-        let timeout = if settings.timeout.is_zero() {
-            Duration::from_secs(10)
-        } else {
-            settings.timeout
-        };
-        crate::explore::api::feature_flags::refresh_app(
-            api,
-            &self.flags,
-            "dapps",
-            &format!("{}/dapps.json", settings.base_url.trim_end_matches('/')),
-            &settings.audience,
-            timeout,
-        )
-        .await?;
-        dcl_metrics::gauge!("social_dapps_flags_last_refresh_timestamp_seconds")
-            .set(chrono::Utc::now().timestamp() as f64);
+        if let Some(at) =
+            crate::explore::api::feature_flags::reload_observed(&self.flags, &self.pool, "dapps")
+                .await?
+        {
+            dcl_metrics::gauge!("social_dapps_flags_last_refresh_timestamp_seconds").set(at);
+        }
         Ok(())
     }
 
-    /// Every process refreshes its own snapshot. The four booleans and the
-    /// moderator variant always come from the same successfully stored document.
-    pub fn spawn_flags_job(self: &Arc<Self>, jobs: &Jobs, api: crate::explore::api::Shared) {
-        if !self.flags_configured() {
-            return;
-        }
-        let state = self.clone();
-        let interval = if state.settings.features.interval.is_zero() {
-            Duration::from_secs(240)
-        } else {
-            state.settings.features.interval
-        };
-        jobs.spawn_periodic(
-            "social-dapps-flags",
-            PeriodicCfg::every(interval).after_first_interval(),
-            move |_ctx| {
-                let (state, api) = (state.clone(), api.clone());
-                async move { state.refresh_flags(&api).await }
-            },
-        );
+    /// Social opts into the shared remote publication only through `FF_URL`.
+    pub fn flags_configured(&self) -> bool {
+        !self.settings.features.base_url.trim().is_empty()
     }
 }
 

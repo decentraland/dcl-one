@@ -3,8 +3,8 @@
 //! Polygon collection transfer that is neither a mint, a burn nor part of a
 //! sale tells its receiver. The source is the `nft` index's `transfer` rows
 //! on `matic`; a sale is a legacy `OrderSuccessful` (`nft_event`) or an
-//! off-chain `Traded` naming the token (`trade_event`) in the same block, a
-//! hop through the ERC721Bid contract, or a leg through a broker escrow.
+//! off-chain `Traded` naming the token (`trade_event`) in the same block,
+//! or a hop through the ERC721Bid contract.
 //! The log keeps no tx hash, so the same-block match stands in for the old
 //! same-transaction one: a sale's Transfer and its event share a block.
 //! Reads stop at the lower published block of the two indexes, read by
@@ -28,7 +28,7 @@ use super::notice_cursor;
 use crate::evm::contracts_addrs::DclContracts;
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{NewNotification, queue_shop_notifications};
 
 pub const KIND: &str = "transfer_received";
 const PRODUCER: &str = notice_cursor::TRANSFER_RECEIVED;
@@ -81,68 +81,53 @@ fn metadata(row: &TransferRow, chain_id: i64) -> Value {
     Value::Object(m)
 }
 
-/// The addresses whose transfers are a sale's legs: the ERC721Bid contract
-/// and every broker escrow.
-async fn sale_hops(pool: &PgPool, chain_id: i64) -> sqlx::Result<Vec<String>> {
-    let mut hops: Vec<String> = sqlx::query_scalar(
-        "SELECT lower(escrow_address) FROM shop.broker_purchases \
-         UNION SELECT lower(escrow_address) FROM shop.escrow_actions WHERE escrow_address IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await?;
-    if let Some(c) = u64::try_from(chain_id)
+/// The addresses whose transfers are a sale's legs: the ERC721Bid contract.
+fn sale_hops(chain_id: i64) -> Vec<String> {
+    u64::try_from(chain_id)
         .ok()
         .and_then(DclContracts::for_chain)
-    {
-        hops.push(format!("{:#x}", c.bid_v2));
-    }
-    Ok(hops)
+        .map(|c| format!("{:#x}", c.bid_v2))
+        .into_iter()
+        .collect()
 }
 
 /// One pass over the published transfers after the cursor, a page at a time.
 pub async fn run_once(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
-    if let Some(why) = start(pool, chain_id).await? {
-        return Ok(Pass::Waiting(why));
+    if let Some(pass) = start(pool, chain_id).await? {
+        return Ok(pass);
     }
     pages(pool, chain_id).await
 }
 
 /// Why the pass reads nothing, or `None` once both indexes are ready, and
 /// the first seed at the newest published transfer. Each page reads its own
-/// bound ([`rows_sql`]); these checks only report and seed.
-async fn start(pool: &PgPool, chain_id: i64) -> anyhow::Result<Option<&'static str>> {
+/// bound ([`rows_sql`]); a long unrelated tail can advance the cursor.
+async fn start(pool: &PgPool, chain_id: i64) -> anyhow::Result<Option<Pass>> {
     let now = Utc::now();
     // Gifts are told from sales by matching the two indexes at the same
     // heights: both must read the same chain, and the nft walk reads
-    // Polygon mainnet only.
+    // Polygon mainnet only. Recheck the registration guard here so a direct
+    // invocation cannot match gifts against sales on another chain.
     if chain_id != ChainNet::Matic.chain_id() {
-        return Ok(Some(
+        return Ok(Some(Pass::Waiting(
             "transfer notices need both indexes on Polygon mainnet; the nft index reads no other chain",
-        ));
+        )));
     }
     let Some(nft) = chain_walk::ready_cursor(pool, INDEXER_NFT, ChainNet::Matic, now).await else {
-        return Ok(Some("the matic nft index is not published"));
+        return Ok(Some(Pass::Waiting("the matic nft index is not published")));
     };
     let Some(trades) =
         chain_walk::ready_cursor_on(pool, INDEXER_TRADE_EVENTS, ChainNet::Matic, chain_id, now)
             .await
     else {
-        return Ok(Some(
+        return Ok(Some(Pass::Waiting(
             "the matic trade_events index is not published (sales cannot be told from gifts)",
-        ));
+        )));
     };
     let upto = nft.last_block.min(trades.last_block);
-    let latest: Option<(i64, i32)> = sqlx::query_as(
-        "SELECT block_number, log_index FROM shop.nft_event \
-         WHERE network = $1 AND kind = 'transfer' AND block_number <= $2 \
-         ORDER BY block_number DESC, log_index DESC LIMIT 1",
-    )
-    .bind(ChainNet::Matic.db_name())
-    .bind(upto)
-    .fetch_optional(pool)
-    .await?;
-    let (seed_block, seed_log) = latest.unwrap_or((0, -1));
-    notice_cursor::seed(pool, PRODUCER, None, seed_block, seed_log).await?;
+    if !notice_cursor::pending(pool, PRODUCER, upto).await? {
+        return Ok(Some(Pass::Emitted(0)));
+    }
     Ok(None)
 }
 
@@ -188,7 +173,7 @@ fn rows_sql() -> String {
 /// The pages after the cursor, each under its own published bound.
 async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
     let network = ChainNet::Matic.db_name();
-    let hops = sale_hops(pool, chain_id).await?;
+    let hops = sale_hops(chain_id);
     let mut emitted = 0;
     loop {
         let mut txn = pool.begin().await?;
@@ -205,7 +190,7 @@ async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
             .fetch_all(&mut *txn)
             .await?;
         let Some(last) = rows.last() else {
-            txn.rollback().await?;
+            notice_cursor::finish_empty(txn, PRODUCER, i64::MAX).await?;
             break;
         };
         let (last_block, last_log) = (last.block_number, last.log_index);
@@ -225,7 +210,8 @@ async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
                 })
             })
             .collect();
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let (added, _) = queue_shop_notifications(&mut *txn, &batch).await?;
+        emitted += added;
         notice_cursor::advance(&mut txn, PRODUCER, None, last_block, last_log).await?;
         txn.commit().await?;
         if rows.len() < crate::market::casts::page(PAGE_SIZE) {
@@ -236,6 +222,17 @@ async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
 }
 
 pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+    // A separate indexer can publish to this database. Only an incompatible
+    // chain rules out a match for the lifetime of this process.
+    if !state
+        .settings
+        .market
+        .indexes
+        .serves_mainnet(ChainNet::Matic)
+    {
+        tracing::warn!("Skipping transfer-received-notifications, which requires Polygon mainnet");
+        return;
+    }
     let pool = state.pool.clone();
     let chain_id = state.settings.market.indexes.chain_id(ChainNet::Matic);
     if !state.settings.market.indexes.nft_enabled
@@ -246,9 +243,12 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
              (MARKETPLACE_NFT_INDEX_ENABLED, MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED)"
         );
     }
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "transfer-received-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::NFT)
+            .with_wake(crate::shared::notifications::wake::TRADES)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {
@@ -273,6 +273,33 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
 pub(crate) mod tests {
     use super::*;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    #[tokio::test]
+    async fn gift_notices_require_polygon_but_allow_remote_indexers() {
+        let polygon = ChainNet::Matic;
+        for (chain, expected) in [
+            (polygon.testnet_chain_id(), false),
+            (polygon.chain_id(), true),
+        ] {
+            let mut settings = crate::market::Settings::for_tests();
+            settings.market.indexes.chain_id_matic = chain;
+            settings.market.indexes.nft_enabled = false;
+            settings.market.indexes.trade_events_enabled = false;
+            let state = Arc::new(MarketplaceState::new(
+                PgPoolOptions::new().connect_lazy_with(Default::default()),
+                crate::http::Outbound::for_tests(),
+                settings,
+            ));
+            let jobs = Jobs::new();
+            spawn(&state, &jobs);
+            let names = jobs.delivery_names();
+            if expected {
+                assert_eq!(names, ["transfer-received-notifications"]);
+            } else {
+                assert!(names.is_empty());
+            }
+        }
+    }
 
     /// A database of its own: the chain cursors and producer cursors are global.
     pub(crate) struct PrivateDb {

@@ -107,10 +107,8 @@ pub struct RawSettings {
     pub authoritative_server_address: Option<String>,
     /// `AUTHORIZED_ADDRESSES`: comma-separated wallets always authorized.
     pub authorized_addresses: String,
-    /// `STORAGE_CACHE_ENABLED` (anything but exactly `false`, unset included,
-    /// enables the process-local cache, as upstream's),
-    /// `STORAGE_CACHE_TTL_SECONDS` (60), `STORAGE_CACHE_MAX` (8000, LRU),
-    /// `STORAGE_CACHE_MAX_VALUE_BYTES` (32768).
+    /// Accepted configuration keys for rolling upgrades. Value reads always use SQL;
+    /// `STORAGE_CACHE_*` cannot enable a process-local authority cache.
     pub storage_cache_enabled: Option<String>,
     pub storage_cache_ttl_seconds: u64,
     pub storage_cache_max: u64,
@@ -252,7 +250,7 @@ impl Settings {
                 enabled: raw.storage_cache_enabled.as_deref() != Some("false"),
                 ttl_seconds: raw.storage_cache_ttl_seconds,
                 max_entries: raw.storage_cache_max,
-                max_value_bytes: raw.storage_cache_max_value_bytes as usize,
+                max_value_bytes: crate::shared::casts::to_usize(raw.storage_cache_max_value_bytes),
             },
             env_limits: NamespaceLimits {
                 max_value_size_bytes: positive(

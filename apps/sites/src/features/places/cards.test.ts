@@ -115,12 +115,22 @@ describe("when mapping a destination to a card", () => {
       card = placeCard(destination({ world: true, world_name: "party.dcl.eth", base_position: "0,0" }), DESKTOP);
     });
 
+    it("should open the World's page by its name", () => {
+      expect(card.href).toBe("/places/world/party.dcl.eth");
+    });
+
     it("should show the World's name as the location", () => {
       expect(card.coords).toBe("party.dcl.eth");
     });
 
     it("should carry the World as the realm", () => {
       expect(card.jumpHref).toContain("realm=party.dcl.eth");
+    });
+  });
+
+  describe("and the place is a World with no name on the row", () => {
+    it("should open the page by its id", () => {
+      expect(placeCard(destination({ id: "w1", world: true, world_name: null }), DESKTOP).href).toBe("/places/w1");
     });
   });
 
@@ -169,6 +179,16 @@ describe("when mapping a destination to a card", () => {
 
     beforeEach(() => {
       place = destination({ description: "Come by" });
+    });
+
+    it.each([
+      { user_count: 3, live: false, live_event_name: null },
+      { user_count: 0, live: true, live_event_name: "Encore" },
+    ])("keeps event status independent of the $user_count visitors", (fields) => {
+      const row = destination(fields);
+      expect(modalPlace(row, placeCard(row, DESKTOP), "https://example.org")).toMatchObject({
+        users: fields.user_count, live: fields.live, liveName: fields.live_event_name ?? undefined,
+      });
     });
 
     it("should give the modal an absolute share link", () => {

@@ -11,7 +11,8 @@
 //! explorer fetches
 //! `{base}/bevy/manifest/{entityId}.json` once; it maps original content CIDs to the
 //! paths of their variants, `bevy/{prefix}/{name}`, whose prefix letter is the variant's class
-//! (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB). A content file read whose
+//! (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB, `a` a one-channel Ogg Vorbis
+//! audio clip). A content file read whose
 //! original CID has a variant of a class this client takes is answered with
 //! `{base}/{variantPath}` instead and cached under a digest of that url, never under the
 //! original's hash. abgen keeps a path's bytes fixed for the life of its generation, and the
@@ -22,8 +23,8 @@
 //! glTF loader as it is served: the loader decodes each embedded image through the same host
 //! KTX2 transcoder, which unwraps BC to DDS, so its textures stay BC in memory. Anything else,
 //! at any step, reads the original. A variant that fails to decode is marked bad for the
-//! session, its cached copy dropped, and its asset (a texture or a GLB) reloaded from the
-//! original. Manifests and variants are fetched in a single attempt with short timeouts: the
+//! session, its cached copy dropped, and its asset (a texture, a GLB or an audio clip) reloaded
+//! from the original. Manifests and variants are fetched in a single attempt with short timeouts: the
 //! original is their retry. An entity's files wait for its manifest for at most
 //! [`MANIFEST_DEADLINE`] from the request, or from the base settling if that came later, then
 //! read their originals.
@@ -31,15 +32,36 @@
 //! The formats taken are the [`SUPPORTED_FORMATS`] table: a manifest variant is loaded when its
 //! `kind`/`format` pair has a row whose file types, GPU needs and decoder this client has: BC
 //! KTX2 textures and `glb` models with BC KTX2 images everywhere, and on web `glb-br` models,
-//! the original `.glb` byte for byte. A `glb` variant is fetched at its own path everywhere:
+//! the original `.glb` byte for byte, and `ogg-mono` audio clips. A `glb` variant is fetched at
+//! its own path everywhere:
 //! its Brotli copy exists only when it is smaller, and the server sends it to a browser that
 //! accepts `br`. On web a `glb-br` variant is fetched as its Brotli copy (`{path}.br`, stored
 //! with `Content-Encoding: br`) which the browser decodes. Native leaves `glb-br` to a later
-//! change (it has no Brotli decoder on its http client), loading the original model.
+//! change (it has no Brotli decoder on its http client), loading the original model. An
+//! `ogg-mono` variant is an Ogg Vorbis downmix of an `.mp3` or `.ogg` clip to one channel, which
+//! the web audio host plays anyway (it averages left and right), so on web the engine decodes
+//! half the samples; native plays both channels and reads the original. The audio loaders probe
+//! the container from the bytes, so the Ogg variant decodes at the original's path. A `.wav` or
+//! `.flac` clip reads its original: it decodes to exactly its own frames, so its loop is
+//! seamless, while an Ogg stream decodes with the encoder's padding after its last sample (the
+//! audio loader does not trim the last packet to the stream's end position), which would put a
+//! gap in the loop. A clip read by content hash (`$scene_content`) has no content path and reads
+//! the original.
 //!
 //! Preview mode, local scenes (`b64-` ids) and entities served from a loopback or file content
 //! server never ask for a manifest; in preview mode that includes the wearables and emotes, so a
 //! preview always shows the deployed files.
+//!
+//! Each deployed texture, `.glb` or (on web) audio clip an entity reads counts once under the
+//! entity's content type
+//! (scene, wearable or emote), with variants off too, with whether a variant answered its latest
+//! read: a reload or a colliders-only load of the file replaces its outcome, and a variant that
+//! fails to load leaves it counted as its original. A `glb-br` read, including a failed `glb`'s
+//! reload that falls back to its `glb-br`, is the original byte for byte and counts as a read of
+//! the original. The kind is the first one the entity's manifest was asked for as, so a scene's
+//! emote `.glb` counts as the scene; a smart wearable's scene, read as `{wearable}-sw-{shape}`,
+//! has no kind and is not counted. The session's counts are the
+//! [`VARIANT_LOAD_COUNT_DIAGNOSTICS`], measured every frame.
 //!
 //! The same base serves a scene's near-LOD descriptor, the asset pipeline's initial scene state
 //! (`{base}/LOD/lods-unity/manifests/{sceneId}_InitialSceneState.json`,
@@ -65,6 +87,7 @@ use std::{
 
 use bevy::{
     asset::{io::AssetReaderError, AssetLoadFailedEvent},
+    diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, RegisterDiagnostic},
     gltf::Gltf,
     image::CompressedImageFormats,
     prelude::*,
@@ -96,9 +119,16 @@ use crate::{
 /// image loader, which does too.
 const TEXTURE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "ktx2"];
 /// Every variant class the manifest names by a path's prefix letter, taken or not.
-const SCHEMA_FORMATS: [&str; 3] = ["ktx2-bc", "glb-br", "glb"];
+const SCHEMA_FORMATS: [&str; 4] = ["ktx2-bc", "glb-br", "glb", "ogg-mono"];
 /// Model paths a model variant stands in for: only a binary glTF, which is what it holds.
 const MODEL_EXTENSIONS: [&str; 1] = ["glb"];
+/// Audio paths an audio variant stands in for: the lossy containers, whose loaders probe the
+/// format from the bytes, so an Ogg variant decodes at either. Not `wav` or `flac`: such a clip
+/// decodes to exactly its own frames, and an Ogg copy decodes a few hundred frames longer (the
+/// encoder's padding after the last sample, which the loader does not trim), so a seamless loop
+/// would gain a gap.
+#[cfg(any(test, target_arch = "wasm32"))]
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg"];
 const RECENT_FALLBACKS: usize = 20;
 
 /// What a supported variant's bytes are handed to the loaders as.
@@ -115,6 +145,11 @@ pub enum Decoded {
     /// the original path as it is; the loader decodes each image through the host KTX2
     /// transcoder, which unwraps it to DDS (`ktx2::bc_ktx2_dds`).
     BcGlb,
+    /// An `ogg-mono` clip: Ogg Vorbis downmixed to one channel at the original's sample rate,
+    /// handed to the audio loader of the original path, which probes the container from the
+    /// bytes. Web only.
+    #[cfg(target_arch = "wasm32")]
+    MonoAudio,
 }
 
 /// A variant class this client takes: its `kind`/`format` (from the path's prefix letter), the
@@ -171,6 +206,18 @@ pub const SUPPORTED_FORMATS: &[SupportedFormat] = &[
         needs_bc: false,
         decoded: Decoded::BrotliGlb,
     },
+    // web only: the web audio host plays every clip as one channel (it averages left and right),
+    // so a one-channel copy carries the channel content that host plays, decodes half the
+    // samples and downloads smaller; native plays both channels and keeps the original
+    #[cfg(target_arch = "wasm32")]
+    SupportedFormat {
+        kind: "audio",
+        format: "ogg-mono",
+        extensions: AUDIO_EXTENSIONS,
+        without_extension: false,
+        needs_bc: false,
+        decoded: Decoded::MonoAudio,
+    },
 ];
 
 /// The row for a manifest variant's `kind`/`format`, if this client takes it.
@@ -196,6 +243,8 @@ pub fn taken_formats() -> String {
             #[cfg(target_arch = "wasm32")]
             Decoded::BrotliGlb => "Brotli, decoded by the browser",
             Decoded::BcGlb => "embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader",
+            #[cfg(target_arch = "wasm32")]
+            Decoded::MonoAudio => "one channel, for the web audio host",
         };
         match groups.iter_mut().find(|(_, group_how)| *group_how == how) {
             Some((formats, _)) => formats.push(row.format),
@@ -227,6 +276,7 @@ pub(crate) const VARIANT_FETCH: FetchPolicy = FetchPolicy {
     headers_timeout: Duration::from_secs(5),
     idle_timeout: Duration::from_secs(5),
     max_attempts: 1,
+    max_body: None,
 };
 /// Consecutive transport failures (manifest or variant) after which the service is treated as
 /// down for the rest of the session, so a dead host costs a few requests, not one per file.
@@ -263,6 +313,7 @@ impl Variant {
             b't' => ("texture", "ktx2-bc"),
             b'm' => ("model", "glb-br"),
             b'g' => ("model", "glb"),
+            b'a' => ("audio", "ogg-mono"),
             _ => return None,
         };
         Some(Variant {
@@ -513,6 +564,51 @@ struct Fallback {
     reason: String,
 }
 
+/// An entity's content type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariantEntityKind {
+    Scene,
+    Wearable,
+    Emote,
+}
+
+impl VariantEntityKind {
+    pub const ALL: [Self; 3] = [Self::Scene, Self::Wearable, Self::Emote];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Scene => "scene",
+            Self::Wearable => "wearable",
+            Self::Emote => "emote",
+        }
+    }
+}
+
+/// An entity kind's reads of files a variant could stand in for (a texture, a `.glb` or an audio
+/// clip), and how many of them a variant answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VariantLoadCounts {
+    pub load_count: u64,
+    pub variant_load_count: u64,
+}
+
+/// The session's [`VariantLoadCounts`] in [`VariantEntityKind::ALL`] order: per kind, the
+/// diagnostic of its `load_count`, then of its `variant_load_count`.
+pub const VARIANT_LOAD_COUNT_DIAGNOSTICS: [[DiagnosticPath; 2]; 3] = [
+    [
+        DiagnosticPath::const_new("BEVY_VARIANTS_SCENE_LOAD_COUNT"),
+        DiagnosticPath::const_new("BEVY_VARIANTS_SCENE_VARIANT_LOAD_COUNT"),
+    ],
+    [
+        DiagnosticPath::const_new("BEVY_VARIANTS_WEARABLE_LOAD_COUNT"),
+        DiagnosticPath::const_new("BEVY_VARIANTS_WEARABLE_VARIANT_LOAD_COUNT"),
+    ],
+    [
+        DiagnosticPath::const_new("BEVY_VARIANTS_EMOTE_LOAD_COUNT"),
+        DiagnosticPath::const_new("BEVY_VARIANTS_EMOTE_VARIANT_LOAD_COUNT"),
+    ],
+];
+
 #[derive(Default)]
 struct Session {
     disabled: Option<String>,
@@ -529,9 +625,40 @@ struct Session {
     recent: VecDeque<Fallback>,
     /// Models reloading from their original after their `glb` variant failed, and since when.
     reloading: HashMap<PathBuf, web_time::Instant>,
+    /// The kind each entity's manifest was first asked for as, kept with variants off too. Not
+    /// on `IpfsContext.entities`: a manifest can be asked for before the entity's collection is
+    /// added.
+    entity_kinds: HashMap<String, VariantEntityKind>,
+    /// The latest read of each deployed (entity, file) a variant could stand in for.
+    counted_loads: HashMap<(String, String), CountedLoad>,
+    /// `counted_loads` totalled, indexed by `VariantEntityKind as usize`.
+    loads: [VariantLoadCounts; 3],
+}
+
+/// An entity's content file as counted: its entity's kind and whether a variant answered its
+/// latest read.
+#[derive(Clone, Copy, Debug)]
+struct CountedLoad {
+    kind: VariantEntityKind,
+    from_variant: bool,
 }
 
 impl Session {
+    /// Sets the counted outcome of an entity's file, replacing its earlier one in the totals.
+    fn count_load(&mut self, entity: &str, file: &str, load: CountedLoad) {
+        if let Some(earlier) = self
+            .counted_loads
+            .insert((entity.to_owned(), file.to_owned()), load)
+        {
+            let counts = &mut self.loads[earlier.kind as usize];
+            counts.load_count -= 1;
+            counts.variant_load_count -= u64::from(earlier.from_variant);
+        }
+        let counts = &mut self.loads[load.kind as usize];
+        counts.load_count += 1;
+        counts.variant_load_count += u64::from(load.from_variant);
+    }
+
     fn fallback(&mut self, scene: &str, file: &str, format: Option<&str>, reason: String) {
         debug!("bevy variant fallback for `{file}` in {scene}: {reason}");
         self.fallbacks += 1;
@@ -739,6 +866,30 @@ impl BevyVariants {
         }
     }
 
+    fn record_kind(&self, entity: &str, kind: VariantEntityKind) {
+        let mut session = self.session.lock_ignore_poison();
+        if !session.entity_kinds.contains_key(entity) {
+            session.entity_kinds.insert(entity.to_owned(), kind);
+        }
+    }
+
+    /// Counts an entity's deployed file a variant could stand in for under the entity's kind,
+    /// with whether an optimized variant (not `glb-br`) answered this read: a file read again
+    /// counts once, with its latest outcome.
+    fn count_load(&self, entity: &str, file: &str, from_variant: bool) {
+        let mut session = self.session.lock_ignore_poison();
+        let Some(kind) = session.entity_kinds.get(entity).copied() else {
+            return;
+        };
+        session.count_load(entity, file, CountedLoad { kind, from_variant });
+    }
+
+    /// The session's load counts of every entity kind, in [`VariantEntityKind::ALL`] order.
+    pub(crate) fn load_counts(&self) -> [(VariantEntityKind, VariantLoadCounts); 3] {
+        let session = self.session.lock_ignore_poison();
+        VariantEntityKind::ALL.map(|kind| (kind, session.loads[kind as usize]))
+    }
+
     fn is_bad(&self, variant: &str) -> bool {
         self.session.lock_ignore_poison().bad.contains(variant)
     }
@@ -808,6 +959,22 @@ impl BevyVariants {
             return None;
         }
         let served = session.served.remove(path)?;
+        // the variant never rendered: the file counts as its original
+        if let Some(load) = session
+            .counted_loads
+            .get(&(served.scene.clone(), served.file.clone()))
+            .copied()
+            .filter(|load| load.from_variant)
+        {
+            session.count_load(
+                &served.scene,
+                &served.file,
+                CountedLoad {
+                    from_variant: false,
+                    ..load
+                },
+            );
+        }
         session.bad.insert(served.variant.clone());
         session.fallback(
             &served.scene,
@@ -820,10 +987,13 @@ impl BevyVariants {
 }
 
 /// What the loader reads for a variant (a BC texture's KTX2, a `glb` model or a `glb-br`
-/// model as served), and whether it came from the cache.
+/// model as served, an `ogg-mono` clip), and whether it came from the cache.
 pub(crate) struct VariantRead {
     pub(crate) bytes: Vec<u8>,
     pub(crate) cached: bool,
+    /// False for a `glb-br` variant, whose bytes are the original `.glb`: its read counts as a
+    /// read of the original.
+    pub(crate) optimized: bool,
 }
 
 fn describe_fetch_error(error: &platform::FetchError<anyhow::Error>) -> String {
@@ -896,12 +1066,11 @@ impl IpfsIo {
         ))
     }
 
-    /// abgen's one simplified mesh for a scene, its far LOD, under the variants base. Offered on
-    /// the variants base (variants on, the scene eligible) and only on a GPU with BC textures:
-    /// the mesh's atlases are BC KTX2 only. It does not depend on the variants client having
-    /// turned itself off for the session: far LODs keep to their own breaker.
-    /// Like a `glb` variant it is fetched at its own path: its Brotli copy exists only when it is
-    /// smaller, and the server sends it to a browser that accepts `br`.
+    /// abgen's one simplified mesh for a scene, its far LOD, under the variants base. Offered
+    /// while a variants base is set, for an eligible scene, and only on a GPU with BC textures:
+    /// the mesh's atlases are BC KTX2 only. Like a `glb` variant it is fetched at its own path:
+    /// its Brotli copy exists only when it is smaller, and the server sends it to a browser that
+    /// accepts `br`.
     ///
     /// Not offered again for a scene the server answered a definitive status for (404) this
     /// session. Naming a url does not spend the breaker's probe: whether its download may start
@@ -976,7 +1145,7 @@ impl IpfsIo {
 
     /// Whether a far LOD's download may start now. While far LODs are paused it is false, except
     /// once per cool-down (the probe), which a true answer spends, so call it only right before
-    /// starting a download. Independent of the variants session switch.
+    /// starting a download.
     pub fn far_lod_may_request(&self) -> bool {
         self.bevy_variants
             .far_lods
@@ -1005,9 +1174,7 @@ impl IpfsIo {
     }
 
     /// Whether no far LOD can be offered this session: variants off, a GPU known to have no BC
-    /// textures, or preview. False while the base is pending. Far LODs are not turned off with
-    /// the variants client for the session: an outage is the far LOD breaker's to handle, and it
-    /// recovers.
+    /// textures, or preview. False while the base is pending.
     pub fn far_lods_off(&self) -> bool {
         self.is_preview
             || self.bevy_variants.is_off()
@@ -1023,8 +1190,9 @@ impl IpfsIo {
     }
 
     /// Asks abgen for an entity's manifest (a scene, wearable or emote), once per session, from
-    /// the base once it has settled. A no-op when variants are off.
-    pub fn request_bevy_variants(self: &Arc<Self>, entity: &str) {
+    /// the base once it has settled. With variants off it only records the entity's kind.
+    pub fn request_bevy_variants(self: &Arc<Self>, entity: &str, kind: VariantEntityKind) {
+        self.bevy_variants.record_kind(entity, kind);
         let Some(sender) = self.bevy_variants.begin(entity) else {
             return;
         };
@@ -1085,8 +1253,32 @@ impl IpfsIo {
         }
     }
 
-    /// The variant's bytes for an entity's content file, or None to read the original.
+    /// The variant's bytes for an entity's content file, or None to read the original; a read of
+    /// a deployed file a variant could stand in for counts under the entity's kind either way.
     pub(crate) async fn read_bevy_variant(
+        self: &Arc<Self>,
+        ipfs_path: &IpfsPath,
+        path: &Path,
+    ) -> Option<VariantRead> {
+        let read = self.variant_read(ipfs_path, path).await;
+        if let (Some(entity), Some(file)) = (ipfs_path.scene_hash(), ipfs_path.content_path()) {
+            let deployed = could_have_variant(file)
+                && self
+                    .context
+                    .read()
+                    .await
+                    .entities
+                    .get(entity)
+                    .is_some_and(|entity| entity.collection.hash(file).is_some());
+            if deployed {
+                let optimized = read.as_ref().is_some_and(|read| read.optimized);
+                self.bevy_variants.count_load(entity, file, optimized);
+            }
+        }
+        read
+    }
+
+    async fn variant_read(
         self: &Arc<Self>,
         ipfs_path: &IpfsPath,
         path: &Path,
@@ -1182,6 +1374,8 @@ impl IpfsIo {
             Decoded::BcTexture | Decoded::BcGlb => format!("{base}/{}", variant.path),
             #[cfg(target_arch = "wasm32")]
             Decoded::BrotliGlb => format!("{base}/{}.br", variant.path),
+            #[cfg(target_arch = "wasm32")]
+            Decoded::MonoAudio => format!("{base}/{}", variant.path),
         };
         let key = CacheKey::Url(content_hash::url_cache_name(&url));
         let served = ServedVariant {
@@ -1264,6 +1458,13 @@ impl IpfsIo {
             // (`fall_back_from_failed_variants::<Gltf>`)
             Decoded::BcGlb => (!fetched.starts_with(b"glTF"))
                 .then(|| "invalid glb variant: not a binary glTF".to_owned()),
+            // the audio loader decodes the Vorbis stream inside the asset load; here only the
+            // Ogg capture pattern is read. A stream that does not decode fails the
+            // `AudioSource` load, which reloads the original
+            // (`fall_back_from_failed_variants::<AudioSource>`)
+            #[cfg(target_arch = "wasm32")]
+            Decoded::MonoAudio => (!is_ogg(&fetched))
+                .then(|| "invalid ogg-mono variant: not an Ogg stream".to_owned()),
         };
         if let Some(reason) = rejected {
             self.forget_variant(&served.url).await;
@@ -1272,9 +1473,14 @@ impl IpfsIo {
         }
         let bytes = Arc::try_unwrap(fetched.0).unwrap_or_else(|shared| shared.as_ref().clone());
         variants.served(path, served, from_cache);
+        #[cfg(target_arch = "wasm32")]
+        let optimized = decoded != Decoded::BrotliGlb;
+        #[cfg(not(target_arch = "wasm32"))]
+        let optimized = true;
         Some(VariantRead {
             bytes,
             cached: from_cache,
+            optimized,
         })
     }
 }
@@ -1311,12 +1517,16 @@ pub(crate) struct BevyVariantsPlugin;
 
 impl Plugin for BevyVariantsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, detect_gpu_formats);
+        for path in VARIANT_LOAD_COUNT_DIAGNOSTICS.iter().flatten() {
+            app.register_diagnostic(Diagnostic::new(path.clone()));
+        }
+        app.add_systems(Update, (detect_gpu_formats, measure_variant_load_counts));
         app.add_plugins(EndpointFlagRoutingPlugin);
         app.add_plugins(debug_panel::BevyVariantsDebugPanelPlugin);
     }
 
-    /// After the asset plugins exist: an app without images or glTFs has nothing to fall back.
+    /// After the asset plugins exist: an app without images, glTFs or audio has nothing to fall
+    /// back.
     fn finish(&self, app: &mut App) {
         if app
             .world()
@@ -1326,6 +1536,16 @@ impl Plugin for BevyVariantsPlugin {
             app.add_systems(
                 Update,
                 fall_back_from_failed_variants::<Image>
+                    .after(crate::cache_heal::drop_failed_cached_entries),
+            );
+        }
+        if app
+            .world()
+            .contains_resource::<Events<AssetLoadFailedEvent<bevy_kira_audio::AudioSource>>>()
+        {
+            app.add_systems(
+                Update,
+                fall_back_from_failed_variants::<bevy_kira_audio::AudioSource>
                     .after(crate::cache_heal::drop_failed_cached_entries),
             );
         }
@@ -1342,6 +1562,19 @@ impl Plugin for BevyVariantsPlugin {
                 ),
             );
         }
+    }
+}
+
+/// Measures the session's load counts into the [`VARIANT_LOAD_COUNT_DIAGNOSTICS`].
+fn measure_variant_load_counts(ipfs: Res<IpfsResource>, mut diagnostics: Diagnostics) {
+    for ((_, counts), [load_count_path, variant_load_count_path]) in ipfs
+        .bevy_variants
+        .load_counts()
+        .iter()
+        .zip(&VARIANT_LOAD_COUNT_DIAGNOSTICS)
+    {
+        diagnostics.add_measurement(load_count_path, || counts.load_count as f64);
+        diagnostics.add_measurement(variant_load_count_path, || counts.variant_load_count as f64);
     }
 }
 
@@ -1362,6 +1595,12 @@ fn detect_gpu_formats(
     let _ = ipfs.bevy_variants.bc.set(bc);
 }
 
+/// Whether `bytes` begin an Ogg stream (the `OggS` capture pattern).
+#[cfg(any(test, target_arch = "wasm32"))]
+fn is_ogg(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"OggS")
+}
+
 /// An asset type a variant can fail to load as, and the variant formats whose failure reloads
 /// it from the original.
 trait VariantAsset: Asset {
@@ -1370,6 +1609,10 @@ trait VariantAsset: Asset {
 
 impl VariantAsset for Image {
     const FORMATS: &'static [&'static str] = &["ktx2-bc"];
+}
+
+impl VariantAsset for bevy_kira_audio::AudioSource {
+    const FORMATS: &'static [&'static str] = &["ogg-mono"];
 }
 
 /// Only `glb`: a `glb-br` variant is the original byte for byte, so a glTF loader failure on
@@ -1384,7 +1627,8 @@ impl VariantAsset for Gltf {
 
 /// Reloads from its original each texture or `glb` model whose variant failed to load. A GLB
 /// that never loaded reloads whole; a scene's container retries it (`retry_repaired_gltfs`),
-/// and an avatar waits for it (`bevy_variant_model_reload_pending`).
+/// an avatar waits for it (`bevy_variant_model_reload_pending`), and a glTF mesh collider that
+/// failed on it is built again once it is added (`ColliderBuildFailed`).
 fn fall_back_from_failed_variants<A: VariantAsset>(
     mut failed: EventReader<AssetLoadFailedEvent<A>>,
     ipfs: Res<IpfsResource>,

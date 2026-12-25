@@ -213,7 +213,7 @@ pub struct ArchipelagoBot {
 /// Names the process's TLS provider for `wss://`: this build links more than one, and the
 /// WebSocket client asks for the process default. A provider installed before is kept.
 fn install_tls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// The URL a bot dials for an API base: `http` becomes `ws`, `https` becomes `wss`, the path is
@@ -671,7 +671,9 @@ mod tests {
         assert_eq!(parsed.claims.room, "island-7");
         assert_eq!(parsed.claims.identity, "0xabc");
         assert!(parsed.claims.can_publish && parsed.claims.can_subscribe);
-        assert!(parsed.claims.expires_at > crate::identity::now_ms() as u64 / 1000);
+        assert!(
+            parsed.claims.expires_at > u64::try_from(crate::identity::now_ms()).unwrap() / 1000
+        );
         assert!(parsed.claims.not_before.is_some());
     }
 

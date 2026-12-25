@@ -18,7 +18,9 @@
       "under_review": "Under review ({count})",
       "rejected": "Needs fixes ({count})",
       "disabled": "Paused ({count})",
-      "linked": "Linked ({count})"
+      "linked": "Linked ({count})",
+      "all_uncounted": "All",
+      "linked_uncounted": "Linked"
     },
     "view_mode": "View mode",
     "view_grid": "Grid view",
@@ -57,6 +59,10 @@
       "retry": "Try again"
     },
     "new_linked_collection": "New linked collection",
+    "linked_unavailable": {
+      "title": "Linked collections can't be loaded right now",
+      "description": "Please try again in a few minutes."
+    },
     "linked_empty": {
       "title": "Link your first NFT collection",
       "description": "Linked collections turn the tokens of an NFT contract you manage into wearables their holders can use in Decentraland.",
@@ -437,7 +443,9 @@
     "error": {
       "title": "We couldn't publish your collection",
       "description_generic": "Something went wrong while publishing your collection. Don't worry, your Credits are safe and will automatically return to your balance within 5–10 minutes.",
-      "description_insufficient_credits": "You don't have enough Credits to cover the publication fee. Get more Credits and try again.",
+      "description_credits_unavailable": "Credits can't be used for the publication fee right now. Nothing was charged — try again and pay with MANA.",
+      "description_insufficient_credits": "You don't have enough Credits to cover the publication fee. If you just tried to publish, the Credits of that attempt stay held until it expires, a few minutes from now — wait and try again, get more Credits, or pay the fee with MANA.",
+      "description_credits_expired": "The authorization for this publication expired before the transaction was sent, so nothing was charged. Try again.",
       "description_locked": "This collection is already being published. Give it a few minutes and refresh the page.",
       "description_unsynced": "The items in this collection changed while you were publishing. Close this dialog and start again.",
       "description_fee_mismatch": "The publication fee changed while you were confirming. We've refreshed it — review the new amount and try again.",
@@ -512,7 +520,9 @@
       "description_update": "Something went wrong while updating the price. Please wait a moment and try again.",
       "description_sold_out": "Every unit of this item has already been minted, so it can’t be put on sale.",
       "try_again": "Try again",
+      "close": "Close",
       "description_not_listed": "This item is no longer on sale, so there is nothing to change. Refresh the page to see its current status.",
+      "description_review_ended": "Your item is no longer on sale: the old price was removed, but the new one wasn’t listed. Close this and put the item on sale again.",
       "title_send": "We couldn’t send your items",
       "description_send": "Something went wrong while sending your items. Please try again.",
       "title_senders": "We couldn’t update the senders",
@@ -529,6 +539,14 @@
       "pending": "Removing from sale...",
       "success_title": "Your item was removed from sale",
       "success_description": "It’s no longer listed in the Decentraland Shop. You can put it on sale again whenever you want."
+    },
+    "prepare": {
+      "checking": "Checking your listing…",
+      "unread_title": "We couldn’t check this listing",
+      "unread_description": "Please try again in a moment.",
+      "changed_title": "This listing changed",
+      "changed_description": "It changed since this page loaded. Refresh to see it as it is now.",
+      "refresh": "Refresh"
     },
     "update_price": {
       "title": "Edit Price",
@@ -606,9 +624,9 @@
       "materials": "{count, plural, one {# Material} other {# Materials}}",
       "textures": "{count, plural, one {# Texture} other {# Textures}}",
       "sequences": "{count, plural, one {# sequence} other {# sequences}}",
-      "duration": "{count} seconds",
+      "duration": "{count, number} seconds",
       "frames": "{count} frames",
-      "fps": "{count} fps"
+      "fps": "{count, number} fps"
     },
     "cancel": "Cancel",
     "save": "Save",
@@ -669,6 +687,7 @@
       "missing_external_resources": "The model references files that aren't included: {fileNames}.",
       "invalid_model_file": "We couldn't load this 3D model. Check the file and try again.",
       "preview_timeout": "We couldn't render a preview of this file in time. Check the model, or try again later.",
+      "preview_unavailable": "The preview can't run on this device or browser, so this file couldn't be processed here. Try another device or browser.",
       "invalid_representation": "This file can't be used as a body shape variant of that item.",
       "representation_category_mismatch": "This file doesn't fit the item's category. Use the same kind of file as the other body shape: a 3D model, or a texture for eyes, eyebrows or mouth.",
       "multiple_videos": "The ZIP includes more than one video. Keep only the preview video.",
@@ -727,6 +746,8 @@
     "save_error": "We couldn't save the item. Please try again.",
     "save_error_locked": "The collection is being published and can't be edited right now.",
     "image_refresh_skipped": "Your rarity change was saved, but the item image couldn't be refreshed. Upload the thumbnail again to update it.",
+    "preview_error": "We couldn't load this item's files for the preview. Please reload the page to try again.",
+    "preview_unsent": "The creator is updating this item. You'll see it here once it's sent to review.",
     "sidebar": {
       "items": "Items",
       "back": "Back to collection",
@@ -951,7 +972,9 @@
       "vrm_export": "Allow VRM export",
       "vrm_export_hint": "When on, collectors can export their avatar with this wearable as a VRM file for other platforms.",
       "outline": "Outline compatible",
-      "outline_hint": "When on, the avatar outline effect is drawn around this wearable."
+      "outline_hint": "When on, the avatar outline effect is drawn around this wearable.",
+      "vertex_colors": "Vertex colors",
+      "vertex_colors_hint": "When on, the colors painted on the model's vertices tint its textures. Turn it off if the wearable looks darker here than in your 3D tool."
     },
     "danger": {
       "delete": "Delete item"
@@ -1078,33 +1101,6 @@
   "maintenance_page": {
     "title": "We'll be right back",
     "description": "Decentraland's creator tools are down for maintenance. Nothing you've made is lost — try again in a little while."
-  },
-  "not_found_page": {
-    "title": "Page not found",
-    "description": "The link may be broken or the page may have moved.",
-    "go_home": "Go back home"
-  },
-  "footer": {
-    "newsletterTitle": "Get the weekly highlights in your inbox",
-    "newsletterFrameTitle": "Newsletter signup",
-    "connect": "Connect",
-    "gettingStarted": "Getting Started",
-    "resources": "Resources",
-    "menu": "Menu",
-    "linkWhatIs": "What is Decentraland",
-    "linkDownload": "Download",
-    "linkSystemRequirements": "System Requirements",
-    "linkFaqs": "FAQs",
-    "linkContactSupport": "Contact Support",
-    "linkMarketplace": "Marketplace",
-    "linkCreatorHub": "Creator Hub",
-    "linkDocs": "Docs",
-    "linkBlog": "Blog",
-    "linkVote": "Vote",
-    "linkPrivacy": "Privacy Policy",
-    "linkTerms": "Terms of Use",
-    "linkContentPolicy": "Content Policy",
-    "linkEthics": "Code of Ethics"
   },
   "send_items_modal": {
     "discard": {
@@ -1260,225 +1256,6 @@
       "empty": "You have no draft collections yet. Create one to continue.",
       "new_collection": "New collection",
       "continue": "Continue"
-    }
-  },
-  "overview": {
-    "hero": {
-      "title_first_line": "Create your own",
-      "title_last_line": "in Decentraland",
-      "words": {
-        "wearables": "Wearables",
-        "emotes": "Emotes",
-        "worlds": "Worlds",
-        "experiences": "Experiences",
-        "scenes": "Scenes",
-        "games": "Games"
-      },
-      "subtitle": "Download the Creator Hub to start building immersive scenes and interactive experiences in Decentraland.",
-      "download_cta": "Download Creator Hub",
-      "also_available": "Also available on",
-      "download_for": {
-        "windows": "Download for Windows",
-        "mac_apple_silicon": "Download for Mac with Apple silicon",
-        "mac_intel": "Download for Intel-based Mac"
-      },
-      "build_label": {
-        "mac_apple_silicon": "Apple silicon",
-        "mac_intel": "Intel"
-      },
-      "mobile_docs_cta": "Explore the Creator Docs",
-      "scroll_label": "Scroll to the next section"
-    },
-    "why": {
-      "title": "<hl>Why</hl> creators choose Decentraland",
-      "cards": {
-        "join": {
-          "title": "Join a Community of Creators",
-          "description": "Share knowledge, collaborate, and build relationships in a community of artists, designers, and developers where you can see your work appreciated everyday.",
-          "cta": "Join the Discord"
-        },
-        "create": {
-          "title": "Create in an Open, Decentralized Ecosystem",
-          "description": "Retain full control over your content on a platform that's governed by its users and build side-by-side with other creators in an open virtual world ready to be explored.",
-          "cta": "Explore the Docs"
-        },
-        "benefit": {
-          "title": "Benefit from a Creator-Centric Economy",
-          "description": "Decentraland is owned by its users, so you keep 97.5% of Marketplace sales while the rest funds community grants for creators like you. Plus, you'll get 2.5% royalties on resales.",
-          "cta": "Create Wearables"
-        }
-      }
-    },
-    "create": {
-      "title": "Explore the <hl>creative</hl> possibilities",
-      "required_skills": "Required Skills",
-      "useful_links": "Useful Links",
-      "skills": {
-        "modeling": "3D modeling",
-        "fashion": "Imaginative fashion sense",
-        "animation": "Animation",
-        "typescript": "TypeScript",
-        "creator_hub": "Creator Hub",
-        "no_code": "No code needed",
-        "click": "Ability to click a mouse",
-        "imagination": "Overactive imagination"
-      },
-      "cards": {
-        "wearables": {
-          "title": "Design Unique Wearables",
-          "description": "In Decentraland, Wearables go beyond clothing. Think floating elements, glowing fabrics, robot prosthetics, alien bodies. Anything is possible!",
-          "tabs": {
-            "regular": {
-              "title": "Regular",
-              "heading": "Shape Your Digital Identity",
-              "body": "Craft the skins, clothes, accessories, and bodies that provide the Decentraland community with endless options to customize their digital identities.",
-              "links": {
-                "creating": "Creating Wearables",
-                "shop": "Wearables in the Shop",
-                "publishing": "Publishing Wearables",
-                "tutorials": "Wearable Tutorials"
-              }
-            },
-            "smart": {
-              "title": "Smart Wearables",
-              "heading": "Experiences & Fashion Combined",
-              "body": "Want to create a jet pack that lets you fly or glasses that reveal a secret world? Tie Portable Experiences to Wearables, for a whole new realm of possibilities.",
-              "links": {
-                "portable_experiences": "Portable Experience Docs",
-                "sdk": "SDK 7 Docs",
-                "smart_wearables": "Smart Wearables Docs",
-                "shop": "Smart Wearables in the Shop"
-              }
-            }
-          }
-        },
-        "emotes": {
-          "title": "Animate Expressive Emotes",
-          "description": "Create the avatar animations that allow Decentraland's community to form connections, share emotions, and participate in endless fun activities.",
-          "tabs": {
-            "motion": {
-              "title": "More than Motion",
-              "heading": "More than Motion",
-              "body": "Surpassing simple animations, in Decentraland, Emotes take expression to the next level with the option of adding props and sounds!",
-              "links": {
-                "creating": "Creating Emotes",
-                "tutorials": "Emote Tutorials",
-                "publishing": "Publishing Emotes",
-                "shop": "Emotes in the Shop"
-              }
-            }
-          }
-        },
-        "experiences": {
-          "title": "Craft Immersive Experiences",
-          "description": "Construct captivating scenes, interactive experiences, and games in an open-world ecosystem. Claim your own World or rent/buy LAND to start building.",
-          "tabs": {
-            "scenes": {
-              "title": "Create Scenes",
-              "heading": "Build and Publish Your First Scene",
-              "body": "Open the Scene Editor in the Creator Hub, drop items into place, and publish your scene to a World or LAND. The docs below walk you through every step.",
-              "links": {
-                "about_editor": "About the Scene Editor",
-                "publish_scene": "Publish Your Scene",
-                "dev_workflow": "Development Workflow",
-                "download_hub": "Download Creator Hub"
-              }
-            },
-            "basic": {
-              "title": "Basic",
-              "heading": "Ideal for Beginners",
-              "body": "Drag and drop pre-made elements into place to create your dream scene or start with a scene template and customize the details to make it your own.",
-              "links": {
-                "places": "Explore Places",
-                "download_hub": "Download Creator Hub",
-                "tutorials": "Building Tutorials",
-                "worlds_guide": "Worlds Essential Guide"
-              }
-            },
-            "advanced": {
-              "title": "Advanced",
-              "heading": "Complete Control Over Your Creations",
-              "body": "Transform your ideas to reality with Decentraland's SDK 7. Craft anything you can imagine, from complex scenes and interactive experiences to fully fledged games.",
-              "links": {
-                "download_hub": "Download Creator Hub",
-                "docs": "Building Docs",
-                "tutorials": "Building Tutorials"
-              }
-            }
-          }
-        }
-      }
-    },
-    "live_scenes": {
-      "title": "<hl>Explore</hl> what creators are building right now",
-      "online": "{count} online",
-      "view_all": "See all live scenes"
-    },
-    "connect": {
-      "title": "<hl>What</hl> Decentraland creators say",
-      "join_the_community": "Join the Community",
-      "cards": {
-        "mrdhingia": "I love being a DCL creator because it lets me freely create cool 3D spaces. It's great to work with others, learn new things, and monetize my content, reaching people worldwide.",
-        "canessa": "I think having unique Emotes is a way of making your avatar another form of yourself. I made myself a unique Emote so I could always have a special greeting [distinct from the standard animations everyone uses] for my friends.",
-        "polygonal_mind": "Decentraland evolves almost every day on a technical level, but also on a community level. Newcomers come into the platform with new ideas that make the whole platform spin to accommodate them. It is very exciting to see the change in real time.",
-        "tangpoko": "There is a lot of gratification in creating Wearables and Emotes in Decentraland when you see everyone around you wearing and using them!",
-        "nikki_fuego": "My whole life I've been a gamer and the one thing I've always wanted from games was ultimate customization with my character's wearables. [In Decentraland,] that fantasy became a reality."
-      }
-    },
-    "learn": {
-      "title": "<hl>Learn</hl> from Community Tutorials",
-      "watch_more": "Want to see more?",
-      "watch_more_button": "Visit our YouTube channel",
-      "your_tutorial": "Think your tutorial should be featured here?",
-      "your_tutorial_button": "Submit tutorial for review",
-      "cards": {
-        "blender_first_hat": "Blender for Beginners | Making Your First Hat",
-        "first_virtual_gallery": "Your First Virtual Gallery | A Step-by-Step Build",
-        "canessa_intro_building": "Creator Hub | Intro to Building",
-        "office_hours_custom_components": "Office Hours | Importing Assets & Custom Components",
-        "first_wearable_academy": "Making Your First Wearable | Creator Academy"
-      }
-    },
-    "blog": {
-      "title": "<hl>Fresh</hl> from the blog",
-      "view_all": "Read the blog"
-    },
-    "faqs": {
-      "subtitle": "Learn more about Decentraland",
-      "title": "Frequently Asked\nQuestions",
-      "aria_label": "Frequently Asked Questions",
-      "cta": "See all FAQs",
-      "items": {
-        "what_is": {
-          "question": "What is Decentraland?",
-          "answer": "Launched in 2020, Decentraland is a virtual social world, the first decentralized metaverse, and the only one that is open source. Within the Decentraland platform, which can run on a browser or desktop app, users can create, experience, and monetize content and applications as well as socialize and attend a wide range of daily, community-driven events. Decentraland is unique in that it is owned, created, and governed by the people who use it every day. Through Decentraland's decentralized autonomous organization (DAO) users can submit and vote on proposals and even apply for grants for the community to vote on."
-        },
-        "what_create": {
-          "question": "What can I create in Decentraland?",
-          "answer": "It would be easier to ask what you can't create in Decentraland! As a virtual world created by its users, in Decentraland you can create just about everything.\nDecentraland Creators make all the components that go into crafting a digital identity, such as Wearables (this can include whole skins, body parts, articles of clothing, hair styles, accessories, etc.) as well as Emotes, animations for your avatar which can include props and sounds in addition to movement.\nThe landscape and activities of Decentraland are also all shaped by creators. Walking through Decentraland's Genesis City, you can explore a variety of content from different creators, built side-by-side: art galleries, theaters, gardens, night clubs, racetracks, casinos, entire game experiences, and more can be explored and created by everyone! To start building, download Decentraland's Creator Hub."
-        },
-        "become_creator": {
-          "question": "How do I become a Decentraland creator?",
-          "answer": "Anyone can be a Decentraland creator, all it takes is a little knowhow and endless creative ideas! Depending on what you want to create, the knowledge you need to know differs. If you just want to create cool virtual scenes for yourself or to host events, and learning programming and 3D modeling isn't in your plans, then you can get started creating scenes right away by downloading Decentraland's Creator Hub.\n\nFor those familiar with or willing to learn 3D modeling and/or programming, all the technical specs and procedures you need to know to create in Decentraland can be found on the Creator Docs page, and there are many tutorials available online for creating Wearables, Emotes, and experiences.\nWearables & Emotes\nThe process of creating Wearables & Emotes involves asset creation in a 3D modeling program like Blender, submission to the Curation Committee who ensure that your creation is technically sound and complies with Decentraland's content policy (this includes the publication fee of 25 USD per item, which goes to the DAO to fund community grants; for a limited time, the Decentraland Foundation covers 20 USD, so you pay only 5 USD per item). Finally, once your creation is approved, it is officially published in the Marketplace! You'll receive 97.5% of all primary sales and earn 2.5% royalties on any secondary sales.\nExperiences\nIf you're interested in designing experiences, download Decentraland's Creator Hub and you can start creating immersive scenes and games which you can then publish to Worlds or LAND in Decentraland's open-world Genesis City. You retain all control over your content, can edit or remove it whenever you wish, and keep all proceeds of any funds you may generate through your experiences."
-        },
-        "monetize": {
-          "question": "Is it possible to monetize my creations?",
-          "answer": "Yes, of course! Decentraland creators are able to monetize their skills in many ways.\n\nWearable and Emote creators publish their creations in the Marketplace with a publication fee of 25 USD per item, which goes to the DAO to fund community grants (for a limited time, the Decentraland Foundation covers 20 USD, so creators pay only 5 USD per item), and as a result earn 97.5% of the profits on all primary sales and 2.5% royalties on any secondary sales.\nSome scene creators monetize their experiences, the revenue of which they are able to keep fully for themselves."
-        },
-        "need_land": {
-          "question": "Do I need to own LAND to create experiences in Decentraland?",
-          "answer": "No, owning LAND is not necessary to create scenes or interactive experiences in Decentraland. Anyone is free to create content using Decentraland's SDK 7 or no-code Editor. Then, if you want to publish your creations so that you and others can explore and enjoy them, there are multiple options available to you, in addition to owning LAND.\nWorlds\nWorlds are your personal 3D space in the metaverse. They exist separately from the open-world map of Decentraland's Genesis City and are perfect for those looking to experiment with 3D creation or host their own virtual space.\n\nGetting your own World is easy: when you claim a Decentraland NAME (100 MANA) you not only get a unique username that can be used across Web3, but also 100 Voting Power (used in Decentraland governance), and of course your own World to use as you wish.\n\nRent LAND\nIf you're interested in publishing your content in Decentraland's open-world Genesis City but don't want to commit to a LAND purchase, you don't have to! It's easy to rent LAND for the short or long term in the Marketplace where you can pay by card, bank transfer, or cryptocurrency. Browse rentals and see what's available!\n\nCommunity Connections, Community Grants, and Open Calls for Creators\nIf someone is passionate about sharing their creations with the community, in Decentraland there will always be a way to make it happen. The creator community is very welcoming and open to lending a hand. If you're just getting started, you can meet many creators in the Community Building Discord.\nIf you want to build an experience that benefits the community, but need the resources to make it happen, you can always try applying for a Community Grant in the DAO. You may also apply to one of the Open Calls that happen periodically through the year to build experiences and scenes for various Decentraland events such as the annual music, art, and fashion festivals. Stay tuned to Decentraland socials or subscribe to the weekly newsletter to stay updated!"
-        },
-        "need_crypto": {
-          "question": "Do I need cryptocurrency or a digital wallet to use Decentraland?",
-          "answer": "You do not need to own cryptocurrency to enjoy Decentraland as it is free to use. If you decide to purchase a community-made creation from the Marketplace, there are multiple payment options available, such as credit/debit card and bank transfer in addition to various cryptocurrencies.\n\nAs for owning a digital wallet, if you don't already have one, you don't need to get one yourself if you don't want to. When you sign in to Decentraland for the first time, creating your account, a digital wallet will be created for you behind the scenes. It's as simple as that!\n\nThis digital wallet is part of your Decentraland account and is used to store any digital assets you acquire, such as free Wearables you might claim in-world or a fun Emote you purchase in the Marketplace."
-        }
-      }
-    },
-    "carousel": {
-      "previous": "Previous slide",
-      "next": "Next slide",
-      "go_to": "Go to slide {index}"
     }
   },
   "profile_badge": {
@@ -2251,6 +2028,10 @@
   "wallet_error": {
     "wrong_account": "Your wallet switched to another account or network. Switch it back to the account you signed in with and try again."
   },
+  "builder_refusal": {
+    "retry_in_seconds": "{reason}. Try again in {count, plural, one {# second} other {# seconds}}.",
+    "retry_in_minutes": "{reason}. Try again in {count, plural, one {# minute} other {# minutes}}."
+  },
   "item_thumbnail": {
     "generating": "Generating thumbnail…"
   },
@@ -2262,5 +2043,16 @@
     "mute": "Mute",
     "unmute": "Unmute",
     "move": "Move the camera up or down"
+  },
+  "avatar_preview": {
+    "unavailable": "The preview can't be shown on this device or browser."
+  },
+  "calendar": {
+    "month_format": "LLLL yyyy",
+    "previous_month": "Previous Month",
+    "next_month": "Next Month",
+    "month": "Month",
+    "choose_day": "Choose",
+    "unavailable_day": "Not available"
   }
 }

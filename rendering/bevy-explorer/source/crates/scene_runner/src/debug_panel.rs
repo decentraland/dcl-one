@@ -1,22 +1,29 @@
 use std::collections::HashSet;
 
-use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::PrimitiveTopology};
+use bevy::{
+    asset::RenderAssetUsages,
+    prelude::*,
+    render::{mesh::ZeroScaleCull, render_resource::PrimitiveTopology},
+};
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use scene_material::SceneMaterial;
 use serde_json::{json, Value};
+use web_time::Instant;
 
 use crate::{
     asset_preload::plugin::{LoadingPreloadedAsset, PreloadedAsset},
     initialize_scene::{
-        CurrentSceneLoading, NoParcelScene, SceneList, SceneLoading, SuperUserScene, PARCEL_SIZE,
+        CurrentSceneLoading, NoParcelScene, SceneList, SceneLoadMayPass, SceneLoadRetry,
+        SceneLoading, SuperUserScene, PARCEL_SIZE,
     },
+    load_timing::{first_ring_json, FirstRingTiming},
     renderer_context::RendererSceneContext,
     scene_traffic::{Batch, SceneTraffic, Tick},
     stage::{state_of, Stage},
     update_world::{
-        gltf_container::{GltfLoadingCount, SceneResourceLookup},
+        gltf_container::{GltfLoadingCount, SceneResourceLookup, SharedMeshes},
         mesh_collider::SceneColliderData,
     },
     util::settle::SceneWaits,
@@ -102,6 +109,7 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("CRDT bytes from scene", "worker.crdt_bytes"),
                     ("CRDT bytes/s from scene", "bytesPerSecond"),
                     ("IPC responses from scene", "worker.ipc_responses"),
+                    ("Messages dropped", "worker.comms_msgs_dropped"),
                     #[cfg(not(target_arch = "wasm32"))]
                     ("Worker fetches started", "worker.fetch_started"),
                     #[cfg(not(target_arch = "wasm32"))]
@@ -118,6 +126,11 @@ impl Plugin for SceneDebugPanelPlugin {
                     (
                         "Current native V8 external memory (bytes)",
                         "externalMemory",
+                    ),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (
+                        "Current native budgeted ArrayBuffer allocation (bytes)",
+                        "arrayBuffers",
                     ),
                     #[cfg(not(target_arch = "wasm32"))]
                     ("Sampled native JS engines", "engines.count"),
@@ -146,6 +159,10 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Triangles in mesh bodies (all)", "allTriangles"),
                     ("Visible triangles", "triangles"),
                     ("Visible meshes (bodies)", "bodies"),
+                    (
+                        "Visible meshes not drawn: scaled to zero",
+                        "zeroScaleBodies",
+                    ),
                     ("Unique geometries", "geometries"),
                     ("Visible unique geometries", "visibleGeometries"),
                     ("Unique materials", "materials"),
@@ -153,6 +170,7 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Material textures", "textures"),
                     ("Colliders", "colliders"),
                     ("Colliders off outside scene bounds", "collidersOutOfBounds"),
+                    ("Converted meshes (all scenes)", "sharedMeshes"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -176,9 +194,12 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Reading main.crdt", "crdt"),
                     ("Starting JavaScript", "javascript"),
                     ("Failed", "failed"),
+                    ("Failed, may load again", "retrying"),
                     ("Running scenes", "running"),
                     ("Blocked scenes", "blocked"),
                     ("Broken scenes", "broken"),
+                    ("First ring ready for arrival", "firstRing.arrival"),
+                    ("Since first ring ready (ms)", "firstRing.sinceReadyMs"),
                     ("Commands waiting for a scene to settle", "settleWaits"),
                 ],
                 actions: &[("Reload current parcel scene", "/reload --current")],
@@ -412,7 +433,9 @@ fn scene_state(
         "world": position.map(|p| p.to_array()), "relative": position.map(|p| (p-base).to_array()), "tick": scene.tick_number,
         "history": history, "engines": engines,
         "bytesPerSecond": scene.crdt_bytes_per_second.map(f64::round),
-        "worker": scene.resource_counters.as_ref().map(|c| json!({"crdt_bytes": c.crdt_bytes, "ipc_responses": c.ipc_responses})),
+        "worker": scene.resource_counters.as_ref().map(|c| json!({
+            "crdt_bytes": c.crdt_bytes, "ipc_responses": c.ipc_responses, "comms_msgs_dropped": c.comms_msgs_dropped,
+        })),
     });
     #[cfg(not(target_arch = "wasm32"))]
     let report = {
@@ -431,6 +454,7 @@ fn scene_state(
             report["heap"] = c.heap_used.into();
             report["heapLimit"] = c.heap_limit.into();
             report["externalMemory"] = c.external_memory.into();
+            report["arrayBuffers"] = c.array_buffers.into();
         }
         report
     };
@@ -506,9 +530,11 @@ fn scene_content(
         &Mesh3d,
         Option<&MeshMaterial3d<SceneMaterial>>,
         &InheritedVisibility,
+        ZeroScaleCull,
     )>,
     meshes: Res<Assets<Mesh>>,
     materials: Res<Assets<SceneMaterial>>,
+    shared_meshes: Option<Res<SharedMeshes>>,
 ) {
     if input.take().is_none() {
         return;
@@ -539,9 +565,9 @@ fn scene_content(
     if let Some(resources) = resources {
         geometry.extend(
             resources
-                .meshes_by_hash
+                .mesh_ids_by_hash
                 .values()
-                .map(|mesh| mesh.mesh_id)
+                .copied()
                 .filter(|id| meshes.contains(*id)),
         );
         material_ids.extend(
@@ -554,12 +580,15 @@ fn scene_content(
     }
     let mut visible_geometry = HashSet::new();
     let mut visible_materials = HashSet::new();
-    let (mut all_bodies, mut visible_bodies) = (0, 0);
+    let (mut all_bodies, mut visible_bodies, mut zero_scale_bodies) = (0, 0, 0);
     let (mut all_triangles, mut visible_triangles) =
         (TriangleTotal::default(), TriangleTotal::default());
-    for (container, mesh, material, visible) in &drawables {
+    for (container, mesh, material, visible, cull) in &drawables {
         if container.root != root {
             continue;
+        }
+        if visible.get() && cull.culled() {
+            zero_scale_bodies += 1;
         }
         all_bodies += 1;
         let loaded = meshes.get(mesh.id());
@@ -598,11 +627,12 @@ fn scene_content(
         }
     }
     input.reply_ok(json!({"entities": scene.live_scene_entities().count(), "bodies": visible_bodies, "triangles": visible_triangles.display(),
-        "allBodies": all_bodies, "allTriangles": all_triangles.display(),
+        "allBodies": all_bodies, "allTriangles": all_triangles.display(), "zeroScaleBodies": zero_scale_bodies,
         "geometries": geometry.len(), "visibleGeometries": visible_geometry.len(), "materials": material_ids.len(),
         "visibleMaterials": visible_materials.len(), "textures": textures.len(),
         "colliders": colliders.map_or(0, SceneColliderData::collider_count),
-        "collidersOutOfBounds": colliders.map_or(0, SceneColliderData::out_of_bounds_count)}).to_string());
+        "collidersOutOfBounds": colliders.map_or(0, SceneColliderData::out_of_bounds_count),
+        "sharedMeshes": shared_meshes.map_or(0, |shared| shared.meshes())}).to_string());
 }
 
 /// Report, as JSON, the permissions whose effect acts on the player now: `inForce`, a list of
@@ -627,8 +657,13 @@ fn permissions_in_force_state(
 
 /// How scene loading stands, as JSON: the parcel scene under the player (`playerParcel`,
 /// `outOfWorld`, `sceneHash`, its `stage`, its lifecycle `state`, what it is `blockedBy` and
-/// whether it `isReady`, the scene readiness `/teleport --wait` and `/reload --wait` wait for)
-/// and counts of every scene by stage
+/// whether it `isReady`, the scene readiness `/teleport --wait` and `/reload --wait` wait for),
+/// counts of every scene by stage (`retrying`: the failed ones whose failure may pass, which the
+/// lifecycle may load again: after their wait, if they are still required at that point, by
+/// `SceneLoadRetry::loads_again`), and `firstRing`: the latest arrival (`/world_state`'s
+/// `arrivals`) whose nine parcels around the player have been ready, and the milliseconds since
+/// they were. An arrival at a scene that is already loaded, or at an empty parcel, is ready on its
+/// first frame in world.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/scene_loading_state")]
 struct LoadingState;
@@ -636,10 +671,12 @@ struct LoadingState;
 fn loading_state(
     mut input: ConsoleCommand<LoadingState>,
     current: Res<CurrentSceneLoading>,
+    timing: Res<FirstRingTiming>,
     containing: ContainingScene,
     bans: comms::SceneBanGate,
     player: Query<Entity, With<PrimaryUser>>,
-    stages: Query<&SceneLoading>,
+    stages: Query<(&SceneLoading, Has<SceneLoadMayPass>)>,
+    load_retry: Res<SceneLoadRetry>,
     scenes: Query<(&RendererSceneContext, Option<&GltfLoadingCount>)>,
     preloads: Query<&PreloadedAsset, With<LoadingPreloadedAsset>>,
     waits: Res<SceneWaits>,
@@ -648,7 +685,9 @@ fn loading_state(
         return;
     }
     let mut stages_by_kind = [0; 5];
-    for stage in &stages {
+    let mut retrying = 0;
+    for (stage, may_pass) in &stages {
+        retrying += usize::from(load_retry.loads_again(Some(stage), may_pass));
         stages_by_kind[match stage {
             SceneLoading::SceneSpawned => 0,
             SceneLoading::SceneEntity => 1,
@@ -671,7 +710,9 @@ fn loading_state(
         .and_then(Result::ok)
         .and_then(|root| scenes.get(root).ok())
         .map(|(context, _)| context);
-    let stage = root.map(|root| root.map(|root| Stage::of(stages.get(root).ok(), context)));
+    let stage = root.map(|root| {
+        root.map(|root| Stage::of(stages.get(root).ok().map(|(stage, _)| stage), context))
+    });
     let mut blocked_by: Vec<&str> = context
         .map(|context| context.blocked.iter().copied().collect())
         .unwrap_or_default();
@@ -687,6 +728,12 @@ fn loading_state(
             unavailable.insert("sceneHash".to_owned(), none.reason().into());
         }
         Some(Ok(_)) => {}
+    }
+    if timing.ready.is_none() {
+        unavailable.insert(
+            "firstRing".to_owned(),
+            "No arrival has had its first ring ready yet.".into(),
+        );
     }
 
     let (mut running, mut blocked, mut broken, mut gltf) = (0, 0, 0, 0);
@@ -721,9 +768,10 @@ fn loading_state(
         "state": stage.map_or(Stage::Unstarted.state(), state_of),
         "isReady": stage.is_some_and(|stage| stage.is_ok_and(Stage::is_ready)),
         "blockedBy": blocked_by, "unavailable": unavailable,
-        "spawned":spawned,"definition":definition,"crdt":crdt,"javascript":javascript,"failed":failed,
+        "spawned":spawned,"definition":definition,"crdt":crdt,"javascript":javascript,"failed":failed,"retrying":retrying,
         "running":running,"blocked":blocked,"broken":broken,"gltf":gltf,"preloads":preloads_count,"texturePreloads":textures,
-        "settleWaits":waits.pending()}).to_string());
+        "settleWaits":waits.pending(),
+        "firstRing": first_ring_json(&timing, Instant::now())}).to_string());
 }
 
 #[derive(clap::Parser, ConsoleCommand)]
@@ -798,6 +846,7 @@ mod tests {
         renderer_context::{FROZEN_BLOCK, STARTUP_TICKS},
         update_world::gltf_container::GLTF_LOADING,
     };
+    use bevy::render::mesh::{skinning::SkinnedMesh, RenderZeroScaleMesh};
     use bevy_console::{ConsoleCommandEntered, ConsoleResponder};
     use common::structs::OutOfWorld;
     use common::sync::MutexExt;
@@ -849,7 +898,9 @@ mod tests {
     fn loading_state_app() -> App {
         let mut app = scene_state_app();
         app.init_resource::<CurrentSceneLoading>()
+            .init_resource::<SceneLoadRetry>()
             .init_resource::<SceneWaits>()
+            .init_resource::<FirstRingTiming>()
             .add_console_command::<LoadingState, _>(loading_state);
         app
     }
@@ -897,6 +948,68 @@ mod tests {
         );
     }
 
+    /// The check that the lists of what each view draws leave a mesh out by.
+    #[test]
+    fn scene_content_counts_the_meshes_left_out_for_a_zero_scale() {
+        let mut app = scene_state_app();
+        app.add_plugins(TransformPlugin)
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<SceneMaterial>::default())
+            .add_console_command::<SceneContent, _>(scene_content);
+        app.world_mut()
+            .spawn((PrimaryUser::default(), Transform::default()));
+        let root = loading_scene(&mut app, 1);
+        let world = app.world_mut();
+        world.entity_mut(root).insert(Transform::default());
+        let mesh = |world: &mut World, parent, scale| {
+            world
+                .spawn((
+                    Mesh3d::default(),
+                    InheritedVisibility::VISIBLE,
+                    Transform::from_scale(scale),
+                    ChildOf(parent),
+                    ContainerEntity {
+                        container: root,
+                        root,
+                        container_id: SceneEntityId::ROOT,
+                    },
+                ))
+                .id()
+        };
+        let shown = mesh(world, root, Vec3::ONE);
+        let flat = mesh(world, root, Vec3::new(1.0, 1.0, 0.0));
+        let zero = mesh(world, root, Vec3::ZERO);
+        let below = mesh(world, zero, Vec3::ONE);
+        let marked = mesh(world, root, Vec3::ZERO);
+        world.entity_mut(marked).insert(RenderZeroScaleMesh);
+        let skinned = mesh(world, root, Vec3::ZERO);
+        world.entity_mut(skinned).insert(SkinnedMesh::default());
+        app.update();
+
+        let content = read(&mut app, "/current_scene_content");
+        assert_eq!(
+            (&content["bodies"], &content["zeroScaleBodies"]),
+            (&json!(6), &json!(2))
+        );
+
+        let world = app.world_mut();
+        let mut culls = world.query::<(Entity, ZeroScaleCull)>();
+        let drawn = [shown, flat, zero, below, marked, skinned]
+            .map(|entity| ZeroScaleCull::drawn_entity(culls.get(world, entity)).is_some());
+        assert_eq!(drawn, [true, true, false, false, true, true]);
+
+        // a mesh taken from a pool is drawn, and left out again once it is back
+        for (scale, drawn) in [(Vec3::ONE, true), (Vec3::ZERO, false)] {
+            app.world_mut().get_mut::<Transform>(zero).unwrap().scale = scale;
+            app.update();
+            let world = app.world_mut();
+            for entity in [zero, below] {
+                let found = ZeroScaleCull::drawn_entity(culls.get(world, entity));
+                assert_eq!(found.is_some(), drawn);
+            }
+        }
+    }
+
     #[test]
     fn loading_state_reports_the_readiness_of_the_scene_under_the_player() {
         let mut app = loading_state_app();
@@ -933,9 +1046,15 @@ mod tests {
         assert_eq!(report["state"], "starting");
         assert_eq!(report["isReady"], false);
         assert_eq!(report["blockedBy"], json!([]));
-        assert_eq!(report["unavailable"], json!({}));
+        // no arrival has reached the world in this app
+        assert_eq!(report["firstRing"], Value::Null);
+        assert_eq!(
+            report["unavailable"],
+            json!({"firstRing": "No arrival has had its first ring ready yet."})
+        );
         // the counts every caller already reads are still there
         assert_eq!(report["running"], 1);
+        assert_eq!(report["retrying"], 0);
         assert_eq!(report["settleWaits"], 0);
 
         app.world_mut()
@@ -946,6 +1065,22 @@ mod tests {
         assert_eq!(report["stage"], "Running");
         assert_eq!(report["state"], "running");
         assert_eq!(report["isReady"], true);
+    }
+
+    #[test]
+    fn loading_state_counts_the_failed_scenes_that_load_again() {
+        let mut app = loading_state_app();
+        app.world_mut()
+            .spawn((SceneLoading::Failed, SceneLoadMayPass));
+        app.world_mut().spawn(SceneLoading::Failed);
+        let report = read(&mut app, "/scene_loading_state");
+        assert_eq!(report["failed"], 2);
+        assert_eq!(report["retrying"], 1);
+
+        // where the retry is off, no failed scene loads again
+        app.insert_resource(SceneLoadRetry::off());
+        let report = read(&mut app, "/scene_loading_state");
+        assert_eq!(report["retrying"], 0);
     }
 
     #[test]
@@ -1191,6 +1326,25 @@ mod tests {
         assert_eq!(scenes_in_reach(Vec3::new(15.8, 0.0, -8.0)), json!(2));
         // above the 20 m a scene of one parcel is drawn to
         assert_eq!(scenes_in_reach(Vec3::new(8.0, 30.0, -8.0)), json!(0));
+    }
+
+    #[test]
+    fn scene_state_reports_the_scenes_dropped_binary_messages() {
+        let mut app = scene_state_app();
+        app.world_mut()
+            .spawn((PrimaryUser::default(), GlobalTransform::IDENTITY));
+        let root = loading_scene(&mut app, 1);
+        app.world_mut()
+            .get_mut::<RendererSceneContext>(root)
+            .unwrap()
+            .resource_counters = Some(dcl_types::SceneResourceCounters {
+            comms_msgs_dropped: 3,
+            ..default()
+        });
+        assert_eq!(
+            read_scene_state(&mut app)["worker"]["comms_msgs_dropped"],
+            json!(3)
+        );
     }
 
     #[test]

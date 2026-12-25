@@ -19,6 +19,7 @@
 //! `GET /env/{key}`, `GET /usage/world` and `GET /usage/players/{address}`.
 //! The guest never holds SQL, a key, or another scene's namespace.
 
+use crate::shared::casts::ApproxF64;
 use alloy_primitives::Signature;
 use chrono::{DateTime, Utc};
 
@@ -26,7 +27,7 @@ use super::js::{date_parse, js_trim, node_base64_decode};
 
 pub const AUTHORITATIVE_SCOPE_HEADER: &str = "x-authoritative-scope";
 
-pub const STORAGE_DELEGATION_PREFIX: &str = "Decentraland Authoritative Storage Delegation";
+pub use crate::shared::authoritative_delegation::STORAGE_DELEGATION_PREFIX;
 
 pub const MAX_SCOPE_HEADER_LENGTH: usize = 4096;
 
@@ -128,7 +129,7 @@ pub fn verify_storage_delegation_at(
         return Err("claim parcel does not match target parcel");
     }
     // `Date.parse` never yields NaN here (`date_parse` returns None instead).
-    if claim.expiration <= now.timestamp_millis() as f64 {
+    if claim.expiration <= now.timestamp_millis().approx_f64() {
         return Err("delegation expired");
     }
 

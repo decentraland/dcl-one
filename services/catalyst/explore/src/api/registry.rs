@@ -1,17 +1,32 @@
 //! Registry gateway with uncached source responses. Profiles are served by Catalyst
-//! itself (`shop::market::profiles::registry`); the read routes below go to the
-//! backend named by `EXPLORER_REGISTRY_SOURCE_URL`:
+//! itself (`shop::market::profiles::registry`). Metadata reads use
+//! `EXPLORER_REGISTRY_METADATA_SOURCE_URL` and `/denylist` uses
+//! `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL`. Each omitted base inherits
+//! `EXPLORER_REGISTRY_SOURCE_URL`. Each selected base follows the same rules.
 //!
 //! - a loopback URL is the local abgen runtime with native Registry state; it
 //!   also receives the signed-fetch headers and the bound `x-original-path`;
 //! - any other URL is a public Registry upstream behind the usual source SSRF
 //!   guard; it receives only the request itself;
-//! - empty answers the boot reads (`/entities/active`, `/entities/versions`)
-//!   with `200 []`, `/denylist` with the node's own rows, and the other reads
-//!   with 503.
+//! - empty answers every read from this node's own rows ([`local`]),
+//!   `/denylist` included; a world it does not hold is the Registry's empty
+//!   layout.
 //!
 //! `GET /denylist` merges the source's list with this node's
 //! `content.denylist` rows ([`denylist`]), cached briefly in [`LocalDenylist`].
+//!
+//! `GET /worlds/{world_name}/manifest` ([`world_manifest`]) answers for a world
+//! this node holds as its own from the worlds area ([`WorldLayouts`], attached
+//! by `serve`): the occupied parcels of its local scenes and its spawn, or the
+//! Registry's empty layout for a world with no such scene, a refused name or a
+//! blocked world. A world held only as a mirrored copy, a world this node does
+//! not hold, a name the Registry refuses and a request without the interface
+//! are forwarded as every other read; without a source they are the empty
+//! layout, or the Registry's `400` for a refused name. The local answer needs
+//! no source; a failure to read it is the `502` of a failed source.
+//!
+//! Local reads take one of [`LOCAL_IN_FLIGHT`] slots and a short statement
+//! timeout; a world's scenes are the ones its manifest lists parcels of.
 //!
 //! The boot reads check the Registry's request rule first, with every source
 //! ([`pointers_rule`]): a body without a non-empty `pointers` answers the
@@ -33,11 +48,13 @@
 //! `/health/startup`) and holds the prefix's fallback, so a path neither half
 //! routes still gets the Registry's CORS and its `404 Not found`.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::shared::routing::{erase, get, post};
-use axum::extract::{DefaultBodyLimit, OriginalUri, State};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -50,25 +67,48 @@ use tokio::sync::Semaphore;
 
 use super::{Settings, Shared};
 
+mod local;
+
+/// Local reads at once: far below the serve pool, which they share.
+const LOCAL_IN_FLIGHT: usize = 16;
+static LOCAL_PERMITS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(LOCAL_IN_FLIGHT));
+/// Distinct pointers one local read of the content catalogue takes. Clients
+/// send at most 200; a world read, which names every parcel of its world, is
+/// bounded by [`BOOT_READ_BODY_LIMIT`] alone.
+const LOCAL_POINTERS: usize = 10_000;
+
 const BACKEND_REQUESTS: CounterFamily<2> = CounterFamily::new(
     "dcl_registry_backend_requests_total",
     "Registry gateway reads by backend and outcome.",
     None,
     &["backend", "outcome"],
 );
-pub const FAMILIES: &[Descriptor] = &[BACKEND_REQUESTS.descriptor];
+const DENYLIST_JOINS: CounterFamily<0> = CounterFamily::new(
+    "dcl_registry_denylist_joins_total",
+    "Anonymous Registry denylist polls that joined a pending gateway read.",
+    None,
+    &[],
+);
+pub const FAMILIES: &[Descriptor] = &[BACKEND_REQUESTS.descriptor, DENYLIST_JOINS.descriptor];
 
 /// Largest backend response buffered for one request. Registry answers are
 /// far smaller; this bounds the worst case at `IN_FLIGHT * BODY_CAP` (512 MiB).
 const BODY_CAP: usize = 8 << 20;
 /// Backend requests in flight at once, so the buffered responses stay bounded
-/// at `IN_FLIGHT * BODY_CAP`. Every configured-source read is a backend call.
+/// at `IN_FLIGHT * BODY_CAP`. Overlapping anonymous moderation polls
+/// can share one backend call.
 const IN_FLIGHT: usize = 64;
 /// How long a read waits for a free slot before it is refused with 503: a
 /// boot burst queues briefly instead of failing at once.
 const SLOT_WAIT: Duration = Duration::from_secs(2);
 const TIMEOUT: Duration = Duration::from_secs(30);
 static PERMITS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(IN_FLIGHT));
+/// The share of [`IN_FLIGHT`] moderation reads may hold, so that a stalled
+/// moderation source leaves slots for metadata reads. One key polled without
+/// a pause holds about 30 while its source stalls.
+const MODERATION_IN_FLIGHT: usize = 32;
+static MODERATION_PERMITS: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(MODERATION_IN_FLIGHT));
 /// Largest `/entities/active` or `/entities/versions` request body. The
 /// largest a client sends is unity-explorer's world read
 /// (`decentraland/unity-explorer@59c3766`, `LoadFixedPointersSystem`): every
@@ -88,11 +128,11 @@ pub fn routes(state: Shared) -> Router {
             "/entities/versions",
             post(versions).layer(DefaultBodyLimit::max(BOOT_READ_BODY_LIMIT)),
         )
-        .route("/entities/status", get(read))
-        .route("/entities/status/{id}", get(read))
-        .route("/worlds/{world_name}/manifest", get(read))
+        .route("/entities/status", get(own_statuses))
+        .route("/entities/status/{id}", get(entity_status))
+        .route("/worlds/{world_name}/manifest", get(world_manifest))
         .route("/denylist", get(denylist))
-        .route("/queues/status", get(read))
+        .route("/queues/status", get(queues))
         .route("/status", get(status))
         .route("/health", get(health))
         .with_state(state)
@@ -163,8 +203,11 @@ async fn active(
     if let Err(response) = pointers_rule(&body) {
         return response;
     }
-    if state.settings.sources.registry.is_empty() {
-        return Json(json!([])).into_response();
+    if is_local(&state) {
+        return match local_active(&state, &uri, &body).await {
+            Ok(entities) => Json(entities).into_response(),
+            Err(response) => response,
+        };
     }
     match forward(
         &state,
@@ -173,7 +216,7 @@ async fn active(
         &uri,
         &headers,
         body,
-        Conditional::Strip,
+        Read::Active,
     )
     .await
     {
@@ -193,6 +236,205 @@ async fn active(
     }
 }
 
+/// No metadata source is set: the node answers from its own rows ([`local`]).
+fn is_local(state: &Shared) -> bool {
+    state.settings.sources.metadata_source().1.is_empty()
+}
+
+fn local_failure(error: &anyhow::Error) -> Response {
+    tracing::warn!(error = %format!("{error:#}"), "local Registry read failed");
+    message(StatusCode::BAD_GATEWAY, "Registry service unavailable")
+}
+
+fn busy() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [("retry-after", "1")],
+        Json(json!({"ok":false,"message":"Registry service is busy"})),
+    )
+        .into_response()
+}
+
+/// The slot a local read holds while it runs.
+async fn local_slot() -> Result<Vec<tokio::sync::SemaphorePermit<'static>>, Response> {
+    slots(&[&*LOCAL_PERMITS], SLOT_WAIT).await.ok_or_else(busy)
+}
+
+/// The scenes this node serves of the world the request names, if it names
+/// one: none without the worlds area's interface, as its manifest is empty.
+async fn world_scenes(state: &Shared, uri: &Uri) -> anyhow::Result<Option<local::WorldScenes>> {
+    let Some(name) = world_name(uri) else {
+        return Ok(None);
+    };
+    let entities = match state.world_layouts.get() {
+        Some(layouts) => layouts.scenes(&name).await?,
+        None => Vec::new(),
+    };
+    Ok(Some(local::WorldScenes {
+        world: name.to_lowercase(),
+        entities,
+    }))
+}
+
+/// The pointers of a local read, lowercased and each once, without the ones
+/// no entity can have: a blank, one with a NUL (which Postgres refuses) and,
+/// in a world, one that is no parcel.
+fn distinct_pointers(pointers: Vec<String>, in_world: bool) -> Vec<String> {
+    let mut pointers: Vec<String> = pointers
+        .into_iter()
+        .map(|p| p.to_lowercase())
+        .filter(|p| !p.is_empty() && !p.contains('\0'))
+        .filter(|p| !in_world || coordinate(p).is_some())
+        .collect();
+    pointers.sort_unstable();
+    pointers.dedup();
+    pointers
+}
+
+/// `?world_name=`, the first one, as `URLSearchParams.get` reads it; blank is none.
+fn world_name(uri: &Uri) -> Option<String> {
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .find(|(name, _)| name == "world_name")
+        .map(|(_, value)| value.into_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// This node's entities for a boot read that passed [`pointers_rule`], without
+/// those on its content denylist. Pointers that are not strings are the
+/// Registry's `500`, as its `toLowerCase` throws.
+async fn local_active(
+    state: &Shared,
+    uri: &Uri,
+    body: &[u8],
+) -> Result<Vec<local::Entity>, Response> {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        pointers: Vec<String>,
+    }
+    let Ok(Request { pointers }) = serde_json::from_slice(body) else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Internal Server Error"})),
+        )
+            .into_response());
+    };
+    let _slot = local_slot().await?;
+    let world = world_scenes(state, uri)
+        .await
+        .map_err(|error| local_failure(&error))?;
+    let pointers = distinct_pointers(pointers, world.is_some());
+    if world.is_none() && pointers.len() > LOCAL_POINTERS {
+        return Err(message(StatusCode::BAD_REQUEST, "Too many pointers"));
+    }
+    let mut entities = local::active(&state.pool, pointers, world.as_ref())
+        .await
+        .map_err(|error| local_failure(&error))?;
+    entities.retain(|entity| {
+        crate::content::queries::non_denylisted(&entity.id, &state.content.denylist)
+    });
+    Ok(entities)
+}
+
+/// `GET /entities/status/{id}`: by entity id, else by pointer.
+async fn entity_status(
+    State(state): State<Shared>,
+    id: Result<Path<String>, PathRejection>,
+    original_uri: OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_local(&state) {
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    let _slot = match local_slot().await {
+        Ok(slot) => slot,
+        Err(response) => return response,
+    };
+    let found = async {
+        match &id {
+            Ok(Path(id)) if !id.contains('\0') => {
+                let world = world_scenes(&state, &uri).await?;
+                Ok(local::status(&state.pool, id, world.as_ref()).await?)
+            }
+            _ => Ok(None),
+        }
+    }
+    .await;
+    match found {
+        Ok(Some(status)) => Json(status).into_response(),
+        Ok(None) => message(
+            StatusCode::NOT_FOUND,
+            "No active entity found for the provided id or pointer",
+        ),
+        Err(error) => local_failure(&error),
+    }
+}
+
+/// `GET /entities/status`: what the signer of the request deployed.
+async fn own_statuses(
+    State(state): State<Shared>,
+    OriginalUri(original_uri): OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::shared::signed_fetch::{PayloadPolicy, SignedPath, require_signer_at};
+    if !is_local(&state) {
+        let original_uri = OriginalUri(original_uri);
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    let signer = require_signer_at(
+        &headers,
+        "get",
+        &SignedPath::at(&original_uri, uri.path()),
+        PayloadPolicy::V6ThenLegacy,
+        state.eip1654_validator(),
+    )
+    .await;
+    let _slot = match local_slot().await {
+        Ok(slot) => slot,
+        Err(response) => return response,
+    };
+    match signer {
+        Ok(owner) => match local::statuses_of(&state.pool, owner.as_str()).await {
+            Ok(statuses) => Json(statuses).into_response(),
+            Err(error) => local_failure(&error.into()),
+        },
+        Err(error) => {
+            let (status, text) = error.http_status_and_message();
+            message(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED),
+                &text,
+            )
+        }
+    }
+}
+
+/// `GET /queues/status`: the conversions not finished yet.
+async fn queues(
+    State(state): State<Shared>,
+    original_uri: OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_local(&state) {
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    let _slot = match local_slot().await {
+        Ok(slot) => slot,
+        Err(response) => return response,
+    };
+    match local::queues(&state.pool).await {
+        Ok(queues) => Json(queues).into_response(),
+        Err(error) => local_failure(&error.into()),
+    }
+}
+
 /// `POST /entities/versions`: the backend's answer as received.
 async fn versions(
     state: State<Shared>,
@@ -205,8 +447,15 @@ async fn versions(
     if let Err(response) = pointers_rule(&body) {
         return response;
     }
-    if state.settings.sources.registry.is_empty() {
-        return Json(json!([])).into_response();
+    if is_local(&state) {
+        return match local_active(&state, &uri, &body).await {
+            Ok(entities) => {
+                let versions: Vec<local::EntityVersions> =
+                    entities.into_iter().map(Into::into).collect();
+                Json(versions).into_response()
+            }
+            Err(response) => response,
+        };
     }
     read(state, original_uri, method, uri, headers, body).await
 }
@@ -386,6 +635,7 @@ fn without_denylisted(body: &[u8], denylist: &crate::content::Denylist) -> Optio
                 .and_then(|entity| entity.id)
                 .map(|id| id.into_owned())
                 .unwrap_or_default(),
+            pointers: Vec::new(),
             json: Bytes::copy_from_slice(raw.get().as_bytes()),
         })
         .collect();
@@ -409,7 +659,7 @@ async fn read(
         &uri,
         &headers,
         body,
-        Conditional::Forward,
+        Read::Metadata,
     )
     .await
     {
@@ -418,17 +668,172 @@ async fn read(
     }
 }
 
+/// A world's layout as the worlds area holds it: every occupied parcel of
+/// its local scenes as `x,y`, and its stored spawn.
+pub struct WorldLayout {
+    pub parcels: Vec<String>,
+    pub spawn: Option<String>,
+}
+
+/// The worlds area's read for the Registry's world manifest. `serve`
+/// implements it over the worlds core (`src/serve_adapters.rs`), as worlds
+/// sits above Explore.
+pub trait WorldLayouts: Send + Sync {
+    /// The layout of `world`; `None` when this node does not hold it as its
+    /// own, which the Registry source answers. Scenes whose entity id is on
+    /// `denylist` are left out.
+    fn layout<'a>(
+        &'a self,
+        world: &'a str,
+        denylist: &'a crate::content::Denylist,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<Option<WorldLayout>>>;
+
+    /// The entity ids of the scenes [`Self::layout`] takes its parcels from,
+    /// those on the content denylist included; none for a world it has no
+    /// parcels for.
+    fn scenes<'a>(
+        &'a self,
+        world: &'a str,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<Vec<String>>>;
+}
+
+/// `GET /worlds/{world_name}/manifest`: this node's layout for a world it
+/// holds as its own, else the source's answer. The occupied parcels and the
+/// spawn are what a client reads to ask for the world's scenes, so a forwarded
+/// layout of other scenes would send it to the wrong parcels. The answer is
+/// never cached: a publish changes it. A path that does not decode is a name
+/// the Registry refuses.
+async fn world_manifest(
+    State(state): State<Shared>,
+    name: Result<Path<String>, PathRejection>,
+    OriginalUri(original_uri): OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Ok(Path(name)) = &name
+        && is_world_name(name)
+        && let Some(layouts) = state.world_layouts.get()
+    {
+        match layouts.layout(name, &state.content.denylist).await {
+            Ok(Some(layout)) => {
+                let manifest = layout_manifest(&layout);
+                return ([(header::CACHE_CONTROL, "no-store")], Json(manifest)).into_response();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "world manifest read failed");
+                return message(StatusCode::BAD_GATEWAY, "Registry service unavailable");
+            }
+        }
+    }
+    if is_local(&state) {
+        return if name.is_ok_and(|Path(name)| is_world_name(&name)) {
+            let empty = layout_manifest(&WorldLayout {
+                parcels: Vec::new(),
+                spawn: None,
+            });
+            ([(header::CACHE_CONTROL, "no-store")], Json(empty)).into_response()
+        } else {
+            message(StatusCode::BAD_REQUEST, "A valid world name is required")
+        };
+    }
+    read(
+        State(state),
+        OriginalUri(original_uri),
+        method,
+        uri,
+        headers,
+        body,
+    )
+    .await
+}
+
+/// Whether the Registry accepts `name` (`^[a-zA-Z0-9-]+(\.dcl)?\.eth$`); any
+/// other name is the source's to answer.
+fn is_world_name(name: &str) -> bool {
+    let Some(label) = name.strip_suffix(".eth") else {
+        return false;
+    };
+    let label = label.strip_suffix(".dcl").unwrap_or(label);
+    !label.is_empty()
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A parcel or spawn as `x,y` integers.
+fn coordinate(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// The Registry's manifest of a layout: the parcels (each once, by x then y)
+/// and the spawn, which is the stored one when it lies inside the bounds of
+/// the occupied parcels, else the occupied parcel nearest their centroid (the
+/// first of equals). Without a parcel it is the Registry's empty layout.
+fn layout_manifest(layout: &WorldLayout) -> Value {
+    let occupied: BTreeSet<(i32, i32)> = layout
+        .parcels
+        .iter()
+        .filter_map(|parcel| coordinate(parcel))
+        .collect();
+    let (Some(first), Some(last)) = (occupied.first(), occupied.last()) else {
+        return json!({"occupied": [], "spawn_coordinate": {"x": 0, "y": 0}, "total": 0});
+    };
+    let (x0, x1) = (first.0, last.0);
+    let ys = || occupied.iter().map(|&(_, y)| y);
+    let (y0, y1) = (ys().min().unwrap_or(0), ys().max().unwrap_or(0));
+    let count = i128::try_from(occupied.len()).unwrap_or(i128::MAX);
+    let (mut sum_x, mut sum_y) = (0i128, 0i128);
+    for &(x, y) in &occupied {
+        sum_x += i128::from(x);
+        sum_y += i128::from(y);
+    }
+    // The squared distance to the centroid, scaled by the parcel count.
+    let off_centre = |&(x, y): &(i32, i32)| {
+        (count * i128::from(x) - sum_x).pow(2) + (count * i128::from(y) - sum_y).pow(2)
+    };
+    let nearest = occupied
+        .iter()
+        .copied()
+        .min_by_key(off_centre)
+        .unwrap_or(*first);
+    let stored = layout
+        .spawn
+        .as_deref()
+        .and_then(coordinate)
+        .filter(|&(x, y)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y));
+    let (x, y) = stored.unwrap_or(nearest);
+    json!({
+        "occupied": occupied.iter().map(|(x, y)| format!("{x},{y}")).collect::<Vec<_>>(),
+        "spawn_coordinate": {"x": x, "y": y},
+        "total": occupied.len(),
+    })
+}
+
 /// How long [`LocalDenylist`] serves one read of `content.denylist`: the
 /// freshness budget for a console edit to reach `GET /denylist`.
 const LOCAL_DENYLIST_TTL: Duration = Duration::from_secs(5);
 
-/// This node's `content.denylist` rows for `GET /denylist`, read at most once
-/// per [`LOCAL_DENYLIST_TTL`] and by one request at a time, including failures.
-/// The existing shared API state owns this cache; source responses, credentials
-/// and request headers never enter it.
+/// Per-replica state for `GET /denylist`. Only the local `content.denylist`
+/// rows or a database failure are cached for [`LOCAL_DENYLIST_TTL`].
+/// Weak handles let identical anonymous polls share a pending gateway read
+/// without retaining completed responses.
 #[derive(Default)]
 pub struct LocalDenylist {
     cached: tokio::sync::Mutex<Option<(std::time::Instant, LocalRows)>>,
+    /// Each pending read with its start.
+    pending: parking_lot::Mutex<
+        std::collections::HashMap<
+            Poll,
+            (
+                tokio::time::Instant,
+                futures::future::WeakShared<PendingPoll>,
+            ),
+        >,
+    >,
     #[cfg(test)]
     loads: std::sync::atomic::AtomicUsize,
 }
@@ -457,6 +862,90 @@ impl LocalDenylist {
     }
 }
 
+/// Anonymous reads with the same forwarded representation may join one
+/// pending request. Only the two canonical aliases and common Accept values
+/// enter this per-router map (at most twelve keys, including HEAD).
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct Poll {
+    path: &'static str,
+    accept: Option<&'static str>,
+    head: bool,
+}
+
+impl Poll {
+    fn identify(
+        method: &Method,
+        original: &Uri,
+        uri: &Uri,
+        headers: &HeaderMap,
+        body: &Bytes,
+    ) -> Option<Self> {
+        if !body.is_empty()
+            || uri.path() != "/denylist"
+            || uri.query().is_some()
+            || original.query().is_some()
+            || headers.contains_key(header::AUTHORIZATION)
+            || headers.contains_key(header::COOKIE)
+            || headers.contains_key(header::CONTENT_TYPE)
+            || headers
+                .keys()
+                .any(|name| name.as_str().starts_with("x-identity-"))
+        {
+            return None;
+        }
+        let path = match original.path() {
+            "/denylist" => "/denylist",
+            "/asset-bundle-registry/denylist" => "/asset-bundle-registry/denylist",
+            _ => return None,
+        };
+        let mut accept = headers.get_all(header::ACCEPT).iter();
+        let accept = match (accept.next(), accept.next()) {
+            (None, None) => None,
+            (Some(value), None) if value == "application/json" => Some("application/json"),
+            (Some(value), None) if value == "*/*" => Some("*/*"),
+            _ => return None,
+        };
+        Some(Self {
+            path,
+            accept,
+            head: method == Method::HEAD,
+        })
+    }
+}
+
+type PendingPoll = futures::future::BoxFuture<'static, axum::http::Response<Bytes>>;
+
+/// How old a pending read may be for a poll to join it. A stalled upstream
+/// would otherwise hold every later poll until its timeout and fail them all.
+const JOIN_WINDOW: Duration = Duration::from_secs(1);
+
+impl LocalDenylist {
+    /// Weak handles keep no completed body alive. Waiting callers poll the
+    /// same future, so cancellation of the first caller cannot strand them.
+    /// The last cancellation drops the request and releases its backend slot.
+    fn join(
+        &self,
+        key: Poll,
+        make: impl FnOnce() -> PendingPoll,
+    ) -> futures::future::Shared<PendingPoll> {
+        use futures::FutureExt;
+        let mut pending = self.pending.lock();
+        if let Some((started, read)) = pending.get(&key)
+            && started.elapsed() < JOIN_WINDOW
+            && let Some(read) = read.upgrade()
+            && read.peek().is_none()
+        {
+            drop(pending);
+            DENYLIST_JOINS.handle([]).increment(1);
+            return read;
+        }
+        let read = make().shared();
+        let weak = read.downgrade().expect("unpolled read");
+        pending.insert(key, (tokio::time::Instant::now(), weak));
+        read
+    }
+}
+
 /// `GET /denylist` (and `HEAD`): the source's moderation list plus this
 /// node's `content.denylist` rows, newest first. A local row whose id the
 /// source names exactly is left out (ids compare exactly: CIDv0 is
@@ -473,22 +962,56 @@ impl LocalDenylist {
 /// source the answer is the local rows.
 async fn denylist(
     State(state): State<Shared>,
+    method: Method,
     OriginalUri(original_uri): OriginalUri,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let source = if state.settings.sources.registry.is_empty() {
+    if !state.settings.sources.moderation_source().1.is_empty()
+        && let Some(key) = Poll::identify(&method, &original_uri, &uri, &headers, &body)
+    {
+        let read = state.registry_denylist.join(key, || {
+            let state = state.clone();
+            Box::pin(async move {
+                // Retain only the headers the anonymous backend actually receives.
+                let mut headers = HeaderMap::new();
+                if let Some(accept) = key.accept {
+                    headers.insert(header::ACCEPT, header::HeaderValue::from_static(accept));
+                }
+                let response = denylist_response(&state, &original_uri, &uri, &headers, body).await;
+                let (parts, body) = response.into_parts();
+                // Every path produces an in-memory body from the capped upstream
+                // response, bounded local rows, or a gateway error.
+                let bytes = axum::body::to_bytes(body, usize::MAX)
+                    .await
+                    .expect("buffered Registry answer");
+                axum::http::Response::from_parts(parts, bytes)
+            })
+        });
+        return read.await.map(axum::body::Body::from);
+    }
+    denylist_response(&state, &original_uri, &uri, &headers, body).await
+}
+
+async fn denylist_response(
+    state: &Shared,
+    original_uri: &Uri,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
+    let source = if state.settings.sources.moderation_source().1.is_empty() {
         Vec::new()
     } else {
         match forward(
-            &state,
-            &original_uri,
+            state,
+            original_uri,
             Method::GET,
-            &uri,
-            &headers,
+            uri,
+            headers,
             body,
-            Conditional::Strip,
+            Read::Denylist,
         )
         .await
         {
@@ -584,14 +1107,13 @@ fn merge_denylists(source: Vec<Box<RawValue>>, local: &[crate::content::denylist
     serde_json::to_vec(&raws).expect("raw JSON values serialize")
 }
 
-/// Whether the client's `If-None-Match` and `If-Modified-Since` reach the
-/// backend.
+/// Choose the source by handler, independent of the incoming path or alias.
+/// Only unchanged metadata can use a client's conditional headers.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Conditional {
-    Forward,
-    /// For an answer the gateway may rewrite, whose validators would not
-    /// describe what the client receives.
-    Strip,
+enum Read {
+    Metadata,
+    Active,
+    Denylist,
 }
 
 /// One backend call: its status, the kept headers and the buffered body, or
@@ -603,9 +1125,13 @@ async fn forward(
     uri: &Uri,
     headers: &HeaderMap,
     body: Bytes,
-    conditional: Conditional,
+    read: Read,
 ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Response> {
-    let source = &state.settings.sources.registry;
+    let sources = &state.settings.sources;
+    let (_, source) = match read {
+        Read::Denylist => sources.moderation_source(),
+        Read::Active | Read::Metadata => sources.metadata_source(),
+    };
     if source.is_empty() {
         return Err(message(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -630,14 +1156,12 @@ async fn forward(
     }
     url.set_query(uri.query());
     let backend = if native { "native" } else { "upstream" };
-    let Some(_permit) = slot(&PERMITS, SLOT_WAIT).await else {
+    // Only moderation reads take a slot of the first limit.
+    let limits = [&*MODERATION_PERMITS, &*PERMITS];
+    let limits = &limits[usize::from(read != Read::Denylist)..];
+    let Some(_permits) = slots(limits, SLOT_WAIT).await else {
         BACKEND_REQUESTS.handle([backend, "busy"]).increment(1);
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            [("retry-after", "1")],
-            Json(json!({"ok":false,"message":"Registry service is busy"})),
-        )
-            .into_response());
+        return Err(busy());
     };
     let result = async {
         let mut http = state.http.clone();
@@ -652,8 +1176,7 @@ async fn forward(
         for (name, value) in headers {
             let name = name.as_str();
             if matches!(name, "content-type" | "accept")
-                || (conditional == Conditional::Forward
-                    && matches!(name, "if-none-match" | "if-modified-since"))
+                || (read == Read::Metadata && matches!(name, "if-none-match" | "if-modified-since"))
                 || (native && name.starts_with("x-identity-"))
             {
                 request = request.header(name, value);
@@ -707,15 +1230,20 @@ async fn forward(
     })
 }
 
-/// A backend slot, waiting at most `wait` for one to free up.
-pub(crate) async fn slot(
-    permits: &Semaphore,
+/// A slot of each limit, in order, all within `wait`.
+pub(crate) async fn slots<'a>(
+    limits: &[&'a Semaphore],
     wait: Duration,
-) -> Option<tokio::sync::SemaphorePermit<'_>> {
-    tokio::time::timeout(wait, permits.acquire())
-        .await
-        .ok()?
-        .ok()
+) -> Option<Vec<tokio::sync::SemaphorePermit<'a>>> {
+    tokio::time::timeout(wait, async {
+        let mut held = Vec::with_capacity(limits.len());
+        for limit in limits {
+            held.push(limit.acquire().await.ok()?);
+        }
+        Some(held)
+    })
+    .await
+    .ok()?
 }
 
 /// `(native, base URL)`; an upstream goes through the SSRF guard on every call.
@@ -803,6 +1331,251 @@ mod tests {
             .unwrap()
             .to_vec();
         (status, headers, bytes)
+    }
+
+    fn poll_recorder() -> dcl_metrics::PrometheusRecorder {
+        dcl_metrics::Registry::new(&[super::FAMILIES])
+            .unwrap()
+            .build_recorder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+    }
+
+    fn assert_joins(recorder: &dcl_metrics::PrometheusRecorder, count: usize) {
+        let scrape = recorder.handle().render();
+        let expected = format!("dcl_registry_denylist_joins_total {count}");
+        assert!(scrape.lines().any(|line| line == expected), "{scrape}");
+    }
+
+    #[tokio::test]
+    async fn only_overlapping_anonymous_polls_share_the_same_answer() {
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use std::future::IntoFuture;
+        use std::sync::atomic::AtomicUsize;
+        let recorder = poll_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let origin = axum::Router::new().route(
+            "/denylist",
+            get(move || {
+                let seq = counter.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    match seq {
+                        0 => (StatusCode::OK, r#"[{"entity_id":"added"}]"#).into_response(),
+                        1 => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [("retry-after", "7")],
+                            "busy",
+                        )
+                            .into_response(),
+                        2 => (StatusCode::OK, "{").into_response(),
+                        _ => (StatusCode::OK, "[]").into_response(),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (app, state) = denylist_app(format!("http://{}", listener.local_addr().unwrap())).await;
+        tokio::spawn(axum::serve(listener, origin).into_future());
+        let poll = || {
+            app.clone()
+                .oneshot(Request::get("/denylist").body(Body::empty()).unwrap())
+        };
+        for (i, expected) in [
+            StatusCode::OK,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::OK,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cached_rows(&state, vec![]).await;
+            // Poll each request once before the single-threaded runtime can
+            // drive the origin. Cancel the caller that began the fetch.
+            let mut first = Box::pin(poll());
+            let mut second = Box::pin(
+                app.clone().oneshot(
+                    Request::get("/denylist")
+                        .header("origin", "https://client.example.org")
+                        .body(Body::empty())
+                        .unwrap(),
+                ),
+            );
+            let mut third = Box::pin(poll());
+            assert!(futures::poll!(&mut first).is_pending());
+            assert!(futures::poll!(&mut second).is_pending());
+            assert!(futures::poll!(&mut third).is_pending());
+            drop(first);
+            let reply = second.await.unwrap();
+            assert_eq!(reply.status(), expected);
+            assert_eq!(reply.headers()["access-control-allow-origin"], "*");
+            if i == 1 {
+                assert_eq!(reply.headers()["retry-after"], "7");
+            }
+            let bytes = to_bytes(reply.into_body(), usize::MAX).await.unwrap();
+            if i == 0 {
+                assert_eq!(bytes.as_ref(), br#"[{"entity_id":"added"}]"#);
+            }
+            if i == 3 {
+                assert_eq!(bytes.as_ref(), b"[]");
+            }
+            let follower = third.await.unwrap();
+            assert_eq!(follower.status(), expected);
+            assert!(
+                !follower
+                    .headers()
+                    .contains_key("access-control-allow-origin")
+            );
+            assert_eq!(
+                to_bytes(follower.into_body(), usize::MAX).await.unwrap(),
+                bytes
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), i + 1);
+        }
+        let mut cancelled = Box::pin(poll());
+        assert!(futures::poll!(&mut cancelled).is_pending());
+        drop(cancelled);
+        // Two followers in each of four groups. Neither the leaders nor
+        // the final cancelled standalone poll joined an existing read.
+        assert_joins(&recorder, 8);
+        assert!(
+            state
+                .registry_denylist
+                .pending
+                .lock()
+                .values()
+                .all(|(_, v)| v.upgrade().is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_completed_poll_cannot_be_reused_by_a_later_caller() {
+        use super::Poll;
+        use axum::body::Bytes;
+        let recorder = poll_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let polls = super::LocalDenylist::default();
+        let key = Poll {
+            path: "/denylist",
+            accept: None,
+            head: false,
+        };
+        let run = |value: &'static str| {
+            polls.join(key, || {
+                Box::pin(
+                    async move { axum::http::Response::new(Bytes::from_static(value.as_bytes())) },
+                )
+            })
+        };
+        let first = run("a");
+        let waiting = run("b");
+        assert_eq!(first.await.body(), "a");
+        assert_joins(&recorder, 1);
+        assert_eq!(run("c").await.body(), "c");
+        assert_eq!(waiting.await.body(), "a");
+        assert_joins(&recorder, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_poll_is_not_joined_past_the_window() {
+        use super::{Duration, JOIN_WINDOW, Poll};
+        use axum::body::Bytes;
+        let recorder = poll_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let polls = super::LocalDenylist::default();
+        let key = Poll {
+            path: "/denylist",
+            accept: None,
+            head: false,
+        };
+        let answer =
+            |value: &'static str| axum::http::Response::new(Bytes::from_static(value.as_bytes()));
+        let stalled = polls.join(key, || Box::pin(std::future::pending()));
+        tokio::time::advance(JOIN_WINDOW - Duration::from_millis(1)).await;
+        let joined = polls.join(key, || panic!("a young read is shared"));
+        assert_joins(&recorder, 1);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let fresh = polls.join(key, || {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                answer("fresh")
+            })
+        });
+        // The new read replaces the stalled one for later polls.
+        let follower = polls.join(key, || panic!("the new read is shared"));
+        assert_joins(&recorder, 2);
+        assert_eq!(fresh.await.body(), "fresh");
+        assert_eq!(follower.await.body(), "fresh");
+        assert!(stalled.peek().is_none() && joined.peek().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_moderation_reads_leave_slots_for_metadata() {
+        use super::{Duration, IN_FLIGHT, MODERATION_IN_FLIGHT, SLOT_WAIT, slots};
+        use tokio::sync::Semaphore;
+        let (share, permits) = (
+            Semaphore::new(MODERATION_IN_FLIGHT),
+            Semaphore::new(IN_FLIGHT),
+        );
+        let mut stalled = Vec::new();
+        while let Some(held) = slots(&[&share, &permits], SLOT_WAIT).await {
+            stalled.push(held);
+        }
+        assert_eq!(stalled.len(), MODERATION_IN_FLIGHT);
+        let mut metadata = Vec::new();
+        while let Some(held) = slots(&[&permits], Duration::ZERO).await {
+            metadata.push(held);
+        }
+        assert_eq!(metadata.len(), IN_FLIGHT - MODERATION_IN_FLIGHT);
+        // Neither wait keeps a slot of the share while the gateway is full.
+        stalled.pop();
+        metadata.push(slots(&[&permits], SLOT_WAIT).await.unwrap());
+        assert!(slots(&[&share, &permits], SLOT_WAIT).await.is_none());
+        assert_eq!(share.available_permits(), 1);
+    }
+
+    #[test]
+    fn poll_selection_excludes_request_specific_inputs_and_distinguishes_aliases() {
+        use super::Poll;
+        use axum::body::Bytes;
+        use axum::http::{Method, Uri};
+        let root = Uri::from_static("/denylist");
+        let alias = Uri::from_static("/asset-bundle-registry/denylist");
+        let headers = HeaderMap::new();
+        let key = |method: &Method, path: &Uri, headers: &HeaderMap, body: &'static [u8]| {
+            Poll::identify(method, path, &root, headers, &Bytes::from_static(body))
+        };
+        let plain = key(&Method::GET, &root, &headers, b"").unwrap();
+        assert!(plain != key(&Method::GET, &alias, &headers, b"").unwrap());
+        assert!(plain != key(&Method::HEAD, &root, &headers, b"").unwrap());
+        assert!(key(&Method::GET, &root, &headers, b"body").is_none());
+        assert!(
+            key(
+                &Method::GET,
+                &Uri::from_static("/denylist?q=one"),
+                &headers,
+                b""
+            )
+            .is_none()
+        );
+        for name in [
+            "authorization",
+            "cookie",
+            "content-type",
+            "x-identity-timestamp",
+            "accept",
+        ] {
+            let mut specific = HeaderMap::new();
+            specific.insert(name, "other".parse().unwrap());
+            assert!(key(&Method::GET, &root, &specific, b"").is_none());
+        }
+        let mut accept = HeaderMap::new();
+        accept.insert("accept", "application/json".parse().unwrap());
+        assert!(plain != key(&Method::GET, &root, &accept, b"").unwrap());
+        accept.append("accept", "*/*".parse().unwrap());
+        assert!(key(&Method::GET, &root, &accept, b"").is_none());
     }
 
     /// Failure caching also bounds anonymous polls during a database outage;
@@ -1310,5 +2083,209 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    fn layout(parcels: &[&str], spawn: Option<&str>) -> super::WorldLayout {
+        super::WorldLayout {
+            parcels: parcels.iter().map(|parcel| parcel.to_string()).collect(),
+            spawn: spawn.map(str::to_string),
+        }
+    }
+
+    fn manifest_of(parcels: &[&str], spawn: Option<&str>) -> Value {
+        super::layout_manifest(&layout(parcels, spawn))
+    }
+
+    /// The parcels each once and ordered by x then y; the spawn is the stored
+    /// one inside the occupied bounds, else the occupied parcel nearest the
+    /// centroid, the first of equals.
+    #[test]
+    fn layout_manifest_orders_the_parcels_and_names_the_registrys_spawn() {
+        assert_eq!(
+            manifest_of(
+                &["-9,-8", "-10,-8", "-9,-7", "-9,-11", "-10,-7", "-9,-7"],
+                Some("-10,-8"),
+            ),
+            json!({
+                "occupied": ["-10,-8", "-10,-7", "-9,-11", "-9,-8", "-9,-7"],
+                "spawn_coordinate": {"x": -10, "y": -8},
+                "total": 5,
+            })
+        );
+        for (spawn, at) in [
+            (None, 1),
+            (Some("2,0"), 2),
+            (Some("9,9"), 1),
+            (Some("nowhere"), 1),
+        ] {
+            assert_eq!(
+                manifest_of(&["0,0", "1,0", "2,0"], spawn)["spawn_coordinate"],
+                json!({"x": at, "y": 0}),
+                "{spawn:?}"
+            );
+        }
+        // Inside the bounds of the occupied parcels, though not occupied.
+        assert_eq!(
+            manifest_of(&["0,0", "2,0", "0,2"], Some("2,2"))["spawn_coordinate"],
+            json!({"x": 2, "y": 2})
+        );
+        assert_eq!(
+            manifest_of(&["10,10", "0,0"], None)["spawn_coordinate"],
+            json!({"x": 0, "y": 0})
+        );
+    }
+
+    /// Without a parcel the layout is the Registry's empty one.
+    #[test]
+    fn layout_manifest_without_parcels_is_the_registrys_empty_layout() {
+        let empty = json!({"occupied": [], "spawn_coordinate": {"x": 0, "y": 0}, "total": 0});
+        assert_eq!(manifest_of(&[], Some("3,3")), empty);
+        assert_eq!(manifest_of(&["bad"], None), empty);
+    }
+
+    /// The names the Registry accepts (`^[a-zA-Z0-9-]+(\.dcl)?\.eth$`).
+    #[test]
+    fn is_world_name_follows_the_registrys_rule() {
+        for name in ["Example.dcl.eth", "example.eth", "EX-1.dcl.eth"] {
+            assert!(super::is_world_name(name), "{name}");
+        }
+        for name in [
+            "not_a_world",
+            "example",
+            "a.b.dcl.eth",
+            ".dcl.eth",
+            ".eth",
+            "..",
+            "ex ample.dcl.eth",
+        ] {
+            assert!(!super::is_world_name(name), "{name}");
+        }
+    }
+
+    const SOURCE_MANIFEST: &str =
+        r#"{"occupied":["7,7"],"spawn_coordinate":{"x":7,"y":7},"total":1}"#;
+
+    /// A Registry source that counts its reads and answers one fixed layout.
+    async fn counting_source() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::future::IntoFuture;
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        let source = axum::Router::new().fallback(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::Relaxed);
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    SOURCE_MANIFEST,
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, source).into_future());
+        (format!("http://{addr}"), hits)
+    }
+
+    /// The worlds area's answers by name, and the names it was asked.
+    #[derive(Default)]
+    struct StubLayouts {
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl super::WorldLayouts for StubLayouts {
+        fn layout<'a>(
+            &'a self,
+            world: &'a str,
+            _denylist: &'a crate::content::Denylist,
+        ) -> futures::future::BoxFuture<'a, anyhow::Result<Option<super::WorldLayout>>> {
+            self.asked.lock().unwrap().push(world.to_string());
+            let answer = match world {
+                "held.dcl.eth" => Ok(Some(layout(&["5,5", "0,0", "1,0"], Some("1,0")))),
+                "empty.dcl.eth" => Ok(Some(layout(&[], None))),
+                "broken.dcl.eth" => Err(anyhow::anyhow!("database unavailable")),
+                _ => Ok(None),
+            };
+            Box::pin(async move { answer })
+        }
+
+        fn scenes<'a>(
+            &'a self,
+            _world: &'a str,
+        ) -> futures::future::BoxFuture<'a, anyhow::Result<Vec<String>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    /// A world the worlds area holds is answered from its layout, without
+    /// asking the source; a world it does not hold (not here, or only
+    /// mirrored), a name the Registry refuses, a path that does not decode and
+    /// a node without the interface are forwarded and answered as the source
+    /// answers; a failing read is the failed-source envelope.
+    #[tokio::test]
+    async fn world_manifest_is_the_supplied_layout_and_forwarded_otherwise() {
+        let (source, hits) = counting_source().await;
+        let (app, state) = denylist_app(source.clone()).await;
+        let stub = Arc::new(StubLayouts::default());
+        assert!(state.attach_world_layouts(stub.clone()));
+        let get = async |path: &str| denylist_request(&app, "GET", path, false).await;
+
+        let (status, headers, bytes) = get("/worlds/held.dcl.eth/manifest").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({
+                "occupied": ["0,0", "1,0", "5,5"],
+                "spawn_coordinate": {"x": 1, "y": 0},
+                "total": 3,
+            })
+        );
+        let (status, _, bytes) =
+            denylist_request(&app, "HEAD", "/worlds/held.dcl.eth/manifest", false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(bytes.is_empty());
+        let (status, _, bytes) = get("/worlds/empty.dcl.eth/manifest").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"occupied": [], "spawn_coordinate": {"x": 0, "y": 0}, "total": 0})
+        );
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+        let (status, _, bytes) = get("/worlds/broken.dcl.eth/manifest").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"ok":false,"message":"Registry service unavailable"})
+        );
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+        let asked = stub.asked.lock().unwrap().len();
+        for (read, path) in [
+            "/worlds/other.dcl.eth/manifest",
+            "/worlds/not_a_world/manifest",
+            "/worlds/%FF/manifest",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (status, _, bytes) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(bytes, SOURCE_MANIFEST.as_bytes(), "{path}");
+            assert_eq!(hits.load(Ordering::Relaxed), read + 1, "{path}");
+        }
+        assert_eq!(
+            stub.asked.lock().unwrap().len(),
+            asked + 1,
+            "only a name the Registry accepts reaches the worlds area"
+        );
+
+        let (bare, _) = denylist_app(source).await;
+        let (status, _, bytes) =
+            denylist_request(&bare, "GET", "/worlds/held.dcl.eth/manifest", false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, SOURCE_MANIFEST.as_bytes());
+        assert_eq!(hits.load(Ordering::Relaxed), 4);
     }
 }

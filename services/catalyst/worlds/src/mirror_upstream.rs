@@ -472,7 +472,10 @@ pub(super) async fn mirrored_thumbnail(
             }
         };
         let cid = match cid {
-            Some(cid) => cid,
+            Some(cid) => {
+                storage.verify_publication(&cid).await?;
+                cid
+            }
             None => {
                 let url = contents_url(source, key)?;
                 let resp = client.get(&url).send().await?;
@@ -499,7 +502,7 @@ pub(super) async fn mirrored_thumbnail(
                 cid
             }
         };
-        Ok::<_, anyhow::Error>(storable_thumbnail_hash(storage, &cid).await)
+        Ok::<_, anyhow::Error>(storable_thumbnail_hash(storage, &cid).await?)
     };
     resolve.await
 }
@@ -605,9 +608,11 @@ pub(super) async fn listed_scenes(
         let page: Value =
             serde_json::from_slice(&read_body_capped(resp, MAX_SCENES_PAGE_BYTES).await?)
                 .with_context(|| format!("parsing {url}"))?;
-        total = page["total"]
-            .as_u64()
-            .with_context(|| format!("{url} answered no total"))? as usize;
+        total = crate::shared::casts::to_usize(
+            page["total"]
+                .as_u64()
+                .with_context(|| format!("{url} answered no total"))?,
+        );
         if total > MAX_LISTED_SCENES {
             bail!("{name} lists {total} scenes, over {MAX_LISTED_SCENES}");
         }
@@ -706,6 +711,8 @@ pub(super) async fn fetch_blob(
     let (bytes, fetched, slot) = fetch_checked(client, storage, base_url, hash, downloads).await?;
     if fetched {
         storage.store(hash, bytes.clone()).await?;
+    } else {
+        storage.verify_publication(hash).await?;
     }
     drop(slot);
     Ok((bytes, fetched))

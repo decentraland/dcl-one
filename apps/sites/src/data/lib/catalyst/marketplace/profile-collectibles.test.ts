@@ -20,6 +20,8 @@ import {
 } from "./profile-collectibles";
 
 const CREATOR = "0x09BC69A986E1B37FB01EF36124F4C2E14FA0AB6B";
+/** The Shop's item catalogue, where the node serves it by default. */
+const ITEMS = "/shop-api/v3/catalog/items";
 const CONTRACT = "0x242E85D51F975E0FD3C6208E3E7BE852BC8A11A0";
 const MANA = (whole: number) => `${BigInt(whole) * 10n ** 18n}`;
 
@@ -35,7 +37,7 @@ function item(over: Record<string, unknown> = {}) {
     chainId: 137,
     category: "wearable",
     price: MANA(369),
-    minListingPrice: null,
+    priceCredits: 37,
     isOnSale: true,
     available: 72,
     data: { wearable: { category: "upper_body", bodyShapes: ["BaseMale", "BaseFemale"], isSmart: false } },
@@ -87,7 +89,7 @@ describe("fetchProfileCreations", () => {
     });
 
     it("should read one category of the lowercased creator's items, newest first", () => {
-      expect(json).toHaveBeenCalledWith("/marketplace-api/v2/catalog", {
+      expect(json).toHaveBeenCalledWith(ITEMS, {
         query: { creator: CREATOR.toLowerCase(), category: "wearable", first: 24, skip: 24, sortBy: "newest" },
       });
     });
@@ -185,50 +187,46 @@ describe("fetchProfileCreations", () => {
   });
 
   describe("when the primary price is zero", () => {
-    describe("and the item has a listing", () => {
-      beforeEach(() => {
-        json.mockResolvedValueOnce({ data: [item({ price: "0", minListingPrice: MANA(1500) })], total: 1 });
-      });
-
-      it("should fall back to the cheapest listing", async () => {
-        const { items } = await read();
-        expect(items[0]?.payment).toEqual({ kind: "mana", mana: "1,500" });
-      });
+    beforeEach(() => {
+      json.mockResolvedValueOnce({ data: [item({ price: "0" })], total: 1 });
     });
 
-    describe("and the item has no listing", () => {
-      beforeEach(() => {
-        json.mockResolvedValueOnce({ data: [item({ price: "0", minListingPrice: null })], total: 1 });
-      });
-
-      it("should leave the item without a price", async () => {
-        const { items } = await read();
-        expect(items[0]?.payment).toEqual({ kind: "none" });
-      });
+    it("should say its resales are unknown, since the item catalogue names none", async () => {
+      const { items } = await read();
+      expect(items[0]?.payment).toEqual({ kind: "resalesUnknown" });
     });
   });
 
   describe("when the primary item is sold out", () => {
-    describe("and it has a resale", () => {
-      beforeEach(() => {
-        json.mockResolvedValueOnce({ data: [item({ available: 0, minListingPrice: MANA(80) })], total: 1 });
-      });
-
-      it("should price it by its cheapest resale, never its mint price", async () => {
-        const { items } = await read();
-        expect(items[0]?.payment).toEqual({ kind: "mana", mana: "80" });
-      });
+    beforeEach(() => {
+      json.mockResolvedValueOnce({ data: [item({ available: 0 })], total: 1 });
     });
 
-    describe("and it has no resale", () => {
-      beforeEach(() => {
-        json.mockResolvedValueOnce({ data: [item({ available: 0 })], total: 1 });
-      });
+    it("should say its resales are unknown, though the catalogue still marks it on sale", async () => {
+      const { items } = await read();
+      expect(items[0]?.payment).toEqual({ kind: "resalesUnknown" });
+    });
+  });
 
-      it("should give it no price, though the catalogue still marks it on sale", async () => {
-        const { items } = await read();
-        expect(items[0]?.payment).toEqual({ kind: "none" });
-      });
+  describe("when a row says the item has no resale", () => {
+    beforeEach(() => {
+      json.mockResolvedValueOnce({ data: [item({ available: 0, minListingPrice: null })], total: 1 });
+    });
+
+    it("should say it is not for sale", async () => {
+      const { items } = await read();
+      expect(items[0]?.payment).toEqual({ kind: "none" });
+    });
+  });
+
+  describe("when a row still carries a resale price", () => {
+    beforeEach(() => {
+      json.mockResolvedValueOnce({ data: [item({ available: 0, minListingPrice: MANA(80) })], total: 1 });
+    });
+
+    it("should price a sold-out item by it, never its mint price", async () => {
+      const { items } = await read();
+      expect(items[0]?.payment).toEqual({ kind: "mana", mana: "80" });
     });
   });
 
@@ -249,14 +247,14 @@ describe("fetchProfileCreations", () => {
     });
   });
 
-  describe("when the item is delisted with no listing", () => {
+  describe("when the item is delisted", () => {
     beforeEach(() => {
       json.mockResolvedValueOnce({ data: [item({ isOnSale: false })], total: 1 });
     });
 
-    it("should give it no price, though the catalogue keeps its old one", async () => {
+    it("should not price it by the mint price the catalogue keeps, and leave its resales unknown", async () => {
       const { items } = await read();
-      expect(items[0]?.payment).toEqual({ kind: "none" });
+      expect(items[0]?.payment).toEqual({ kind: "resalesUnknown" });
     });
   });
 
@@ -332,7 +330,7 @@ describe("fetchProfileCreations", () => {
 
   describe("when the service fails", () => {
     beforeEach(() => {
-      json.mockRejectedValueOnce(new CatalystError("Catalyst returned 503", "/marketplace-api/v2/catalog", 503));
+      json.mockRejectedValueOnce(new CatalystError("Catalyst returned 503", ITEMS, 503));
     });
 
     it("should pass the failure through", async () => {
@@ -572,8 +570,12 @@ describe("fetchWornCollectibles", () => {
       expect(cards.map((card) => card.name)).toEqual(["First", "Mask", "Second"]);
     });
 
+    it("should name each card's item URN, which a v1 contract and number do not give", () => {
+      expect(cards.map((card) => card.urn)).toEqual([matic(CONTRACT, "0"), ETH_URN, matic(OTHER, "7")]);
+    });
+
     it("should make one catalogue read per network", () => {
-      expect(catalogPaths().map((url) => url.pathname)).toEqual(["/marketplace-api/v2/catalog", "/marketplace-api/v2/catalog"]);
+      expect(catalogPaths().map((url) => url.pathname)).toEqual([ITEMS, ITEMS]);
     });
 
     it("should read the Polygon items by URN", () => {
@@ -616,6 +618,19 @@ describe("fetchWornCollectibles", () => {
     });
   });
 
+  describe("when the catalogue spells an item's URN its own way", () => {
+    beforeEach(() => {
+      vi.mocked(getJSON).mockResolvedValueOnce({
+        data: [mask({ urn: "urn:decentraland:mainnet:collections-v1:Halloween_2019:funny_skull_mask" })],
+        total: 1,
+      });
+    });
+
+    it("should name the card's item URN as the profile does", async () => {
+      expect((await fetchWornCollectibles([ETH_URN]))[0]?.urn).toBe(ETH_URN);
+    });
+  });
+
   describe.each([
     ["Ethereum", "network=ETHEREUM", ["First"]],
     ["Polygon", "network=MATIC", ["Mask"]],
@@ -623,7 +638,7 @@ describe("fetchWornCollectibles", () => {
     beforeEach(() => {
       vi.mocked(tryQuoteCreditItems).mockResolvedValueOnce([null]);
       vi.mocked(getJSON).mockImplementation(async (path: string) => {
-        if (path.includes(failing)) throw new CatalystError("Catalyst returned 502", "/marketplace-api/v2/catalog", 502);
+        if (path.includes(failing)) throw new CatalystError("Catalyst returned 502", ITEMS, 502);
         return path.includes("network=MATIC")
           ? { data: [item({ name: "First", urn: matic(CONTRACT, "0") })], total: 1 }
           : { data: [mask()], total: 1 };
@@ -640,7 +655,7 @@ describe("fetchWornCollectibles", () => {
     let result: Promise<unknown>;
 
     beforeEach(() => {
-      vi.mocked(getJSON).mockRejectedValue(new CatalystError("Catalyst returned 502", "/marketplace-api/v2/catalog", 502));
+      vi.mocked(getJSON).mockRejectedValue(new CatalystError("Catalyst returned 502", ITEMS, 502));
       result = fetchWornCollectibles([matic(CONTRACT, "0"), ETH_URN]);
     });
 
@@ -720,7 +735,7 @@ describe("fetchWornCollectibles", () => {
 
   describe("when the service fails", () => {
     beforeEach(() => {
-      vi.mocked(getJSON).mockRejectedValueOnce(new CatalystError("Catalyst returned 502", "/marketplace-api/v2/catalog", 502));
+      vi.mocked(getJSON).mockRejectedValueOnce(new CatalystError("Catalyst returned 502", ITEMS, 502));
     });
 
     it("should pass the failure through", async () => {

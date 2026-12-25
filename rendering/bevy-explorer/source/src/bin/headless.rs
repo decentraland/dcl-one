@@ -1,9 +1,8 @@
 //! Headless authoritative-server scene runner.
 //!
-//! Runs Decentraland SDK7 scenes with no window / render / GPU — the render-free
-//! plugin set proven by `scene_runner`'s integration tests (`TestPlugins` +
-//! `init_test_app`), plus the realm/preview loading and comms the real explorer
-//! uses. `--server-mode` makes `isServer()` return true to scene JS, so a scene's
+//! Runs Decentraland SDK7 scenes with no window / render / GPU, using the
+//! explorer's scene execution, realm/preview loading and comms. `--server-mode`
+//! makes `isServer()` return true to scene JS, so a scene's
 //! authoritative-server branch runs. Intended to replace hammurabi-headless.
 
 use common::sync::MutexExt;
@@ -12,7 +11,10 @@ use webgpu_build::headless::{scene_stats_sample, EmittedSceneStats};
 
 use bevy::tasks::IoTaskPool;
 use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*};
-use clap::Parser;
+use clap::{
+    builder::{PossibleValuesParser, TypedValueParser},
+    Parser,
+};
 use common::{
     structs::{
         AppConfig, AppError, IVec2Arg, PreviewMode, SceneLoadDistance, StartupScene, StartupScenes,
@@ -26,28 +28,45 @@ use comms::{
     },
     AdapterManager, ServerSceneRooms,
 };
-use dcl_deno_ipc::init_runtime;
+use dcl_deno_ipc::{init_runtime_with, SandboxMode, SandboxRefused, EXIT_CONFIG};
 use dcl_types::SceneLogMessage;
 use ipfs::{map_realm_name, IpfsAssetServer};
 use restricted_actions::process_startup_scenes;
 use scene_runner::{
-    initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoading},
+    initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoadRetry, SceneLoading},
     renderer_context::RendererSceneContext,
 };
-use system_api_types::launch_options::{help_heading::HEADLESS, LaunchOptions};
+use system_api_types::{
+    launch_options::{help_heading::HEADLESS, LaunchOptions},
+    services::HeadlessServiceOverrides,
+};
 use user_input::avatar_movement::AvatarMovementPlugin;
 use wallet::{
-    delegation::{StorageDelegation, StorageDelegations},
+    delegation::{CreditsDelegations, CreditsRefusal, StorageDelegation, StorageDelegations},
     sign_request, Wallet,
 };
 
+// A linux-gnu build runs on glibc's malloc, which held less freed memory than mimalloc. A server
+// limits its arenas and trims them from a thread (`tune_for_server`); the choice is per build, so
+// every run of that build has it.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
+/// Allocations of this size and over are mapped on their own and unmapped when freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
+/// Malloc arenas in the engine.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_ARENAS: u8 = 2;
+/// Seconds between returning the engine's freed memory to the OS.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_TRIM_SECS: u64 = 10;
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
-// server, and whatever gets added later — accepted here automatically) plus the server-role
-// flags. The rendering clients' options (`ClientOptions`) are not flags here at all.
+// server, and whatever gets added later — accepted here automatically) plus the headless-only
+// services' overrides and the server-role flags. The rendering clients' options
+// (`ClientOptions`) are not flags here at all.
 #[derive(clap::Parser)]
 #[command(
     name = "headless",
@@ -62,6 +81,9 @@ struct Args {
     #[command(flatten)]
     launch: LaunchOptions,
 
+    #[command(flatten)]
+    services: HeadlessServiceOverrides,
+
     /// Serve the scene: `isServer()` is true to scene code and realm-wide comms are never
     /// joined. Standalone (without --orchestrated) is a local-dev flow and requires --preview
     #[arg(long, help_heading = HEADLESS)]
@@ -70,6 +92,11 @@ struct Args {
     /// Multi-scene worker driven over stdin by an orchestrator; implies --server-mode
     #[arg(long, help_heading = HEADLESS)]
     orchestrated: bool,
+
+    /// Open the Pulse listener only with a scene-listener grant from `add-scene`, and announce
+    /// only the scene it covers; --orchestrated only
+    #[arg(long, help_heading = HEADLESS)]
+    require_pulse_grant: bool,
 
     /// Exit cleanly after this many seconds
     #[arg(long, value_name = "secs", help_heading = HEADLESS)]
@@ -87,7 +114,7 @@ struct Args {
     #[arg(
         long,
         value_name = "hz",
-        default_value_t = 30,
+        default_value_t = 60,
         value_parser = clap::value_parser!(u32).range(1..), help_heading = HEADLESS
     )]
     tick_hz: u32,
@@ -101,6 +128,10 @@ struct Args {
     /// Deterministic guest wallet (test harness): the address is derivable offline from the seed
     #[arg(long, value_name = "seed", help_heading = HEADLESS)]
     wallet_seed: Option<u64>,
+
+    /// Scene host confinement on Linux. Defaults to off.
+    #[arg(long, value_parser = sandbox_mode_parser(), value_name = "mode", help_heading = HEADLESS)]
+    scene_host_sandbox: Option<SandboxMode>,
 
     /// Pulse realm to announce verbatim; `--server-mode` only, and optional there: absent, the
     /// engine derives the same key from a locally hosted scene's entity id once it loads, this
@@ -120,15 +151,20 @@ struct Args {
     location: IVec2,
 }
 
-/// The launcher's "permanently unavailable here" status (EX_CONFIG). A refused argument is not
-/// worth retrying, and callers fall back to another server implementation on it — the npm
-/// launcher already answers its own argument checks with this
-/// (deploy/headless/launcher/bin/cli.js) and forwards whatever the engine returns.
-const EXIT_UNAVAILABLE: i32 = 78;
+fn sandbox_mode_parser() -> impl TypedValueParser<Value = SandboxMode> {
+    PossibleValuesParser::new(SandboxMode::ALL.map(SandboxMode::as_str))
+        .try_map(|value| value.parse::<SandboxMode>())
+}
+
+impl Args {
+    fn scene_host_sandbox(&self) -> SandboxMode {
+        self.scene_host_sandbox.unwrap_or(SandboxMode::Off)
+    }
+}
 
 fn usage_error(message: impl std::fmt::Display) -> ! {
     eprintln!("{message}");
-    std::process::exit(EXIT_UNAVAILABLE);
+    std::process::exit(EXIT_CONFIG);
 }
 
 fn parse_args() -> Args {
@@ -136,11 +172,11 @@ fn parse_args() -> Args {
         Ok(args) => args,
         Err(e) => {
             let _ = e.print();
-            std::process::exit(if e.use_stderr() { EXIT_UNAVAILABLE } else { 0 });
+            std::process::exit(if e.use_stderr() { EXIT_CONFIG } else { 0 });
         }
     };
     // latch first: everything below that composes a backend host reads it
-    if let Err(e) = webgpu_build::launch::latch(&args.launch) {
+    if let Err(e) = webgpu_build::launch::latch(&args.launch, Some(&args.services)) {
         usage_error(e);
     }
     args.realm = args
@@ -176,6 +212,9 @@ fn parse_args() -> Args {
     if args.storage_delegation.is_none() {
         args.storage_delegation = std::env::var("PROCESS_STORAGE_DELEGATION").ok();
     }
+    if args.require_pulse_grant && !args.orchestrated {
+        usage_error("--require-pulse-grant is an --orchestrated flag");
+    }
     if args.pulse_realm.is_some() && args.orchestrated {
         usage_error(
             "--pulse-realm is a --server-mode flag; orchestrated scenes carry their own realm",
@@ -188,8 +227,12 @@ fn parse_args() -> Args {
             "--automation-token and --automation-port are for a client run: --server-mode takes no console server",
         );
     }
-    if args.server_mode && args.launch.portables.is_some() {
-        usage_error("--portables is for a client run: --server-mode runs no startup scenes");
+    if args.server_mode {
+        if let Some(flag) = args.launch.startup_scenes_flag() {
+            usage_error(format!(
+                "{flag} is for a client run: --server-mode runs no startup scenes"
+            ));
+        }
     }
     args
 }
@@ -232,12 +275,23 @@ enum ControlCommand {
         /// base64 world-storage delegation minted by the orchestrator for this scene
         #[serde(rename = "storageDelegation")]
         storage_delegation: Option<String>,
+        /// The orchestrator's id for this scene's Credits assignment, present when the scene may
+        /// ask for Credits payments. Every renewal names it, so one for an earlier add-scene is refused.
+        #[serde(rename = "creditsAssignment")]
+        credits_assignment: Option<String>,
+        /// base64 Credits delegation for that assignment: the only credential `grantCredits`
+        /// signs with. Absent when the first mint failed; the engine then asks for one.
+        #[serde(rename = "creditsDelegation")]
+        credits_delegation: Option<String>,
         /// The realm this scene belongs to — the same name a client reads from that realm's
         /// `about`. Like `adapter`, it states how the scene is being served, which only the
         /// orchestrator knows. Pulse partitions peer visibility by realm and every world numbers
         /// its parcels from 0,0, so this is what tells two cohosted worlds' `0,0` apart — and
         /// getting it wrong is silent, not loud, which is why it is not optional.
         realm: String,
+        /// Pulse scene-listener grant; required for the engine's listener in orchestrated mode.
+        #[serde(rename = "pulseGrant")]
+        pulse_grant: Option<dcl_component::proto_components::pulse::SceneListenerGrant>,
     },
     RemoveScene {
         #[serde(rename = "sceneId")]
@@ -251,6 +305,22 @@ enum ControlCommand {
     StorageDelegationResponse {
         #[serde(rename = "sceneId")]
         scene_id: Option<String>,
+        delegation: Option<String>,
+    },
+    /// Answers `pulse-grant-request` with a new grant for that scene.
+    #[serde(rename = "pulse-grant-response")]
+    PulseGrantResponse {
+        #[serde(rename = "sceneId")]
+        scene_id: Option<String>,
+        grant: Option<dcl_component::proto_components::pulse::SceneListenerGrant>,
+    },
+    /// Credits-delegation renewal: the answer to `credits-delegation-request`. The orchestrator
+    /// renews only scenes whose room it still holds.
+    #[serde(rename = "credits-delegation-response")]
+    CreditsDelegationResponse {
+        #[serde(rename = "sceneId")]
+        scene_id: Option<String>,
+        assignment: Option<String>,
         delegation: Option<String>,
     },
 }
@@ -319,7 +389,73 @@ fn spawn_stdin_reader() -> std::sync::mpsc::Receiver<ControlCommand> {
     rx
 }
 
+/// Transparent huge pages back the allocator's sparse arenas with 2 MiB pages, so on a node with
+/// THP set to `always` an idle engine commits several times the memory it uses. Turned off for
+/// this process before anything large is allocated; the scene sidecar inherits the setting.
+/// mimalloc means to do this itself (`allow_large_os_pages` off) but only acts when THP is
+/// already disabled.
+#[cfg(target_os = "linux")]
+fn disable_transparent_huge_pages() {
+    // SAFETY: PR_SET_THP_DISABLE takes integer arguments and changes no memory we hold
+    if unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) } != 0 {
+        eprintln!(
+            "[headless] could not disable transparent huge pages: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+/// The allocator settings of a production server, which is always orchestrated: they spend CPU
+/// to hold less memory, which pays on a packed node and not in a local run. Called before any
+/// other thread starts, so no malloc arena but the first exists when the limit is set.
+fn tune_for_server() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // two malloc arenas instead of up to eight per core: the engine's threads mostly wait,
+        // and every extra arena keeps its own free memory
+        // SAFETY: mallopt takes integers and changes no memory we hold
+        if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
+            eprintln!("[headless] could not limit malloc arenas");
+        }
+        // a fixed threshold: glibc otherwise raises it as large blocks are freed, and a scene's
+        // load-time buffers then stay in the heap until the next trim instead of being unmapped
+        // SAFETY: as above
+        if unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE_ALLOC_BYTES) } != 1 {
+            eprintln!("[headless] could not fix the malloc mmap threshold");
+        }
+        // glibc keeps freed memory inside its arenas: a scene that finished loading or was
+        // removed leaves its peak behind until it is trimmed back to the OS. Started after the
+        // arena limit, as the first thread beside this one
+        if let Err(e) = start_malloc_trim(Duration::from_secs(MALLOC_TRIM_SECS)) {
+            eprintln!("[headless] could not start the malloc trim thread: {e}");
+        }
+    }
+}
+
+/// Returns the memory glibc keeps in its arenas to the OS every `every`, from a thread of its own,
+/// so no frame runs a trim. A thread that allocates during one still waits for its arena's lock.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn start_malloc_trim(every: Duration) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("malloc-trim".into())
+        .spawn(move || loop {
+            std::thread::sleep(every);
+            // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
+            unsafe { libc::malloc_trim(0) };
+        })
+        .map(drop)
+}
+
+/// Threads that run scenes: `--scene-threads`, else 16 orchestrated and 4 otherwise.
+fn scene_threads(args: &Args) -> usize {
+    args.scene_threads
+        .unwrap_or(if args.orchestrated { 16 } else { 4 })
+}
+
 fn main() -> AppExit {
+    #[cfg(target_os = "linux")]
+    disable_transparent_huge_pages();
+
     let session_time: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_timestamp_millis(
         web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
@@ -341,12 +477,24 @@ fn main() -> AppExit {
     // args first, so --help and a bad flag answer without spawning the scene runtime
     let args = parse_args();
     TIMEOUT.set(args.timeout).ok();
+    if args.orchestrated {
+        tune_for_server();
+        dcl_deno_ipc::RETURN_FREED_MEMORY.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
     // Headless is always a server: a lost JS sidecar must restart the whole engine (the
     // desktop client and the scene_runner tests leave this false).
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
-    init_runtime().unwrap();
+    let sandbox = args.scene_host_sandbox();
+    let sandbox_status = match init_runtime_with(sandbox) {
+        Ok(status) => status,
+        Err(error) if error.is::<SandboxRefused>() => usage_error(format!("{error:#}")),
+        Err(error) => {
+            eprintln!("failed to start the scene host: {error:#}");
+            return AppExit::error();
+        }
+    };
 
     println!(
         "[headless] realm={} location={} preview={} server_mode={} tick_hz={}",
@@ -357,8 +505,7 @@ fn main() -> AppExit {
         &args.realm,
         args.location,
         args.tick_hz,
-        args.scene_threads
-            .unwrap_or(if args.orchestrated { 16 } else { 4 }),
+        scene_threads(&args),
         // orchestrated: scene console output is creator-only, served via @scene-log frames
         !args.orchestrated,
     );
@@ -371,7 +518,15 @@ fn main() -> AppExit {
         ..default()
     });
 
-    app.add_plugins(TaskPoolPlugin::default())
+    // Bevy sizes the pools from the cores this process may use, which follows a container's CPU
+    // limit when one is set
+    let mut task_pools = TaskPoolPlugin::default();
+    if let Some(threads) = args.launch.compute_threads {
+        let threads = threads.max(1);
+        task_pools.task_pool_options.compute.min_threads = threads;
+        task_pools.task_pool_options.compute.max_threads = threads;
+    }
+    app.add_plugins(task_pools)
         .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
 
     // world-storage delegations (per scene; CLI/env value is the single-scene fallback)
@@ -404,6 +559,8 @@ fn main() -> AppExit {
         wallet.is_guest(),
         "orchestrated engine must run with a guest wallet"
     );
+    let mut starting = webgpu_build::headless::starting_event(&args.realm, &wallet);
+    starting["sceneHostSandbox"] = serde_json::json!({"mode": sandbox.as_str()});
 
     webgpu_build::headless::assemble(
         &mut app,
@@ -414,6 +571,9 @@ fn main() -> AppExit {
         wallet,
     );
     app.insert_resource(delegations);
+    if args.server_mode {
+        webgpu_build::run_schedules_in_order(&mut app, webgpu_build::InOrderSchedules::All);
+    }
     if !args.server_mode {
         // a test client answers `/world_state` (and, from the comms plugin, `/chat_history` and
         // `/voice_state`) without a window; with a token, the loopback server runs them
@@ -435,6 +595,7 @@ fn main() -> AppExit {
                         hot_reload: None,
                         hash: None,
                         failed: false,
+                        flagged: false,
                     })
                     .collect(),
             })
@@ -447,6 +608,8 @@ fn main() -> AppExit {
             load: -1.0,
             unload: 0.0,
             load_imposter: 0.0,
+            ring: 0.0,
+            stand_ins: false,
         });
     }
 
@@ -466,6 +629,11 @@ fn main() -> AppExit {
     if args.orchestrated {
         app.insert_resource(ControlChannel(std::sync::Mutex::new(spawn_stdin_reader())))
             .init_resource::<OrchestratedScenes>()
+            // the orchestrator removes and re-adds a scene that failed to load, within its
+            // restart budget (`emit_failed_scene_status`): the lifecycle does not load it again
+            .insert_resource(SceneLoadRetry::off())
+            // only an orchestrated server holds Credits delegations, so only it can pay Credits
+            .init_resource::<CreditsDelegations>()
             // structural gate: the engine must never sign gatekeeper handshakes in
             // orchestrated mode — adapters are always minted by the trusted parent
             .insert_resource(comms::DisableSceneRoomGatekeeper(true))
@@ -479,6 +647,7 @@ fn main() -> AppExit {
                     reap_terminal_scene_rooms,
                     report_disconnected_scene_rooms,
                     project_server_scene_rooms,
+                    emit_pulse_grant_events,
                 ),
             )
             .add_systems(
@@ -489,7 +658,17 @@ fn main() -> AppExit {
                     emit_failed_scene_status,
                 ),
             );
-        ctl_emit(&serde_json::json!({"type": "starting", "realm": args.realm}));
+        if args.require_pulse_grant {
+            // the Pulse listener opens a session only with a grant from the orchestrator
+            app.insert_resource(comms::pulse::grant::PulseListenerGrants::required());
+        }
+        ctl_emit(&starting);
+        if sandbox != SandboxMode::Off {
+            let mut event = serde_json::json!(sandbox_status);
+            event["type"] = "scene-host-sandbox".into();
+            event["mode"] = sandbox.as_str().into();
+            ctl_emit(&event);
+        }
     } else if args.server_mode {
         // before the scene loads: the lifecycle spawns the SceneHash, loading starts next frame
         app.add_systems(
@@ -842,10 +1021,12 @@ fn project_server_scene_rooms(
     }
 }
 
-/// Ask the orchestrator for fresh delegations nearing expiry (hammurabi semantics:
-/// 5-minute refresh buffer, at most one request per scene per 30 s).
+/// Ask the orchestrator for fresh delegations nearing expiry (hammurabi semantics: a 5-minute
+/// refresh buffer, at most one request per delegation per 30 s). World storage asks per scene;
+/// Credits asks per assignment, naming it, and also for an assignment whose first mint failed.
 fn request_delegation_renewals(
-    delegations: Res<StorageDelegations>,
+    storage: Res<StorageDelegations>,
+    credits: Res<CreditsDelegations>,
     time: Res<Time>,
     mut last_request: Local<std::collections::HashMap<String, f64>>,
 ) {
@@ -858,24 +1039,35 @@ fn request_delegation_renewals(
         .as_millis() as i64;
     let elapsed = time.elapsed_secs_f64();
 
-    // drop throttle state for scenes no longer holding a delegation (removed scenes),
-    // so this map doesn't grow unbounded over the engine's lifetime
-    last_request.retain(|scene, _| delegations.by_scene.contains_key(scene));
-
-    for (scene, delegation) in &delegations.by_scene {
-        if now_ms < delegation.expiration - REFRESH_BUFFER_MS {
-            continue;
-        }
-        let due = last_request
-            .get(scene)
+    // A delegation is asked for at most once per throttle window, by key; the request is built
+    // only when it is sent. Keys of delegations no longer due are dropped afterwards.
+    let mut due = std::collections::HashSet::new();
+    let mut ask = |key: String, request: &dyn Fn() -> serde_json::Value| {
+        let ready = last_request
+            .get(&key)
             .is_none_or(|last| elapsed - last > REQUEST_THROTTLE_SECS);
-        if due {
-            last_request.insert(scene.clone(), elapsed);
-            ctl_emit(&serde_json::json!({
-                "type": "storage-delegation-request", "scene": scene
-            }));
+        if ready {
+            last_request.insert(key.clone(), elapsed);
+            ctl_emit(&request());
+        }
+        due.insert(key);
+    };
+    for (scene, delegation) in &storage.by_scene {
+        if now_ms >= delegation.expiration - REFRESH_BUFFER_MS {
+            ask(
+                format!("storage:{scene}"),
+                &|| serde_json::json!({"type": "storage-delegation-request", "scene": scene}),
+            );
         }
     }
+    for (scene, assignment) in credits.needing_renewal(now_ms, REFRESH_BUFFER_MS) {
+        ask(format!("credits:{assignment}"), &|| {
+            serde_json::json!({
+                "type": "credits-delegation-request", "scene": scene, "assignment": assignment
+            })
+        });
+    }
+    last_request.retain(|key, _| due.contains(key));
 }
 
 // ---------------- orchestrated-mode systems ----------------
@@ -890,8 +1082,22 @@ fn drain_control_commands(
     preview: Res<PreviewMode>,
     scenes: Query<&RendererSceneContext>,
     mut delegations: ResMut<StorageDelegations>,
+    mut credits: ResMut<CreditsDelegations>,
     config: Res<AppConfig>,
+    mut grants: ResMut<comms::pulse::grant::PulseListenerGrants>,
 ) {
+    // `Ok(false)`: nothing stored and nothing wrong (no delegation came yet, or a renewal was
+    // overtaken by a later one), so nothing to report
+    let report_credits = |scene_id: &str, result: Result<bool, CreditsRefusal>| match result {
+        Ok(true) => {
+            ctl_emit(&serde_json::json!({"type": "credits-delegation-set", "scene": scene_id}))
+        }
+        Ok(false) => {}
+        Err(refusal) => ctl_emit(&serde_json::json!({
+            "type": "error", "scene": scene_id,
+            "error": format!("credits delegation not stored: {refusal}")
+        })),
+    };
     let store_delegation = |scene_id: &str, encoded: &str, delegations: &mut StorageDelegations| {
         match StorageDelegation::parse(encoded, &map_realm_name(&config.home_realm())) {
             Ok(delegation) => {
@@ -929,22 +1135,35 @@ fn drain_control_commands(
                 urn,
                 adapter,
                 storage_delegation,
+                credits_assignment,
+                credits_delegation,
                 realm,
+                pulse_grant,
             } => {
                 if let Some(encoded) = &storage_delegation {
                     store_delegation(&scene_id, encoded, &mut delegations);
                 }
+                if let Some(event) =
+                    webgpu_build::headless::add_scene_grant(&mut grants, &scene_id, pulse_grant)
+                {
+                    ctl_emit(&event);
+                }
+                // every add-scene ends the previous Credits assignment, even one refused below
+                let credits_dropped = credits.remove(&scene_id);
                 scene_realms.0.insert(scene_id.clone(), realm);
                 ctl_emit(&serde_json::json!({"type": "scene-added", "scene": scene_id}));
                 let credential = match adapter {
                     // pre-minted by the trusted orchestrator: never sign anything ourselves
                     Some(adapter) => {
                         if let Err(error) = livekit_address(&adapter) {
-                            // a scene already running keeps its room; a new one never starts
-                            let event = if orch.wanted.contains_key(&scene_id) {
-                                "error"
+                            // a scene already running keeps its room, but not its Credits
+                            // assignment, if it had one, ended above; a new one never starts
+                            let (event, error) = if !orch.wanted.contains_key(&scene_id) {
+                                ("scene-failed", error)
+                            } else if credits_dropped {
+                                ("error", format!("{error}; credits assignment dropped"))
                             } else {
-                                "scene-failed"
+                                ("error", error)
                             };
                             ctl_emit(
                                 &serde_json::json!({"type": event, "scene": scene_id, "error": error}),
@@ -966,6 +1185,21 @@ fn drain_control_commands(
                     // guest identity (mirrors hammurabi's LocalPreview flow)
                     None => RoomCredential::Unminted,
                 };
+                // only an accepted add-scene opens a Credits assignment; without one the scene
+                // cannot ask for Credits payments
+                match credits_assignment {
+                    Some(assignment) => report_credits(
+                        &scene_id,
+                        credits.assign(&scene_id, assignment, credits_delegation.as_deref()),
+                    ),
+                    // the orchestrator always sends the two together: this is its bug, and
+                    // the scene answers GCE_NOT_AVAILABLE until it is fixed
+                    None if credits_delegation.is_some() => ctl_emit(&serde_json::json!({
+                        "type": "error", "scene": scene_id,
+                        "error": "credits delegation not stored: no credits assignment"
+                    })),
+                    None => {}
+                }
                 orch.wanted
                     .insert(scene_id, WantedScene { urn, credential });
             }
@@ -975,6 +1209,8 @@ fn drain_control_commands(
                 orch.wanted.remove(&scene_id);
                 orch.removed.insert(scene_id.clone());
                 delegations.by_scene.remove(&scene_id);
+                grants.remove(&scene_id);
+                credits.remove(&scene_id);
                 scene_realms.0.remove(&scene_id);
                 // the crdt context is NOT despawned here: the scene tears down over the
                 // following frames and must still resolve it; reap_scene_contexts
@@ -997,7 +1233,39 @@ fn drain_control_commands(
                     store_delegation(scene_id, encoded, &mut delegations);
                 }
             }
+            ControlCommand::PulseGrantResponse { scene_id, grant } => {
+                if let Some(event) =
+                    webgpu_build::headless::grant_response(&mut grants, scene_id, grant, |scene| {
+                        orch.wanted.contains_key(scene)
+                    })
+                {
+                    ctl_emit(&event);
+                }
+            }
+            ControlCommand::CreditsDelegationResponse {
+                scene_id,
+                assignment,
+                delegation,
+            } => {
+                if let (Some(scene_id), Some(assignment), Some(encoded)) =
+                    (&scene_id, &assignment, &delegation)
+                {
+                    report_credits(scene_id, credits.renew(scene_id, assignment, encoded));
+                }
+            }
         }
+    }
+}
+
+/// Tell the orchestrator what the Pulse listener needs from it: a new grant, a refused one, or
+/// a scene whose fresh grant was refused too.
+fn emit_pulse_grant_events(mut grants: ResMut<comms::pulse::grant::PulseListenerGrants>) {
+    if !grants.has_events() {
+        return;
+    }
+    // draining events changes no grant, so it must not wake the listener's AoI rebuild
+    for event in grants.bypass_change_detection().drain_events() {
+        ctl_emit(&webgpu_build::headless::grant_control_event(&event));
     }
 }
 
@@ -1219,6 +1487,7 @@ fn emit_scene_log(hash: &str, log: &SceneLogMessage) {
 fn emit_scene_status(
     time: Res<Time>,
     scenes: Query<&RendererSceneContext>,
+    mut removed: RemovedComponents<RendererSceneContext>,
     mut last: Local<f64>,
     mut live: Local<std::collections::HashSet<String>>,
     mut broken: Local<std::collections::HashSet<String>>,
@@ -1227,11 +1496,13 @@ fn emit_scene_status(
     // and later re-added (same hash, fresh entity) re-emits scene-live / scene-broken.
     // Without this the orchestrator's remove+re-add recovery works only once per scene
     // per engine lifetime — a re-broken scene would silently stay broken while the
-    // orchestrator still believes it is live.
-    let current: std::collections::HashSet<String> =
-        scenes.iter().map(|ctx| ctx.hash.to_string()).collect();
-    live.retain(|hash| current.contains(hash));
-    broken.retain(|hash| current.contains(hash));
+    // orchestrator still believes it is live. An entry only goes stale when a scene goes away.
+    if removed.read().count() > 0 {
+        let current: std::collections::HashSet<&str> =
+            scenes.iter().map(|ctx| &*ctx.hash).collect();
+        live.retain(|hash| current.contains(hash.as_str()));
+        broken.retain(|hash| current.contains(hash.as_str()));
+    }
 
     for ctx in scenes.iter() {
         if ctx.tick_number >= 1 && !live.contains(&*ctx.hash) {
@@ -1326,5 +1597,52 @@ fn emit_failed_scene_status(
             error!("[headless] scene {hash} failed to load");
             ctl_emit(&serde_json::json!({"type": "scene-broken", "scene": hash}));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_host_sandbox_cli_accepts_and_advertises_the_same_modes() {
+        use clap::CommandFactory;
+
+        let mut command = Args::command();
+        let modes: Vec<_> = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "scene_host_sandbox")
+            .unwrap()
+            .get_possible_values()
+            .iter()
+            .map(|value| value.get_name().to_owned())
+            .collect();
+        assert_eq!(modes, ["off", "on", "require"]);
+        assert!(command
+            .render_help()
+            .to_string()
+            .contains("[possible values: off, on, require]"));
+
+        for (value, mode) in [
+            ("off", SandboxMode::Off),
+            ("on", SandboxMode::On),
+            ("require", SandboxMode::Require),
+        ] {
+            let args = Args::try_parse_from(["headless", "--scene-host-sandbox", value]).unwrap();
+            assert_eq!(args.scene_host_sandbox(), mode);
+        }
+        let error = Args::try_parse_from(["headless", "--scene-host-sandbox", "REQUIRE"])
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn scene_host_sandbox_cli_defaults_to_off_in_both_launch_modes() {
+        let standalone = Args::try_parse_from(["headless"]).unwrap();
+        assert_eq!(standalone.scene_host_sandbox(), SandboxMode::Off);
+
+        let orchestrated = Args::try_parse_from(["headless", "--orchestrated"]).unwrap();
+        assert_eq!(orchestrated.scene_host_sandbox(), SandboxMode::Off);
     }
 }

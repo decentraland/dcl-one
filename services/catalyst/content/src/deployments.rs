@@ -7,8 +7,9 @@ use super::SharedState;
 use super::errors::{AppError, AppResult};
 use super::queries::{self, DeploymentQueryOptions};
 use super::query_params::{
-    QueryParams, camel_to_snake, parse_entity_type, parse_query_string, qs_get_filter_array,
-    qs_get_js_bool, qs_get_js_number, qs_get_js_timestamp, qs_get_string, to_ordered_query_string,
+    MAX_QUERY_PARAMS, QueryParams, camel_to_snake, parse_entity_type, parse_query_string,
+    qs_get_filter_array, qs_get_js_bool, qs_get_js_number, qs_get_js_timestamp, qs_get_string,
+    to_ordered_query_string,
 };
 use super::wire_types::{ControllerDeployment, DeploymentsResponse, HistoryPagination};
 
@@ -23,13 +24,28 @@ const VALID_DEPLOYMENT_FIELDS: &[&str] = &["pointers", "content", "metadata", "a
 const MAX_DEPLOYMENT_FILTER_VALUES: usize = 1000;
 
 pub(crate) fn normalize_query_string(qs: &str) -> String {
-    let mut pairs: Vec<&str> = qs.split('&').filter(|s| !s.is_empty()).collect();
-    pairs.sort_unstable();
+    fn key(pair: &str) -> &str {
+        pair.split_once('=').map_or(pair, |(name, _)| name)
+    }
+
+    // The parser caps the input before grouping values. Their order matters:
+    // for example, the first sortingField can decide whether a read is valid.
+    let mut pairs: Vec<_> = qs
+        .split('&')
+        .take(MAX_QUERY_PARAMS)
+        .filter(|s| !s.is_empty())
+        .collect();
+    // Encoded or indexed names may alias another name after parsing. Keep
+    // their input order so a cache hit needs no query decoding.
+    if !pairs.iter().any(|pair| key(pair).contains(['%', '+', '['])) {
+        pairs.sort_by_key(|&pair| key(pair));
+    }
     pairs.join("&")
 }
 
 /// Answers come out of the 5 s memo keyed by the normalized query string,
-/// prefixed so no query string names another route's entry in the shared memo.
+/// prefixed by the durable flush epoch and route so an old fill cannot become
+/// current after an operator flush.
 /// The memo is internal: as upstream, the response carries no `cache-control`.
 pub async fn get_deployments(
     State(state): State<SharedState>,
@@ -37,11 +53,12 @@ pub async fn get_deployments(
 ) -> AppResult<Response> {
     let query_string = request.uri().query().unwrap_or("").to_string();
     let cache_key = format!("deployments:{}", normalize_query_string(&query_string));
+    let cache_key = state.cache_epoch.key(&cache_key);
     let state_in_fetch = state.clone();
 
     let response_bytes = state
         .deployments_cache
-        .get_or_fetch(cache_key, move || async move {
+        .get_or_fetch_shared(cache_key, move || async move {
             fetch_deployments_response(&state_in_fetch, &query_string).await
         })
         .await?;
@@ -482,6 +499,25 @@ mod tests {
             parse_deployment_query_options(&parse_query_string("offset=5001&entityType=bogus"))
                 .unwrap_err();
         assert_eq!(err.to_string(), "Found an unrecognized entity type");
+    }
+
+    #[test]
+    fn history_keys_keep_the_first_sort_field_and_the_parameter_cap() {
+        for alias in ["sortingField", "sortingField[0]", "sorting%46ield"] {
+            let valid = format!("sortingField=entityTimestamp&{alias}=bad");
+            let invalid = format!("{alias}=bad&sortingField=entityTimestamp");
+            assert!(parse_sort(&parse_query_string(&valid)).is_ok());
+            assert!(parse_sort(&parse_query_string(&invalid)).is_err());
+            assert_ne!(
+                normalize_query_string(&valid),
+                normalize_query_string(&invalid)
+            );
+        }
+        let beyond_cap = format!("{}sortingField=bad", "&".repeat(MAX_QUERY_PARAMS));
+        assert_ne!(
+            normalize_query_string(&beyond_cap),
+            normalize_query_string("sortingField=bad")
+        );
     }
 
     #[test]

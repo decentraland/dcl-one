@@ -19,16 +19,21 @@ export const NOT_REGISTERED: CreditsStatus = { status: "not_registered", optedOu
 type CreditsOptions = { signal?: AbortSignal; mode?: ShopApiMode };
 
 /**
- * The node serves the credits user routes under `/shop-api` or, in legacy mode, under `/credits`. The
- * Shop API's endpoint table owns that mapping; only the path is taken from it, the request is signed here.
+ * The path the node serves `endpoint` at: under `/shop-api`, or its legacy alias in legacy mode. The Shop API's endpoint
+ * table owns that mapping; only the path is taken from it, and the caller signs the request.
  */
-function creditsPath(endpoint: Endpoint, identity: AuthIdentity, mode: ShopApiMode = shopApiMode()) {
+export function shopEndpointPath(endpoint: Endpoint, params: Record<string, string>, mode: ShopApiMode = shopApiMode()): string {
   const paths = createShopApi({
     base: "",
     mode,
-    transport: () => Promise.reject(new Error("credits paths are resolved, not requested, here")),
+    transport: () => Promise.reject(new Error("Shop API paths are resolved, not requested, here")),
   });
-  return paths.path(endpoint, { address: identity.signer.toLowerCase() });
+  return paths.path(endpoint, params);
+}
+
+/** The credits user routes, for the signed-in account. */
+function creditsPath(endpoint: Endpoint, identity: AuthIdentity, mode: ShopApiMode = shopApiMode()) {
+  return shopEndpointPath(endpoint, { address: identity.signer.toLowerCase() }, mode);
 }
 
 const isNotFound = (error: unknown) => error instanceof CatalystError && error.status === 404;
@@ -48,6 +53,22 @@ export async function fetchCreditsStatus(
     if (isNotFound(error)) return NOT_REGISTERED;
     throw error;
   }
+}
+
+const EMAIL_REQUIRED = "User must be subscribed to notifications with a valid email";
+
+/** Joins the credits program. The node refuses (400) an account with no notification email. */
+export async function joinCredits(identity: AuthIdentity, opts: CreditsOptions = {}): Promise<void> {
+  const path = shopEndpointPath(ENDPOINTS.registerUser, {}, opts.mode);
+  await postJSON<unknown>(path, {}, { identity, signal: opts.signal });
+}
+
+/** The join's refusal, worded for the page; the server's own text is never shown. */
+export function joinFailureMessage(error: unknown): string {
+  if (error instanceof CatalystError && error.serverMessage && error.message === EMAIL_REQUIRED) {
+    return "Add and confirm your email in Notifications to join the program.";
+  }
+  return "Couldn't join the program right now. Please try again.";
 }
 
 const ALREADY_UNREGISTERED = "User already unregistered";

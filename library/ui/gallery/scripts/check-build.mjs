@@ -53,15 +53,6 @@ const TIMEOUT = 20_000
 const CSP_REPORTS = '/.csp-reports'
 // A report is posted after the load that caused it, so the last page gets this long to send its own.
 const CSP_REPORT_WAIT = 500
-const BROWSERS = [
-  process.env.BROWSER_PATH,
-  process.env.CHROME_PATH,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser'
-]
-
 function normalizePrefix(prefix) {
   if (!prefix.startsWith('/') || prefix.includes('..') || prefix.includes('\\'))
     throw new Error('--prefix must be an absolute URL path such as /nested/prefix/')
@@ -366,7 +357,7 @@ async function checkGallery({ dist, prefix = '/', hosted = false, csp, browser }
       ? new Error(`Content-Security-Policy violation: ${server.violations[0]}`)
       : undefined
   try {
-    session = await openSession(browser ?? (await findBrowser(BROWSERS)))
+    session = await openSession(browser ?? (await findBrowser()))
     const checkRequests = () => {
       const blocked = violation()
       if (blocked) throw blocked
@@ -476,7 +467,12 @@ async function checkGallery({ dist, prefix = '/', hosted = false, csp, browser }
           const frame = document.querySelector('iframe')
           if (!doc || doc.readyState !== 'complete' || frame.clientWidth !== ${width}) return null
           const button = doc.querySelector('[data-example="signed-out"] button[aria-label="Open menu"]')
-          if (!button) return null
+          const overlay = doc.querySelector('[data-example="overlay"] nav[data-surface="overlay"]')
+          if (!button || !overlay) return null
+          const cover = overlay.closest('[data-nav-cover]')
+          const backdrop = cover && getComputedStyle(cover, '::before')
+          const tinted = backdrop && backdrop.content !== 'none' && backdrop.backgroundColor !== 'rgba(0, 0, 0, 0)'
+          if (!cover || getComputedStyle(cover).backgroundImage === 'none' || tinted !== (${width} >= 1024)) throw new Error('Unexpected NavBar cover backdrop at ${width}px')
           const box = button.getBoundingClientRect()
           return { shown: box.width > 0 && box.height > 0 && getComputedStyle(button).visibility !== 'hidden' }
         })()`,

@@ -23,12 +23,20 @@ const en = {
     view_all: "View All",
     by: "by",
     jumpIn: "Jump in",
+    started: "Started {elapsed}",
+    startedNow: "Just started",
+    attendees: "Event attendees",
+    copyLink: "Copy event link",
+    copied: "Copied",
+    copyFailed: "Could not copy the event link",
   },
   media: {
     play: "Play",
     pause: "Pause",
     mute: "Mute",
     unmute: "Unmute",
+    seek: "Seek video",
+    loading: "Loading video",
   },
   slides: {
     previous: "Previous slide",
@@ -69,12 +77,20 @@ export const homeCopy = {
       view_all: "Ver todo",
       by: "por",
       jumpIn: "Entrar",
+      started: "Empezó {elapsed}",
+      startedNow: "Acaba de empezar",
+      attendees: "Asistentes al evento",
+      copyLink: "Copiar enlace del evento",
+      copied: "Copiado",
+      copyFailed: "No se pudo copiar el enlace",
     },
     media: {
       play: "Reproducir",
       pause: "Pausar",
       mute: "Silenciar",
       unmute: "Activar sonido",
+      seek: "Buscar en el video",
+      loading: "Cargando video",
     },
     slides: {
       previous: "Diapositiva anterior",
@@ -84,7 +100,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "DESCARGÁ EN",
       total: "Descargas totales: {downloads}",
     },
   },
@@ -110,12 +126,20 @@ export const homeCopy = {
       view_all: "Voir tout",
       by: "par",
       jumpIn: "Rejoindre",
+      started: "A commencé {elapsed}",
+      startedNow: "Vient de commencer",
+      attendees: "Participants à l’événement",
+      copyLink: "Copier le lien de l’événement",
+      copied: "Copié",
+      copyFailed: "Impossible de copier le lien",
     },
     media: {
       play: "Lire",
       pause: "Mettre en pause",
       mute: "Couper le son",
       unmute: "Activer le son",
+      seek: "Parcourir la vidéo",
+      loading: "Chargement de la vidéo",
     },
     slides: {
       previous: "Diapositive précédente",
@@ -125,7 +149,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "TÉLÉCHARGER SUR",
       total: "Téléchargements totaux : {downloads}",
     },
   },
@@ -151,12 +175,20 @@ export const homeCopy = {
       view_all: "查看全部",
       by: "作者",
       jumpIn: "进入",
+      started: "{elapsed}开始",
+      startedNow: "刚刚开始",
+      attendees: "活动参与者",
+      copyLink: "复制活动链接",
+      copied: "已复制",
+      copyFailed: "无法复制链接",
     },
     media: {
       play: "播放",
       pause: "暂停",
       mute: "静音",
       unmute: "取消静音",
+      seek: "调整视频进度",
+      loading: "正在加载视频",
     },
     slides: {
       previous: "上一张",
@@ -166,7 +198,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "下载平台：",
       total: "总下载量：{downloads}",
     },
   },
@@ -192,12 +224,20 @@ export const homeCopy = {
       view_all: "모두 보기",
       by: "제작자",
       jumpIn: "입장",
+      started: "{elapsed} 시작",
+      startedNow: "방금 시작",
+      attendees: "이벤트 참가자",
+      copyLink: "이벤트 링크 복사",
+      copied: "복사됨",
+      copyFailed: "링크를 복사할 수 없습니다",
     },
     media: {
       play: "재생",
       pause: "일시정지",
       mute: "음소거",
       unmute: "음소거 해제",
+      seek: "동영상 탐색",
+      loading: "동영상 로딩 중",
     },
     slides: {
       previous: "이전 슬라이드",
@@ -207,7 +247,7 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "다운로드 스토어:",
       total: "총 다운로드: {downloads}",
     },
   },
@@ -233,12 +273,20 @@ export const homeCopy = {
       view_all: "すべて見る",
       by: "作成者",
       jumpIn: "参加する",
+      started: "{elapsed}に開始",
+      startedNow: "開始したばかり",
+      attendees: "イベント参加者",
+      copyLink: "イベントのリンクをコピー",
+      copied: "コピーしました",
+      copyFailed: "リンクをコピーできませんでした",
     },
     media: {
       play: "再生",
       pause: "一時停止",
       mute: "ミュート",
       unmute: "ミュート解除",
+      seek: "動画の再生位置",
+      loading: "動画を読み込み中",
     },
     slides: {
       previous: "前のスライド",
@@ -248,8 +296,29 @@ export const homeCopy = {
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
-      onStore: "DOWNLOAD ON",
+      onStore: "ダウンロード先：",
       total: "総ダウンロード数：{downloads}",
     },
   },
 } satisfies Record<SitesLocale, HomeCopy>;
+
+export function formatHomeStarted(locale: SitesLocale, minutes: number): string {
+  const { started, startedNow } = homeCopy[locale].whatsOn;
+  if (minutes === 0) return startedNow;
+  const relative = new Intl.RelativeTimeFormat(locale, { style: "short" });
+  let elapsed: string;
+  if (minutes >= 1_440) elapsed = relative.format(-Math.floor(minutes / 1_440), "day");
+  else if (minutes >= 60) elapsed = relative.format(-Math.floor(minutes / 60), "hour");
+  else elapsed = relative.format(-minutes, "minute");
+  return started.replace("{elapsed}", elapsed);
+}
+
+export function homeLiveActivity(locale: SitesLocale) {
+  const { attendees, copyLink, copied, copyFailed } = homeCopy[locale].whatsOn;
+  return {
+    attendees,
+    copyLink: (title: string) => `${copyLink}: ${title}`,
+    copied,
+    copyFailed,
+  };
+}

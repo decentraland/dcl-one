@@ -48,6 +48,8 @@ pub struct Client {
     /// How the permission core admitted this client (`None` for the local
     /// scene and Genesis scenes, which admit anyone not banned).
     pub grant: Option<AccessGrant>,
+    /// The access revision checked before this exact connection was admitted.
+    pub access_revision: Option<uuid::Uuid>,
 }
 
 /// A connected client as the sweep sees it.
@@ -57,6 +59,8 @@ pub struct ClientInfo {
     pub id: u64,
     pub address: String,
     pub grant: Option<AccessGrant>,
+    /// The access revision checked before this exact connection was admitted.
+    pub access_revision: Option<uuid::Uuid>,
 }
 
 /// What a hosted scene is, for admission and the redeploy sweep.
@@ -146,6 +150,7 @@ impl Scene {
                 id: e.value().id,
                 address: e.value().address.clone(),
                 grant: e.value().grant,
+                access_revision: e.value().access_revision,
             })
             .collect();
         out.sort_by_key(|c| c.index);
@@ -157,7 +162,7 @@ impl Scene {
         address: String,
         tx: mpsc::Sender<Vec<u8>>,
     ) -> (Arc<Client>, crate::scene_state::runtime::InitState) {
-        self.add_client_admitted(address, tx, None)
+        self.add_client_admitted(address, tx, None, None)
     }
 
     /// `grant` is what [`crate::scene_state::ws::admit`] answered.
@@ -166,6 +171,7 @@ impl Scene {
         address: String,
         tx: mpsc::Sender<Vec<u8>>,
         grant: Option<AccessGrant>,
+        access_revision: Option<uuid::Uuid>,
     ) -> (Arc<Client>, crate::scene_state::runtime::InitState) {
         let index = self.runtime.allocate_client_index();
         let cancel = CancellationToken::new();
@@ -181,6 +187,7 @@ impl Scene {
             size: init.size,
             cancel,
             grant,
+            access_revision,
         });
         let mut since = self.empty_since.lock();
         self.clients.insert(index, Arc::clone(&client));
@@ -307,6 +314,14 @@ impl SceneManager {
 
     pub fn is_empty(&self) -> bool {
         self.scenes.lock().is_empty()
+    }
+
+    /// Admitted clients only. An open socket may still be authenticating.
+    pub(super) fn has_clients(&self) -> bool {
+        self.scenes
+            .lock()
+            .values()
+            .any(|scene| scene.empty_since.lock().is_none())
     }
 
     pub fn all(&self) -> Vec<Arc<Scene>> {
@@ -475,7 +490,8 @@ mod tests {
                 index: b.index,
                 id: b.id,
                 address: b.address.clone(),
-                grant: None
+                grant: None,
+                access_revision: None,
             }]
         );
         assert_eq!(scene.kick_all(), 1);

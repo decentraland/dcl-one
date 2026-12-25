@@ -26,6 +26,39 @@ fn reveal_discard(mesh_tag: u32, world_y: f32, instance_index: u32) -> bool {
 }
 #endif
 
+#ifdef LOD_FADE_MASK
+#ifndef NO_SCENE_CELLS
+@group(2) @binding(104) var<storage, read> lod_noise: array<u32>;
+#endif
+
+// The same pixel and fade magnitude must choose the same side in every pass.
+fn lod_discard(tag: u32, pixel: vec2<f32>) -> bool {
+    var packed = (tag & #{LOD_FADE_MASK}) >> #{LOD_FADE_SHIFT};
+    if packed == 0u {
+        return false;
+    }
+#ifdef NO_SCENE_CELLS
+    // WebGL2 has no storage buffers. Keep the same complementary test.
+    let d = u32(dither_threshold(pixel) * 65535.0);
+#else
+    let texel = vec2<u32>(pixel) % vec2<u32>(64u);
+    let word = lod_noise[texel.y * 16u + texel.x / 4u];
+    let rank = (word >> (8u * (texel.x % 4u))) & 255u;
+    // Compare at 16-bit precision. At equality both sides survive the clip.
+    var d = rank * 2u;
+    if packed >= #{LOD_FIRST_SLOT} {
+        let slot = packed - #{LOD_FIRST_SLOT};
+        if slot >= #{LOD_SLOT_COUNT} {
+            return false;
+        }
+        packed = lod_noise[1024u + slot];
+        d = rank * 257u;
+    }
+#endif
+    return select(packed < d, d < packed, (tag & #{LOD_COARSE}) != 0u);
+}
+#endif
+
 #ifdef DEPTH_PREPASS
 // the prepass's distance in front of the camera at this pixel, in metres
 fn get_depth(pos: vec4<f32>, si: u32) -> f32 {
@@ -248,12 +281,16 @@ fn discard_dither(ndc_position: vec2<f32>, world_position: vec3<f32>, fade_targe
     let view_to_frag = position - view.world_position;
     let projection_length = dot(view_to_frag, view_direction);
 
-    if projection_length < depth + 0.35 { // 0.35 = collider radius
-        let cone_distance = 
+    // nothing behind the camera along the cone's axis is between it and the focus. When the
+    // camera is pulled in beside the focus, the axis points sideways and that side covers much
+    // of the view. A capsule whose nearest point is behind the camera by less than its radius
+    // still reaches in front of it, so it stays in the fade rather than popping opaque
+    if projection_length > -radius && projection_length < depth + 0.35 { // 0.35 = collider radius
+        let cone_distance =
             // distance from ray to target
             max(0.0, length(position - (view.world_position.xyz + (view_direction * projection_length))) - radius)
             // shrink to cone, 0 radius at view position, 1 at target position
-            / (projection_length / depth) 
+            / (max(projection_length, 1e-3) / depth)
             // expand cone at further camera distances
             / (1.0 + max(0.0, (projection_length - depth)) / 10.0);
 

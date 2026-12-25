@@ -1,7 +1,7 @@
-// On-chain reads and writes, kept inside the sealed auth module (CONVENTIONS.md, seam 1) so the
-// provider never leaks: consumers describe a call (contract + method + args) and get a tx hash back.
-// Writes go straight through the wallet when it already sits on the target chain, and otherwise as
-// a Polygon meta-transaction through Decentraland's relayer — the same path the legacy builder uses.
+/**
+ * On-chain reads and writes, kept inside the sealed auth module so the provider never leaks.
+ * @remarks CONVENTIONS.md seam 1: consumers describe a call (contract, method, args) and get a tx hash back.
+ */
 import {
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
@@ -14,10 +14,11 @@ import {
   type PublicClient
 } from 'viem'
 import { estimateGas, getTransaction } from 'viem/actions'
+import { catalystUrl } from '../../catalyst/bases'
 import { config } from '../config'
 import { encodeContractCall, type ContractCall, type ContractData } from '../chain/contracts'
-import { sendMetaTransaction, type MetaTransactionWallet } from '../chain/metaTransaction'
-import { WrongAccountError, WrongChainError } from '../walletErrors'
+import { RelayRefusedError, sendMetaTransaction, type MetaTransactionWallet } from '../chain/metaTransaction'
+import { WrongAccountError, WrongChainError, isWalletRejection } from '../walletErrors'
 import type { Session } from './auth'
 import { readWalletChainId, requireAccount, switchWalletChain } from './provider'
 import { walletClientOf } from './walletClient'
@@ -63,15 +64,37 @@ export async function readContract<T>(contract: ContractData, method: string, ar
   return result as T
 }
 
-/** Sends the call and resolves with the transaction hash (not the receipt). */
-export async function sendContractTransaction(session: Session, call: ContractCall): Promise<string> {
-  // The in-app signer of email and social accounts only signs typed data, so it always goes through the relayer.
-  if (session.kind !== 'managed') {
-    const chainId = await readWalletChainId(session)
-    if (chainId === Number(call.contract.chainId)) return sendFromWallet(session, chainId, call)
+export const relayUrl = () => `${catalystUrl()}/transactions-api/v1`
+
+/**
+ * Sends the call through the meta-transaction relay of the node serving the page.
+ * @returns the transaction hash, not the receipt.
+ * @remarks Only an answer proving the relay signed nothing (`RelayRefusedError`) offers a web3 wallet the
+ *   contract's chain; a creator who declines that, and a wallet whose estimate says the call would revert, get the
+ *   relay's refusal. An email or social account only signs typed data, so it is offered nothing.
+ */
+export async function sendContractTransaction(
+  session: Session,
+  call: ContractCall,
+  { live }: { live?: () => boolean } = {}
+): Promise<string> {
+  try {
+    return await relayContractTransaction(session, call, live)
+  } catch (refusal) {
+    if (session.kind === 'managed' || !(refusal instanceof RelayRefusedError)) throw refusal
+    try {
+      return (await sendWalletTransaction(session, call)).hash
+    } catch (error) {
+      if (isWalletRejection(error)) throw refusal
+      if (!(error instanceof GasEstimateError)) throw error
+      if (refusal.cause === undefined) refusal.cause = error.cause
+      throw refusal
+    }
   }
+}
+
+async function relayContractTransaction(session: Session, call: ContractCall, live?: () => boolean): Promise<string> {
   const wallet = metaTransactionWallet(session, call.contract.chainId)
-  // The account checked here is the one that signs, as the wallet spelled it (the relayed calldata keeps its case).
   const [active = ''] = await wallet.accounts()
   if (active.toLowerCase() !== session.address.toLowerCase()) {
     throw new WrongAccountError(session.address, active.toLowerCase())
@@ -85,7 +108,8 @@ export async function sendContractTransaction(session: Session, call: ContractCa
     callContract,
     encodeContractCall(call),
     call.contract,
-    config.get('TRANSACTIONS_API_URL')
+    relayUrl(),
+    { live }
   )
 }
 
@@ -116,7 +140,14 @@ function metaTransactionWallet(
   }
 }
 
-// Estimated before sending, so a call that would revert fails here instead of reaching the wallet prompt.
+/** The estimate the wallet runs before it prompts, so a call that would revert never reaches the prompt. */
+class GasEstimateError extends Error {
+  constructor(public cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause))
+    this.name = 'GasEstimateError'
+  }
+}
+
 async function sendFromWallet(session: Session, chainId: number, call: ContractCall): Promise<Hash> {
   const wallet = walletClientOf(session.provider, session.address)
   const request = {
@@ -124,7 +155,9 @@ async function sendFromWallet(session: Session, chainId: number, call: ContractC
     data: encodeContractCall(call) as Hex,
     ...gasOverrides(chainId)
   }
-  const gas = await estimateGas(wallet, { ...request, prepare: false })
+  const gas = await estimateGas(wallet, { ...request, prepare: false }).catch((error: unknown) => {
+    throw new GasEstimateError(error)
+  })
   return wallet.sendTransaction({ ...request, gas, chain: null })
 }
 

@@ -1,10 +1,11 @@
 import { useCallback, useState } from 'react';
-import Checkbox from '@ui/atoms/Checkbox';
+import Alert from '/@/atoms/Alert';
+import Checkbox from '/@/atoms/Checkbox';
 
 import { t } from '/@/modules/store/translation/utils';
 
 import { Modal } from '..';
-import Button from '@ui/atoms/Button';
+import Button from '/@/atoms/Button';
 
 import type { Props } from './types';
 
@@ -51,7 +52,12 @@ export function DeleteProject({ open, project, onClose, onSubmit }: Props) {
       </Checkbox>
 
       {shouldDeleteFiles && (
-        <p className="delete-files-warning">{t('modal.delete_project.files_warning')}</p>
+        <Alert
+          severity="error"
+          className="delete-files-warning"
+        >
+          {t('modal.delete_project.files_warning')}
+        </Alert>
       )}
     </Modal>
   );

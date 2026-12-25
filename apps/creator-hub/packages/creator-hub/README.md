@@ -125,7 +125,9 @@ open /Applications/Decentraland\ Creator\ Hub.app --args --env=dev
 
 The app will use the specified environment APIs. If no `--env` argument is provided, the app will use the default environment (prod). Valid values for `--env` are `dev`, `dcl-one` and `prod`.
 
-`--env=dcl-one` behaves like production (Ethereum mainnet, production contracts and subgraphs) but points the Decentraland services at the `dcl.dev` gateway (`https://dcl.dev/<service>`). Its config lives in `renderer/src/config/env/dcl-one.json`.
+`--env=dcl-one` behaves like production (Ethereum mainnet, production contracts and subgraphs) but points the Decentraland services at the `dcl.dev` gateway (`https://dcl.dev/<service>`). Its config lives in `renderer/src/config/env/dcl-one.json`. Without the argument, **Settings → Experimental → Use dcl.dev** starts the app in the same environment; it applies after a restart, and an `--env` argument wins over it.
+
+In development and pull request builds, **Settings → Experimental → Use dcl.dev/play for the web preview** opens the Web (Bevy) preview in `https://dcl.dev/play` instead of `https://decentraland.org/bevy-web`, whichever environment the app runs in. Production releases neither show nor apply it.
 
 On development watch mode, you can also pass the `--env` argument when starting the app. In this case, the default environment is `dev`, but you can override it to `prod` if needed:
 

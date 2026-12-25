@@ -1,14 +1,10 @@
-import type { ReactNode } from 'react'
-import { Button, CopyFeedback, FriendCTA, Toast, type FriendCTAStatus } from '../../../index'
-import {
-  GeneralCheck,
-  GeneralForbidden,
-  GeneralPlayers,
-  MenusShare
-} from '../../../foundations/icons'
+import type { ReactNode, RefObject } from 'react'
+import { Button, FriendCTA, Toast, useMediaQuery, type FriendCTAStatus } from '../../../index'
+import { GeneralCheck, MenusBlock } from '../../../foundations/icons'
 
 import styles from './ProfileMemberActionControls.module.css'
-import { ProfileMoreActions, type MoreAction } from './ProfileMoreActions'
+import { ProfileShareMenu, type MoreAction } from './ProfileMoreActions'
+import { useProfileCopy } from './profile-copy'
 
 type Friendship =
   'none' | 'request_sent' | 'request_received' | 'friends' | 'blocked' | 'blocked_by'
@@ -24,7 +20,8 @@ type ProfileMemberActionProps = {
   blockingFailed: boolean
   blockListReady: boolean
   retrying: boolean
-  mutual?: number
+  mutualFriends?: ReactNode
+  moreActionsRef?: RefObject<HTMLButtonElement | null>
   pendingAction?: FriendshipAction
   blockingPending: boolean
   shareUrl: string
@@ -43,7 +40,8 @@ export function ProfileMemberActionControls({
   blockingFailed,
   blockListReady,
   retrying,
-  mutual,
+  mutualFriends,
+  moreActionsRef,
   pendingAction,
   blockingPending,
   shareUrl,
@@ -54,12 +52,13 @@ export function ProfileMemberActionControls({
   onSignIn,
   onDismissNotice
 }: ProfileMemberActionProps) {
+  const viewport = useMediaQuery('(max-width: 767px)') ? 'mobile' : 'desktop'
+  const { friends: copy, tryAgain: tryAgainLabel, placeDetail } = useProfileCopy()
   const blocked = state === 'blocked'
-  const blockedBy = state === 'blocked_by'
   const busy = pendingAction !== undefined || blockingPending
   const tryAgain = (
     <Button variant="secondary" size="md" loading={retrying} onClick={retry}>
-      Try again
+      {tryAgainLabel}
     </Button>
   )
 
@@ -67,7 +66,9 @@ export function ProfileMemberActionControls({
   const running = (run: FriendshipAction) => pendingAction === run
   const cta = (status: FriendCTAStatus, run: FriendshipAction, name?: string) => (
     <FriendCTA
+      viewport={viewport}
       status={status}
+      labels={copy.cta}
       aria-label={name}
       loading={running(run)}
       disabled={busy && !running(run)}
@@ -77,15 +78,21 @@ export function ProfileMemberActionControls({
 
   let friend: ReactNode
   if (!signedIn) {
-    friend = <FriendCTA status="add" onClick={onSignIn} />
+    friend = <FriendCTA viewport={viewport} status="add" labels={copy.cta} onClick={onSignIn} />
   } else if (state === undefined) {
     friend = friendshipFailed ? (
       <>
-        <span className={styles.label}>Friendship unavailable</span>
+        <span className={styles.label}>{copy.friendshipUnavailable}</span>
         {tryAgain}
       </>
     ) : (
-      <FriendCTA status="add" loading aria-label="Loading friendship" />
+      <FriendCTA
+        viewport={viewport}
+        status="add"
+        labels={copy.cta}
+        loading
+        aria-label={copy.loadingFriendship}
+      />
     )
   } else if (state === 'request_sent') {
     friend = cta('sent', 'cancel')
@@ -96,14 +103,14 @@ export function ProfileMemberActionControls({
         <Button
           size="md"
           leadingIcon={<GeneralCheck {...ICON} />}
-          aria-label="Accept friend request"
+          aria-label={copy.acceptRequest}
           loading={running('accept')}
           disabled={busy && !running('accept')}
           onClick={() => act('accept')}
         >
-          Accept
+          {copy.accept}
         </Button>
-        {cta('reject', 'reject', 'Reject friend request')}
+        {cta('reject', 'reject', copy.rejectRequest)}
       </>
     )
   } else if (state === 'friends') {
@@ -112,7 +119,9 @@ export function ProfileMemberActionControls({
     // Unblock is the action of the blocked state; without the block lists it cannot run.
     friend = (
       <FriendCTA
+        viewport={viewport}
         status="blocked"
+        labels={copy.cta}
         loading={blockingPending}
         disabled={pendingAction !== undefined || !blockListReady}
         onClick={() => setBlock(false)}
@@ -130,8 +139,9 @@ export function ProfileMemberActionControls({
     ...(signedIn && !blockingFailed
       ? [
           {
-            label: blocked ? 'Unblock' : 'Block',
-            icon: <GeneralForbidden {...ICON} />,
+            label: blocked ? copy.unblockUser : copy.blockUser,
+            icon: <MenusBlock {...ICON} />,
+            danger: !blocked,
             disabled: busy || !blockListReady,
             onSelect: () => setBlock(!blocked)
           }
@@ -142,48 +152,34 @@ export function ProfileMemberActionControls({
   return (
     <div className={styles.root}>
       <div className={styles.controls}>
-        {/* Members who blocked one another see no shared friends. */}
-        {mutual !== undefined && mutual > 0 && !blocked && !blockedBy ? (
-          <span className={styles.label}>
-            <GeneralPlayers {...ICON} />
-            {`${mutual} Mutual`}
-          </span>
-        ) : null}
+        {blocked || state === 'blocked_by' ? null : mutualFriends}
         {friend}
         {/* One Try again serves both failed reads. */}
         {signedIn && blockingFailed && !friendshipFailed ? (
           <>
-            <span className={styles.label}>Block unavailable</span>
+            <span className={styles.label}>{copy.blockUnavailable}</span>
             {tryAgain}
           </>
         ) : null}
-        <CopyFeedback
-          as="div"
-          value={shareUrl}
-          successAnnouncement="Profile link copied"
-          errorAnnouncement="Couldn't copy the link"
-        >
-          {(copy) => (
-            <ProfileMoreActions
-              actions={[
-                ...more,
-                {
-                  label: 'Share',
-                  icon: <MenusShare {...ICON} />,
-                  onSelect: () => {
-                    onDismissNotice()
-                    copy()
-                  }
-                }
-              ]}
-            />
-          )}
-        </CopyFeedback>
+        {/* Figma's order: Share profile, then the destructive Block user. */}
+        <ProfileShareMenu
+          href={shareUrl}
+          more={more}
+          onShare={onDismissNotice}
+          triggerRef={moreActionsRef}
+        />
       </div>
       {/* The status region stays mounted, so a screen reader hears each result. An alert is announced when it appears, and stays until it is closed. */}
       <Toast onClose={onDismissNotice}>{notice?.kind === 'status' ? notice.text : null}</Toast>
       {notice?.kind === 'error' ? (
-        <Toast role="alert" variant="error" duration={0} closeButton onClose={onDismissNotice}>
+        <Toast
+          role="alert"
+          variant="error"
+          duration={0}
+          closeButton
+          closeLabel={placeDetail.close}
+          onClose={onDismissNotice}
+        >
           {notice.text}
         </Toast>
       ) : null}

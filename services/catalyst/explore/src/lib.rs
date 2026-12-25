@@ -1,13 +1,8 @@
 //! The explore domain: places, the worlds catalogue, events, the map and the
 //! explorer-facing `/api/destinations` feed, over the `explore.*` schema.
 //!
-//! Reads are served from the mirrored catalogues (`explore.place`,
-//! `explore.event`) plus the local overlays; the mirrors run as periodic jobs
-//! ([`ExploreState::spawn_jobs`]) against explicit upstream endpoints
-//! ([`MirrorSource`], which refuses a source that is this node or a private
-//! address), each persisting its cursor and pass markers so a restart resumes
-//! and `GET /api/status` reports how fresh each catalogue is. Writes (favorites,
-//! likes, RSVPs, event/schedule creation, reports) arrive with stage 5.
+//! Reads use stored catalogues and local overlays. Local scene derivation
+//! continues independently of historical imports.
 
 // Production routes go through `shared::routing` (explore/clippy.toml); test routers may use axum's.
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
@@ -33,6 +28,7 @@ pub(crate) use dcl_auth as auth;
 pub(crate) use dcl_http as http;
 
 pub mod api;
+pub(crate) mod casts;
 pub mod copies;
 pub mod cors;
 pub mod events;
@@ -46,7 +42,7 @@ pub mod moderation_hooks;
 pub mod node_assets;
 pub mod opensea;
 pub mod places;
-pub mod rate;
+pub mod publication;
 pub mod sanitize;
 pub mod schema_functions;
 pub mod validate;
@@ -69,7 +65,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::shared::errors::ApiError;
 use crate::shared::openapi;
 use events::EventsComponent;
@@ -108,7 +104,8 @@ impl MirrorSource {
                 && local.port_or_known_default() == parsed.port_or_known_default()
             {
                 bail!(
-                    "mirror source {trimmed:?} is this node itself ({local}); refusing a self-referential mirror"
+                    "mirror source {}://{host} is this node itself; refusing a self-referential mirror",
+                    parsed.scheme()
                 );
             }
         }
@@ -129,12 +126,7 @@ impl MirrorSource {
     }
 }
 
-/// The subset of the process configuration the explore domain reads. The old
-/// env names: PLACES_MIRROR_UPSTREAM/PLACES_UPSTREAM_URL/PLACES_MIRROR_INTERVAL_SECS,
-/// WORLDS_MIRROR_UPSTREAM/WORLDS_UPSTREAM_URL/WORLDS_MIRROR_INTERVAL_SECS,
-/// EVENTS_MIRROR_UPSTREAM/EVENTS_UPSTREAM_URL/EVENTS_MIRROR_INTERVAL_SECS,
-/// CATALYRST_EVENTS_ADMIN_TOKEN, CONTENT_PUBLIC_URL and HTTP_BASE_URL (the
-/// asset rewrite domain, derived from PUBLIC_URL here).
+/// Local discovery settings and optional source metadata for catalogue readers.
 #[derive(Clone)]
 pub struct Settings {
     /// The node's content base URL; thumbnails from it pass the image filter.
@@ -142,7 +134,7 @@ pub struct Settings {
     /// The deployment's public base used for node-local asset paths in API records.
     /// When unset, records retain their upstream asset URLs.
     pub asset_rewrite_base: Option<String>,
-    /// The configured public base for local posters. An unset value stays relative.
+    /// The validated public base for local posters and Events avatars. Without it links stay relative.
     pub configured_public_base: Option<String>,
     /// Bearer for the events moderation routes; unset refuses them.
     pub events_admin_token: Option<String>,
@@ -184,14 +176,19 @@ pub struct Settings {
     /// `PLACES_MODERATION_WEBHOOK`: the places moderation notices' webhook,
     /// captured and dispatched only with operator writes enabled.
     pub places_moderation_webhook: Option<String>,
-    /// `SNAPSHOT_SCORE_URL`: the Snapshot score API the favorite and like
-    /// writes ask for the signer's voting power (`places::voting_power`);
+    /// `PLACES_INGESTION_WEBHOOK`: the place ingestion notices' webhook
+    /// (`places::ingestion_notices`); unset, the derive job queues none and
+    /// the outbox posts none on that channel. Set, it runs the
+    /// `moderation-hook` handler on its own, without operator writes.
+    pub places_ingestion_webhook: Option<String>,
+    /// `SNAPSHOT_SCORE_URL`: the Snapshot score API a new or changed vote
+    /// asks for the signer's voting power (`places::voting_power`);
     /// `None` asks none (every voter scores 0).
     pub snapshot_score_url: Option<String>,
-    /// `EVENTS_BASE_URL`: the events site the sitemaps point at.
+    /// `EVENTS_BASE_URL`: website base for sitemaps and Slack links.
+    /// A custom base also supplies the World-event default poster.
     pub events_base_url: String,
-    /// `JUMP_IN_SITE_URL`: the jump-in site the event notifications and the
-    /// Slack notices link to (`Notifications/index.ts:18`, `Slack/utils.ts:13`).
+    /// Effective Jump base for newly authored event targets and notifications.
     pub jump_in_site_url: String,
     /// Backend asset mount derived from the node public URL, never the events website.
     pub events_asset_base_url: String,
@@ -221,6 +218,10 @@ impl std::fmt::Debug for Settings {
                     .places_moderation_webhook
                     .as_ref()
                     .map(|_| "[REDACTED]"),
+            )
+            .field(
+                "places_ingestion_webhook",
+                &self.places_ingestion_webhook.as_ref().map(|_| "[REDACTED]"),
             )
             .finish_non_exhaustive()
     }
@@ -282,6 +283,7 @@ impl Settings {
             places_admin_addresses: Vec::new(),
             places_base_url: "https://decentraland.org/places".to_string(),
             places_moderation_webhook: None,
+            places_ingestion_webhook: None,
             snapshot_score_url: None,
             events_base_url: "https://events.decentraland.org".to_string(),
             jump_in_site_url: "https://decentraland.org/jump".to_string(),
@@ -321,11 +323,13 @@ pub struct ExploreState {
     pub local_rows: copies::LocalRows,
     /// The `/api` CORS allow-lists (`cors`); upstream's by default.
     pub cors: Arc<cors::Policy>,
-    /// The Snapshot voting-power client the favorite and like writes score
-    /// their signer with (`places::voting_power`).
+    /// The Snapshot voting-power client the like writes score their signer
+    /// with (`places::voting_power`).
     pub voting_power: places::voting_power::Client,
     /// The content read-through event profiles fall back to; `None` reads this node's alone.
     pub read_through: Option<Arc<content::read_through::ReadThrough>>,
+    /// The last answer of `GET /federation/places/snapshot`.
+    pub fed_snapshot: fed::SnapshotCache,
 }
 
 pub type SharedState = Arc<ExploreState>;
@@ -372,6 +376,7 @@ impl ExploreState {
             storage: None,
             cors: Arc::new(cors::Policy::upstream()),
             read_through: None,
+            fed_snapshot: fed::SnapshotCache::new(fed::SNAPSHOT_MAX_AGE),
         }
     }
 
@@ -518,204 +523,11 @@ impl ExploreState {
         .map(|s| s.into_string())
     }
 
-    /// Attaches the configured mirrors as periodic jobs: the first pass right
-    /// away (jittered), then every interval, doubling the wait after a failed
-    /// pass up to an hour.
+    /// Attach local maintenance and moderation work.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs, client: crate::http::Outbound) {
-        if self.settings.operator_writes_enabled {
-            moderation_hooks::spawn(
-                self.pool.clone(),
-                client.clone(),
-                moderation_hooks::Endpoints {
-                    events: self.settings.events_slack_webhook.clone(),
-                    places: self.settings.places_moderation_webhook.clone(),
-                },
-                events::hooks::Links {
-                    base: self.settings.events_base_url.clone(),
-                    jump_in_site_url: self.settings.jump_in_site_url.clone(),
-                    asset_base: self.settings.events_asset_base_url.clone(),
-                    public_base: self.settings.configured_public_base.clone(),
-                },
-                jobs,
-            );
-        }
-        let cfg = |interval: Duration| {
-            PeriodicCfg::every(interval)
-                .with_jitter(Duration::from_secs(30))
-                .with_error_backoff(Duration::from_secs(3600))
-        };
-        {
-            let pool = self.pool.clone();
-            let cfg = PeriodicCfg::every(Duration::from_secs(300))
-                .with_jitter(Duration::from_secs(30))
-                .with_error_backoff(Duration::from_secs(900));
-            jobs.spawn_periodic_leased("explore-nonce-sweep", cfg, move |_ctx| {
-                let pool = pool.clone();
-                async move {
-                    catalyst_fed::sweep_nonces(&pool, fed::NONCES, chrono::Utc::now().timestamp())
-                        .await?;
-                    Ok(())
-                }
-            });
-        }
-        events::recurrence::spawn(self.pool.clone(), jobs);
-        if let Some(scope) = self.settings.places_derive {
-            places::derive::spawn_job(
-                jobs,
-                self.pool.clone(),
-                scope,
-                self.settings.places_derive_interval,
-                self.settings.content_public_url.clone(),
-                self.storage.clone(),
-            );
-        }
-        if let Some(source) = self.settings.places_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.places_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "place catalogue: mirroring from upstream"
-            );
-            jobs.spawn_periodic_leased("places-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let out = places::mirror::run_places_pass(
-                        &client,
-                        &pool,
-                        &source,
-                        interval,
-                        &places::mirror::PAGE_RETRY_DELAYS,
-                        &ctx.cancel,
-                    )
-                    .await?;
-                    ctx.progress(format!(
-                        "upserted {} retired {} swept {} complete {} resumed_from {:?}",
-                        out.upserted, out.retired, out.swept, out.complete, out.resumed_from
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        retired = out.retired,
-                        swept = out.swept,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "place catalogue mirrored from upstream"
-                    );
-                    Ok(())
-                }
-            });
-        }
-        if let Some(source) = self.settings.worlds_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.worlds_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "world catalogue: mirroring from upstream"
-            );
-            jobs.spawn_periodic_leased("worlds-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let out = places::mirror::run_worlds_pass(
-                        &client,
-                        &pool,
-                        &source,
-                        interval,
-                        &places::mirror::PAGE_RETRY_DELAYS,
-                        &ctx.cancel,
-                    )
-                    .await?;
-                    ctx.progress(format!(
-                        "upserted {} skipped {} failed_pages {} swept {} complete {}",
-                        out.upserted, out.skipped_rows, out.failed_pages, out.swept, out.complete
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        skipped_rows = out.skipped_rows,
-                        failed_rows = out.failed_rows,
-                        failed_pages = out.failed_pages,
-                        swept = out.swept,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "world catalogue mirrored from upstream"
-                    );
-                    if let Some(error) = mirror_pass_failure(
-                        "worlds",
-                        out.complete || out.cancelled,
-                        out.fetched_all,
-                        out.resumed_from,
-                        out.failed_pages,
-                        out.failed_rows,
-                    ) {
-                        anyhow::bail!(error);
-                    }
-                    Ok(())
-                }
-            });
-        }
-        if let Some(source) = self.settings.events_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.events_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "event catalogue: mirroring from upstream"
-            );
-            jobs.spawn_periodic_leased("events-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let out =
-                        events::mirror::run_pass(&client, &pool, &source, interval, &ctx.cancel)
-                            .await?;
-                    if out.adopted {
-                        ctx.progress(
-                            "adopted: the mirror writes nothing; unset EVENTS_MIRROR_UPSTREAM",
-                        );
-                        return Ok(());
-                    }
-                    ctx.progress(format!(
-                        "upserted {} failed_pages {} swept {} unlisted gone {} complete {}",
-                        out.upserted, out.failed_pages, out.swept, out.unlisted_gone, out.complete
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        skipped_rows = out.skipped_rows,
-                        failed_rows = out.failed_rows,
-                        failed_pages = out.failed_pages,
-                        swept = out.swept,
-                        unlisted_refreshed = out.unlisted_refreshed,
-                        unlisted_gone = out.unlisted_gone,
-                        unlisted_unconfirmed = out.unlisted_unconfirmed,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "event catalogue mirrored from upstream"
-                    );
-                    if let Some(error) = mirror_pass_failure(
-                        "events",
-                        out.complete || out.cancelled,
-                        out.fetched_all,
-                        out.resumed_from,
-                        out.failed_pages,
-                        out.failed_rows,
-                    ) {
-                        anyhow::bail!(error);
-                    }
-                    Ok(())
-                }
-            });
-        } else if self.settings.events_adopt {
-            // The cut-over (`events::mirror::adopt_upstream`) under the
-            // mirror's lease: it waits for a replica still mirroring, runs
-            // once per database and finishes.
+        // Explicit, one-time ownership transfer. Share the old lease so
+        // rolling deployments can wait for a last importer without blocking serve.
+        if self.settings.events_adopt {
             let pool = self.pool.clone();
             jobs.spawn_leased("events-mirror", move |ctx| {
                 let pool = pool.clone();
@@ -728,38 +540,45 @@ impl ExploreState {
                 }
             });
         }
+        // The moderation channels post only with operator writes; the
+        // ingestion channel posts whenever its webhook is set.
+        let ops = self.settings.operator_writes_enabled;
+        let endpoints = moderation_hooks::Endpoints {
+            events: self.settings.events_slack_webhook.clone().filter(|_| ops),
+            places: self
+                .settings
+                .places_moderation_webhook
+                .clone()
+                .filter(|_| ops),
+            places_ingestion: self.settings.places_ingestion_webhook.clone(),
+        };
+        if ops || endpoints.any() {
+            moderation_hooks::spawn(
+                self.pool.clone(),
+                client.clone(),
+                endpoints,
+                events::hooks::Links {
+                    base: self.settings.events_base_url.clone(),
+                    asset_base: self.settings.events_asset_base_url.clone(),
+                    public_base: self.settings.configured_public_base.clone(),
+                },
+                jobs,
+            );
+        }
+        fed::register_nonce_cleanup(jobs, &self.pool);
+        events::recurrence::spawn(self.pool.clone(), jobs);
+        if let Some(scope) = self.settings.places_derive {
+            places::derive::spawn_job(
+                jobs,
+                self.pool.clone(),
+                scope,
+                self.settings.places_derive_interval,
+                self.settings.content_public_url.clone(),
+                self.storage.clone(),
+                places::ingestion_notices::Notices::configured(&self.settings),
+            );
+        }
     }
-}
-
-/// The error a finished fail-open mirror pass reports to its job, if any. A
-/// resumed pass is incomplete by design (its cursor cannot prove the
-/// interrupted run skipped nothing), so one that fetched every page it asked
-/// for, up to the listing's end, and stored every row is not a job failure;
-/// its incompleteness stays on `explore.mirror_state`. A pass that skipped a
-/// page or stopped at the offset ceiling is one.
-fn mirror_pass_failure(
-    leg: &str,
-    complete_or_cancelled: bool,
-    fetched_all: bool,
-    resumed_from: Option<i64>,
-    failed_pages: usize,
-    failed_rows: usize,
-) -> Option<String> {
-    let resumed_cleanly = resumed_from.is_some() && fetched_all && failed_rows == 0;
-    if complete_or_cancelled || resumed_cleanly {
-        return None;
-    }
-    let short = if fetched_all {
-        ""
-    } else {
-        "; the listing was not fetched to its end"
-    };
-    let resumed = resumed_from
-        .map(|offset| format!("; resumed at offset {offset}"))
-        .unwrap_or_default();
-    Some(format!(
-        "{leg} pass incomplete: {failed_pages} failed pages, {failed_rows} failed rows{short}{resumed}"
-    ))
 }
 
 /// `GET /openapi.json`: the events document under `/events`, the places one elsewhere.
@@ -780,7 +599,8 @@ struct CatalogueCounts {
     local_worlds: i64,
     events: i64,
     local_events: i64,
-    /// The newest `fetched_at` on the mirrored rows, per catalogue.
+    /// Newest upstream-origin row stamp, including nonlocal derived
+    /// places. Reconciliation leaves the stamp of skipped rows untouched.
     places_fetched_at: Option<chrono::DateTime<chrono::Utc>>,
     events_fetched_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -1101,6 +921,9 @@ pub fn router(state: SharedState) -> Router {
             state.clone(),
             copies::gate,
         ))
+        .layer(axum::middleware::from_fn(
+            places::live::population_state_header,
+        ))
         .layer(axum::middleware::from_fn(created_status))
         .layer(axum::middleware::from_fn(
             crate::shared::errors::strict_envelope,
@@ -1114,36 +937,6 @@ pub fn router(state: SharedState) -> Router {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_cleanly_resumed_mirror_pass_is_not_a_job_failure() {
-        use super::mirror_pass_failure;
-        assert_eq!(mirror_pass_failure("worlds", true, true, None, 0, 0), None);
-        assert_eq!(
-            mirror_pass_failure("worlds", false, true, Some(100), 0, 0),
-            None
-        );
-        assert_eq!(
-            mirror_pass_failure("events", false, false, None, 1, 0).as_deref(),
-            Some(
-                "events pass incomplete: 1 failed pages, 0 failed rows; \
-                 the listing was not fetched to its end"
-            )
-        );
-        assert_eq!(
-            mirror_pass_failure("worlds", false, true, Some(100), 0, 2).as_deref(),
-            Some("worlds pass incomplete: 0 failed pages, 2 failed rows; resumed at offset 100")
-        );
-        // A resumed pass that stopped at the offset ceiling has no failed
-        // page or row, yet it did not reach the listing's end.
-        assert_eq!(
-            mirror_pass_failure("events", false, false, Some(500), 0, 0).as_deref(),
-            Some(
-                "events pass incomplete: 0 failed pages, 0 failed rows; \
-                 the listing was not fetched to its end; resumed at offset 500"
-            )
-        );
-    }
-
     #[test]
     fn settings_debug_redacts_the_optional_webhook_and_other_credentials() {
         let mut settings = super::Settings::for_tests();
@@ -1278,6 +1071,25 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("self-referential"), "{err}");
+        // A refusal names the scheme and host, never the rest of the value.
+        for (bad, local) in [
+            (
+                "https://user-example:pw-example@peer.example.org/path-token?key=query-token",
+                "https://peer.example.org",
+            ),
+            (
+                "https://user-example:pw-example@10.0.0.1/path-token?key=query-token",
+                "",
+            ),
+            ("user-example:pw-example@/path-token?key=query-token x", ""),
+        ] {
+            let err = MirrorSource::checked(bad, &[local]).unwrap_err();
+            for text in [format!("{err:#}"), format!("{err:?}")] {
+                for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                    assert!(!text.contains(secret), "{secret} in {text}");
+                }
+            }
+        }
         assert!(
             MirrorSource::checked(
                 "https://peer.example.org:8443/",
@@ -2019,7 +1831,7 @@ mod tests {
         );
         assert_eq!(
             h["access-control-expose-headers"],
-            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma"
+            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma,X-Population-State"
         );
         let (_, h, _) = send(
             &app,

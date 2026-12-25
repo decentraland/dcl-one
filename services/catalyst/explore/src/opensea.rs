@@ -17,19 +17,35 @@
 //! it names, read inline (`data:`), from four IPFS gateways in turn, from
 //! Arweave or over http(s). Every outbound call goes through
 //! `http::Outbound` (the SSRF guard, DNS pinned, redirects re-checked per
-//! hop), with the script's timeouts (6 s RPC and IPFS, 10 s http) and its
-//! 2,000,000-byte body cap.
+//! hop), with the script's timeouts (6 s RPC, 10 s http; 4 s for each IPFS
+//! gateway, so that all four fit in one answer) and its 2,000,000-byte body
+//! cap.
 //!
 //! The nginx proxy cache in front of it is `explore.opensea_nft`, keyed by
 //! the request (chain as asked, lowercased contract, token id digits): an
 //! answer is fresh for 30 days (`proxy_cache_valid 200 30d`), a stale row is
 //! re-resolved on the next request and served when that fails
-//! (`proxy_cache_use_stale`), and a row unread past twice that window is
-//! deleted by the hourly expiry job (`inactive=30d` bounded the old cache).
+//! (`proxy_cache_use_stale`), and a row not resolved for twice that window is
+//! deleted by the expiry handler on acquisition and hourly thereafter.
+//! A token this node's own data rules out (a LAND id that is no parcel's, an
+//! item issue past its supply) is a 404 that asks nothing further. A document
+//! over `STORED_CAP` or past the day's `STORED_KIB_PER_DAY`, of which a client
+//! network has `STORED_KIB_PER_NETWORK`, is served, not stored, and at most
+//! `REMOTE_IN_FLIGHT` requests of a process ask the remote legs at once, of
+//! them `PER_NETWORK` for one client network, `PER_BLOCK` for the networks of
+//! an IPv6 /48 and `PER_CONTRACT` for one contract; a network's bounds apply
+//! when the client's address is known. One that gets no slot within `SLOT_WAIT`,
+//! or no answer within `ANSWER_WITHIN`, the reads of the database included,
+//! answers its stored copy, or 503. So does, for `SLOW_TTL`, a token whose
+//! remote legs or fallback ran out of time, and for `FAILED_TTL` one whose
+//! source failed at once.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
-//! remembered for five minutes. Deviations: redirects are the ONE client's
+//! remembered for five minutes. That 404 counts only when every remote leg
+//! says too that there is no such token: after one that failed, or while the
+//! grid that would hold a LAND or Estate is not loaded, the stored copy
+//! answers, or 503. Deviations: redirects are the ONE client's
 //! two guarded hops (the script followed five), the query string is not
 //! forwarded to the fallback, and the item and LAND legs keep their upstream
 //! image/metadata URLs where the script rewrote `peer.decentraland.org` to
@@ -38,25 +54,35 @@
 //! only over a configured RPC upstream: with none (an island) the resolver
 //! answers from this node's data alone.
 
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::shared::routing::{erase, get};
 use alloy_primitives::U256;
 use anyhow::Context as _;
-use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Router};
 use base64::Engine as _;
 use bytes::Bytes;
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::api::Shared;
+use crate::api::auth_api::network_key;
 use crate::api::map::meta;
+use crate::api::registry::slots;
+use crate::http::jsonrpc::{Rpc, RpcError};
 use crate::shared::cache::TtlMap;
+use crate::shared::client_ip::{distinct_client_ip, is_internal, source_key};
+use crate::shared::fleet_limit::FleetLimiter;
 
 pub const DEFAULT_FALLBACK: &str = "https://opensea.decentraland.org";
 pub const DEFAULT_RPC_ETHEREUM: &str = "https://rpc.decentraland.org/mainnet";
@@ -76,16 +102,62 @@ pub const FRESH_FOR: Duration = Duration::from_secs(30 * 86_400);
 pub const KEEP_FOR: Duration = Duration::from_secs(60 * 86_400);
 /// `proxy_cache_valid 404 5m` on the fallback.
 const FALLBACK_MISS_TTL: Duration = Duration::from_secs(300);
-const FALLBACK_MISS_ENTRIES: usize = 10_000;
+/// How long a token that ran out of time outside is not asked for again.
+const SLOW_TTL: Duration = Duration::from_secs(60);
+/// The same for a token whose source failed at once.
+const FAILED_TTL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+const REMEMBERED_ENTRIES: usize = 10_000;
 const BODY_CAP: usize = 2_000_000;
 const RPC_TIMEOUT: Duration = Duration::from_secs(6);
-const IPFS_TIMEOUT: Duration = Duration::from_secs(6);
+/// For each gateway.
+const IPFS_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 1_500 } else { 4_000 });
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-const FALLBACK_TIMEOUT: Duration = Duration::from_secs(60);
 const EXPIRY_BATCH: i64 = 1000;
 const EXPIRY_MAX_BATCHES: usize = 50;
 /// Collections v2 token ids carry the item id above the low 216 bits.
 const ISSUED_ID_BITS: usize = 216;
+/// A longer document is served and not stored.
+const STORED_CAP: usize = 256 * 1024;
+/// What the node stores of the remote legs' documents, in KiB a day.
+const STORED_KIB_PER_DAY: u32 = 64 * 1024;
+/// Of it, what one IPv4 address or IPv6 /48 asked for.
+const STORED_KIB_PER_NETWORK: u32 = 8 * 1024;
+const REMOTE_IN_FLIGHT: usize = 32;
+/// For an IPv4 address or an IPv6 /64.
+const PER_NETWORK: usize = 8;
+/// For every /64 of an IPv6 /48 together.
+const PER_BLOCK: usize = 16;
+const PER_CONTRACT: usize = 16;
+/// Under the 30 s the Explorer waits; it does not ask again after a 503.
+const ANSWER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 25 });
+/// Shorter, so that a slot taken last still has time to answer.
+const SLOT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
+/// What slow remote legs leave of `ANSWER_WITHIN` for the fallback.
+const FALLBACK_SHARE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// All the gateways in turn. Remote legs cut off after less, for a slot that
+/// came late, do not show that a token is slow.
+const LEGS_IN_FULL: Duration = IPFS_TIMEOUT.saturating_mul(4);
+const _: () = assert!(
+    IPFS_GATEWAYS.len() == 4
+        && LEGS_IN_FULL.as_millis() < ANSWER_WITHIN.as_millis() - FALLBACK_SHARE.as_millis()
+);
+/// What an answer waits for its own storing, also past `ANSWER_WITHIN`.
+const STORE_WITHIN: Duration = Duration::from_secs(2);
+
+static STORED: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(
+        "explore.opensea_kib",
+        STORED_KIB_PER_DAY,
+        Duration::from_secs(86_400),
+    )
+});
+static STORED_BY_NETWORK: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(
+        "explore.opensea_network_kib",
+        STORED_KIB_PER_NETWORK,
+        Duration::from_secs(86_400),
+    )
+});
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -130,18 +202,57 @@ impl Settings {
     }
 }
 
-/// What the resolver keeps between requests: the fallback's remembered 404s
-/// and one resolution per key at a time.
+/// Up to `each` slots per key; a key stays while a request holds or awaits one.
+struct Shares {
+    each: usize,
+    keys: parking_lot::Mutex<HashMap<String, Weak<Semaphore>>>,
+}
+
+impl Shares {
+    fn new(each: usize) -> Self {
+        Self {
+            each,
+            keys: Default::default(),
+        }
+    }
+
+    fn of(&self, key: &str) -> Arc<Semaphore> {
+        let mut keys = self.keys.lock();
+        keys.retain(|_, share| share.strong_count() > 0);
+        let share = keys.entry(key.to_owned()).or_default();
+        share.upgrade().unwrap_or_else(|| {
+            let new = Arc::new(Semaphore::new(self.each));
+            *share = Arc::downgrade(&new);
+            new
+        })
+    }
+}
+
+/// What the resolver keeps between requests: the fallback's remembered 404s,
+/// the tokens that ran out of time, one resolution per key at a time and the
+/// remote resolutions' slots.
 pub struct Runtime {
     misses: TtlMap<String, Bytes>,
+    slow: TtlMap<String, ()>,
+    failed: TtlMap<String, ()>,
     locks: crate::keyed_locks::KeyedLocks<String>,
+    remote: Semaphore,
+    networks: Shares,
+    blocks: Shares,
+    contracts: Shares,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
         Self {
-            misses: TtlMap::bounded(FALLBACK_MISS_TTL, FALLBACK_MISS_ENTRIES),
+            misses: TtlMap::bounded(FALLBACK_MISS_TTL, REMEMBERED_ENTRIES),
+            slow: TtlMap::bounded(SLOW_TTL, REMEMBERED_ENTRIES),
+            failed: TtlMap::bounded(FAILED_TTL, REMEMBERED_ENTRIES),
             locks: crate::keyed_locks::KeyedLocks::default(),
+            remote: Semaphore::new(REMOTE_IN_FLIGHT),
+            networks: Shares::new(PER_NETWORK),
+            blocks: Shares::new(PER_BLOCK),
+            contracts: Shares::new(PER_CONTRACT),
         }
     }
 }
@@ -152,7 +263,7 @@ pub struct NftRequest {
     pub chain: String,
     /// Lowercased.
     pub contract: String,
-    /// The digits as asked.
+    /// A uint256 in decimal, without leading zeros.
     pub id: String,
 }
 
@@ -170,6 +281,7 @@ impl NftRequest {
         if id.is_empty() || id.len() > 78 || !id.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
+        let id = U256::from_str_radix(id, 10).ok()?;
         Some(Self {
             chain: chain.to_string(),
             contract: contract.to_ascii_lowercase(),
@@ -224,6 +336,30 @@ struct Found {
     animation: Value,
     metadata_url: Value,
     standard: &'static str,
+    /// An unresolved LAND or Estate document, or an item's issue the mirror has
+    /// not counted, can be served but never stored.
+    provisional: bool,
+}
+
+/// What this node's own data says of a token.
+enum Local {
+    Found(Box<Found>),
+    /// No such token exists.
+    Absent,
+    Unknown,
+    /// The map grid is not loaded: the token may be in it.
+    Unloaded,
+}
+
+/// Why a source gave no document. Of several sources, the greatest holds.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Miss {
+    /// It says that there is none.
+    Absent,
+    /// It failed: there may be one.
+    Failed,
+    /// It ran out of time: there may be one.
+    Slow,
 }
 
 fn render(req: &NftRequest, f: Found) -> String {
@@ -322,7 +458,10 @@ pub fn decode_abi_string(hex_result: Option<&str>) -> Option<String> {
         let end = at.checked_add(32)?;
         let w = raw.get(at..end)?;
         let v = U256::from_be_slice(w);
-        (v.bit_len() <= 48).then(|| v.to::<u64>() as usize)
+        if v.bit_len() > 48 {
+            return None;
+        }
+        usize::try_from(v.to::<u64>()).ok()
     };
     let off = word(0)?;
     let len = word(off).unwrap_or(0);
@@ -338,27 +477,36 @@ pub fn id_hex(id: &str) -> Option<String> {
     Some(format!("{:0>64}", format!("{v:x}")))
 }
 
-/// The script's `fetchText`: the body of a 2xx under the cap, else `None`.
-async fn fetch_text(state: &Shared, url: &str, timeout: Duration, accept: &str) -> Option<Vec<u8>> {
+/// The script's `fetchText`: the body of a 2xx under the cap.
+async fn fetch_text(
+    state: &Shared,
+    url: &str,
+    limit: Duration,
+    accept: &str,
+) -> Result<Vec<u8>, Miss> {
     if url.starts_with("data:") {
-        return decode_data_url(url);
+        return decode_data_url(url).ok_or(Miss::Absent);
     }
-    let target = state.settings.guarded_url(url).ok()?;
-    let resp = state
-        .http
-        .get(target)
-        .timeout(timeout)
-        .header(header::ACCEPT, accept)
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    if resp.content_length().is_some_and(|n| n > BODY_CAP as u64) {
-        return None;
-    }
-    crate::http::read_body_capped(resp, BODY_CAP).await.ok()
+    let target = state.settings.guarded_url(url).map_err(|_| Miss::Absent)?;
+    let fetched = timeout(limit, async {
+        let request = state.http.get(target).header(header::ACCEPT, accept);
+        let resp = request.send().await.map_err(|e| match e.is_timeout() {
+            true => Miss::Slow,
+            false => Miss::Failed,
+        })?;
+        match resp.status() {
+            status if status.is_success() => {}
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Err(Miss::Absent),
+            _ => return Err(Miss::Failed),
+        }
+        if resp.content_length().is_some_and(|n| n > BODY_CAP as u64) {
+            return Err(Miss::Absent);
+        }
+        crate::http::read_body_capped(resp, BODY_CAP)
+            .await
+            .map_err(|_| Miss::Failed)
+    });
+    fetched.await.unwrap_or(Err(Miss::Slow))
 }
 
 /// The first `OPENSEA_IPFS_GATEWAYS` entry; none (empty) leaves `ipfs://`
@@ -375,9 +523,9 @@ fn first_gateway(state: &Shared) -> String {
 
 /// The script's `fetchMetadata`: the document and the IPFS gateway that
 /// served it (images from the same document go through that gateway).
-async fn fetch_metadata(state: &Shared, uri: &str) -> Option<(Value, Option<String>)> {
+async fn fetch_metadata(state: &Shared, uri: &str) -> Result<(Value, Option<String>), Miss> {
     if let Some(rest) = uri.strip_prefix("data:application/json") {
-        let (header, payload) = rest.split_once(',')?;
+        let (header, payload) = rest.split_once(',').ok_or(Miss::Absent)?;
         let base64 = header.split(';').any(|p| p == "base64");
         let charset_only = header
             .split(';')
@@ -387,11 +535,12 @@ async fn fetch_metadata(state: &Shared, uri: &str) -> Option<(Value, Option<Stri
             let body = if base64 {
                 base64::engine::general_purpose::STANDARD
                     .decode(payload.as_bytes())
-                    .ok()?
+                    .map_err(|_| Miss::Absent)?
             } else {
                 urlencoding::decode_binary(payload.as_bytes()).into_owned()
             };
-            return serde_json::from_slice(&body).ok().map(|meta| (meta, None));
+            let meta = serde_json::from_slice(&body).map_err(|_| Miss::Absent)?;
+            return Ok((meta, None));
         }
     }
     let attempts: Vec<(String, Option<String>)> = match ipfs_path(uri) {
@@ -415,70 +564,106 @@ async fn fetch_metadata(state: &Shared, uri: &str) -> Option<(Value, Option<Stri
     } else {
         HTTP_TIMEOUT
     };
+    let mut miss = Miss::Absent;
     for (url, gateway) in attempts {
-        if let Some(text) = fetch_text(state, &url, timeout, "application/json").await
-            && let Ok(meta) = serde_json::from_slice::<Value>(&text)
-        {
-            return Some((meta, gateway));
+        match fetch_text(state, &url, timeout, "application/json").await {
+            Ok(text) => {
+                if let Ok(meta) = serde_json::from_slice::<Value>(&text) {
+                    return Ok((meta, gateway));
+                }
+            }
+            Err(other) => miss = miss.max(other),
         }
     }
-    None
+    Err(miss)
 }
 
-async fn eth_call(state: &Shared, rpc: &str, to: &str, data: &str) -> Option<String> {
-    let target = state.settings.guarded_url(rpc).ok()?;
-    let rpc = crate::http::jsonrpc::Rpc::new(&state.http, target.as_str())
-        .with_timeout(RPC_TIMEOUT)
-        .with_body_cap(BODY_CAP);
-    rpc.call_hex("eth_call", json!([{"to": to, "data": data}, "latest"]))
-        .await
-        .ok()
-        .filter(|r| r.len() > 2)
+/// Whether the contract itself ended the call: a revert, or what compilers
+/// wrote before there was one.
+fn ended_by_contract(e: &RpcError) -> bool {
+    e.is_revert()
+        || matches!(e, RpcError::Response { message, .. } if {
+            let message = message.to_ascii_lowercase();
+            message.contains("invalid opcode") || message.contains("invalid jump")
+        })
+}
+
+/// The string a contract's view answers.
+async fn call_string(state: &Shared, rpc: &str, to: &str, data: &str) -> Result<String, Miss> {
+    let target = state.settings.guarded_url(rpc).map_err(|_| Miss::Failed)?;
+    // The client's error does not tell a timeout, so the limit is set here.
+    let rpc = Rpc::new(&state.http, target.as_str()).with_body_cap(BODY_CAP);
+    let call = rpc.call_hex("eth_call", json!([{"to": to, "data": data}, "latest"]));
+    match timeout(RPC_TIMEOUT, call).await {
+        Ok(Ok(result)) => decode_abi_string(Some(&result)).ok_or(Miss::Absent),
+        Ok(Err(e)) if ended_by_contract(&e) => Err(Miss::Absent),
+        Ok(Err(_)) => Err(Miss::Failed),
+        Err(_) => Err(Miss::Slow),
+    }
 }
 
 /// This node's own copy of the token: the tile grid for LAND and Estates,
 /// the items mirror for a collections-v2 item.
-async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>> {
+async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Local> {
     let s = &state.settings;
     if !req.is_polygon()
         && (req.contract == s.land_contract_address || req.contract == s.estate_contract_address)
     {
         let Some(grid) = state.map.snapshot() else {
-            return Ok(None);
+            return Ok(Local::Unloaded);
         };
-        let nft = if req.contract == s.land_contract_address {
-            meta::decode_land_token_id(&req.id)
-                .and_then(|(x, y)| meta::parcel_nft(state, &grid, x, y))
+        let (nft, missing) = if req.contract == s.land_contract_address {
+            // A parcel has one id. The grid holds every LAND.
+            let parcel = meta::decode_land_token_id(&req.id)
+                .filter(|(x, y)| meta::encode_land_token_id(*x, *y) == req.id);
+            let nft = match parcel {
+                Some((x, y)) => meta::parcel_nft(state, &grid, x, y).await,
+                None => None,
+            };
+            (nft, Local::Absent)
         } else {
-            meta::estate_nft(state, &grid, &req.id)
+            // A dissolved Estate has no parcel in the grid.
+            (meta::estate_nft(state, &grid, &req.id), Local::Unknown)
         };
-        return Ok(nft.map(|n| Found {
+        let found = nft.map(|(n, resolved)| Found {
             name: Value::String(n.name),
+            description: if n.description.is_empty() {
+                Value::Null
+            } else {
+                Value::String(n.description)
+            },
             image: Value::String(n.image),
             metadata_url: Value::String(format!(
                 "{}/api/v2/contracts/{}/tokens/{}",
                 s.public_url, req.contract, req.id
             )),
             standard: "erc721",
+            provisional: !resolved,
             ..Found::default()
-        }));
+        });
+        return Ok(found.map_or(missing, |f| Local::Found(Box::new(f))));
     }
     if req.is_polygon() {
-        let Ok(token) = U256::from_str_radix(&req.id, 10) else {
-            return Ok(None);
-        };
+        let token = U256::from_str_radix(&req.id, 10).context("the token id")?;
         let item_id = token.wrapping_shr(ISSUED_ID_BITS);
         let issued_id = token & ((U256::from(1u8) << ISSUED_ID_BITS) - U256::from(1u8));
-        let row: Option<(String, Option<String>, i32)> = sqlx::query_as(
-            "SELECT name, image, chain_id FROM shop.items
-             WHERE network = 'matic' AND contract_address = $1 AND item_id = $2::numeric",
+        let row: Option<(String, Option<String>, i32, bool, bool)> = sqlx::query_as(
+            "SELECT name, image, chain_id, $3::numeric BETWEEN 1 AND max_supply, $3::numeric <= total_supply
+             FROM shop.items WHERE network = 'matic' AND contract_address = $1 AND item_id = $2::numeric",
         )
         .bind(&req.contract)
         .bind(item_id.to_string())
+        .bind(issued_id.to_string())
         .fetch_optional(&state.pool)
         .await
         .context("reading shop.items")?;
-        return Ok(row.map(|(name, image, chain_id)| Found {
+        let Some((name, image, chain_id, possible, minted)) = row else {
+            return Ok(Local::Unknown);
+        };
+        if !possible {
+            return Ok(Local::Absent);
+        }
+        return Ok(Local::Found(Box::new(Found {
             name: Value::String(name),
             image: string_or_null(image),
             metadata_url: Value::String(format!(
@@ -486,25 +671,26 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>
                 req.contract
             )),
             standard: "erc721",
+            provisional: !minted,
             ..Found::default()
-        }));
+        })));
     }
-    Ok(None)
+    Ok(Local::Unknown)
 }
 
-async fn cryptokitty(state: &Shared, req: &NftRequest) -> Option<Found> {
+async fn cryptokitty(state: &Shared, req: &NftRequest) -> Result<Found, Miss> {
     let api = &state.settings.opensea.cryptokitties_api;
     if req.chain != "ethereum" || req.contract != CRYPTOKITTIES || api.is_empty() {
-        return None;
+        return Err(Miss::Absent);
     }
     let url = format!("{}/v3/kitties/{}", api.trim_end_matches('/'), req.id);
     let text = fetch_text(state, &url, HTTP_TIMEOUT, "application/json").await?;
-    let k: Value = serde_json::from_slice(&text).ok()?;
+    let k: Value = serde_json::from_slice(&text).map_err(|_| Miss::Absent)?;
     let image = match k.get("image_url_png") {
         Some(v) if !v.is_null() => v.clone(),
         _ => or_null(k.get("image_url")),
     };
-    Some(Found {
+    Ok(Found {
         name: or_null(k.get("name")),
         description: or_null(k.get("bio")),
         image,
@@ -513,47 +699,41 @@ async fn cryptokitty(state: &Shared, req: &NftRequest) -> Option<Found> {
     })
 }
 
-async fn on_chain(state: &Shared, req: &NftRequest) -> Option<Found> {
-    let id_hex = id_hex(&req.id)?;
+async fn on_chain(state: &Shared, req: &NftRequest) -> Result<Found, Miss> {
+    let id_hex = id_hex(&req.id).ok_or(Miss::Absent)?;
     let rpc = if req.is_polygon() {
         &state.settings.opensea.rpc_polygon
     } else {
         &state.settings.opensea.rpc_ethereum
     };
     if rpc.is_empty() {
-        return None;
+        return Err(Miss::Absent);
     }
-    let mut standard = "erc721";
-    let mut uri = decode_abi_string(
-        eth_call(state, rpc, &req.contract, &format!("0xc87b56dd{id_hex}"))
-            .await
-            .as_deref(),
-    );
-    if uri.is_none() {
-        uri = decode_abi_string(
-            eth_call(state, rpc, &req.contract, &format!("0x0e89341c{id_hex}"))
-                .await
-                .as_deref(),
-        )
-        .map(|u| u.replace("{id}", &id_hex));
-        if uri.is_some() {
-            standard = "erc1155";
+    let token_uri = format!("0xc87b56dd{id_hex}");
+    let (uri, standard) = match call_string(state, rpc, &req.contract, &token_uri).await {
+        Ok(uri) => (uri, "erc721"),
+        Err(miss) => {
+            let uri = format!("0x0e89341c{id_hex}");
+            match call_string(state, rpc, &req.contract, &uri).await {
+                Ok(uri) => (uri.replace("{id}", &id_hex), "erc1155"),
+                Err(other) => return Err(miss.max(other)),
+            }
         }
-    }
-    let uri = uri?;
+    };
     let (meta, gateway) = fetch_metadata(state, &uri).await?;
     let gw = gateway.unwrap_or_else(|| first_gateway(state));
     let image = match meta.get("image") {
         Some(v) if !v.is_null() => Some(v),
         _ => meta.get("image_url"),
     };
-    Some(Found {
+    Ok(Found {
         name: or_null(meta.get("name")),
         description: or_null(meta.get("description")),
         image: to_http(image, &gw),
         animation: to_http(meta.get("animation_url"), &gw),
         metadata_url: to_http(Some(&Value::String(uri.clone())), &gw),
         standard,
+        provisional: false,
     })
 }
 
@@ -576,18 +756,33 @@ impl Source {
     }
 }
 
-/// The resolver alone (no cache, no fallback): the rendered envelope and
-/// the leg that produced it, `Ok(None)` for "NFT not found".
-pub async fn resolve(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<(String, Source)>> {
-    if let Some(found) = local(state, req).await? {
-        return Ok(Some((render(req, found), Source::Local)));
+/// What the resolver answered: the rendered envelope, the leg that
+/// produced it, and whether it may be stored.
+pub struct Resolved {
+    pub document: String,
+    pub source: Source,
+    /// `false` for an answer built without a fact this node could not read.
+    pub cacheable: bool,
+}
+
+fn resolved(req: &NftRequest, found: Found, source: Source) -> Resolved {
+    Resolved {
+        cacheable: !found.provisional,
+        document: render(req, found),
+        source,
     }
-    if let Some(found) = cryptokitty(state, req).await {
-        return Ok(Some((render(req, found), Source::CryptoKitties)));
+}
+
+/// The remote legs, in order.
+async fn remote(state: &Shared, req: &NftRequest) -> Result<Resolved, Miss> {
+    let miss = match cryptokitty(state, req).await {
+        Ok(found) => return Ok(resolved(req, found, Source::CryptoKitties)),
+        Err(miss) => miss,
+    };
+    match on_chain(state, req).await {
+        Ok(found) => Ok(resolved(req, found, Source::Chain)),
+        Err(other) => Err(miss.max(other)),
     }
-    Ok(on_chain(state, req)
-        .await
-        .map(|found| (render(req, found), Source::Chain)))
 }
 
 struct Cached {
@@ -632,6 +827,50 @@ async fn write_cache(
     Ok(())
 }
 
+/// Whether the day's budget of the network and that of the node take a remote
+/// document. The network's spend comes first and is given back when the node's
+/// is refused.
+async fn within_budget(pool: &PgPool, network: Option<&str>, document: &str) -> bool {
+    let kib = u32::try_from(document.len().div_ceil(1024)).unwrap_or(u32::MAX);
+    let mut share = None;
+    if let Some(network) = network {
+        let key = network_key(network);
+        match STORED_BY_NETWORK.reserve(pool, &key, kib).await {
+            Ok(spent) => share = Some(spent),
+            Err(_) => return false,
+        }
+    }
+    let admitted = STORED.reserve(pool, "node", kib).await.is_ok();
+    if let Some(share) = share.filter(|_| !admitted) {
+        share.refund(pool).await;
+    }
+    admitted
+}
+
+/// Stores an answer: this node's own (one row per existing token), or a remote
+/// one within `STORED_CAP` and the day's budgets. Gives up after `STORE_WITHIN`.
+async fn store(
+    state: &Shared,
+    req: &NftRequest,
+    network: Option<&str>,
+    document: &str,
+    source: Source,
+) {
+    let written = timeout(STORE_WITHIN, async {
+        if source != Source::Local
+            && (document.len() > STORED_CAP || !within_budget(&state.pool, network, document).await)
+        {
+            return Ok(());
+        }
+        write_cache(&state.pool, req, document, source).await
+    });
+    match written.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "writing explore.opensea_nft"),
+        Err(_) => tracing::warn!("writing explore.opensea_nft ran out of time"),
+    }
+}
+
 /// The expiry job: rows resolved before `now - KEEP_FOR`, in bounded batches.
 pub async fn expire(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
     let cutoff = now - chrono::Duration::from_std(KEEP_FOR).unwrap_or(chrono::Duration::MAX);
@@ -639,7 +878,8 @@ pub async fn expire(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
     for _ in 0..EXPIRY_MAX_BATCHES {
         let n = sqlx::query(
             "DELETE FROM explore.opensea_nft WHERE ctid IN
-                 (SELECT ctid FROM explore.opensea_nft WHERE resolved_at < $1 LIMIT $2)",
+                 (SELECT ctid FROM explore.opensea_nft WHERE resolved_at < $1 LIMIT $2 FOR UPDATE SKIP LOCKED)
+               AND resolved_at < $1",
         )
         .bind(cutoff)
         .bind(EXPIRY_BATCH)
@@ -659,6 +899,7 @@ enum FallbackOutcome {
     Disabled,
     Found(String),
     NotFound(Bytes),
+    TimedOut,
     Failed(StatusCode),
 }
 
@@ -679,7 +920,7 @@ async fn fallback(state: &Shared, req: &NftRequest) -> FallbackOutcome {
     let resp = match state
         .http
         .get(target)
-        .timeout(FALLBACK_TIMEOUT)
+        .timeout(ANSWER_WITHIN)
         .header(header::ACCEPT, "application/json")
         .send()
         .await
@@ -687,11 +928,11 @@ async fn fallback(state: &Shared, req: &NftRequest) -> FallbackOutcome {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(error = %e, "the OpenSea fallback is unreachable");
-            return FallbackOutcome::Failed(if e.is_timeout() {
-                StatusCode::GATEWAY_TIMEOUT
+            return if e.is_timeout() {
+                FallbackOutcome::TimedOut
             } else {
-                StatusCode::BAD_GATEWAY
-            });
+                FallbackOutcome::Failed(StatusCode::BAD_GATEWAY)
+            };
         }
     };
     let status = resp.status();
@@ -725,16 +966,129 @@ fn errors(status: StatusCode, message: &str) -> Response {
     json_response(status, json!({ "errors": [message] }).to_string())
 }
 
-/// The cache, one resolution per key at a time, the fallback, and the
-/// stale copy when both fail. `now` is the request clock.
-pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Response {
+fn retry_after(seconds: u64, message: &str) -> Response {
+    let mut resp = errors(StatusCode::SERVICE_UNAVAILABLE, message);
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    resp
+}
+
+fn busy() -> Response {
+    retry_after(1, "the resolver is busy")
+}
+
+/// The answer for a token in `Runtime::slow` that has no stored copy.
+fn slow() -> Response {
+    retry_after(SLOW_TTL.as_secs(), "the token's metadata is slow to answer")
+}
+
+/// The same for one in `Runtime::failed`.
+fn failed() -> Response {
+    retry_after(FAILED_TTL.as_secs(), "a source of the token failed")
+}
+
+/// What is left of `SLOT_WAIT`.
+fn slot_wait(entered: Instant) -> Duration {
+    (entered + SLOT_WAIT).saturating_duration_since(Instant::now())
+}
+
+enum Outside {
+    Found(String, Source),
+    NotFound(Bytes),
+    /// The remote legs or the fallback had their time and ran out of it:
+    /// nobody has said that the token does not exist.
+    Slow,
+    /// The remote legs ended, and one of the sources failed. The answer when
+    /// the cache holds no copy.
+    Ended(Response),
+    /// The same answer when the remote legs did not end, or were not asked.
+    Failed(Response),
+}
+
+/// This node's own data when it holds no document of the token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Own {
+    /// It knows of no such token.
+    Unknown,
+    /// Not loaded: it does not say that there is none.
+    Unloaded,
+    /// The read failed.
+    Failed,
+}
+
+/// The remote legs, unless the read of this node's own data failed, then the
+/// fallback, in one of the process's slots.
+async fn outside(state: &Shared, req: &NftRequest, own: Own, entered: Instant) -> Outside {
+    let contract = state.opensea.contracts.of(&req.contract);
+    let Some(_slot) = slots(&[&contract, &state.opensea.remote], slot_wait(entered)).await else {
+        return Outside::Failed(busy());
+    };
+    let deadline = entered + ANSWER_WITHIN;
+    let until = match state.settings.opensea.fallback {
+        Some(_) => deadline - FALLBACK_SHARE,
+        None => deadline,
+    };
+    // What the legs say, and whether they had the time to say it.
+    let (miss, in_full) = if own == Own::Failed {
+        (Miss::Failed, false)
+    } else {
+        let left = until.saturating_duration_since(Instant::now());
+        match timeout(left, remote(state, req)).await {
+            Ok(Ok(r)) => return Outside::Found(r.document, r.source),
+            Ok(Err(miss)) if own == Own::Unloaded => (miss.max(Miss::Failed), true),
+            Ok(Err(miss)) => (miss, true),
+            Err(_) => (Miss::Slow, left >= LEGS_IN_FULL),
+        }
+    };
+    let fallback = timeout_at(deadline, fallback(state, req)).await;
+    match fallback.unwrap_or(FallbackOutcome::TimedOut) {
+        FallbackOutcome::Found(document) => Outside::Found(document, Source::Fallback),
+        FallbackOutcome::NotFound(body) if miss == Miss::Absent => {
+            Outside::NotFound(match serde_json::from_slice::<Value>(&body) {
+                Ok(_) => body,
+                Err(_) => Bytes::from(json!({ "errors": ["NFT not found"] }).to_string()),
+            })
+        }
+        _ if in_full && miss == Miss::Slow => Outside::Slow,
+        FallbackOutcome::TimedOut if in_full => Outside::Slow,
+        FallbackOutcome::Failed(status) if in_full => {
+            Outside::Ended(errors(status, "the OpenSea fallback failed"))
+        }
+        FallbackOutcome::Failed(status) => {
+            Outside::Failed(errors(status, "the OpenSea fallback failed"))
+        }
+        FallbackOutcome::Disabled if own == Own::Failed => {
+            Outside::Failed(errors(StatusCode::INTERNAL_SERVER_ERROR, "resolver error"))
+        }
+        FallbackOutcome::Disabled if miss == Miss::Absent => {
+            Outside::Failed(errors(StatusCode::NOT_FOUND, "NFT not found"))
+        }
+        // A source failed or had too little time: the token may exist.
+        _ if in_full => Outside::Ended(failed()),
+        _ => Outside::Failed(busy()),
+    }
+}
+
+/// The cache, this node's own data, then what is outside it, one request per
+/// key at a time; the stale copy when that fails or takes past
+/// `ANSWER_WITHIN`. `network` is the `source_key` of the client when its address
+/// is known; `now` is the request clock.
+pub async fn answer(
+    state: &Shared,
+    req: &NftRequest,
+    network: Option<&str>,
+    now: NaiveDateTime,
+) -> Response {
+    let entered = Instant::now();
+    let deadline = entered + ANSWER_WITHIN;
     let fresh_after = now - chrono::Duration::from_std(FRESH_FOR).unwrap_or(chrono::Duration::MAX);
-    let cached = match read_cache(&state.pool, req).await {
-        Ok(c) => c,
-        Err(e) => {
+    let cached = match timeout_at(deadline, read_cache(&state.pool, req)).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
             tracing::warn!(error = %e, "reading explore.opensea_nft");
             None
         }
+        Err(_) => return busy(),
     };
     if let Some(c) = &cached
         && c.resolved_at >= fresh_after
@@ -745,65 +1099,114 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
     if let Some(body) = state.opensea.misses.get_fresh(&key) {
         return json_response(StatusCode::NOT_FOUND, body);
     }
+    let held_off = || match state.opensea.slow.get_fresh(&key) {
+        Some(()) => Some(slow()),
+        None => state.opensea.failed.get_fresh(&key).map(|()| failed()),
+    };
+    let stored_or = |otherwise: Response| match &cached {
+        Some(c) => json_response(StatusCode::OK, c.document.clone()),
+        None => otherwise,
+    };
+    let Ok(own) = timeout_at(deadline, local(state, req)).await else {
+        return stored_or(busy());
+    };
+    let own = match own {
+        Ok(Local::Found(found)) => {
+            let own = resolved(req, *found, Source::Local);
+            if !own.cacheable {
+                // A stored answer, even stale, was built from every fact.
+                return (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    stored_or(json_response(StatusCode::OK, own.document)),
+                )
+                    .into_response();
+            }
+            store(state, req, network, &own.document, own.source).await;
+            return json_response(StatusCode::OK, own.document);
+        }
+        Ok(Local::Absent) => return errors(StatusCode::NOT_FOUND, "NFT not found"),
+        Ok(Local::Unknown) => Own::Unknown,
+        Ok(Local::Unloaded) => Own::Unloaded,
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), key = %key, "the OpenSea resolver failed");
+            if cached.is_some() {
+                return stored_or(busy());
+            }
+            Own::Failed
+        }
+    };
+    if let Some(wait) = held_off() {
+        return stored_or(wait);
+    }
+    // Before the key, which requests of other networks may wait for.
+    let shares: Vec<Arc<Semaphore>> = network.map_or_else(Vec::new, |network| {
+        let block = state.opensea.blocks.of(&network_key(network));
+        vec![state.opensea.networks.of(network), block]
+    });
+    let shares: Vec<&Semaphore> = shares.iter().map(|share| &**share).collect();
+    let Some(_shares) = slots(&shares, slot_wait(entered)).await else {
+        return stored_or(busy());
+    };
     let lock = state.opensea.locks.claim(&key);
-    async {
-        let _guard = lock.lock().await;
-        if let Ok(Some(c)) = read_cache(&state.pool, req).await
-            && c.resolved_at >= fresh_after
-        {
+    let Ok(_guard) = timeout_at(deadline, lock.lock()).await else {
+        return stored_or(busy());
+    };
+    // The request that held the key may have answered this one.
+    match timeout_at(deadline, read_cache(&state.pool, req)).await {
+        Ok(Ok(Some(c))) if c.resolved_at >= fresh_after => {
             return json_response(StatusCode::OK, c.document);
         }
-        let resolved = resolve(state, req).await;
-        if let Ok(Some((doc, source))) = &resolved {
-            if let Err(e) = write_cache(&state.pool, req, doc, *source).await {
-                tracing::warn!(error = %e, "writing explore.opensea_nft");
-            }
-            return json_response(StatusCode::OK, doc.clone());
-        }
-        if let Err(e) = &resolved {
-            tracing::warn!(error = %format!("{e:#}"), key = %key, "the OpenSea resolver failed");
-            if let Some(c) = &cached {
-                return json_response(StatusCode::OK, c.document.clone());
-            }
-        }
-        match fallback(state, req).await {
-            FallbackOutcome::Found(doc) => {
-                if let Err(e) = write_cache(&state.pool, req, &doc, Source::Fallback).await {
-                    tracing::warn!(error = %e, "writing explore.opensea_nft");
-                }
-                json_response(StatusCode::OK, doc)
-            }
-            FallbackOutcome::NotFound(body) => {
-                let body = if serde_json::from_slice::<Value>(&body).is_ok() {
-                    body
-                } else {
-                    Bytes::from(json!({ "errors": ["NFT not found"] }).to_string())
-                };
-                state.opensea.misses.insert(key.clone(), body.clone());
-                json_response(StatusCode::NOT_FOUND, body)
-            }
-            FallbackOutcome::Failed(status) => match &cached {
-                Some(c) => json_response(StatusCode::OK, c.document.clone()),
-                None => errors(status, "the OpenSea fallback failed"),
-            },
-            FallbackOutcome::Disabled => match (&resolved, &cached) {
-                (_, Some(c)) => json_response(StatusCode::OK, c.document.clone()),
-                (Err(_), None) => errors(StatusCode::INTERNAL_SERVER_ERROR, "resolver error"),
-                (Ok(_), None) => errors(StatusCode::NOT_FOUND, "NFT not found"),
-            },
-        }
+        Ok(_) => {}
+        Err(_) => return stored_or(busy()),
     }
-    .await
+    if let Some(body) = state.opensea.misses.get_fresh(&key) {
+        return json_response(StatusCode::NOT_FOUND, body);
+    }
+    if let Some(wait) = held_off() {
+        return stored_or(wait);
+    }
+    match outside(state, req, own, entered).await {
+        Outside::Found(document, source) => {
+            store(state, req, network, &document, source).await;
+            json_response(StatusCode::OK, document)
+        }
+        Outside::NotFound(body) => {
+            state.opensea.misses.insert(key.clone(), body.clone());
+            json_response(StatusCode::NOT_FOUND, body)
+        }
+        Outside::Slow => {
+            state.opensea.slow.insert(key.clone(), ());
+            stored_or(slow())
+        }
+        Outside::Ended(otherwise) => {
+            state.opensea.failed.insert(key.clone(), ());
+            stored_or(otherwise)
+        }
+        Outside::Failed(otherwise) => stored_or(otherwise),
+    }
 }
 
 async fn get_nft(
     State(state): State<Shared>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Path((chain, contract, id)): Path<(String, String, String)>,
 ) -> Response {
-    match NftRequest::parse(&chain, &contract, &id) {
-        Some(req) => answer(&state, &req, chrono::Utc::now().naive_utc()).await,
-        None => errors(StatusCode::NOT_FOUND, "unknown route"),
-    }
+    let Some(req) = NftRequest::parse(&chain, &contract, &id) else {
+        return errors(StatusCode::NOT_FOUND, "unknown route");
+    };
+    let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    // A private address that a proxy forwards names no one client.
+    let network = distinct_client_ip(&headers, peer, &state.settings.trusted_proxy_cidrs)
+        .filter(|ip| !ip.parse::<IpAddr>().is_ok_and(is_internal))
+        .map(|ip| source_key(&ip));
+    answer(
+        &state,
+        &req,
+        network.as_deref(),
+        chrono::Utc::now().naive_utc(),
+    )
+    .await
 }
 
 async fn health() -> Response {
@@ -835,7 +1238,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             (ok.chain.as_str(), ok.contract.as_str(), ok.id.as_str()),
-            ("matic", "0xabcdef0123456789abcdef0123456789abcdef01", "007")
+            ("matic", "0xabcdef0123456789abcdef0123456789abcdef01", "7"),
+            "one spelling of an id"
         );
         assert!(
             NftRequest::parse("polygon", "0x06012c8cf97bead5deae237070f9587f8e7a266d", "1")
@@ -859,7 +1263,7 @@ mod tests {
             (
                 "ethereum",
                 "0x06012c8cf97bead5deae237070f9587f8e7a266d",
-                &"9".repeat(79),
+                &"9".repeat(78),
             ),
         ] {
             assert!(NftRequest::parse(c, a, i).is_none(), "{c} {a} {i}");
@@ -998,5 +1402,48 @@ mod tests {
             Settings::pick_rpc(Some("https://eth.example.org/KEY"), "RPC_UPSTREAM_MAINNET"),
             "https://eth.example.org/KEY"
         );
+    }
+
+    #[tokio::test]
+    async fn local_estate_reads_description_from_the_grid_and_maps_empty_to_null() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let tile: crate::api::map::tiles::Tile = serde_json::from_value(json!({
+            "id": "1,1", "x": 1, "y": 1, "type": "owned", "top": false, "left": false,
+            "topLeft": false, "updatedAt": 0, "estateId": "500", "name": "Kept"
+        }))
+        .unwrap();
+        let tiles: std::collections::HashMap<String, crate::api::map::tiles::Tile> =
+            [("1,1".to_string(), tile)].into();
+        let documents = crate::api::map::build::EstateDocuments {
+            names: [("500".into(), "Estate name".into())].into(),
+            descriptions: [("500".into(), "Estate description".into())].into(),
+        };
+        state
+            .map
+            .set(crate::api::map::Grid::from_tiles_with_estates(
+                tiles.clone(),
+                documents,
+                1,
+                chrono::Utc::now().naive_utc(),
+            ));
+        let req =
+            NftRequest::parse("ethereum", &state.settings.estate_contract_address, "500").unwrap();
+        let Local::Found(found) = local(&state, &req).await.unwrap() else {
+            panic!("the grid holds the Estate");
+        };
+        assert_eq!(found.name, json!("Estate name"));
+        assert_eq!(found.description, json!("Estate description"));
+        assert!(!found.provisional);
+
+        state.map.set(crate::api::map::Grid::from_tiles(
+            tiles,
+            2,
+            chrono::Utc::now().naive_utc(),
+        ));
+        let Local::Found(found) = local(&state, &req).await.unwrap() else {
+            panic!("the grid holds the Estate");
+        };
+        assert_eq!(found.description, Value::Null);
+        assert!(found.provisional);
     }
 }

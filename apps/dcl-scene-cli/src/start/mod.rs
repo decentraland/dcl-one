@@ -1,9 +1,4 @@
 pub(crate) mod ansi;
-mod assistant;
-mod assistant_bridge;
-mod assistant_history;
-mod assistant_provider;
-mod assistant_utterances;
 pub(crate) mod chrome;
 mod content_cache;
 mod deploy_api;
@@ -12,14 +7,10 @@ mod deploy_rights;
 mod deploy_status;
 mod edit;
 mod editor;
-mod external_debug;
-mod external_debug_state;
 mod host_slot;
 mod http;
 mod land_picker;
 mod landing;
-mod project_assets;
-mod project_bridge;
 pub(crate) mod proxy;
 pub(crate) mod scene_logs;
 mod storage_page;
@@ -116,8 +107,6 @@ pub struct StartOptions {
     /// Skip the authoritative-server isolate a scene.json
     /// `authoritativeMultiplayer: true` attaches (upstream parity).
     pub no_host: bool,
-    /// `--talk`: hands-free listening in the web explorer's Scene assistant.
-    pub talk: Option<Talk>,
     /// `--[no-]optimize-textures` and `--[no-]keep-source-textures`, stored
     /// as the project setting. With the setting on, the background import
     /// runs and the preview serves models' textures as UASTC KTX2, the same
@@ -135,32 +124,6 @@ pub struct StartOptions {
     /// `--web`: open the hosted web explorer once the banner prints.
     pub launch_web: bool,
 }
-
-/// `--talk`: the web explorer that will be opened is let through the
-/// `/api/project/*` origin gate for this run, the banner prints the URL that
-/// lands in it with the Scene assistant open, and `open_browser` opens that
-/// URL once (`--no-browser` turns it off).
-#[derive(Clone, Debug, Default)]
-pub struct Talk {
-    /// `--player`: the web explorer to use, over `DCL_SCENE_CLI_WEB_EXPLORER`.
-    pub player: Option<String>,
-    pub open_browser: bool,
-}
-
-/// The web explorer `--talk` opens when neither `--player` nor
-/// `DCL_SCENE_CLI_WEB_EXPLORER` names one and the binary carries no player of
-/// its own: the build's site player (`play_embed::site_player`), since the
-/// HUD that carries the Scene assistant lives there, not on the join
-/// block's default player. Empty when the build names no site, which
-/// `--talk` refuses with the flag and variable to set.
-fn talk_web_explorer() -> String {
-    play_embed::site_player().unwrap_or_default()
-}
-
-/// The origin `--talk` lets through the `/api/project/*` gate, set once per
-/// run before the server takes requests. It reaches that gate only: the
-/// data-layer upgrade keeps to `DCL_SCENE_CLI_ALLOWED_ORIGINS`.
-static TALK_ORIGIN: OnceLock<String> = OnceLock::new();
 
 /// `--public-url`, parsed: what a request for that host is answered as when
 /// the proxy in front says nothing about the scheme or the path it serves.
@@ -242,24 +205,20 @@ fn public_url_of(headers: &HeaderMap) -> Option<&'static PublicUrl> {
 }
 
 /// The site the embedded player's HUD reads its services from
-/// (`play_embed::PlayConfig`): the origin of the player `--player` or
+/// (`play_embed::PlayConfig`): the origin of the player
 /// `DCL_SCENE_CLI_WEB_EXPLORER` names when that is not a loopback address —
 /// a self-hoster pointing at their own site gets its places and events —
 /// else the build's site, if any. The embedded player itself is on
 /// 127.0.0.1 and names no site.
-fn play_site(flag: Option<&str>, env: Option<&str>) -> String {
-    [flag, env]
-        .into_iter()
-        .flatten()
-        .filter_map(origin_of_url)
-        .find(|origin| !is_local_origin(origin))
+fn play_site(env: Option<&str>) -> String {
+    env.and_then(origin_of_url)
+        .filter(|origin| !is_local_origin(origin))
         .or_else(play_embed::default_site)
         .unwrap_or_default()
 }
 
 /// Whether an origin is this machine: a loopback or unspecified address
-/// (127.0.0.2 and 0.0.0.0 included), `localhost` or a `.localhost` name —
-/// the same reading of a host as the `/api/project` gate's.
+/// (127.0.0.2 and 0.0.0.0 included), `localhost` or a `.localhost` name.
 fn is_local_origin(origin: &str) -> bool {
     let Ok(url) = url::Url::parse(origin) else {
         return false;
@@ -272,70 +231,21 @@ fn is_local_origin(origin: &str) -> bool {
     }
 }
 
-/// The `--talk` player: the flag, else the player this binary embeds
-/// (`play_embed::local_player`, same-origin with the project API and a
-/// secure context on 127.0.0.1), else the environment, else
-/// [`talk_web_explorer`]; blank values count as absent.
-fn talk_player(flag: Option<&str>, embedded: Option<&str>, env: Option<&str>) -> String {
-    [flag, embedded, env]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-        .map_or_else(talk_web_explorer, str::to_string)
-        .trim_end_matches('/')
-        .to_string()
-}
-
-/// The web join URL with `assistant=1`, which opens the Scene assistant in
-/// the HUD; ahead of any fragment the player URL carried. An `assistant`
-/// pair the player URL brought along is dropped rather than kept ahead of
-/// ours, since the HUD reads the first one. None when the player is not an
-/// http(s) URL.
-fn talk_url(player: &str, realm: &str, position: (i64, i64)) -> Option<String> {
-    let joined = joinblock::web_join_url(player, realm, position);
-    if joined.is_empty() {
-        return None;
-    }
-    let (base, fragment) = match joined.split_once('#') {
-        Some((base, fragment)) => (base.to_string(), Some(fragment.to_string())),
-        None => (joined, None),
-    };
-    let (path, query) = base.split_once('?').unwrap_or((&base, ""));
-    let kept: Vec<&str> = query
-        .split('&')
-        .filter(|pair| !pair.is_empty() && pair.split('=').next() != Some("assistant"))
-        .collect();
-    let mut url = format!("{path}?{}&assistant=1", kept.join("&"));
-    if let Some(fragment) = fragment {
-        url.push('#');
-        url.push_str(&fragment);
-    }
-    Some(url)
-}
-
-/// The origin an http(s) URL's requests carry, in the exact form
-/// `project_bridge::allowed` compares (`scheme://host[:port]`, lowercase, no
-/// default port).
+/// The origin an http(s) URL's requests carry (`scheme://host[:port]`,
+/// lowercase, no default port).
 fn origin_of_url(url: &str) -> Option<String> {
     let url = url::Url::parse(url.trim()).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
-/// The editor origins the `/api/project/*` gate accepts: the comma list in
-/// `DCL_SCENE_CLI_ALLOWED_ORIGINS` plus the `--talk` origin, each once.
-fn editor_origins(env: Option<&str>, talk: Option<&str>) -> Vec<String> {
-    let mut origins: Vec<String> = env
-        .unwrap_or_default()
+/// The origins a comma list such as `DCL_SCENE_CLI_ALLOWED_ORIGINS` names.
+fn origin_list(env: Option<&str>) -> Vec<String> {
+    env.unwrap_or_default()
         .split(',')
-        .chain(talk)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .collect();
-    let mut seen = std::collections::HashSet::new();
-    origins.retain(|o| seen.insert(o.clone()));
-    origins
+        .collect()
 }
 
 /// Extra source lines quoted either side of the line a scene error points at.
@@ -360,9 +270,6 @@ pub(crate) struct AppState {
     /// Readers take a snapshot; `set_scene_json` / `refresh_scene_json` are
     /// the only writers (the landing page's editors rewrite scene.json).
     projects: RwLock<Vec<Project>>,
-    project_watch: bool,
-    assistant: assistant::Assistant,
-    external_debug: external_debug_state::DebugState,
     machine: String,
     reload_tx: broadcast::Sender<ReloadFrame>,
     offline_comms: bool,
@@ -413,14 +320,15 @@ pub(crate) struct AppState {
     /// The run's capability token: every mutating route wants it as
     /// `Authorization: Bearer` on top of the loopback and origin gates, so
     /// an origin on the allow-list is not enough to write. A page gets it
-    /// from the landing page's `<meta>` (served to top-level navigations
-    /// on a loopback Host only, see [`page_token`]) or from the `#token=`
-    /// fragment of a URL `start` printed; [`bearer_ok`] checks it.
+    /// from the landing page's `<meta>` (served to a browser on this
+    /// machine that opened the edit link, see [`page_token`]); a program gets it from
+    /// the `ready` event of `start --json`. [`bearer_ok`] checks it.
     token: String,
-    /// `--talk`'s player URL without the token; `/talk` redirects a
-    /// top-level navigation to it with the `#token=` fragment, so the
-    /// browser opener's argv never carries the token.
-    talk_url: OnceLock<String>,
+    /// What a browser on this machine shows to be given the token in a
+    /// page: it rides the edit link `start` prints ([`AppState::edit_url`])
+    /// and from then on a cookie no script reads. A request cannot make it
+    /// up, which every header of a request can be.
+    page_key: String,
 }
 
 impl AppState {
@@ -428,9 +336,6 @@ impl AppState {
     fn new(projects: Vec<Project>, port: u16, reload_tx: broadcast::Sender<ReloadFrame>) -> Self {
         AppState {
             projects: RwLock::new(projects),
-            project_watch: false,
-            assistant: assistant::Assistant::default(),
-            external_debug: external_debug_state::DebugState::default(),
             machine: machine_id(),
             reload_tx,
             offline_comms: false,
@@ -454,8 +359,19 @@ impl AppState {
             recent_requests: Mutex::new(VecDeque::new()),
             deploy: deploy_page::DeployState::default(),
             token: mint_token(),
-            talk_url: OnceLock::new(),
+            page_key: mint_token(),
         }
+    }
+
+    /// The address that signs a browser on this machine in to edit: `path`
+    /// on this preview with the page key. Printed for the person at the
+    /// terminal and never rendered into a page.
+    pub(crate) fn edit_url(&self, origin: &str, path: &str) -> String {
+        format!("{origin}{path}?{PAGE_KEY_PARAM}={}", self.page_key)
+    }
+
+    fn page_key_cookie(&self) -> String {
+        format!("dcl_scene_cli_edit_{}", self.port)
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Vec<Project>> {
@@ -516,6 +432,27 @@ pub(crate) mod testkit {
         st
     }
 
+    /// The whole router of `st` on a loopback port, as `start` serves it.
+    pub(crate) async fn serve(st: &Arc<AppState>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let app = build_router(st.clone(), Arc::new(crate::comms::CommsState::default()));
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        (addr, handle)
+    }
+
+    pub(crate) fn token(st: &AppState) -> &str {
+        &st.token
+    }
+
     pub(crate) struct Tmp(pub(crate) PathBuf);
 
     impl Tmp {
@@ -568,10 +505,131 @@ pub(crate) mod testkit {
 
 /// Refuses a mutating request whose peer is not this machine: a loopback
 /// socket that is a tunnel replay counts as remote (the agent stamps
-/// [`crate::tunnel::FORWARDED_HEADER`]).
+/// [`crate::tunnel::FORWARDED_HEADER`]), and so does one a reverse proxy
+/// relays ([`forwarded`]).
 fn remote_peer(allow_remote: bool, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    !allow_remote
-        && (headers.contains_key(crate::tunnel::FORWARDED_HEADER) || !peer.ip().is_loopback())
+    !allow_remote && (forwarded(headers) || !peer.ip().is_loopback())
+}
+
+/// The headers a reverse proxy adds to what it relays. A request with any
+/// of them came from somewhere else, whatever socket delivered it.
+const PROXY_HEADERS: [&str; 7] = [
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-prefix",
+    "x-real-ip",
+];
+
+/// Whether a proxy relayed this request, without the tunnel agent's stamp.
+fn proxied(headers: &HeaderMap) -> bool {
+    !headers.contains_key(crate::tunnel::FORWARDED_HEADER)
+        && PROXY_HEADERS.iter().any(|name| headers.contains_key(*name))
+}
+
+/// Whether this request was relayed to the socket, by the tunnel agent or
+/// by a proxy, rather than sent by a program on this machine.
+pub(crate) fn forwarded(headers: &HeaderMap) -> bool {
+    headers.contains_key(crate::tunnel::FORWARDED_HEADER)
+        || PROXY_HEADERS.iter().any(|name| headers.contains_key(*name))
+}
+
+/// The query parameter of the edit link, and what the cookie it buys holds.
+const PAGE_KEY_PARAM: &str = "edit";
+
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+}
+
+fn cookie_named(headers: &HeaderMap, name: &str) -> bool {
+    cookies(headers).any(|(k, _)| k == name)
+}
+
+/// Whether the request carries the page key in this run's cookie.
+fn holds_page_key(st: &AppState, headers: &HeaderMap) -> bool {
+    let name = st.page_key_cookie();
+    cookies(headers).any(|(k, v)| k == name && constant_time_eq(v, &st.page_key))
+}
+
+/// Said once: the preview is behind a reverse proxy that is not the tunnel.
+fn warn_proxied() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        ux::note_clocked(
+            "\u{26a0} this preview is being reached through a reverse proxy or port forward, \
+             not through --tunnel: whoever can reach that address can read the preview. \
+             Requests that arrive that way are treated as remote (they cannot edit, write storage \
+             or publish). To share the preview use --tunnel (dcl-scene-cli start --tunnel help)",
+        );
+    });
+}
+
+/// In front of every route. A request relayed by a proxy is said once
+/// ([`warn_proxied`]). A direct request from this machine that shows the
+/// page key in its query (the edit link) is answered with the cookie and
+/// the same address without the key; from anywhere else the key buys
+/// nothing, and a cookie that names it is not passed on.
+async fn page_key_gate(State(st): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    if proxied(headers) && PUBLIC_URL.get().is_none() {
+        warn_proxied();
+    }
+    let direct = !forwarded(headers)
+        && req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|ConnectInfo(peer)| peer.ip().is_loopback())
+        && headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(loopback_host);
+    if !direct {
+        if cookie_named(headers, &st.page_key_cookie()) {
+            req.headers_mut().remove(header::COOKIE);
+        }
+    } else if req.method() == axum::http::Method::GET
+        && let Some(rest) = page_key_shown(&st, req.uri())
+    {
+        let cookie = format!(
+            "{}={}; Path=/; HttpOnly; SameSite=Strict",
+            st.page_key_cookie(),
+            st.page_key
+        );
+        return (
+            axum::http::StatusCode::SEE_OTHER,
+            [
+                (header::LOCATION, rest),
+                (header::SET_COOKIE, cookie),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+                (header::REFERRER_POLICY, "no-referrer".to_string()),
+            ],
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+/// When the query of `uri` holds the page key: the same address without it.
+fn page_key_shown(st: &AppState, uri: &axum::http::Uri) -> Option<String> {
+    let query = uri.query()?;
+    let pairs = || url::form_urlencoded::parse(query.as_bytes());
+    if !pairs().any(|(k, v)| k == PAGE_KEY_PARAM && constant_time_eq(&v, &st.page_key)) {
+        return None;
+    }
+    let rest = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs().filter(|(k, _)| k != PAGE_KEY_PARAM))
+        .finish();
+    Some(match rest.is_empty() {
+        true => uri.path().to_string(),
+        false => format!("{}?{rest}", uri.path()),
+    })
 }
 
 /// The same-origin half of the write gate, shared by every mutating route:
@@ -627,7 +685,7 @@ fn same_origin(origin: &str, proto: &str, host: &str) -> bool {
         && origin.port_or_known_default() == local.port_or_known_default()
 }
 
-/// 32 random bytes, base64url: a bearer that rides a URL fragment unencoded.
+/// 32 random bytes, base64url: a bearer that rides a URL query unencoded.
 fn mint_token() -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
@@ -665,7 +723,12 @@ fn constant_time_eq(given: &str, expected: &str) -> bool {
             == 0
 }
 
-pub(super) const TOKEN_HINT: &str = "this write needs the preview's capability token: open the preview from a link dcl-scene-cli start printed (it carries #token=) or send Authorization: Bearer <token>";
+/// Why a form's token was refused, and what gets it accepted. Reloading
+/// does not: a page is drawn with the form tokens only for a browser that
+/// opened the edit link.
+pub(super) const FORM_TOKEN_WHY: &str = "stale or missing token \u{2014} open the edit link printed in the terminal running dcl-scene-cli (http://127.0.0.1:<port>/?edit=…) in this browser and try again there";
+
+pub(super) const TOKEN_HINT: &str = "this write needs the preview's capability token: open the edit link dcl-scene-cli start printed (http://127.0.0.1:<port>/?edit=…) in this browser, on the machine running it, or send Authorization: Bearer <token> with the token of the ready event of start --json";
 
 fn unauthorized() -> Response {
     (
@@ -677,23 +740,21 @@ fn unauthorized() -> Response {
 
 /// The token, for a page that may carry it: a top-level navigation
 /// (`Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, both
-/// present) with no `Origin` to a loopback `Host`, straight from the socket
-/// rather than through the tunnel or a proxy; or a request that already
+/// present) with no `Origin` to a loopback `Host`, not relayed by the
+/// tunnel or a proxy, from a browser that holds the page key
+/// ([`holds_page_key`]: it opened the edit link); or a request that already
 /// proves it holds the token as the bearer (a page re-fetching itself to
-/// redraw). Nothing else: `/` is CORS-readable, so a same-origin fetch
-/// would hand it to a scene in the embedded player, a header-less request
-/// to a scene in the native client, and a framed navigation
-/// (`Sec-Fetch-Dest: iframe`) to whoever framed the page. A client without
-/// Fetch Metadata gets the page without it.
+/// redraw). Nothing else. The headers alone are not enough, since whoever
+/// reaches the socket through a port forward writes them all; and the
+/// cookie alone is not either: `/` is CORS-readable, so a same-origin fetch
+/// would hand the token to a scene in the embedded player, and a framed
+/// navigation (`Sec-Fetch-Dest: iframe`) to whoever framed the page. A
+/// client without Fetch Metadata gets the page without it.
 fn page_token<'a>(st: &'a AppState, headers: &HeaderMap) -> Option<&'a str> {
     if bearer_ok(st, headers) {
         return Some(st.token.as_str());
     }
-    if headers.contains_key(header::ORIGIN)
-        || headers.contains_key(crate::tunnel::FORWARDED_HEADER)
-        || headers.contains_key("x-forwarded-for")
-        || headers.contains_key("x-forwarded-host")
-    {
+    if headers.contains_key(header::ORIGIN) || forwarded(headers) {
         return None;
     }
     let fetch_metadata = |name: &str, expected: &str| {
@@ -708,19 +769,24 @@ fn page_token<'a>(st: &'a AppState, headers: &HeaderMap) -> Option<&'a str> {
         return None;
     }
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok())?;
-    loopback_host(host).then_some(st.token.as_str())
+    (loopback_host(host) && holds_page_key(st, headers)).then_some(st.token.as_str())
 }
 
-/// Whether a browser sent this request: `Sec-Fetch-Site` rides every
-/// request a current browser makes, and `Origin` every one that is not a
-/// same-origin GET. A request with neither is a local process — the host
-/// isolate, the `storage` CLI, curl — which the loopback gate already
-/// trusts; one with either is a page, which must hold the token to write
-/// even from this origin, since the embedded player makes a scene
-/// same-origin with the editing routes.
-fn browser_marked(headers: &HeaderMap) -> bool {
-    headers.contains_key("sec-fetch-site") || headers.contains_key(header::ORIGIN)
+/// Whether a page answering `headers` goes to a browser on this machine
+/// that has not opened the edit link: it gets the page without the token,
+/// so the forms it draws are refused. Someone on another machine is told so
+/// by each page's own notice instead.
+fn read_only_here(st: &AppState, headers: &HeaderMap) -> bool {
+    page_token(st, headers).is_none()
+        && !forwarded(headers)
+        && headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(loopback_host)
 }
+
+/// What the bar of a read-only page says ([`read_only_here`]).
+pub(super) const READ_ONLY_NOTE: &str = "This browser has not opened the edit link, so changes made here are not saved. Open the Edit link printed in the terminal running dcl-scene-cli (http://127.0.0.1:<port>/?edit=…) to edit the scene, its storage and publish.";
 
 /// Where a page, an editor or a script reads what is wrong with the running
 /// preview: the warnings `start` printed that still hold.
@@ -738,31 +804,6 @@ async fn problems() -> Response {
         .into_response()
 }
 
-/// The URL `--talk` hands the browser opener: `/talk` on this preview,
-/// which redirects a top-level navigation to the player with the token in
-/// the fragment. The opener's argv — readable by every local user in
-/// `ps` for as long as xdg-open and its helpers live — never carries it.
-fn talk_opener_url(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/talk")
-}
-
-/// `GET /talk`: the `--talk` player URL, with `#token=` for a request
-/// [`page_token`] would serve the token to, bare otherwise.
-async fn talk_redirect(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let Some(url) = st.talk_url.get() else {
-        return (
-            axum::http::StatusCode::NOT_FOUND,
-            "this preview was not started with --talk\n",
-        )
-            .into_response();
-    };
-    let target = match page_token(&st, &headers) {
-        Some(token) => with_token_fragment(url, token),
-        None => url.clone(),
-    };
-    axum::response::Redirect::to(&target).into_response()
-}
-
 /// `localhost`, `127.0.0.0/8` or `[::1]`, with or without a port.
 fn loopback_host(host: &str) -> bool {
     let Ok(url) = url::Url::parse(&format!("http://{host}")) else {
@@ -773,18 +814,6 @@ fn loopback_host(host: &str) -> bool {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    }
-}
-
-/// `#token=<token>` on a URL, after any fragment it already has: the HUD
-/// and the Creator Hub read the fragment as query pairs, so `mcptoken` and
-/// this coexist. A fragment, never a query: it stays out of request lines,
-/// logs and referrers.
-fn with_token_fragment(url: &str, token: &str) -> String {
-    match url.split_once('#') {
-        Some((_, fragment)) if !fragment.is_empty() => format!("{url}&token={token}"),
-        Some((base, _)) => format!("{base}#token={token}"),
-        None => format!("{url}#token={token}"),
     }
 }
 
@@ -842,13 +871,8 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     let (port, listener) =
         bind_preview_port("start", Ipv4Addr::UNSPECIFIED.into(), opts.port).await?;
 
-    // The embedded player's page names the site its HUD reads services from;
-    // set once, before the first /play/ request splices it in.
     if let Err(refused) = play_embed::configure(play_embed::PlayConfig {
-        site: play_site(
-            opts.talk.as_ref().and_then(|t| t.player.as_deref()),
-            std::env::var("DCL_SCENE_CLI_WEB_EXPLORER").ok().as_deref(),
-        ),
+        site: play_site(std::env::var("DCL_SCENE_CLI_WEB_EXPLORER").ok().as_deref()),
     }) {
         eprintln!(
             "play: the embedded player was configured before this start; keeping its site, not {}",
@@ -856,33 +880,6 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         );
     }
 
-    // --talk: the explorer's origin passes the /api/project gate for this run,
-    // registered before the server takes its first request.
-    let talk_link = match &opts.talk {
-        Some(talk) => {
-            let player = talk_player(
-                talk.player.as_deref(),
-                play_embed::local_player(port).as_deref(),
-                std::env::var("DCL_SCENE_CLI_WEB_EXPLORER").ok().as_deref(),
-            );
-            let realm = format!("http://127.0.0.1:{port}");
-            let position = opts
-                .position
-                .unwrap_or_else(|| joinblock::base_coords(&first.scene_json));
-            let url = talk_url(&player, &realm, position)
-                .context("--talk needs a complete http:// or https:// web explorer URL (--player or DCL_SCENE_CLI_WEB_EXPLORER)")?;
-            let origin = origin_of_url(&player).expect("a URL that joined is an http(s) URL");
-            let _ = TALK_ORIGIN.set(origin);
-            assistant_provider::note_at_start();
-            Some((url, talk.open_browser))
-        }
-        None => None,
-    };
-
-    // Voice by default: a livekit-server of this preview's own, unless comms
-    // are off, on a server elsewhere, or the preview is reached through a
-    // tunnel, which forwards the preview port alone and never media ports.
-    // A scene with a server stays on the ws-room too: see `host_slot`.
     let hosts_scene = !opts.no_host && crate::entrypoint::authoritative_multiplayer(&first);
     let mut embed_livekit = false;
     if opts.embedded_livekit && opts.livekit.is_none() && !opts.offline_comms {
@@ -922,7 +919,6 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     };
 
     let mut state = AppState::new(workspace.projects.clone(), port, broadcast::channel(32).0);
-    state.project_watch = !opts.no_watch;
     state.offline_comms = opts.offline_comms;
     if let Some(named) = opts.livekit.clone() {
         let _ = state.livekit.set(named);
@@ -939,10 +935,6 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     state.explorer_params = opts.explorer_params.clone();
     state.link_defaults = link_defaults(opts.multi_instance, opts.skip_auth_screen);
     let state = Arc::new(state);
-    let talk_link = talk_link.map(|(url, open)| {
-        let _ = state.talk_url.set(url.clone());
-        (with_token_fragment(&url, &state.token), open)
-    });
     match scene_log_port(opts.mcp, opts.mcp_port, port) {
         Some(mcp_port) => {
             scene_logs::spawn(mcp_port, workspace.projects.clone(), opts.source_context)
@@ -953,11 +945,6 @@ pub async fn start(opts: StartOptions) -> Result<()> {
 
     let comms_state = Arc::new(crate::comms::CommsState::default());
 
-    // The built-in livekit-server starts beside the build and the preview
-    // does not wait for it: pages, content and reloads are served at once,
-    // and only what names the comms transport holds its answer until the
-    // server has answered or been given up on (`AppState::voice_settled`).
-    // The task's handle keeps the server's process for the session.
     let voice_note = |st: &AppState, server: String| {
         let Some(lk) = st.voice() else { return };
         let rooms = st
@@ -992,8 +979,6 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         })
     });
 
-    // Opened beside the build, which leaves the database alone: creating it
-    // and its schema costs as much as bundling a small scene.
     let storage_target = {
         let root = first.root.clone();
         tokio::task::spawn_blocking(move || crate::storage::open(&root).and_then(|db| db.target()))
@@ -1015,7 +1000,6 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         voice_note(&state, lk.describe_url());
     }
 
-    // where Storage/EnvVar reads and writes go, before the host that uses them
     match storage_target
         .await
         .map_err(anyhow::Error::from)
@@ -1028,6 +1012,24 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         )),
         Err(e) => ux::report_watch(&e.context("reading the storage target")),
     }
+
+    // For this user's own tooling (`storage`, `host`), which the storage
+    // routes ask for the token like every other caller.
+    let _token_files: Vec<_> = workspace
+        .projects
+        .iter()
+        .filter_map(|project| {
+            crate::preview_token::write(&project.root, port, &state.token)
+                .map_err(|e| {
+                    ux::note(format!(
+                        "could not leave the preview's token in {}/.dcl-one ({e}): \
+                         dcl-scene-cli storage --target preview will be refused",
+                        project.root.display()
+                    ));
+                })
+                .ok()
+        })
+        .collect();
 
     state.follow_host(None);
 
@@ -1109,19 +1111,23 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         for line in play_lines(port, netinfo::share_ip(&block.ifaces).is_some()) {
             ux::note_arrow(line);
         }
-        let mut launches = Vec::new();
-        if let Some((url, open_browser)) = talk_link {
-            // Under --json this text is on stderr, which a parent program
-            // can copy to a log: the opener URL has no token in it.
-            let shown = match ux::events() {
-                true => talk_opener_url(port),
-                false => url,
-            };
-            ux::note_arrow(format!("Talk: {shown}"));
-            if open_browser {
-                launches.push(open_client("talk", "the Talk page", &talk_opener_url(port)));
+        // Under `start --json` the links are in the `ready` event alone, as
+        // the token is: stderr is what ends up in logs.
+        if !ux::events() {
+            let local = format!("http://127.0.0.1:{port}");
+            ux::note_arrow(format!(
+                "Edit: {} (signs this browser in to edit the scene, its storage and publish; \
+                 the plain addresses open read-only)",
+                banner_state.edit_url(&local, "/")
+            ));
+            if block.editor {
+                ux::note_arrow(format!(
+                    "Editor: {}",
+                    banner_state.edit_url(&local, "/inspector/")
+                ));
             }
         }
+        let mut launches = Vec::new();
         if launch_desktop {
             let link = block.local_desktop_link();
             ux::note_arrow(format!("Desktop client: {link}"));
@@ -1141,7 +1147,7 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         ux::event(&ready_event(
             &block,
             &banner_state,
-            [started("talk"), started("desktop"), started("web")],
+            [started("desktop"), started("web")],
         ));
         report_launches(launches);
         if let Some(trunk_url) = trunk_url {
@@ -1185,7 +1191,11 @@ struct ReadyEvent {
     event: &'static str,
     port: u16,
     url: String,
-    /// `None` without `--data-layer`, or with no editor UI installed.
+    /// The edit link of the launch page: `url` with the page key, which
+    /// signs the browser that opens it in to edit.
+    launch_url: String,
+    /// `None` without `--data-layer`, or with no editor UI installed. With
+    /// the page key, as the socket of the editor wants the token.
     editor_url: Option<String>,
     /// `None` when the web explorer address does not parse.
     web_url: Option<String>,
@@ -1257,17 +1267,18 @@ fn report_launches(launches: Vec<Launch>) {
     }
 }
 
-fn ready_event(block: &JoinBlock, st: &AppState, opened: [(bool, &'static str); 3]) -> ReadyEvent {
+fn ready_event(block: &JoinBlock, st: &AppState, opened: [(bool, &'static str); 2]) -> ReadyEvent {
     let port = block.port;
     let url = format!("http://127.0.0.1:{port}");
     ReadyEvent {
         event: "ready",
         port,
+        launch_url: st.edit_url(&url, "/"),
         editor_url: st
             .data_layer
             .as_ref()
             .and_then(|dl| dl.public_dir.as_ref())
-            .map(|_| format!("{url}/inspector/")),
+            .map(|_| st.edit_url(&url, "/inspector/")),
         web_url: Some(block.local_web_url()).filter(|url| !url.is_empty()),
         deep_link: block.local_desktop_link(),
         data_layer_url: st
@@ -1338,6 +1349,40 @@ fn programmatic_ready(
     .to_string()
 }
 
+/// The links of a signing run: `url` is the one the run prints and reports,
+/// `local` a second one for a browser on this machine when `url` goes
+/// without the page key.
+struct SigningLinks {
+    url: String,
+    local: Option<String>,
+}
+
+/// The page key signs in a browser on this machine only. With remote
+/// signing on, `url` is the link a second device opens, so it goes without
+/// the key; where the listener also answers this machine by a loopback name
+/// (`origin` is `localhost`), `local` is the same page with it.
+fn signing_links(
+    st: &AppState,
+    origin: &str,
+    signing: crate::linker::SigningBind,
+    fragment: &str,
+) -> SigningLinks {
+    let keyed = format!("{}{fragment}", st.edit_url(origin, "/deploy"));
+    if !signing.remote {
+        return SigningLinks {
+            url: keyed,
+            local: None,
+        };
+    }
+    let here = origin
+        .split_once("://")
+        .is_some_and(|(_, host)| loopback_host(host));
+    SigningLinks {
+        url: format!("{origin}/deploy{fragment}"),
+        local: here.then_some(keyed),
+    }
+}
+
 /// The origin the signing URLs name. A listener on IPv4 loopback or on every
 /// address answers `localhost`; one on another address is named by it.
 pub(crate) fn signing_origin(bound: SocketAddr) -> String {
@@ -1385,10 +1430,8 @@ async fn serve_signing_on(
             .local_addr()
             .context("reading the address of the signing server")?,
     );
-    let url = format!(
-        "{origin}/deploy{}",
-        crate::linker::linker_fragment(signer.deploy_token())
-    );
+    let fragment = crate::linker::linker_fragment(signer.deploy_token());
+    let SigningLinks { url, local } = signing_links(&state, &origin, signing, &fragment);
     if programmatic {
         println!("{}", programmatic_ready(&origin, port, &url, &signer));
     } else {
@@ -1401,12 +1444,16 @@ async fn serve_signing_on(
         prompt("");
         prompt("Sign the deployment with your wallet in a browser:");
         prompt(&format!("  {url}"));
+        if let Some(local) = &local {
+            prompt("On this machine, this link also signs the browser in to edit:");
+            prompt(&format!("  {local}"));
+        }
         ux::note("the same server previews the scene at / while you decide");
         if let Some(note) = signing.other_device_note() {
             ux::note(note);
         }
         if open_browser {
-            crate::linker::spawn_browser(&url);
+            crate::linker::spawn_browser(local.as_deref().unwrap_or(&url));
         } else {
             ux::note("browser auto-open disabled \u{2014} open the URL manually");
         }
@@ -1515,12 +1562,10 @@ fn build_router(state: Arc<AppState>, comms_state: Arc<crate::comms::CommsState>
             get(world_content).head(world_content),
         )
         .route("/mobile-preview", get(mobile_preview))
-        .route("/scene-inspector", get(external_debug::producer))
         .route("/data-layer", get(data_layer_ws))
         .route("/inspector", get(inspector_redirect))
         .route("/inspector/", get(inspector_index))
         .route("/inspector/{*path}", get(inspector_asset))
-        .route("/talk", get(talk_redirect))
         .route(PROBLEMS_PATH, get(problems))
         .with_state(state.clone())
         .merge(crate::comms::routes(comms_state))
@@ -1530,7 +1575,10 @@ fn build_router(state: Arc<AppState>, comms_state: Arc<crate::comms::CommsState>
                 .route("/deploy", get(deploy_page::route).post(deploy_page::start))
                 .route("/target", get(deploy_page::target_route))
                 .route("/target/address", post(deploy_page::target_address))
-                .route("/target/connect", post(deploy_page::target_connect))
+                .route(
+                    "/target/connect",
+                    post(deploy_page::target_connect).get(deploy_page::target_connect_page),
+                )
                 .route("/target/point", post(deploy_page::target_point))
                 .route("/target/entrance", post(deploy_page::target_entrance))
                 .route(
@@ -1556,8 +1604,8 @@ fn build_router(state: Arc<AppState>, comms_state: Arc<crate::comms::CommsState>
                 .merge(storage_page::routes())
                 .with_state(state.clone()),
         )
-        .merge(project_bridge::routes(state.clone()))
         .merge(play_routes(state.clone()))
+        .layer(middleware::from_fn_with_state(state.clone(), page_key_gate))
         .layer(middleware::from_fn_with_state(state, access_log))
         .layer(compression_layer())
 }
@@ -2182,34 +2230,17 @@ fn authority_of(origin: &str) -> Option<String> {
     (!authority.is_empty()).then(|| authority.to_ascii_lowercase())
 }
 
-/// What the `/api/project/*` gate accepts: `DCL_SCENE_CLI_ALLOWED_ORIGINS`
-/// plus the `--talk` origin.
-fn allowed_editor_origins() -> Vec<String> {
-    editor_origins(
-        std::env::var("DCL_SCENE_CLI_ALLOWED_ORIGINS")
-            .ok()
-            .as_deref(),
-        TALK_ORIGIN.get().map(String::as_str),
-    )
-}
-
-/// What the data-layer upgrade accepts besides same-origin: only
-/// `DCL_SCENE_CLI_ALLOWED_ORIGINS`. `--talk` opens the Scene assistant's
-/// `/api/project/*` and nothing wider.
+/// What the data-layer upgrade accepts besides same-origin:
+/// `DCL_SCENE_CLI_ALLOWED_ORIGINS`.
 fn data_layer_origins() -> Vec<String> {
-    editor_origins(
+    origin_list(
         std::env::var("DCL_SCENE_CLI_ALLOWED_ORIGINS")
             .ok()
             .as_deref(),
-        None,
     )
 }
 
 fn data_layer_origin_allowed(headers: &HeaderMap) -> bool {
-    data_layer_origin_allowed_by(headers, &data_layer_origins())
-}
-
-fn data_layer_origin_allowed_by(headers: &HeaderMap, allowed: &[String]) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };
@@ -2231,7 +2262,7 @@ fn data_layer_origin_allowed_by(headers: &HeaderMap, allowed: &[String]) -> bool
     if request_authority.as_deref() == Some(origin_authority.as_str()) {
         return true;
     }
-    allowed
+    data_layer_origins()
         .iter()
         .any(|a| a.eq_ignore_ascii_case(&origin_authority) || a.eq_ignore_ascii_case(origin))
 }

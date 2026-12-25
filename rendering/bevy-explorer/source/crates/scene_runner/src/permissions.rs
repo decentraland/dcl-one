@@ -190,6 +190,14 @@ impl<T: Send + Sync + 'static> Permission<'_, '_, T> {
         self.pending.retain(|(_, pending_ty, ..)| *pending_ty != ty);
     }
 
+    /// Withdraws the questions of type `ty` still waiting for the player whose scene has gone, as
+    /// [`Self::withdraw_all`] does.
+    pub fn withdraw_gone_scenes(&mut self, ty: PermissionType) {
+        let scenes = &self.scenes;
+        self.pending
+            .retain(|(_, pending_ty, scene, ..)| *pending_ty != ty || scenes.contains(*scene));
+    }
+
     pub fn check_unique(
         &mut self,
         ty: PermissionType,
@@ -612,6 +620,17 @@ mod tests {
             |config, out_of_scene| answer(false, config, PermissionType::Fetch, out_of_scene);
         assert_eq!(fetch(&config, false), PermissionValue::Deny);
         assert_eq!(fetch(&config, true), PermissionValue::Ask);
-        assert_eq!(fetch(&AppConfig::default(), false), PermissionValue::Ask);
+        // with nothing stored, the type's own default: a scene fetches, and is asked about
+        // moving the player elsewhere
+        assert_eq!(fetch(&AppConfig::default(), false), PermissionValue::Allow);
+        assert_eq!(
+            answer(
+                false,
+                &AppConfig::default(),
+                PermissionType::Teleport,
+                false
+            ),
+            PermissionValue::Ask
+        );
     }
 }

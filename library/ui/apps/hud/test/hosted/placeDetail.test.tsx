@@ -9,6 +9,7 @@ import { SessionProvider } from '../../features/session/SessionContext'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import { fakeSession } from '../harness'
 import { eventAt } from './eventFixtures'
+import { receiveProfile, resetProfileStore, setProfileRequester } from '../../features/session/profileStore'
 
 vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@explorer-core/features/map/mapApi')>()),
@@ -69,18 +70,95 @@ describe('place detail', () => {
     show(session, PLAZA)
     const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
     expect(detail.getByText('0x123...45678')).toBeInTheDocument()
-    expect(detail.getByText('No description.')).toBeInTheDocument()
+    const body = detail.getByRole('region', { name: 'Place details' })
+    expect(body).toHaveAttribute('tabindex', '0')
+    expect(within(body).getByText('No description.')).toBeInTheDocument()
     expect(detail.getByText('88%')).toBeInTheDocument()
     expect(detail.getByText('25.3K')).toBeInTheDocument()
     expect(detail.getByText('1.5K')).toBeInTheDocument()
     expect(detail.getByText('07/03/2026')).toBeInTheDocument()
     expect(detail.getByText('3')).toBeInTheDocument()
-    expect(await detail.findByLabelText('3 online')).toBeInTheDocument()
+    // the number is the server's count (4), not the wallet list's length (3): the list only draws avatars
+    expect(await detail.findByLabelText('4 online')).toBeInTheDocument()
     expect(detail.getByLabelText('1 friend here')).toBeInTheDocument()
-    expect(detail.getByRole('tooltip')).toHaveTextContent('Sunset Set')
+    fireEvent.mouseEnter(detail.getByLabelText('Live: Sunset Set'))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Sunset Set')
     expect(detail.getByText('SOCIAL')).toBeInTheDocument()
     expect(detail.getByText('MUSIC')).toBeInTheDocument()
     expect(detail.queryByText('POI')).toBeNull()
+  })
+
+  it('shows no number when the server could not count, even with a count on the list row', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', connected_addresses: null, user_count: 0 })
+    show(session, PLAZA)
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    await waitFor(() => expect(session.places.readSigned).toHaveBeenCalled())
+    await waitFor(() => expect(detail.queryByLabelText('4 online')).toBeNull())
+    expect(detail.queryByLabelText(/online$/)).toBeNull()
+  })
+
+  it('shows the server count when the wallet list is longer than it', async () => {
+    // fails under the old max(list, count) rule, which showed 5
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', connected_addresses: ['0x1', '0x2', '0x3', '0x4', '0x5'], user_count: 3 })
+    show(session, PLAZA)
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('3 online')).toBeInTheDocument()
+    expect(detail.queryByLabelText('5 online')).toBeNull()
+  })
+
+  it('shows the count of a place whose wallet list is empty', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', connected_addresses: [], user_count: 6 })
+    show(session, PLAZA)
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('6 online')).toBeInTheDocument()
+  })
+
+  it('shows no number when the signed read fails and the list row could not count', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue(null)
+    show(session, { ...PLAZA, connected_addresses: null, user_count: 4 })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    await waitFor(() => expect(session.places.readSigned).toHaveBeenCalled())
+    expect(detail.queryByLabelText(/online$/)).toBeNull()
+  })
+
+  it('keeps the list row\'s wallet list for the friends when the signed read omits it', async () => {
+    const session = fakeSession()
+    session.friends.list = [{ address: '0xAAA', name: 'Ana', status: 'online' }] as EngineSession['friends']['list']
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_count: 5 })
+    show(session, { ...PLAZA, connected_addresses: ['0xaaa'], user_count: 1 })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('5 online')).toBeInTheDocument()
+    // the friend badge only the list's wallets can produce
+    expect(detail.getByLabelText('1 friend here')).toBeInTheDocument()
+  })
+
+  it('keeps the signed count when the list row could not count', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_count: 5 })
+    show(session, { ...PLAZA, connected_addresses: null, user_count: 0 })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('5 online')).toBeInTheDocument()
+  })
+
+  it('shows no number when the signed read has a null count (the population was unavailable)', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_count: null })
+    show(session, PLAZA)
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    await waitFor(() => expect(session.places.readSigned).toHaveBeenCalled())
+    await waitFor(() => expect(detail.queryByLabelText('4 online')).toBeNull())
+    expect(detail.queryByLabelText(/online$/)).toBeNull()
+  })
+
+  it('lists the categories in the configured order, not the order the API returns them in', () => {
+    show(fakeSession(), { ...PLAZA, categories: ['shop', 'music', 'game', 'social'] })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    const section = detail.getByRole('heading', { name: 'CATEGORIES' }).parentElement as HTMLElement
+    expect(within(section).getAllByRole('listitem').map((chip) => chip.textContent)).toEqual(['SOCIAL', 'GAME', 'MUSIC', 'SHOP'])
   })
 
   it('takes the signed read of the votes, and puts a refused like back', async () => {
@@ -120,6 +198,22 @@ describe('place detail', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it("shows the creator's initial on their colour when the creator's picture fails to load", () => {
+    const creator = '0x00000000000000000000000000000000c0ffee01'
+    setProfileRequester(() => undefined)
+    try {
+      receiveProfile(creator, { address: creator, name: 'Builder', picture: 'https://faces/place-creator.png', hasClaimedName: true, nameColor: { r: 0, g: 0, b: 1 }, isGuest: false })
+      show(fakeSession(), { ...PLAZA, creator_address: creator })
+      const button = screen.getByRole('button', { name: "Open Builder's passport" })
+      fireEvent.error(button.querySelector('img')!)
+      expect(button.querySelector('img')).toBeNull()
+      expect(button).toHaveTextContent('B')
+      expect(screen.getByRole('button', { name: "Open Builder's passport" })).toBe(button)
+    } finally {
+      resetProfileStore()
+    }
+  })
+
   it('offers no Set as Home to a guest with no account', () => {
     const session = fakeSession()
     show({ ...session, map: { ...session.map, canPinHome: false } }, PLAZA)
@@ -149,17 +243,17 @@ describe('place detail', () => {
     expect(session.map.clearHome).toHaveBeenCalledTimes(1)
   })
 
-  it('makes a world home by its name, and offers it no navigation', () => {
+  it('makes a world home by its name, and offers it no navigation', async () => {
     const session = fakeSession()
-    show(session, WORLD)
+    await act(async () => { show(session, WORLD) })
     fireEvent.click(screen.getByRole('button', { name: 'Set as Home' }))
     expect(session.map.setHome).toHaveBeenCalledWith('party.dcl.eth', { x: 0, y: 0 })
     expect(screen.queryByRole('button', { name: /navigation/i })).toBeNull()
   })
 
-  it('never makes home a place marked as a World with no name', () => {
+  it('never makes home a place marked as a World with no name', async () => {
     const session = fakeSession()
-    show(session, { ...PLAZA, id: 'nameless', world: true, world_name: undefined })
+    await act(async () => { show(session, { ...PLAZA, id: 'nameless', world: true, world_name: undefined }) })
     fireEvent.click(screen.getByRole('button', { name: 'Set as Home' }))
     expect(session.map.setHome).not.toHaveBeenCalled()
   })
@@ -250,13 +344,16 @@ describe('place detail', () => {
     expect(like).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('shows the like rate and favourites the write returns', async () => {
+  it('shows the like rate the catalogue reads after a vote, and the favourites the write returns', async () => {
     vi.mocked(setPlaceLike).mockResolvedValue({ likes: 1, dislikes: 3, user_like: true, user_dislike: false })
     vi.mocked(setPlaceFavorite).mockResolvedValue({ favorites: 7, user_favorite: true })
-    show(fakeSession(), PLAZA)
+    const session = fakeSession()
+    // the detail's own signed read answers nothing; the read after the vote carries the qualifying votes' share
+    vi.mocked(session.places.readSigned).mockResolvedValueOnce(null).mockResolvedValueOnce({ id: PLAZA.id, like_rate: 0.9 })
+    show(session, PLAZA)
     expect(screen.getByLabelText('Like rate')).toHaveTextContent('88%')
     fireEvent.click(screen.getByRole('button', { name: 'Like' }))
-    await waitFor(() => expect(screen.getByLabelText('Like rate')).toHaveTextContent('25%'))
+    await waitFor(() => expect(screen.getByLabelText('Like rate')).toHaveTextContent('90%'))
     fireEvent.click(screen.getByRole('button', { name: 'Favorite' }))
     expect(await screen.findByText('7')).toBeInTheDocument()
   })
@@ -269,6 +366,65 @@ describe('place detail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Like' }))
     expect(screen.getByRole('button', { name: 'Favorite' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Like' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('keeps the votes pressable while one is out, and sends the last press once it answers', async () => {
+    let answer: (r: { likes: number; dislikes: number; user_like: boolean; user_dislike: boolean }) => void = () => undefined
+    vi.mocked(setPlaceLike)
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValueOnce({ likes: 0, dislikes: 1, user_like: false, user_dislike: true })
+    show(fakeSession(), PLAZA)
+    const like = screen.getByRole('button', { name: 'Like' })
+    const dislike = screen.getByRole('button', { name: 'Dislike' })
+    fireEvent.click(like)
+    expect(like).toBeEnabled()
+    fireEvent.click(dislike)
+    expect(dislike).toHaveAttribute('aria-pressed', 'true')
+    expect(like).toHaveAttribute('aria-pressed', 'false')
+    expect(setPlaceLike).toHaveBeenCalledTimes(1)
+    await act(async () => answer({ likes: 1, dislikes: 0, user_like: true, user_dislike: false }))
+    expect(setPlaceLike).toHaveBeenCalledTimes(2)
+    expect(setPlaceLike).toHaveBeenLastCalledWith('plaza', false)
+    // the first answer does not show over the later press
+    expect(dislike).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(like).toHaveAttribute('aria-pressed', 'false'))
+    expect(dislike).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('sends no second favourite when a press while one is out lands back where the service answers', async () => {
+    let answer: (r: { favorites: number; user_favorite: boolean }) => void = () => undefined
+    vi.mocked(setPlaceFavorite).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    show(fakeSession(), PLAZA)
+    const favorite = screen.getByRole('button', { name: 'Favorite' })
+    fireEvent.click(favorite)
+    fireEvent.click(favorite)
+    fireEvent.click(favorite)
+    expect(favorite).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => answer({ favorites: 8, user_favorite: true }))
+    expect(setPlaceFavorite).toHaveBeenCalledTimes(1)
+    expect(favorite).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('puts back both votes and drops a waiting press when the vote out is refused', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_like: false, user_dislike: true, user_favorite: false })
+    let refuse: (e: Error) => void = () => undefined
+    vi.mocked(setPlaceLike).mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)))
+    show(session, PLAZA)
+    const dislike = await screen.findByRole('button', { name: 'Dislike', pressed: true })
+    const like = screen.getByRole('button', { name: 'Like' })
+    fireEvent.click(like)
+    fireEvent.click(like)
+    fireEvent.click(like)
+    expect(like).toHaveAttribute('aria-pressed', 'true')
+    // the toasts outlive a test: count the ones this refusal adds
+    const toasts = (): number => screen.queryAllByText('There was an error liking the place. Please try again.').length
+    const before = toasts()
+    await act(async () => refuse(new Error('refused')))
+    expect(setPlaceLike).toHaveBeenCalledTimes(1)
+    expect(like).toHaveAttribute('aria-pressed', 'false')
+    expect(dislike).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(toasts()).toBe(before + 1))
   })
 
   it('holds Jump in while a sign-in finishes', () => {
@@ -317,12 +473,17 @@ describe('place detail', () => {
     const session = fakeSession()
     vi.mocked(session.places.worldAccess).mockResolvedValueOnce('password')
     show(session, WORLD)
-    expect(await screen.findByText('PASSWORD REQUIRED')).toBeInTheDocument()
+    const locked = await screen.findByText('PASSWORD REQUIRED')
+    // the notice leads with its lock, closed here and open once invited
+    const lock = locked.querySelector('svg')?.innerHTML
+    expect(lock).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Enter password for Party World' })).toBeInTheDocument()
     act(() => resetPopups())
     vi.mocked(session.places.worldAccess).mockResolvedValueOnce('invited')
     act(() => openPlaceDetail({ place: WORLD, onJumpIn: () => true }))
-    expect(await screen.findByText('YOU ARE INVITED')).toBeInTheDocument()
+    const invited = await screen.findByText('YOU ARE INVITED')
+    expect(invited.querySelector('svg')?.innerHTML).toBeTruthy()
+    expect(invited.querySelector('svg')?.innerHTML).not.toBe(lock)
     expect(screen.getByRole('button', { name: 'Jump in to Party World' })).toBeInTheDocument()
   })
 })

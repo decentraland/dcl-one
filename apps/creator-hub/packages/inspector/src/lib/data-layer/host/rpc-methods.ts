@@ -5,12 +5,17 @@ import { readPreferencesFromFile, serializeInspectorPreferences } from '../../lo
 import type { AssetData } from '../../logic/catalog';
 import type { InspectorPreferences } from '../../logic/preferences/types';
 import { EditorComponentNames } from '../../sdk/components/types';
-import { getRelativeResourcePath, getResourcesBasePath } from '../../utils/path-utils';
+import {
+  getRelativeResourcePath,
+  getResourcesBasePath,
+  isSafeResourcePath,
+} from '../../utils/path-utils';
 import {
   DIRECTORY,
   EXTENSIONS,
   getCurrentCompositePath,
   getFilesInDirectory,
+  readFileRange,
   withAssetDir,
 } from './fs-utils';
 import type { FileOperation } from './undo-redo-provider';
@@ -157,7 +162,7 @@ export async function initRpcMethods(
     },
 
     crdtStream(iter) {
-      return createStream(iter, { engine });
+      return createStream(iter, { engine }, update => stateManager.captureRollback(update));
     },
 
     async getAssetData(req) {
@@ -242,18 +247,36 @@ export async function initRpcMethods(
       return stateManager.executeTransaction('external', async () => {
         const baseFolder = basePath.length ? basePath + '/' : '';
         const undoAcc: FileOperation[] = [];
+        const read = async (path: string) =>
+          (await fs.existFile(path)) ? await fs.readFile(path) : null;
 
-        for (const [relativePath, fileContent] of content) {
-          const importName = assetPackageName
-            ? `${assetPackageName}/${relativePath}`
-            : relativePath;
-          const filePath = (baseFolder + importName).replaceAll('//', '/');
-          const prevValue = (await fs.existFile(filePath)) ? await fs.readFile(filePath) : null;
-          undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
-          await upsertAsset(fs, filePath, fileContent);
-        }
-
-        if (undoAcc.length > 0) {
+        undoRedoProvider.holdFileOperations();
+        try {
+          for (const [relativePath, fileContent] of content) {
+            const importName = assetPackageName
+              ? `${assetPackageName}/${relativePath}`
+              : relativePath;
+            const filePath = (baseFolder + importName).replaceAll('//', '/');
+            const prevValue = await read(filePath);
+            undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
+            await upsertAsset(fs, filePath, fileContent);
+          }
+        } catch (error) {
+          // All the files or none. Only one that can't be put back is left to undo.
+          for (const operation of undoAcc.splice(0).reverse()) {
+            const { path, prevValue } = operation;
+            try {
+              const value = await read(path);
+              const isSame =
+                value && prevValue ? Buffer.compare(value, prevValue) === 0 : value === prevValue;
+              if (!isSame) await upsertAsset(fs, path, prevValue);
+            } catch (cause) {
+              console.error(`Failed to put "${path}" back:`, cause);
+              undoAcc.push(operation);
+            }
+          }
+          throw error;
+        } finally {
           undoRedoProvider.addUndoFile(undoAcc);
         }
         return {};
@@ -333,8 +356,11 @@ export async function initRpcMethods(
       });
     },
 
-    async getFile(req) {
-      const content = await fs.readFile(req.path);
+    async getFile({ path, offset, length }) {
+      const content =
+        length === undefined
+          ? await fs.readFile(path)
+          : await readFileRange(fs, path, offset ?? 0, length);
       return { content };
     },
 
@@ -377,6 +403,13 @@ export async function initRpcMethods(
       return stateManager.executeTransaction('external', async () => {
         const { name, composite, resources, thumbnail } = req;
 
+        const unsafePath = resources.find(resourcePath => !isSafeResourcePath(resourcePath));
+        if (unsafePath !== undefined) {
+          throw new Error(
+            `Invalid custom item resource path "${unsafePath}": it must be relative, use "/" as its separator and have no ".." segment`,
+          );
+        }
+
         const slug = name
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '_')
@@ -395,43 +428,45 @@ export async function initRpcMethods(
           category: 'custom',
           tags: [],
         };
-
-        await fs.writeFile(
-          `${customAssetPath}/data.json`,
-          Buffer.from(JSON.stringify(data, null, 2)) as Buffer,
-        );
-        await fs.writeFile(
-          `${customAssetPath}/composite.json`,
-          Buffer.from(JSON.stringify(JSON.parse(new TextDecoder().decode(composite)), null, 2)),
-        );
-
-        if (thumbnail) {
-          const thumbnailBuffer = Buffer.from(thumbnail);
-          await fs.writeFile(`${customAssetPath}/thumbnail.png`, thumbnailBuffer);
-        }
+        const dataContent = Buffer.from(JSON.stringify(data, null, 2));
 
         const resourcesBasePath = getResourcesBasePath(resources);
-        const undoAcc: FileOperation[] = [];
-        for (const resourcePath of resources) {
+        const copies: { path: string; content: Buffer }[] = [];
+        for (const resourcePath of new Set(resources)) {
           const relativePath = getRelativeResourcePath(resourcePath, resourcesBasePath);
-          const targetPath = `${customAssetPath}/${relativePath}`;
-          const content = await fs.readFile(resourcePath);
-
-          undoAcc.push({
-            prevValue: null,
-            newValue: content,
-            path: targetPath,
+          copies.push({
+            path: `${customAssetPath}/${relativePath}`,
+            content: await fs.readFile(resourcePath),
           });
-          await fs.writeFile(targetPath, content);
+        }
+
+        const itemFiles = [
+          ...copies,
+          {
+            path: `${customAssetPath}/composite.json`,
+            content: Buffer.from(
+              JSON.stringify(JSON.parse(new TextDecoder().decode(composite)), null, 2),
+            ),
+          },
+          ...(thumbnail
+            ? [{ path: `${customAssetPath}/thumbnail.png`, content: Buffer.from(thumbnail) }]
+            : []),
+          { path: `${customAssetPath}/data.json`, content: dataContent },
+        ];
+        const written: string[] = [];
+        try {
+          for (const { path, content } of itemFiles) {
+            await fs.writeFile(path, content);
+            written.push(path);
+          }
+        } catch (e) {
+          await Promise.allSettled(written.map(path => fs.rm(path)));
+          throw e;
         }
 
         undoRedoProvider.addUndoFile([
-          ...undoAcc,
-          {
-            prevValue: null,
-            newValue: Buffer.from(JSON.stringify(data, null, 2)),
-            path: `${customAssetPath}/data.json`,
-          },
+          ...copies.map(({ path, content }) => ({ prevValue: null, newValue: content, path })),
+          { prevValue: null, newValue: dataContent, path: `${customAssetPath}/data.json` },
         ]);
 
         const asset: AssetData = {

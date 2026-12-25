@@ -1,12 +1,12 @@
 // The in-browser backend: the shared Decentraland rule book (@dcl-regenesislabs/wearable-validator),
 // restricted to the model and emote groups plus the thumbnail rule, the parts the editor can act on.
 import { BodyShape } from '@dcl/schemas'
-import { englishMessage } from '../intl'
 import { fetchContent } from '../builder'
 import { captureError } from '../monitoring'
 import { THUMBNAIL_PATH } from '../itemFiles'
 import { ItemType } from '../items'
 import { AUDIO_LIKE, distinctModels, itemModels, type DistinctModel } from './models'
+import { ownMessage } from './messages'
 import { limited } from './queue'
 import type { RuleBookOutput } from './ruleBook'
 import { runOffMainThread } from './runner'
@@ -94,8 +94,9 @@ function toIssues({ findings, checks, titles }: RuleBookOutput): ValidationIssue
     issues.push({
       code: 'file-format',
       severity: check.status === 'errored' ? ValidationSeverity.WARNING : ValidationSeverity.ERROR,
-      message:
-        check.status === 'errored' ? englishMessage('item_editor.validation.check_crashed') : (check.skipReason ?? ''),
+      ...(check.status === 'errored'
+        ? ownMessage('item_editor.validation.check_crashed')
+        : { message: check.skipReason ?? '' }),
       title: titles[check.status === 'errored' ? check.check : 'file-format']
     })
   }

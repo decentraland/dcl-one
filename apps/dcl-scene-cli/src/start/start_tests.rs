@@ -579,19 +579,7 @@ fn a_path_too_long_to_be_a_path_is_cut_before_it_is_kept() {
 /// does — through the routing table and the access-log layer, instead of
 /// reaching past both to call one handler.
 async fn serve(st: &Arc<AppState>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
-    let app = build_router(st.clone(), Arc::new(crate::comms::CommsState::default()));
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
-    });
-    (addr, handle)
+    testkit::serve(st).await
 }
 
 async fn fetch(addr: SocketAddr, path: &str) -> reqwest::Response {
@@ -602,15 +590,22 @@ async fn fetch(addr: SocketAddr, path: &str) -> reqwest::Response {
         .unwrap()
 }
 
-/// `fetch` as the address bar does it: a top-level navigation, which is
-/// what the token and the form tokens are rendered for.
-async fn navigate(addr: SocketAddr, path: &str) -> reqwest::Response {
+/// The cookie of a browser that opened the edit link of `st`.
+fn signed_in(st: &AppState) -> String {
+    format!("{}={}", st.page_key_cookie(), st.page_key)
+}
+
+/// `fetch` as the address bar of a browser that opened the edit link does
+/// it: a top-level navigation with the page key's cookie, which is what the
+/// token and the form tokens are rendered for.
+async fn navigate(addr: SocketAddr, st: &AppState, path: &str) -> reqwest::Response {
     reqwest::Client::new()
         .get(format!("http://{addr}{path}"))
         .header("accept", "text/html")
         .header("sec-fetch-site", "none")
         .header("sec-fetch-mode", "navigate")
         .header("sec-fetch-dest", "document")
+        .header("cookie", signed_in(st))
         .send()
         .await
         .unwrap()
@@ -773,7 +768,7 @@ async fn publishing_refuses_a_forged_or_stale_post() {
     let (_tmp, _, st) = one_scene("deploypost");
     let (addr, server) = serve(&st).await;
 
-    let page = navigate(addr, "/deploy").await.text().await.unwrap();
+    let page = navigate(addr, &st, "/deploy").await.text().await.unwrap();
     let field = |name: &str| {
         let at = page
             .find(&format!(r#"name="{name}" value=""#))
@@ -1160,7 +1155,7 @@ fn the_ready_event_names_the_links_and_the_run_token() {
     let line = serde_json::to_string(&ready_event(
         &block,
         &st,
-        [(false, "talk"), (false, "desktop"), (false, "web")],
+        [(false, "desktop"), (false, "web")],
     ))
     .unwrap();
     assert!(
@@ -1184,6 +1179,7 @@ fn the_ready_event_names_the_links_and_the_run_token() {
             "event": "ready",
             "port": 8123,
             "url": "http://127.0.0.1:8123",
+            "launchUrl": format!("http://127.0.0.1:8123/?edit={}", st.page_key),
             "editorUrl": null,
             "webUrl": block.local_web_url(),
             "deepLink": deep_link,
@@ -1200,12 +1196,15 @@ fn the_ready_event_names_the_links_and_the_run_token() {
 #[test]
 fn the_ready_event_names_the_data_layer_and_the_opened_clients() {
     let block = ready_block(8123);
-    let opened = [(true, "talk"), (false, "desktop"), (true, "web")];
+    let opened = [(false, "desktop"), (true, "web")];
     let with_ui = state_with_data_layer(PathBuf::from("inspector-public"));
     let event = serde_json::to_value(ready_event(&block, &with_ui, opened)).unwrap();
     assert_eq!(event["dataLayerUrl"], "ws://127.0.0.1:8123/data-layer");
-    assert_eq!(event["editorUrl"], "http://127.0.0.1:8123/inspector/");
-    assert_eq!(event["clientsOpened"], json!(["talk", "web"]));
+    assert_eq!(
+        event["editorUrl"],
+        format!("http://127.0.0.1:8123/inspector/?edit={}", with_ui.page_key)
+    );
+    assert_eq!(event["clientsOpened"], json!(["web"]));
 
     let (tx, host_rx) = tokio::sync::watch::channel(Default::default());
     let mut no_ui = state(vec![]);
@@ -1583,48 +1582,6 @@ async fn streamed_content_files_survive_gzip() {
     server.abort();
 }
 
-#[test]
-fn the_talk_player_prefers_the_flag_then_the_embedded_player_then_the_env_then_the_site() {
-    assert_eq!(talk_player(None, None, None), talk_web_explorer());
-    assert_eq!(talk_player(Some("  "), None, Some("")), talk_web_explorer());
-    assert_eq!(
-        talk_player(None, None, Some("https://decentraland.org/bevy-web/")),
-        "https://decentraland.org/bevy-web"
-    );
-    assert_eq!(
-        talk_player(
-            Some(" http://localhost:5173/play/ "),
-            None,
-            Some("https://decentraland.org/bevy-web")
-        ),
-        "http://localhost:5173/play"
-    );
-    let embedded = Some("http://127.0.0.1:8000/play/");
-    assert_eq!(
-        talk_player(None, embedded, Some("https://decentraland.org/bevy-web")),
-        "http://127.0.0.1:8000/play",
-        "the embedded player beats the environment"
-    );
-    assert_eq!(
-        talk_player(Some("https://example.org/play/"), embedded, None),
-        "https://example.org/play",
-        "and an explicit --player beats the embedded player"
-    );
-    let url = talk_url(
-        &talk_player(None, embedded, None),
-        "http://127.0.0.1:8000",
-        (3, -4),
-    )
-    .unwrap();
-    assert!(
-        url.starts_with(
-            "http://127.0.0.1:8000/play/?preview=true&realm=http://127.0.0.1:8000&position=3,-4"
-        ),
-        "the talk URL lands in the embedded player: {url}"
-    );
-    assert!(url.contains("&assistant=1"), "{url}");
-}
-
 /// The `Play:` line names the player and the engine build only when the
 /// binary carries one, and warns about the secure context only when a LAN
 /// address was printed for other devices to use.
@@ -1656,107 +1613,8 @@ fn the_play_lines_follow_the_embedded_player_and_the_lan_address() {
     }
 }
 
-/// The query is checked as parsed pairs: `web_join_url` adds a `portables`
-/// pair whenever the shell has `DCL_SCENE_CLI_WORLD_BASE` set, and that pair is
-/// not what this test is about.
 #[test]
-fn the_talk_url_opens_the_assistant_ahead_of_any_fragment() {
-    let parts = |url: &str| {
-        let parsed = url::Url::parse(url).unwrap();
-        let pairs: Vec<(String, String)> = parsed
-            .query_pairs()
-            .filter(|(k, _)| k != "portables")
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        (
-            parsed.path().to_string(),
-            pairs,
-            parsed.fragment().map(str::to_string),
-        )
-    };
-    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
-
-    let url = talk_url("https://example.org/play", "http://127.0.0.1:8000", (5, -3)).unwrap();
-    assert!(url.starts_with(
-        "https://example.org/play/?preview=true&realm=http://127.0.0.1:8000&position=5,-3"
-    ));
-    assert!(url.ends_with("&assistant=1"), "{url}");
-    assert_eq!(
-        parts(&url),
-        (
-            "/play/".to_string(),
-            vec![
-                pair("preview", "true"),
-                pair("realm", "http://127.0.0.1:8000"),
-                pair("position", "5,-3"),
-                pair("assistant", "1"),
-            ],
-            None
-        )
-    );
-
-    let url = talk_url(
-        "https://example.org/play/?quality=low#view",
-        "http://127.0.0.1:8000",
-        (0, 0),
-    )
-    .unwrap();
-    assert!(url.ends_with("&quality=low&assistant=1#view"), "{url}");
-    assert_eq!(
-        parts(&url),
-        (
-            "/play/".to_string(),
-            vec![
-                pair("preview", "true"),
-                pair("realm", "http://127.0.0.1:8000"),
-                pair("position", "0,0"),
-                pair("quality", "low"),
-                pair("assistant", "1"),
-            ],
-            Some("view".to_string())
-        )
-    );
-
-    assert_eq!(talk_url("not a url", "http://127.0.0.1:8000", (0, 0)), None);
-    assert_eq!(
-        talk_url("ftp://example.org/play", "http://127.0.0.1:8000", (0, 0)),
-        None
-    );
-}
-
-/// The HUD reads the first `assistant` pair, so one the player URL carried
-/// (`--player 'https://example.org/play?assistant=0'`) must not stay ahead of
-/// ours.
-#[test]
-fn the_talk_url_replaces_an_assistant_pair_the_player_url_carried() {
-    for player in [
-        "https://example.org/play?assistant=0",
-        "https://example.org/play/?assistant=0&quality=low&assistant=1#view",
-        "https://example.org/play?assistant=",
-    ] {
-        let url = talk_url(player, "http://127.0.0.1:8000", (0, 0)).unwrap();
-        let parsed = url::Url::parse(&url).unwrap();
-        let assistant: Vec<_> = parsed
-            .query_pairs()
-            .filter(|(k, _)| k == "assistant")
-            .map(|(_, v)| v.into_owned())
-            .collect();
-        assert_eq!(assistant, ["1"], "{url}");
-        assert_eq!(url.matches("assistant=").count(), 1, "{url}");
-        let (last_key, _) = parsed.query_pairs().last().unwrap();
-        assert_eq!(last_key, "assistant", "{url}");
-        assert_eq!(
-            parsed
-                .query_pairs()
-                .any(|(k, v)| k == "quality" && v == "low"),
-            player.contains("quality=low"),
-            "other pairs stay: {url}"
-        );
-    }
-}
-
-#[test]
-fn the_talk_origin_is_the_gate_form_of_the_player_url() {
+fn origin_of_url_is_the_origin_a_request_carries() {
     assert_eq!(
         origin_of_url("https://example.org/play/?x=1#f").as_deref(),
         Some("https://example.org")
@@ -1773,66 +1631,19 @@ fn the_talk_origin_is_the_gate_form_of_the_player_url() {
     assert_eq!(origin_of_url("example.org/play"), None);
 }
 
-/// `--talk` widens the `/api/project/*` gate and nothing else: the data-layer
-/// upgrade (the Creator Hub's scene-editing websocket) keeps to the
-/// `DCL_SCENE_CLI_ALLOWED_ORIGINS` list, as the README and `--talk` help say.
 #[test]
-fn the_talk_origin_reaches_the_project_bridge_but_not_the_data_layer() {
-    let talk = "https://talk-origin.test";
-    let _ = TALK_ORIGIN.set(talk.to_string());
+fn origin_list_reads_a_comma_list() {
+    assert!(origin_list(None).is_empty());
     assert_eq!(
-        TALK_ORIGIN.get().map(String::as_str),
-        Some(talk),
-        "another test set it first"
-    );
-    let mut headers = HeaderMap::new();
-    headers.insert(header::HOST, "127.0.0.1:8000".parse().unwrap());
-    headers.insert(header::ORIGIN, talk.parse().unwrap());
-
-    let bridge = allowed_editor_origins();
-    assert!(bridge.iter().any(|o| o == talk), "{bridge:?}");
-    assert!(project_bridge::allowed(
-        &headers,
-        "127.0.0.1:8000".parse().unwrap(),
-        &bridge
-    ));
-
-    let data_layer = data_layer_origins();
-    assert!(!data_layer.iter().any(|o| o == talk), "{data_layer:?}");
-    assert!(
-        !data_layer_origin_allowed(&headers),
-        "the talk origin must not open data-layer sessions"
-    );
-    assert!(
-        data_layer_origin_allowed_by(&headers, &bridge),
-        "the origin list is the only difference"
-    );
-}
-
-#[test]
-fn editor_origins_merge_the_env_list_with_the_talk_origin_once() {
-    assert!(editor_origins(None, None).is_empty());
-    assert_eq!(
-        editor_origins(Some(" https://a.test, ,https://b.test "), None),
+        origin_list(Some(" https://a.test, ,https://b.test ")),
         ["https://a.test", "https://b.test"]
-    );
-    assert_eq!(
-        editor_origins(None, Some("https://example.org")),
-        ["https://example.org"]
-    );
-    assert_eq!(
-        editor_origins(
-            Some("https://example.org,https://a.test"),
-            Some("https://example.org")
-        ),
-        ["https://example.org", "https://a.test"]
     );
 }
 
 /// Every route that changes the project wants the bearer; every read goes
-/// without it, so an older Creator Hub keeps reading. The token gate is
-/// checked before the route's own preconditions (a 428 or 503 with the
-/// token is the route answering; a 401 without it is the gate).
+/// without it. The token gate is checked before the route's own
+/// preconditions (a 428 or 503 with the token is the route answering; a 401
+/// without it is the gate).
 #[tokio::test]
 async fn every_mutating_route_needs_the_token_and_reads_do_not() {
     let (_tmp, a, st) = one_scene("tokengate");
@@ -1841,31 +1652,6 @@ async fn every_mutating_route_needs_the_token_and_reads_do_not() {
     let bearer = format!("Bearer {}", st.token);
     let own: &'static str = format!("http://{addr}").leak();
     let writes: &[(&str, &str, Option<Value>)] = &[
-        (
-            "PUT",
-            "/api/project/file?path=src/index.ts",
-            Some(json!({"content":"x","revision":null})),
-        ),
-        ("DELETE", "/api/project/file?path=src/index.ts", None),
-        ("PUT", "/api/project/asset?path=assets/a.glb", None),
-        ("DELETE", "/api/project/asset?path=assets/a.glb", None),
-        (
-            "POST",
-            "/api/project/assistant/turn",
-            Some(json!({"provider":"codex","prompt":"hi"})),
-        ),
-        ("DELETE", "/api/project/assistant/turn/abc", None),
-        ("DELETE", "/api/project/assistant/conversations/abc", None),
-        (
-            "POST",
-            "/api/project/assistant/mcp",
-            Some(json!({"jsonrpc":"2.0","id":1,"method":"ping"})),
-        ),
-        (
-            "POST",
-            "/api/project/debug/command",
-            Some(json!({"sessionId":1,"cmd":"pause"})),
-        ),
         ("POST", "/scene-json", Some(json!({"title":"T"}))),
         ("POST", "/scene-thumbnail", None),
     ];
@@ -1936,17 +1722,7 @@ async fn every_mutating_route_needs_the_token_and_reads_do_not() {
         404,
         "with it, the upgrade reaches the route (no data layer in this preview)"
     );
-    for path in [
-        "/api/project",
-        "/api/project/files",
-        "/api/project/file?path=scene.json",
-        "/api/project/assets",
-        "/api/project/assistant/conversations",
-        "/api/project/assistant/providers",
-        "/api/project/debug",
-        "/scene.json",
-        "/about",
-    ] {
+    for path in ["/scene.json", "/about"] {
         let status = client
             .get(format!("{own}{path}"))
             .header("origin", own)
@@ -1962,16 +1738,90 @@ async fn every_mutating_route_needs_the_token_and_reads_do_not() {
     server.abort();
 }
 
+/// The preview serves no project-editing API to another page: no
+/// `/api/project/*`, no debug producer socket, no `/talk` redirect.
+#[tokio::test]
+async fn the_preview_serves_no_project_api() {
+    let (_tmp, a, st) = one_scene("noproject");
+    let (addr, server) = serve(&st).await;
+    let client = reqwest::Client::new();
+    let own = format!("http://{addr}");
+    for path in [
+        "/api/project",
+        "/api/project/files",
+        "/api/project/file?path=scene.json",
+        "/api/project/assets",
+        "/api/project/assistant/providers",
+        "/api/project/assistant/conversations",
+        "/api/project/debug",
+        "/scene-inspector",
+        "/talk",
+    ] {
+        let resp = client
+            .get(format!("{own}{path}"))
+            .header("origin", &own)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 404, "GET {path}");
+        assert!(
+            !resp.text().await.unwrap().contains("--talk"),
+            "GET {path} names no removed flag"
+        );
+    }
+    let write = client
+        .put(format!("{own}/api/project/file?path=src/index.ts"))
+        .header("origin", &own)
+        .header("authorization", format!("Bearer {}", st.token))
+        .json(&json!({"content":"x","revision":null}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(write.status().as_u16(), 404);
+    assert!(!a.root.join("src/index.ts").exists());
+    server.abort();
+}
+
+/// The landing page links to no web scene editor, whatever the environment
+/// names.
+#[tokio::test]
+async fn the_landing_page_has_no_editor_link() {
+    let _env = crate::deploy::ENV_LOCK.lock().await;
+    crate::set_test_env(
+        "DCL_SCENE_CLI_CREATOR_HUB_URL",
+        "https://example.org/create",
+    );
+    let (_tmp, _a, st) = one_scene("noeditorlink");
+    let (addr, server) = serve(&st).await;
+    let page = reqwest::Client::new()
+        .get(format!("http://{addr}/"))
+        .header("accept", "text/html")
+        .header("sec-fetch-site", "none")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    crate::remove_test_env("DCL_SCENE_CLI_CREATOR_HUB_URL");
+    assert!(!page.contains("Edit in Creator Hub"), "{page:.400}");
+    assert!(!page.contains("projectUrl="), "{page:.400}");
+    server.abort();
+}
+
 /// The token is server-rendered into the page for a top-level navigation
 /// (`Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`) on a
-/// loopback host, and into the Creator Hub link's fragment there. A
+/// loopback host by a browser that holds the page key's cookie. The same
+/// navigation without the cookie gets none: whoever reaches the socket
+/// through a port forward writes every header. With the cookie, a
 /// same-origin fetch of `/` (what a scene in the embedded player can do), a
-/// header-less request (what a scene in the native client sends), a framed
-/// navigation, a cross-origin fetch, a LAN host, a tunnel replay and a
-/// proxied request all get the page without it; a request that already
+/// framed navigation, a cross-origin fetch, a LAN host, a tunnel replay and
+/// a proxied request all get the page without it; a request that already
 /// holds the token as the bearer gets it back (a page redrawing itself).
 #[tokio::test]
-async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
+async fn the_token_rides_only_navigations_of_a_browser_that_holds_the_page_key() {
     let (_tmp, _a, st) = one_scene("tokenmeta");
     let (addr, server) = serve(&st).await;
     let client = reqwest::Client::new();
@@ -1992,40 +1842,42 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
             req.send().await.unwrap().text().await.unwrap()
         }
     };
-    let top_level = || {
+    let forged = || {
         vec![
             ("sec-fetch-site", "none".to_string()),
             ("sec-fetch-mode", "navigate".to_string()),
             ("sec-fetch-dest", "document".to_string()),
         ]
     };
+    for path in ["/", "/scene", "/deploy", "/storage"] {
+        let got = page(path, forged()).await;
+        assert!(
+            !got.contains(&st.token) && !got.contains(deploy_page::token(&st)),
+            "{path}: navigation headers and a loopback Host, no page key: {got:.300}"
+        );
+    }
+    let mut wrong_key = forged();
+    wrong_key.push(("cookie", format!("{}=nope", st.page_key_cookie())));
+    assert!(!page("/", wrong_key).await.contains(&st.token));
+    let mut other_run = forged();
+    other_run.push(("cookie", format!("dcl_scene_cli_edit_1={}", st.page_key)));
+    assert!(!page("/", other_run).await.contains(&st.token));
+
+    let cookie = signed_in(&st);
+    let top_level = || {
+        let mut headers = forged();
+        headers.push(("cookie", cookie.clone()));
+        headers
+    };
     let typed = page("/", top_level()).await;
     assert!(typed.contains(&meta), "a typed navigation: {typed:.300}");
     assert!(
-        super::project_bridge::creator_url("x").is_none()
-            || typed.contains(&format!(
-                "projectUrl=http%3A%2F%2F{addr}#token={}",
-                st.token
-            ))
-            || typed.contains(&format!("#token={}\"", st.token)),
-        "the Creator Hub link, when the build names one, carries the fragment: {typed:.400}"
+        !typed.contains(&st.page_key),
+        "the page key is never rendered"
     );
     assert!(
         page("/scene", top_level()).await.contains(&meta),
         "/scene edits too"
-    );
-    let linked = page(
-        "/",
-        vec![
-            ("sec-fetch-site", "cross-site".into()),
-            ("sec-fetch-mode", "navigate".into()),
-            ("sec-fetch-dest", "document".into()),
-        ],
-    )
-    .await;
-    assert!(
-        linked.contains(&meta),
-        "a link from elsewhere is a top-level navigation the page's own scripts read"
     );
     let mut localhost = top_level();
     localhost.push(("host", format!("localhost:{}", addr.port())));
@@ -2044,10 +1896,10 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
         "a page redrawing itself with the bearer gets it back"
     );
 
-    let plain = page("/", vec![]).await;
+    let plain = page("/", vec![("cookie", cookie.clone())]).await;
     assert!(
         !plain.contains(&st.token),
-        "no Fetch Metadata (a scene in the native client, curl) gets none: {plain:.300}"
+        "no Fetch Metadata gets none: {plain:.300}"
     );
     let scene_fetch = page(
         "/",
@@ -2055,6 +1907,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
             ("sec-fetch-site", "same-origin".into()),
             ("sec-fetch-mode", "cors".into()),
             ("sec-fetch-dest", "empty".into()),
+            ("cookie", cookie.clone()),
         ],
     )
     .await;
@@ -2067,6 +1920,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
         vec![
             ("sec-fetch-site", "none".into()),
             ("sec-fetch-mode", "navigate".into()),
+            ("cookie", cookie.clone()),
         ],
     )
     .await;
@@ -2080,6 +1934,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
             ("sec-fetch-site", "cross-site".into()),
             ("sec-fetch-mode", "navigate".into()),
             ("sec-fetch-dest", "iframe".into()),
+            ("cookie", cookie.clone()),
         ],
     )
     .await;
@@ -2087,20 +1942,18 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
         !framed.contains(&st.token),
         "a cross-site iframe navigates but gets none"
     );
-    let fetched = page("/", vec![("origin", "https://evil.example".into())]).await;
+    let fetched = page(
+        "/",
+        vec![
+            ("origin", "https://evil.example".into()),
+            ("cookie", cookie.clone()),
+        ],
+    )
+    .await;
     assert!(
         !fetched.contains(&st.token),
         "a cross-origin fetch carries Origin and gets none"
     );
-    let fetched = page(
-        "/",
-        vec![
-            ("sec-fetch-site", "cross-site".into()),
-            ("sec-fetch-mode", "cors".into()),
-        ],
-    )
-    .await;
-    assert!(!fetched.contains(&st.token));
     let mut lan = top_level();
     lan.push(("host", format!("192.168.1.20:{}", addr.port())));
     assert!(
@@ -2113,14 +1966,220 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
     let mut tunnel = top_level();
     tunnel.push((crate::tunnel::FORWARDED_HEADER, "1".into()));
     assert!(!page("/", tunnel).await.contains(&st.token));
-    let mut proxied = top_level();
-    proxied.push(("x-forwarded-for", "203.0.113.2".into()));
-    let proxied = page("/", proxied).await;
-    assert!(!proxied.contains(&st.token));
+    for proxy_header in PROXY_HEADERS {
+        let mut proxied = top_level();
+        proxied.push((proxy_header, "203.0.113.2".into()));
+        assert!(
+            !page("/", proxied).await.contains(&st.token),
+            "{proxy_header}: a relayed request gets none, page key or not"
+        );
+    }
+    server.abort();
+}
+
+/// The edit link: a direct request from this machine that shows the page
+/// key is answered with the cookie and the address without the key. Shown
+/// by a relayed request, for another Host or with a wrong key, it buys
+/// nothing; and a cookie is not what makes a relayed request local.
+#[tokio::test]
+async fn the_edit_link_signs_in_a_direct_local_browser_only() {
+    let (_tmp, _a, st) = one_scene("editlink");
+    let (addr, server) = serve(&st).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let origin = format!("http://{addr}");
+    let link = st.edit_url(&origin, "/storage");
+    assert_eq!(link, format!("{origin}/storage?edit={}", st.page_key));
+    let opened = client
+        .get(format!("{link}&tab=env"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.status().as_u16(), 303);
+    assert_eq!(opened.headers()["location"], "/storage?tab=env");
+    let cookie = opened.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(cookie.starts_with(&signed_in(&st)), "{cookie}");
     assert!(
-        !proxied.contains("#token="),
-        "and the Creator Hub link stays bare: {proxied:.200}"
+        cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"),
+        "{cookie}"
     );
+    let signed = navigate(addr, &st, "/").await.text().await.unwrap();
+    assert!(signed.contains(&st.token));
+
+    for (name, value) in [
+        ("x-forwarded-proto", "https".to_string()),
+        ("x-forwarded-for", "203.0.113.2".to_string()),
+        ("forwarded", "for=203.0.113.2".to_string()),
+        ("via", "1.1 proxy".to_string()),
+        (crate::tunnel::FORWARDED_HEADER, "1".to_string()),
+        ("host", "preview.example.com".to_string()),
+    ] {
+        let relayed = client
+            .get(&link)
+            .header("accept", "text/html")
+            .header(name, value)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            relayed.headers().get("set-cookie").is_none(),
+            "{name}: a relayed request is not signed in by the link"
+        );
+    }
+    let stale = client
+        .get(format!("{origin}/?edit=nope"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status().as_u16(), 200);
+    assert!(stale.headers().get("set-cookie").is_none());
+    assert!(!stale.text().await.unwrap().contains(&st.token));
+
+    for write in ["/scene-json", "/values/k"] {
+        let method = match write {
+            "/scene-json" => reqwest::Method::POST,
+            _ => reqwest::Method::PUT,
+        };
+        let relayed = client
+            .request(method, format!("{origin}{write}"))
+            .header("authorization", format!("Bearer {}", st.token))
+            .header("content-type", "application/json")
+            .header("x-forwarded-proto", "https")
+            .body(r#"{"value":1}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            relayed.status().as_u16(),
+            403,
+            "{write}: a relayed request is remote, token or not"
+        );
+    }
+    server.abort();
+}
+
+/// A browser on this machine that has not opened the edit link gets every
+/// page with a read-only mark in the bar, since the forms it draws carry no
+/// token; one that has opened it gets none, and neither does a visitor from
+/// elsewhere, whom each page's own notice addresses. A form posted without
+/// its token is told to open the edit link, which reloading is no help for.
+#[tokio::test]
+async fn a_local_page_without_the_edit_link_says_it_is_read_only() {
+    let (_tmp, _a, st) = one_scene("readonly");
+    let (addr, server) = serve(&st).await;
+    let client = reqwest::Client::new();
+    const MARK: &str = r#"id="read-only""#;
+    for path in ["/", "/scene", "/deploy", "/target", "/storage"] {
+        let plain = client
+            .get(format!("http://{addr}{path}"))
+            .header("accept", "text/html")
+            .header("sec-fetch-site", "none")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document");
+        let relayed = plain
+            .try_clone()
+            .unwrap()
+            .header("x-forwarded-for", "203.0.113.2")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let plain = plain.send().await.unwrap().text().await.unwrap();
+        assert!(plain.contains(MARK), "{path}: {plain:.600}");
+        assert!(plain.contains("Open the Edit link printed in the terminal"));
+        assert!(
+            !relayed.contains(MARK),
+            "{path} for a visitor from elsewhere"
+        );
+        let signed = navigate(addr, &st, path).await.text().await.unwrap();
+        assert!(!signed.contains(MARK), "{path} after the edit link");
+    }
+    let refused = client
+        .post(format!("http://{addr}/target/address"))
+        .header("origin", format!("http://{addr}"))
+        .form(&[
+            ("token", ""),
+            ("address", "0x1111111111111111111111111111111111111111"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 403);
+    let why = refused.text().await.unwrap();
+    assert!(why.contains("open the edit link"), "{why}");
+    assert!(!why.contains("reload"), "{why}");
+    server.abort();
+}
+
+/// The links of a signing run. On this machine alone the one link carries
+/// the page key. With remote signing the link another device opens goes
+/// without it, and a listener that also answers `localhost` gets a second
+/// link for a browser on this machine; one bound to a single other address
+/// has no loopback name to offer.
+#[test]
+fn remote_signing_keeps_a_keyed_link_for_this_machine() {
+    let (_tmp, _a, st) = one_scene("signinglinks");
+    let bind = |addr: [u8; 4], remote| crate::linker::SigningBind {
+        addr: IpAddr::from(addr),
+        remote,
+        openable: true,
+    };
+    let keyed = format!("http://localhost:8000/deploy?edit={}#token=t", st.page_key);
+
+    let local = signing_links(
+        &st,
+        "http://localhost:8000",
+        bind([127, 0, 0, 1], false),
+        "#token=t",
+    );
+    assert_eq!(local.url, keyed);
+    assert_eq!(local.local, None);
+
+    let every = signing_links(
+        &st,
+        "http://localhost:8000",
+        bind([0, 0, 0, 0], true),
+        "#token=t",
+    );
+    assert_eq!(every.url, "http://localhost:8000/deploy#token=t");
+    assert_eq!(every.local.as_deref(), Some(keyed.as_str()));
+
+    let one = signing_links(
+        &st,
+        "http://192.0.2.7:8000",
+        bind([192, 0, 2, 7], true),
+        "#token=t",
+    );
+    assert_eq!(one.url, "http://192.0.2.7:8000/deploy#token=t");
+    assert_eq!(one.local, None);
+}
+
+/// The scene host's door opens to a program on this machine and to nobody
+/// a proxy or the tunnel relays, as the editing routes do.
+#[tokio::test]
+async fn the_host_door_is_shut_to_a_relayed_request() {
+    let (_tmp, _a, st) = one_scene("hostdoor");
+    let (addr, server) = serve(&st).await;
+    let door = format!("http://{addr}/mini-comms/room-1/host");
+    let upgrade = || {
+        reqwest::Client::new()
+            .get(&door)
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+    };
+    for name in ["x-forwarded-for", "via", crate::tunnel::FORWARDED_HEADER] {
+        let relayed = upgrade().header(name, "1").send().await.unwrap();
+        assert_eq!(relayed.status().as_u16(), 403, "{name}");
+    }
+    assert_eq!(upgrade().send().await.unwrap().status().as_u16(), 101);
     server.abort();
 }
 
@@ -2186,6 +2245,7 @@ async fn the_form_token_is_rendered_only_where_the_run_token_is() {
             .header("sec-fetch-site", "none")
             .header("sec-fetch-mode", "navigate")
             .header("sec-fetch-dest", "document")
+            .header("cookie", signed_in(&st))
             .send()
             .await
             .unwrap()
@@ -2233,60 +2293,6 @@ async fn the_form_token_is_rendered_only_where_the_run_token_is() {
     server.abort();
 }
 
-/// `--talk --open` hands the opener `/talk`, never the player URL with the
-/// token: the argv of xdg-open and its helpers is readable by every local
-/// user for as long as they live. `/talk` then redirects a top-level
-/// navigation to the player with `#token=`, and anything else to the bare
-/// player URL.
-#[tokio::test]
-async fn the_browser_opener_never_sees_the_token() {
-    let (_tmp, _a, st) = one_scene("talk");
-    let (addr, server) = serve(&st).await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    let opener = talk_opener_url(addr.port());
-    assert_eq!(opener, format!("http://127.0.0.1:{}/talk", addr.port()));
-    assert!(!opener.contains('#'));
-    let not_talking = client.get(&opener).send().await.unwrap();
-    assert_eq!(not_talking.status().as_u16(), 404);
-    assert!(not_talking.text().await.unwrap().contains("--talk"));
-
-    let player =
-        format!("http://{addr}/play/?preview=true&realm=http://{addr}&position=0,0&assistant=1");
-    st.talk_url.set(player.clone()).unwrap();
-    let opened = client
-        .get(&opener)
-        .header("sec-fetch-site", "none")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-dest", "document")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(opened.status().as_u16(), 303);
-    assert_eq!(
-        opened.headers()["location"],
-        format!("{player}#token={}", st.token)
-    );
-    let fetched = client
-        .get(&opener)
-        .header("sec-fetch-site", "same-origin")
-        .header("sec-fetch-mode", "cors")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(fetched.status().as_u16(), 303);
-    assert_eq!(fetched.headers()["location"], player);
-    let bare = client.get(&opener).send().await.unwrap();
-    assert_eq!(
-        bare.headers()["location"],
-        player,
-        "no Fetch Metadata, no token"
-    );
-    server.abort();
-}
-
 /// The Origin gate compares a parsed origin — scheme, host, port — with the
 /// Host header, not a suffix: `http://evil127.0.0.1:8000` used to pass for
 /// `127.0.0.1:8000`.
@@ -2329,32 +2335,22 @@ fn cross_origin_refusal_compares_the_parsed_origin_exactly() {
     );
 }
 
-/// The printed URLs carry the token as a fragment, never a query: after the
-/// fragment a player URL already had, so `mcptoken` and this coexist.
+/// A refused write says where the token really comes from: the launch page
+/// on the loopback address, or the `ready` event of `start --json`.
+#[tokio::test]
+async fn the_401_names_where_the_token_comes_from() {
+    let resp = unauthorized();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let body = body_text(resp).await;
+    assert!(!body.contains("#token="), "{body}");
+    assert!(body.contains("http://127.0.0.1"), "{body}");
+    assert!(body.contains("start --json"), "{body}");
+    assert!(body.contains("Authorization: Bearer"), "{body}");
+}
+
+/// The run's token is 32 random bytes, and the bearer check wants it exactly.
 #[test]
-fn printed_urls_carry_the_token_as_a_fragment() {
-    assert_eq!(
-        with_token_fragment(
-            "http://127.0.0.1:8000/play/?preview=true&assistant=1",
-            "abc"
-        ),
-        "http://127.0.0.1:8000/play/?preview=true&assistant=1#token=abc"
-    );
-    assert_eq!(
-        with_token_fragment("https://example.org/play/?assistant=1#mcptoken=m", "abc"),
-        "https://example.org/play/?assistant=1#mcptoken=m&token=abc"
-    );
-    assert_eq!(
-        with_token_fragment("https://example.org/play/#", "abc"),
-        "https://example.org/play/#token=abc"
-    );
-    assert_eq!(
-        with_token_fragment(
-            "https://example.org/create?projectUrl=http%3A%2F%2F127.0.0.1%3A8000",
-            "abc"
-        ),
-        "https://example.org/create?projectUrl=http%3A%2F%2F127.0.0.1%3A8000#token=abc"
-    );
+fn the_run_token_is_random_and_checked_exactly() {
     let token = mint_token();
     assert_eq!(token.len(), 43, "32 bytes, base64url, unpadded: {token}");
     assert!(
@@ -2403,19 +2399,12 @@ fn printed_urls_carry_the_token_as_a_fragment() {
 #[test]
 fn play_site_is_the_first_player_origin_off_this_machine() {
     assert_eq!(
-        play_site(None, None),
+        play_site(None),
         play_embed::default_site().unwrap_or_default()
     );
     assert_eq!(
-        play_site(Some("https://example.org/play/?x=1"), None),
+        play_site(Some("https://example.org/play/?x=1")),
         "https://example.org"
-    );
-    assert_eq!(
-        play_site(
-            Some("http://127.0.0.1:8160/play/"),
-            Some("https://self.host:8443/play")
-        ),
-        "https://self.host:8443"
     );
     for local in [
         "http://127.0.0.1:8000/play/",
@@ -2427,17 +2416,17 @@ fn play_site_is_the_first_player_origin_off_this_machine() {
         "http://[0:0:0:0:0:0:0:1]:8000/play/",
     ] {
         assert_eq!(
-            play_site(Some(local), None),
+            play_site(Some(local)),
             play_embed::default_site().unwrap_or_default(),
             "{local}"
         );
     }
     assert_eq!(
-        play_site(Some("  "), Some("not a url")),
+        play_site(Some("not a url")),
         play_embed::default_site().unwrap_or_default()
     );
     assert_eq!(
-        play_site(Some("ftp://x/play"), None),
+        play_site(Some("ftp://x/play")),
         play_embed::default_site().unwrap_or_default()
     );
     assert!(!is_local_origin("https://example.org"));
@@ -2530,7 +2519,7 @@ async fn open_problems_are_served_and_drawn_by_the_pages() {
     assert_eq!(mine["steps"], json!(["fix the errors above"]));
     assert!(body["revision"].as_u64().unwrap() > 0);
 
-    let page = navigate(addr, "/").await.text().await.unwrap();
+    let page = navigate(addr, &st, "/").await.text().await.unwrap();
     assert!(
         page.contains(
             r#"id="preview-problems" class="problems" data-problems-url="/api/problems""#

@@ -1,10 +1,11 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { render, screen, act, within } from '@testing-library/react'
+import { render, screen, act, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { PhotoModeSnapshot } from '@explorer-core/engine/protocol'
 import type { PhotoModeState } from '../../features/session/useEngineSession'
 import { PhotoModeOverlay } from '../../features/photoMode/PhotoModeOverlay'
 import { setBindingsSnapshot } from '../../lib/bindingLabels'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 afterEach(() => setBindingsSnapshot([])) // module store leaks across tests
 
@@ -34,7 +35,7 @@ describe('photo mode overlay', () => {
     ...over
   })
 
-  it('Gallery closes photo mode before it opens the gallery, like the G key', async () => {
+  it('Gallery closes photo mode before it opens the gallery, like the Gallery key', async () => {
     const calls: string[] = []
     const mode = photoMode({ set: vi.fn((enable: boolean) => calls.push(`set:${enable}`)) })
     render(<PhotoModeOverlay photoMode={mode} onOpenGallery={() => calls.push('gallery')} />)
@@ -56,9 +57,48 @@ describe('photo mode overlay', () => {
     ['a photo is encoding', { phase: 'encoding' }],
     ['a photo is uploading', { phase: 'uploading' }],
     ['the storage is not known yet', { storageLoaded: false }]
-  ] as [string, Partial<PhotoModeSnapshot>][])('Shoot is disabled while %s', (_what, over) => {
-    render(<PhotoModeOverlay photoMode={photoMode({ snapshot: snapshot(over) })} onOpenGallery={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Shoot' })).toBeDisabled()
+  ] as [string, Partial<PhotoModeSnapshot>][])('Shoot refuses while %s, without looking disabled', async (_what, over) => {
+    const mode = photoMode({ snapshot: snapshot(over) })
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} />)
+    const shoot = screen.getByRole('button', { name: 'Shoot' })
+    expect(shoot).toHaveAttribute('aria-disabled', 'true')
+    expect(shoot).not.toBeDisabled()
+    await userEvent.click(shoot)
+    expect(mode.take).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['ready', {}],
+    ['busy', { phase: 'encoding' }]
+  ] as [string, Partial<PhotoModeSnapshot>][])(
+    'a pointer click on Shoot while %s leaves no focus on it, so Space and Enter reach the engine',
+    async (_what, over) => {
+      render(<PhotoModeOverlay photoMode={photoMode({ snapshot: snapshot(over) })} onOpenGallery={vi.fn()} />)
+      const shoot = screen.getByRole('button', { name: 'Shoot' })
+      await userEvent.click(shoot)
+      expect(shoot).not.toHaveFocus()
+      expect(document.body).toHaveFocus()
+    }
+  )
+
+  it('a keyboard press on Shoot (a click with no count) keeps the focus on it', () => {
+    const mode = photoMode()
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} />)
+    const shoot = screen.getByRole('button', { name: 'Shoot' })
+    shoot.focus()
+    fireEvent.click(shoot, { detail: 0 })
+    expect(shoot).toHaveFocus()
+    expect(mode.take).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['the default Space binding', [], '[Space bar]'],
+    ['Space bound', [[{ System: 'TakePhoto' }, ['Space']]], '[Space bar]'],
+    ['a rebind', [[{ System: 'TakePhoto' }, ['KeyP']]], '[P]']
+  ] as [string, Parameters<typeof setBindingsSnapshot>[0], string][])("Shoot's key hint follows %s", (_what, bindings, hint) => {
+    act(() => setBindingsSnapshot(bindings))
+    render(<PhotoModeOverlay photoMode={photoMode()} onOpenGallery={vi.fn()} />)
+    expect(within(screen.getByRole('button', { name: 'Shoot' })).getByText(hint)).toBeTruthy()
   })
 
   it('the camera controls follow the bindings, scene movement included', async () => {
@@ -79,18 +119,56 @@ describe('photo mode overlay', () => {
     expect(keysOf('Show/Hide Name tags')).toEqual(['H'])
   })
 
-  it('a full storage replaces Shoot with the notice', () => {
+  it('a full storage replaces Shoot with the Gallery-full message, which tells a NAME holder to clear space', () => {
     render(
       <PhotoModeOverlay photoMode={photoMode({ snapshot: snapshot({ storageCurrent: 500, storageMax: 500 }) })} onOpenGallery={vi.fn()} />
     )
     expect(screen.queryByRole('button', { name: 'Shoot' })).toBeNull()
-    expect(screen.getByRole('alert').textContent).toMatch(/storage limit/)
+    const notice = screen.getByRole('alert')
+    expect(notice).toHaveTextContent('Your Gallery is full')
+    expect(notice).toHaveTextContent('Clear space from your Gallery to keep capturing moments.')
+    expect(within(notice).queryByRole('button')).toBeNull()
+  })
+
+  it('offers a player without a NAME the photos a NAME unlocks; GET A NAME leaves the camera for the NAMEs page', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const mode = photoMode({ snapshot: snapshot({ storageCurrent: 500, storageMax: 500 }) })
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} nameExtra={500} />)
+    const notice = screen.getByRole('alert')
+    expect(notice).toHaveTextContent('GET A NAME to unlock 500 extra photos or clear space from your Gallery to keep capturing moments.')
+    await userEvent.click(within(notice).getByRole('button', { name: 'GET A NAME' }))
+    expect(mode.set).toHaveBeenCalledWith(false, 'button')
+    expect(open).toHaveBeenCalledWith(expect.stringContaining('/marketplace/names/claim'), '_blank', 'noopener')
+    open.mockRestore()
+  })
+
+  it('the camera controls panel closes on a press outside it', async () => {
+    render(<PhotoModeOverlay photoMode={photoMode()} onOpenGallery={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /camera controls/i }))
+    expect(screen.getByRole('dialog', { name: 'Camera controls' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Gallery' }))
+    expect(screen.queryByRole('dialog', { name: 'Camera controls' })).toBeNull()
+  })
+
+  it('Escape closes the camera controls panel before the camera', async () => {
+    const mode = photoMode()
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /camera controls/i }))
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(screen.queryByRole('dialog', { name: 'Camera controls' })).toBeNull()
+    expect(mode.set).not.toHaveBeenCalled()
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(mode.set).toHaveBeenCalledWith(false, 'shortcut')
   })
 
   it('a capture from before the overlay mounted is not replayed', () => {
     render(<PhotoModeOverlay photoMode={photoMode({ capture: { seq: 3, preview: 'AAAA' } })} onOpenGallery={vi.fn()} />)
     expect(screen.queryByTestId('photo-flash')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Shoot' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Shoot' })).not.toHaveAttribute('aria-disabled')
   })
 
   it('a capture plays the flash once per seq and blocks Shoot while it plays', () => {
@@ -100,11 +178,11 @@ describe('photo mode overlay', () => {
       expect(screen.queryByTestId('photo-flash')).toBeNull()
       rerender(<PhotoModeOverlay photoMode={photoMode({ capture: { seq: 1, preview: 'AAAA' } })} onOpenGallery={vi.fn()} />)
       expect(screen.getByTestId('photo-flash')).toBeTruthy()
-      expect(screen.getByRole('button', { name: 'Shoot' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Shoot' })).toHaveAttribute('aria-disabled', 'true')
       act(() => vi.advanceTimersByTime(1200))
       rerender(<PhotoModeOverlay photoMode={photoMode({ capture: { seq: 1, preview: 'AAAA' } })} onOpenGallery={vi.fn()} />)
       expect(screen.queryByTestId('photo-flash')).toBeNull()
-      expect(screen.getByRole('button', { name: 'Shoot' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Shoot' })).not.toHaveAttribute('aria-disabled')
       rerender(<PhotoModeOverlay photoMode={photoMode({ capture: { seq: 2, preview: 'BBBB' } })} onOpenGallery={vi.fn()} />)
       expect(screen.getByTestId('photo-flash')).toBeTruthy()
     } finally {

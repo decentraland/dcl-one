@@ -52,8 +52,11 @@ export type StepPhase =
   | { kind: 'pending'; tx: number; txs: number }
   | { kind: 'uploading'; done: number; total: number }
 
-/** `changed`: the creator edited items after the curator opened them, so approving would ship unseen content. */
-export type ApprovalFailure = ApprovalStep | 'prepare' | 'changed'
+/**
+ * `changed`: the creator edited items after the curator opened them, so approving would ship unseen content.
+ * `unsubmitted`: an item has changes the creator never sent to review, which nobody else can see.
+ */
+export type ApprovalFailure = ApprovalStep | 'prepare' | 'changed' | 'unsubmitted'
 
 export type ApprovalView =
   | { kind: 'loading' }
@@ -79,6 +82,13 @@ class ItemsChangedError extends Error {
   }
 }
 
+class UnsentChangesError extends Error {
+  constructor(item: Item) {
+    super(`Item ${item.id} has changes that were not sent to review`)
+    this.name = 'UnsentChangesError'
+  }
+}
+
 class RunStoppedError extends Error {
   constructor() {
     super('The approval flow was closed')
@@ -88,10 +98,16 @@ class RunStoppedError extends Error {
 
 const rescueKey = ({ item, contentHash }: RescueTarget) => `${item.id}:${contentHash}`
 
-/** Whether the items still match what the curator reviewed: same set, none saved since. */
+/** Whether the items still match what the curator reviewed: same set, none saved since nor its changes sent since. */
 function matchesReview(items: Item[], reviewed: Item[]): boolean {
-  const seen = new Map(reviewed.map(item => [item.id, item.updatedAt]))
-  return items.length === seen.size && items.every(item => seen.get(item.id) === item.updatedAt)
+  const seen = new Map(reviewed.map(item => [item.id, item]))
+  return (
+    items.length === seen.size &&
+    items.every(item => {
+      const before = seen.get(item.id)
+      return before?.updatedAt === item.updatedAt && before.unsentChanges === item.unsentChanges
+    })
+  )
 }
 
 const contentOf = (item: Item) =>
@@ -153,10 +169,11 @@ export function useApprovalFlow(
   }, [])
 
   const fail = useCallback(
-    (token: number, step: ApprovalFailure, error: unknown, failed: DeployFailure[] = []) => {
+    (token: number, step: ApprovalStep | 'prepare', error: unknown, failed: DeployFailure[] = []) => {
       if (token !== run.current || error instanceof RunStoppedError) return
       if (error instanceof ItemsChangedError) return setView({ kind: 'error', step: 'changed', detail: null, failed })
-      if (isWalletRejection(error) && step !== 'prepare' && step !== 'changed') {
+      if (error instanceof UnsentChangesError) return setView({ kind: 'error', step: 'unsubmitted', detail: null, failed })
+      if (isWalletRejection(error) && step !== 'prepare') {
         return setView({ kind: 'step', step, phase: IDLE })
       }
       track('bd_approval_flow_failed', { collection_id: collection.id, step, error: errorCode(error) })
@@ -286,7 +303,7 @@ export function useApprovalFlow(
     }
     try {
       // Only `updatedAt` is read from this fetch: the plan is built from the items the curator reviewed, as the legacy
-      // builder does. builder-server answers 200 with the on-chain fields blank when its subgraph query fails, which
+      // builder does. The builder answers 200 with the on-chain fields blank when its chain read fails, which
       // would read here as unpublished items or as every item needing a rescue. A fetch that fails outright doesn't
       // block the approval either: the check is an extra over legacy, which approves what it loaded.
       const fetched = await fetchItems().catch((error: unknown) => {
@@ -306,6 +323,12 @@ export function useApprovalFlow(
       if (items.some(item => !item.urn || !item.isPublished)) {
         throw new Error('The items were loaded without their on-chain data; reload the collection and try again')
       }
+      const refuseUnsent = (approved: Item[]) => {
+        const unsent = approved.find(item => item.unsentChanges)
+        if (unsent) throw new UnsentChangesError(unsent)
+      }
+      // Before the rescue plan, which can't hash an item whose files this reader isn't given.
+      if (mode === 'approve') refuseUnsent(items)
       // Rescuing rewrites only on-chain hashes, so what to deploy is known before it runs. When the Catalyst can't be
       // reached, the entities the review bar already looked up (the same key) stand in, as legacy plans from its own.
       const pointers = items.flatMap(item => (item.urn ? [item.urn] : []))
@@ -322,6 +345,7 @@ export function useApprovalFlow(
       ])
       if (token !== run.current) return
       const deploy = findItemsToDeploy(items, entities, mode === 'deploy_missing')
+      refuseUnsent(deploy)
       const steps: ApprovalStep[] = [
         ...(rescue.length > 0 ? ['rescue' as const] : []),
         ...(deploy.length > 0 ? ['deploy' as const] : []),
@@ -410,7 +434,7 @@ export function useApprovalFlow(
             collection_id: collection.id,
             tx_hash: txHash
           })
-          // Success waits for builder-server, which reads `is_approved` from a lagging subgraph, so a reload right
+          // Success waits for the builder, which reads `is_approved` from a lagging chain copy, so a reload right
           // after it shows the collection approved. Past the timeout the cache carries the on-chain result instead.
           const indexed = await waitForIndexer(
             () => fetchCollection(address, collection.id),

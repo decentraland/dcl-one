@@ -18,11 +18,22 @@ static BASE_DOMAIN: OnceLock<String> = OnceLock::new();
 static SERVICES: OnceLock<HashMap<Service, String>> = OnceLock::new();
 static GATEWAY: OnceLock<crate::gateway::Gateway> = OnceLock::new();
 
-/// Only the native CLI installs a gateway. Deep links and web options cannot set it.
+/// Latch the gateway (`--gateway` / `?gateway=` / a link's `gateway=`). Re-latching the same
+/// gateway is fine, like [`set`]; a different one is an error.
 pub fn set_gateway(raw: &str) -> Result<(), String> {
-    GATEWAY
-        .set(crate::gateway::Gateway::parse(raw)?)
-        .map_err(|_| "--gateway already configured".to_owned())
+    let gateway = crate::gateway::Gateway::parse(raw)?;
+    match GATEWAY.get() {
+        Some(latched) if *latched == gateway => Ok(()),
+        Some(_) => Err("a different gateway is already configured".to_owned()),
+        None => GATEWAY
+            .set(gateway)
+            .map_err(|_| "a different gateway is already configured".to_owned()),
+    }
+}
+
+/// The latched gateway's base url, without a trailing slash.
+pub fn gateway() -> Option<&'static str> {
+    GATEWAY.get().map(crate::gateway::Gateway::prefix)
 }
 
 fn endpoint_override(service: Service) -> Option<String> {
@@ -78,8 +89,13 @@ pub fn gateway_signed_path(raw: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
+/// A base domain as [`set`] latches it: trimmed and lowercased.
+pub fn normalize(domain: &str) -> String {
+    domain.trim().to_ascii_lowercase()
+}
+
 pub fn set(domain: &str) -> Result<(), String> {
-    let d = domain.trim().to_ascii_lowercase();
+    let d = normalize(domain);
     // ascii labels only: the value is spliced into http::Uri authorities, which reject
     // anything else (unwrapped at the composition sites, so a bad value must stop here)
     let label_ok =
@@ -109,12 +125,19 @@ pub fn get() -> &'static str {
 pub fn decentraland_domain(url: &str) -> Option<&'static str> {
     let url = url::Url::parse(url).ok()?;
     let host = url.host_str()?;
-    DECENTRALAND_DOMAINS.into_iter().find(|domain| {
-        host == *domain
-            || host
-                .strip_suffix(domain)
-                .is_some_and(|sub| sub.ends_with('.'))
-    })
+    DECENTRALAND_DOMAINS
+        .into_iter()
+        .find(|domain| within_domain(host, domain))
+}
+
+/// Whether `host` is `domain` itself or a host below it. Every rule that places a host under a
+/// domain asks here, so `evil-decentraland.org` and `decentraland.org.evil.example` are outside
+/// for all of them.
+pub fn within_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|below| below.ends_with('.'))
 }
 
 /// The Decentraland deployment a url runs on, when that url may be given this installation's

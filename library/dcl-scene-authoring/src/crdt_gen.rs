@@ -19,6 +19,7 @@
 //!   selected, even when empty
 //! - fields encode in field-number order
 
+use crate::casts::{to_f32, trunc_i64, trunc_u64};
 use crate::jsjson::JsValue;
 use crate::schema_crdt::{self, Schema, SchemaError};
 use crate::{SceneFiles, find_composites, read_composite_text};
@@ -113,56 +114,56 @@ pub fn generate(scene: &dyn SceneFiles) -> Result<Option<Generated>, GenError> {
     let mut schemas: HashMap<String, Schema> = HashMap::new();
     for file in &files {
         let text = read_composite_text(scene, file).map_err(GenError::Invalid)?;
-        let doc: Value =
+        let mut doc: Value =
             serde_json::from_str(&text).map_err(|e| GenError::Invalid(format!("{file}: {e}")))?;
-        let ordered =
-            crate::jsjson::parse(&text).map_err(|e| GenError::Invalid(format!("{file}: {e}")))?;
-        let ordered_components: &[JsValue] = match ordered.get("components") {
-            Some(JsValue::Array(items)) => items,
-            _ => &[],
+        // Parsed lazily only if this composite declares a custom component schema.
+        let mut ordered: Option<JsValue> = None;
+        let components = match doc.as_object_mut().and_then(|o| o.remove("components")) {
+            Some(Value::Array(items)) => items,
+            _ => return Err(GenError::Invalid(format!("{file}: no components array"))),
         };
-        let components = doc
-            .get("components")
-            .and_then(|c| c.as_array())
-            .ok_or_else(|| GenError::Invalid(format!("{file}: no components array")))?;
-        for (index, comp) in components.iter().enumerate() {
-            let name = comp
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or_else(|| GenError::Invalid(format!("{file}: component without a name")))?;
+        for (index, mut comp) in components.into_iter().enumerate() {
+            let Some(name) = comp.get("name").and_then(Value::as_str) else {
+                return Err(GenError::Invalid(format!(
+                    "{file}: component without a name"
+                )));
+            };
+            let name = name.to_string();
             if name == COMPOSITE_ROOT {
-                if references_nested_composite(comp) {
+                if references_nested_composite(&comp) {
                     return Err(GenError::Unsupported(format!(
                         "{file} instances a nested composite"
                     )));
                 }
                 continue;
             }
-            if name != "core::Transform" && component_by_name(name).is_none() {
-                register_schema(file, name, index, ordered_components, &mut schemas)?;
+            if name != "core::Transform" && component_by_name(&name).is_none() {
+                register_schema(file, &name, index, &text, &mut ordered, &mut schemas)?;
             }
-            let data = comp
-                .get("data")
-                .and_then(|d| d.as_object())
-                .ok_or_else(|| {
-                    GenError::Invalid(format!("{file}: component '{name}' has no data"))
-                })?;
-            if !comps.contains_key(name) {
-                order.push(name.to_string());
+            let Some(Value::Object(data)) = comp.get_mut("data").map(Value::take) else {
+                return Err(GenError::Invalid(format!(
+                    "{file}: component '{name}' has no data"
+                )));
+            };
+            if !comps.contains_key(&name) {
+                order.push(name.clone());
             }
-            let slot = comps.entry(name.to_string()).or_default();
-            for (key, entry) in data {
+            let slot = comps.entry(name.clone()).or_default();
+            for (key, mut entry) in data {
                 let entity: u32 = key.parse().map_err(|_| {
                     GenError::Invalid(format!(
                         "{file}: '{name}' has non-numeric entity id '{key}'"
                     ))
                 })?;
-                let json = entry.get("json").ok_or_else(|| {
-                    GenError::Unsupported(format!(
-                        "'{name}' entity {entity} has no json value (binary composites are not supported)"
-                    ))
-                })?;
-                slot.insert(entity, json.clone());
+                let json = entry
+                    .as_object_mut()
+                    .and_then(|o| o.remove("json"))
+                    .ok_or_else(|| {
+                        GenError::Unsupported(format!(
+                            "'{name}' entity {entity} has no json value (binary composites are not supported)"
+                        ))
+                    })?;
+                slot.insert(entity, json);
             }
         }
     }
@@ -175,7 +176,7 @@ pub fn generate(scene: &dyn SceneFiles) -> Result<Option<Generated>, GenError> {
                 }
                 other => other,
             })?;
-            put_component(&mut bytes, *entity, id, &data);
+            put_component(&mut bytes, *entity, id, &data)?;
         }
     }
     Ok(Some(Generated {
@@ -213,7 +214,8 @@ fn register_schema(
     file: &str,
     name: &str,
     index: usize,
-    ordered: &[JsValue],
+    text: &str,
+    ordered_cache: &mut Option<JsValue>,
     schemas: &mut HashMap<String, Schema>,
 ) -> Result<(), GenError> {
     if schemas.contains_key(name) {
@@ -224,6 +226,18 @@ fn register_schema(
             "core component '{name}' is missing from the @dcl/protocol descriptors (library/protocol)"
         )));
     }
+    let ordered_doc = match ordered_cache.as_ref() {
+        Some(doc) => doc,
+        None => {
+            let parsed = crate::jsjson::parse(text)
+                .map_err(|e| GenError::Invalid(format!("{file}: {e}")))?;
+            ordered_cache.insert(parsed)
+        }
+    };
+    let ordered: &[JsValue] = match ordered_doc.get("components") {
+        Some(JsValue::Array(items)) => items,
+        _ => &[],
+    };
     let json_schema = ordered
         .get(index)
         .filter(|c| c.get("name").and_then(JsValue::as_str) == Some(name))
@@ -374,19 +388,31 @@ fn component_names(scene: &dyn SceneFiles) -> HashMap<u32, String> {
     out
 }
 
-fn put_component(out: &mut Vec<u8>, entity: u32, component: u32, data: &[u8]) {
+fn put_component(
+    out: &mut Vec<u8>,
+    entity: u32,
+    component: u32,
+    data: &[u8],
+) -> Result<(), GenError> {
+    let len = u32::try_from(data.len())
+        .ok()
+        .filter(|len| len.checked_add(CRDT_HEADER_LEN).is_some())
+        .ok_or_else(|| {
+            GenError::Invalid("a component and its message header exceed 4 GiB".into())
+        })?;
     let words = [
-        CRDT_HEADER_LEN + data.len() as u32,
+        CRDT_HEADER_LEN + len,
         CRDT_PUT_COMPONENT,
         entity,
         component,
         0,
-        data.len() as u32,
+        len,
     ];
     for w in words {
         out.extend_from_slice(&w.to_le_bytes());
     }
     out.extend_from_slice(data);
+    Ok(())
 }
 
 /// core::Transform is not protobuf: @dcl/ecs serializes it as a fixed 44-byte
@@ -396,7 +422,7 @@ fn encode_transform(json: &Value) -> Vec<u8> {
         json.get(obj)
             .and_then(|o| o.get(key))
             .and_then(|v| v.as_f64())
-            .map(|v| v as f32)
+            .map(to_f32)
             .unwrap_or(default)
     };
     let mut out = Vec::with_capacity(44);
@@ -414,7 +440,8 @@ fn encode_transform(json: &Value) -> Vec<u8> {
     ] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    let parent = json.get("parent").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    // Entity numbers are u32 on the wire; the low 32 bits, as setUint32 keeps them.
+    let parent = (json.get("parent").and_then(|v| v.as_u64()).unwrap_or(0) & 0xffff_ffff) as u32;
     out.extend_from_slice(&parent.to_le_bytes());
     out
 }
@@ -446,11 +473,11 @@ fn field_error(msg: &MsgDef, field: &FieldDef, what: &str) -> GenError {
 }
 
 fn json_i64(v: &Value) -> Option<i64> {
-    v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))
+    v.as_i64().or_else(|| v.as_f64().map(trunc_i64))
 }
 
 fn json_u64(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| v.as_f64().map(|f| f as u64))
+    v.as_u64().or_else(|| v.as_f64().map(trunc_u64))
 }
 
 fn enum_number(def: &EnumDef, v: &Value) -> Option<i64> {
@@ -471,7 +498,7 @@ fn bytes_value(v: &Value) -> Option<Vec<u8>> {
     }
     v.as_array().map(|arr| {
         arr.iter()
-            .filter_map(|b| b.as_u64().map(|b| b as u8))
+            .filter_map(|b| b.as_u64().map(|b| (b & 0xff) as u8))
             .collect()
     })
 }
@@ -499,16 +526,19 @@ fn write_untagged_scalar(
     let u = || json_u64(v).ok_or_else(|| want("expected a number"));
     match field.kind {
         FieldKind::Double => out.extend_from_slice(&f()?.to_le_bytes()),
-        FieldKind::Float => out.extend_from_slice(&(f()? as f32).to_le_bytes()),
+        FieldKind::Float => out.extend_from_slice(&to_f32(f()?).to_le_bytes()),
         FieldKind::Bool => varint(
             out,
             v.as_bool().ok_or_else(|| want("expected a bool"))? as u64,
         ),
-        FieldKind::Int32 | FieldKind::Int64 => varint(out, i()? as u64),
+        // Protobuf encodes negative ints as their two's complement.
+        FieldKind::Int32 | FieldKind::Int64 => varint(out, i()?.cast_unsigned()),
         FieldKind::Uint32 | FieldKind::Uint64 => varint(out, u()?),
         FieldKind::Enum(e) => varint(
             out,
-            enum_number(&ENUMS[e], v).ok_or_else(|| want("unknown enum value"))? as u64,
+            enum_number(&ENUMS[e], v)
+                .ok_or_else(|| want("unknown enum value"))?
+                .cast_unsigned(),
         ),
         FieldKind::Str | FieldKind::Bytes | FieldKind::Msg(_) => {
             unreachable!("length-delimited kinds are not packed")
@@ -653,6 +683,9 @@ pub(crate) fn scene(files: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[cfg(test)]
+mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -735,7 +768,7 @@ mod tests {
         let mut expected = Vec::new();
         let mut payload = vec![0x0b, 0, 0, 0];
         payload.extend_from_slice(b"Admin Tools");
-        put_component(&mut expected, 513, 3864921337, &payload);
+        put_component(&mut expected, 513, 3864921337, &payload).unwrap();
         assert_eq!(generated.bytes, expected);
     }
 
@@ -870,5 +903,118 @@ mod tests {
         assert_eq!(generated.bytes.len(), 24 + 44);
         let y = f32::from_le_bytes(generated.bytes[24 + 4..24 + 8].try_into().unwrap());
         assert_eq!(y, 2.0);
+    }
+
+    #[test]
+    fn missing_json_entry_is_rejected_as_unsupported() {
+        expect_unsupported(
+            generate_from(json!({
+                "version": 1,
+                "components": [{
+                    "name": "core::Transform",
+                    "data": { "512": { "binary": "AAAA" } }
+                }]
+            })),
+            "has no json value",
+        );
+        expect_unsupported(
+            generate_from(json!({
+                "version": 1,
+                "components": [{
+                    "name": "core::Transform",
+                    "data": { "512": {} }
+                }]
+            })),
+            "has no json value",
+        );
+    }
+
+    #[test]
+    fn custom_schema_with_duplicate_keys_preserves_js_property_order_and_bytes() {
+        // Duplicate property "a" keeps its first position ("a" before "b") with
+        // its last schema definition (int32 instead of utf8-string), matching JS.
+        let raw = r#"{
+            "version": 1,
+            "components": [{
+                "name": "custom::Ordered",
+                "jsonSchema": {
+                    "type": "object",
+                    "serializationType": "map",
+                    "properties": {
+                        "a": { "type": "string", "serializationType": "utf8-string" },
+                        "b": { "type": "integer", "serializationType": "int32" },
+                        "a": { "type": "integer", "serializationType": "int32" }
+                    }
+                },
+                "data": {
+                    "512": { "json": { "b": 2, "a": 1 } }
+                }
+            }]
+        }"#;
+        let generated = generate(&scene(&[("main.composite", raw)]))
+            .unwrap()
+            .unwrap();
+        // Little-endian int32 for "a" (1) followed by "b" (2).
+        let mut expected = Vec::new();
+        put_component(
+            &mut expected,
+            512,
+            schema_crdt::component_number_from_name("custom::Ordered"),
+            &[1, 0, 0, 0, 2, 0, 0, 0],
+        )
+        .unwrap();
+        assert_eq!(generated.bytes, expected);
+    }
+
+    #[test]
+    fn first_custom_schema_wins_across_multiple_composites_and_invalid_schema_errors() {
+        let first = json!({
+            "version": 1,
+            "components": [{
+                "name": "custom::FirstWins",
+                "jsonSchema": {
+                    "type": "object",
+                    "serializationType": "map",
+                    "properties": {
+                        "v": { "type": "integer", "serializationType": "int32" }
+                    }
+                },
+                "data": { "512": { "json": { "v": 7 } } }
+            }]
+        })
+        .to_string();
+        // Second composite declares a conflicting/absent schema for the same name;
+        // the first composite's schema must still govern encoding.
+        let second = json!({
+            "version": 1,
+            "components": [{
+                "name": "custom::FirstWins",
+                "data": { "513": { "json": { "v": 9 } } }
+            }]
+        })
+        .to_string();
+        let generated = generate(&scene(&[("a.composite", &first), ("b.composite", &second)]))
+            .unwrap()
+            .unwrap();
+        let id = schema_crdt::component_number_from_name("custom::FirstWins");
+        let mut expected = Vec::new();
+        put_component(&mut expected, 512, id, &[7, 0, 0, 0]).unwrap();
+        put_component(&mut expected, 513, id, &[9, 0, 0, 0]).unwrap();
+        assert_eq!(generated.bytes, expected);
+
+        expect_unsupported(
+            generate_from(json!({
+                "version": 1,
+                "components": [{
+                    "name": "custom::BadType",
+                    "jsonSchema": {
+                        "type": "object",
+                        "serializationType": "not-a-real-type"
+                    },
+                    "data": { "512": { "json": {} } }
+                }]
+            })),
+            "custom::BadType",
+        );
     }
 }

@@ -25,7 +25,10 @@ use crate::protocol::room_authority::{
     self as wire, AUTHORITY_PATH, MAX_BODY, MAX_CLAIMS_BYTES, MAX_LEASES,
 };
 use crate::shared::routing::any;
-use crate::shared::signed_request::{self, Replay, ReplayCache, one_header};
+use crate::shared::signed_replay::{self, Authority, Refusal};
+use crate::shared::signed_request::{self, one_header};
+#[cfg(any(test, feature = "test-support"))]
+use crate::shared::signed_request::{Replay, ReplayCache};
 use async_trait::async_trait;
 use axum::{
     Router,
@@ -43,10 +46,13 @@ use tokio::{sync::Semaphore, time::Instant};
 use uuid::Uuid;
 
 const CONTENT_TYPE: &str = "application/x-protobuf";
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::cast_possible_truncation, reason = "REPLAY_TTL is 11 seconds")]
 const MAX_REPLAYS: usize = MAX_LEASES * (REPLAY_TTL.as_secs() as usize + 5);
 const MAX_CHECKS: usize = 128;
 const CHECK_TIMEOUT: Duration = Duration::from_millis(650);
 const LEASE_TTL: Duration = Duration::from_secs(2);
+#[cfg(any(test, feature = "test-support"))]
 const REPLAY_TTL: Duration = Duration::from_secs(11);
 
 #[async_trait]
@@ -63,6 +69,7 @@ pub struct RelayAuthority {
     requests: Semaphore,
     checks: Semaphore,
     leases: Mutex<LeaseRegistry>,
+    #[cfg(any(test, feature = "test-support"))]
     replays: ReplayCache,
 }
 
@@ -107,6 +114,7 @@ impl RelayAuthority {
                 entries: HashMap::new(),
                 next_sweep: Instant::now(),
             }),
+            #[cfg(any(test, feature = "test-support"))]
             replays: ReplayCache::new(REPLAY_TTL, MAX_REPLAYS),
         })
     }
@@ -201,7 +209,10 @@ impl RelayAuthority {
                 return error_response(StatusCode::REQUEST_TIMEOUT, DenialReason::Unavailable);
             }
         };
-        if let Err(reason) = self.authenticate(&parts.headers, &bytes, wall.as_secs(), started) {
+        if let Err(reason) = self
+            .authenticate(&parts.headers, &bytes, wall.as_secs(), started)
+            .await
+        {
             let status = if reason == DenialReason::Capacity || reason == DenialReason::Unavailable
             {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -224,7 +235,7 @@ impl RelayAuthority {
         protobuf_response(StatusCode::OK, result)
     }
 
-    fn authenticate(
+    async fn authenticate(
         &self,
         headers: &HeaderMap,
         body: &[u8],
@@ -233,7 +244,10 @@ impl RelayAuthority {
     ) -> Result<(), DenialReason> {
         let timestamp =
             one_header(headers, "x-pulse-authority-timestamp").ok_or(DenialReason::Invalid)?;
-        if !signed_request::fresh_timestamp(timestamp, now_secs, 5) {
+        let timestamp_secs = timestamp
+            .parse::<u64>()
+            .map_err(|_| DenialReason::Invalid)?;
+        if timestamp_secs.to_string() != timestamp {
             return Err(DenialReason::Invalid);
         }
         let nonce_text =
@@ -257,12 +271,39 @@ impl RelayAuthority {
         if !signed_request::verify(&self.service_key, &preimage, signature) {
             return Err(DenialReason::NotAuthorized);
         }
-        self.replays
-            .admit(nonce, now)
-            .map_err(|replay| match replay {
-                Replay::Seen => DenialReason::NotAuthorized,
-                Replay::Full => DenialReason::Capacity,
+        // This wider, reject-only window avoids SQL work for ancient captures.
+        if !signed_request::fresh_timestamp(timestamp, now_secs, 65) {
+            return Err(DenialReason::Invalid);
+        }
+        if let Some((pool, _)) = &self.generation {
+            tokio::time::timeout_at(
+                now + CHECK_TIMEOUT,
+                signed_replay::admit(pool, Authority::Pulse, nonce, timestamp_secs),
+            )
+            .await
+            .map_err(|_| DenialReason::Unavailable)?
+            .map_err(|refusal| match refusal {
+                Refusal::Stale => DenialReason::Invalid,
+                Refusal::Seen => DenialReason::NotAuthorized,
+                Refusal::Full => DenialReason::Capacity,
+                Refusal::Unavailable => DenialReason::Unavailable,
             })?;
+        } else {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                if !signed_request::fresh_timestamp(timestamp, now_secs, 5) {
+                    return Err(DenialReason::Invalid);
+                }
+                self.replays
+                    .admit(nonce, now)
+                    .map_err(|replay| match replay {
+                        Replay::Seen => DenialReason::NotAuthorized,
+                        Replay::Full => DenialReason::Capacity,
+                    })?;
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            return Err(DenialReason::Unavailable);
+        }
         Ok(())
     }
 
@@ -507,7 +548,7 @@ impl RelayAuthority {
         wire::authority_response::Result::Lease(wire::Lease {
             lease_id: id.to_vec(),
             authority_incarnation: self.incarnation.to_vec(),
-            ttl_ms: LEASE_TTL.as_millis() as u32,
+            ttl_ms: u32::try_from(LEASE_TTL.as_millis()).unwrap_or(u32::MAX),
             admitted: Some(wire::AdmittedRoom {
                 room: room.claims.video.room.clone(),
                 identity: room.claims.sub.clone(),

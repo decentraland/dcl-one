@@ -1,13 +1,14 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Chat } from '../../features/chat/Chat'
+import { PING_LABEL } from '../../features/chat/ConversationMenu'
 import type { ChatState, CommunityConversation } from '../../features/session/useEngineSession'
 import { pingModeFor, resetPingPrefs, setPingDefault, setPingMode } from '../../features/chat/ping'
 import { fakeSession } from '../harness'
 import type { ActiveCommunityVoiceChat, VoiceChatState } from '@explorer-core/engine/protocol'
 import { SessionProvider } from '../../features/session/SessionContext'
-import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { dispatchCancelLayer, dispatchOtherAction } from '@explorer-core/lib/cancelLayers'
 
 vi.mock('../../features/communities/CommunityModal', () => ({ openCommunityModal: vi.fn(() => () => undefined) }))
 import { openCommunityModal } from '../../features/communities/CommunityModal'
@@ -84,7 +85,8 @@ describe('community chat panel', () => {
   it("the title's menu closes on Escape, giving the focus back, and on a press outside", async () => {
     render(<Chat chat={chatWith({ channel: 'community:c1', communities: [community()] })} />)
     const title = screen.getByRole('button', { name: 'Decentraland Foundation options' })
-    await userEvent.click(title)
+    act(() => title.focus())
+    await userEvent.keyboard('{Enter}')
     expect(screen.getByRole('menuitem', { name: 'View Community' })).toHaveFocus()
     act(() => {
       dispatchCancelLayer()
@@ -161,7 +163,162 @@ describe('community chat panel', () => {
     expect(screen.getByText('hello all')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'React' }))
     await userEvent.click(screen.getByRole('button', { name: String.fromCodePoint(0x2665, 0xfe0f) }))
-    expect(vi.mocked(chat.react)).toHaveBeenCalledWith(`${MOJITO}:1`, String.fromCodePoint(0x2665, 0xfe0f), false)
+    expect(vi.mocked(chat.react)).toHaveBeenCalledWith(`${MOJITO}:1`, String.fromCodePoint(0x2665, 0xfe0f), false, false)
+  })
+
+  it('a menu opened with the pointer leaves no focus on its button or its rows, as its page turns too', async () => {
+    render(<Chat chat={chatWith({})} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Conversation options' }))
+    expect(screen.getByRole('menuitem', { name: PING_LABEL })).toBeInTheDocument()
+    expect(document.body).toHaveFocus()
+    await userEvent.click(screen.getByRole('menuitem', { name: PING_LABEL }))
+    expect(screen.getByRole('menuitemradio', { name: 'Default' })).toBeInTheDocument()
+    expect(document.body).toHaveFocus()
+  })
+
+  it('a menu the pointer opened keeps the chat active while it is open, though it holds no focus', async () => {
+    const chat = chatWith({ setActive: vi.fn() })
+    render(<Chat chat={chat} />)
+    const options = screen.getByRole('button', { name: 'Conversation options' })
+    await userEvent.click(options)
+    await userEvent.unhover(options)
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+    // a gamepad's Cancel closes it with no DOM event at all; one Cancel closes the menu only
+    act(() => {
+      dispatchCancelLayer()
+    })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+    // the next Cancel is the chat's
+    act(() => {
+      dispatchCancelLayer()
+    })
+    expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false)
+    await userEvent.click(options)
+    await userEvent.unhover(options)
+    expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+    await userEvent.click(document.body)
+    expect(screen.queryByRole('menu')).toBeNull()
+    await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+  })
+
+  describe('when Cancel closed a menu the pointer opened, with the pointer away from the chat', () => {
+    const closeByCancel = async (chat: ChatState, name: string): Promise<void> => {
+      const button = screen.getByRole('button', { name })
+      await userEvent.click(button)
+      await userEvent.unhover(button)
+      act(() => {
+        dispatchCancelLayer()
+      })
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+    }
+
+    it('should go idle on another action (a hotkey or gamepad button), so the next Cancel goes to what it opened', async () => {
+      const chat = chatWith({ setActive: vi.fn() })
+      render(<Chat chat={chat} />)
+      await closeByCancel(chat, 'Conversation options')
+      act(() => dispatchOtherAction())
+      await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+      expect(dispatchCancelLayer()).toBe(false)
+    })
+
+    it('should go idle on a press outside the chat', async () => {
+      const chat = chatWith({ setActive: vi.fn() })
+      render(<Chat chat={chat} />)
+      await closeByCancel(chat, 'Conversation options')
+      fireEvent.pointerDown(document.body)
+      await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+      expect(dispatchCancelLayer()).toBe(false)
+    })
+
+    it('should stay active through the Escape the page also receives, and go idle on the next Cancel', async () => {
+      const chat = chatWith({ setActive: vi.fn() })
+      render(<Chat chat={chat} />)
+      await closeByCancel(chat, 'Conversation options')
+      fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+      expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+      act(() => {
+        dispatchCancelLayer()
+      })
+      expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false)
+    })
+
+    it("should hold the chat after the community title's menu too", async () => {
+      const chat = chatWith({ setActive: vi.fn(), channel: 'community:c1', communities: [community()] })
+      render(<Chat chat={chat} />)
+      await closeByCancel(chat, 'Decentraland Foundation options')
+      act(() => {
+        dispatchCancelLayer()
+      })
+      expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false)
+    })
+  })
+
+  it('a Cancel on a pointer-opened menu with the pointer over the chat leaves it to go idle when the pointer leaves', async () => {
+    const chat = chatWith({ setActive: vi.fn() })
+    render(<Chat chat={chat} />)
+    const options = screen.getByRole('button', { name: 'Conversation options' })
+    await userEvent.click(options)
+    act(() => {
+      dispatchCancelLayer()
+    })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+    await userEvent.unhover(options)
+    await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+    expect(dispatchCancelLayer()).toBe(false)
+  })
+
+  it("the title's menu opened with the pointer leaves no focus on the title or its rows", async () => {
+    render(<Chat chat={chatWith({ channel: 'community:c1', communities: [community()] })} />)
+    const title = screen.getByRole('button', { name: 'Decentraland Foundation options' })
+    await userEvent.click(title)
+    expect(screen.getByRole('menuitem', { name: 'View Community' })).toBeInTheDocument()
+    expect(title).not.toHaveFocus()
+    expect(document.body).toHaveFocus()
+  })
+
+  it('keeps the chat active until the last of two open menus closes', async () => {
+    const chat = chatWith({ channel: 'community:c1', communities: [community()], setActive: vi.fn() })
+    render(<Chat chat={chat} />)
+    const title = screen.getByRole('button', { name: 'Decentraland Foundation options' })
+    const options = screen.getByRole('button', { name: 'Conversation options' })
+    // the keyboard can open both: no press outside closes the first
+    act(() => title.focus())
+    await userEvent.keyboard('{Enter}')
+    act(() => options.focus())
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getAllByRole('menu')).toHaveLength(2)
+    act(() => {
+      dispatchCancelLayer()
+    })
+    expect(screen.getAllByRole('menu')).toHaveLength(1)
+    // with no focus in the chat, only the menu still open keeps it active
+    act(() => (document.activeElement as HTMLElement).blur())
+    await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true))
+    act(() => {
+      dispatchCancelLayer()
+    })
+    expect(screen.queryByRole('menu')).toBeNull()
+    act(() => (document.activeElement as HTMLElement).blur())
+    await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+  })
+
+  it('a menu opened from the keyboard takes the focus to its first row, keeps it in the menu as its page turns and gives it back', async () => {
+    render(<Chat chat={chatWith({})} />)
+    const options = screen.getByRole('button', { name: 'Conversation options' })
+    act(() => options.focus())
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('menuitem', { name: PING_LABEL })).toHaveFocus()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('menuitemradio', { name: 'Default' })).toHaveFocus()
+    act(() => {
+      dispatchCancelLayer()
+    })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(options).toHaveFocus()
   })
 
   it('Nearby and DM title bars carry the ping menu too', async () => {

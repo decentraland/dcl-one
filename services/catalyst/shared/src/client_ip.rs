@@ -50,40 +50,69 @@ pub fn client_ip(headers: &HeaderMap) -> String {
     String::new()
 }
 
+/// What [`pin_forwarding_headers`] changed that points at an unlisted
+/// backend proxy: a private peer's differing `X-Real-IP` was replaced, or a
+/// private peer's `x-original-path` was dropped.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Pinned {
+    pub real_ip_replaced: bool,
+    pub original_path_dropped: bool,
+}
+
+const REAL_IP_REPLACED: &str = "a private peer forwards X-Real-IP but is not in HTTP_TRUSTED_PROXY_CIDRS, \
+     so its clients are counted as the peer; list the backend proxy networks there";
+
+const ORIGINAL_PATH_DROPPED: &str = "a private peer forwards x-original-path but is not in HTTP_TRUSTED_PROXY_CIDRS, \
+     so the header is dropped and signed requests on paths that proxy rewrote are refused; \
+     list the backend proxy networks there";
+
 /// Makes the socket peer the client unless it is a trusted proxy (a loopback
 /// peer or one in `HTTP_TRUSTED_PROXY_CIDRS`): `X-Real-IP` becomes the peer and
-/// `X-Forwarded-For` is dropped, so [`client_ip`] never reads a direct
-/// caller's own header. Returns whether an internal peer's differing
-/// `X-Real-IP` was replaced (most likely an unlisted backend proxy).
+/// `X-Forwarded-For` and the proxy's `x-original-path` are dropped, so
+/// [`client_ip`] and the signed-fetch path rule never read a direct caller's
+/// own header.
 pub fn pin_forwarding_headers(
     headers: &mut HeaderMap,
     peer: IpAddr,
     trusted_proxies: &[ipnet::IpNet],
-) -> bool {
+) -> Pinned {
     let peer = peer.to_canonical();
     if peer.is_loopback() || is_trusted_proxy(peer, trusted_proxies) {
-        return false;
+        return Pinned::default();
     }
-    let replaced = is_internal(peer)
-        && headers.contains_key("x-real-ip")
-        && single_real_ip(headers) != Some(peer);
+    let internal = is_internal(peer);
+    let pinned = Pinned {
+        real_ip_replaced: internal
+            && headers.contains_key("x-real-ip")
+            && single_real_ip(headers) != Some(peer),
+        original_path_dropped: internal
+            && headers.contains_key(crate::auth::signed_fetch::ORIGINAL_PATH_HEADER),
+    };
     headers.remove("x-forwarded-for");
+    headers.remove(crate::auth::signed_fetch::ORIGINAL_PATH_HEADER);
     headers.insert(
         "x-real-ip",
         axum::http::HeaderValue::from_str(&peer.to_string()).expect("an address is a header value"),
     );
-    replaced
+    pinned
+}
+
+fn first_time(happened: bool, warned: &std::sync::atomic::AtomicBool) -> bool {
+    happened && !warned.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Applies [`pin_forwarding_headers`] to every request `router` answers that
 /// carries the server's `ConnectInfo`; in-process callers pass untouched.
+/// Each kind of [`Pinned`] change is logged the first time, with the peer
+/// and never the header's value.
 pub fn pin_client_headers(
     router: axum::Router,
     trusted_proxies: Vec<ipnet::IpNet>,
 ) -> axum::Router {
     use axum::extract::{ConnectInfo, Request};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static WARNED: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::AtomicBool;
+    static WARNED_REAL_IP: AtomicBool = AtomicBool::new(false);
+    static WARNED_ORIGINAL_PATH: AtomicBool = AtomicBool::new(false);
     router.layer(axum::middleware::map_request(move |mut req: Request| {
         let trusted_proxies = trusted_proxies.clone();
         async move {
@@ -91,14 +120,14 @@ pub fn pin_client_headers(
                 .extensions()
                 .get::<ConnectInfo<std::net::SocketAddr>>()
                 .copied()
-                && pin_forwarding_headers(req.headers_mut(), peer.ip(), &trusted_proxies)
-                && !WARNED.swap(true, Ordering::Relaxed)
             {
-                tracing::warn!(
-                    peer = %peer.ip(),
-                    "a private peer forwards X-Real-IP but is not in HTTP_TRUSTED_PROXY_CIDRS, \
-                     so its clients are counted as the peer; list the backend proxy networks there"
-                );
+                let pinned = pin_forwarding_headers(req.headers_mut(), peer.ip(), &trusted_proxies);
+                if first_time(pinned.real_ip_replaced, &WARNED_REAL_IP) {
+                    tracing::warn!(peer = %peer.ip(), "{REAL_IP_REPLACED}");
+                }
+                if first_time(pinned.original_path_dropped, &WARNED_ORIGINAL_PATH) {
+                    tracing::warn!(peer = %peer.ip(), "{ORIGINAL_PATH_DROPPED}");
+                }
             }
             req
         }
@@ -134,6 +163,73 @@ pub fn distinct_client_ip(
         return peer_client_ip(headers, peer, trusted_proxies);
     }
     (!is_internal(ip)).then(|| ip.to_string())
+}
+
+/// Who a request counts against, for a limit per client. Each limit chooses
+/// what an address that names no one client is worth to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitSource {
+    /// One client: a public peer, or the public `X-Real-IP` of a trusted proxy.
+    Client(IpAddr),
+    /// Behind a trusted proxy that named no public client: the private
+    /// address it sent, else its own.
+    Proxied(IpAddr),
+    /// A private or loopback peer that is no trusted proxy: a local client, or
+    /// an unlisted proxy with every client behind it.
+    Unlisted(IpAddr),
+}
+
+impl LimitSource {
+    /// The address, when it names one client.
+    pub fn client(self) -> Option<IpAddr> {
+        match self {
+            Self::Client(ip) => Some(ip),
+            Self::Proxied(_) | Self::Unlisted(_) => None,
+        }
+    }
+
+    pub fn address(self) -> IpAddr {
+        let (Self::Client(ip) | Self::Proxied(ip) | Self::Unlisted(ip)) = self;
+        ip
+    }
+}
+
+const UNLISTED_PEER: &str = "a limit per client is shared or skipped: this peer is private and not in HTTP_TRUSTED_PROXY_CIDRS; \
+     if it is a proxy, list its network there and have it overwrite X-Real-IP";
+
+const NO_CLIENT_NAMED: &str = "a limit per client is shared or skipped: this peer is in HTTP_TRUSTED_PROXY_CIDRS and sent no public X-Real-IP; \
+     have it overwrite the header with the client's address";
+
+/// The [`LimitSource`] of a request, `None` without a socket (in-process
+/// callers). The first one of each cause that names no one client is logged.
+pub fn limit_source(
+    headers: &HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+    trusted_proxies: &[ipnet::IpNet],
+) -> Option<LimitSource> {
+    use std::sync::atomic::AtomicBool;
+    static WARNED_UNLISTED: AtomicBool = AtomicBool::new(false);
+    static WARNED_PROXIED: AtomicBool = AtomicBool::new(false);
+    let peer = peer?.ip().to_canonical();
+    let source = if is_trusted_proxy(peer, trusted_proxies) {
+        match single_real_ip(headers) {
+            Some(ip) if !is_internal(ip) => LimitSource::Client(ip),
+            private => LimitSource::Proxied(private.unwrap_or(peer)),
+        }
+    } else if is_internal(peer) {
+        LimitSource::Unlisted(peer)
+    } else {
+        LimitSource::Client(peer)
+    };
+    let unlisted = matches!(source, LimitSource::Unlisted(_));
+    if first_time(unlisted, &WARNED_UNLISTED) {
+        tracing::warn!(%peer, "{UNLISTED_PEER}");
+    }
+    let proxied = matches!(source, LimitSource::Proxied(_));
+    if first_time(proxied, &WARNED_PROXIED) {
+        tracing::warn!(%peer, "{NO_CLIENT_NAMED}");
+    }
+    Some(source)
 }
 
 /// Loopback, unspecified, private (RFC 1918, CGNAT, IPv6 ULA) or link-local.
@@ -205,6 +301,7 @@ mod tests {
             "192.168.1.1",
             "127.0.0.1",
             "100.64.0.1",
+            "169.254.1.1",
             "::1",
             "fd00::1",
             "fe80::1",
@@ -233,6 +330,61 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_learns_whether_an_address_names_one_client() {
+        use LimitSource::{Client, Proxied, Unlisted};
+        let ip = |ip: &str| ip.parse::<IpAddr>().unwrap();
+        let peer = |peer: &str| Some(std::net::SocketAddr::new(ip(peer), 1));
+        let trusted = ["10.0.0.0/8", "192.0.2.0/24"].map(|net| net.parse().unwrap());
+        for (from, real_ip, source) in [
+            ("198.51.100.4", None, Client(ip("198.51.100.4"))),
+            ("100.128.0.1", None, Client(ip("100.128.0.1"))),
+            (
+                "198.51.100.4",
+                Some("203.0.113.9"),
+                Client(ip("198.51.100.4")),
+            ),
+            ("10.0.0.5", Some("203.0.113.9"), Client(ip("203.0.113.9"))),
+            (
+                "::ffff:10.0.0.5",
+                Some("2001:db8::9"),
+                Client(ip("2001:db8::9")),
+            ),
+            ("10.0.0.5", Some("172.17.0.3"), Proxied(ip("172.17.0.3"))),
+            ("10.0.0.5", Some("203.0.113.9:80"), Proxied(ip("10.0.0.5"))),
+            ("10.0.0.5", None, Proxied(ip("10.0.0.5"))),
+            ("192.0.2.7", None, Proxied(ip("192.0.2.7"))),
+            ("172.18.0.2", None, Unlisted(ip("172.18.0.2"))),
+            (
+                "172.18.0.2",
+                Some("203.0.113.9"),
+                Unlisted(ip("172.18.0.2")),
+            ),
+            (
+                "::ffff:127.0.0.1",
+                Some("203.0.113.9"),
+                Unlisted(ip("127.0.0.1")),
+            ),
+            ("::1", None, Unlisted(ip("::1"))),
+        ] {
+            let sent: Vec<_> = real_ip.map(|ip| ("x-real-ip", ip)).into_iter().collect();
+            assert_eq!(
+                limit_source(&headers(&sent), peer(from), &trusted),
+                Some(source),
+                "{from} {real_ip:?}"
+            );
+            let one = matches!(source, Client(_)).then(|| source.address());
+            assert_eq!(source.client(), one, "{from} {real_ip:?}");
+        }
+        let mut repeated = headers(&[("x-real-ip", "203.0.113.9")]);
+        repeated.append("x-real-ip", "203.0.113.10".parse().unwrap());
+        assert_eq!(
+            limit_source(&repeated, peer("10.0.0.5"), &trusted),
+            Some(Proxied(ip("10.0.0.5")))
+        );
+        assert_eq!(limit_source(&repeated, None, &trusted), None);
+    }
+
+    #[test]
     fn only_a_trusted_or_loopback_peer_names_the_client() {
         let forged = || {
             headers(&[
@@ -243,31 +395,65 @@ mod tests {
         let trusted: [ipnet::IpNet; 1] = ["10.0.0.0/8".parse().unwrap()];
 
         let mut direct = forged();
-        assert!(!pin_forwarding_headers(
-            &mut direct,
-            "198.51.100.4".parse().unwrap(),
-            &trusted
-        ));
+        assert!(
+            !pin_forwarding_headers(&mut direct, "198.51.100.4".parse().unwrap(), &trusted)
+                .real_ip_replaced
+        );
         assert_eq!(client_ip(&direct), "198.51.100.4");
         assert!(direct.get("x-forwarded-for").is_none());
 
         let mut unlisted = forged();
-        assert!(pin_forwarding_headers(
-            &mut unlisted,
-            "172.18.0.2".parse().unwrap(),
-            &trusted
-        ));
+        assert!(
+            pin_forwarding_headers(&mut unlisted, "172.18.0.2".parse().unwrap(), &trusted)
+                .real_ip_replaced
+        );
         assert_eq!(client_ip(&unlisted), "172.18.0.2");
 
         for proxy in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.5"] {
             let mut via = forged();
-            assert!(!pin_forwarding_headers(
-                &mut via,
-                proxy.parse().unwrap(),
-                &trusted
-            ));
+            assert!(
+                !pin_forwarding_headers(&mut via, proxy.parse().unwrap(), &trusted)
+                    .real_ip_replaced
+            );
             assert_eq!(client_ip(&via), "203.0.113.9", "{proxy}");
         }
+    }
+
+    #[test]
+    fn only_a_trusted_or_loopback_peer_names_the_original_path() {
+        let trusted: [ipnet::IpNet; 1] = ["10.0.0.0/8".parse().unwrap()];
+        let sent = || headers(&[("x-original-path", "/builder-api/v1/collections")]);
+        for (direct, internal) in [("198.51.100.4", false), ("172.18.0.2", true)] {
+            let mut headers = sent();
+            let pinned = pin_forwarding_headers(&mut headers, direct.parse().unwrap(), &trusted);
+            assert!(headers.get("x-original-path").is_none(), "{direct}");
+            assert_eq!(pinned.original_path_dropped, internal, "{direct}");
+        }
+        let mut none = HeaderMap::new();
+        assert!(
+            !pin_forwarding_headers(&mut none, "172.18.0.2".parse().unwrap(), &trusted)
+                .original_path_dropped
+        );
+        for proxy in ["127.0.0.1", "10.0.0.5"] {
+            let mut headers = sent();
+            let pinned = pin_forwarding_headers(&mut headers, proxy.parse().unwrap(), &trusted);
+            assert_eq!(
+                headers["x-original-path"], "/builder-api/v1/collections",
+                "{proxy}"
+            );
+            assert!(!pinned.original_path_dropped, "{proxy}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_original_path_is_reported_once_without_its_value() {
+        use std::sync::atomic::AtomicBool;
+        let warned = AtomicBool::new(false);
+        assert!(first_time(true, &warned));
+        assert!(!first_time(true, &warned), "reported once");
+        assert!(!first_time(false, &AtomicBool::new(false)));
+        assert!(ORIGINAL_PATH_DROPPED.contains("HTTP_TRUSTED_PROXY_CIDRS"));
+        assert!(ORIGINAL_PATH_DROPPED.contains("refused"));
     }
 
     #[test]

@@ -1,7 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import { ITEM_NAME_MAX_LENGTH, isValidItemName } from '@/data/lib/creators/itemFactory'
 import { ItemType, getItemBodyShapeType, getItemSales, isSmartWearable, type Item } from '@/data/lib/creators/items'
 import { EmotePlayMode } from '@/data/lib/creators/itemFactory'
@@ -22,7 +21,7 @@ import {
 } from '../../Icons'
 import { Tooltip } from '../../Tooltip'
 import { BodyShapeIcon, CategoryIcon, PlayModeIcon } from '../../ItemIcons'
-import { ItemThumbnail } from '../../ItemThumbnail'
+import { ItemFileThumbnail } from '../../ItemThumbnail'
 import { RarityPill } from '../../RarityPill'
 import { ItemSaleStatus } from '../ItemSaleStatus'
 import { ItemSyncPill } from '../ItemSyncPill'
@@ -156,7 +155,7 @@ export function ItemListRow({
     const isFree = listing.currency === 'mana' ? listing.manaWei === 0n : listing.credits === 0
     if (isFree) return t('collection_detail_page.price.free')
     const currency = listing.currency
-    const amount = listing.currency === 'mana' ? formatMana(listing.manaWei) : formatCredits(listing.credits)
+    const amount = listing.currency === 'mana' ? formatMana(listing.manaWei, intl.locale) : formatCredits(listing.credits, intl.locale)
     const title =
       currency === 'mana'
         ? t('collection_detail_page.price.mana', { amount })
@@ -164,8 +163,8 @@ export function ItemListRow({
     const sale = !discountPpm
       ? amount
       : listing.currency === 'mana'
-        ? formatMana(discountedManaWeiPpm(listing.manaWei, discountPpm))
-        : formatCredits(discountedCreditsPpm(listing.credits, discountPpm))
+        ? formatMana(discountedManaWeiPpm(listing.manaWei, discountPpm), intl.locale)
+        : formatCredits(discountedCreditsPpm(listing.credits, discountPpm), intl.locale)
     // A cheap item can round a discount away; then there is nothing to show but its price.
     if (sale === amount) {
       return (
@@ -216,7 +215,7 @@ export function ItemListRow({
   }
 
   const thumbnail = (
-    <ItemThumbnail src={thumbnailHash ? getContentsStorageUrl(thumbnailHash) : null} rarity={item.rarity} />
+    <ItemFileThumbnail item={item} hash={thumbnailHash} rarity={item.rarity} />
   )
 
   const validationChip = flagged && validationCopy && (

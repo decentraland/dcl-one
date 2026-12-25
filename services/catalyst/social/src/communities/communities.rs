@@ -5,7 +5,7 @@
 //! and may filter by its own membership. Deletion is the soft `active =
 //! false` (members keep their rows, grant nothing: `standing`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::rpc::http::Kind;
 use axum::Json;
@@ -39,10 +39,10 @@ use crate::notifications::community::{Audience, CommunityEvent, notify};
 /// otherwise 500.
 fn thumbnail_failed(e: &StoreThumbnailError) -> Response {
     if e.busy() {
-        return err_json(
+        return crate::storage::retry_later(err_json(
             StatusCode::SERVICE_UNAVAILABLE,
-            "the content store is being collected; retry shortly",
-        );
+            "the content store is busy, retry shortly",
+        ));
     }
     tracing::error!(error = %e, "failed to store community thumbnail");
     err_json(
@@ -131,38 +131,16 @@ fn membership_filter_error(e: MembershipFilterError) -> CommError {
     }
 }
 
-/// A local thumbnail is served here; otherwise the query's value stands (a
-/// mirrored community's upstream thumbnail URL), else no key: production's
-/// rows carry no thumbnail field, and ui3 reads a missing one as none.
-fn thumbnail_for(
-    cdn_url: &str,
-    id: &uuid::Uuid,
-    has_thumbnail: bool,
-    mirrored: Option<String>,
-) -> Option<String> {
-    if has_thumbnail {
-        Some(super::thumbnail_url(cdn_url, &id.to_string()))
-    } else {
-        mirrored
-    }
-}
-
 fn set_thumbnail_list(cdn_url: &str, item: &mut CommunityListItem) {
-    item.thumbnail_url = thumbnail_for(
-        cdn_url,
-        &item.id,
-        item.has_thumbnail,
-        item.thumbnail_url.take(),
-    );
+    item.thumbnail_url = item
+        .has_thumbnail
+        .then(|| super::thumbnail_url(cdn_url, &item.id.to_string()));
 }
 
 fn set_thumbnail_detail(cdn_url: &str, item: &mut CommunityDetail) {
-    item.thumbnail_url = thumbnail_for(
-        cdn_url,
-        &item.id,
-        item.has_thumbnail,
-        item.thumbnail_url.take(),
-    );
+    item.thumbnail_url = item
+        .has_thumbnail
+        .then(|| super::thumbnail_url(cdn_url, &item.id.to_string()));
 }
 
 fn enrich_list_v1(
@@ -895,17 +873,18 @@ pub async fn update_community(
         Some(ids) => {
             let unique = super::places::canonical_place_ids(&ids);
             // lower(): rows written before ids were canonicalized keep their standing
-            let held: Vec<String> = try_resp!(map_db(
+            let held: HashSet<String> = try_resp!(map_db(
                 sqlx::query_scalar(
                     "SELECT lower(place_id) FROM social.community_places WHERE community_id = $1"
                 )
                 .bind(uuid)
                 .fetch_all(&state.pool)
                 .await
+                .map(|ids| ids.into_iter().collect())
             ));
             let new: Vec<String> = unique
                 .iter()
-                .filter(|id| !held.contains(id))
+                .filter(|id| !held.contains(*id))
                 .cloned()
                 .collect();
             if let Err(e) = state.validate_places_ownership(&new, &signer).await {

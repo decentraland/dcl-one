@@ -46,10 +46,12 @@ mod declarations;
 pub mod limits;
 pub use declarations::FAMILIES;
 mod metrics;
+mod socket_presence;
 #[cfg(test)]
 pub(crate) fn metrics_builder() -> anyhow::Result<dcl_metrics::PrometheusBuilder> {
     dcl_metrics::Registry::new(&[FAMILIES])?.builder(dcl_metrics::PrometheusBuilder::new())
 }
+mod private_rings;
 pub mod profiles;
 pub mod proto;
 pub mod pubsub;
@@ -60,6 +62,13 @@ pub mod voice;
 pub mod ws;
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 pub(crate) mod tests;
 
 use std::sync::Arc;
@@ -87,7 +96,7 @@ use crate::shared::rpc::ws::{AxumWsTransport, OrdinaryQueueConfig};
 /// The socket's settings (the old `catalyrst-social-rpc` env, minus its
 /// database and gatekeeper URLs, which the ONE pool and the voice seam
 /// replace).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// `AUTH_WINDOW_SECS`: how long the first frame may take to arrive, and how
     /// old its signature may be, when the `WS_AUTH_*` settings are unset.
@@ -132,6 +141,12 @@ pub struct Settings {
     pub profile_source: Option<Arc<crate::communities::profiles::RegistryReader>>,
 }
 
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -163,11 +178,11 @@ impl Settings {
     pub(crate) fn auth_timeout(&self) -> Duration {
         let configured = self
             .ws_auth_timeout_ms
-            .unwrap_or(self.auth_window_secs as f64 * 1000.0);
+            .unwrap_or(crate::casts::approx_f64(self.auth_window_secs) * 1000.0);
         // Node setTimeout inserts into an integer millisecond bucket and uses
         // one millisecond outside its supported positive signed-32-bit range.
         let ms = if (1.0..=i32::MAX as f64).contains(&configured) {
-            configured.trunc() as u64
+            crate::casts::f64_to_u64(configured.trunc())
         } else {
             1
         };
@@ -179,7 +194,7 @@ impl Settings {
     pub(crate) fn auth_signature_expiration(&self) -> Duration {
         let ms = self
             .ws_auth_signature_expiration_ms
-            .unwrap_or(self.auth_window_secs as f64 * 1000.0);
+            .unwrap_or(crate::casts::approx_f64(self.auth_window_secs) * 1000.0);
         if ms.is_nan() || ms <= 0.0 {
             return Duration::ZERO;
         }
@@ -264,8 +279,8 @@ impl State {
 
     /// The RPC server loop (one job; at shutdown it ends every socket of
     /// both protocols with 1001 "Server shutting down", as upstream's
-    /// `ws-pool` stop) and the private-voice expiry sweep (a periodic job on
-    /// the configured tick).
+    /// `ws-pool` stop) and expiry handlers for pending calls and the friendship
+    /// limiter. Start expiry dispatch after registration.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if let Some(mut server) = self.server.lock().take() {
             let sockets = self.ctx.clone();
@@ -273,11 +288,7 @@ impl State {
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => {}
                     _ = server.run() => {}
-                    _ = async {
-                        let period = Duration::from_secs(30);
-                        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-                        loop { tick.tick().await; sockets.report_subscriber_metrics(); }
-                    } => {}
+                    _ = sockets.maintain_voice_presence() => {}
                 }
                 let (code, reason) = SHUTTING_DOWN;
                 sockets.end_sockets(code, reason, SHUTDOWN_BUDGET).await;
@@ -285,15 +296,21 @@ impl State {
             });
         }
         let limiter_ctx = self.ctx.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "friendship-mutation-limit-expiry",
             PeriodicCfg::every(Duration::from_secs(1)),
             move |_job| {
                 let ctx = limiter_ctx.clone();
                 async move {
-                    ctx.friendship_limiter().cleanup_expired().await?;
-                    ctx.profiles().cleanup_expired().await?;
-                    Ok(())
+                    let limits = ctx.friendship_limiter().cleanup_expired().await?;
+                    let profiles = ctx.profiles().cleanup_expired().await?;
+                    // A productive sweep may have more due rows. Reads enforce expiry
+                    // independently, so an empty sweep can wait longer.
+                    Ok(Duration::from_secs(if limits == 0 && profiles == 0 {
+                        30
+                    } else {
+                        1
+                    }))
                 }
             },
         );
@@ -302,35 +319,51 @@ impl State {
         let batch_size = self.settings.private_voice_chat_expiration_batch_size;
         let interval =
             Duration::from_millis(self.settings.private_voice_chat_job_interval_ms.max(1));
-        let community_context = self.ctx.clone();
-        jobs.spawn_periodic_leased(
-            "community-voice-chat-notifications",
-            PeriodicCfg::every(Duration::from_millis(
-                self.settings
-                    .community_voice_chat_polling_job_interval_ms
-                    .max(1),
-            )),
-            move |_job| {
-                let ctx = community_context.clone();
-                async move {
-                    ctx.poll_community_voice_notifications().await;
-                    Ok(())
-                }
-            },
+        register_voice_notifications(
+            jobs,
+            self.ctx.clone(),
+            self.settings.community_voice_chat_polling_job_interval_ms,
         );
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "private-voice-chat-expiry",
             PeriodicCfg::every(interval),
             move |_job| {
                 let ctx = ctx.clone();
                 async move {
-                    ctx.sweep_private_voice_chats_if_due(expiration_ms, batch_size)
-                        .await;
-                    Ok(())
+                    let swept = ctx
+                        .sweep_private_voice_chats_if_due(expiration_ms, batch_size)
+                        .await?;
+                    let due = ctx
+                        .db()
+                        .private_voice_sweep_due(chrono::Utc::now().timestamp_millis());
+                    Ok(private_voice_delay(swept, batch_size, due, interval))
                 }
             },
         );
     }
+}
+
+fn private_voice_delay(
+    swept: usize,
+    batch_size: i64,
+    overdue: bool,
+    interval: Duration,
+) -> Duration {
+    // A locked row may be overdue for many ticks. Only accelerate after progress.
+    let more = swept > 0 && (i64::try_from(swept) == Ok(batch_size) || overdue);
+    crate::jobs::expiry_batch_delay(more, interval).min(interval)
+}
+
+fn register_voice_notifications(jobs: &Jobs, context: Context, interval_ms: u64) {
+    jobs.register_delivery(
+        "community-voice-chat-notifications",
+        PeriodicCfg::every(Duration::from_millis(interval_ms.max(1)))
+            .with_wake(crate::shared::notifications::wake::VOICE),
+        move |_| {
+            let ctx = context.clone();
+            async move { ctx.poll_community_voice_notifications().await }
+        },
+    );
 }
 
 /// The close every socket gets at shutdown (upstream `src/logic/ws-pool/component.ts:85`).
@@ -356,7 +389,6 @@ fn build_rpc_server(
     server.set_on_transport_connected_handler(move |transport, transport_id| {
         let address = transport.address().to_string();
         bind_ctx.register_identity(transport_id, address.clone());
-        bind_ctx.register_kill_handle(transport_id, transport.close_handle());
         bind_ctx.mark_online(&address);
     });
     let forget_ctx = ctx.clone();
@@ -366,14 +398,7 @@ fn build_rpc_server(
         forget_ctx
             .admission()
             .release(&address, &transport.close_handle());
-        if forget_ctx.mark_offline(&address) {
-            let voice_ctx = forget_ctx.clone();
-            crate::shared::task::spawn(async move {
-                voice_ctx
-                    .end_private_voice_chat_on_disconnect(&address)
-                    .await;
-            });
-        }
+        forget_ctx.mark_offline(&address);
     });
     server.set_module_registrator_handler(service::register_service);
     (sender, server)
@@ -433,7 +458,7 @@ pub(super) async fn not_found() -> Response {
 async fn status(AxumState(state): AxumState<Arc<State>>) -> Json<serde_json::Value> {
     let current_time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0);
     Json(json!({
         "version": state.settings.current_version.as_deref().unwrap_or(""),

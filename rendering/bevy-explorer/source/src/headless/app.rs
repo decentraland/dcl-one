@@ -1,6 +1,5 @@
-//! The render-free app: the plugin set proven by `scene_runner`'s integration tests
-//! (`TestPlugins` + `init_test_app`), plus the realm/preview loading and comms the real
-//! explorer uses. Each entry adds its own log, task pool and runner first.
+//! The render-free app with scene execution, realm/preview loading and comms.
+//! Each entry adds its own log, task pool and runner first.
 
 use avatar::AvatarCorePlugin;
 use bevy::{
@@ -34,7 +33,7 @@ use comms::{
     CommsPlugin,
 };
 use console::ConsolePlugin;
-use input_manager::{CumulativeAxisData, InputPriorities};
+use input_manager::{CumulativeAxisData, InputPriorities, WalkToggle};
 use ipfs::{map_realm_name, IpfsIoPlugin};
 use nft::asset_source::Nft;
 use restricted_actions::RestrictedActionsPlugin;
@@ -101,6 +100,8 @@ pub fn scene_runtime_resources(app: &mut App) {
         .init_resource::<PermissionManager>()
         .init_resource::<InputMap>()
         .init_resource::<InputPriorities>()
+        // the offline apps render, so the pointer results send scene roots the walk toggle's edges
+        .init_resource::<WalkToggle>()
         .init_resource::<CumulativeAxisData>()
         .init_resource::<ToolTips>()
         .init_resource::<SceneGlobalLight>()
@@ -137,18 +138,16 @@ pub fn assemble(
         common::structs::multi_tenant(),
     ));
 
-    // ---- render-free plugin set (mirrors scene_runner TestPlugins) ----
+    // ---- render-free plugin set ----
+    // only the client's debug panel reads memory status: a server skips its sampling thread
+    app.init_resource::<common::memory::MemoryStatus>();
     app.add_plugins(FrameCountPlugin)
         .add_plugins(TimePlugin)
-        .add_plugins((
-            crate::memory::MemoryStatusPlugin,
-            crate::gpu_memory::GpuMemoryPlugin,
-        ))
+        .add_plugins(crate::gpu_memory::GpuMemoryPlugin)
         .add_plugins(TransformPlugin)
         .add_plugins(DiagnosticsPlugin)
         .add_plugins(IpfsIoPlugin {
             preview: launch.preview,
-            assets_root: None,
             starting_realm: Some(map_realm_name(realm)),
             content_server_override: launch.content_server.clone(),
             num_slots: config.max_concurrent_remotes,
@@ -157,7 +156,8 @@ pub fn assemble(
         .add_plugins(MeshPlugin)
         .add_plugins(
             GltfPlugin::default()
-                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
         )
         .add_plugins(AnimationPlugin)
         .add_plugins(InputPlugin)
@@ -175,15 +175,10 @@ pub fn assemble(
         // emote metadata (the loop flag scenes are told) resolves through the collectible
         // manager; no clip or sound is ever loaded here
         .add_plugins(EmoteMetadataPlugin)
-        // the render-free part of the avatar stack: foreign avatar bevy transforms (without
-        // these, engine-side position logic — scene membership, avatar colliders, trigger
-        // areas — sees every remote player at the origin), profile info and emote reports
-        // in scene crdt
-        .add_plugins(AvatarCorePlugin)
         .add_plugins(DuiPlugin)
         .add_plugins(SystemBridgePlugin { bare: true });
 
-    // manual asset inits the scene runtime needs (from init_test_app). The text stack
+    // manual asset inits the scene runtime needs. The text stack
     // (Font/TextPipeline/CosmicFontSystem) and StretchUvMaterial went with the scene-UI
     // and TextShape plugins below.
     app.init_asset::<Shader>()
@@ -195,6 +190,12 @@ pub fn assemble(
         .add_plugins(GizmoPlugin)
         .add_plugins(UtilsPlugin)
         .add_plugins(SceneRunnerPlugin)
+        // the render-free part of the avatar stack: foreign avatar bevy transforms (without
+        // these, engine-side position logic such as scene membership sees every remote player
+        // at the origin), the avatar colliders trigger areas test players against (on a
+        // server, remote players only), profile info, emote reports and AvatarAttach in scene
+        // crdt. After SceneRunnerPlugin, which owns crdt registration.
+        .add_plugins(AvatarCorePlugin)
         // tweens drive transforms (moving platforms → colliders), so they run headless
         // like AnimatorPlugin; texture-move no-ops without material components
         .add_plugins(TweenPlugin)
@@ -211,6 +212,8 @@ pub fn assemble(
     crate::launch::apply(app, launch, &config, &map_realm_name(realm));
 
     scene_runtime_resources(app);
+    // no stand-ins here: the live ring alone
+    let ring = config.ring_range(false);
     app.insert_resource(config)
         .insert_resource(wallet)
         .insert_resource(TimeOfDay {
@@ -221,6 +224,8 @@ pub fn assemble(
             load: 100.0,
             unload: 0.0,
             load_imposter: 0.0,
+            ring,
+            stand_ins: false,
         })
         // servers must never join realm-wide comms (archipelago / world room) — they would
         // show up as a ghost participant. A non-server headless follows its realm about's
@@ -229,7 +234,7 @@ pub fn assemble(
         .insert_resource(comms::DisableRealmComms(server_mode));
 
     app.configure_sets(Startup, SetupSets::Init.before(SetupSets::Main));
-    app.add_systems(Startup, setup.in_set(SetupSets::Init));
+    app.add_systems(Startup, setup_runtime_entities.in_set(SetupSets::Init));
     app.add_systems(Update, drain_permissions);
 }
 
@@ -313,7 +318,7 @@ fn register_gltf_scene_types(app: &mut App) {
         .register_type::<bevy::gltf::GltfSceneExtras>();
 }
 
-fn setup(
+pub fn setup_runtime_entities(
     mut commands: Commands,
     mut player_resource: ResMut<PrimaryPlayerRes>,
     mut cam_resource: ResMut<PrimaryCameraRes>,
@@ -397,6 +402,12 @@ fn show_out_of_bounds(launch: &LaunchOptions, realm: &str, multi_tenant: bool) -
 
 #[cfg(test)]
 mod tests {
+    use comms::global_crdt::CrdtContexts;
+    use dcl_component::SceneEntityId;
+    use scene_runner::{
+        update_scene::pointer_results::AvatarColliderSet, update_world::mesh_collider::ColliderId,
+    };
+
     use super::*;
 
     #[test]
@@ -421,14 +432,10 @@ mod tests {
             preview,
             ..Default::default()
         };
-        assemble(
-            &mut app,
-            AppConfig::default(),
-            &launch,
-            realm,
-            true,
-            Wallet::default(),
-        );
+        // finalized as `main` does, which `setup` needs to run
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest_with_seed([1; 32]);
+        assemble(&mut app, AppConfig::default(), &launch, realm, true, wallet);
         app
     }
 
@@ -443,5 +450,41 @@ mod tests {
         assert!(shows(true, "https://realm.example.test/main"));
         assert!(shows(false, "http://127.0.0.1:8000"));
         assert!(!shows(false, "https://realm.example.test/main"));
+    }
+
+    #[test]
+    fn the_scene_server_attaches_to_comms_players() {
+        let app = assembled(false, "https://realm.example.test/main");
+        assert_eq!(
+            *app.world().resource::<avatar::attach::AttachTargets>(),
+            avatar::attach::AttachTargets::Players
+        );
+    }
+
+    /// The assembled app keeps its crdt context's player colliders for trigger areas. Which players
+    /// they hold (remote Pulse players, a server's primary user left out) is `avatar`'s tests'.
+    #[test]
+    fn the_headless_app_keeps_player_colliders_for_trigger_areas() {
+        let mut app = assembled(false, "https://realm.example.test/main");
+        app.finish();
+        app.cleanup();
+        app.update();
+        app.update();
+
+        let context = app.world().resource::<CrdtContexts>().shared();
+        // not latched as a server, so its primary user is one of the players
+        let primary = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryUser>>()
+            .single(app.world())
+            .unwrap();
+        let player = ColliderId::new(SceneEntityId::PLAYER, None, 0);
+        assert_eq!(
+            app.world()
+                .get::<AvatarColliderSet>(context)
+                .and_then(|avatars| avatars.lookup.get(&player)),
+            Some(&primary),
+            "trigger areas would see no players"
+        );
     }
 }

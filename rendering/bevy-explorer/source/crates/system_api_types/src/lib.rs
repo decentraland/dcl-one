@@ -18,6 +18,28 @@ use dcl_component::proto_components::{
 use serde::{Deserialize, Serialize};
 use strum_macros::EnumIter;
 
+/// The nametag a system scene puts on one of its avatars (`SystemApi::SetAvatarShapeNametag`): the
+/// Explorer's own tag, which the engine draws over the avatar's head. A system scene's avatars get
+/// none from their `AvatarShape` name, only this way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct AvatarShapeNametag {
+    /// The name, as a player's tag reads it: whatever follows a `#` is dropped.
+    pub name: String,
+    /// A claimed NAME: the tag carries the verified badge and no suffix. One that isn't is followed
+    /// by `#` and the end of the avatar's id, as a scene avatar's is.
+    pub claimed: bool,
+    /// The name's colour, each channel held to 0..=1; a channel that isn't finite reads 0. Absent,
+    /// the engine's own for that name: the name's hue when claimed, the name's and the id's
+    /// otherwise.
+    #[serde(default)]
+    #[ts(optional)]
+    pub color: Option<NameColor>,
+    /// The tag's size on screen, as a multiple of the in-world tag's: 1 is a player's tag.
+    pub scale: f32,
+}
+
 /// The safe connectivity snapshot shared by the HUD and diagnostic console.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +49,9 @@ pub struct ConnectivitySnapshot {
     pub probing: bool,
     pub ever_connected: bool,
     pub suppressed: bool,
+    /// Another sign-in of this account ended the session, and `alfa-stop-on-duplicate-identity`
+    /// turns the Session Ended dialog on.
+    pub session_ended: bool,
     pub rooms: Vec<ConnectivityRoomStatus>,
 }
 
@@ -220,6 +245,22 @@ pub struct SatelliteView {
     pub base_url: String,
     pub suffix_url: String,
     pub top_left_offset: Vector2,
+}
+
+/// What kind of realm the player is in, as the realm's own `/about` says: a realm that lists no
+/// scenes is a city, one that lists them a world, and a project being developed is local. The
+/// HUD decides travel by this, never by an address or the map the realm advertises
+/// (`SatelliteView`), which only says whether Genesis City's imagery is drawn.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum RealmKind {
+    /// Lists no scenes: they are resolved around the player, over Genesis City's parcel grid.
+    GenesisCity,
+    /// Lists its scenes up front.
+    World,
+    /// A project being developed (a `dcl start` server, or the web editor's preview).
+    Local,
 }
 
 /// A community whose chat channel the local user listens to.
@@ -483,6 +524,12 @@ pub enum VoiceChatAction {
     KickPlayer {
         address: String,
     },
+    /// Mark a speaker muted (`true`) or unmuted; the speaker's own client takes its mic down.
+    #[serde(rename_all = "camelCase")]
+    MuteSpeaker {
+        address: String,
+        muted: bool,
+    },
     #[serde(rename_all = "camelCase")]
     RejectSpeakRequest {
         address: String,
@@ -656,6 +703,8 @@ pub struct TextureOptimizationStatus {
     pub replay: bool,
 }
 
+/// A remote player the HUD must treat differently. `moderated` is set while moderation hides the
+/// player (blocked either way, or banned from the scene room); such a player is left out of Nearby.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
@@ -665,9 +714,10 @@ pub struct AvatarModifierState {
     pub hide_avatar: bool,
     pub hide_profile: bool,
     pub pulse_absent: bool,
+    pub moderated: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
 #[ts(export)]
@@ -867,6 +917,41 @@ pub struct PlatformBanNotice {
     pub expires_at: Option<String>,
 }
 
+/// What Auto Graphics has lowered for the session, sent when it starts lowering graphics and
+/// when it stops on lower graphics. The player's saved settings are unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct AutoGraphicsNotice {
+    /// Graphics are still being lowered: the rest is what is lowered so far
+    pub lowering: bool,
+    pub shadows_off: bool,
+    /// The render resolution as a percentage; absent when it was not lowered
+    pub render_scale_percent: Option<u32>,
+    pub bloom_off: bool,
+}
+
+/// What refused the signed-in wallet as banned: the scene, or the world it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum SceneBanScope {
+    Scene,
+    World,
+}
+
+/// The current scene's room refused the signed-in wallet as banned from the scene or its
+/// world. `scope` is null while there is no such refusal; a platform ban is not one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct SceneBanNotice {
+    pub scope: Option<SceneBanScope>,
+}
+
 /// The engine needs a password to enter a world (see `ipfs::world_access`); answered with
 /// `SetWorldPassword`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -907,6 +992,34 @@ pub enum WorldAccessVerdict {
     Failed,
 }
 
+/// A feature flag as the session has it, after the `ff` launch overrides. A name the client doesn't
+/// read is off, with no variant.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct FeatureFlag {
+    pub name: String,
+    pub on: bool,
+    pub variant: Option<FeatureFlagVariant>,
+}
+
+/// A flag's variant. Unleash names the variant of a switched-off toggle `disabled`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct FeatureFlagVariant {
+    pub name: String,
+    pub enabled: bool,
+    pub payload: Option<FeatureFlagPayload>,
+}
+
+/// A variant's payload. `type` is Unleash's: `string`, `json`, `csv` or `number`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct FeatureFlagPayload {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, ts_rs::TS)]
 pub enum PermissionValue {
     Allow,
@@ -932,6 +1045,9 @@ pub enum PermissionType {
     Websocket,
     OpenUrl,
     OpenExplorerUi,
+    /// Sending other players what names the files of a scene served by a local dev server: its
+    /// `b64-` hashes hold each file's absolute path on this machine.
+    SendLocalFilePaths,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
@@ -949,11 +1065,14 @@ pub struct PermanentPermissionItem {
 }
 
 #[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PermissionRequest {
     pub ty: PermissionType,
     pub additional: Option<String>,
     pub scene: String,
+    /// A portable experience asks: no realm rule applies to it.
+    pub is_portable: bool,
     pub id: usize,
 }
 
@@ -1009,6 +1128,44 @@ pub enum ItemPurchaseState {
 pub struct SetItemPurchaseState {
     pub id: u32,
     pub state: ItemPurchaseState,
+}
+
+/// A scene asked to open the Shop on one of its sections. The engine has applied its gates.
+/// A HUD that shows it reports the Shop as its open menu page; one that does not answers with
+/// [`SetShopRequestRefused`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ShopRequest {
+    pub id: u32,
+    pub section: ShopSection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ShopSection {
+    /// the Shop's home
+    Overview,
+    /// where a NAME is claimed
+    Names,
+}
+
+/// Why a HUD did not open the Shop for a [`ShopRequest`]: `unavailable` (this host has no Shop
+/// with these sections) or `busy` (another HUD surface holds the screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ShopRefusal {
+    Unavailable,
+    Busy,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SetShopRequestRefused {
+    pub id: u32,
+    pub reason: ShopRefusal,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]

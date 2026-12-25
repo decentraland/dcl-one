@@ -1,4 +1,4 @@
-//! The OpenZeppelin Defender relayer: submit, poll the status until a hash
+//! The OpenZeppelin Relayer API: submit, poll the status until a hash
 //! is broadcast, cancel on the status-check budget. Every call goes through
 //! the shared guarded client; the API key travels as a bearer and is never
 //! logged.
@@ -12,8 +12,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::errors::ApiError;
+use super::recovery::Checkpoint;
 use super::transaction::TransactionData;
 use crate::http::{Outbound, SendError, read_body_capped};
+use crate::shared::auth_relays::recovery::Evidence;
 
 const CANCEL_REQUEST_TIMEOUT: Duration = Duration::from_millis(5000);
 const OZ_BODY_CAP: usize = 256 * 1024;
@@ -29,8 +31,14 @@ const ACCOUNTS_PAGE_SIZE: usize = 50;
 const ACCOUNTS_MAX_PAGES: usize = 40;
 /// How long a fetched list of the relayer accounts is reused before it is read again.
 const ACCOUNTS_REFRESH: Duration = Duration::from_secs(60 * 60);
-/// How often the background pass ([`Relayer::refresh_accounts`]) runs; a failed read is tried
-/// again on the next pass.
+/// How long the configured relayer's broadcaster address is reused before it is read again.
+const BROADCASTER_REFRESH: Duration = Duration::from_secs(5 * 60);
+/// How long a failed read of the broadcaster address is not repeated; requests meanwhile use
+/// the last address read, or are refused when none was ever read.
+const BROADCASTER_RETRY: Duration = Duration::from_secs(5);
+/// Refresh this long before the cached accounts expire.
+const ACCOUNTS_REFRESH_LEAD: Duration = Duration::from_secs(30);
+/// Delay between attempts after an unsuccessful refresh.
 pub const ACCOUNTS_RETRY: Duration = Duration::from_secs(30);
 
 const BROADCAST_STATUSES: [&str; 3] = ["submitted", "mined", "confirmed"];
@@ -140,12 +148,27 @@ impl OzAccount {
 
 #[derive(Clone)]
 struct StoredAccounts {
-    /// When [`Relayer::refresh_accounts`] reads the list again.
+    /// The expiry of the last successful read. A failed read is due immediately.
     until: Instant,
     /// Whether `accounts` came from a complete list read, not only the configured relayer.
     listed: bool,
     /// `None` while neither the list nor the configured relayer's own account was ever read.
     accounts: Option<Arc<HashSet<Address>>>,
+}
+
+impl StoredAccounts {
+    fn refresh_delay(&self) -> Duration {
+        self.until
+            .saturating_duration_since(Instant::now() + ACCOUNTS_REFRESH_LEAD)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StoredBroadcaster {
+    /// The last address read; `None` while no read has succeeded.
+    address: Option<Address>,
+    /// When a request reads it again.
+    until: Instant,
 }
 
 pub struct Relayer {
@@ -162,6 +185,10 @@ pub struct Relayer {
     accounts_read: tokio::sync::Mutex<()>,
     /// [`ACCOUNTS_FIRST_WAIT`] unless set with [`Relayer::with_first_wait`].
     first_wait: Duration,
+    /// The configured relayer's broadcaster ([`Relayer::broadcast_address`]).
+    broadcaster: parking_lot::Mutex<Option<StoredBroadcaster>>,
+    /// Held while the broadcaster is read, so concurrent requests wait for one read.
+    broadcaster_read: tokio::sync::Mutex<()>,
 }
 
 impl Relayer {
@@ -185,6 +212,8 @@ impl Relayer {
             accounts: parking_lot::Mutex::new(None),
             accounts_read: tokio::sync::Mutex::new(()),
             first_wait: ACCOUNTS_FIRST_WAIT,
+            broadcaster: parking_lot::Mutex::new(None),
+            broadcaster_read: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -214,13 +243,16 @@ impl Relayer {
             .and_then(|stored| stored.accounts.clone())
     }
 
-    /// The background pass: reads the list when it is missing, failed last time, or would expire
-    /// before the next pass.
-    pub async fn refresh_accounts(&self) -> Result<(), String> {
-        self.read_accounts_if(|stored| {
-            stored.is_none_or(|s| s.until <= Instant::now() + ACCOUNTS_RETRY)
-        })
-        .await
+    /// Schedule from the cached expiry even when a request won the first read.
+    /// On failure the job retries after [`ACCOUNTS_RETRY`].
+    pub async fn refresh_accounts(&self) -> Result<Duration, String> {
+        self.read_accounts_if(|stored| stored.is_none_or(|s| s.refresh_delay().is_zero()))
+            .await?;
+        Ok(self
+            .accounts
+            .lock()
+            .as_ref()
+            .map_or(ACCOUNTS_RETRY, StoredAccounts::refresh_delay))
     }
 
     /// Reads the list when `due` says so. A failed read keeps the last list, or, when none was
@@ -235,7 +267,9 @@ impl Relayer {
         if !due(self.accounts.lock().as_ref()) {
             return Ok(());
         }
-        let error = match self.fetch_accounts().await {
+        let fetched = self.fetch_accounts().await;
+        super::metrics::refresh("relayer_accounts", fetched.is_ok());
+        let error = match fetched {
             Ok(accounts) => {
                 *self.accounts.lock() = Some(StoredAccounts {
                     until: Instant::now() + ACCOUNTS_REFRESH,
@@ -315,6 +349,47 @@ impl Relayer {
         Err(format!("more than {ACCOUNTS_MAX_PAGES} pages of relayers"))
     }
 
+    /// The configured relayer's broadcaster, rather than an arbitrary account
+    /// in the API key's list. A read is reused for [`BROADCASTER_REFRESH`] and
+    /// concurrent callers share one read. A failed read answers the last
+    /// address and is not repeated for [`BROADCASTER_RETRY`]; with no address
+    /// ever read the request is refused, since it cannot safely be simulated.
+    pub(crate) async fn broadcast_address(&self) -> Result<Address, ApiError> {
+        if let Some(answer) = self.stored_broadcaster() {
+            return answer;
+        }
+        let _reading = self.broadcaster_read.lock().await;
+        if let Some(answer) = self.stored_broadcaster() {
+            return answer;
+        }
+        let result = self.fetch_own_account().await;
+        super::metrics::refresh("broadcast_address", matches!(result, Ok(Some(_))));
+        let mut stored = self.broadcaster.lock();
+        let last = stored.and_then(|stored| stored.address);
+        let (address, until) = match result {
+            Ok(Some(address)) => (Some(address), BROADCASTER_REFRESH),
+            Ok(None) => {
+                tracing::warn!("economy: the configured OZ relayer reports no EVM address");
+                (last, BROADCASTER_RETRY)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "economy: could not read the configured OZ relayer's address");
+                (last, BROADCASTER_RETRY)
+            }
+        };
+        *stored = Some(StoredBroadcaster {
+            address,
+            until: Instant::now() + until,
+        });
+        address.ok_or_else(broadcaster_unknown)
+    }
+
+    /// The stored broadcaster while it is current; `None` when it must be read.
+    fn stored_broadcaster(&self) -> Option<Result<Address, ApiError>> {
+        let stored = (*self.broadcaster.lock())?;
+        (Instant::now() < stored.until).then(|| stored.address.ok_or_else(broadcaster_unknown))
+    }
+
     async fn fetch_own_account(&self) -> Result<Option<Address>, String> {
         let answer: OzOneAccount = self
             .get_json(format!(
@@ -367,6 +442,25 @@ impl Relayer {
     /// keeps the buyer's quota slot, which also counts against the shared daily relay budget until
     /// it ages out, so a long relayer outage can use that budget up: watch the rate of 504s.
     pub async fn send_meta_transaction(&self, tx: &TransactionData) -> Result<String, ApiError> {
+        self.send_with_claim(tx, None).await
+    }
+
+    // A reservation can only be confirmed with the same evidence recovery
+    // accepts. An invalid hash is ambiguous, so preserve the provider lookup.
+    fn broadcast_result(hash: String, claim: Option<Checkpoint<'_>>) -> Result<String, ApiError> {
+        if claim.is_some() && crate::shared::auth_relays::tx_hash(&hash).is_none() {
+            return Err(ApiError::RelayerTimeout(
+                "relayer reported a broadcast without a valid transaction hash".into(),
+            ));
+        }
+        Ok(hash)
+    }
+
+    pub(super) async fn send_with_claim(
+        &self,
+        tx: &TransactionData,
+        claim: Option<Checkpoint<'_>>,
+    ) -> Result<String, ApiError> {
         let resp = self
             .http
             .post(self.transactions_url())
@@ -377,6 +471,9 @@ impl Relayer {
             .map_err(|e| match e {
                 SendError::Refused(m) => {
                     ApiError::RelayerUnavailable(format!("relayer request refused: {m}"))
+                }
+                SendError::Unresolved(m) => {
+                    ApiError::RelayerUnavailable(format!("relayer could not be reached: {m}"))
                 }
                 SendError::Http(ref h) if h.is_connect() => {
                     ApiError::RelayerUnavailable(format!("relayer could not be reached: {e}"))
@@ -419,18 +516,64 @@ impl Relayer {
                 )));
             }
         };
+        super::metrics::provider_event("oz", &tx_data.status);
         if FAILED_STATUSES.contains(&tx_data.status.as_str())
             && let Some(err) = tx_data.broadcast_failure()
         {
             return Err(err);
         }
-        let signed = tx_data.hash.flatten();
-        if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
-            && let Some(hash) = signed
+        let mut signed = tx_data.hash.flatten();
+        let malformed = if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
+            && let Some(hash) = signed.take()
         {
-            return Ok(hash);
+            match Self::broadcast_result(hash, claim) {
+                Ok(hash) => return Ok(hash),
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
+        // Pending OZ submissions can only be looked up after the service
+        // returns an ID. Never store a bearer token, URL or unchecked path.
+        if let Some(claim) = claim
+            && valid_lookup_id(&tx_data.id)
+        {
+            let provider = self.recovery_provider();
+            let save = claim.save(Evidence::Oz {
+                provider: provider.as_slice(),
+                id: &tx_data.id,
+            });
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(1), save).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!(
+                    named = claim.is_named(),
+                    "could not checkpoint hosted approval lookup"
+                );
+            }
         }
-        self.wait_for_broadcast(&tx_data.id, signed).await
+        if let Some(error) = malformed {
+            return Err(error);
+        }
+        self.wait_for_broadcast(&tx_data.id, signed, claim).await
+    }
+
+    pub(super) fn recovery_provider(&self) -> [u8; 32] {
+        alloy_primitives::keccak256(self.transactions_url()).0
+    }
+
+    /// Recovery only reads a matching transaction at the original provider.
+    /// In particular it never invokes the live poller's cancellation path.
+    pub(super) async fn recover_hash(&self, provider: &[u8], id: &str) -> Option<String> {
+        if provider != self.recovery_provider().as_slice() || !valid_lookup_id(id) {
+            return None;
+        }
+        let reply: OzResponse = self.get_json(self.transaction_url(id)).await.ok()?;
+        let data = reply.data.filter(|data| {
+            reply.success && data.id == id && BROADCAST_STATUSES.contains(&data.status.as_str())
+        })?;
+        crate::shared::auth_relays::tx_hash(&data.hash.flatten()?)
     }
 
     /// Polls `tx_id` until it has a hash in a broadcast status, a terminal status, or the budget
@@ -442,6 +585,7 @@ impl Relayer {
         &self,
         tx_id: &str,
         mut signed: Option<String>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let url = self.transaction_url(tx_id);
         // The checks run until the configured budget, `sleep × checks`: the
@@ -490,6 +634,8 @@ impl Relayer {
                 continue;
             };
             if FAILED_STATUSES.contains(&data.status.as_str()) {
+                Self::retire_lookup(claim, tx_id).await;
+                super::metrics::provider_event("oz", &data.status);
                 if let Some(err) = data.broadcast_failure() {
                     return Err(err);
                 }
@@ -517,12 +663,14 @@ impl Relayer {
             }
             if let Some(Some(hash)) = data.hash {
                 if BROADCAST_STATUSES.contains(&data.status.as_str()) {
-                    return Ok(hash);
+                    return Self::broadcast_result(hash, claim);
                 }
                 signed = Some(hash);
             }
         }
-        self.cancel_transaction(tx_id).await;
+        if Self::retire_lookup(claim, tx_id).await {
+            self.cancel_transaction(tx_id).await;
+        }
         Err(ApiError::RelayerTimeout(
             "The relayer took too long to respond: The limit of status checks was reached".into(),
         ))
@@ -536,6 +684,23 @@ impl Relayer {
         std::iter::successors(Some(sleep.min(Duration::from_millis(250))), move |d| {
             Some(d.saturating_mul(2).min(sleep))
         })
+    }
+
+    async fn retire_lookup(claim: Option<Checkpoint<'_>>, id: &str) -> bool {
+        let Some(claim) = claim else {
+            return true;
+        };
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(2), claim.retire_hosted(id)).await,
+            Ok(Ok(()))
+        ) {
+            return true;
+        }
+        tracing::warn!(
+            named = claim.is_named(),
+            "could not retire hosted approval lookup, leaving provider transaction untouched"
+        );
+        false
     }
 
     async fn cancel_transaction(&self, tx_id: &str) {
@@ -553,13 +718,24 @@ impl Relayer {
     }
 }
 
+fn valid_lookup_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn broadcaster_unknown() -> ApiError {
+    ApiError::RelayerUnavailable("Could not read the configured relayer's address.".into())
+}
+
+#[cfg(test)]
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap,
     reason = "test support"
 )]
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -600,7 +776,7 @@ mod tests {
             );
             let result = tokio::time::timeout(
                 Duration::from_secs(2),
-                relayer.wait_for_broadcast("tx", None),
+                relayer.wait_for_broadcast("tx", None, None),
             )
             .await
             .unwrap()
@@ -647,7 +823,7 @@ mod tests {
         );
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            relayer.wait_for_broadcast("tx", None),
+            relayer.wait_for_broadcast("tx", None, None),
         )
         .await
         .unwrap();
@@ -680,6 +856,103 @@ mod tests {
             3,
             Duration::from_millis(10),
         )
+    }
+
+    #[tokio::test]
+    async fn recovery_rejects_a_different_provider_before_contacting_it() {
+        let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move || async move {
+            tx.send(()).unwrap();
+            axum::http::StatusCode::OK
+        });
+        let (url, server) = serve(app).await;
+        let other = relayer("https://other.invalid").recovery_provider();
+        assert_eq!(relayer(&url).recover_hash(&other, "tx").await, None);
+        assert!(requests.is_empty());
+        server.abort();
+    }
+
+    fn expire_broadcaster(relayer: &Relayer) {
+        if let Some(stored) = relayer.broadcaster.lock().as_mut() {
+            stored.until = Instant::now();
+        }
+    }
+
+    /// The configured broadcaster: one shared read, reused until it expires; a
+    /// failed read later answers the last address, and with none ever read it
+    /// refuses without reading again inside the retry delay.
+    #[tokio::test]
+    async fn the_broadcaster_address_is_cached_shared_and_falls_back_to_the_last_read() {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        const BROADCASTER: &str = "0x00000000000000000000000000000000000a11ce";
+        let reads = Arc::new(AtomicUsize::new(0));
+        let failing = Arc::new(AtomicBool::new(true));
+        let (counted, fails) = (reads.clone(), failing.clone());
+        let app = axum::Router::new().route(
+            "/api/v1/relayers/rid",
+            axum::routing::get(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let fail = fails.load(Ordering::SeqCst);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if fail {
+                        return axum::http::StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    axum::Json(serde_json::json!({
+                        "data": { "address": BROADCASTER, "network_type": "evm" }
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let (url, server) = serve(app).await;
+        let relayer = relayer(&url);
+
+        let cold = relayer.broadcast_address().await;
+        assert!(matches!(cold, Err(ApiError::RelayerUnavailable(_))));
+        assert!(matches!(
+            relayer.broadcast_address().await,
+            Err(ApiError::RelayerUnavailable(_))
+        ));
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "a cold failure is not retried at once"
+        );
+
+        failing.store(false, Ordering::SeqCst);
+        expire_broadcaster(&relayer);
+        let expected: Address = BROADCASTER.parse().unwrap();
+        let concurrent =
+            futures::future::join_all((0..8).map(|_| relayer.broadcast_address())).await;
+        assert!(
+            concurrent
+                .iter()
+                .all(|a| matches!(a, Ok(a) if *a == expected))
+        );
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "concurrent callers share one read"
+        );
+        assert_eq!(relayer.broadcast_address().await.unwrap(), expected);
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "a current address is reused"
+        );
+
+        failing.store(true, Ordering::SeqCst);
+        expire_broadcaster(&relayer);
+        assert_eq!(relayer.broadcast_address().await.unwrap(), expected);
+        assert_eq!(relayer.broadcast_address().await.unwrap(), expected);
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            3,
+            "the last address covers the retry delay"
+        );
+        server.abort();
     }
 
     /// While the accounts list cannot be read, concurrent and following callers share one read
@@ -785,8 +1058,8 @@ mod tests {
     /// failed read, not a shorter list.
     #[tokio::test]
     async fn an_incomplete_relayer_list_is_a_failed_read() {
-        let full: Vec<_> = (0..ACCOUNTS_PAGE_SIZE as u8)
-            .map(|n| evm(account(n + 1)))
+        let full: Vec<_> = (1..=ACCOUNTS_PAGE_SIZE)
+            .map(|n| evm(account(u8::try_from(n).unwrap_or(u8::MAX))))
             .collect();
         for (pages, total) in [
             (vec![serde_json::json!([evm(account(1))])], Some(3)),
@@ -829,14 +1102,24 @@ mod tests {
     /// A list read once answers later callers without another read until the background pass
     /// finds it due.
     #[tokio::test]
-    async fn a_read_relayer_list_is_reused() {
+    async fn a_request_and_the_worker_share_the_first_read_and_its_deadline() {
         use std::sync::atomic::Ordering;
         let (url, server, reads) =
             listing(vec![serde_json::json!([evm(account(1))])], Some(1)).await;
         let relayer = relayer(&url);
+        let started = Instant::now();
+        let (accounts, delay) =
+            tokio::join!(biased; relayer.accounts(), relayer.refresh_accounts());
+        assert!(accounts.unwrap().contains(&account(1)));
+        let delay = delay.unwrap();
+        let expected = Duration::from_secs(3570);
+        assert!(delay <= expected && delay + started.elapsed() >= expected);
         assert!(relayer.accounts().await.unwrap().contains(&account(1)));
-        assert!(relayer.accounts().await.unwrap().contains(&account(1)));
-        relayer.refresh_accounts().await.unwrap();
+        let now = Instant::now();
+        relayer.accounts.lock().as_mut().unwrap().until = now + Duration::from_secs(90);
+        let delay = relayer.refresh_accounts().await.unwrap();
+        let expected = Duration::from_secs(60);
+        assert!(delay <= expected && delay + now.elapsed() >= expected);
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         server.abort();
     }
@@ -879,9 +1162,16 @@ mod tests {
             1,
             "a caller never waits for a read"
         );
+        relayer.accounts.lock().as_mut().unwrap().until = Instant::now() + ACCOUNTS_REFRESH_LEAD;
         assert!(relayer.refresh_accounts().await.is_err());
         assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert!(relayer.accounts().await.unwrap().contains(&account(1)));
+        down.store(false, Ordering::SeqCst);
+        let started = Instant::now();
+        let delay = relayer.refresh_accounts().await.unwrap();
+        let expected = Duration::from_secs(3570);
+        assert!(delay <= expected && delay + started.elapsed() >= expected);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
         server.abort();
     }
 

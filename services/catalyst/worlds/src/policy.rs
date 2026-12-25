@@ -53,10 +53,13 @@ use crate::comms::world_identity::{Parcel, ParcelSet, SceneId, WorldName};
 use crate::ens::EnsResolver;
 use crate::http::Outbound;
 use crate::land_authz::{self, LandAuthzState};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{Coalesce, TtlMap};
 use crate::shared::identity::{
     Address, AuthorityNotEstablished, COMMUNITY_MEMBERSHIP_SQL, PermissionDecision,
 };
+
+pub(crate) type ReconciledHolder = Result<Option<Address>, String>;
+pub(crate) type ReconciledHolders = std::collections::HashMap<String, ReconciledHolder>;
 
 // The access vocabulary `Policy` returns and reads lives in `comms::access`.
 pub use crate::comms::access::{
@@ -87,10 +90,21 @@ pub const MAX_SCENE_SIZE_BYTES: i64 = 500 * 1024 * 1024;
 /// `ENS_MAX_SIZE`'s default (36 MiB), as the old service's.
 pub const DEFAULT_ENS_MAX_SIZE_BYTES: i64 = 36 * 1024 * 1024;
 pub const DEFAULT_PERSONAL_WORLD_MAX_SIZE_BYTES: i64 = 50 * 1024 * 1024;
-/// `MAX_PARCELS`' default, as the old service's.
-pub const DEFAULT_MAX_PARCELS: u32 = 4;
+/// Default parcel allowance for a world scene, configurable with `MAX_PARCELS`.
+pub const DEFAULT_MAX_PARCELS: u32 = 90_000;
 /// How long admission waits on the name authority before deciding without it.
 pub const ADMISSION_OWNER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The name authority's own budget for one owner lookup, shorter than an
+/// admission's [`ADMISSION_OWNER_TIMEOUT`] by 100 ms: a lookup started when
+/// its admission starts times out, and its fault is filed, before that
+/// admission's deadline cancels it.
+pub const ADMISSION_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_900);
+const _: () = assert!(
+    ADMISSION_LOOKUP_BUDGET.as_millis() < ADMISSION_OWNER_TIMEOUT.as_millis(),
+    "a lookup's budget ends before its admission's deadline"
+);
+/// ENS holders one list ([`Policy::shown_owners`]) reads at a time.
+const SHOWN_ENS_READS: usize = 8;
 /// How long admission reuses an authority answer, a fault included.
 pub const ADMISSION_OWNER_MEMO: std::time::Duration = std::time::Duration::from_secs(5);
 const ADMISSION_OWNER_MAX_ENTRIES: usize = 20_000;
@@ -169,14 +183,15 @@ pub enum PersonalWorldDeny {
 
 impl PersonalWorldsPolicy {
     pub fn new(max_worlds: u64, max_size_bytes: u64, world_size_cap: i64) -> anyhow::Result<Self> {
-        if max_size_bytes == 0 || max_size_bytes > world_size_cap as u64 {
+        if max_size_bytes == 0 || max_size_bytes > world_size_cap.max(0).unsigned_abs() {
             anyhow::bail!(
                 "WORLDS_PERSONAL_WORLD_MAX_SIZE_BYTES must be between 1 and {world_size_cap}, got {max_size_bytes}"
             );
         }
         Ok(Self {
             max_worlds,
-            max_size_bytes: max_size_bytes as i64,
+            // At most the cap, an `i64`.
+            max_size_bytes: crate::shared::casts::saturating_i64(max_size_bytes),
         })
     }
 
@@ -296,17 +311,24 @@ fn store_unavailable(store: &'static str, e: &sqlx::Error) -> AuthorityNotEstabl
 /// it was read under (`None` for a source without publications).
 type MemoizedOwner = (Result<Option<Address>, String>, Option<Observation>);
 
-/// `lookup`, waited on at most `within` in a task of its own (a caller that
-/// stops waiting leaves it to finish): the answer or the fault as the
-/// admission memo keeps it, with the lookup's observation, and whether the
-/// fault is the index not being current for an authorization (a pass
-/// between walking and publishing it), which the memo does not keep.
-async fn timed_owner_lookup(
-    lookup: OwnerLookup,
-    within: std::time::Duration,
-) -> (MemoizedOwner, bool) {
+/// `lookup`, waited on at most [`ADMISSION_LOOKUP_BUDGET`] in a task of its
+/// own (a caller that stops waiting leaves it to finish): the answer or the
+/// fault as the admission memo keeps it, with the lookup's observation, and
+/// whether the fault is the index not being current for an authorization
+/// (a pass between walking and publishing it), which the memo does not keep.
+///
+/// The budget is the source's own, never a caller's time left: a caller
+/// with less time bounds the wait by its own deadline, which cancels it
+/// before it files anything. A timeout the memo keeps is then the source's
+/// over its full budget, and never one caller's short one, which would
+/// refuse the world to every caller for [`ADMISSION_OWNER_MEMO`]. The
+/// budget is shorter than an admission's deadline, so the admission that
+/// starts a lookup outlasts it and files its timeout: with equal lengths,
+/// the deadline, set first, would end first, and the timeout would be
+/// filed only when both fell in the same timer tick.
+async fn timed_owner_lookup(lookup: OwnerLookup) -> (MemoizedOwner, bool) {
     let lookup = tokio::spawn(lookup);
-    match tokio::time::timeout(within, lookup).await {
+    match tokio::time::timeout(ADMISSION_LOOKUP_BUDGET, lookup).await {
         Ok(Ok((answer, observed))) => {
             let not_current = matches!(
                 answer,
@@ -342,6 +364,12 @@ fn dcl_label(world: &WorldName) -> Option<&str> {
     world.owner_label().filter(|_| world.is_dcl_world_name())
 }
 
+/// Whether grants recorded under the owner `issuer` still apply while `holder`
+/// holds the world's name: until another wallet does.
+pub(crate) fn issued_by_holder(issuer: &str, holder: Option<&Address>) -> bool {
+    holder.is_none_or(|holder| holder.as_str() == issuer)
+}
+
 /// A NAME source's owner answer as the owner questions take it.
 fn owner_answer(
     answer: Result<crate::chain_index::names::Answer<Option<String>>, NamesError>,
@@ -368,14 +396,45 @@ fn owner_answer(
 fn names_unavailable(e: &NamesError) -> AuthorityNotEstablished {
     match e {
         NamesError::NotEstablished(_) => reader_unavailable(NAMES_NOT_CURRENT, &e.to_string()),
+        // A transient database fault is answered as the index not being
+        // current: refused, and retryable. The client gets a fixed reason;
+        // the fault itself is for the log.
+        NamesError::Transient(fault) => {
+            tracing::warn!(error = %fault, "DCL NAME read hit a transient fault; refused as retryable");
+            reader_unavailable(NAMES_NOT_CURRENT, NAMES_READ_INTERRUPTED)
+        }
+        // Not transient: refused like any undetermined owner, not retried.
+        NamesError::Ambiguous(_) => reader_unavailable(NAMES_AMBIGUOUS, &e.to_string()),
         NamesError::Failed(_) => reader_unavailable("DCL NAME source", &e.to_string()),
     }
 }
 
 /// The store a refusal names when the NAME source cannot establish an owner
-/// now (the index not current for an authorization, an ambiguous label):
-/// undetermined, and short-lived.
+/// now (the index not current for an authorization, or a transient database
+/// fault reading it): undetermined, and short-lived.
 const NAMES_NOT_CURRENT: &str = "DCL NAME source (not established)";
+
+/// The reason a refusal gives for a transient fault reading the names index.
+const NAMES_READ_INTERRUPTED: &str = "the ethereum nft index could not be read just now: NAME ownership cannot be established; retry shortly";
+
+/// The store a refusal names when two holders claim the NAME's label once
+/// lowercased: undetermined until a transfer resolves it, not by waiting.
+const NAMES_AMBIGUOUS: &str = "DCL NAME source (ambiguous label)";
+
+/// The names index's reason when `why` is its transient "cannot establish an
+/// owner now" ([`NAMES_NOT_CURRENT`]); `None` for every other refusal, an
+/// ambiguous label ([`NAMES_AMBIGUOUS`]) included. A write answers this
+/// case as the names index being unavailable, a retryable 503, not as a
+/// denial.
+pub fn names_not_current(why: &AuthorityNotEstablished) -> Option<&str> {
+    match why {
+        AuthorityNotEstablished::UndeterminedStoreUnavailable {
+            store: NAMES_NOT_CURRENT,
+            reason_for_operators,
+        } => Some(reason_for_operators),
+        _ => None,
+    }
+}
 
 fn reader_unavailable(store: &'static str, reason: &str) -> AuthorityNotEstablished {
     AuthorityNotEstablished::UndeterminedStoreUnavailable {
@@ -393,7 +452,7 @@ pub struct Policy {
     marketplace: Option<Arc<ChainIndex>>,
     /// The node's DCL NAME source ([`Policy::with_name_authority`]); `None`
     /// refuses every NAME ownership question the row itself cannot answer.
-    /// Every read here is an authorization.
+    /// Every read here is an authorization, except [`Policy::shown_owners`].
     name_authority: Option<Arc<dyn NameAuthority>>,
     /// The LAND manager document reader (`COMMS_LAND_OPERATORS_URL`), read
     /// only without an attached `land_authz` index; `None` admits no LAND
@@ -413,6 +472,16 @@ pub struct Policy {
     /// publication it was read under (a hit is served only while that
     /// publication stands and is current), single-flight.
     admission_owners: TtlMap<String, MemoizedOwner>,
+    /// `(world key, the publication its memo entry was read under)` -> the
+    /// re-read in flight once that publication no longer stands: the
+    /// admissions holding the same obsolete entry share it.
+    admission_refreshes: Coalesce<(String, Observation), MemoizedOwner>,
+    /// A publication -> whether it still stands and is current, the check in
+    /// flight: concurrent memo hits under one publication share one read.
+    /// Nothing is kept past the check, so a withdrawal is seen by the next
+    /// check; a hit that joins a check already in flight takes its answer
+    /// (at most one check's duration behind its own).
+    admission_checks: Coalesce<Observation, bool>,
     /// The DAO name deny list and `BLOCKED_WORLD_NAMES`, which
     /// [`AccessPolicy::world_admission`](crate::comms::interfaces::AccessPolicy::world_admission)
     /// applies (upstream `isWorldValid`'s `checkNameDenyList`). ONE list, with ONE memo, shared
@@ -452,6 +521,8 @@ impl Policy {
             ens: None,
             ens_max_size_bytes: DEFAULT_ENS_MAX_SIZE_BYTES,
             admission_owners: TtlMap::bounded(ADMISSION_OWNER_MEMO, ADMISSION_OWNER_MAX_ENTRIES),
+            admission_refreshes: Coalesce::new(),
+            admission_checks: Coalesce::new(),
             names: Arc::default(),
         }
     }
@@ -505,6 +576,11 @@ impl Policy {
     pub(crate) fn ownable(&self, world: &WorldName) -> bool {
         world.owner_label().is_some()
             || (world.is_ens_world() && self.ens_enabled() && crate::ens::resolvable(world.key()))
+    }
+
+    /// A replica without either source would hold the lease while skipping every name.
+    pub(crate) fn can_reconcile_owners(&self) -> bool {
+        self.ens_enabled() || self.names_reader().is_some()
     }
 
     /// Whether `world`'s owner comes from a live authority. Without one the
@@ -631,7 +707,12 @@ impl Policy {
             size = None;
         }
         Ok(WorldLimits {
-            max_parcels: parcels.map_or(self.max_parcels, |n| n as u32),
+            max_parcels: parcels.map_or(self.max_parcels, |n| {
+                u32::try_from(n).unwrap_or_else(|_| {
+                    tracing::warn!(world = %world.key(), parcels = n, "negative stored parcel limit; admitting none");
+                    0
+                })
+            }),
             max_size_bytes: size.unwrap_or_else(|| self.world_size_cap(world)),
             size_overridden: size.is_some() || world.is_ens_world(),
         })
@@ -827,6 +908,41 @@ impl Policy {
         owner_answer(names.name_owner_on(conn, label, Purpose::Authorize).await).0
     }
 
+    /// Inside the transaction on `conn` that writes a publish of `world`,
+    /// after it took the world's locks: the NAME source's publication held
+    /// until that transaction ends ([`NameAuthority::hold_publication_on`]),
+    /// then `holder` confirmed as the NAME's holder under it. The publish
+    /// was authorized before that transaction began, so a fold withdrawn or
+    /// a holder replaced since then refuses the write, and no withdrawal or
+    /// refold commits until the write has. Personal and ENS worlds, and a
+    /// source without publications (the subgraph), have nothing to hold.
+    pub async fn confirm_name_holder_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        world: &WorldName,
+        holder: &Address,
+    ) -> Result<(), AuthorityNotEstablished> {
+        if self.personal_worlds.owner_of(world).is_some() || world.is_ens_world() {
+            return Ok(());
+        }
+        let (Some(label), Some(names)) = (dcl_label(world), self.names_reader()) else {
+            return Ok(());
+        };
+        if !names.observes() {
+            return Ok(());
+        }
+        names
+            .hold_publication_on(conn)
+            .await
+            .map_err(|e| names_unavailable(&e))?;
+        match owner_answer(names.name_owner_on(conn, label, Purpose::Authorize).await).0? {
+            Some(owner) if owner == *holder => Ok(()),
+            _ => Err(AuthorityNotEstablished::RefusedLacksAuthority {
+                detail: format!("{holder} no longer holds the NAME of {world}"),
+            }),
+        }
+    }
+
     /// [`Self::live_name_owner`] as a future that owns what it needs, so a
     /// caller that stops waiting leaves it to finish and fill the memo.
     fn name_owner_lookup(&self, world: &WorldName) -> OwnerLookup {
@@ -871,7 +987,10 @@ impl Policy {
     /// validated: one read under a publication is served only while that
     /// publication stands and is current enough to authorize; otherwise the
     /// owner is read again and filed over it (a slot another caller waits on
-    /// is never dropped). The wait, the validation and any re-read share one
+    /// is never dropped). Concurrent validations of one publication share
+    /// one check, and concurrent re-reads of one world over one obsolete
+    /// entry share one read; neither keeps its answer past the read. The
+    /// wait, the validation and any re-read share one
     /// [`ADMISSION_OWNER_TIMEOUT`] deadline.
     async fn admission_owner(
         &self,
@@ -884,7 +1003,6 @@ impl Policy {
         }
         let key = world.key().to_string();
         let deadline = tokio::time::Instant::now() + ADMISSION_OWNER_TIMEOUT;
-        let left = move || deadline.saturating_duration_since(tokio::time::Instant::now());
         let answer = tokio::time::timeout_at(deadline, async {
             let lookup = self.name_owner_lookup(world);
             // A refusal for an index that is not current is not kept: the
@@ -892,7 +1010,7 @@ impl Policy {
             let entry = match self
                 .admission_owners
                 .get_or_fetch(key.clone(), || async move {
-                    match timed_owner_lookup(lookup, left()).await {
+                    match timed_owner_lookup(lookup).await {
                         (entry, false) => Ok(entry),
                         (entry, true) => Err(entry),
                     }
@@ -904,28 +1022,64 @@ impl Policy {
             let Some(observed) = entry.1 else {
                 return entry;
             };
-            let current = match self.names_reader() {
-                Some(names) => names
-                    .still_current(&observed, Purpose::Authorize)
-                    .await
-                    .unwrap_or(false),
-                None => false,
-            };
-            if current {
+            if self.publication_stands(observed).await {
                 return entry;
             }
-            let (fresh, not_current) =
-                timed_owner_lookup(self.name_owner_lookup(world), left()).await;
-            if !not_current {
-                self.admission_owners.insert(key.clone(), fresh.clone());
-            }
-            fresh
+            // A re-read joined from another admission is served only as the
+            // memo serves one: while the publication it was read under
+            // stands (a newer one may have come while it was in flight). A
+            // joined failure is read again rather than spread, as the shop's
+            // joined reads are: the leader's fault or timeout does not deny a
+            // joiner that has time of its own left. A source that fails fast
+            // is then read once per joiner too, each read bounded and its
+            // fault filed for the callers after; a lookup is never aborted,
+            // so those reads outlive callers that gave up on them. The
+            // re-read runs under its leader's deadline, which cancels it
+            // before it files anything when the leader runs out of time.
+            self.admission_refreshes
+                .run_accepting(
+                    (key.clone(), observed),
+                    || async {
+                        let (fresh, not_current) =
+                            timed_owner_lookup(self.name_owner_lookup(world)).await;
+                        if !not_current {
+                            self.admission_owners.insert(key.clone(), fresh.clone());
+                        }
+                        fresh
+                    },
+                    |(answer, read_under)| async move {
+                        match (answer, read_under) {
+                            (Err(_), _) => false,
+                            (Ok(_), Some(read_under)) => self.publication_stands(read_under).await,
+                            (Ok(_), None) => true,
+                        }
+                    },
+                )
+                .await
         })
         .await
         .unwrap_or_else(|_| (Err("owner lookup timed out".to_string()), None));
         answer
             .0
             .map_err(|e| reader_unavailable("name authority", &e))
+    }
+
+    /// Whether an answer read under `observed` may still authorize: the
+    /// publication stands and is current. Concurrent checks of one
+    /// publication share one read (a caller joining one in flight takes its
+    /// answer), and none is kept past it.
+    async fn publication_stands(&self, observed: Observation) -> bool {
+        let Some(names) = self.names_reader() else {
+            return false;
+        };
+        self.admission_checks
+            .run(observed, || async move {
+                names
+                    .still_current(&observed, Purpose::Authorize)
+                    .await
+                    .unwrap_or(false)
+            })
+            .await
     }
 
     /// Records `owner` as `world`'s holder, an answer the caller just proved,
@@ -961,13 +1115,50 @@ impl Policy {
     /// The live holders of many worlds at once for the background reconcile,
     /// batched and outside every memo: world key -> holder, or the fault.
     /// Personal worlds and names no live authority can own are left out.
-    pub(crate) async fn reconcile_owners(
-        &self,
-        worlds: &[WorldName],
-    ) -> std::collections::HashMap<String, Result<Option<Address>, String>> {
-        let mut out = std::collections::HashMap::new();
-        let mut dcl: Vec<(&WorldName, String)> = Vec::new();
-        let mut ens: Vec<String> = Vec::new();
+    pub(crate) async fn reconcile_owners(&self, worlds: &[WorldName]) -> ReconciledHolders {
+        let (ens, dcl) = self.held_by_name(worlds);
+        let mut out = ReconciledHolders::new();
+        if let (Some(resolver), false) = (self.ens.as_ref(), ens.is_empty()) {
+            let ens: Vec<String> = ens.iter().map(|w| w.key().to_string()).collect();
+            out.extend(resolver.owners_uncached(&ens).await);
+        }
+        out.extend(self.dcl_holders(&dcl, Purpose::Authorize).await);
+        out
+    }
+
+    /// [`Self::reconcile_owners`] for a list shown to someone, which grants
+    /// nothing: the DCL NAMEs in one [`Purpose::Display`] read, the ENS names
+    /// over their memo. A holder not read within [`ADMISSION_OWNER_TIMEOUT`]
+    /// is a fault.
+    pub(crate) async fn shown_owners(&self, worlds: &[WorldName]) -> ReconciledHolders {
+        use futures::StreamExt as _;
+        let (ens, dcl) = self.held_by_name(worlds);
+        let deadline = tokio::time::Instant::now() + ADMISSION_OWNER_TIMEOUT;
+        let late = |world: &WorldName| {
+            let fault = "owner lookup timed out".to_string();
+            (world.key().to_string(), Err(fault))
+        };
+        let dcl_read = tokio::time::timeout_at(deadline, self.dcl_holders(&dcl, Purpose::Display));
+        let ens_reads = futures::stream::iter(ens)
+            .map(|world| async move {
+                match tokio::time::timeout_at(deadline, self.live_name_owner(&world)).await {
+                    Ok(owner) => (world.key().to_string(), owner.map_err(|e| e.to_string())),
+                    Err(_) => late(&world),
+                }
+            })
+            .buffer_unordered(SHOWN_ENS_READS)
+            .collect::<Vec<_>>();
+        let (dcl_read, ens_read) = tokio::join!(dcl_read, ens_reads);
+        let mut out =
+            dcl_read.unwrap_or_else(|_| dcl.iter().map(|(world, _)| late(world)).collect());
+        out.extend(ens_read);
+        out
+    }
+
+    /// The `worlds` a live authority names the holder of: the ENS worlds, and
+    /// the DCL NAME worlds with their labels.
+    fn held_by_name(&self, worlds: &[WorldName]) -> (Vec<WorldName>, Vec<(WorldName, String)>) {
+        let (mut ens, mut dcl) = (Vec::new(), Vec::new());
         for world in worlds {
             if world.personal_owner().is_some()
                 || !self.ownable(world)
@@ -976,23 +1167,30 @@ impl Policy {
                 continue;
             }
             if world.is_ens_world() {
-                ens.push(world.key().to_string());
+                ens.push(world.clone());
             } else if let Some(label) = dcl_label(world) {
-                dcl.push((world, label.to_string()));
+                dcl.push((world.clone(), label.to_string()));
             }
         }
-        if let (Some(resolver), false) = (self.ens.as_ref(), ens.is_empty()) {
-            out.extend(resolver.owners_uncached(&ens).await);
-        }
+        (ens, dcl)
+    }
+
+    /// The holders of DCL NAME worlds in one read of the NAME source.
+    async fn dcl_holders(
+        &self,
+        dcl: &[(WorldName, String)],
+        purpose: Purpose,
+    ) -> ReconciledHolders {
+        let mut out = ReconciledHolders::new();
         if let (Some(names), false) = (self.names_reader(), dcl.is_empty()) {
             let labels: Vec<String> = dcl.iter().map(|(_, l)| l.clone()).collect();
-            let answer = names.name_owners(&labels, Purpose::Authorize).await;
+            let answer = names.name_owners(&labels, purpose).await;
             for (world, label) in dcl {
                 // A label the source left out (two holders) is unknown, and an
                 // unavailable source is a fault: never a confirmed absence a
                 // reconcile would revoke on.
                 let owner = match &answer {
-                    Ok(answer) => match answer.value.get(&label) {
+                    Ok(answer) => match answer.value.get(label) {
                         Some(Some(owner)) => {
                             Address::parse(owner).map(Some).map_err(|e| e.to_string())
                         }
@@ -1134,15 +1332,71 @@ impl Policy {
         }
     }
 
-    /// Whether `actor` holds `permission` world-wide (no parcel scoping).
-    pub async fn has_world_wide_permission(
+    /// Whether the grants stored for `world` still apply. They were issued
+    /// under `issuer`, the owner `worlds.owner` named when they were read,
+    /// and stand only while the name authority names that same holder: after
+    /// a NAME transfer the previous owner's grants stop at once, before any
+    /// write drops them (`core::store::drop_previous_owner_grants`). A row
+    /// without an owner has no recorded issuer and its grants stand, as do
+    /// those of a world no live authority answers for and of a name nobody
+    /// holds. `admission` reads the holder as admission does
+    /// ([`Self::admission_owner`]), else as [`Self::is_owner`] does, on
+    /// `conn` when given.
+    async fn grants_stand(
+        &self,
+        conn: Option<&mut sqlx::PgConnection>,
+        world: &WorldName,
+        issuer: Option<&str>,
+        admission: bool,
+    ) -> Result<bool, AuthorityNotEstablished> {
+        let Some(issuer) = issuer else {
+            return Ok(true);
+        };
+        if self.personal_worlds.owner_of(world).is_some()
+            || !self.ownable(world)
+            || !self.has_live_authority(world)
+        {
+            return Ok(true);
+        }
+        let holder = if admission {
+            self.admission_owner(world, None).await?
+        } else {
+            self.live_name_owner_using(conn, world).await?
+        };
+        Ok(issued_by_holder(issuer, holder.as_ref()))
+    }
+
+    /// [`Self::grants_stand`] for the grant predicates that answer a store
+    /// error only: an undetermined holder refuses the grant (their callers
+    /// asked the authority for the owner first and stopped on its fault).
+    async fn grant_stands(
+        &self,
+        conn: Option<&mut sqlx::PgConnection>,
+        world: &WorldName,
+        grant: Option<Option<String>>,
+    ) -> bool {
+        let Some(issuer) = grant else {
+            return false;
+        };
+        self.grants_stand(conn, world, issuer.as_deref(), false)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%world, %error, "world owner undetermined; grant not applied (fail-closed)");
+                false
+            })
+    }
+
+    /// The stored owner of `world` when `actor` holds `permission`
+    /// world-wide (no parcel scoping); `None` without such a grant.
+    async fn world_wide_grant(
         &self,
         world: &WorldName,
         permission: Permission,
         actor: &Address,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> Result<Option<Option<String>>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM worlds.world_permissions wp \
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
+               SELECT 1 FROM worlds.world_permissions wp \
                WHERE wp.world_name = $1 AND wp.permission = $2 AND wp.address = $3 \
                  AND NOT EXISTS (SELECT 1 FROM worlds.world_permission_parcels wpp \
                                   WHERE (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address)))",
@@ -1150,25 +1404,49 @@ impl Policy {
         .bind(world.key())
         .bind(permission.as_str())
         .bind(actor)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
     }
 
-    /// Whether `actor` belongs to a community on `world`'s allow-list
-    /// ([`COMMUNITY_MEMBERSHIP_SQL`]).
+    /// Whether `actor` holds `permission` world-wide (no parcel scoping),
+    /// granted by the world's current owner ([`Self::grants_stand`]).
+    pub async fn has_world_wide_permission(
+        &self,
+        world: &WorldName,
+        permission: Permission,
+        actor: &Address,
+    ) -> Result<bool, sqlx::Error> {
+        let grant = self.world_wide_grant(world, permission, actor).await?;
+        Ok(self.grant_stands(None, world, grant).await)
+    }
+
+    /// The stored owner of `world` when `actor` belongs to a community on
+    /// its allow-list ([`COMMUNITY_MEMBERSHIP_SQL`]); `None` otherwise.
+    async fn community_grant(
+        &self,
+        world: &WorldName,
+        actor: &Address,
+    ) -> Result<Option<Option<String>>, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
+               SELECT 1 FROM {COMMUNITY_MEMBERSHIP_SQL} AND c.id IN \
+               (SELECT community_id FROM worlds.world_access_communities WHERE world_name = $1))"
+        )))
+        .bind(world.key())
+        .bind(actor)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Whether `actor` belongs to a community on `world`'s allow-list, as
+    /// the world's current owner listed it ([`Self::grants_stand`]).
     pub async fn is_listed_community_member(
         &self,
         world: &WorldName,
         actor: &Address,
     ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {COMMUNITY_MEMBERSHIP_SQL} AND c.id IN \
-               (SELECT community_id FROM worlds.world_access_communities WHERE world_name = $1))"
-        )))
-        .bind(world.key())
-        .bind(actor)
-        .fetch_one(&self.pool)
-        .await
+        let grant = self.community_grant(world, actor).await?;
+        Ok(self.grant_stands(None, world, grant).await)
     }
 
     /// The ids among `communities` `actor` is a member of, by the same rule.
@@ -1189,7 +1467,8 @@ impl Policy {
 
     /// Whether `actor` holds `permission` covering every parcel of `required`:
     /// world-wide, or parcel-scoped over the full set (an empty set is
-    /// covered by any grant). Both sides canonical `x,y`.
+    /// covered by any grant), granted by the world's current owner
+    /// ([`Self::grants_stand`]). Both sides canonical `x,y`.
     pub async fn has_permission_covering(
         &self,
         world: &WorldName,
@@ -1210,8 +1489,8 @@ impl Policy {
         actor: &Address,
         required: &ParcelSet,
     ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS ( \
+        let grant: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
                SELECT 1 FROM worlds.world_permissions wp \
                LEFT JOIN worlds.world_permission_parcels wpp \
                  ON (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address) \
@@ -1224,8 +1503,9 @@ impl Policy {
         .bind(permission.as_str())
         .bind(actor)
         .bind(required.canonical())
-        .fetch_one(&mut *conn)
-        .await
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(self.grant_stands(Some(conn), world, grant).await)
     }
 
     /// The deployed scenes of `world` whose footprint overlaps `parcels`.
@@ -1323,7 +1603,7 @@ impl Policy {
             .fetch_one(&mut *conn)
             .await
             .map_err(|e| AuthorityNotEstablished::UndeterminedStoreUnavailable { store: "worlds.world_scenes", reason_for_operators: e.to_string() })?;
-            return match self.personal_worlds.admit(already, hosted.max(0) as u64) {
+            return match self.personal_worlds.admit(already, hosted.max(0).unsigned_abs()) {
                 Ok(()) if owner == *actor => Ok(Deploy::Owner),
                 Ok(()) => Err(AuthorityNotEstablished::RefusedLacksAuthority {
                     detail: format!("The signer {actor} is not authorized to deploy to the world {world}"),
@@ -1556,18 +1836,34 @@ impl Policy {
             AccessType::Unrestricted => Access::Allowed(AccessGrant::Unrestricted),
             AccessType::NftOwnership => Access::NotAllowed,
             AccessType::AllowList => {
+                // A list entry admits only as the current owner's. While
+                // the authority cannot answer, the stored owner's list
+                // applies, so admission stays available during an outage.
                 let listed = self
-                    .has_world_wide_permission(world, Permission::Access, actor)
+                    .world_wide_grant(world, Permission::Access, actor)
                     .await
                     .map_err(|e| store_unavailable("worlds.world_permissions", &e))?;
-                if listed {
-                    Access::Allowed(AccessGrant::AllowListed)
-                } else if self
-                    .is_listed_community_member(world, actor)
-                    .await
-                    .map_err(|e| store_unavailable("social.community_members", &e))?
-                {
-                    Access::Allowed(AccessGrant::Community)
+                let (grant, listed) = match listed {
+                    Some(issuer) => (AccessGrant::AllowListed, Some(issuer)),
+                    None => (
+                        AccessGrant::Community,
+                        self.community_grant(world, actor)
+                            .await
+                            .map_err(|e| store_unavailable("social.community_members", &e))?,
+                    ),
+                };
+                let stands = match &listed {
+                    Some(issuer) => self
+                        .grants_stand(None, world, issuer.as_deref(), true)
+                        .await
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(%world, %error, "world owner undetermined; stored owner's allow-list applied");
+                            true
+                        }),
+                    None => false,
+                };
+                if stands {
+                    Access::Allowed(grant)
                 } else {
                     Access::NotAllowed
                 }
@@ -1723,14 +2019,20 @@ impl Policy {
     }
 
     /// The deployment/streaming grantees of `world` whose grant is
-    /// world-wide or touches `parcels`, without the owner.
+    /// world-wide or touches `parcels`, without the owner. Only the current
+    /// owner's grants count ([`Self::grants_stand`], the holder read as
+    /// admission reads it): after a NAME transfer the previous owner's
+    /// grantees are not listed. While the holder is undetermined the stored
+    /// grantees are returned, as [`Self::protected_addresses`] keeps the
+    /// stored owner then.
     pub async fn world_grantees(
         &self,
         world: &WorldName,
         parcels: &ParcelSet,
     ) -> Result<BTreeSet<Address>, AuthorityNotEstablished> {
-        let grantees: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT wp.address FROM worlds.world_permissions wp \
+        let grantees: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT wp.address, w.owner FROM worlds.world_permissions wp \
+             LEFT JOIN worlds.worlds w ON w.name = wp.world_name \
              WHERE wp.world_name = $1 AND wp.permission IN ('deployment', 'streaming') \
                AND (NOT EXISTS (SELECT 1 FROM worlds.world_permission_parcels wpp \
                                  WHERE (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address)) \
@@ -1743,9 +2045,21 @@ impl Policy {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| store_unavailable("worlds.world_permissions", &e))?;
+        if let Some((_, issuer)) = grantees.first() {
+            let stand = self
+                .grants_stand(None, world, issuer.as_deref(), true)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%world, %error, "world owner undetermined; stored grantees kept");
+                    true
+                });
+            if !stand {
+                return Ok(BTreeSet::new());
+            }
+        }
         Ok(grantees
             .iter()
-            .filter_map(|a| Address::parse(a).ok())
+            .filter_map(|(a, _)| Address::parse(a).ok())
             .collect())
     }
 }
@@ -1754,6 +2068,19 @@ impl Policy {
 /// each answered by the inherent method of the same name.
 #[async_trait::async_trait]
 impl crate::comms::interfaces::AccessPolicy for Policy {
+    async fn block_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, AuthorityNotEstablished> {
+        sqlx::query_scalar(
+            "SELECT wallet FROM worlds.blocked_wallets WHERE wallet = ANY($1::text[])",
+        )
+        .bind(wallets)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| store_unavailable("worlds.blocked_wallets", &e))
+    }
+
     async fn access_type(
         &self,
         world: &WorldName,
@@ -2640,7 +2967,12 @@ mod tests {
     }
 
     /// A hanging authority is never asked for an open world, and bounds a
-    /// burst of refused admissions to one lookup and one short wait.
+    /// burst of refused admissions to one lookup and one wait: the burst
+    /// shares one authority call, waits out the lookup's budget and files
+    /// the timeout in the admission memo, and the next admission is refused
+    /// from that entry without a lookup of its own. The proofs are the
+    /// authority's call count, the memo's entry and its age, and the budget
+    /// as a lower bound, never an upper bound on a runner's speed.
     #[tokio::test]
     async fn a_hanging_authority_delays_admission_once_and_briefly() {
         use std::sync::atomic::Ordering;
@@ -2676,24 +3008,38 @@ mod tests {
         }
         let waited = started.elapsed();
         assert!(
-            waited >= ADMISSION_OWNER_TIMEOUT && waited < ADMISSION_OWNER_TIMEOUT * 2,
-            "{waited:?}"
-        );
-        let started = std::time::Instant::now();
-        assert!(
-            p.can_access(&listed, &stranger, None, None, None, now())
-                .await
-                .is_err()
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "the fault is memoized"
+            waited >= ADMISSION_LOOKUP_BUDGET,
+            "the burst waits out the timeout: {waited:?}"
         );
         assert_eq!(
             ens.requests.load(Ordering::Relaxed),
             1,
-            "one lookup in flight"
+            "the burst shares one authority call"
         );
+        let key = listed.key().to_string();
+        assert!(
+            matches!(p.admission_owners.get_fresh(&key), Some((Err(_), None))),
+            "the burst files the timeout in the admission memo"
+        );
+        // The authority's call count can't show a second lookup: the ENS
+        // resolver joins its own call, still hanging. The entry's age can: it
+        // is aged 2 s, fresh for the memo's 5 s, and a lookup by the next
+        // admission would file a new one.
+        let aged = std::time::Duration::from_secs(2);
+        p.admission_owners.backdate(&key, aged);
+        assert_eq!(
+            p.can_access(&listed, &stranger, None, None, None, now())
+                .await
+                .unwrap_err()
+                .http_status(),
+            503
+        );
+        assert!(
+            p.admission_owners.get_fresh(&key).is_some()
+                && p.admission_owners.get_within(&key, aged).is_none(),
+            "the next refusal is the memo's entry, not a lookup of its own"
+        );
+        assert_eq!(ens.requests.load(Ordering::Relaxed), 1);
     }
 
     /// An unheld name's "nobody" is memoized like a holder; a name that fails
@@ -2781,6 +3127,18 @@ mod tests {
         entered: tokio::sync::Notify,
         /// A validation that never answers.
         stall: std::sync::atomic::AtomicBool,
+        /// How many validations (`still_current`) were asked.
+        checks: std::sync::atomic::AtomicUsize,
+        /// While set, a validation waits on it before answering
+        /// (`check_entered` tells the test it got there).
+        check_pause: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
+        check_entered: tokio::sync::Notify,
+        /// While set, an owner read fails once past its pause (a source
+        /// going down mid-read).
+        fail_after_pause: std::sync::atomic::AtomicBool,
+        /// How long an owner read and a validation take, in milliseconds.
+        read_ms: std::sync::atomic::AtomicU64,
+        check_ms: std::sync::atomic::AtomicU64,
     }
 
     impl Indexed {
@@ -2820,7 +3178,7 @@ mod tests {
 
         fn holder(&self, label: &str) -> Result<Option<String>, NamesError> {
             if self.ambiguous.lock().unwrap().contains(label) {
-                return Err(NamesError::NotEstablished(format!("{label}: two holders")));
+                return Err(NamesError::Ambiguous(format!("{label}: two holders")));
             }
             Ok(self.holders.lock().unwrap().get(label).cloned())
         }
@@ -2867,10 +3225,18 @@ mod tests {
                 value: self.holder(label)?,
                 observation: Some(observation),
             };
+            let took = self.read_ms.load(std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(took)).await;
             let pause = self.pause.lock().unwrap().clone();
             if let Some(pause) = pause {
                 self.entered.notify_one();
                 pause.notified().await;
+            }
+            if self
+                .fail_after_pause
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(NamesError::Failed("the test source went down".into()));
             }
             Ok(answer)
         }
@@ -2895,8 +3261,16 @@ mod tests {
 
         async fn still_current(&self, o: &Observation, _: Purpose) -> Result<bool, NamesError> {
             use std::sync::atomic::Ordering::SeqCst;
+            self.checks.fetch_add(1, SeqCst);
             if self.stall.load(SeqCst) {
                 std::future::pending::<()>().await;
+            }
+            let took = self.check_ms.load(SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(took)).await;
+            let pause = self.check_pause.lock().unwrap().clone();
+            if let Some(pause) = pause {
+                self.check_entered.notify_one();
+                pause.notified().await;
             }
             Ok(!self.held.load(SeqCst) && o.folded_block == self.block.load(SeqCst))
         }
@@ -2915,6 +3289,20 @@ mod tests {
         let p = Policy::new(pool, PersonalWorldsPolicy::disabled(), None)
             .with_name_authority(Some(indexed.clone() as Arc<dyn NameAuthority>));
         (p, indexed)
+    }
+
+    #[tokio::test]
+    async fn owner_reconciliation_requires_at_least_one_authority() {
+        let (policy, _) = indexed_policy();
+        assert!(policy.can_reconcile_owners());
+        let neither = policy.with_name_authority(None);
+        assert!(!neither.can_reconcile_owners());
+        let (resolver, _ens) = crate::ens::test_support::resolver().await;
+        assert!(
+            neither
+                .with_ens(Some(resolver), 1024)
+                .can_reconcile_owners()
+        );
     }
 
     /// The admission memo serves an indexed holder only under the
@@ -3032,6 +3420,149 @@ mod tests {
         assert_eq!(leader.await.unwrap().unwrap(), Some(b));
     }
 
+    /// A failed re-read is not spread to the admissions that joined it: the
+    /// source goes down during the re-read, its own caller gets the fault,
+    /// and a joiner reads again and is answered the new holder.
+    #[tokio::test]
+    async fn a_joined_refresh_failure_is_read_again() {
+        use crate::comms::interfaces::AccessPolicy;
+        let (p, indexed) = indexed_policy();
+        let p = Arc::new(p);
+        let (world, a, b) = (world_name(), wallet(), wallet());
+        let label = world.owner_label().unwrap().to_string();
+        indexed.publish(&label, Some(&a));
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(a));
+        indexed.publish(&label, Some(&b));
+        let pause = Arc::new(tokio::sync::Notify::new());
+        *indexed.pause.lock().unwrap() = Some(pause.clone());
+        indexed
+            .fail_after_pause
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let leader = tokio::spawn({
+            let (p, world) = (p.clone(), world.clone());
+            async move { p.world_owner(&world).await }
+        });
+        indexed.entered.notified().await;
+        let follower = tokio::spawn({
+            let (p, world) = (p.clone(), world.clone());
+            async move { p.world_owner(&world).await }
+        });
+        p.admission_refreshes.until(|c| c.joins() >= 1).await;
+        *indexed.pause.lock().unwrap() = None;
+        pause.notify_waiters();
+        assert!(leader.await.unwrap().is_err(), "the re-read's own caller");
+        assert_eq!(follower.await.unwrap().unwrap(), Some(b));
+    }
+
+    /// After a publication, the admissions that hold the world's obsolete
+    /// entry share one re-read (#2219): with the re-read held in flight,
+    /// eight concurrent admissions ask the source once, and every one of
+    /// them is answered the new holder, which the memo then serves.
+    #[tokio::test]
+    async fn admissions_after_a_publication_share_one_refresh() {
+        use crate::comms::interfaces::AccessPolicy;
+        let (p, indexed) = indexed_policy();
+        let p = Arc::new(p);
+        let (world, a, b) = (world_name(), wallet(), wallet());
+        let label = world.owner_label().unwrap().to_string();
+        indexed.publish(&label, Some(&a));
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(a));
+        indexed.publish(&label, Some(&b));
+        let asked = || indexed.asked.lock().unwrap().len();
+        let before = asked();
+        let pause = Arc::new(tokio::sync::Notify::new());
+        *indexed.pause.lock().unwrap() = Some(pause.clone());
+        let admissions: Vec<_> = (0..8)
+            .map(|_| {
+                let (p, world) = (p.clone(), world.clone());
+                tokio::spawn(async move { p.world_owner(&world).await })
+            })
+            .collect();
+        indexed.entered.notified().await;
+        p.admission_refreshes.until(|c| c.joins() >= 7).await;
+        *indexed.pause.lock().unwrap() = None;
+        pause.notify_waiters();
+        for admission in admissions {
+            assert_eq!(admission.await.unwrap().unwrap(), Some(b.clone()));
+        }
+        assert_eq!(p.admission_refreshes.joins(), 7);
+        assert_eq!(asked() - before, 1, "one re-read for every admission");
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(b));
+        assert_eq!(asked() - before, 1, "the memo serves the re-read");
+    }
+
+    /// A re-read joined from another admission is served only while the
+    /// publication it was read under stands: the re-read reads B under the
+    /// second publication and is held there, a third publishes C, and an
+    /// admission that joined the re-read meanwhile reads again and is
+    /// answered C. The re-read's own caller is answered B, as before.
+    #[tokio::test]
+    async fn a_joined_refresh_is_validated_before_it_is_served() {
+        use crate::comms::interfaces::AccessPolicy;
+        let (p, indexed) = indexed_policy();
+        let p = Arc::new(p);
+        let (world, a, b, c) = (world_name(), wallet(), wallet(), wallet());
+        let label = world.owner_label().unwrap().to_string();
+        indexed.publish(&label, Some(&a));
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(a));
+        indexed.publish(&label, Some(&b));
+        let pause = Arc::new(tokio::sync::Notify::new());
+        *indexed.pause.lock().unwrap() = Some(pause.clone());
+        let leader = tokio::spawn({
+            let (p, world) = (p.clone(), world.clone());
+            async move { p.world_owner(&world).await }
+        });
+        indexed.entered.notified().await;
+        indexed.publish(&label, Some(&c));
+        let follower = tokio::spawn({
+            let (p, world) = (p.clone(), world.clone());
+            async move { p.world_owner(&world).await }
+        });
+        p.admission_refreshes.until(|c| c.joins() >= 1).await;
+        *indexed.pause.lock().unwrap() = None;
+        pause.notify_waiters();
+        assert_eq!(leader.await.unwrap().unwrap(), Some(b));
+        assert_eq!(follower.await.unwrap().unwrap(), Some(c.clone()));
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(c));
+    }
+
+    /// Concurrent memo hits under one publication share one validation, and
+    /// none outlives it: a hit after it validates again.
+    #[tokio::test]
+    async fn hits_under_one_publication_share_one_validation() {
+        use crate::comms::interfaces::AccessPolicy;
+        use std::sync::atomic::Ordering::SeqCst;
+        let (p, indexed) = indexed_policy();
+        let p = Arc::new(p);
+        let (world, a) = (world_name(), wallet());
+        indexed.publish(world.owner_label().unwrap(), Some(&a));
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(a.clone()));
+        let checks = indexed.checks.load(SeqCst);
+        let pause = Arc::new(tokio::sync::Notify::new());
+        *indexed.check_pause.lock().unwrap() = Some(pause.clone());
+        let hits: Vec<_> = (0..8)
+            .map(|_| {
+                let (p, world) = (p.clone(), world.clone());
+                tokio::spawn(async move { p.world_owner(&world).await })
+            })
+            .collect();
+        indexed.check_entered.notified().await;
+        p.admission_checks.until(|c| c.joins() >= 7).await;
+        *indexed.check_pause.lock().unwrap() = None;
+        pause.notify_waiters();
+        for hit in hits {
+            assert_eq!(hit.await.unwrap().unwrap(), Some(a.clone()));
+        }
+        assert_eq!(p.admission_checks.joins(), 7);
+        assert_eq!(indexed.checks.load(SeqCst) - checks, 1);
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(a));
+        assert_eq!(
+            indexed.checks.load(SeqCst) - checks,
+            2,
+            "nothing is kept past the check"
+        );
+    }
+
     /// The validation of a warm hit is under the admission deadline: a
     /// source whose validation never answers is a fault within
     /// [`ADMISSION_OWNER_TIMEOUT`], never a hang.
@@ -3048,6 +3579,74 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert!(p.world_owner(&world).await.is_err());
         assert!(started.elapsed() <= ADMISSION_OWNER_TIMEOUT);
+    }
+
+    /// A caller that takes over a cold fill files no timeout of its own
+    /// either: the first caller is cancelled while it holds the world's
+    /// empty slot, before its lookup's budget ends, the caller waiting on it
+    /// takes the fill over with 200 ms of its deadline left, and the source
+    /// answers in 300 ms. That caller is refused, and the next admission
+    /// reads the holder at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_taking_over_a_fill_does_not_file_its_timeout() {
+        use crate::comms::interfaces::AccessPolicy;
+        use std::sync::atomic::Ordering::SeqCst;
+        let (p, indexed) = indexed_policy();
+        let (world, a) = (world_name(), wallet());
+        indexed.publish(world.owner_label().unwrap(), Some(&a));
+        let pause = Arc::new(tokio::sync::Notify::new());
+        *indexed.pause.lock().unwrap() = Some(pause.clone());
+        let waiting = tokio::sync::Notify::new();
+        let cancel_the_first = async {
+            indexed.entered.notified().await;
+            waiting.notify_one();
+            tokio::time::sleep(ADMISSION_OWNER_TIMEOUT - std::time::Duration::from_millis(200))
+                .await;
+            indexed.read_ms.store(300, SeqCst);
+            *indexed.pause.lock().unwrap() = None;
+        };
+        let first = async {
+            tokio::select! {
+                answer = p.world_owner(&world) => panic!("the first caller answered: {answer:?}"),
+                () = cancel_the_first => {}
+            }
+        };
+        let taking_over = async {
+            waiting.notified().await;
+            p.world_owner(&world).await
+        };
+        let ((), taking_over) = tokio::join!(first, taking_over);
+        // The first caller's lookup, left to finish on its own.
+        pause.notify_waiters();
+        assert!(taking_over.is_err(), "out of time");
+        indexed.read_ms.store(0, SeqCst);
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(a));
+    }
+
+    /// A re-read whose caller runs out of time files nothing: the validation
+    /// takes all but 100 ms of the admission deadline, the source answers
+    /// the re-read in 200 ms, and that caller is refused. Its timeout is not
+    /// filed over the world's entry, so the next admission reads again and
+    /// is answered the new holder at once rather than refused for
+    /// [`ADMISSION_OWNER_MEMO`].
+    #[tokio::test(start_paused = true)]
+    async fn a_short_caller_does_not_file_its_timeout() {
+        use crate::comms::interfaces::AccessPolicy;
+        use std::sync::atomic::Ordering::SeqCst;
+        let (p, indexed) = indexed_policy();
+        let (world, a, b) = (world_name(), wallet(), wallet());
+        let label = world.owner_label().unwrap().to_string();
+        indexed.publish(&label, Some(&a));
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(a));
+        indexed.publish(&label, Some(&b));
+        let validation = ADMISSION_OWNER_TIMEOUT - std::time::Duration::from_millis(100);
+        let validation = u64::try_from(validation.as_millis()).unwrap();
+        indexed.check_ms.store(validation, SeqCst);
+        indexed.read_ms.store(200, SeqCst);
+        assert!(p.world_owner(&world).await.is_err(), "out of time");
+        indexed.check_ms.store(0, SeqCst);
+        indexed.read_ms.store(0, SeqCst);
+        assert_eq!(p.world_owner(&world).await.unwrap(), Some(b));
     }
 
     /// The reconcile revokes on a confirmed absence only: a label with two
@@ -3069,6 +3668,28 @@ mod tests {
         indexed.hold();
         let owners = p.reconcile_owners(&worlds).await;
         assert_eq!(owners.len(), 3);
+        assert!(owners.values().all(Result::is_err), "{owners:?}");
+    }
+
+    /// ENS reads that hang end together at the list's one deadline, however
+    /// many there are, and the DCL NAMEs are answered beside them.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_of_holders_does_not_wait_for_a_hung_ens_endpoint() {
+        let (p, indexed) = indexed_policy();
+        let (resolver, ens) = crate::ens::test_support::resolver().await;
+        ens.hang.store(true, std::sync::atomic::Ordering::Relaxed);
+        let p = p.with_ens(Some(resolver), 1024);
+        let (dcl, holder) = (world_name(), wallet());
+        indexed.publish(dcl.label(), Some(&holder));
+        let mut worlds: Vec<WorldName> = (0..3 * SHOWN_ENS_READS)
+            .map(|i| WorldName::parse(&format!("hung{i}.eth")).unwrap())
+            .collect();
+        worlds.push(dcl.clone());
+        let started = tokio::time::Instant::now();
+        let mut owners = p.shown_owners(&worlds).await;
+        assert!(started.elapsed() <= ADMISSION_OWNER_TIMEOUT);
+        assert_eq!(owners.remove(dcl.key()), Some(Ok(Some(holder))));
+        assert_eq!(owners.len(), 3 * SHOWN_ENS_READS);
         assert!(owners.values().all(Result::is_err), "{owners:?}");
     }
 

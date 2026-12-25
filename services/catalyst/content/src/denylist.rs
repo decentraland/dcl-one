@@ -6,11 +6,11 @@
 //! [`super::Denylist`] is its projection: loaded at boot
 //! ([`ContentState::load_denylist`]), replaced after every console edit
 //! (in the edit's transaction's wake, [`add`]/[`remove`]) and by the
-//! `content-denylist-reload` job every [`RELOAD_INTERVAL`] (the freshness
+//! `content-denylist-reload` observer on a wake and every [`RELOAD_INTERVAL`] (the freshness
 //! budget for an edit made outside this process, `psql` or a second node on
-//! the same database). The read routes consult the projection exactly as
-//! the old node consulted its set: `/contents/{hash}` answers 404 for a
-//! listed hash, the active-entity reads drop a listed entity id,
+//! the same database). Public metadata reads consult the projection;
+//! blob reads and redirects use the shared SQL authority. The active-entity
+//! reads drop a listed entity id,
 //! `/pointer-changes` drops its deltas. A local deploy is refused when its
 //! entity id, a content hash it declares or one of its pointers is listed
 //! ([`refusal`]). The old content server's denylist file is imported into
@@ -25,14 +25,21 @@
 //! The remote lists (`DENYLIST_URLS`; on a mirror Decentraland's moderation
 //! list, the asset-bundle-registry's `GET /denylist`, the upstream catalyst's
 //! default) feed the same projection, so every read above hides their ids
-//! too. They are fetched at boot and by the `content-denylist-remote` job
-//! every [`REMOTE_RELOAD_INTERVAL`] ([`reload_remote`]), as the upstream
-//! catalyst does (`decentraland/catalyst:src/components.ts:134-137`), and
-//! held in memory only: they are not the operator's, so they never reach
-//! `content.denylist` or the console. A fetch that fails, answers anything
-//! but an array or names more than [`MAX_ENTRIES`] ids keeps that URL's last
-//! good list, and never touches the operator's half; an empty array is a
-//! good list and lifts every id the URL named.
+//! too. One process of the node fetches them: the leased
+//! `content-denylist-remote` job, as it takes the lease and every
+//! [`REMOTE_RELOAD_INTERVAL`] after (the upstream catalyst's cadence,
+//! `decentraland/catalyst:src/components.ts:134-137`), and stores each in
+//! `content.denylist_remote` under the SHA-256 of its URL, never the URL
+//! itself, whose query may carry a credential. Every process loads the stored
+//! lists at boot and on revision changes, checked every [`REMOTE_STORED_RELOAD_INTERVAL`]
+//! (`content-denylist-remote-reload`), so the node asks each URL once per
+//! interval whatever its process count. A process that starts before a URL
+//! has a stored list fetches it once for itself. They are not the
+//! operator's, so they never reach `content.denylist` or the console. A
+//! fetch that fails, answers anything but an array or names more than
+//! [`MAX_ENTRIES`] ids keeps that URL's last good list, stored and held, and
+//! never touches the operator's half; an empty array is a good list and
+//! lifts every id the URL named.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,10 +51,10 @@ use sqlx::PgExecutor;
 use super::ContentState;
 use super::entity::{Entity, is_ipfs_v1, is_ipfs_v2};
 use crate::http::Outbound;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::{Jobs, PeriodicCfg, PeriodicGroup};
 
 /// How long an edit made outside this process can take to reach the reads.
-pub const RELOAD_INTERVAL: Duration = Duration::from_secs(60);
+pub const RELOAD_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The load's bound, and a remote list's. The list is curated by hand
 /// (expected hundreds of rows); a table or remote list past this is a
@@ -56,6 +63,10 @@ pub const MAX_ENTRIES: i64 = 100_000;
 
 /// The remote lists' cadence (the upstream catalyst's `denylistReloadJob`).
 pub const REMOTE_RELOAD_INTERVAL: Duration = Duration::from_secs(120);
+
+/// How often every process checks the stored remote revision: what a process
+/// that does not hold the fetch's lease lags a new list by.
+pub const REMOTE_STORED_RELOAD_INTERVAL: Duration = crate::jobs::shared_cache::RECOVERY;
 
 /// One remote fetch's bound, the boot fetch's included.
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -74,7 +85,7 @@ pub async fn load<'e, E: PgExecutor<'e>>(executor: E) -> sqlx::Result<Vec<String
             .bind(MAX_ENTRIES + 1)
             .fetch_all(executor)
             .await?;
-    if ids.len() as i64 > MAX_ENTRIES {
+    if crate::shared::casts::len_i64(ids.len()) > MAX_ENTRIES {
         return Err(sqlx::Error::Protocol(format!(
             "content.denylist holds more than {MAX_ENTRIES} rows; refusing to project it"
         )));
@@ -100,7 +111,7 @@ pub async fn rows<'e, E: PgExecutor<'e>>(executor: E) -> sqlx::Result<Vec<Row>> 
     .bind(MAX_ENTRIES + 1)
     .fetch_all(executor)
     .await?;
-    if rows.len() as i64 > MAX_ENTRIES {
+    if crate::shared::casts::len_i64(rows.len()) > MAX_ENTRIES {
         return Err(sqlx::Error::Protocol(format!(
             "content.denylist holds more than {MAX_ENTRIES} rows; refusing to serve it"
         )));
@@ -327,7 +338,7 @@ async fn import(
     .bind(&file.ids)
     .fetch_one(&mut *tx)
     .await?;
-    let after = rows + file.ids.len() as i64 - present;
+    let after = rows + crate::shared::casts::len_i64(file.ids.len()) - present;
     anyhow::ensure!(
         after <= max,
         "the import would list {after} ids, more than {max}; nothing was imported"
@@ -351,6 +362,9 @@ async fn import(
         .collect();
     catalyst_shared::audit::record_all(&mut *tx, &entries).await?;
     tx.commit().await?;
+    if !added.is_empty() {
+        crate::jobs::notify(pool, "content-denylist-reload").await;
+    }
     Ok(FileImport {
         lines: file.lines,
         blank: file.blank,
@@ -532,7 +546,7 @@ pub fn parse_remote(body: &[u8]) -> anyhow::Result<Vec<String>> {
         })
         .collect();
     anyhow::ensure!(
-        ids.len() as i64 <= MAX_ENTRIES,
+        crate::shared::casts::len_i64(ids.len()) <= MAX_ENTRIES,
         "the denylist names {} ids, more than {MAX_ENTRIES}",
         ids.len()
     );
@@ -549,6 +563,14 @@ pub async fn reload_remote(
     client: &Outbound,
     url: &str,
 ) -> anyhow::Result<usize> {
+    let ids = fetch_remote(client, url).await?;
+    let n = ids.len();
+    denylist.set_remote(url, ids);
+    Ok(n)
+}
+
+/// One remote list's ids, or why the fetch is no good list.
+async fn fetch_remote(client: &Outbound, url: &str) -> anyhow::Result<Vec<String>> {
     let shown = shown(url);
     let resp = client
         .get(url)
@@ -562,10 +584,81 @@ pub async fn reload_remote(
     let body = crate::http::read_body_capped(resp, REMOTE_BODY_CAP)
         .await
         .with_context(|| format!("{shown}: reading the body"))?;
-    let ids = parse_remote(&body).with_context(|| shown.clone())?;
-    let n = ids.len();
-    denylist.set_remote(url, ids);
-    Ok(n)
+    parse_remote(&body).with_context(|| shown.clone())
+}
+
+/// A remote list's name in `content.denylist_remote`: the SHA-256 of its
+/// URL. The URL itself is never stored; its query may carry a credential.
+fn remote_source(url: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(url.as_bytes()))
+}
+
+/// Replaces the stored list of `url` with `ids` and stamps its fetch, in one
+/// transaction that commits only while `fence` is the lease's latest claim.
+/// Rows the new list keeps are not rewritten.
+pub async fn store_remote(
+    pool: &sqlx::PgPool,
+    url: &str,
+    ids: &[String],
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<bool> {
+    let source = remote_source(url);
+    let mut tx = pool.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO content.denylist_remote_source (source, fetched_at) \
+         VALUES ($1, timezone('UTC', now())) \
+         ON CONFLICT (source) DO NOTHING",
+    )
+    .bind(&source)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        sqlx::query("UPDATE content.denylist_remote_source SET fetched_at = timezone('UTC', now()) WHERE source = $1")
+            .bind(&source).execute(&mut *tx).await?;
+    }
+    // Let PostgreSQL plan with the current array. A generic plan can
+    // scan the entire incoming list for every retained ID.
+    let removed =
+        sqlx::query("DELETE FROM content.denylist_remote WHERE source = $1 AND id <> ALL($2)")
+            .persistent(false)
+            .bind(&source)
+            .bind(ids)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    let added = sqlx::query(
+        "INSERT INTO content.denylist_remote (source, id) \
+         SELECT $1, id FROM unnest($2::text[]) AS listed(id) \
+         ON CONFLICT (source, id) DO NOTHING",
+    )
+    .bind(&source)
+    .bind(ids)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    crate::jobs::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(inserted + removed + added > 0)
+}
+
+/// Deletes the stored lists of URLs that are not in `urls` any more, under
+/// the same fence.
+async fn forget_remote(
+    pool: &sqlx::PgPool,
+    urls: &[String],
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<bool> {
+    let sources: Vec<String> = urls.iter().map(|url| remote_source(url)).collect();
+    let mut tx = pool.begin().await?;
+    let removed = sqlx::query("DELETE FROM content.denylist_remote_source WHERE source <> ALL($1)")
+        .bind(&sources)
+        .execute(&mut *tx)
+        .await?;
+    crate::jobs::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(removed.rows_affected() > 0)
 }
 
 impl ContentState {
@@ -585,30 +678,147 @@ impl ContentState {
         (self.denylist.remote_len(), errors)
     }
 
-    /// The remote lists' job, every [`REMOTE_RELOAD_INTERVAL`] after the
-    /// boot fetch; nothing without URLs. Each process fetches for itself,
-    /// as each upstream catalyst does.
-    pub fn spawn_remote_denylist(
+    /// Loads the stored lists of `urls` into the projection, each whole in
+    /// place of what the process held for that URL: the ids now held across
+    /// the remote lists, and the URLs that have no stored list yet (the
+    /// projection keeps what it held for those).
+    pub async fn load_remote_denylist(
+        &self,
+        urls: &[String],
+    ) -> sqlx::Result<(usize, Vec<String>)> {
+        let sources: Vec<String> = urls.iter().map(|url| remote_source(url)).collect();
+        let stored: Vec<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT s.source, \
+                    COALESCE(array_agg(r.id) FILTER (WHERE r.id IS NOT NULL), '{}') \
+             FROM content.denylist_remote_source s \
+             LEFT JOIN content.denylist_remote r USING (source) \
+             WHERE s.source = ANY($1) \
+             GROUP BY s.source",
+        )
+        .bind(&sources)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut stored: std::collections::HashMap<String, Vec<String>> =
+            stored.into_iter().collect();
+        let mut missing = Vec::new();
+        for (url, source) in urls.iter().zip(&sources) {
+            match stored.remove(source) {
+                Some(ids) => self.denylist.set_remote(url, ids),
+                None => missing.push(url.clone()),
+            }
+        }
+        Ok((self.denylist.remote_len(), missing))
+    }
+
+    /// One pass of the node's fetch: each URL fetched, stored under `fence`
+    /// and installed here, then the stored lists of URLs no longer
+    /// configured dropped. The ids now held and the errors of the URLs that
+    /// failed; a URL that failed keeps its stored and its held list.
+    pub async fn refresh_remote_denylist(
+        &self,
+        client: &Outbound,
+        urls: &[String],
+        fence: Option<&crate::jobs::Fence>,
+    ) -> (usize, Vec<String>) {
+        let mut changed = false;
+        let mut errors = Vec::new();
+        for url in urls {
+            let refreshed = async {
+                let ids = fetch_remote(client, url).await?;
+                changed |= store_remote(&self.pool, url, &ids, fence)
+                    .await
+                    .with_context(|| format!("{}: storing the list", shown(url)))?;
+                self.denylist.set_remote(url, ids);
+                anyhow::Ok(())
+            };
+            if let Err(err) = refreshed.await {
+                errors.push(format!("{err:#}"));
+            }
+        }
+        match forget_remote(&self.pool, urls, fence).await {
+            Ok(removed) => changed |= removed,
+            Err(err) => errors.push(format!("dropping the lists of removed URLs: {err:#}")),
+        }
+        if changed {
+            crate::jobs::hint(&self.pool, "content-denylist-remote-reload");
+        }
+        (self.denylist.remote_len(), errors)
+    }
+
+    /// Every process with configured URLs follows the stored revision.
+    pub(super) fn watch_remote_denylist(
         self: &Arc<Self>,
         jobs: &Jobs,
+        stored: Vec<String>,
+        reload: Duration,
+    ) {
+        let state = self.clone();
+        // Read the revision before the data. A concurrent commit may cause
+        // an extra reload, but can never tag old rows with a newer revision.
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let installed = Arc::new(AtomicI64::new(-1));
+        jobs.watch_cache_with_progress(
+            &self.pool,
+            "content-denylist-remote-reload",
+            crate::shared::cache::CONTENT_REMOTE_DENYLIST_REVISION,
+            reload,
+            move |seen: Option<i64>| {
+                let (state, urls, installed) = (state.clone(), stored.clone(), installed.clone());
+                async move {
+                    crate::jobs::shared_cache::refresh_if_changed(seen, &installed, async {
+                        let revision = tokio::time::timeout(
+                            RELOAD_INTERVAL,
+                            crate::shared::cache::projection_revision(
+                                &state.pool,
+                                "content-denylist-remote",
+                            ),
+                        )
+                        .await??;
+                        if revision != installed.load(Ordering::Acquire) {
+                            // A list can contain 100k entries per configured source.
+                            tokio::time::timeout(
+                                Duration::from_secs(60),
+                                state.load_remote_denylist(&urls),
+                            )
+                            .await??;
+                            installed.store(revision, Ordering::Release);
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                    Ok(Some(format!(
+                        "{} remote ids at revision {}",
+                        state.denylist.remote_len(),
+                        installed.load(Ordering::Acquire)
+                    )))
+                }
+            },
+        );
+    }
+
+    /// Only the lease holder fetches and stores the configured lists.
+    pub(super) fn register_remote_denylist(
+        self: &Arc<Self>,
+        group: &mut PeriodicGroup<'_>,
         client: Outbound,
         urls: Vec<String>,
+        fetch: Duration,
     ) {
-        if urls.is_empty() {
-            return;
-        }
         let state = self.clone();
-        jobs.spawn_periodic(
+        group.register(
             "content-denylist-remote",
-            PeriodicCfg::every(REMOTE_RELOAD_INTERVAL).after_first_interval(),
+            PeriodicCfg::every(fetch),
             move |ctx| {
                 let (state, client, urls) = (state.clone(), client.clone(), urls.clone());
                 async move {
-                    let (n, errors) = state.reload_remote_denylist(&client, &urls).await;
+                    let (n, errors) = state
+                        .refresh_remote_denylist(&client, &urls, ctx.fence())
+                        .await;
                     for err in &errors {
                         tracing::warn!(error = %err, "remote denylist fetch failed; keeping its last list");
                         ctx.error(err.clone());
                     }
+                    anyhow::ensure!(errors.is_empty(), "remote denylist refresh failed: {}", errors.join(", "));
                     ctx.progress(format!("{n} remote ids"));
                     Ok(())
                 }
@@ -618,9 +828,18 @@ impl ContentState {
 
     /// Replaces the operator half of the projection with the table.
     pub async fn load_denylist(&self) -> sqlx::Result<usize> {
+        let mut installed = self.denylist.operator_reload.lock().await;
+        let revision =
+            crate::shared::cache::projection_revision(&self.pool, "content-denylist").await?;
+        if let Some((seen, count)) = *installed
+            && seen == revision
+        {
+            return Ok(count);
+        }
         let ids = load(&self.pool).await?;
         let n = ids.len();
         self.denylist.set_operator(ids);
+        *installed = Some((revision, n));
         Ok(n)
     }
 
@@ -628,23 +847,33 @@ impl ContentState {
     /// freshness budget). A failed pass keeps the previous projection.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
-        jobs.spawn_periodic(
+        jobs.watch_cache_with_progress(
+            &self.pool,
             "content-denylist-reload",
-            PeriodicCfg::every(RELOAD_INTERVAL)
-                .after_first_interval()
-                .with_error_backoff(Duration::from_secs(600)),
-            move |ctx| {
+            crate::shared::cache::CONTENT_DENYLIST_REVISION,
+            RELOAD_INTERVAL,
+            move |seen: Option<i64>| {
                 let state = state.clone();
                 async move {
-                    let n = state.load_denylist().await?;
-                    ctx.progress(format!("{n} operator ids"));
-                    Ok(())
+                    tokio::time::timeout(RELOAD_INTERVAL, async {
+                        let installed = *state.denylist.operator_reload.lock().await;
+                        let n = match installed {
+                            Some((revision, count)) if seen == Some(revision) => count,
+                            _ => state.load_denylist().await?,
+                        };
+                        Ok(Some(format!("{n} operator ids")))
+                    })
+                    .await?
                 }
             },
         );
     }
 }
 
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,6 +1134,515 @@ mod tests {
         let guarded = Outbound::new(crate::http::HttpClientCfg::default()).unwrap();
         assert!(reload_remote(&denylist, &guarded, &url).await.is_err());
         assert!(denylist.contains("bafyonly") && denylist.contains("bafyoperator"));
+    }
+
+    /// A stub list that counts its requests.
+    async fn counted_list(
+        answer: Arc<parking_lot::Mutex<(u16, String)>>,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::http::StatusCode;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = requests.clone();
+        let app = axum::Router::new().route(
+            "/denylist",
+            axum::routing::get(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let answer = answer.clone();
+                async move {
+                    let (status, body) = answer.lock().clone();
+                    (StatusCode::from_u16(status).unwrap(), body)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // A query, as a list that needs a credential carries one.
+        (format!("http://{addr}/denylist?key=example"), requests)
+    }
+
+    /// Two processes over a database of their own (the pass drops every
+    /// stored list its URLs do not name, so it shares no table with another
+    /// test).
+    async fn two_nodes(tag: &str) -> Option<(sqlx::PgPool, [crate::tests::support::TestNode; 2])> {
+        use crate::tests::support::TestNode;
+        let pool = crate::db::scratch::isolated_pool(8).await?;
+        let node = |n: u8| {
+            TestNode::with_pool_settings(
+                // Each its own storage directory.
+                Box::leak(format!("{tag}-{n}").into_boxed_str()),
+                pool.clone(),
+                crate::Settings::for_tests(),
+            )
+        };
+        let nodes = [node(0).await, node(1).await];
+        Some((pool, nodes))
+    }
+
+    #[tokio::test]
+    async fn remote_revision_tracks_membership_and_ids_but_ignores_restamps() {
+        require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(3).await);
+        let url = "https://example.org/list";
+        let revision =
+            || crate::shared::cache::projection_revision(&pool, "content-denylist-remote");
+        assert!(store_remote(&pool, url, &[], None).await.unwrap());
+        let empty = revision().await.unwrap();
+        assert!(empty > 0);
+        assert!(
+            store_remote(&pool, url, &["one".into()], None)
+                .await
+                .unwrap()
+        );
+        let populated = revision().await.unwrap();
+        assert!(populated > empty);
+        assert!(
+            !store_remote(&pool, url, &["one".into()], None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(revision().await.unwrap(), populated);
+        sqlx::query("UPDATE content.denylist_remote SET id='two'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let edited = revision().await.unwrap();
+        assert!(edited > populated);
+        assert!(store_remote(&pool, url, &[], None).await.unwrap());
+        assert!(revision().await.unwrap() > edited);
+        let cleared = revision().await.unwrap();
+        sqlx::query("DELETE FROM content.denylist_remote_source")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let deleted = revision().await.unwrap();
+        assert!(deleted > cleared, "removing an empty source is a change");
+        store_remote(&pool, url, &["one".into()], None)
+            .await
+            .unwrap();
+        let before = revision().await.unwrap();
+        sqlx::query("TRUNCATE content.denylist_remote")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(revision().await.unwrap() > before);
+        let before = revision().await.unwrap();
+        sqlx::query("TRUNCATE content.denylist_remote_source, content.denylist_remote")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(revision().await.unwrap() > before);
+    }
+
+    #[tokio::test]
+    async fn remote_probe_skips_unchanged_rows_then_observes_a_direct_delete_without_a_hint() {
+        require_test_db!(Some((pool, [_, reader])) = two_nodes("remote-probe").await);
+        let url = "https://example.org/list";
+        store_remote(&pool, url, &[ABR_FIRST.to_owned()], None)
+            .await
+            .unwrap();
+        // No wake pool or fetch lease. Only the shared probe can update this reader.
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        reader
+            .state
+            .watch_remote_denylist(&jobs, vec![url.to_owned()], Duration::from_millis(50));
+        let passes = || {
+            jobs.cache_reports()
+                .into_iter()
+                .find(|r| r.name == "content-denylist-remote-reload")
+                .unwrap()
+                .passes
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !reader.state.denylist.contains(ABR_FIRST) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // A full reload would block on this lock. An unchanged revision must
+        // allow repeated successful passes without touching the ID table.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.denylist_remote IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let start = passes();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while passes() < start + 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("unchanged revision blocked on the ID table");
+        sqlx::query("DELETE FROM content.denylist_remote")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while reader.state.denylist.contains(ABR_FIRST) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        jobs.shutdown(Duration::from_secs(5)).await;
+    }
+
+    /// The list one process fetched reaches a process that fetched nothing,
+    /// whole: its ids, a later empty answer, and the last good list while the
+    /// URL fails. The URL is stored as its digest only.
+    #[tokio::test]
+    async fn a_stored_remote_list_reaches_a_process_that_did_not_fetch_it() {
+        use std::sync::atomic::Ordering;
+        require_test_db!(Some((pool, [fetcher, reader])) = two_nodes("denylist-stored").await);
+        let answer = Arc::new(parking_lot::Mutex::new((200, ABR_BODY.to_string())));
+        let (url, requests) = counted_list(answer.clone()).await;
+        let urls = [url.clone()];
+        let client = Outbound::for_tests();
+
+        // Nothing stored yet: the reader is told which URLs it must fetch.
+        let (held, unstored) = reader.state.load_remote_denylist(&urls).await.unwrap();
+        assert_eq!((held, unstored), (0, urls.to_vec()));
+
+        let (held, errors) = fetcher
+            .state
+            .refresh_remote_denylist(&client, &urls, None)
+            .await;
+        assert_eq!((held, errors), (2, Vec::<String>::new()));
+        let (held, unstored) = reader.state.load_remote_denylist(&urls).await.unwrap();
+        assert_eq!((held, unstored), (2, Vec::<String>::new()));
+        assert!(reader.state.denylist.contains(ABR_FIRST));
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "the reader fetched nothing"
+        );
+
+        let stored: Vec<String> =
+            sqlx::query_scalar("SELECT source FROM content.denylist_remote_source")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, [remote_source(&url)]);
+        assert!(stored[0].len() == 64 && !stored[0].contains("key"));
+
+        // An unchanged list rewrites no id row.
+        let versions = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT string_agg(xmin::text, ',' ORDER BY id) FROM content.denylist_remote",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let before = versions().await;
+        fetcher
+            .state
+            .refresh_remote_denylist(&client, &urls, None)
+            .await;
+        assert_eq!(versions().await, before);
+
+        // A failing URL keeps the stored list; an empty answer lifts it.
+        *answer.lock() = (500, "no".to_string());
+        let (_, errors) = fetcher
+            .state
+            .refresh_remote_denylist(&client, &urls, None)
+            .await;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(reader.state.load_remote_denylist(&urls).await.unwrap().0, 2);
+        *answer.lock() = (200, "[]".to_string());
+        fetcher
+            .state
+            .refresh_remote_denylist(&client, &urls, None)
+            .await;
+        let (held, unstored) = reader.state.load_remote_denylist(&urls).await.unwrap();
+        assert_eq!((held, unstored), (0, Vec::<String>::new()));
+        assert!(!reader.state.denylist.contains(ABR_FIRST));
+
+        // A URL the node no longer names loses its stored list.
+        fetcher
+            .state
+            .refresh_remote_denylist(&client, &[], None)
+            .await;
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM content.denylist_remote_source) \
+                  + (SELECT count(*) FROM content.denylist_remote)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    fn prune_options(enabled: bool) -> crate::history_prune::PruneOptions {
+        let mut config = crate::config::Config::parse_for_tests(&[
+            "catalyst",
+            "--database-url",
+            "postgres:///catalyst",
+        ])
+        .unwrap();
+        config.content.content_history_prune_enabled = enabled;
+        crate::history_prune::PruneOptions::from_config(&config)
+    }
+
+    #[tokio::test]
+    async fn maintenance_keeps_every_combination_of_gates_and_local_reload() {
+        use crate::jobs::JobState;
+        use crate::snapshot_gen::{Settings, SnapshotGenerator};
+
+        let node = crate::tests::support::TestNode::without_db("maintenance-gates").await;
+        let client = Outbound::for_tests();
+        let mut prune = prune_options(false);
+        for fleet in [false, true] {
+            for mask in 0..8 {
+                let jobs = Jobs::new().with_fleet_jobs(fleet);
+                let snapshots = Settings::from_hours(mask & 1)
+                    .map(|settings| SnapshotGenerator::new(node.state.clone(), true, settings));
+                let remote = mask & 2 != 0;
+                let urls = remote
+                    .then(|| "https://example.org/list".to_owned())
+                    .into_iter()
+                    .collect();
+                prune.enabled = mask & 4 != 0;
+                node.state.spawn_maintenance(
+                    &jobs,
+                    snapshots.as_ref(),
+                    client.clone(),
+                    urls,
+                    prune.clone(),
+                );
+                let expected = [
+                    (mask & 1 != 0, "content-snapshots"),
+                    (remote, "content-denylist-remote"),
+                    (prune.enabled, "content-history-prune"),
+                ];
+                let reports = jobs.group_reports();
+                assert_eq!(reports.len(), mask.count_ones() as usize);
+                for (active, name) in expected {
+                    assert_eq!(reports.iter().any(|r| r.name == name), active);
+                }
+                assert!(reports.iter().all(|r| r.fleet_wide
+                    && r.state
+                        == if fleet {
+                            JobState::Running
+                        } else {
+                            JobState::StoodDown
+                        }));
+                assert_eq!(
+                    jobs.report()
+                        .iter()
+                        .filter(|r| r.name == "content-maintenance")
+                        .count(),
+                    usize::from(fleet && mask != 0)
+                );
+                assert_eq!(
+                    jobs.cache_reports()
+                        .iter()
+                        .any(|r| r.name == "content-denylist-remote-reload"),
+                    remote
+                );
+                assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn maintenance_takes_over_a_standalone_fetch_and_processes_requests_while_prune_waits() {
+        use crate::jobs::{JobState, LeaseSettings};
+        use crate::operator_control::{read_snapshot, request_snapshot};
+        use crate::shared::test_wait::until;
+        use crate::snapshot_gen::{Settings, SnapshotGenerator};
+        use std::sync::atomic::Ordering;
+
+        require_test_db!(Some((pool, [node, _])) = two_nodes("maintenance-takeover").await);
+        let leases = LeaseSettings {
+            namespace: format!("test-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(100),
+            ..Default::default()
+        };
+        let old = Jobs::with_leases(pool.clone(), leases.clone());
+        old.spawn_periodic_leased(
+            "content-denylist-remote",
+            PeriodicCfg::every(REMOTE_RELOAD_INTERVAL),
+            |_| async { Ok(()) },
+        );
+        assert!(
+            until(async || old
+                .report()
+                .iter()
+                .any(|r| r.name == "content-denylist-remote" && r.passes > 0))
+            .await
+        );
+
+        // Only the prune's candidate query needs this table.
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id,
+                 entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain)
+             VALUES ('0x0', 'v3', 'profile', 'prune-profile', '{}', now() - interval '1 day',
+                     ARRAY['0x0'], now(), '[]')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let (url, requests) = counted_list(Arc::new(parking_lot::Mutex::new((
+            200,
+            ABR_BODY.to_owned(),
+        ))))
+        .await;
+        let jobs = Jobs::with_leases(pool.clone(), leases).with_first_pass_now(true);
+        let generator = SnapshotGenerator::new(
+            node.state.clone(),
+            false,
+            Settings {
+                interval: Duration::from_secs(3600),
+                tick: Duration::from_millis(50),
+            },
+        );
+        node.state.spawn_maintenance(
+            &jobs,
+            Some(&generator),
+            Outbound::for_tests(),
+            vec![url],
+            prune_options(true),
+        );
+        jobs.verify_lease_names().await.unwrap();
+        assert!(until(async || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'content.active_pointers'::regclass
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND NOT granted)",
+        ).fetch_one(&pool).await.unwrap()).await);
+        assert!(until(async || generator.report().last_summary.is_some()).await);
+        assert!(
+            jobs.group_reports()
+                .iter()
+                .any(|r| r.name == "content-denylist-remote" && r.state == JobState::Standby)
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        let request = request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert!(old.shutdown(Duration::from_secs(3)).await.is_empty());
+        assert!(
+            until(
+                async || read_snapshot(&pool).await.unwrap().completed_generation
+                    == request.requested_generation
+                    && node.state.denylist.contains(ABR_FIRST)
+            )
+            .await
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let reports = jobs.group_reports();
+        assert!(reports.iter().all(|r| r.last_error.is_none()));
+        assert!(
+            reports
+                .iter()
+                .any(|r| r.name == "content-history-prune" && r.passes == 0)
+        );
+
+        let leases = jobs.leases().unwrap();
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(leases.backend_pid().await.unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        leases.keepalive_once().await;
+        lock.rollback().await.unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        assert!(
+            jobs.group_reports()
+                .iter()
+                .all(|r| r.state == JobState::Finished)
+        );
+    }
+
+    /// Two processes with the jobs running: the leased fetch runs in one of
+    /// them, so the URL gets one request per interval, and both hide its ids.
+    #[tokio::test]
+    async fn two_processes_fetch_a_remote_list_once_per_interval_and_both_hold_it() {
+        use crate::jobs::{JobState, LeaseSettings};
+        use std::sync::atomic::Ordering;
+        require_test_db!(Some((pool, nodes)) = two_nodes("denylist-fleet").await);
+        let answer = Arc::new(parking_lot::Mutex::new((200, ABR_BODY.to_string())));
+        let (url, requests) = counted_list(answer.clone()).await;
+        let leases = LeaseSettings {
+            namespace: format!("test-{}", uuid::Uuid::new_v4().simple()),
+            poll: Duration::from_millis(100),
+            // Beyond the test: no lease statement times out on a loaded runner.
+            keepalive: Duration::from_secs(300),
+        };
+        const FETCH_EVERY: Duration = Duration::from_millis(400);
+        let registries: Vec<Jobs> = nodes
+            .iter()
+            .map(|node| {
+                let jobs = Jobs::with_leases(pool.clone(), leases.clone());
+                node.state.watch_remote_denylist(
+                    &jobs,
+                    vec![url.clone()],
+                    Duration::from_secs(120),
+                );
+                jobs.spawn_leased_group("content-maintenance", |group| {
+                    node.state.register_remote_denylist(
+                        group,
+                        Outbound::for_tests(),
+                        vec![url.clone()],
+                        FETCH_EVERY,
+                    );
+                });
+                jobs
+            })
+            .collect();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while nodes
+            .iter()
+            .any(|node| !node.state.denylist.contains(ABR_FIRST))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "both processes hide the fetched ids"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let before = requests.load(Ordering::SeqCst);
+        let window = FETCH_EVERY * 5;
+        tokio::time::sleep(window).await;
+        let made = requests.load(Ordering::SeqCst) - before;
+        assert!(
+            (2..=6).contains(&made),
+            "one process fetching every {FETCH_EVERY:?} makes about 5 requests in {window:?}, two would make about 10; made {made}"
+        );
+        let standing_by = registries
+            .iter()
+            .filter(|jobs| {
+                jobs.group_reports().iter().any(|job| {
+                    job.name == "content-denylist-remote" && job.state == JobState::Standby
+                })
+            })
+            .count();
+        assert_eq!(standing_by, 1, "one process fetches, the other stands by");
+        // With the next probe two minutes away, only a committed wake
+        // can lift the denial on the standby within this test window.
+        *answer.lock() = (200, "[]".to_owned());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while nodes
+                .iter()
+                .any(|node| node.state.denylist.contains(ABR_FIRST))
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the standby must receive the changed-list hint");
+        for jobs in &registries {
+            jobs.shutdown(Duration::from_secs(5)).await;
+        }
     }
 
     /// The upstream capture (`AB-10-peer-denylisted-hash.json`): a hash the

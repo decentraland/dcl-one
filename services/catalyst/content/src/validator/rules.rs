@@ -126,6 +126,9 @@ pub struct ContentValidator<'a, E: ExternalCalls, B: BlockchainChecker> {
     /// item's equivalent pointers count as one, as the reference does.
     /// A new deploy also needs integer emote and outfit slots, stricter than
     /// the reference's number; a synced entity keeps the numeric reading.
+    /// A new wearable's `data.useVertexColor` is a boolean; the reference
+    /// takes any value, and so does a synced entity.
+    /// Peers may still accept short third-party URNs in profiles and outfits.
     pub synced: bool,
     /// The access step already passed for this entity and chain (the
     /// read-through's check before its content was in): not asked again.
@@ -150,13 +153,21 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
     }
 
     pub async fn validate(&self, deployment: &Deployment<'_>) -> ValidationResponse {
+        self.validate_with_storage(deployment, None).await
+    }
+
+    pub(super) async fn validate_with_storage(
+        &self,
+        deployment: &Deployment<'_>,
+        storage: Option<&super::Storage>,
+    ) -> ValidationResponse {
         let deadline = tokio::time::Instant::now() + self.access_budget();
         let result = self.validate_common_prefix(deployment).await;
         if !result.is_ok() {
             return result;
         }
 
-        let result = self.validate_size(deployment).await;
+        let result = self.validate_size(deployment, storage).await;
         if !result.is_ok() {
             debug!("Validation failed at size");
             return result;
@@ -285,6 +296,15 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
             return result;
         }
 
+        if !self.synced {
+            let result =
+                super::metadata_schema::validate_new_deployment_metadata(deployment.entity);
+            if !result.is_ok() {
+                debug!("Validation failed at new deployment metadata");
+                return result;
+            }
+        }
+
         let result = self.validate_adr45(deployment);
         if !result.is_ok() {
             debug!("Validation failed at ADR-45 check");
@@ -353,7 +373,11 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
         }
     }
 
-    async fn validate_size(&self, deployment: &Deployment<'_>) -> ValidationResponse {
+    async fn validate_size(
+        &self,
+        deployment: &Deployment<'_>,
+        storage: Option<&super::Storage>,
+    ) -> ValidationResponse {
         let entity = &deployment.entity;
 
         if entity.timestamp <= adr_timestamps::LEGACY_CONTENT_MIGRATION {
@@ -393,7 +417,7 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
         let max_size_bytes = max_size_mb * 1024 * 1024;
 
         let total_size = if entity.timestamp > adr_timestamps::ADR_45 {
-            match self.calculate_deployment_size(deployment).await {
+            match self.calculate_deployment_size(deployment, storage).await {
                 Ok(size) => size,
                 Err(response) => return response,
             }
@@ -418,27 +442,53 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
     async fn calculate_deployment_size(
         &self,
         deployment: &Deployment<'_>,
+        storage: Option<&super::Storage>,
     ) -> Result<u64, ValidationResponse> {
-        let mut total: u64 = 0;
-        let unique_hashes: HashSet<&String> =
-            deployment.entity.content.iter().map(|c| &c.hash).collect();
-
-        for hash in unique_hashes {
+        let mut total = 0;
+        let mut stored = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in &deployment.entity.content {
+            let hash = entry.hash.as_str();
+            if !seen.insert(hash) {
+                continue;
+            }
             if let Some(uploaded) = deployment.files.get(hash) {
                 total += uploaded.len();
             } else {
-                match self.external_calls.fetch_content_file_size(hash).await {
-                    Ok(Some(size)) => total += size as u64,
-                    Ok(None) => {
-                        return Err(ValidationResponse::fail(format!(
-                            "Couldn't fetch content file with hash: {hash}"
-                        )));
-                    }
-                    Err(msg) => return Err(content_store_unavailable(&msg)),
-                }
+                stored.push(hash);
             }
         }
-
+        let missing = |hash: &str| {
+            ValidationResponse::fail(format!("Couldn't fetch content file with hash: {hash}"))
+        };
+        if let Some(storage) = storage {
+            let sizes = storage
+                .deployment_sizes(&stored)
+                .await
+                .map_err(|error| content_store_unavailable(&error.to_string()))?;
+            // A short batch is valid only when it ends with a reported miss.
+            let mut sizes = sizes.into_iter();
+            for hash in stored {
+                let size = sizes
+                    .next()
+                    .ok_or_else(|| content_store_unavailable("incomplete deployment size batch"))?;
+                total += size.ok_or_else(|| missing(hash))?;
+            }
+            if sizes.next().is_some() {
+                return Err(content_store_unavailable(
+                    "unexpected deployment size entry",
+                ));
+            }
+        } else {
+            for hash in stored {
+                let size = self
+                    .external_calls
+                    .fetch_content_file_size(hash)
+                    .await
+                    .map_err(|msg| content_store_unavailable(&msg))?;
+                total += size.ok_or_else(|| missing(hash))? as u64;
+            }
+        }
         Ok(total)
     }
 
@@ -685,7 +735,8 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
 
         if entity.timestamp >= adr_timestamps::ADR_75
             && let Some(metadata) = &entity.metadata
-            && let Err(msg) = validate_profile_wearable_urns(metadata, entity.timestamp)
+            && let Err(msg) =
+                validate_profile_wearable_urns(metadata, entity.timestamp, self.synced)
         {
             return ValidationResponse::fail(msg);
         }
@@ -693,7 +744,7 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
         if entity.timestamp >= adr_timestamps::ADR_74
             && let Some(metadata) = &entity.metadata
         {
-            if let Err(msg) = validate_profile_emote_urns(metadata, entity.timestamp) {
+            if let Err(msg) = validate_profile_emote_urns(metadata, entity.timestamp, self.synced) {
                 return ValidationResponse::fail(msg);
             }
 
@@ -976,6 +1027,7 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
             let mut seen: HashSet<&str> = HashSet::new();
             let mut invalid_urns: Vec<&str> = Vec::new();
             let mut non_item_urns: Vec<&str> = Vec::new();
+            let mut unlinked_third_party_urns: Vec<&str> = Vec::new();
             let wearables = metadata
                 .get("outfits")
                 .and_then(|v| v.as_array())
@@ -991,6 +1043,13 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
                 match super::urn::parse(urn) {
                     None => invalid_urns.push(urn),
                     Some(parsed) if parsed.is_collection_asset() => non_item_urns.push(urn),
+                    Some(parsed)
+                        if !self.synced
+                            && entity.timestamp >= adr_timestamps::THIRD_PARTY_ITEM_URN
+                            && parsed.is_third_party_without_nft() =>
+                    {
+                        unlinked_third_party_urns.push(urn)
+                    }
                     Some(_) => {}
                 }
             }
@@ -1005,6 +1064,13 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
                     "Wearable pointers {} should be items, not assets. \
                      The URNs must include the tokenId.",
                     non_item_urns.join(", ")
+                ));
+            }
+            if !unlinked_third_party_urns.is_empty() {
+                return ValidationResponse::fail(format!(
+                    "Wearable pointers {} should be third-party items linked to an NFT. \
+                     The URNs must include the NFT network, contract and tokenId.",
+                    unlinked_third_party_urns.join(", ")
                 ));
             }
         }
@@ -2239,6 +2305,48 @@ mod tests {
             ] {
                 assert!(errors(&urn).is_empty(), "{urn}");
             }
+        }
+
+        #[test]
+        fn outfit_third_party_wearables_must_name_their_nft_from_the_cutoff() {
+            let calls = Calls::new(Duration::ZERO);
+            let checker = SlowChecker(Duration::ZERO, false);
+            let errors = |urn: &str, timestamp: Timestamp, synced: bool| {
+                let validator = ContentValidator {
+                    external_calls: &calls,
+                    blockchain_checker: &checker,
+                    ignore_blockchain_access: false,
+                    synced,
+                    access_passed: false,
+                };
+                let mut d = profile();
+                d.entity.entity_type = EntityType::Outfits;
+                d.entity.pointers = vec![format!("{OWNER}:outfits")];
+                d.entity.timestamp = timestamp;
+                d.entity.metadata = Some(serde_json::json!({
+                    "outfits": [{"slot": 0, "outfit": {"wearables": [urn]}}],
+                    "namesForExtraSlots": []
+                }));
+                validator
+                    .validate_outfits_content(&d.view())
+                    .errors()
+                    .map(<[String]>::to_vec)
+                    .unwrap_or_default()
+            };
+            let from = adr_timestamps::THIRD_PARTY_ITEM_URN;
+            let unlinked = "urn:decentraland:matic:collections-thirdparty:tp:col:hat";
+            assert!(errors(unlinked, from, true).is_empty());
+            assert_eq!(
+                errors(unlinked, from, false),
+                [format!(
+                    "Wearable pointers {unlinked} should be third-party items linked to an NFT. \
+                     The URNs must include the NFT network, contract and tokenId."
+                )]
+            );
+            assert!(errors(unlinked, from - 1, false).is_empty());
+            let linked = "urn:decentraland:matic:collections-thirdparty:tp:col:hat:matic:\
+                          0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d:5";
+            assert!(errors(linked, from, false).is_empty());
         }
 
         #[tokio::test]

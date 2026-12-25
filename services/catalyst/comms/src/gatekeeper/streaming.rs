@@ -34,7 +34,7 @@ use super::admission::scene::{self, PlaceLookup, meta_str, realm_name_from_metad
 use super::auth::{SCENE_SIGNER, device_identifier, verify_signed_fetch};
 use super::errors::{ApiError, forbidden, service_unavailable};
 use super::livekit::IngressClient;
-use super::moderation::context::Context;
+use super::moderation::context::{Context, check_realm_host};
 use super::moderation::store::PLATFORM_BANNED_MSG;
 use super::{CommsState, SharedState};
 use crate::rooms::{ResolvedRoom, RoomRequest};
@@ -53,6 +53,8 @@ pub(super) mod cast;
 /// For the Cast presenter, which replaces a room's presentation only for a
 /// bot of the room's active credential.
 pub(crate) use cast::publisher_credential_current;
+pub use cast::{AUTHORITY_CHANNELS, observe_authority_changes};
+pub(crate) use jobs::AuthorityHints;
 pub(super) use jobs::spawn_jobs;
 
 /// The durable cleanup of one intent, for tests that retry it after a failure.
@@ -497,6 +499,9 @@ async fn revocation_target<'a>(
     metadata: &serde_json::Value,
 ) -> Result<KeyTarget<'a>, ApiError> {
     let realm = Context::signed_realm(metadata, &state.settings.realm_name)?;
+    // Refused here, as for the other verbs: the fallbacks below read every
+    // refusal of `Context::resolve` as "not the current deployment".
+    check_realm_host(metadata, state.settings.realm_hosts.as_ref())?;
     let parcel = meta_str(metadata, "parcel");
     let not_found = || ApiError::not_found("place not found for this scene");
     let Some(world) = realm.world() else {
@@ -1340,45 +1345,6 @@ async fn remove_access(
     }
     settle_cleanup(state, row.id, place_id);
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-pub(super) enum IngressEvent {
-    Started,
-    Ended,
-}
-
-/// The LiveKit webhook's ingress events: the active row of that ingress
-/// starts streaming (keeping the first start time) or stops. The events are
-/// not ordered, so an `ingress_ended` stops it only when LiveKit does not
-/// report the ingress live now: one from before the latest start is ignored.
-pub(super) async fn ingress_event(
-    state: &CommsState,
-    event: IngressEvent,
-    ingress_id: Option<&str>,
-) -> Result<(), ApiError> {
-    let Some(ingress_id) = ingress_id.filter(|id| !id.is_empty()) else {
-        return Ok(());
-    };
-    match event {
-        IngressEvent::Started => {
-            sqlx::query(
-                "UPDATE social.scene_stream_access SET streaming = true, streaming_start_time = CASE WHEN streaming THEN COALESCE(streaming_start_time,$2) ELSE $2 END, streaming_state_version=streaming_state_version+1 \
-                 WHERE ingress_id = $1 AND active",
-            )
-            .bind(ingress_id)
-            .bind(now_utc())
-            .execute(&state.pool)
-            .await?;
-        }
-        IngressEvent::Ended => {
-            let live = state.ingress().is_ingress_streaming(ingress_id).await;
-            if matches!(live, Ok(Some(true))) {
-                return Ok(());
-            }
-            sqlx::query("UPDATE social.scene_stream_access SET streaming = false, streaming_state_version=streaming_state_version+1 WHERE ingress_id = $1 AND active").bind(ingress_id).execute(&state.pool).await?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

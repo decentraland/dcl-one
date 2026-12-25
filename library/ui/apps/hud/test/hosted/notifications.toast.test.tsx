@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('../../features/profile/Passport', () => ({ openPassport: vi.fn() }))
 import { act, render, screen } from '@testing-library/react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
+import { pending } from '@explorer-core/lib/analytics'
 import {
   NotificationToastHost,
   TOAST_MS,
@@ -8,8 +11,11 @@ import {
   queueNotificationToasts
 } from '../../features/notifications/NotificationToast'
 import { ago } from '../../features/notifications/summary'
+import { setBackpackOpener } from '../../features/backpack/backpackOpener'
+import { openPassport } from '../../features/profile/Passport'
 import { NOTIFICATIONS_KEPT, type NotificationsState } from '../../features/session/useEngineSession'
-import { fakeSession, renderSession, enterAsGuest } from '../harness'
+import { SessionProvider } from '../../features/session/SessionContext'
+import { fakeSession, renderSession, enterAsGuest, soundsPlayed } from '../harness'
 
 const notif = (id: string, over: Partial<AppNotification> = {}): AppNotification => ({
   id,
@@ -31,10 +37,51 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => clearNotificationToasts())
+  setBackpackOpener(null)
   vi.useRealTimers()
 })
 
 describe('new-notification toasts', () => {
+  it('a toast with a sound plays it once as it shows, each in its turn; the others are silent', () => {
+    const session = fakeSession()
+    const played = (): string[] => soundsPlayed(session)
+    const view = render(
+      <SessionProvider value={session}>
+        <NotificationToastHost notifications={session.notifications} />
+      </SessionProvider>
+    )
+    act(() =>
+      queueNotificationToasts([
+        notif('request', { type: 'social_service_friendship_request' }),
+        notif('accepted', { type: 'social_service_friendship_accepted' }),
+        notif('badge', { type: 'badge_granted' }),
+        notif('goal', { type: 'credits_goal_completed' }),
+        notif('sold'),
+        notif('odd', { type: 'toString' })
+      ])
+    )
+    expect(played()).toEqual(['toastFriendRequest'])
+    // another render of the same toast is not the toast showing again
+    view.rerender(
+      <SessionProvider value={{ ...session }}>
+        <NotificationToastHost notifications={session.notifications} />
+      </SessionProvider>
+    )
+    expect(played()).toEqual([])
+    for (const next of [['toastFriendAccepted'], ['toastReward'], ['toastReward'], [], []]) {
+      act(() => vi.advanceTimersByTime(TOAST_MS))
+      expect(played()).toEqual(next)
+    }
+  })
+
+  it('a Credits toast, which carries no picture, draws the type icon', () => {
+    host()
+    act(() => queueNotificationToasts([notif('grant', { type: 'credits_on_demand_granted' }), notif('sold')]))
+    expect(screen.getByRole('button', { name: /Title grant/ }).querySelector('svg')).toHaveAttribute('width', '40')
+    act(() => vi.advanceTimersByTime(TOAST_MS))
+    expect(screen.getByRole('button', { name: /Title sold/ }).querySelector('svg')).toBeNull()
+  })
+
   it('shows one toast at a time, in the order queued, each for TOAST_MS', () => {
     host()
     act(() => queueNotificationToasts([notif('a'), notif('b')]))
@@ -53,6 +100,58 @@ describe('new-notification toasts', () => {
     act(() => screen.getByRole('button', { name: /Title a/ }).click())
     expect(vi.mocked(n.toggle)).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Title b')).toBeTruthy()
+  })
+
+  it('opens Support from a warning toast and counts only that action', () => {
+    const recheck = vi.fn(async () => undefined)
+    const n = { ...fakeSession().notifications, toggle: vi.fn() }
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const from = pending().length
+    const support = () => pending().slice(from).filter((event) => event.event === 'open_support')
+    try {
+      render(<NotificationToastHost notifications={n} platformBan={{ recheck }} />)
+      act(() => queueNotificationToasts([
+        notif('w', { type: 'ban_warning', metadata: {} }),
+        notif('b', { type: 'banned', metadata: {} }),
+        notif('l', { type: 'ban_lifted', metadata: {} })
+      ]))
+      expect(support()).toHaveLength(0)
+      act(() => screen.getByRole('button', { name: /Policy Violation Detected/ }).click())
+      expect(open).toHaveBeenCalledOnce()
+      expect(open.mock.calls[0][0]).toMatch(/\/help\/$/)
+      expect(support()).toHaveLength(1)
+
+      act(() => screen.getByRole('button', { name: /You Have Been Banned/ }).click())
+      expect(recheck).toHaveBeenCalledOnce()
+      expect(n.toggle).not.toHaveBeenCalled()
+      expect(support()).toHaveLength(1)
+
+      act(() => screen.getByRole('button', { name: /Your Access Has Been Restored/ }).click())
+      expect(n.toggle).toHaveBeenCalledOnce()
+      expect(support().map((event) => event.preAuth)).toEqual([undefined])
+    } finally {
+      open.mockRestore()
+    }
+  })
+
+  it('clicking a reward that reached the account opens the Backpack on Wearables, not the panel', () => {
+    const opener = vi.fn()
+    setBackpackOpener(opener)
+    const n = host()
+    act(() => queueNotificationToasts([notif('r', { type: 'reward_assignment' }), notif('b')]))
+    act(() => screen.getByRole('button', { name: /Title r/ }).click())
+    expect(opener).toHaveBeenCalledExactlyOnceWith('wearables')
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
+    expect(screen.getByText('Title b')).toBeTruthy()
+  })
+
+  it("clicking a badge's toast opens the own passport on that badge, not the panel", () => {
+    const n = { ...fakeSession().notifications, toggle: vi.fn() }
+    render(<NotificationToastHost notifications={n} selfAddress="0xself" />)
+    act(() => queueNotificationToasts([notif('b', { type: 'badge_granted', metadata: { id: 'traveler', title: 'Title b' } })]))
+    act(() => screen.getByRole('button', { name: /Title b/ }).click())
+    expect(openPassport).toHaveBeenCalledExactlyOnceWith('0xself', 'badges', 'traveler')
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
   })
 
   it('does not toggle the panel closed when it is already open', () => {
@@ -146,3 +245,41 @@ describe('a stream-started toast', () => {
     expect(s.notifications.toggle).not.toHaveBeenCalled()
   })
 })
+
+describe('event notification toasts', () => {
+  const event = (id: string) => notif(id, { type: 'events_started', metadata: { title: `Event ${id}`, description: 'The community event has started.' } })
+
+  it('draws an event as the floating EventEntry', () => {
+    host()
+    act(() => queueNotificationToasts([event('a')]))
+    expect(screen.getByText('Event a').closest('[data-event-entry]')).toHaveAttribute('data-event-entry', 'floating')
+  })
+
+  it('opens the notifications panel from the toast and shows the next one', () => {
+    const n = host()
+    act(() => queueNotificationToasts([event('a'), event('b')]))
+    act(() => screen.getByRole('button', { name: /^Event a/ }).click())
+    expect(vi.mocked(n.toggle)).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Event b')).toBeTruthy()
+  })
+
+  it("an event's start with its jump-in link travels there, not to the panel", () => {
+    const session = fakeSession()
+    const n = { ...session.notifications, toggle: vi.fn() }
+    render(<NotificationToastHost notifications={n} map={session.map} />)
+    act(() => queueNotificationToasts([notif('w', { type: 'events_started', metadata: { title: 'Event w', link: 'https://x.example/jump/events?id=e&position=0%2C0&realm=party.dcl.eth' } })]))
+    act(() => screen.getByRole('button', { name: /^Event w/ }).click())
+    expect(session.map.changeRealm).toHaveBeenCalledExactlyOnceWith('party.dcl.eth')
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
+  })
+
+  it('dismisses the toast without opening the panel and shows the next one', () => {
+    const n = host()
+    act(() => queueNotificationToasts([event('a'), event('b')]))
+    act(() => screen.getByRole('button', { name: 'Dismiss notification' }).click())
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
+    expect(screen.queryByText('Event a')).toBeNull()
+    expect(screen.getByText('Event b')).toBeTruthy()
+  })
+})
+

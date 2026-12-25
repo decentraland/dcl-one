@@ -16,10 +16,15 @@ use dcl_types::{
     interface::{ComponentPosition, CrdtType},
 };
 
+use comms::global_crdt::{CrdtContexts, ForeignPlayer};
+
 use crate::{
     initialize_scene::process_scene_lifecycle,
     primary_entities::PrimaryEntities,
-    update_world::{gltf_container::GltfLinkSet, visibility::VisibilityComponent},
+    update_world::{
+        gltf_container::GltfLinkSet, mesh_collider::DisableCollisions,
+        visibility::VisibilityComponent,
+    },
     DeletedSceneEntities, RendererSceneContext, SceneEntity, SceneLoopSchedule, TargetParent,
 };
 use common::sets::SceneLoopSets;
@@ -41,6 +46,7 @@ impl Plugin for TransformAndParentPlugin {
                 PostUpdateSets::EarlyBillboard,
                 PostUpdateSets::ColliderUpdate,
                 PostUpdateSets::PlayerUpdate,
+                PostUpdateSets::PlayerHold,
                 PostUpdateSets::CameraUpdate,
                 PostUpdateSets::InverseKinematics,
                 PostUpdateSets::SpringBones,
@@ -48,6 +54,7 @@ impl Plugin for TransformAndParentPlugin {
                 PostUpdateSets::AttachSync,
                 PostUpdateSets::Billboard,
                 PostUpdateSets::CameraFit,
+                PostUpdateSets::PostProcessing,
             )
                 .chain()
                 .after(GltfLinkSet)
@@ -58,6 +65,11 @@ impl Plugin for TransformAndParentPlugin {
         app.configure_sets(
             PostUpdate,
             PostUpdateSets::CameraFit.after(CameraUpdateSystem),
+        );
+        // the player's frame goes out once this frame's pose has propagated
+        app.configure_sets(
+            PostUpdate,
+            PostUpdateSets::Broadcast.after(TransformSystem::TransformPropagate),
         );
 
         app.add_crdt_lww_interface::<DclTransformAndParent>(
@@ -72,7 +84,11 @@ impl Plugin for TransformAndParentPlugin {
             PostUpdate,
             (
                 parent_position_sync::<AvatarAttachStage>,
-                parent_position_sync::<SceneProxyStage>,
+                (
+                    follow_foreign_players,
+                    parent_position_sync::<SceneProxyStage>,
+                )
+                    .chain(),
             )
                 .in_set(PostUpdateSets::AttachSync),
         );
@@ -112,8 +128,8 @@ pub(crate) fn process_transform_and_parent_updates(
         for (scene_entity, entry) in std::mem::take(&mut updates.last_write) {
             // (formerly synced the return-crdt timestamp from the staged entry here;
             // redundant now that receive's sync_lww_timestamps_from + force_update's
-            // current-timestamp bump keep it correct, and harmful for engine-initiated
-            // writes whose staged timestamp is a fresh low value)
+            // current-timestamp bump keep it correct. A console write is staged at the
+            // timestamp the scene's store gave it, so its entry carries that same value)
 
             let (transform, new_target_parent) = if entry.is_some {
                 match DclTransformAndParent::from_reader(&mut DclReader::new(&entry.data)) {
@@ -162,6 +178,8 @@ pub(crate) fn process_transform_and_parent_updates(
             };
 
             match scene_entity {
+                // another player's proxy follows that player, like the local one
+                foreign if SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&foreign.id) => {}
                 SceneEntityId::PLAYER => {
                     // scenes just modify the player transform for fun, so we can't do this...
 
@@ -318,6 +336,59 @@ impl ParentPositionSyncStage for AvatarAttachStage {}
 pub struct SceneProxyStage;
 impl ParentPositionSyncStage for SceneProxyStage {}
 
+/// A scene entity standing for another player: its id is in
+/// [`SceneEntityId::FOREIGN_PLAYER_RANGE`]. [`follow_foreign_players`] syncs it to that player.
+#[derive(Component)]
+pub(crate) struct ForeignPlayerProxy;
+
+/// Sync each scene's proxy of another player to that player's entity, as the local player's
+/// proxy is, once the proxy is spawned or its player arrives. A departed player's proxy is
+/// despawned by the scene's entity lifecycle.
+pub(crate) fn follow_foreign_players(
+    mut commands: Commands,
+    new_proxies: Query<(Entity, &SceneEntity), Added<ForeignPlayerProxy>>,
+    waiting_proxies: Query<
+        (Entity, &SceneEntity),
+        (
+            With<ForeignPlayerProxy>,
+            Without<ParentPositionSync<SceneProxyStage>>,
+        ),
+    >,
+    arrived: Query<(), Added<ForeignPlayer>>,
+    players: Query<(Entity, &ForeignPlayer)>,
+    scenes: Query<&RendererSceneContext>,
+    contexts: Res<CrdtContexts>,
+) {
+    let to_resolve: Vec<(Entity, &SceneEntity)> = if arrived.is_empty() {
+        new_proxies.iter().collect()
+    } else {
+        waiting_proxies.iter().collect()
+    };
+    if to_resolve.is_empty() {
+        return;
+    }
+    let players = players
+        .iter()
+        .filter_map(|(entity, player)| Some(((player.context, player.scene_id?), entity)))
+        .collect::<HashMap<_, _>>();
+
+    for (proxy, scene_entity) in to_resolve {
+        // exact id, generation included, in the scene's own crdt context
+        let Some(target) = scenes
+            .get(scene_entity.root)
+            .ok()
+            .and_then(|scene| contexts.try_for_scene_hash(&scene.hash))
+            .and_then(|context| players.get(&(context, scene_entity.id)).copied())
+        else {
+            continue;
+        };
+        commands.entity(proxy).try_insert((
+            ParentPositionSync::<SceneProxyStage>::new(target),
+            DisableCollisions,
+        ));
+    }
+}
+
 pub fn parent_position_sync<T: ParentPositionSyncStage>(
     mut commands: Commands,
     syncees: Query<(
@@ -325,6 +396,7 @@ pub fn parent_position_sync<T: ParentPositionSyncStage>(
         &ParentPositionSync<T>,
         &ChildOf,
         Option<&VisibilityComponent>,
+        Option<&Visibility>,
         Option<&SceneEntity>,
     )>,
     globals: Query<&GlobalTransform>,
@@ -333,12 +405,22 @@ pub fn parent_position_sync<T: ParentPositionSyncStage>(
     mut contexts: Query<&mut RendererSceneContext>,
     mut buf: Local<Vec<u8>>,
 ) {
-    for (ent, sync, parent, maybe_explicit_visibility, maybe_scene_entity) in syncees.iter() {
+    // many syncees share a target (one proxy per scene per player): compute each pose once
+    let mut poses = HashMap::<Entity, Option<GlobalTransform>>::new();
+    let mut pose = |entity: Entity| {
+        *poses
+            .entry(entity)
+            .or_insert_with(|| gt_helper.compute_global_transform(entity, None).ok())
+    };
+
+    for (ent, sync, parent, maybe_explicit_visibility, maybe_visibility, maybe_scene_entity) in
+        syncees.iter()
+    {
         let Ok(parent_transform) = globals.get(parent.parent()) else {
             continue;
         };
 
-        let Ok(gt) = gt_helper.compute_global_transform(sync.sync_to, None) else {
+        let Some(gt) = pose(sync.sync_to) else {
             continue;
         };
 
@@ -356,10 +438,9 @@ pub fn parent_position_sync<T: ParentPositionSyncStage>(
         // unchanged, taken from the scene's own last write rather than the
         // bevy transform so the scene reads back exactly what it set.
         if let (Some(target), Some(scene_entity)) = (sync.translation_target, maybe_scene_entity) {
-            if let (Ok(target_gt), Ok(mut context)) = (
-                gt_helper.compute_global_transform(target, None),
-                contexts.get_mut(scene_entity.root),
-            ) {
+            if let (Some(target_gt), Ok(mut context)) =
+                (pose(target), contexts.get_mut(scene_entity.root))
+            {
                 let (_, anchor_rotation, anchor_translation) = gt.to_scale_rotation_translation();
                 let (_, target_rotation, target_translation) =
                     target_gt.to_scale_rotation_translation();
@@ -396,25 +477,32 @@ pub fn parent_position_sync<T: ParentPositionSyncStage>(
                 );
             }
         }
-        let maybe_override_visibility = if maybe_explicit_visibility.is_some() {
-            None
-        } else {
-            let inherited_visibility = inherited_visibility.get(sync.sync_to).unwrap();
+        // write only on change: a write marks the component changed and sets off propagation
+        if gt_helper
+            .transform_query
+            .get(ent)
+            .is_ok_and(|current| transform.with_scale(current.scale) != *current)
+        {
+            commands
+                .entity(ent)
+                .modify_component(move |t: &mut Transform| *t = transform.with_scale(t.scale));
+        }
 
-            Some(match inherited_visibility.get() {
-                true => Visibility::Visible,
-                false => Visibility::Hidden,
-            })
+        if maybe_explicit_visibility.is_some() {
+            continue;
+        }
+        let Ok(target_visibility) = inherited_visibility.get(sync.sync_to) else {
+            continue;
         };
-
-        commands
-            .entity(ent)
-            .modify_component(move |t: &mut Transform| *t = transform.with_scale(t.scale))
-            .modify_component(move |v: &mut Visibility| {
-                if let Some(override_visibility) = maybe_override_visibility {
-                    *v = override_visibility;
-                }
-            });
+        let override_visibility = match target_visibility.get() {
+            true => Visibility::Visible,
+            false => Visibility::Hidden,
+        };
+        if maybe_visibility.is_some_and(|v| *v != override_visibility) {
+            commands
+                .entity(ent)
+                .modify_component(move |v: &mut Visibility| *v = override_visibility);
+        }
     }
 }
 
@@ -431,30 +519,15 @@ pub struct TransformHelperPub<'w, 's> {
 }
 
 impl TransformHelperPub<'_, '_> {
-    /// Computes the [`GlobalTransform`] of the given entity from the [`Transform`] component on it and its ancestors.
+    /// Computes the [`GlobalTransform`] of the given entity from the [`Transform`] component on it and its ancestors,
+    /// below `up_to` if given.
+    /// With `up_to`, a scale of zero at or above it is not seen, so the scales below that zero still apply.
     pub fn compute_global_transform(
         &self,
         entity: Entity,
         up_to: Option<Entity>,
     ) -> Result<GlobalTransform, anyhow::Error> {
-        if up_to == Some(entity) {
-            return Ok(GlobalTransform::IDENTITY);
-        }
-
-        let transform = self.transform_query.get(entity)?;
-
-        let mut global_transform = GlobalTransform::from(*transform);
-
-        for entity in self.parent_query.iter_ancestors(entity) {
-            if Some(entity) == up_to {
-                return Ok(global_transform);
-            }
-
-            let transform = self.transform_query.get(entity)?;
-            global_transform = *transform * global_transform;
-        }
-
-        Ok(global_transform)
+        self.compute_global_transform_from(entity, up_to, |_| None)
     }
 
     pub fn compute_global_transform_with_overrides(
@@ -463,33 +536,31 @@ impl TransformHelperPub<'_, '_> {
         up_to: Option<Entity>,
         overrides: &HashMap<Entity, Transform>,
     ) -> Result<GlobalTransform, anyhow::Error> {
-        if up_to == Some(entity) {
-            return Ok(GlobalTransform::IDENTITY);
-        }
+        self.compute_global_transform_from(entity, up_to, |entity| overrides.get(&entity))
+    }
 
-        let transform = overrides
-            .get(&entity)
-            .unwrap_or(self.transform_query.get(entity)?);
-
-        let mut global_transform = GlobalTransform::from(*transform);
-
-        for entity in self.parent_query.iter_ancestors(entity) {
-            if Some(entity) == up_to {
-                return Ok(global_transform);
-            }
-
-            let transform = overrides
-                .get(&entity)
-                .unwrap_or(self.transform_query.get(entity)?);
-            global_transform = *transform * global_transform;
-        }
-
-        Ok(global_transform)
+    fn compute_global_transform_from<'a>(
+        &self,
+        entity: Entity,
+        up_to: Option<Entity>,
+        overridden: impl Fn(Entity) -> Option<&'a Transform>,
+    ) -> Result<GlobalTransform, anyhow::Error> {
+        let overridden = &overridden;
+        GlobalTransform::try_from_chain(|| {
+            std::iter::once(entity)
+                .chain(self.parent_query.iter_ancestors(entity))
+                .take_while(move |entity| Some(*entity) != up_to)
+                .map(move |entity| {
+                    let transform = self.transform_query.get(entity)?;
+                    Ok(*overridden(entity).unwrap_or(transform))
+                })
+        })
     }
 
     /// Composes the [`Transform`]s of the given entity and its ancestors, for values reported
     /// back to a scene. Rotation comes from the sanitised chain (what the [`GlobalTransform`]
-    /// carries); scale and translation are measured on the raw chain, so a zero scale anywhere
+    /// carries, unless a mirrored or uneven scale lies below a zero one, which the global leaves
+    /// out); scale and translation are measured on the raw chain, so a zero scale anywhere
     /// above reads back as the exact zero the scene or gltf wrote, on the axis it collapses,
     /// rather than the epsilon bevy substitutes.
     pub fn compute_relative_transform(
@@ -540,5 +611,57 @@ impl TransformHelperPub<'_, '_> {
         }
 
         Ok(transform)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::{ecs::system::SystemState, math::vec3};
+
+    use super::*;
+
+    /// A node moved to a world position below a zero scale, with a scaled node between, has a
+    /// local computed from this helper's global and lands by a propagated one.
+    #[test]
+    fn helper_globals_match_propagation_below_a_zero_scale() {
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin);
+        let world = app.world_mut();
+        let root = world.spawn(Transform::from_xyz(100.0, 0.0, 0.0)).id();
+        let zero = world
+            .spawn((
+                Transform::from_xyz(1.0, 2.0, 3.0).with_scale(Vec3::ZERO),
+                ChildOf(root),
+            ))
+            .id();
+        let scaled = world
+            .spawn((Transform::from_scale(Vec3::splat(4.0)), ChildOf(zero)))
+            .id();
+        let moved = world.spawn((Transform::default(), ChildOf(scaled))).id();
+
+        let target = vec3(5.0, 6.0, 7.0);
+        let overrides = HashMap::from_iter([(scaled, Transform::from_scale(Vec3::splat(8.0)))]);
+        for overrides in [HashMap::new(), overrides] {
+            let local = {
+                let mut state = SystemState::<TransformHelperPub>::new(app.world_mut());
+                let parent = state
+                    .get(app.world())
+                    .compute_global_transform_with_overrides(scaled, Some(root), &overrides)
+                    .unwrap();
+                GlobalTransform::from_translation(target).reparented_to(&parent)
+            };
+            for (entity, transform) in overrides {
+                app.world_mut().entity_mut(entity).insert(transform);
+            }
+            app.world_mut().entity_mut(moved).insert(local);
+            app.update();
+
+            let global = app.world().get::<GlobalTransform>(moved).unwrap();
+            let expected = target + vec3(100.0, 0.0, 0.0);
+            assert!(
+                global.translation().abs_diff_eq(expected, 1.0e-4),
+                "{global:?}"
+            );
+        }
     }
 }

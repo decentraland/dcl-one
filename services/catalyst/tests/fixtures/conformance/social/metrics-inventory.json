@@ -140,7 +140,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 131,
+          "line": 145,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -149,7 +149,7 @@
         },
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 236,
+          "line": 251,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -181,7 +181,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 143,
+          "line": 157,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -202,7 +202,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 176,
+          "line": 179,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -212,7 +212,7 @@
         },
         {
           "path": "services/catalyst/social/src/rpc/ws.rs",
-          "line": 209,
+          "line": 224,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -233,7 +233,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/limits.rs",
-          "line": 287,
+          "line": 294,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -254,7 +254,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/limits.rs",
-          "line": 306,
+          "line": 313,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -273,14 +273,14 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 126,
+          "line": 139,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []
         },
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 238,
+          "line": 255,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -303,7 +303,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 227,
+          "line": 242,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -326,14 +326,14 @@
       "candidate": [
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 230,
+          "line": 235,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
         },
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 236,
+          "line": 239,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -347,14 +347,14 @@
         },
         {
           "path": "services/catalyst/social/src/rpc/ws.rs",
-          "line": 157,
+          "line": 172,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
         },
         {
           "path": "services/catalyst/social/src/rpc/ws.rs",
-          "line": 158,
+          "line": 173,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -370,7 +370,7 @@
       "candidate": [
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 477,
+          "line": 522,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -411,7 +411,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 138,
+          "line": 152,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -421,6 +421,15 @@
         {
           "path": "services/catalyst/social/src/rpc/ws.rs",
           "line": 85,
+          "kind": "counter",
+          "scope": "production_file_inline_test_possible",
+          "labels": [
+            "code"
+          ]
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/ws.rs",
+          "line": 108,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -438,7 +447,7 @@
       "candidate": [
         {
           "path": "services/catalyst/shared/src/rpc/ws/ordinary.rs",
-          "line": 153,
+          "line": 159,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -463,7 +472,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/ws.rs",
-          "line": 215,
+          "line": 230,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -525,7 +534,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 140,
+          "line": 154,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -678,7 +687,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 705,
+          "line": 749,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -687,7 +696,7 @@
         },
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 716,
+          "line": 760,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -707,7 +716,16 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 689,
+          "line": 378,
+          "kind": "counter",
+          "scope": "production_file_inline_test_possible",
+          "labels": [
+            "event"
+          ]
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/stream.rs",
+          "line": 724,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -727,7 +745,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/pubsub/queue.rs",
-          "line": 121,
+          "line": 270,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -736,7 +754,7 @@
         },
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 497,
+          "line": 534,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -745,7 +763,7 @@
         },
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 503,
+          "line": 540,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -765,7 +783,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 536,
+          "line": 573,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -774,7 +792,7 @@
         },
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 605,
+          "line": 642,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -794,7 +812,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/stream.rs",
-          "line": 252,
+          "line": 255,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -866,7 +884,7 @@
       "candidate": [
         {
           "path": "services/catalyst/shared/src/rpc/ws/ordinary.rs",
-          "line": 219,
+          "line": 226,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -875,7 +893,7 @@
         },
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 478,
+          "line": 523,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -902,7 +920,7 @@
       "candidate": [
         {
           "path": "services/catalyst/shared/src/rpc/ws/ordinary.rs",
-          "line": 207,
+          "line": 213,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -925,7 +943,14 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 319,
+          "line": 338,
+          "kind": "gauge",
+          "scope": "production_file_inline_test_possible",
+          "labels": []
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/context.rs",
+          "line": 345,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -948,7 +973,14 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/context.rs",
-          "line": 320,
+          "line": 339,
+          "kind": "gauge",
+          "scope": "production_file_inline_test_possible",
+          "labels": []
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/context.rs",
+          "line": 348,
           "kind": "gauge",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -1025,7 +1057,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/pubsub/queue.rs",
-          "line": 111,
+          "line": 260,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1083,14 +1115,14 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 488,
+          "line": 493,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": []
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 507,
+          "line": 512,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -1108,7 +1140,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 487,
+          "line": 492,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1117,7 +1149,7 @@
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 496,
+          "line": 501,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1126,7 +1158,7 @@
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 503,
+          "line": 508,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1135,7 +1167,7 @@
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 509,
+          "line": 514,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1144,7 +1176,7 @@
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 512,
+          "line": 517,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [

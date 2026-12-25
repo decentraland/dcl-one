@@ -1,0 +1,125 @@
+/* from: shop@3a322cf9:app/src/styles/row.styles.ts (Head, Title, Arrow), app/src/pages/Overview.styles.ts (Carousel);
+   shop@2d3bf62:app/src/pages/Overview.styles.ts (Carousel, Viewport, Track, Arrow, Dots), app/src/styles/row.styles.ts,
+   app/src/styles/card.styles.ts (railGutter: 18px of room so a lifted, ringed card is not clipped);
+   shop@3a322cf9:app/src/components/CollectionCarousel/CollectionCarousel.styles.ts (the collection variant) */
+.shop-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.shop-rail__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-12);
+  margin-bottom: 10px;
+}
+.shop-rail__title {
+  margin: 0;
+  font-size: var(--ui-title-size, 20px);
+  font-weight: var(--ui-title-weight, 600);
+  line-height: 1.5;
+  letter-spacing: var(--ui-title-tracking, 0);
+  color: var(--dcl-text-primary);
+  min-width: 0;
+}
+.shop-rail__viewport {
+  position: relative;
+  container-type: inline-size;
+}
+.shop-rail__track {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% - 16px) / 2);
+  gap: var(--dcl-space-16);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding: 18px;
+  margin: 0 -18px;
+  scroll-padding-inline: 18px;
+  /* The 18px gutter bleeds out on both sides so the cards span the row, as in shop-carousel. It is wider than the gap,
+     so it is trimmed to 4px short of it: otherwise a sliver of the neighbouring page's card, whose edge rounds to a
+     fraction of a pixel and whose ring is drawn around it, shows at each edge. */
+  --rail-gap: 16px;
+  clip-path: inset(0 calc(18px - var(--rail-gap) + 4px));
+}
+.shop-rail__track::-webkit-scrollbar {
+  display: none;
+}
+.shop-rail__track > * {
+  scroll-snap-align: start;
+  min-width: 0;
+}
+/* As many cards as the Shop's card grid fits in the rail's width (.shop-grid: columns of 220px at least, 16px
+   apart), n columns from n * 220px + (n - 1) * 16px, up to the design's five (shop-carousel/desktop). */
+@container (min-width: 692px) {
+  .shop-rail__track {
+    grid-auto-columns: calc((100% - 2 * 16px) / 3);
+  }
+}
+@container (min-width: 928px) {
+  .shop-rail__track {
+    grid-auto-columns: calc((100% - 3 * 16px) / 4);
+  }
+}
+@container (min-width: 1164px) {
+  .shop-rail__track {
+    grid-auto-columns: calc((100% - 4 * 16px) / 5);
+  }
+}
+@media (max-width: 720px) {
+  .shop-rail__track {
+    grid-auto-columns: calc((100% - 12px) / 2);
+    gap: var(--dcl-space-12);
+    --rail-gap: 12px;
+  }
+}
+/* The design system's nav-arrow (NavArrow, desktop): shop-carousel/desktop puts it 20px outside the cards (64px sides,
+   28px arrow) and centres it on them; the track's gutter is even above and below the cards, so 50% of the viewport is
+   their middle. On the first and last page it stays, disabled, as Figma's nav-arrow does. */
+.shop-rail__arrow {
+  position: absolute;
+  top: var(--rail-arrow-top, 50%);
+  transform: translateY(-50%);
+  z-index: 5;
+}
+.shop-rail__arrow[data-side="right"] {
+  right: -48px;
+}
+.shop-rail__arrow[data-side="left"] {
+  left: -48px;
+}
+@media (max-width: 900px) {
+  .shop-rail__arrow {
+    display: none;
+  }
+}
+/* The design system's pagination-carrousel (PaginationDots): a 32px row with 10px sides. shop-carousel puts it 12px below
+   the cards (--rail-dots-gap); the track's bottom gutter (--rail-gutter) already covers part of that. */
+.shop-rail__dots {
+  min-height: 32px;
+  padding: 0 10px;
+  margin-top: calc(var(--rail-dots-gap, 12px) - var(--rail-gutter, 18px));
+}
+/* A suggested card's cell keeps room for what its card grows by when hovered (ShopCard's note, the library's
+   --shop-card-note-growth, with its value as the fallback where the card's stylesheet has not loaded), so the rail does
+   not grow under the pointer: the hovered card takes that room. Where nothing hovers, the note always shows and the
+   card is already that tall. */
+.shop-suggested {
+  display: flex;
+  flex-direction: column;
+}
+@media (hover: hover) and (min-width: 721px) {
+  .shop-suggested {
+    padding-bottom: var(--shop-card-note-growth, 33.16px);
+  }
+  .shop-suggested:has([data-note]:hover, [data-note] :focus-visible) {
+    padding-bottom: 0;
+  }
+}
+
+.shop-rail[data-variant="collection"] .shop-rail__head { margin-bottom: 20px; }
+/* Figma section-header: the title in heading/2. */
+.shop-rail[data-variant="collection"] .shop-rail__title { font-size: var(--dcl-font-size-heading-2); font-weight: 600; line-height: 1.25; }

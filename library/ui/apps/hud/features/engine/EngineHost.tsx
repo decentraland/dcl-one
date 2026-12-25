@@ -4,8 +4,9 @@
 // window — all the engine globals (__bevyLaunch, __bevyLoadProgress, __bevyPanic, window.engine)
 // live here now. Same-origin/same-document, so no postMessage or contentWindow plumbing.
 
+import { preloadEngineBytes } from '@explorer-core/lib/enginePreload'
 import { useEffect } from 'react'
-import type { EngineRpc } from '@explorer-core/engine/engineRpc'
+import type { EngineGlobals, EngineRpc } from '@explorer-core/engine/engineRpc'
 import { bridgeChannelName } from '@explorer-core/engine/protocol'
 import { engineLaunch, PAGE_DIR, seedBridgeSession } from '@hud-host'
 import { inShell, shellRequest } from '@explorer-core/lib/shell'
@@ -20,6 +21,14 @@ const CDN_LIBS = [
   }
 ]
 
+export { ENGINE_WASM_PATH } from '@explorer-core/lib/enginePreload'
+
+// Only the fixed host directory is needed while the launch gate waits for consent.
+export function preloadEngine(): void {
+  if (window.__bevyBootConfig != null) return
+  preloadEngineBytes(engineLaunch(new URLSearchParams(location.search)).engineDir)
+}
+
 let injected = false
 function injectEngine(): void {
   // Seed window.__bridgeSession BEFORE the engine boots: engine.js forwards it to the scene
@@ -27,7 +36,6 @@ function injectEngine(): void {
   // is opt-in per host page — engine.js never generates one — so this call is what turns it on.
   // Above the guard so a host page that pre-set __bevyBootConfig (and bails below) still seeds
   // the id the page-side channel constructors will use.
-  // The host's own bridge session (/play's editor embed), if it has one.
   seedBridgeSession()
   bridgeChannelName()
 
@@ -47,6 +55,9 @@ function injectEngine(): void {
   // space; base64 has no spaces, so each one was a `+`.
   const pulseCertificateHash = params.get('pulseCertificateHash')?.replaceAll(' ', '+')
   if (pulseCertificateHash) window.__bevyPulseCertificateHash = pulseCertificateHash
+  // Another page switch, gated the same way: engine.js hands it to the scene sandboxes, which
+  // then run scenes in their own javascript engine, for the browser's debugger.
+  if (params.has('sceneJs')) window.__bevySceneJs = true
 
   // The engine's signer for an identity whose key the web shell holds (crates/wallet remote_signer):
   // the ephemeral address and the message to sign, answered with the signature's hex.
@@ -64,11 +75,23 @@ function injectEngine(): void {
   const boot = document.createElement('script')
   boot.type = 'module'
   boot.src = new URL('engine/boot.js', PAGE_DIR).href
+  // Nothing of the engine's runs to report these, and its crash watchdog lives in this very module:
+  // record them for the session's start-up watch (@explorer-core/engine/startupWatch), which shows
+  // the start-up error. A module whose download failed, or one it imports, fires `error`; a module
+  // that downloaded and threw as it ran fires `load` with its __bevyBootRan still false, or not set at
+  // all. A cached older boot.js never sets it, but publishes its progress: no failure to report there.
+  boot.addEventListener('error', () => {
+    window.__bevyBootFailure ??= { message: "The engine's files could not be downloaded (engine/boot.js or a module it imports)." }
+  })
+  boot.addEventListener('load', () => {
+    const threw = window.__bevyBootRan === false || window.__bevyLoadProgress === undefined
+    if (threw) window.__bevyBootFailure ??= { message: "The engine's files were downloaded but did not run." }
+  })
   document.head.appendChild(boot)
 }
 
 declare global {
-  interface Window {
+  interface Window extends Pick<EngineGlobals, '__bevyBootFailure' | '__bevyLoadProgress' | '__bevyBootRan'> {
     PUBLIC_URL?: string
     // Forwarded verbatim to the engine's launch options (src/web_options.rs, keyed by the web
     // param table) — an unknown key fails the launch.
@@ -76,6 +99,9 @@ declare global {
     // The SHA-256 (hex or base64) of a self-signed Pulse server's certificate to pin the
     // WebTransport connection to; boot.js passes it to engine_set_pulse_certificate_hash.
     __bevyPulseCertificateHash?: string
+    // Has the scene sandboxes run scenes in their own javascript engine, not the scene container
+    // (deploy/web/engine/sandbox_host.js `sceneJs`).
+    __bevySceneJs?: boolean
     __signMessage?: (signer: string, message: string) => Promise<string>
   }
 }

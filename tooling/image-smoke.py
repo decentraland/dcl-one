@@ -21,6 +21,15 @@ def docker(*args, check=True):
     return result
 
 
+def pull(image):
+    hub = docker('pull', image, check=False)
+    if hub.returncode:
+        print(f'Docker Hub refused {image}, trying ECR Public: {hub.stderr.strip()}', flush=True)
+        image = 'public.ecr.aws/docker/library/' + image
+        docker('pull', image)
+    return image
+
+
 def wait_until(check, description, timeout=90):
     deadline = time.monotonic() + timeout
     delay = .1
@@ -53,6 +62,8 @@ def main():
                     json.loads(docker('image', 'inspect', args.apis).stdout)[0]['Config']['Env'])
     assert 'CAST_BOT_BIN' in apis_env, 'The APIs image must name its cast-bot'
     docker('run', '--rm', '--read-only', '--network', 'none', '--entrypoint', apis_env['CAST_BOT_BIN'], args.apis)
+    assert 'CAST_RELAY_BIN' in apis_env, 'The APIs image must name its cast-relay'
+    docker('run', '--rm', '--read-only', '--network', 'none', '--entrypoint', apis_env['CAST_RELAY_BIN'], args.apis)
     # The message router, run as its own container from the APIs image, loads: its help exits 0.
     docker('run', '--rm', '--read-only', '--network', 'none', '--entrypoint', '/bin/catalyst-message-router',
            args.apis, '--help')
@@ -64,7 +75,7 @@ def main():
     database = f'postgresql://foundation:{password}@db:5432/catalyst'
     logs = ROOT / '.cache/image-smoke'
     logs.mkdir(parents=True, exist_ok=True)
-    docker('pull', POSTGRES)
+    postgres = pull(POSTGRES)
     try:
         # No upstream data or network access is available to these services.
         docker('network', 'create', '--internal', name)
@@ -73,7 +84,7 @@ def main():
         docker('run', '-d', '--name', db, '--network', name, '--network-alias', 'db',
                '-e', 'POSTGRES_USER=foundation', '-e', f'POSTGRES_PASSWORD={password}',
                '-e', 'POSTGRES_DB=catalyst', '-e', 'POSTGRES_INITDB_ARGS=--locale=en_US.utf8',
-               '-v', f'{volumes[0]}:/var/lib/postgresql', POSTGRES)
+               '-v', f'{volumes[0]}:/var/lib/postgresql', postgres)
         def sql(query):
             return docker('exec', db, 'psql', '-U', 'foundation', '-d', 'catalyst',
                           '-AtX', '-v', 'ON_ERROR_STOP=1', '-c', query)
@@ -88,6 +99,7 @@ def main():
         docker(*schema, 'migrate')
         env = {
             'DATABASE_URL': database, 'NODE_POSTURE': 'journey', 'SERVE_UNSYNCED': 'true',
+            'SERVE_STANDALONE': 'true',
             'LIVEKIT_ALLOW_DEV_CREDS': 'true', 'LIVEKIT_HOST': '127.0.0.1:7880',
             'ENCRYPTION_KEY': secrets.token_hex(32), 'SCENE_HOST_ENABLED': 'false',
             'PG_POOL_SIZE': '8', 'PUBLIC_URL': 'http://localhost:5212',
@@ -106,7 +118,7 @@ def main():
                 fetch(process.argv[1], {signal: AbortSignal.timeout(30000)}).then(async r => {
                     if (!r.ok) process.exit(1);
                     const data = Buffer.from(await r.arrayBuffer());
-                    console.log(JSON.stringify({bytes: data.length, cacheControl: r.headers.get('cache-control'),
+                    console.log(JSON.stringify({bytes: data.length, cacheControl: r.headers.get('cache-control'), etag: r.headers.get('etag'), lastModified: r.headers.get('last-modified'),
                         sha256: require('crypto').createHash('sha256').update(data).digest('hex'),
                         body: process.argv[2] === 'json' ? JSON.parse(data.toString())
                             : process.argv[2] === 'text' ? data.toString() : null}));
@@ -114,8 +126,28 @@ def main():
             ''', url, 'text' if body == 'text' else 'json' if body else '', check=False)
             return json.loads(result.stdout) if result.returncode == 0 else None
         api_url, sites_url = 'http://api:5210', 'http://sites:5212'
-        wait_until(lambda: get(api_url + '/about'), 'API HTTP readiness')
+        wait_until(lambda: get(api_url + '/health'), 'API HTTP readiness')
         wait_until(lambda: get(sites_url + '/'), 'Sites HTTP readiness')
+        # The API and Sites ship one canonical error document. Use HTTP directly
+        # so the test can send the navigation metadata a browser gives nginx.
+        page = get(sites_url + '/errors/404.html')
+        assert page and page['bytes'] > 0, 'Sites must ship its generated error page'
+        delivered = docker('exec', sites, 'node', '-e', """
+            const {createHash} = require('node:crypto');
+            require('node:http').get(process.argv[1], {signal: AbortSignal.timeout(30000), headers: {
+                'X-Dcl-Site-Error-Document': '1', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'
+            }}, r => {
+                const hash = createHash('sha256');
+                r.on('data', data => hash.update(data));
+                r.on('end', () => console.log(JSON.stringify({status: r.statusCode, headers: r.headers,
+                    sha256: hash.digest('hex')})));
+            });
+        """, api_url + '/image-smoke-missing-page')
+        document = json.loads(delivered.stdout)
+        assert document['status'] == 404, 'The error document must retain HTTP 404'
+        assert document['headers'].get('content-type', '').split(';')[0] == 'text/html', 'Expected an HTML error document'
+        assert 'x-accel-redirect' not in document['headers'], 'An error document must be an ordinary HTTP response'
+        assert document['sha256'] == page['sha256'], 'APIs and Sites must ship identical error documents'
         assert get(api_url + '/places/api/places?limit=1'), 'Places must read the database'
         if args.revision:
             status = get(api_url + '/content/status', body=True)
@@ -123,6 +155,11 @@ def main():
             page = get(sites_url + '/', body='text')
             assert page and f'"commitHash":"{args.revision}"' in page['body'], 'Sites must hand the page its build revision'
         assert get(sites_url + '/docs/index.md'), 'Docs Markdown must ship in the image'
+        for filename in ('whitepaper.pdf', 'whitepaper2.pdf'):
+            paper = get(sites_url + '/' + filename)
+            expected = (ROOT / 'apps/sites/public' / filename).read_bytes()
+            assert expected.startswith(b'%PDF-'), filename
+            assert paper and paper['sha256'] == hashlib.sha256(expected).hexdigest(), filename
         media = json.loads((ROOT / 'apps/sites/content/docs/_media.json').read_text())
         path, entry = next(iter(media.items()))
         body = get(sites_url + urllib.parse.quote(path, safe='/'))
@@ -138,9 +175,14 @@ def main():
                      'service_worker.js', 'preview_realm.js'):
             delivered = get(sites_url + '/play/' + path)
             assert delivered and delivered['sha256'] == play['files'][path], f'Sites serves different Explorer bytes: {path}'
+            # Revalidated files of a fixed length (the JS glue) change between builds: the validator
+            # names the bytes, never the size and the image's one modification time.
+            assert delivered['etag'] == f'W/"{play["files"][path][:32]}"', f"Sites must validate {path} by its bytes: {delivered['etag']}"
+            # The image's one modification time is a validator too, for a cache that revalidates by date.
+            assert delivered['lastModified'] is None, f"Sites must send {path} without a date: {delivered['lastModified']}"
         print(f"Sites serves verified Bevy producer {play['build_revision']}")
         # The avatar preview from the same build: its page revalidates, the files it loads are
-        # content-hashed and immutable (react-router-serve's /assets/).
+        # content-hashed and immutable (the Sites server's /assets/).
         page = get(sites_url + '/avatar-preview/', body='text')
         assert page and page['sha256'] == play['files']['avatar-preview/index.html'], 'Sites serves a different avatar preview page'
         assert 'max-age=0' in (page['cacheControl'] or ''), f"The avatar preview page must revalidate: {page['cacheControl']}"
@@ -164,12 +206,23 @@ def main():
         assert base == sites_url + '/play/bridge-scene/static/', 'Bridge content must resolve under this Sites origin'
         delivered = get(base + entity)
         assert delivered and delivered['sha256'] == play['files']['bridge-scene/static/' + entity], 'Bridge entity is not the compiled bundle'
+        # The engine's default portable on /play (MOVEMENT_SCENE,
+        # apps/bevy-explorer/src/play/lib/engineLaunch.ts):
+        # the realm as built, whose relative content url resolves beside it under /play/.
+        movement = 'movement-scene/static/'
+        realm = get(sites_url + '/play/' + movement + 'MovementScene/about', body=True)
+        assert realm and realm['sha256'] == play['files'][movement + 'MovementScene/about'], 'Sites must serve the bundled movement scene'
+        urn = realm['body']['configurations']['scenesUrn'][0]
+        entity, base = urn.removeprefix('urn:decentraland:entity:').split('?=&baseUrl=', 1)
+        assert base == '../', 'Movement scene content must resolve beside its realm'
+        delivered = get(sites_url + '/play/' + movement + entity)
+        assert delivered and delivered['sha256'] == play['files'][movement + entity], 'Movement scene entity is not the compiled bundle'
         docker('restart', db)
         wait_until(lambda: docker('exec', db, 'pg_isready', '-U', 'foundation', '-d', 'catalyst',
                                  '-h', '127.0.0.1', check=False).returncode == 0, 'restarted PostgreSQL')
         wait_until(lambda: get(api_url + '/places/api/places?limit=1'), 'API database reconnection')
         docker('restart', api)
-        wait_until(lambda: get(api_url + '/about'), 'restarted API')
+        wait_until(lambda: get(api_url + '/health'), 'restarted API')
         assert sql('SELECT value FROM public.image_smoke').stdout.strip() == 'preserved'
         print('Image smoke passed: non-root, read-only root, schema guards, API/Sites/docs/media, database and API restart.')
     finally:

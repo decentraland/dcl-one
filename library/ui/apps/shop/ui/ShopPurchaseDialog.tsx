@@ -1,16 +1,19 @@
 // ShopPurchaseDialog — one step of buying in the Shop, in the design system's Explorer modal (ShopModal), as the
 // design's "Buy Items · Credits + MANA" and "Cart · Credits + MANA" flows draw it:
 //  - Buy Item / Buy N Items: the balance, each item (its card, name, creator and Credits price), then CANCEL and BUY.
-//    Where MANA is offered, the same step lists a payment option per currency (Credits, MANA) under the items, with the
+//    One item is the same row as several (the design's "Buy Items" flow). Where MANA is offered, the same step is
+//    Choose your payment method and lists a payment option per currency (Credits, MANA) under the items, with the
 //    buyer's balance and what each pays, and a cart adds its total under them. One option is picked at a time (the
 //    design's checkboxes also allow both, which isn't offered yet).
 //  - Insufficient Funds: what is missing, BUY CREDITS; where MANA is offered, both options shown off, as neither pays.
 //  - Confirm in your wallet: while the buyer's own wallet asks them to sign.
-//  - Processing, Purchase successful (what was bought, NEW), and the Error modal ("Oops! Something went wrong": what
+//  - Processing: the title and balance over the step's one button, its label hidden behind the spinner.
+//  - Purchase successful (what was bought, NEW), and the Error modal ("Oops! Something went wrong": what
 //    happened, CANCEL and TRY AGAIN when it may be tried again, else CLOSE; or CANCEL and SWITCH TO <network> AND RETRY
 //    when the buyer's wallet has to send it from that network).
-// A NAME is one row whose card is the NAME's art. Only its simulation is bought here, so a NAME's Purchase successful has
-// no next step past CONTINUE SHOPPING. A simulated NAME purchase (`simulation`, a testnet rehearsal that buys nothing)
+// A NAME is one row whose card is the NAME's art, and a NAME's Purchase successful has no next step past CONTINUE
+// SHOPPING. Bought with Credits here only as a simulation; with Ethereum MANA, its payment options are Choose your payment
+// method (Credits and Ethereum MANA, at the registrar's fixed price), and its later steps those of a mainnet NAME. A simulated NAME purchase (`simulation`, a testnet rehearsal that buys nothing)
 // says so on every step it shows, its failures included: a note that no Credits are spent and the NAME isn't registered
 // or reserved, SIMULATE PURCHASE for BUY NAME, and "Simulation complete" (the NAME without its NEW tag, named in its note,
 // PREVIEW ON AVATAR) for Purchase successful.
@@ -27,12 +30,14 @@
 import { useRef, useState } from 'react'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { Button, GeneralDecentralandColor, GeneralPolygonMana, ScrollThumb, Spinner } from '@dcl/one-ui'
+import { Button, GeneralDecentralandColor, GeneralPolygonMana, GeneralPolygonManaColor, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import illustrationCredits from '../assets/modal/illustration-credits.png'
-import illustrationError from '../assets/modal/illustration-error.png'
+import illustrationError from '../assets/modal/illustration-error-cross.png'
+import illustrationPending from '../assets/modal/illustration-pending.png'
+import illustrationSignIn from '../assets/modal/illustration-sign-in.png'
 import illustrationSign from '../assets/modal/illustration-sign.png'
 import illustrationSuccess from '../assets/modal/illustration-success.png'
 import paymentCheck from '../assets/modal/payment-check.svg'
@@ -80,12 +85,13 @@ export interface ShopCreditsChoice {
   pays: boolean
 }
 
-/** The Polygon MANA option of Buy Item, in wei. */
+/** The MANA option of Buy Item, in wei: Polygon MANA, or `network: 'ethereum'` (a NAME, at its fixed price). */
 export interface ShopManaChoice {
   price: bigint
   balance: bigint
   /** Whether the buyer's MANA pays it now. */
   pays: boolean
+  network?: 'ethereum'
 }
 
 /**
@@ -104,6 +110,19 @@ export interface ShopPaymentProgress {
 }
 
 export type ShopPurchaseStep =
+  /** A mainnet NAME's End checkout confirmation; `ended`: the checkout already ended, and this allows buying it on the web. */
+  | { step: 'nameExit'; name: string; buyer: string; stage: 'approve' | 'register'; hash: string | null; message: string; ended?: true }
+  /**
+   * A mainnet NAME's request on its way: its spinner and own words while Ethereum confirms it, or `message`, what else is
+   * known about it. `total: 2`: an approval then a registration ("Step 1 of 2"). Its CTA row: CLOSE, END CHECKOUT (BUY ON
+   * WEB once `ended`) and CHECK AGAIN last, each where its handler is given; the Etherscan link stays under the text.
+   */
+  | { step: 'namePending'; message?: string; nameTransaction: { step: 'approve' | 'register'; hash: string | null; name: string; buyer: string; total?: 2 }; ended?: true }
+  /**
+   * A mainnet NAME's approval confirmed: CONTINUE (`onConfirm`) to register it, or SWITCH (`onSwitchNetwork`) to Ethereum.
+   * CANCEL ends this checkout (`onEndCheckout`); the approval stays, and the next NAME registers without another.
+   */
+  | { step: 'nameApproved'; name: string; buyer: string; message?: string }
   /** `count`: the units being bought (one unless said); `subject: 'name'`: a NAME is. */
   | ({ step: 'loading'; count?: number; subject?: 'name' } & Simulated)
   | ({ step: 'confirm'; items: ShopPurchaseItem[]; balance: number } & Simulated)
@@ -131,7 +150,8 @@ export type ShopPurchaseStep =
   /**
    * Authorize MANA. `venue`: what the allowance is for, named ("the Marketplace"); `network`: its chain, named;
    * `required`: the MANA this purchase needs, in wei. `waiting`: the wallet or the chain is confirming it; `failed`:
-   * it didn't go through (`message` says why), and AUTHORIZE tries again.
+   * it didn't go through (`message` says why), and AUTHORIZE tries again, unless `retry` is false: what it needs to go out
+   * (the relay) is off, so pressing again can't send it either, and the step offers only CLOSE.
    */
   | {
       step: 'authorize'
@@ -140,6 +160,7 @@ export type ShopPurchaseStep =
       required: bigint
       state: 'ready' | 'waiting' | 'failed'
       message?: string
+      retry?: false
       progress?: ShopPaymentProgress
       /**
        * `exact`: the allowance asked is exactly `required` (Credits and MANA together). Nothing revokes what a purchase that
@@ -167,6 +188,10 @@ export interface ShopPurchaseDialogProps {
   view: ShopPurchaseStep
   /** CANCEL, CLOSE or CONTINUE SHOPPING. */
   onClose: () => void
+  /** END CHECKOUT, or BUY ON WEB after a mainnet NAME's checkout ended. */
+  onEndCheckout?: () => void
+  /** A mainnet NAME transaction's explorer page, from its host: null for a hash it can't link. */
+  txUrl?: (hash: string) => string | null
   onConfirm?: () => void
   onBuyCredits?: () => void
   onBackpack?: () => void
@@ -215,6 +240,10 @@ export function shopStepLeave(view: { step: ShopPurchaseStep['step']; retry?: bo
     case 'success':
     case 'pending':
       return 'Continue shopping'
+    case 'namePending':
+      return 'Close'
+    case 'authorize':
+      return view.retry === false ? 'Close' : 'Cancel'
     case 'failed':
       return view.retry || view.switchTo != null ? 'Cancel' : 'Close'
     default:
@@ -226,6 +255,8 @@ export function ShopPurchaseDialog({
   view,
   onClose,
   onConfirm,
+  onEndCheckout,
+  txUrl,
   onBuyCredits,
   onBackpack,
   onPreview,
@@ -241,7 +272,71 @@ export function ShopPurchaseDialog({
       Cancel
     </Button>
   )
+  const txLink = (hash: string | null, label: string) => {
+    const href = hash ? txUrl?.(hash) : null
+    return href && <a className={styles.txLink} href={href} target="_blank" rel="noopener noreferrer">{label}</a>
+  }
   switch (view.step) {
+    case 'nameExit':
+      return (
+        <ShopModal label={view.ended ? 'Buy on the web?' : 'End this checkout?'} actions={<>
+          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
+          <ArmedButton size="dialog" onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</ArmedButton>
+        </>}>
+          <ShopModalHeader><h2 className={styles.title}>{view.ended ? `Buy ${view.name}.dcl.eth on the web?` : `End checkout for ${view.name}.dcl.eth?`}</h2></ShopModalHeader>
+          <div className={styles.texts}>
+            <p className={styles.message} role="alert">{view.message}</p>
+            {txLink(view.hash, 'View transaction on Etherscan')}
+            <p className={styles.message}>If your wallet still shows the request for {view.buyer} on Ethereum Mainnet, reject it there.</p>
+            <p className={styles.message}>{view.stage === 'approve' ? 'A later approval can set your controller allowance to 100 MANA and cost ETH gas.'
+              : 'A later registration can still charge 100 MANA plus ETH gas. A failed registration can also cost gas.'}</p>
+            <p className={styles.message}>{view.ended ? 'If the original request lands first, a purchase on the web can fail and cost gas. We keep following the original request here.'
+              : 'Until we know how this request ends, you can’t start another checkout of this NAME here. Each additional checkout can incur its own charges and fees.'}</p>
+          </div>
+        </ShopModal>
+      )
+    case 'nameApproved':
+      return (
+        <ShopModal label="MANA approved" actions={<>
+          <ArmedButton variant="dark" size="dialog" onClick={onEndCheckout ?? onClose}>Cancel</ArmedButton>
+          {onSwitchNetwork ? <Button appearance="hud" size="dialog" onClick={onSwitchNetwork}>Switch</Button>
+            : onConfirm && <ArmedButton size="dialog" onClick={onConfirm}>Continue</ArmedButton>}
+        </>}>
+          <ShopModalHeader><h2 className={styles.title}>MANA approved</h2></ShopModalHeader>
+          <p className={styles.message}>{view.message ?? (onSwitchNetwork ? `Switch your wallet to Ethereum Mainnet to register ${view.name}.dcl.eth.`
+            : onConfirm ? `Now register ${view.name}.dcl.eth. Your wallet will ask you to confirm the 100 MANA payment and the network fee in ETH.`
+            : `Registration is currently unavailable for ${view.name}.dcl.eth.`)}</p>
+        </ShopModal>
+      )
+    case 'namePending': {
+      const t = view.nameTransaction
+      const approve = t.step === 'approve'
+      const title = view.ended ? 'Checkout ended' : approve ? 'Approving MANA' : 'Registering your NAME'
+      const words = view.message ?? (approve
+        ? `Ethereum takes about 15 minutes to confirm it. Then you’ll register ${t.name}.dcl.eth. You can close this window: we keep checking.`
+        : `Ethereum takes about 15 minutes to confirm your registration of ${t.name}.dcl.eth. You can close this window: we keep checking.`)
+      const etherscan = txLink(t.hash, 'View on Etherscan')
+      // What each choice does, where both are offered: checking again only asks, and ending stops no request open in the wallet or already sent.
+      const choices = onCheckAgain && onEndCheckout
+        ? view.ended ? 'You can check again, or buy this NAME on the web instead.' : 'You can check again, or end this checkout. Ending it doesn’t cancel a request that is open in your wallet or already sent.'
+        : null
+      return (
+        <ShopModal label={title} busy={view.message == null} actions={<>
+          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
+          {onEndCheckout && <Button appearance="hud" variant="dark" size="dialog" onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</Button>}
+          {onCheckAgain && <Button appearance="hud" size="dialog" onClick={onCheckAgain}>Check again</Button>}
+        </>}>
+          <ShopModalHeader>
+            <h2 className={styles.title}>{title}</h2>
+            {t.total === 2 && <p className={styles.count}>Step {approve ? 1 : 2} of 2</p>}
+          </ShopModalHeader>
+          {view.message == null && <Working label={title} size="small" />}
+          <p className={styles.message} {...(view.message == null ? {} : { role: 'alert' })}>{words}</p>
+          {choices && <p className={styles.message}>{choices}</p>}
+          {etherscan}
+        </ShopModal>
+      )
+    }
     case 'loading': {
       const count = view.count ?? 1
       const name = view.subject === 'name'
@@ -315,9 +410,7 @@ export function ShopPurchaseDialog({
             {mana ? (
               `Your Credits and MANA are not enough for ${what(view.items)}. Buy Credits or add MANA to continue.`
             ) : (
-              <>
-                You will need to buy <strong>{formatCreditsFull(view.need)} Credits</strong> to purchase {what(view.items)}.
-              </>
+              `You will need to buy ${formatCreditsFull(view.need)} Credits to purchase ${what(view.items)}.`
             )}
           </p>
           <ItemList items={view.items} />
@@ -339,9 +432,10 @@ export function ShopPurchaseDialog({
           label={buyTitle(view.count ?? 1, view.subject === 'name')}
           busy
           actions={
-            <Button appearance="hud" size="dialog" disabled>
-              Processing...
-            </Button>
+            // The design's button in its loading state, as Confirm in your wallet draws it.
+            <span className={styles.waiting} role="status" aria-label={view.simulation ? 'Simulating your purchase' : 'Processing your purchase'}>
+              <Spinner variant="thick" size={22.667} />
+            </span>
           }
         >
           <ShopModalHeader>
@@ -349,7 +443,6 @@ export function ShopPurchaseDialog({
             {view.balance != null && <Balance credits={view.balance} />}
             <PaymentCount progress={view.progress} />
           </ShopModalHeader>
-          <Working label={view.simulation ? 'Simulating your purchase' : 'Processing your purchase'} />
           <SimulationNote shown={view.simulation} />
         </ShopModal>
       )
@@ -392,18 +485,27 @@ export function ShopPurchaseDialog({
       return <MethodStep view={view} cancel={cancel} onPay={onPay} />
     case 'authorize': {
       const waiting = view.state === 'waiting'
+      // Nothing it could send: CLOSE alone, the step's own way out (as `shopStepLeave` names it). The flow sends
+      // `retry: false` only with a failed authorization, and never asks again once it has.
+      const closeOnly = view.retry === false
       return (
         <ShopModal
           label="Authorize MANA"
           busy={waiting}
           actions={
-            <>
-              {cancel}
-              {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
-              <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
-                {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
-              </ArmedButton>
-            </>
+            closeOnly ? (
+              <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>
+                Close
+              </Button>
+            ) : (
+              <>
+                {cancel}
+                {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
+                <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
+                  {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
+                </ArmedButton>
+              </>
+            )
           }
         >
           <ShopModalHeader>
@@ -486,6 +588,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="pending" />
             <h2 className={styles.title}>Purchase in progress</h2>
           </ShopModalHeader>
           {/* A status: what it says changes while the dialog stays up (RETRY opening, minutes later), and is announced. */}
@@ -545,6 +648,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="signIn" />
             <h2 className={styles.title}>Sign in to buy</h2>
           </ShopModalHeader>
           <p className={styles.text}>Buying needs an account: sign in to pay with your Credits.</p>
@@ -563,22 +667,24 @@ function PaymentCount({ progress }: { progress?: ShopPaymentProgress }): React.J
   )
 }
 
-/** "Your Balance: ©700 ◇3,400": the Credits (— while unread), and the MANA where it is offered. */
-function Balance({ credits, mana }: { credits: number | null; mana?: bigint | null }): React.JSX.Element {
+/** "Your Balance: ©700 ◇3,400": the Credits (— while unread), and the MANA where it is offered (Polygon's, or Ethereum's). */
+function Balance({ credits, mana, network }: { credits: number | null; mana?: bigint | null; network?: 'ethereum' }): React.JSX.Element {
   return (
     <p className={styles.balance}>
       <span>Your Balance:</span>
-      <img src={creditsCoin} alt="" aria-hidden="true" width={16} height={16} />
-      <span className={styles.balanceAmount} title={credits == null ? undefined : `${formatCreditsFull(credits)} Credits`}>
-        {credits == null ? '—' : formatCreditsFull(credits)}
+      <span className={styles.balancePrice}>
+        <img src={creditsCoin} alt="" aria-hidden="true" width={16} height={16} />
+        <span className={styles.balanceAmount} title={credits == null ? undefined : `${formatCreditsFull(credits)} Credits`}>
+          {credits == null ? '—' : formatCreditsFull(credits)}
+        </span>
       </span>
       {mana != null && (
-        <>
-          <GeneralPolygonMana size={16} aria-hidden="true" />
+        <span className={styles.balancePrice}>
+          <ShopManaMark size={16} network={network ?? 'polygon'} />
           <span className={styles.balanceAmount} title={`${formatMana(mana as ManaWei, { group: true })} MANA`}>
             {formatMana(mana as ManaWei, { group: true, decimals: 2 })}
           </span>
-        </>
+        </span>
       )}
     </p>
   )
@@ -595,8 +701,15 @@ function SimulationNote({ shown }: { shown?: boolean }): React.JSX.Element | nul
 }
 
 /** The modal-illustration above a title, as the design system's sheet draws each. */
-function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'error' }): React.JSX.Element {
-  const src = { success: illustrationSuccess, credits: illustrationCredits, sign: illustrationSign, error: illustrationError }[kind]
+function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'signIn' | 'pending' | 'error' }): React.JSX.Element {
+  const src = {
+    success: illustrationSuccess,
+    credits: illustrationCredits,
+    sign: illustrationSign,
+    signIn: illustrationSignIn,
+    pending: illustrationPending,
+    error: illustrationError
+  }[kind]
   return (
     <span className={styles.illustration} aria-hidden="true">
       <img className={styles[kind]} src={src} alt="" />
@@ -722,7 +835,7 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
             ) : (
               <>
                 <span className={styles.face} aria-hidden="true">
-                  {item.creatorFace && <img src={item.creatorFace} alt="" />}
+                  <CreatorFace src={item.creatorFace} />
                 </span>
                 <span className={styles.creatorName}>{item.creator}</span>
               </>
@@ -739,6 +852,12 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
       </div>
     </div>
   )
+}
+
+/** The creator's picture inside its circle. A face not rendered yet answers 404, so the empty circle stays instead. */
+function CreatorFace({ src }: { src: string | undefined }): React.JSX.Element | null {
+  const [failed, setFailed] = useState<string | null>(null)
+  return src && src !== failed ? <img src={src} alt="" onError={() => setFailed(src)} /> : null
 }
 
 /** Where the item would be: the spinner, while the price is read or the purchase confirms. `size="small"`: under text. */
@@ -762,7 +881,7 @@ function Working({ label, size }: { label: string; size?: 'small' }): React.JSX.
 function MethodStep({
   view,
   cancel,
-  onPay
+  onPay,
 }: {
   view: Extract<ShopPurchaseStep, { step: 'method' }>
   cancel: React.ReactNode
@@ -784,22 +903,25 @@ function MethodStep({
   }
   const method = picked && pays(picked) ? picked : null
   const count = view.items.length
+  const name = isName(view.items)
+  // One item's or a NAME's: the design's Choose your payment method (a NAME's CTA BUY NAME); a cart's, Buy N Items.
+  const title = name || count === 1 ? 'Choose your payment method' : buyTitle(count)
   return (
     <ShopModal
-      label={buyTitle(count)}
+      label={title}
       actions={
         <>
           {cancel}
           {/* Armed as BUY ITEM is: it appears where the loading step's disabled button was. */}
           <ArmedButton size="dialog" disabled={method == null} onClick={() => method && onPay?.(method)}>
-            {buyLabel(count)}
+            {buyLabel(count, name)}
           </ArmedButton>
         </>
       }
     >
       <ShopModalHeader>
-        <h2 className={styles.title}>{buyTitle(count)}</h2>
-        <Balance credits={credits.balance} mana={mana.balance} />
+        <h2 className={styles.title}>{title}</h2>
+        <Balance credits={credits.balance} mana={mana.balance} network={mana.network} />
       </ShopModalHeader>
       <ItemList items={view.items} />
       {view.notice && (
@@ -827,15 +949,9 @@ function tick(t: Ticked, option: 'credits' | 'mana', together: boolean): Ticked 
   return together ? { ...t, [option]: !t[option] } : { ...NONE, [option]: true }
 }
 
-/** MANA per credit at the prices given ("10"), or null where the Credits can't price it. */
-function manaPerCredit(mana: bigint, credits: number | null): string | null {
-  if (credits == null || credits <= 0 || mana <= 0n) return null
-  return formatMana((mana / BigInt(credits)) as ManaWei, { group: true, decimals: 2 })
-}
-
 /**
  * The design's payment options: one per currency, each with its mark, its name over the buyer's balance, and what it
- * pays (MANA with its rate to Credits). An option that can't pay, alone or in a `split`, is shown off. With both ticked
+ * pays. An option that can't pay, alone or in a `split`, is shown off. With both ticked
  * (the split), each says its part: the Credits the balance pays and the MANA for the rest. Drawn as the design's
  * checkboxes: real checkboxes where the two may go together (`split`), radios where one is picked at a time; `onPick`
  * absent: none may be picked (Insufficient Funds).
@@ -853,18 +969,22 @@ function PaymentOptions({
   ticked: Ticked
   onPick?: (option: 'credits' | 'mana') => void
 }): React.JSX.Element {
-  const rate = manaPerCredit(mana.price, credits.price)
+  const ethereum = mana.network === 'ethereum'
+  const network = ethereum ? 'ethereum' : 'polygon'
   const both = split != null && ticked.credits && ticked.mana
   const creditsFigure = both ? split.credits : credits.price
   const manaFigure = both ? split.mana : mana.price
   const kind = split != null ? 'checkbox' : 'radio'
+  const creditsOff = onPick == null || (!credits.pays && split == null)
+  const manaOff = onPick == null || (!mana.pays && split == null)
   return (
     <div className={styles.options} role={kind === 'radio' ? 'radiogroup' : 'group'} aria-label="Payment method">
       <PaymentOption
         label="Credits"
         kind={kind}
         checked={ticked.credits}
-        disabled={onPick == null || (!credits.pays && split == null)}
+        disabled={creditsOff}
+        short={creditsOff && credits.balance != null && credits.price != null && credits.balance < credits.price ? 'Not enough Credits' : undefined}
         onChange={() => onPick?.('credits')}
         mark={<img src={creditsCoin} alt="" aria-hidden="true" width={32} height={32} />}
         balance={
@@ -886,27 +1006,25 @@ function PaymentOptions({
         }
       />
       <PaymentOption
-        label="MANA"
+        label={ethereum ? 'Ethereum MANA' : 'Polygon MANA'}
         kind={kind}
         checked={ticked.mana}
-        disabled={onPick == null || (!mana.pays && split == null)}
+        disabled={manaOff}
+        short={manaOff && mana.balance < mana.price ? 'Not enough MANA' : undefined}
         onChange={() => onPick?.('mana')}
-        mark={<GeneralDecentralandColor size={32} aria-hidden="true" />}
+        mark={ethereum ? <GeneralDecentralandColor size={32} aria-hidden="true" /> : <GeneralPolygonManaColor size={32} aria-hidden="true" />}
         balance={
           <>
             MANA Balance:
-            <GeneralPolygonMana size={12} aria-hidden="true" />
+            <ShopManaMark size={12} network={network} />
             <span title={`${formatMana(mana.balance as ManaWei, { group: true })} MANA`}>{formatMana(mana.balance as ManaWei, { group: true, decimals: 2 })}</span>
           </>
         }
         price={
-          <>
-            <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
-              <GeneralPolygonMana size={20} aria-hidden="true" />
-              <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
-            </span>
-            {rate != null && <span className={styles.optionRate}>1 Credit = {rate} MANA</span>}
-          </>
+          <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
+            <ShopManaMark size={20} network={network} />
+            <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
+          </span>
         }
       />
     </div>
@@ -919,6 +1037,7 @@ function PaymentOption({
   kind,
   checked,
   disabled,
+  short,
   onChange,
   mark,
   balance,
@@ -928,6 +1047,8 @@ function PaymentOption({
   kind: 'radio' | 'checkbox'
   checked: boolean
   disabled: boolean
+  /** Why it is off: its balance can't pay ("Not enough Credits"), said under the balance. */
+  short?: string
   onChange: () => void
   mark: React.ReactNode
   balance: React.ReactNode
@@ -943,6 +1064,7 @@ function PaymentOption({
       <span className={styles.optionInfo}>
         <span className={styles.optionLabel}>{label}</span>
         <span className={styles.optionBalance}>{balance}</span>
+        {short && <span className={styles.optionShort}>{short}</span>}
       </span>
       <span className={styles.optionPrice}>{price}</span>
     </label>

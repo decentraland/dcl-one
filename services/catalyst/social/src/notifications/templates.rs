@@ -30,6 +30,13 @@ macro_rules! templates {
 // One list with the shared writer's `EMAILABLE_TYPES`.
 crate::shared::with_emailable_kinds!(templates);
 
+const EVENT_POSTER_EMAIL_TYPES: &[&str] = &[
+    "event_approved",
+    "event_rejected",
+    "events_started",
+    "events_starts_soon",
+];
+
 pub fn is_emailable(kind: &str) -> bool {
     EMAILABLE_TYPES.contains(&kind)
 }
@@ -80,7 +87,7 @@ fn epoch_ms(v: &Json) -> Option<f64> {
         Json::Number(n) => n.as_f64(),
         Json::String(s) => DateTime::parse_from_rfc3339(s)
             .ok()
-            .map(|t| t.timestamp_millis() as f64),
+            .map(|t| crate::casts::approx_f64(t.timestamp_millis())),
         _ => None,
     }
 }
@@ -157,11 +164,29 @@ pub struct Rendered {
 
 /// `None` when `kind` has no template; `Err` when a template fails or the
 /// subject is not a JSON object.
-pub fn render(kind: &str, address: &str, metadata: &Json) -> Result<Option<Rendered>, String> {
+pub fn render(
+    kind: &str,
+    address: &str,
+    metadata: &Json,
+    config: &super::EmailConfig,
+) -> Result<Option<Rendered>, String> {
     if !is_emailable(kind) {
         return Ok(None);
     }
-    let ctx = json!({ "type": kind, "address": address, "metadata": metadata });
+    let mut ctx = json!({
+        "type": kind,
+        "address": address,
+        "metadata": metadata,
+        "shopEmailAssets": config.shop_email_assets_url,
+    });
+    super::assets::resolve_icon(&mut ctx["metadata"], &config.notifications_cdn_url);
+    // Same-origin poster paths are usable in the app, but email has no node origin.
+    if EVENT_POSTER_EMAIL_TYPES.contains(&kind)
+        && let Some(image) = ctx["metadata"].get_mut("image")
+        && image.as_str().is_some_and(|url| url.starts_with('/'))
+    {
+        *image = Json::Null;
+    }
     let r = &*REGISTRIES;
     let subject = r
         .subjects
@@ -179,6 +204,10 @@ pub fn render(kind: &str, address: &str, metadata: &Json) -> Result<Option<Rende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render(kind: &str, address: &str, metadata: &Json) -> Result<Option<Rendered>, String> {
+        super::render(kind, address, metadata, &Default::default())
+    }
 
     const FIXTURES: &str = include_str!(concat!(
         env!("DCL_ONE_ROOT"),
@@ -306,6 +335,32 @@ mod tests {
             assert!(!r.content.trim().is_empty(), "{kind}");
         }
         assert_eq!(render("event_created", "0xa", &json!({})), Ok(None));
+    }
+
+    #[test]
+    fn event_emails_render_a_poster_only_when_present() {
+        let poster = "https://node.example/events/assets/event-default.webp";
+        for &kind in EVENT_POSTER_EMAIL_TYPES {
+            let render_event = |image: &str| {
+                render(
+                    kind,
+                    "0xa",
+                    &json!({"title": "Local event", "name": "Local event", "image": image}),
+                )
+                .unwrap()
+                .unwrap()
+                .content
+            };
+            for unavailable in ["", "/events-assets-099ac00/poster/a.webp"] {
+                let without_poster = render_event(unavailable);
+                assert!(without_poster.contains("Local event"), "{kind}");
+                assert!(!without_poster.contains("<img"), "{kind}: {unavailable}");
+            }
+            assert!(
+                render_event(poster).contains(&format!("src=\"{poster}\"")),
+                "{kind}"
+            );
+        }
     }
 
     #[test]

@@ -2,16 +2,19 @@
 //! `catalyrst-media`): a LibreTranslate-compatible `POST /translate` for the
 //! explorer's chat and community text, single or batch, over an external
 //! translation engine reached on the network ([`backend`]) with the answers
-//! cached per `(backend, target_lang, sha256(text))` in
-//! `social.translation_cache` ([`cache`]).
+//! cached per `(backend, target_lang, sha256(source, format, text))` in
+//! `social.translation_cache` ([`cache`]). A request names its languages as
+//! language tags and its format as `text` or `html` (400 otherwise), and
+//! spends the budgets of [`translate::Limits`] (429 past them).
 //!
 //! The engine is an external runtime: LibreTranslate (`TRANSLATE_BACKEND=http`)
 //! or an OpenAI-compatible chat endpoint (`llm`). Without one the route
 //! answers 503 `translation backend not configured` instead of the old
 //! default, which silently echoed the source text back as its "translation"
-//! (`mock`, still selectable for tests and demos). The cache never expired in
-//! the old service; `TRANSLATE_CACHE_TTL_DAYS` bounds it with a periodic
-//! prune ([`MediaState::spawn_jobs`]), 0 keeping the old forever.
+//! (`mock`, still selectable for tests and demos). A positive
+//! `TRANSLATE_CACHE_TTL_DAYS` refreshes old answers on read. A failed refresh
+//! can use cached answers until periodic pruning ([`MediaState::spawn_jobs`])
+//! removes them. Zero disables refresh and pruning.
 //!
 //! `GET /convert` and `/media/convert` ([`convert`]) are the old crate's
 //! stand-in for `metamorph-api.decentraland.org`: a proxy-and-resize of
@@ -112,7 +115,7 @@ pub struct Settings {
     pub char_limit: usize,
     pub batch_limit: usize,
     pub request_timeout: Duration,
-    pub cache_ttl: Option<Duration>,
+    pub cache_ttl_days: Option<i32>,
 }
 
 fn non_empty(s: &str) -> Option<String> {
@@ -170,11 +173,16 @@ impl Settings {
             llm_base_url,
             llm_api_key: non_empty(&raw.llm_api_key),
             llm_model: non_empty(&raw.llm_model).unwrap_or_else(|| DEFAULT_LLM_MODEL.to_string()),
-            char_limit: char_limit as usize,
-            batch_limit: batch_limit as usize,
+            char_limit: crate::casts::to_usize(char_limit),
+            batch_limit: crate::casts::to_usize(batch_limit),
             request_timeout: Duration::from_secs(timeout_secs),
-            cache_ttl: (raw.cache_ttl_days > 0)
-                .then(|| Duration::from_secs(raw.cache_ttl_days * 86_400)),
+            // PostgreSQL make_interval takes a signed integer day count.
+            cache_ttl_days: match raw.cache_ttl_days {
+                0 => None,
+                days => Some(i32::try_from(days).map_err(|_| {
+                    anyhow::anyhow!("TRANSLATE_CACHE_TTL_DAYS exceeds {} days", i32::MAX)
+                })?),
+            },
         })
     }
 
@@ -186,10 +194,10 @@ impl Settings {
             llm_base_url: None,
             llm_api_key: None,
             llm_model: DEFAULT_LLM_MODEL.to_string(),
-            char_limit: DEFAULT_TRANSLATE_CHAR_LIMIT as usize,
-            batch_limit: DEFAULT_TRANSLATE_BATCH_LIMIT as usize,
+            char_limit: crate::casts::to_usize(DEFAULT_TRANSLATE_CHAR_LIMIT),
+            batch_limit: crate::casts::to_usize(DEFAULT_TRANSLATE_BATCH_LIMIT),
             request_timeout: Duration::from_secs(DEFAULT_TRANSLATE_REQUEST_TIMEOUT_SECS),
-            cache_ttl: None,
+            cache_ttl_days: None,
         }
     }
 }
@@ -198,11 +206,15 @@ pub struct MediaState {
     pub pool: PgPool,
     pub settings: Settings,
     pub backend: Backend,
+    pub translate_limits: translate::Limits,
     /// The guarded client `/convert` fetches user-named URLs through.
     pub http: Outbound,
     pub convert_cache: crate::shared::cache::TtlMap<String, convert::Converted>,
     pub convert_slots: convert::Slots,
+    pub originals: convert::OriginalLimits,
     pub convert_sources: ConvertSources,
+    /// Keep a stored original in place while `/convert` sends it.
+    pub handoff_pins: crate::storage::gc::handoff::HandoffPins,
 }
 
 /// Where `/convert` reads a source from. The default reads nothing: every
@@ -249,6 +261,13 @@ impl ConvertSources {
 
 pub type SharedState = Arc<MediaState>;
 
+/// `http` without a read timeout, which would count the time a slow client takes: `/convert`
+/// limits each read itself.
+fn convert_client(http: Outbound) -> Outbound {
+    let connect = Some(Duration::from_secs(8));
+    http.provider_profile(connect, None).unwrap_or(http)
+}
+
 impl MediaState {
     /// The engine is operator-configured (like `ETH_RPC_URL`, a loopback
     /// LibreTranslate is a normal deployment), so it is called through the
@@ -257,12 +276,15 @@ impl MediaState {
         let backend = Backend::build(&settings, http.raw().clone());
         Self {
             pool,
+            translate_limits: translate::Limits::new(&settings),
             settings,
             backend,
-            http,
+            http: convert_client(http),
             convert_cache: convert::cache(),
             convert_slots: convert::slots(),
+            originals: Default::default(),
             convert_sources: ConvertSources::default(),
+            handoff_pins: Default::default(),
         }
     }
 
@@ -270,13 +292,22 @@ impl MediaState {
     pub fn with_backend(pool: PgPool, settings: Settings, backend: Backend) -> Self {
         Self {
             pool,
+            translate_limits: translate::Limits::new(&settings),
             settings,
             backend,
             http: Outbound::for_tests(),
             convert_cache: convert::cache(),
             convert_slots: convert::slots(),
+            originals: Default::default(),
             convert_sources: ConvertSources::default(),
+            handoff_pins: Default::default(),
         }
+    }
+
+    /// Tests: `/translate` under budgets of their own.
+    pub fn with_translate_limits(mut self, limits: translate::Limits) -> Self {
+        self.translate_limits = limits;
+        self
     }
 
     pub fn with_convert_sources(mut self, sources: ConvertSources) -> Self {
@@ -292,7 +323,7 @@ impl MediaState {
 
     /// Tests: `/convert` through `http` (a guarded client, or one admitting a loopback stub).
     pub fn with_http(mut self, http: Outbound) -> Self {
-        self.http = http;
+        self.http = convert_client(http);
         self
     }
 
@@ -300,12 +331,11 @@ impl MediaState {
         self.settings.backend.label()
     }
 
-    /// `translation-cache-prune`: with `TRANSLATE_CACHE_TTL_DAYS` set, deletes
-    /// rows older than the TTL in bounded batches every
-    /// [`CACHE_PRUNE_INTERVAL`]; the current time is a bind, never an index
-    /// predicate.
+    /// With a positive `TRANSLATE_CACHE_TTL_DAYS`, prune expired rows every
+    /// [`CACHE_PRUNE_INTERVAL`]. A pass that reaches its time or batch limit
+    /// resumes after five minutes.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        let Some(ttl) = self.settings.cache_ttl else {
+        let Some(ttl_days) = self.settings.cache_ttl_days else {
             tracing::info!("TRANSLATE_CACHE_TTL_DAYS=0: translation cache rows are kept forever");
             return;
         };
@@ -313,19 +343,25 @@ impl MediaState {
         let cfg = PeriodicCfg::every(CACHE_PRUNE_INTERVAL)
             .with_jitter(Duration::from_secs(60))
             .with_error_backoff(Duration::from_secs(6 * 3600));
-        jobs.spawn_periodic_leased("translation-cache-prune", cfg, move |ctx| {
+        jobs.register_expiry_with_delay("translation-cache-prune", cfg, move |ctx| {
             let state = state.clone();
             async move {
-                let now = chrono::Utc::now().naive_utc();
-                let deleted = cache::prune_older_than(&state.pool, now, ttl, &ctx).await?;
-                if deleted > 0 {
+                let pass =
+                    cache::prune_older_than(&state.pool, ttl_days, &ctx, cache::PRUNE_BUDGET)
+                        .await?;
+                if pass.deleted > 0 || pass.budget_reached {
                     tracing::info!(
-                        deleted,
-                        ttl_days = ttl.as_secs() / 86_400,
+                        deleted = pass.deleted,
+                        ttl_days,
+                        budget_reached = pass.budget_reached,
                         "translation cache pruned"
                     );
                 }
-                Ok(())
+                Ok(if pass.budget_reached {
+                    Duration::from_secs(300)
+                } else {
+                    CACHE_PRUNE_INTERVAL
+                })
             }
         });
     }
@@ -466,7 +502,7 @@ mod tests {
         assert_eq!(s.char_limit, 5000);
         assert_eq!(s.batch_limit, 100);
         assert_eq!(s.request_timeout, Duration::from_secs(30));
-        assert!(s.cache_ttl.is_none());
+        assert!(s.cache_ttl_days.is_none());
     }
 
     #[test]
@@ -522,13 +558,20 @@ mod tests {
     }
 
     #[test]
-    fn a_ttl_in_days_becomes_a_prune_budget() {
+    fn translation_ttl_must_fit_the_database_day_count() {
         let s = Settings::parse(RawSettings {
             cache_ttl_days: 30,
             ..raw()
         })
         .unwrap();
-        assert_eq!(s.cache_ttl, Some(Duration::from_secs(30 * 86_400)));
+        assert_eq!(s.cache_ttl_days, Some(30));
+        assert!(
+            Settings::parse(RawSettings {
+                cache_ttl_days: 2_147_483_648,
+                ..raw()
+            })
+            .is_err()
+        );
     }
 
     #[tokio::test]

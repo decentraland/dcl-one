@@ -7,13 +7,16 @@ use std::fmt::Write;
 
 use super::exceptions::ExceptionKindCounts;
 use super::fleet;
+use super::perf_summary::VARIANT_ENTITY_KINDS;
 use super::stats::{
     self, FrameTimeVerdict, IncidentsPerRunVerdict, MedianAndRange, PeakMemoryVerdict,
-    SessionsNotComparable, CPU_HICCUPS_METRIC, EXCEPTIONS_METRIC, FRAME_TIME_METRICS,
-    LOAD_TIME_METRICS, PEAK_MEMORY_METRIC,
+    SessionsNotComparable, CPU_HICCUPS_METRIC, ENTRY_SECONDS, ENTRY_STALL_MS, EXCEPTIONS_METRIC,
+    FRAME_TIME_METRICS, LATE_END_SECONDS, LATE_START_SECONDS, LOAD_TIME_METRICS,
+    PEAK_MEMORY_METRIC,
 };
 use super::{
     BuildBenchmarkRunsStatistics, MeasuredRuns, ReportOptions, RunnerCaveat, RunnerSection,
+    VariantLoadSums,
 };
 
 /// `intel-i5-chrome` is "Intel Core i5 (Chrome)": the parentheses keep the headline's ", " list
@@ -119,11 +122,12 @@ pub fn legend(expected_runs: u64, release: bool) -> String {
          {release_bullet}\
          - **🟢 faster / 🔴 slower** — a difference that passed every check: the runs are fully separated (every run of one build faster than every run of the other), and the median difference is at least **{lambda:.0}%** and at least **{min_ms} ms**.\n\
          - **⚪ within noise** — the builds' runs overlap, or the difference is tiny; it cannot be told apart from random variation. Treat it as no change.\n\
-         - **— informational** — the 0.1% worst metrics average only the few worst frames of a run, so a single OS hiccup swings them by a lot; they are shown for context and never earn a verdict.\n\
+         - **— informational** — shown for context, never with a verdict: the 0.1% worst metrics average only the few worst frames of a run, so a single OS hiccup swings them by a lot; the variant load rows compare shares of different read counts.\n\
          - **⚠️ no verdict** — the two builds' sessions were not comparable (very different sample counts, or too few usable runs), so no conclusion is drawn from them.\n\
          - **Exceptions per run** — the average number of exceptions in a run's log, not counting teardown ones logged while the app quits. Flagged only on a difference of at least {delta_min} per run and {ratio_min}× the other build; exception kinds the baseline never threw are called out under the table. The *Exception breakdown* groups all of them by the explorer's report category and exception type (as totals across the runs).\n\
          - **Hiccups per run / Peak memory** — from the `perf_summary` lines an explorer writes when its measured phase ends: frames over its hiccup threshold (the larger of 50 ms and two target frame times) and the peak engine memory. Hiccups follow the exceptions rule, given fully separated run ranges and the same hiccup threshold in both builds (⚠️ no verdict when the thresholds differ); memory the frame-time rule with a floor of {min_mib} MiB. The *Top scopes* list is the self time per run of the scopes the explorer's profiler recorded. Shown only when a run wrote them.\n\
          - **Time to world / First ring ready** — from the run's log: the seconds from app start to arriving in world, and from the spawn scene's spawn to it and every scene within one parcel of the player being ready. They follow the frame-time rule with a floor of {min_load_s} s, and need 2 runs of each build that logged the value. Shown only when a run logged them.\n\
+         - **Scene / Wearable / Emote loads from variants** — from the `perf_summary` lines: each content type's textures and `.glb` models the session read, and the share a Bevy variant answered, summed over the build's runs. Each build's share is of its own reads, so the rows have no Δ. Shown only when a run wrote the counts.\n\
          - A run that logged **unusually many exceptions** (at least {outlier_min} and {outlier_factor}× the median of its build's runs — e.g. a service was down during it) is excluded from all numbers and called out under the table.\n\
          - The **Overall** line at the top only reacts to a metric that moved on **two or more machines**, or by **10% or more** on one — a single modest 🟢/🔴 cell can still be a statistical fluke.\n\
          </details>\n\
@@ -219,6 +223,7 @@ pub fn runner_section(section: &RunnerSection) -> String {
                     frame_time_verdict_text(comparison.load_time_verdicts[m])
                 );
             }
+            out += &variant_load_rows(Some(base), change);
         }
         None => {
             out += "| Metric | |\n";
@@ -259,6 +264,7 @@ pub fn runner_section(section: &RunnerSection) -> String {
                     );
                 }
             }
+            out += &variant_load_rows(None, change);
         }
     }
 
@@ -372,7 +378,48 @@ pub fn runner_section(section: &RunnerSection) -> String {
     }
 
     out.push('\n');
+    if !change.entries.is_empty() {
+        out += "<details><summary>Entry intervals (ms, diagnostic only)</summary>\n\n";
+        out += "Start is the sum of CPU intervals before the peak (first on ties). The CPU interval is two to three frames behind the CSV frame ID. Only the full run counts toward verdicts.\n\n";
+        let _ = writeln!(
+            out,
+            "| Run | Peak frame | Start | Peak | Over {ENTRY_STALL_MS} ms (first {ENTRY_SECONDS} s / total) | Full 1% worst | {LATE_START_SECONDS}–{LATE_END_SECONDS} s 1% worst |"
+        );
+        out += "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+        if let Some(comparison) = &section.baseline_comparison {
+            entry_rows(&mut out, "Baseline", &comparison.base);
+        }
+        entry_rows(&mut out, "Change", change);
+        if let Some(comparison) = &section.release_comparison {
+            entry_rows(&mut out, "Release", &comparison.release);
+        }
+        out += "\n</details>\n\n";
+    }
     out
+}
+
+fn entry_rows(out: &mut String, build: &str, stats: &BuildBenchmarkRunsStatistics) {
+    for (entry, full_worst_ms) in &stats.entries {
+        let run = entry.run.map_or_else(|| "?".into(), |i| i.to_string());
+        let _ = write!(out, "| {build} {run} |");
+        if let Some(window) = &entry.window {
+            let _ = write!(
+                out,
+                " {} | {:.3} | {:.3} | {} / {} |",
+                window.peak_frame,
+                window.peak_start.as_secs_f64() * 1000.0,
+                window.peak.as_secs_f64() * 1000.0,
+                window.early_stalls,
+                window.stalls,
+            );
+        } else {
+            *out += " — | — | — | — |";
+        }
+        let late = entry
+            .late_worst_ms
+            .map_or_else(|| "—".into(), |ms| format!("{ms:.2}"));
+        let _ = writeln!(out, " {full_worst_ms:.2} | {late} |");
+    }
 }
 
 /// A comparison table's frame-time rows: the other build, the change, Δ and the verdict.
@@ -397,6 +444,42 @@ fn frame_time_rows(
 /// A section whose files could not be read.
 pub fn failure(name: &str, message: &str) -> String {
     format!("> ⚠️ Could not gather the results of {name}: {message}\n\n")
+}
+
+/// A machine's verdict when its section could not be read.
+pub const MACHINE_UNREADABLE: &str = "⚠️ results unreadable";
+/// A machine's verdict when an expected label left no section.
+pub const MACHINE_MISSING: &str = "⚠️ no results";
+
+/// A section in one table cell: every 🔴 verdict, then every 🟢 one, one per line; the verdicts
+/// are the section's own, not the headline's, which needs two machines or a large change.
+pub fn machine_verdict(section: &RunnerSection) -> String {
+    if section.baseline_comparison.is_none() {
+        return "⚠️ not compared".to_string();
+    }
+    let mut findings = section.significant_metric_changes();
+    if findings.is_empty() {
+        return "⚪ no significant change".to_string();
+    }
+    // regressions first; the sort is stable, so each keeps the table's order
+    findings.sort_by_key(|finding| finding.improved);
+    findings
+        .iter()
+        .map(|finding| {
+            let percent = finding.relative_change * 100.0;
+            let change = match (finding.metric, finding.improved) {
+                (EXCEPTIONS_METRIC | CPU_HICCUPS_METRIC, true) => "fewer".to_string(),
+                (EXCEPTIONS_METRIC | CPU_HICCUPS_METRIC, false) => "more".to_string(),
+                (PEAK_MEMORY_METRIC, true) => format!("{percent:.0}% less"),
+                (PEAK_MEMORY_METRIC, false) => format!("{percent:.0}% more"),
+                (_, true) => format!("{percent:.0}% faster"),
+                (_, false) => format!("{percent:.0}% slower"),
+            };
+            let icon = if finding.improved { "🟢" } else { "🔴" };
+            format!("{icon} {} {change}", finding.metric)
+        })
+        .collect::<Vec<_>>()
+        .join("<br>")
 }
 
 /// An expected runner that left no `runs_on.txt`.
@@ -489,6 +572,52 @@ fn frame_time_cell(aggregate: &MedianAndRange) -> String {
     } else {
         format!("{median:.1} ms ({min:.1}–{max:.1})")
     }
+}
+
+/// A row per content type whose Bevy variant load counts a build's summaries hold: each build's
+/// share of its own reads, for context, never with a Δ or a verdict.
+fn variant_load_rows(
+    base: Option<&BuildBenchmarkRunsStatistics>,
+    change: &BuildBenchmarkRunsStatistics,
+) -> String {
+    let mut out = String::new();
+    for (k, (_, kind)) in VARIANT_ENTITY_KINDS.iter().enumerate() {
+        let base_loads = base.and_then(|base| base.variant_loads[k]);
+        let change_loads = change.variant_loads[k];
+        if base_loads.is_none() && change_loads.is_none() {
+            continue;
+        }
+        let name = format!("{kind} loads from variants");
+        // no Δ: a `glb` variant's embedded images stand in for texture reads the original model
+        // makes, so the builds' read counts differ
+        let _ = if base.is_some() {
+            writeln!(
+                out,
+                "| {name} | {} | {} |  | — informational |",
+                variant_loads_cell(base_loads),
+                variant_loads_cell(change_loads)
+            )
+        } else {
+            writeln!(out, "| {name} | {} |", variant_loads_cell(change_loads))
+        };
+    }
+    out
+}
+
+/// `40% (120 of 300)`; `no reads` without reads.
+fn variant_loads_cell(loads: Option<VariantLoadSums>) -> String {
+    let Some(loads) = loads else {
+        return "-".to_owned();
+    };
+    if loads.load_count_sum == 0 {
+        return "no reads".to_owned();
+    }
+    format!(
+        "{:.0}% ({} of {})",
+        loads.variant_load_count_sum as f64 / loads.load_count_sum as f64 * 100.0,
+        loads.variant_load_count_sum,
+        loads.load_count_sum
+    )
 }
 
 /// Scopes the breakdown lists.
@@ -663,6 +792,38 @@ fn decimal(hundredths: u128) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_variant_load_rows_show_each_builds_share_and_never_a_verdict() {
+        let sums = |load_count_sum, variant_load_count_sum| {
+            Some(VariantLoadSums {
+                load_count_sum,
+                variant_load_count_sum,
+            })
+        };
+        let stats = |variant_loads| {
+            let mut stats = super::super::build_benchmark_runs_statistics(&[]);
+            stats.variant_loads = variant_loads;
+            stats
+        };
+        let change = stats([sums(300, 120), sums(0, 0), sums(4, 4)]);
+        let base = stats([sums(400, 0), sums(0, 0), None]);
+        assert_eq!(
+            variant_load_rows(Some(&base), &change),
+            "| Scene loads from variants | 0% (0 of 400) | 40% (120 of 300) |  | — informational |\n\
+             | Wearable loads from variants | no reads | no reads |  | — informational |\n\
+             | Emote loads from variants | - | 100% (4 of 4) |  | — informational |\n"
+        );
+        // the change alone: its column only; a kind neither build holds has no row
+        assert_eq!(
+            variant_load_rows(None, &stats([sums(1, 1), None, None])),
+            "| Scene loads from variants | 100% (1 of 1) |\n"
+        );
+        assert_eq!(
+            variant_load_rows(Some(&stats([None; 3])), &stats([None; 3])),
+            ""
+        );
+    }
 
     #[test]
     fn labels_name_the_machine_and_chrome() {

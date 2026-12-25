@@ -2,7 +2,7 @@ import { SitesLocaleContext, sitesLanguage, type SitesLocaleHandle, sitesFooterC
 import { useContext, useEffect, useRef } from "react";
 
 import SitesLayout from "@/features/components/chrome/SitesLayout";
-import { homeCopy } from "@/features/home/locale";
+import { homeCopy, homeLiveActivity } from "@/features/home/locale";
 import { parseCookies } from "@/core/lib/telemetry/session";
 import { homeEventHref } from "@/features/home/links";
 import { homeDownloadActions } from "@/features/home/actions";
@@ -26,6 +26,7 @@ import { sidLoader } from "@/core/lib/telemetry/page-loader";
 import { useAnalyticsUserId } from "@/core/lib/telemetry/page-view";
 import { track } from "@/core/lib/telemetry/track";
 
+import { includeQuietScenes } from "../lib/live-min-users";
 import { homeMeta, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/_index";
 import type { AgentMarkdownHandle } from "@/data/lib/agent/markdown";
@@ -45,8 +46,12 @@ export function meta({ matches }: Route.MetaArgs) {
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   const { sid, wrap } = sidLoader(request, context);
+  const url = new URL(request.url);
   const [{ content: loadedContent, cards, profiles }, downloads] =
-    await Promise.all([loadHomeLive(), loadDownloadCounts()]);
+    await Promise.all([
+      loadHomeLive({ includeQuiet: includeQuietScenes(url.searchParams) }),
+      loadDownloadCounts(),
+    ]);
   const locale = sitesLanguage(
     parseCookies(request.headers.get("cookie")).lang,
   ).code;
@@ -57,7 +62,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     content,
     downloads: downloads ?? DOWNLOADS_FALLBACK,
     platform: detectPlatform(request.headers.get("user-agent")),
-    googlePlay: googlePlayHref(new URL(request.url).search),
+    googlePlay: googlePlayHref(url.search),
     installers: explorerInstallersUrl() !== null,
     cards: whatsOnCards(cards, profiles),
     faces: Object.fromEntries(
@@ -101,6 +106,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   return (
     <SitesLayout
       active="play"
+      shadeOnScroll
       overlayNav
       headerSurface="overlay"
       footerCopy={sitesFooterCopy[locale]}
@@ -119,11 +125,17 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         />
         <WhatsOn
           title={copy.whatsOn.title}
-          labels={copy.whatsOn}
+          labels={{ ...copy.whatsOn, activity: homeLiveActivity(locale) }}
           carouselLabels={labels}
           viewAll={{ label: copy.whatsOn.view_all, href: "/events", onClick: clicks.viewAll }}
           background={<AnimatedBackground />}
-          cards={cards}
+          cards={cards.map(({ started, ...card }) => {
+            const label = started?.labels[locale];
+            return {
+              ...card,
+              started: started && label ? { dateTime: started.dateTime, label } : undefined,
+            };
+          })}
           onCardClick={clicks.whatsOnCard}
           onJumpInClick={clicks.whatsOnJumpIn}
         />
@@ -152,7 +164,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
             title: copy.rituals[ritual.id],
             href: homeEventHref(ritual.eventId),
             image: ritual.image,
-            mobileImage: ritual.mobileImage,
           }))}
         />
         <ComeHangOut

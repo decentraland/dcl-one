@@ -1,4 +1,4 @@
-import { call, put, takeEvery } from 'redux-saga/effects';
+import { call, put, select, takeEvery } from 'redux-saga/effects';
 
 import type { IDataLayer } from '..';
 import {
@@ -11,11 +11,25 @@ import {
   undo,
   redo,
   refreshUndoRedoState,
+  selectCanRedo,
+  selectCanUndo,
 } from '..';
 import type { UndoRedoResponse } from '../../../lib/data-layer/remote-data-layer';
-import { updateCanSave } from '../../app';
+import { selectInspectorPreferences, updateCanSave } from '../../app';
+import { notifySceneEdited } from '../../../lib/rpc/scene/scene-edit-notifier';
+import { notifyHistoryApplied, settlePendingWork } from '../../../lib/tools/history';
 
 const changesFiles = ({ type }: UndoRedoResponse) => type === 'file' || type === 'composite';
+
+/**
+ * Tells the host an undo or redo is about to change the scene, so its title bar shows
+ * "Saving..." until the write lands. Nothing to undo changes nothing, and with autosave
+ * off (Babylon) no write follows.
+ */
+function* notifyHistoryEdit(canApply: boolean): Generator<any, void, any> {
+  const preferences = yield select(selectInspectorPreferences);
+  if (canApply && preferences?.autosaveEnabled !== false) yield call(notifySceneEdited);
+}
 
 function* updateUndoRedoAvailability(): Generator<any, void, any> {
   const dataLayer: IDataLayer = yield call(getDataLayerInterface);
@@ -40,7 +54,10 @@ export function* undoSaga(): Generator<any, void, any> {
   const dataLayer: IDataLayer = yield call(getDataLayerInterface);
   if (!dataLayer) return;
   try {
+    yield call(settlePendingWork);
+    yield call(notifyHistoryEdit, yield select(selectCanUndo));
     const response: UndoRedoResponse = yield call(dataLayer.undo, {});
+    yield call(notifyHistoryApplied);
 
     if (changesFiles(response)) {
       yield put(getAssetCatalog());
@@ -58,7 +75,10 @@ export function* redoSaga(): Generator<any, void, any> {
   const dataLayer: IDataLayer = yield call(getDataLayerInterface);
   if (!dataLayer) return;
   try {
+    yield call(settlePendingWork);
+    yield call(notifyHistoryEdit, yield select(selectCanRedo));
     const response: UndoRedoResponse = yield call(dataLayer.redo, {});
+    yield call(notifyHistoryApplied);
 
     if (changesFiles(response)) {
       yield put(getAssetCatalog());

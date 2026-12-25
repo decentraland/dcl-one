@@ -32,6 +32,12 @@ pub fn api(ctx: &Ctx) -> Result<&Url> {
 /// calls with different `slot`s are far apart (further than an island reaches), and the spots of
 /// one repeat differ from the spots of other runs, so bots of other users of the stack seldom
 /// stand next to them.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "grid spans are positive and a few hundred parcels, so every term fits i32"
+)]
 pub fn spot(ctx: &Ctx, slot: u32) -> [f32; 3] {
     let grid = &ctx.stack().grid;
     let span_x = (grid.max_parcel_x - grid.min_parcel_x).max(8) as u64;
@@ -151,7 +157,7 @@ pub fn check_credentials(assignment: &Assignment, identity: &Identity) -> Result
             identity.address()
         );
     }
-    let now = crate::identity::now_ms() as u64 / 1000;
+    let now = u64::try_from(crate::identity::now_ms()).unwrap_or(0) / 1000;
     if connection.claims.expires_at <= now {
         bail!(
             "the token of island {} expired {} s ago",
@@ -232,21 +238,38 @@ pub async fn expect_clients_meet(
     .await
 }
 
+/// The members and islands Pulse publishes, read from the broker the stack file names. The bots
+/// of a run stand in a realm of their own, which no public route lists. One stack and one runtime
+/// per process: the first call connects and every later call, whatever its context, gets that
+/// same source.
+pub fn statistics(ctx: &Ctx) -> Result<std::sync::Arc<oracle::Statistics>> {
+    static SOURCE: std::sync::OnceLock<std::sync::Arc<oracle::Statistics>> =
+        std::sync::OnceLock::new();
+    if let Some(held) = SOURCE.get() {
+        return Ok(held.clone());
+    }
+    let stack = ctx.stack();
+    let variable = stack
+        .statistics_bus_env
+        .as_deref()
+        .ok_or_else(|| anyhow!("the stack file has no statistics broker (`statistics_bus_env`)"))?;
+    let source = std::sync::Arc::new(oracle::Statistics::connect(&stack.secret(variable)?));
+    Ok(SOURCE.get_or_init(|| source).clone())
+}
+
 /// Waits until the statistics route lists `address` exactly `count` times and returns those
 /// entries.
 pub async fn expect_peer_count(ctx: &Ctx, address: &str, count: usize) -> Result<Vec<Peer>> {
-    let api = api(ctx)?.clone();
+    let statistics = statistics(ctx)?;
     expect_async(
         ctx,
-        &format!("the statistics route lists {address} {count} time(s)"),
+        &format!("the published members list {address} {count} time(s)"),
         STATISTICS_DEADLINE,
         POLL,
         || {
-            let api = api.clone();
+            let statistics = statistics.clone();
             async move {
-                let peers = oracle::peers(&api)
-                    .await
-                    .map_err(|error| format!("{error:#}"))?;
+                let peers = statistics.peers().map_err(|error| format!("{error:#}"))?;
                 let held: Vec<Peer> = oracle::of_wallet(&peers, address)
                     .into_iter()
                     .cloned()
@@ -264,18 +287,16 @@ pub async fn expect_peer_count(ctx: &Ctx, address: &str, count: usize) -> Result
 
 /// Waits until `address` is in some island of the statistics route and returns its id.
 pub async fn expect_island_of(ctx: &Ctx, address: &str) -> Result<String> {
-    let api = api(ctx)?.clone();
+    let statistics = statistics(ctx)?;
     expect_async(
         ctx,
-        &format!("{address} is in an island of the statistics route"),
+        &format!("{address} is in an island of the published topology"),
         STATISTICS_DEADLINE,
         POLL,
         || {
-            let api = api.clone();
+            let statistics = statistics.clone();
             async move {
-                let peers = oracle::peers(&api)
-                    .await
-                    .map_err(|error| format!("{error:#}"))?;
+                let peers = statistics.peers().map_err(|error| format!("{error:#}"))?;
                 oracle::of_wallet(&peers, address)
                     .into_iter()
                     .find_map(|peer| peer.island.clone())

@@ -135,9 +135,28 @@ impl Drop for Observation {
             .handle_owned(values.clone())
             .record(self.start.elapsed().as_secs_f64());
         if let Some(size) = self.size {
-            DECLARED_SIZE.handle_owned(values).record(size as f64);
+            DECLARED_SIZE
+                .handle_owned(values)
+                .record(crate::metric_value(size));
         }
     }
+}
+
+/// Give a known request counter a zero baseline before the first error reaches a scrape.
+pub fn initialize_request_counter(
+    component: &'static str,
+    route: &str,
+    method: &Method,
+    status: axum::http::StatusCode,
+) {
+    REQUESTS
+        .handle_owned([
+            component.into(),
+            route.to_owned().into(),
+            self::method(method).into(),
+            status.as_str().to_owned().into(),
+        ])
+        .increment(0);
 }
 
 /// Install once on the assembled host. Dropping the service future records cancellation.

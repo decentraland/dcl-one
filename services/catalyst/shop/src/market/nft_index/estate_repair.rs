@@ -90,12 +90,12 @@ async fn read_window(
     anyhow::ensure!(chain.value == 1, "estate repair requires Ethereum mainnet");
     let before = source.header(block).await?;
     anyhow::ensure!(
-        before.value.hash == hash,
+        before.value.hash.eq_ignore_ascii_case(hash),
         "estate repair checkpoint diverged"
     );
     let lower = source.header(casts::to_u64(position)?).await?;
     anyhow::ensure!(
-        position_hash.is_none_or(|h| h == lower.value.hash),
+        position_hash.is_none_or(|h| h.eq_ignore_ascii_case(&lower.value.hash)),
         "estate repair predecessor changed"
     );
     let upper = source.header(to).await?;
@@ -151,12 +151,12 @@ async fn read_window(
     let end = upper_after.as_ref().unwrap_or(&reached);
     let lower_after = source.header(casts::to_u64(position)?).await?;
     anyhow::ensure!(
-        lower.value == lower_after.value && upper.value == end.value,
+        lower.value.same_block(&lower_after.value) && upper.value.same_block(&end.value),
         "estate repair window bounds changed"
     );
     let after = source.header(block).await?;
     anyhow::ensure!(
-        before.value == after.value,
+        before.value.same_block(&after.value),
         "chain changed while reading estate creations"
     );
     let requests = chain.requests

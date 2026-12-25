@@ -8,6 +8,13 @@ what the node emits:
 - [Content server](content.md);
 - [Sync](sync.md): the snapshots fetcher and the deployments-to-SQS series;
 - [Lambdas](lambdas.md): lamb2.
+- [Transaction relay](relay.md): validation, request limits, address reads and dispatch outcomes.
+- [Asset-bundle conversion](abgen.md): the hand-off of locally published entities to the
+  abgen function, which has no legacy series.
+- [Social RPC](social.md): requests refused at a connection's limits, which has no legacy series.
+- [Pulse](pulse.md): connections and disconnects, handshakes, transport traffic, messages and
+  deltas, round-trip time by transport and region, capacity, cluster and runtime gauges, and how
+  the C# Pulse series map to them.
 
 ## Endpoint and scraping
 

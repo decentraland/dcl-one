@@ -54,7 +54,7 @@ pub const PRODUCERS: &[&str] = &[
 /// pass whose index is not published reads no page and leaves it as it was.
 const CURSOR_LAG: GaugeFamily<1> = GaugeFamily::new(
     "shop_notification_cursor_lag",
-    "Blocks between a chain notification producer's cursor and the published block it reads up to.",
+    "Published blocks outstanding for a chain notification producer, zero when no matching logs remain.",
     None,
     &["producer"],
 );
@@ -62,8 +62,8 @@ const CURSOR_LAG: GaugeFamily<1> = GaugeFamily::new(
 /// The producers' families, declared for serve's registry.
 pub const FAMILIES: &[Descriptor] = &[CURSOR_LAG.descriptor];
 
-/// Records `producer`'s [`CURSOR_LAG`]: its cursor at `cursor_block`, its
-/// pages bounded by `published` (equal when a page read everything).
+/// Record zero when a probe or page proves no work remains, even if the
+/// durable cursor trails the published block. Otherwise report the gap.
 #[allow(
     clippy::cast_precision_loss,
     reason = "a lag in blocks, far below 2^53"
@@ -134,6 +134,157 @@ pub(crate) async fn seed(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+fn log_source(producer: &str) -> sqlx::Result<(&'static str, &'static str)> {
+    // Only fixed identifiers and literals. Literal kinds allow PostgreSQL
+    // to use the partial order_successful and bid_accepted indexes.
+    Ok(match producer {
+        SALES_TRADED_ETHEREUM | SALES_TRADED_MATIC => ("shop.trade_event", "traded"),
+        SALES_ORDER_SUCCESSFUL_MATIC | ROYALTIES_EARNED => ("shop.nft_event", "order_successful"),
+        SALES_MINT_MATIC => ("shop.sale_event", "mint"),
+        SALES_BID_ACCEPTED_MATIC | ROYALTIES_BID_ACCEPTED_MATIC => {
+            ("shop.sale_event", "bid_accepted")
+        }
+        BID_RECEIVED => ("shop.sale_event", "bid_created"),
+        TRANSFER_RECEIVED => ("shop.nft_event", "transfer"),
+        RENTAL_STARTED => ("shop.rental_event", "rented"),
+        _ => {
+            return Err(sqlx::Error::InvalidArgument(format!(
+                "no log cursor for {producer}"
+            )));
+        }
+    })
+}
+
+/// Finish a locked, empty page. A long tail of unrelated logs would
+/// otherwise force another locked scan on every wake. Recheck the common
+/// published bound and absence of a match together. The bound can move
+/// between the page and this statement. Rewinds and the NFT backfill take
+/// the same cursor lock. The sales history repair does not, and can add a
+/// mint below the published block, so mints never advance here. Never change
+/// the seed or step past a catalogue wait.
+pub(crate) async fn finish_empty(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    producer: &'static str,
+    ceiling: i64,
+) -> sqlx::Result<()> {
+    finish_empty_on(
+        tx,
+        producer,
+        ceiling,
+        (ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id()),
+    )
+    .await
+}
+
+pub(super) async fn finish_empty_on(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    producer: &'static str,
+    ceiling: i64,
+    trade_chains: (i64, i64),
+) -> sqlx::Result<()> {
+    let (table, kind) = log_source(producer)?;
+    if producer == SALES_MINT_MATIC || matches!(kind, "order_successful" | "bid_accepted") {
+        return tx.rollback().await;
+    }
+    let (net, indexes) = reads(producer).ok_or_else(|| {
+        sqlx::Error::InvalidArgument(format!("unknown notification producer {producer}"))
+    })?;
+    // Sales are capped at the publication captured by the pass, even if the
+    // walk has since moved ahead. Bids read the lower of two published folds.
+    // Transfers and rental starts require the whole walk to be ready.
+    let now = "timezone('UTC', statement_timestamp())";
+    let published = match producer {
+        SALES_TRADED_ETHEREUM | SALES_TRADED_MATIC => Some(trade_chains),
+        BID_RECEIVED => Some((ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id())),
+        _ => None,
+    };
+    let ready = match published {
+        Some((ethereum, matic)) => {
+            crate::chain_index::catalogue::published_sql_on("i", now, ethereum, matic)
+        }
+        None => super::chain_walk::ready_sql("i", now),
+    };
+    let range = format!(
+        "FROM {table} e WHERE e.network = $1 AND e.block_number <= b.upto \
+         AND (e.block_number, e.log_index) > (c.block_number, c.log_index)"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH bound AS (SELECT least(min(i.folded_block), $3) AS upto FROM shop.chain_cursor i \
+          WHERE i.network = $1 AND i.indexer = ANY($2) AND {ready} AND i.diverged_at IS NULL \
+          HAVING count(*) = cardinality($2)) \
+         UPDATE shop.notification_cursor c SET block_number = b.upto, log_index = $5, \
+             updated_at = timezone('UTC', now()) FROM bound b \
+         WHERE c.producer = $4 AND EXISTS (SELECT 1 {range} ORDER BY e.block_number, e.log_index LIMIT 1 OFFSET 31) \
+           AND (SELECT 1 {range} AND e.kind = '{kind}' ORDER BY e.block_number, e.log_index LIMIT 1) IS NULL"
+    )))
+    .bind(net.db_name())
+    .bind(indexes)
+    .bind(ceiling)
+    .bind(producer)
+    .bind(i32::MAX)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Published logs double as durable notification intents. An empty range
+/// needs neither a speculative INSERT nor a cursor row lock. A hit only
+/// authorizes the regular locked page read, never delivery or advancement.
+/// A concurrent new publication or rewind is picked up on the next wake.
+pub(crate) async fn pending(
+    pool: &PgPool,
+    producer: &'static str,
+    published: i64,
+) -> sqlx::Result<bool> {
+    let (table, kind) = log_source(producer)?;
+    let (net, _) = reads(producer).ok_or_else(|| {
+        sqlx::Error::InvalidArgument(format!("unknown notification producer {producer}"))
+    })?;
+    let source = format!("FROM {table} e WHERE e.network = $1 AND e.block_number <= $2");
+    let range =
+        format!("{source} AND (e.block_number, e.log_index) > (c.block_number, c.log_index)");
+    // An unordered EXISTS can scan the log at an idle head. Where no
+    // kind-specific index exists, bound the extra read even if the first
+    // relevant log follows a long unrelated tail. A full probe cannot
+    // establish absence, so let the locked page decide.
+    let probe = match kind {
+        "order_successful" | "bid_accepted" => format!(
+            "(SELECT 1 {range} AND e.kind = '{kind}' ORDER BY e.block_number, e.log_index LIMIT 1) IS NOT NULL"
+        ),
+        _ => format!(
+            "(SELECT count(*) = 32 OR coalesce(bool_or(p.kind = '{kind}'), false) \
+              FROM (SELECT e.kind {range} ORDER BY e.block_number, e.log_index LIMIT 32) p)"
+        ),
+    };
+    let found = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT {probe} FROM shop.notification_cursor c WHERE c.producer = $3"
+    )))
+    .bind(net.db_name())
+    .bind(published)
+    .bind(producer)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(pending) = found {
+        return Ok(pending);
+    }
+
+    // Preserve each producer's cutover floor. An operator or another
+    // replica can win the insert, so always read the locked page afterwards.
+    let (block, log) = match producer {
+        TRANSFER_RECEIVED | RENTAL_STARTED => sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT e.block_number, e.log_index {source} AND e.kind = '{kind}' ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1"
+        )))
+        .bind(net.db_name())
+        .bind(published)
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or((0, -1)),
+        _ => (published, i32::MAX),
+    };
+    seed(pool, producer, None, block, log).await?;
+    Ok(true)
 }
 
 /// The producer's `end_time`, `block_number` and `log_index`, locked for the page.
@@ -689,8 +840,18 @@ pub async fn plan_replay(
 
 impl Replay {
     /// Moves the cursors back, never below their seed; the ids keep the
-    /// replay from notifying twice. Locks the cursor rows until commit.
+    /// replay from notifying twice. Locks every planned cursor until commit,
+    /// even one still below the range, so no page steps past the changed rows.
     pub async fn apply(self, conn: &mut PgConnection) -> sqlx::Result<()> {
+        // On its own, so the updates below see what a page committed meanwhile.
+        let producers: Vec<&str> = self.moves.iter().map(|(p, _)| *p).collect();
+        sqlx::query(
+            "SELECT 1 FROM shop.notification_cursor WHERE producer = ANY($1) \
+             ORDER BY array_position($1, producer) FOR UPDATE",
+        )
+        .bind(&producers)
+        .execute(&mut *conn)
+        .await?;
         for (producer, from) in self.moves {
             sqlx::query(
             "UPDATE shop.notification_cursor SET \
@@ -821,6 +982,117 @@ mod tests {
         assert_ne!(id, notification_id("traded", "matic", "0xab:1:0x01"));
         assert_ne!(id, notification_id("traded", "ethereum", "0xab:0:0x01"));
         assert_ne!(id, notification_id("royalty", "matic", "0xab:0:0x01"));
+    }
+
+    /// Short probes skip the cursor lock. Only a locked page can clear a full tail.
+    #[tokio::test]
+    async fn an_idle_probe_never_locks_and_a_full_prefix_cannot_hide_a_transfer() {
+        let Some(db) =
+            crate::market::transfer_notices::tests::PrivateDb::create("noticeprobe").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        for &producer in PRODUCERS {
+            if producer != RENTAL_ENDED {
+                seed(pool, producer, None, 10, 0).await.unwrap();
+            }
+        }
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT producer FROM shop.notification_cursor FOR UPDATE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            for &producer in PRODUCERS {
+                if producer != RENTAL_ENDED {
+                    assert!(!pending(pool, producer, 44).await.unwrap(), "{producer}");
+                }
+            }
+        })
+        .await
+        .expect("an idle probe must not need a cursor lock");
+        tx.rollback().await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id) \
+             SELECT 'matic', n, 0, n, CASE WHEN n=43 THEN 'transfer' ELSE 'order_cancelled' END, '0xa', '0xb', n \
+             FROM generate_series(11,43) n"
+        ).execute(pool).await.unwrap();
+        assert!(!pending(pool, TRANSFER_RECEIVED, 41).await.unwrap());
+        assert!(pending(pool, TRANSFER_RECEIVED, 42).await.unwrap());
+        assert!(pending(pool, TRANSFER_RECEIVED, 43).await.unwrap());
+        assert!(!pending(pool, ROYALTIES_EARNED, 43).await.unwrap());
+        assert!(pending(pool, RENTAL_ENDED, 43).await.is_err());
+        use crate::market::transfer_notices::tests::publish;
+        publish(pool, INDEXER_NFT, "matic", 43, 43).await;
+        for (trade_head, expected) in [(None, 10), (Some(41), 10), (Some(43), 10), (Some(42), 42)] {
+            if let Some(head) = trade_head {
+                publish(pool, INDEXER_TRADE_EVENTS, "matic", head, head).await;
+            }
+            let mut tx = pool.begin().await.unwrap();
+            lock(&mut tx, TRANSFER_RECEIVED).await.unwrap();
+            finish_empty(tx, TRANSFER_RECEIVED, i64::MAX).await.unwrap();
+            let position: (i64, i64) = sqlx::query_as(
+                "SELECT block_number, seed_block FROM shop.notification_cursor WHERE producer = $1",
+            )
+            .bind(TRANSFER_RECEIVED)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(position, (expected, 10));
+        }
+        assert!(!pending(pool, TRANSFER_RECEIVED, 42).await.unwrap());
+        assert!(pending(pool, TRANSFER_RECEIVED, 43).await.unwrap());
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn empty_pages_respect_the_configured_chain_and_the_last_published_fold() {
+        use crate::market::transfer_notices::tests::{PrivateDb, publish};
+        let Some(db) = PrivateDb::create("noticetail").await else {
+            return;
+        };
+        let pool = &db.pool;
+        for producer in [SALES_TRADED_MATIC, BID_RECEIVED, SALES_MINT_MATIC] {
+            seed(pool, producer, None, 10, 0).await.unwrap();
+        }
+        for (indexer, head) in [
+            (INDEXER_TRADE_EVENTS, 50),
+            (INDEXER_NFT, 43),
+            (INDEXER_SALES, 48),
+        ] {
+            publish(pool, indexer, "matic", head, head).await;
+        }
+        sqlx::raw_sql(
+            "UPDATE shop.chain_cursor SET last_block = 60,
+                chain_id = CASE WHEN indexer = 'trade_events' THEN 80002 ELSE 137 END;
+             INSERT INTO shop.trade_event (network,block_number,log_index,block_time,marketplace_address,kind,caller,hashed_signature,tx_hash)
+             SELECT 'matic',n,0,n,'0xa','signature_cancelled','0xb','0xc','0xtx' FROM generate_series(11,60) n;
+             INSERT INTO shop.sale_event (network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,bid_id,buyer,tx_hash)
+             SELECT 'matic',n,0,n,'bid_cancelled','0xa','0xb',n,'bid','0xc','0x' || repeat('0',64)
+             FROM generate_series(11,60) n;"
+        ).execute(pool).await.unwrap();
+        for (producer, chain, ceiling, expected) in [
+            (SALES_TRADED_MATIC, 137, 60, 10),
+            (SALES_TRADED_MATIC, 80_002, 45, 45),
+            (BID_RECEIVED, 80_002, i64::MAX, 43),
+            (SALES_MINT_MATIC, 80_002, 60, 10),
+        ] {
+            let mut tx = pool.begin().await.unwrap();
+            lock(&mut tx, producer).await.unwrap();
+            finish_empty_on(tx, producer, ceiling, (11_155_111, chain))
+                .await
+                .unwrap();
+            let cursor: (i64, i64) = sqlx::query_as(
+                "SELECT block_number, seed_block FROM shop.notification_cursor WHERE producer = $1",
+            )
+            .bind(producer)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(cursor, (expected, 10), "{producer}");
+        }
+        db.drop().await;
     }
 
     /// Every listed name passes the table's CHECK; the replay floor is the
@@ -1114,6 +1386,68 @@ mod tests {
         assert_eq!(
             lock(&mut conn, SALES_TRADED_MATIC).await.unwrap(),
             (None, 99, i32::MAX)
+        );
+        drop(conn);
+        db.drop().await;
+    }
+
+    /// A page and a replay exclude each other even when the cursor is still
+    /// below the replayed rows, so neither can step past them.
+    #[tokio::test]
+    async fn a_replay_holds_a_cursor_below_its_rows() {
+        use crate::market::transfer_notices::tests::{PrivateDb, publish};
+        let Some(db) = PrivateDb::create("noticereplay").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        for indexer in [INDEXER_NFT, INDEXER_TRADE_EVENTS] {
+            publish(&pool, indexer, "matic", 200, 200).await;
+        }
+        seed(&pool, TRANSFER_RECEIVED, None, 100, 0).await.unwrap();
+
+        // The replay first: a page cannot take the cursor until it commits.
+        let mut backfill = pool.begin().await.unwrap();
+        replay(&mut backfill, INDEXER_NFT, ChainNet::Matic, 149, 160)
+            .await
+            .unwrap();
+        let held = sqlx::query(
+            "SELECT 1 FROM shop.notification_cursor WHERE producer = $1 FOR UPDATE NOWAIT",
+        )
+        .bind(TRANSFER_RECEIVED)
+        .execute(&pool)
+        .await;
+        assert!(held.is_err(), "the replay holds the cursor");
+        backfill.commit().await.unwrap();
+
+        // The page first: the replay sees where it stopped and moves it back.
+        let mut page = pool.begin().await.unwrap();
+        assert_eq!(
+            lock(&mut page, TRANSFER_RECEIVED).await.unwrap(),
+            (None, 100, 0)
+        );
+        let task = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                let mut tx = pool.begin().await?;
+                replay(&mut tx, INDEXER_NFT, ChainNet::Matic, 149, 160).await?;
+                tx.commit().await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!task.is_finished(), "the replay waits for the page");
+        advance(&mut page, TRANSFER_RECEIVED, None, 200, i32::MAX)
+            .await
+            .unwrap();
+        page.commit().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("the replay runs once the page commits")
+            .unwrap()
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            lock(&mut conn, TRANSFER_RECEIVED).await.unwrap(),
+            (None, 149, i32::MAX)
         );
         drop(conn);
         db.drop().await;

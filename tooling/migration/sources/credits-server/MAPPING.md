@@ -1,7 +1,7 @@
 # credits-server -> credits
 
 `run all` excludes this source. Run `run credits-server` explicitly at
-cutover. Selecting the `wallet`, `wallet_flag`, `purchase` or `ledger`
+cutover. Selecting the `wallet`, `wallet_flag`, `purchase`, `card_dispute` or `ledger`
 step also runs `cutover_guard` first.
 
 Pinned at `6b7407ef227af07885fe863123c6dbfb9056d1f7` (migrations through
@@ -11,10 +11,13 @@ stopped.
 | Step | Upstream | Target |
 | --- | --- | --- |
 | `cutover_guard` | `usd_purchase_intents`, `stripe_orders`, Stripe dispute/refund facts | nothing (refuses the run) |
-| `wallet` | `users` | `credits.wallets.has_started_program` |
+| `wallet` | `users` | `credits.wallets.has_started_program`, `credits.wallets.enrolled_at` |
 | `wallet_flag` | `flagged_wallets` (live `multi-account`) | `credits.wallet_flags` |
 | `purchase` | `stripe_orders` + their `user_credits` | `credits.purchases` |
+| `card_dispute` | `stripe_payment_disputes` | `credits.imported_card_disputes` (admission), `credits.dispute_wins` |
 | `ledger` | USD `user_credits`, SETTLED `usd_purchase_intents` | `credits.ledger`, `credits.wallets` balances |
+| `iap_transaction` | `iap_credits` (transaction ids), `user_credits` (USD wallet, cents, time) | `credits.iap_transactions` |
+| `iap_account_token` | `iap_account_tokens` | `credits.iap_account_tokens` |
 | `studio` | `studios` | `credits.studios` |
 | `studio_operator` | `studio_operators` | `credits.studio_operators` |
 | `studio_budget_entry` | `studio_budget_entries` | `credits.studio_budget_entries` (each studio's balance) |
@@ -28,10 +31,44 @@ stopped.
   not part of any node balance and the node has no bucket for them: holders
   keep spending them on-chain until they expire, and the node's balance
   shows only USD credits.
-- **In-app (Apple) credits cannot be clawed back.** USD credits granted by an
-  Apple purchase import as ordinary grants; the node has no App Store
-  integration, so an Apple refund issued after cutover does not reverse
-  them.
+- **Only USD-rail in-app (Apple) credits can be clawed back.** USD credits
+  granted by an Apple purchase import as ordinary grants, and the
+  `iap_transaction` step records each upstream USD-rail transaction as an
+  `imported` row with its wallet, cents and upstream time (so the
+  per-wallet caps and the node's daily ceiling count it, and an Apple
+  refund issued after cutover charges its Credits back from the wallet as
+  for a purchase credited on the node). A USD refund before cutover
+  carries its reference, time in seconds and actual recovered cents.
+  Its ledger debit imports once. A reversal restores only the debit.
+  Wallet order history includes imported USD purchases alongside card
+  orders and uses recovered cents to distinguish partial and full refunds.
+  Wallet-less markers stay out of both the total and the page.
+  The source has no direct refund-to-debit foreign key. Match a single
+  non-card USD refund by wallet, exact recovered cents and second. Check
+  that both source credit IDs match paid ledger rows and that each debit
+  is used at most once. Reject missing or inconsistent ledger evidence
+  and a token that does not derive from its wallet. Each rescan checks the
+  transaction ID, product, owner, cents, purchase time and import debit ID.
+  Check the refund fields until the node applies a refund or reversal.
+  An empty reference list means no refund yet. A frozen refund retains
+  `refund_from_import` until reversed. A local refund adds a reference and
+  a reversal retains the references and clears that flag. Never replace
+  the resulting local settlement with the source snapshot.
+  Historical refunds require reconciliation against Apple before an
+  operator can restore the debit. Their local timestamps do not establish
+  Apple’s decision order. MANA ones are not imported: any
+  other transaction becomes a `refunded` row without a wallet, which a
+  refund does not reverse. Either way the node's App Store routes never
+  credit an upstream purchase a second time.
+- **Order of the App Store cutover.** Stop upstream's App Store routes (the
+  notification URL and `/credits/iap/*`) before freezing one consistent
+  snapshot for the ledger, transactions and token steps. Require proof
+  that all writers including support tools have stopped. Read every step
+  from the same immutable snapshot. Compare the complete upstream IDs,
+  wallet mappings, grant and debit amounts and refund decisions against
+  that snapshot again before setting `APPLE_BUNDLE_ID`. Abort activation
+  on any difference. A recent-write check alone cannot exclude writes
+  between independent copies. A late missing grant can be issued twice.
 
 ## Money
 
@@ -58,18 +95,64 @@ ledger. Credits sort before debits within a wallet, so a batch boundary never
 leaves a partial wallet negative; a wallet whose final balance is negative
 upstream fails the CHECK and stops the run.
 
-`cutover_guard` refuses all PENDING and EXPIRED intents, Stripe orders
-processing, crediting or initiated in the last 24 hours, unresolved disputes,
-and dispute/refund facts not yet reconciled upstream. Intent age is not a
-release condition: upstream also requires the active squid deployment's head
-past expiry and no indexed consumption. The migration cannot establish that
-proof, so even old EXPIRED rows block cutover. This is deliberately conservative:
-accounts with historical EXPIRED rows need a separately reviewed release-proof
-mechanism before migrating; do not delete rows or relabel them to bypass it.
+`cutover_guard` checks the entire set on every run, including a resume.
+It always refuses PENDING intents, Stripe orders in processing or crediting,
+orders initiated within the last 24 hours, unresolved disputes and
+unreconciled dispute or refund facts. By default any EXPIRED intent also
+stops the import. Never delete or relabel historical intents.
+
+### Verify expired USD intents
+
+Freeze all upstream writers and payment callbacks, finish reconciliation and
+take a fresh snapshot. Keep the promoted Credits index running. Configure
+`CREDITS_SERVER_DATABASE_URL` for that immutable snapshot,
+`CREDITS_LIVE_DATABASE_URL` for read-only access to the corresponding live
+source and `CREDITS_RPC_URL` for a trusted HTTPS RPC on its chain.
+The live role needs SELECT on the guard tables, `public.squids`, the active
+processor's `status` and `squid_credits.credit_consumption`.
+Verify the source, index deployment and RPC belong together and are complete.
+The tool trusts their data and cannot detect an omitted chain event or freeze
+writers. Reject a lagging replica or an unverified deployment.
+
+Pass `--verify-credit-expiries 137` for Polygon or `--verify-credit-expiries 80002`
+for Amoy. Each invocation checks the RPC chain ID, the promoted processor's block
+hash and finality, and the block hash again. The block must be strictly past
+each expiry. It must be at most 30 minutes old on Polygon to allow for processor
+finality, or five minutes old on Amoy. These limits apply again at extraction.
+
+The live query checks the deployment, table owner, processor progress, intent
+lines, consumptions and payment guard in one database snapshot. A consumed salt
+holds every expired line sharing it. A MANA allocation or a confirmed settlement
+in the same wallet and transaction also blocks release. Conflicting lines for a
+salt, missing settlement evidence, unknown states or unavailable evidence fail
+the run. Reconcile those upstream before repeating the check.
+
+The guard compares an ordered digest of all live intent rows with the source
+copy in the same statement that checks the snapshot's liabilities. Only verified
+EXPIRED rows can leave the blocking set. No release record is stored or reused.
+Keep the snapshot unchanged until the final wallet and ledger comparison.
+A successful expiry check covers the reservation decision only. The operator
+must still verify the snapshot, payment reconciliation and final balances.
+
+Legacy order-only reversal evidence also blocks cutover until a complete Stripe
+dispute listing has been retained upstream. This includes old mixed reversal
+amounts, explicit dispute amounts, retained legacy activity and reversal or
+restoration timestamps not attributed to the facts reconciler. The listing must
+start after the latest legacy activity, and every retained dispute must carry a
+verification at least as recent as that listing. Explicit chargeback evidence
+requires a real non-inquiry dispute identity. A verified empty listing can resolve
+mixed totals as refund-only history; it cannot erase explicit chargeback evidence.
+Stop source writes and reconcile both identities and balances before retrying.
+The importer never invents dispute identities or labels ambiguous totals as lost.
+A restored legacy dispute must retain its real identity with a won outcome, so a
+later matching win or re-import clears exactly that restriction.
 
 Disputes must have a known closed outcome and all recorded payment facts must
-already be reflected in balances. This guard does not add dispute restoration
-to the node. A subsequent reversal of a closed lost dispute, new refund, or new
+already be reflected in balances. The node restores a won dispute only when its
+own webhook revoked that dispute (`credits.dispute_revocations`); an imported
+order carries no such record, since its disputes are closed and netted into
+`refunded_cents`/`revoked_credits`, so a later won closure for one restores
+nothing. A subsequent reversal of a closed lost dispute, new refund, or new
 dispute still needs a supported payment reconciliation owner after cutover;
 a successful import alone is not approval to retire the upstream payment service.
 
@@ -80,6 +163,22 @@ holds by construction. A credited order is `paid` until its net reversal
 `refunded`; `revoked_credits` is the net of its refund/dispute_won rows, so a
 later Stripe reversal processed by the node claws back only the remainder.
 Uncredited orders become `failed` or `abandoned`.
+
+`card_dispute` retains every dispute's PaymentIntent, exact dispute id, outcome,
+inquiry flag and update time in `credits.imported_card_disputes`. Non-inquiry
+outcomes other than `won` block card admission unless that exact dispute has a
+recorded win. Imported wins also populate `credits.dispute_wins` so a delayed
+withdrawal for a won dispute cannot reverse its restored credits. No import
+creates a local dispute revocation or financial reversal; purchase counters and the
+ledger carry effects already applied. Re-import preserves a recorded win.
+
+`purchases.paid_at` comes from the purchase credit's timestamp, not the order's
+creation or last update. Local provider request bodies and attempt counts remain
+node-owned on re-import.
+
+`wallets.enrolled_at` keeps the earliest upstream program registration date
+(`users.created_at`) separately from the node wallet's creation time. A ledger-only
+wallet has no enrollment evidence. Local first-enrollment evidence is retained.
 
 `wallet`: `has_started_program = opted_out_at IS NULL`. The ledger step
 creates any other wallet with `has_started_program = false`, as the node does.
@@ -183,6 +282,10 @@ rolled-back changes.
 
 ## Not migrated
 
+The [credits boundaries ADR](../../../../docs/adr/2026-12-05-credits-boundaries-at-cutover.md)
+records which of these are an accepted exclusion, an unsupported integration
+or money that still needs reconciliation.
+
 - MANA-denominated `user_credits` (goal, on_demand, legacy iap) and
   `rollbacked_credits` and `on_demand_credits` metadata for MANA: each
   MANA credit is signed by upstream and spendable on the CreditsManager until
@@ -191,16 +294,21 @@ rolled-back changes.
   node has no hold. A later run imports each once it is available.
 - `usd_purchase_intents` as `credits.authorizations`: upstream signed their
   salts; the node's usage index would settle a matching CreditUsed log again.
-- `stripe_events`, `stripe_payment_refunds`, `stripe_payment_disputes`:
+- `stripe_events`, `stripe_payment_refunds`:
   upstream endpoint's de-duplication and reconciliation state; their outcome
   is in `purchases` and the refund ledger rows.
-- `iap_credits`, `iap_account_tokens` (no IAP on the node), `seasons`,
+- `iap_credits` beyond transaction ids, wallets, products, cents, times and refund evidence
+  (their Credits are `user_credits` rows), `seasons`,
   `goals`, `season_goals`, `user_progress`, `sale_proceeds`,
   `proceeds_cursor`, `proceeds_abandoned_fills`, `shop_daily_summaries`,
   `usd_purchase_alerts`: no target; money effects are `user_credits` rows.
 - Left to the node: `packs`, `idempotency`, `captcha_challenges`, `carts`,
   `cart_items`, `checkouts`, `fulfillment_outbox`, `authorizations`,
   `authorization_lines`, `usage_settlements`, `revocations`, `usages`,
-  `usage_index_cursor`.
+  `usage_index_cursor`, `iap_notifications`, `iap_refund_decisions`.
 
 No watermarks; every run re-scans and is idempotent.
+
+Card admission: imported purchases have `card_request_key` and `card_checkout` NULL.
+Re-imports preserve these local reservation fields. Pending imported orders remain
+abandoned under the cutover guard; card limits count their settled amounts by `updated_at`.

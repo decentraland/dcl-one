@@ -101,6 +101,8 @@ pub struct Needs {
     pub pulse_metrics: bool,
     pub livekit: bool,
     pub moderator: bool,
+    /// The stack file names the broker the servers publish statistics on.
+    pub statistics_bus: bool,
     pub explorer: bool,
     /// The wallet key of a scene listener Pulse admits.
     pub scene_listener: bool,
@@ -123,6 +125,7 @@ impl Needs {
         pulse_metrics: false,
         livekit: false,
         moderator: false,
+        statistics_bus: false,
         explorer: false,
         scene_listener: false,
         restart: false,
@@ -148,6 +151,9 @@ impl Needs {
         }
         if self.moderator && stack.moderator_token_env.is_none() {
             missing.push("the moderator token (`moderator_token_env`)");
+        }
+        if self.statistics_bus && stack.statistics_bus_env.is_none() {
+            missing.push("the statistics broker address (`statistics_bus_env`)");
         }
         if self.explorer && stack.explorer.is_none() {
             missing.push("the headless explorer (`explorer`)");
@@ -500,11 +506,11 @@ pub async fn run_scenarios(
 ) -> Report {
     let run_id = fresh_run_id();
     let first_seed = options.seed.unwrap_or_else(|| {
-        std::time::SystemTime::now()
+        let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_nanos() as u64
-            & 0xffff_ffff
+            .as_nanos();
+        u64::try_from(nanos & 0xffff_ffff).unwrap_or(0)
     });
     let mut report = Report::new(&run_id, first_seed, stack.hosts(), options.report_hosts);
 
@@ -594,7 +600,7 @@ pub async fn run_scenarios(
                 }
             }
         }
-        result.duration_ms = started.elapsed().as_millis() as u64;
+        result.duration_ms = crate::casts::millis(started.elapsed());
         report.results.push(result);
     }
     report

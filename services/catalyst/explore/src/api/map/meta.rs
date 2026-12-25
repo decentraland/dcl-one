@@ -1,4 +1,4 @@
-// from: atlas-server@b20adc5dbeb7555e80bacb0b2a84ecf599247c33:src/modules/district/data/{districts,contributions}.json (districts.json, contributions.json, byte for byte)
+// from: atlas-server@ef787df3a099a660238ff424df3653fada6bcd71:src/modules/district/data/{districts,contributions}.json (districts.json, contributions.json, byte for byte)
 //! The atlas API's JSON routes: the OpenSea-shaped LAND and Estate metadata
 //! (`/v2/parcels/{x}/{y}`, `/v2/estates/{id}`, `/v2/contracts/{address}/
 //! tokens/{id}`), the district documents (`/v2/districts[/{id}]`,
@@ -7,17 +7,17 @@
 //! tables; v2 has no squid database, so the token id, the name and the
 //! estate membership come from the built tile grid (which fills a tile's
 //! `name` and `tokenId` from the same LAND data), the token id is
-//! derived from the coordinates when the grid carries none, and the
-//! description is empty (the grid has no description column). An estate the
-//! grid does not hold answers from the LAND index when that index proves it
+//! derived from the coordinates when the grid carries none. A parcel is
+//! named and described by its own LAND data document, read per request
+//! through Shop's reader (`LandMarket::parcel_data`); while that read has no
+//! answer, it takes the tile's name and an empty description, uncached. A
+//! live estate's name and description come from its own document in the
+//! grid. For an estate outside the grid, the LAND index must prove it was
 //! minted and holding no LAND (a dissolved estate, size 0), named by its
 //! latest Estate data document; that answer, and the 404 of an estate
 //! neither source holds, is not validated on the grid stamp. The district
-//! and contribution documents are upstream's vendored data at the revision
-//! production still serves (42 districts, 1,695 contributing addresses; the
-//! old crate and atlas-server `8b2c3620`, #142, ship them as `[]`/`{}` while
-//! `api.decentraland.org` kept answering the earlier data, which the
-//! conformance fixtures `explore/api/district*` captured).
+//! and contribution routes keep their response shapes with empty datasets.
+//! Tile types and proximity attributes are independent of these documents.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 use super::super::Shared;
 use super::{Grid, http_cache};
+use crate::casts;
 use crate::land_authz::DissolvedEstate;
 
 #[derive(Debug, Clone, Serialize)]
@@ -148,18 +149,22 @@ pub fn contributions_for(address: &str) -> Value {
 /// y in the low 128 (`land_authz::decode_land_token_id` is the inverse),
 /// as the decimal string the old squid rows carried.
 pub fn encode_land_token_id(x: i32, y: i32) -> String {
-    let hi = U256::from((x as i128) as u128).wrapping_shl(128);
-    let lo = U256::from((y as i128) as u128);
+    let hi = U256::from(i128::from(x).cast_unsigned()).wrapping_shl(128);
+    let lo = U256::from(i128::from(y).cast_unsigned());
     (hi | lo).to_string()
 }
 
 /// A decimal LAND token id back to its coordinates (the low 32 bits of
 /// each half carry the sign, as the SQL twin decodes them).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "keeps the low 32 bits of each half by design"
+)]
 pub fn decode_land_token_id(decimal: &str) -> Option<(i32, i32)> {
     let v = U256::from_str_radix(decimal.trim(), 10).ok()?;
     let hi: u128 = v.wrapping_shr(128).to::<u128>();
     let lo: u128 = (v & U256::from(u128::MAX)).to::<u128>();
-    Some((hi as u32 as i32, lo as u32 as i32))
+    Some(((hi as u32).cast_signed(), (lo as u32).cast_signed()))
 }
 
 fn finalize(mut resp: Response, last: i64) -> Response {
@@ -188,13 +193,113 @@ fn ok_nft(nft: NftMetadata) -> Response {
         .into_response()
 }
 
-pub(crate) fn parcel_nft(state: &Shared, grid: &Grid, x: i32, y: i32) -> Option<NftMetadata> {
-    let tile = grid.tiles.get(&format!("{x},{y}"))?;
+/// What the parcel documents know of a LAND's own data document.
+pub(crate) enum ParcelDocument {
+    /// Shop answered: the document, or `None` when the LAND has none.
+    Read(Option<super::ParcelData>),
+    /// No answer (no LAND index or Shop reader attached, the nft index not
+    /// published, a database error, no read slot in time, or the backoff
+    /// after one of those): not a fact about the parcel, so the
+    /// document built without it is never cached.
+    Unknown,
+}
+
+/// LAND `token_id`'s data document, read through Shop's reader on this
+/// node's LAND chain and registry. An answer is reused for
+/// `PARCEL_DOC_TTL`; at most `PARCEL_READS` reads run at once; and after a
+/// refused or failed read none is made for `PARCEL_REFUSED_BACKOFF`, so a
+/// burst of uncached requests, or one during an outage, costs the shared
+/// pool little.
+pub(crate) async fn parcel_document(state: &Shared, token_id: &str) -> ParcelDocument {
+    let map = &state.map;
+    let key = token_id.to_string();
+    if let Some(data) = map.parcel_docs.get_fresh(&key) {
+        return ParcelDocument::Read(data);
+    }
+    if map
+        .parcel_refused_until
+        .lock()
+        .is_some_and(|until| std::time::Instant::now() < until)
+    {
+        return ParcelDocument::Unknown;
+    }
+    let (Some(land), Some(market)) = (state.land_authz.get(), state.land_market.get()) else {
+        return ParcelDocument::Unknown;
+    };
+    let Some(chain_id) = super::build::land_chain_id(&land.settings.network) else {
+        return ParcelDocument::Unknown;
+    };
+    let Ok(Ok(_slot)) =
+        tokio::time::timeout(super::PARCEL_READ_WAIT, map.parcel_reads.acquire()).await
+    else {
+        tracing::debug!("parcel metadata: every LAND data read slot is taken");
+        return ParcelDocument::Unknown;
+    };
+    // Read by a request this one waited behind.
+    if let Some(data) = map.parcel_docs.get_fresh(&key) {
+        return ParcelDocument::Read(data);
+    }
+    let refuse = || {
+        *map.parcel_refused_until.lock() =
+            Some(std::time::Instant::now() + super::PARCEL_REFUSED_BACKOFF);
+        ParcelDocument::Unknown
+    };
+    let mut conn = match state.pool.acquire().await {
+        Ok(conn) => conn,
+        Err(e) => {
+            tracing::warn!(error = %e, "parcel metadata: no connection for the LAND data read");
+            return refuse();
+        }
+    };
+    match market
+        .parcel_data(
+            &mut conn,
+            chain_id,
+            &land.settings.land_registry,
+            token_id,
+            chrono::Utc::now(),
+        )
+        .await
+    {
+        Ok(data) => {
+            map.parcel_docs.insert(key, data.clone());
+            ParcelDocument::Read(data)
+        }
+        Err(super::LandMarketError::Unready(source, why)) => {
+            tracing::debug!(?source, %why, "parcel metadata: LAND data not ready");
+            refuse()
+        }
+        Err(super::LandMarketError::Failed(e)) => {
+            tracing::warn!(error = %format!("{e:#}"), "parcel metadata: LAND data read failed");
+            refuse()
+        }
+    }
+}
+
+/// The parcel at `x,y` the grid holds, named and described by its own data
+/// document (`Parcel x,y` and an empty description without one, as the
+/// atlas's `buildParcel`), and whether that document was read: without it
+/// the name is the tile's (an estate parcel's is its estate's) and the
+/// description empty.
+pub(crate) async fn parcel_nft(
+    state: &Shared,
+    grid: &Grid,
+    x: i32,
+    y: i32,
+) -> Option<(NftMetadata, bool)> {
+    let tile = grid.tiles.get_at(x, y)?;
     let token_id = tile
         .token_id
         .clone()
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| encode_land_token_id(x, y));
+    let (name, description, read) = match parcel_document(state, &token_id).await {
+        ParcelDocument::Read(data) => {
+            let (name, description) = data.map_or((None, None), |d| (d.name, d.description));
+            (name, description.unwrap_or_default(), true)
+        }
+        ParcelDocument::Unknown => (tile.name.clone(), String::new(), false),
+    };
     let mut attributes = vec![
         NftAttribute {
             trait_type: "X".into(),
@@ -209,13 +314,11 @@ pub(crate) fn parcel_nft(state: &Shared, grid: &Grid, x: i32, y: i32) -> Option<
     ];
     append_proximity(&mut attributes, &[(x, y)]);
     let s = &state.settings;
-    Some(NftMetadata {
-        name: tile
-            .name
-            .clone()
+    let nft = NftMetadata {
+        name: name
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Parcel {x},{y}")),
-        description: String::new(),
+        description,
         image: format!(
             "{}/parcels/{x}/{y}/map.png?size=24&width=1024&height=1024",
             s.map_image_base_url
@@ -229,13 +332,22 @@ pub(crate) fn parcel_nft(state: &Shared, grid: &Grid, x: i32, y: i32) -> Option<
         background_color: "000000".into(),
         attributes,
         id: token_id,
-    })
+    };
+    Some((nft, read))
+}
+
+/// A document built without the parcel's data document: never stored.
+fn uncacheable(mut resp: Response) -> Response {
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }
 
 /// Owned parcels first, then every parcel carrying the estate id (the
-/// `map.png` estate selection's rule); the estate's name is the name its
-/// tiles carry.
-pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMetadata> {
+/// `map.png` estate selection's rule). A tile may carry a parcel's name,
+/// so only the estate document supplies the estate's name.
+/// As for a parcel, the boolean tells callers whether the answer can be cached.
+pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<(NftMetadata, bool)> {
     let coords: Vec<(i32, i32)> = grid
         .estates_owned
         .get(id)
@@ -246,13 +358,23 @@ pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMet
     if coords.is_empty() {
         return None;
     }
-    let name = coords
-        .iter()
-        .filter_map(|(x, y)| grid.tiles.get(&format!("{x},{y}")))
-        .filter_map(|t| t.name.clone())
-        .find(|n| !n.is_empty())
+    let name = grid.estate_documents.names.get(id);
+    let description = grid
+        .estate_documents
+        .descriptions
+        .get(id)
+        .cloned()
         .unwrap_or_default();
-    Some(estate_document(state, id, name, &coords))
+    Some((
+        estate_document(
+            state,
+            id,
+            name.cloned().unwrap_or_default(),
+            description,
+            &coords,
+        ),
+        name.is_some(),
+    ))
 }
 
 /// An estate the LAND index proves minted and empty (the atlas's
@@ -263,15 +385,19 @@ pub(crate) fn dissolved_estate_nft(
     id: &str,
     data: crate::land_authz::EstateData,
 ) -> NftMetadata {
-    let mut nft = estate_document(state, id, data.name, &[]);
-    nft.description = data.description;
-    nft
+    estate_document(state, id, data.name, data.description, &[])
 }
 
-fn estate_document(state: &Shared, id: &str, name: String, coords: &[(i32, i32)]) -> NftMetadata {
+fn estate_document(
+    state: &Shared,
+    id: &str,
+    name: String,
+    description: String,
+    coords: &[(i32, i32)],
+) -> NftMetadata {
     let mut attributes = vec![NftAttribute {
         trait_type: "Size".into(),
-        value: coords.len() as i64,
+        value: casts::len_i64(coords.len()),
         display_type: "number".into(),
     }];
     append_proximity(&mut attributes, coords);
@@ -279,7 +405,7 @@ fn estate_document(state: &Shared, id: &str, name: String, coords: &[(i32, i32)]
     NftMetadata {
         id: id.to_string(),
         name,
-        description: String::new(),
+        description,
         image: format!(
             "{}/estates/{id}/map.png?size=24&width=1024&height=1024",
             s.map_image_base_url
@@ -307,15 +433,6 @@ fn validated(headers: &HeaderMap, last: i64, resp: impl FnOnce() -> Response) ->
     }
 }
 
-/// A grid answer, or, without a grid, the unavailable envelope as it is:
-/// never a 304 or a cache policy, which would keep it past the first grid.
-fn with_grid(state: &Shared, headers: &HeaderMap, f: impl FnOnce(&Grid) -> Response) -> Response {
-    let Some(grid) = state.map.snapshot() else {
-        return state.map.unavailable();
-    };
-    validated(headers, grid.last_updated_at, || f(&grid))
-}
-
 /// An estate id as the grid and the LAND index both spell it: the decimal
 /// of the number, so `0500` and `+500` name estate `500`. `None` when `id`
 /// is not a number.
@@ -337,8 +454,12 @@ async fn estate_response(
     grid: &Grid,
     id: &str,
 ) -> Response {
-    if let Some(nft) = estate_nft(state, grid, id) {
-        return validated(headers, last, || ok_nft(nft));
+    if let Some((nft, resolved)) = estate_nft(state, grid, id) {
+        return if resolved {
+            validated(headers, last, || ok_nft(nft))
+        } else {
+            uncacheable(ok_nft(nft))
+        };
     }
     let dissolved = match state.land_authz.get() {
         Some(land) => land.dissolved_estate(id).await,
@@ -347,12 +468,7 @@ async fn estate_response(
     let mut resp = match dissolved {
         DissolvedEstate::Dissolved(data) => ok_nft(dissolved_estate_nft(state, id, data)),
         DissolvedEstate::NotDissolved => not_found(),
-        DissolvedEstate::Unknown => {
-            let mut resp = not_found();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return resp;
-        }
+        DissolvedEstate::Unknown => return uncacheable(not_found()),
     };
     http_cache::apply_policy(
         &mut resp,
@@ -362,20 +478,41 @@ async fn estate_response(
     resp
 }
 
+/// `/v2/parcels/{x}/{y}`. A document read with the parcel's data document
+/// carries the cache policy but no validator: the data document is read
+/// apart from the grid, so the grid stamp cannot tell whether it changed
+/// (it stops moving while the grid waits for a source the read does not).
+/// Built without that document, it is `no-store`.
 pub async fn get_parcel(
     State(state): State<Shared>,
     headers: HeaderMap,
     Path((x, y)): Path<(String, String)>,
 ) -> Response {
-    with_grid(&state, &headers, |grid| {
-        let (Ok(xi), Ok(yi)) = (x.trim().parse::<i32>(), y.trim().parse::<i32>()) else {
-            return (StatusCode::FORBIDDEN, "Invalid x or y").into_response();
-        };
-        match parcel_nft(&state, grid, xi, yi) {
-            Some(nft) => ok_nft(nft),
-            None => not_found(),
+    let Some(grid) = state.map.snapshot() else {
+        return state.map.unavailable();
+    };
+    let last = grid.last_updated_at;
+    let (Ok(xi), Ok(yi)) = (x.trim().parse::<i32>(), y.trim().parse::<i32>()) else {
+        return validated(&headers, last, || {
+            (StatusCode::FORBIDDEN, "Invalid x or y").into_response()
+        });
+    };
+    if grid.tiles.get_at(xi, yi).is_none() {
+        return validated(&headers, last, not_found);
+    }
+    match parcel_nft(&state, &grid, xi, yi).await {
+        Some((nft, true)) => {
+            let mut resp = ok_nft(nft);
+            http_cache::apply_policy(
+                &mut resp,
+                http_cache::DEFAULT_MAX_AGE,
+                http_cache::DEFAULT_SWR,
+            );
+            resp
         }
-    })
+        Some((nft, false)) => uncacheable(ok_nft(nft)),
+        None => finalize(not_found(), last),
+    }
 }
 
 pub async fn get_estate(
@@ -412,32 +549,25 @@ pub async fn get_token(
     {
         return estate_response(&state, &headers, last, &grid, &id).await;
     }
-    if let Some(r) = http_cache::not_modified(
-        &headers,
-        last,
-        http_cache::DEFAULT_MAX_AGE,
-        http_cache::DEFAULT_SWR,
-    ) {
-        return r;
-    }
-    if addr == state.settings.land_contract_address {
-        let Some((x, y)) = decode_land_token_id(&id) else {
-            return finalize(not_found(), last);
-        };
-        return match parcel_nft(&state, &grid, x, y) {
-            Some(nft) => {
+    // A LAND document found is not validated on the grid stamp
+    // ([`get_parcel`]); it keeps the atlas's cache policy.
+    if addr == state.settings.land_contract_address
+        && let Some((x, y)) = decode_land_token_id(&id)
+        && grid.tiles.get_at(x, y).is_some()
+    {
+        return match parcel_nft(&state, &grid, x, y).await {
+            Some((nft, true)) => {
                 let mut resp = ok_nft(nft);
-                http_cache::apply_cache_control(
-                    &mut resp,
-                    last,
-                    http_cache::LAND_IMMUTABLE_CACHE_CONTROL,
-                );
+                if let Ok(v) = HeaderValue::from_str(http_cache::LAND_IMMUTABLE_CACHE_CONTROL) {
+                    resp.headers_mut().insert(header::CACHE_CONTROL, v);
+                }
                 resp
             }
+            Some((nft, false)) => uncacheable(ok_nft(nft)),
             None => finalize(not_found(), last),
         };
     }
-    finalize(not_found(), last)
+    validated(&headers, last, not_found)
 }
 
 pub async fn get_districts(State(state): State<Shared>, headers: HeaderMap) -> Response {
@@ -610,37 +740,10 @@ mod tests {
         );
     }
 
-    /// The embedded district data is upstream's, not the empty files the old
-    /// crate shipped: the SciArt Lab document of the conformance capture
-    /// (`tests/fixtures/conformance/explore/api/district-by-id.json`).
     #[test]
-    fn the_district_documents_are_upstreams_vendored_data() {
-        let all = districts();
-        assert_eq!(all.len(), 42);
-        let plaza = district("55327350-d9f0-4cae-b0f3-8745a0431099").expect("Genesis Plaza");
-        assert_eq!(
-            (
-                plaza["totalParcels"].clone(),
-                plaza["parcels"].as_array().unwrap().len()
-            ),
-            (Value::Null, 3588),
-            "served as upstream vendored it, null and all"
-        );
-        let sciart = district("ea2c3a3e-bbd6-49d9-814c-3b64b37b057a").expect("SciArt Lab");
-        assert_eq!(sciart["name"], "SciArt Lab");
-        assert_eq!(sciart["totalParcels"], 208);
-        assert_eq!(sciart["parcels"][0], "12,61");
-        assert!(district("no-such-district").is_none());
-        let rows = contributions_for("0x004398361D0FAD60D7FCF5533D94398EE9FC8DDC");
-        assert_eq!(
-            rows,
-            json!([{"address": "0x004398361d0fad60d7fcf5533d94398ee9fc8ddc", "districtId": "219ac351-e6ce-4e17-8b84-eb008afddf69", "totalParcels": 6}])
-        );
-        assert_eq!(
-            contributions_for("0x8d6f63e382d73cf53858864f673f39e9ff915a1e"),
-            json!([]),
-            "the contributions capture's address has no rows"
-        );
+    fn the_district_and_contribution_catalogues_are_empty() {
+        assert!(districts().is_empty());
+        assert!(contributions().is_empty());
     }
 
     fn grid_with_estate(id: &str) -> Grid {
@@ -649,8 +752,12 @@ mod tests {
             "topLeft": false, "updatedAt": 0, "estateId": id, "name": "Kept"
         }))
         .unwrap();
-        Grid::from_tiles(
+        Grid::from_tiles_with_estates(
             [("1,1".to_string(), tile)].into(),
+            super::super::build::EstateDocuments {
+                names: [(id.to_owned(), "Kept".to_string())].into(),
+                ..Default::default()
+            },
             1,
             chrono::Utc::now().naive_utc(),
         )
@@ -963,5 +1070,225 @@ mod tests {
             attr.starts_with("{\"trait_type\":\"X\",\"value\":0,\"display_type\":\"number\"}"),
             "{attr}"
         );
+    }
+
+    /// `/v2/parcels/1/1` and its LAND token, with `headers`.
+    async fn parcel_and_token(
+        state: &Shared,
+        headers: &HeaderMap,
+    ) -> [(StatusCode, HeaderMap, Value); 2] {
+        let parcel = get_parcel(
+            State(state.clone()),
+            headers.clone(),
+            Path(("1".into(), "1".into())),
+        )
+        .await;
+        let token = get_token(
+            State(state.clone()),
+            headers.clone(),
+            Path((
+                state.settings.land_contract_address.clone(),
+                encode_land_token_id(1, 1),
+            )),
+        )
+        .await;
+        let mut out = Vec::new();
+        for resp in [parcel, token] {
+            let (status, headers) = (resp.status(), resp.headers().clone());
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            out.push((
+                status,
+                headers,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            ));
+        }
+        out.try_into().unwrap()
+    }
+
+    /// A node holding the grid of [`grid_with_estate`] and the LAND index,
+    /// with `market` as Shop's reader when given.
+    async fn parcel_node(
+        pool: &sqlx::PgPool,
+        market: Option<std::sync::Arc<crate::api::tests::ParcelDataStub>>,
+    ) -> Shared {
+        let settings = crate::api::Settings::for_tests(crate::api::Sources::defaults());
+        let state = crate::api::tests::node_on_pool_state(settings, pool.clone()).await;
+        state.map.set(grid_with_estate("500"));
+        assert!(state.attach_land_authz(std::sync::Arc::new(
+            crate::land_authz::LandAuthzState::new(
+                pool.clone(),
+                crate::http::Outbound::for_tests(),
+                crate::land_authz::Settings::for_tests(),
+            )
+        )));
+        if let Some(market) = market {
+            assert!(state.attach_land_market(market));
+        }
+        state
+    }
+
+    fn docs(doc: Option<super::super::ParcelData>) -> crate::api::tests::ParcelAnswers {
+        crate::api::tests::ParcelAnswers::Docs(
+            doc.into_iter()
+                .map(|d| (encode_land_token_id(1, 1), d))
+                .collect(),
+        )
+    }
+
+    fn data(name: Option<&str>, description: Option<&str>) -> super::super::ParcelData {
+        super::super::ParcelData {
+            name: name.map(str::to_string),
+            description: description.map(str::to_string),
+        }
+    }
+
+    /// atlas-server `buildParcel`: a parcel is named and described by its
+    /// own data document, never its estate's, `Parcel x,y` and "" without
+    /// one. The document is read apart from the grid, so the grid stamp
+    /// never validates it. Without an answer from Shop the tile's name is
+    /// served, uncached.
+    #[tokio::test]
+    async fn a_parcel_takes_its_own_data_document() {
+        use crate::api::tests::{ParcelAnswers, ParcelDataStub};
+        let Some(db) = crate::api::tests_support::scratch_database().await else {
+            return;
+        };
+        let undecided = |answers: [(StatusCode, HeaderMap, Value); 2], why: &str| {
+            for (status, headers, body) in answers {
+                assert_eq!(status, StatusCode::OK, "{why}");
+                assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{why}");
+                assert!(!headers.contains_key(header::LAST_MODIFIED), "{why}");
+                assert_eq!(body["name"], "Kept", "{why}: the tile's name");
+                assert_eq!(body["description"], "", "{why}");
+            }
+        };
+        let none = HeaderMap::new();
+        let node = parcel_node(&db.pool, None).await;
+        undecided(
+            parcel_and_token(&node, &none).await,
+            "no Shop reader attached",
+        );
+        for (answers, why) in [
+            (ParcelAnswers::Unready, "the nft index not published"),
+            (ParcelAnswers::Failed, "a database error"),
+        ] {
+            let market = ParcelDataStub::new(answers);
+            let node = parcel_node(&db.pool, Some(market.clone())).await;
+            undecided(parcel_and_token(&node, &none).await, why);
+            assert_eq!(
+                market.reads(),
+                1,
+                "{why}: the next read waits out the backoff"
+            );
+        }
+
+        let market = ParcelDataStub::new(docs(Some(data(Some("Corner"), Some("By the plaza")))));
+        let node = parcel_node(&db.pool, Some(market.clone())).await;
+        // A conditional request the grid stamp would answer 304.
+        for headers in [none.clone(), revalidating()] {
+            let [(ps, ph, pb), (ts, th, tb)] = parcel_and_token(&node, &headers).await;
+            assert_eq!((ps, ts), (StatusCode::OK, StatusCode::OK));
+            for body in [&pb, &tb] {
+                assert_eq!(body["name"], "Corner");
+                assert_eq!(body["description"], "By the plaza");
+            }
+            for h in [&ph, &th] {
+                assert!(!h.contains_key(header::LAST_MODIFIED), "no grid validator");
+            }
+            assert_ne!(ph[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                th[header::CACHE_CONTROL],
+                http_cache::LAND_IMMUTABLE_CACHE_CONTROL
+            );
+        }
+        assert_eq!(market.reads(), 1, "the document is reused, not read again");
+
+        for (answer, why) in [
+            (Some(data(Some(""), None)), "an empty name"),
+            (None, "no document"),
+        ] {
+            let node = parcel_node(&db.pool, Some(ParcelDataStub::new(docs(answer)))).await;
+            for (status, headers, body) in parcel_and_token(&node, &none).await {
+                assert_eq!(status, StatusCode::OK, "{why}");
+                assert_ne!(headers[header::CACHE_CONTROL], "no-store", "{why}");
+                assert_eq!(body["name"], "Parcel 1,1", "{why}: never the estate's name");
+                assert_eq!(body["description"], "", "{why}");
+            }
+        }
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn live_estate_carries_its_description_from_the_grid_and_roundtrips() {
+        let tile: super::super::tiles::Tile = serde_json::from_value(json!({
+            "id": "1,1", "x": 1, "y": 1, "type": "owned", "top": false, "left": false,
+            "topLeft": false, "updatedAt": 0, "estateId": "500", "name": "Kept"
+        }))
+        .unwrap();
+        let tiles: HashMap<String, super::super::tiles::Tile> = [("1,1".to_string(), tile)].into();
+        let empty_body =
+            super::super::build::canonical_body_with_estates(&tiles, &Default::default());
+        let empty_json: Value = serde_json::from_slice(&empty_body).unwrap();
+        assert!(empty_json.get("estateDescriptions").is_none());
+        assert_eq!(empty_body, super::super::build::canonical_body(&tiles));
+
+        let docs = super::super::build::EstateDocuments {
+            names: [("500".to_string(), "Estate name".to_string())].into(),
+            descriptions: [(
+                "500".to_string(),
+                "The first estate to be ever created".to_string(),
+            )]
+            .into(),
+        };
+        let body = super::super::build::canonical_body_with_estates(&tiles, &docs);
+        let loaded = Grid::from_json(
+            &body,
+            1_700_000_000_000,
+            chrono::Utc::now().naive_utc(),
+            None,
+        )
+        .unwrap();
+
+        let state = crate::api::tests_support::state_without_db().await;
+        state.map.set(loaded);
+        for (status, body) in estate_and_token(&state, "500").await {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["name"], "Estate name");
+            assert_eq!(body["description"], "The first estate to be ever created");
+        }
+        for resp in estate_and_token_responses(&state, "500", &revalidating()).await {
+            assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+            assert!(resp.headers().contains_key(header::LAST_MODIFIED));
+        }
+
+        // Old grids carry descriptions but cannot distinguish parcel names from estate names.
+        let mut legacy = empty_json;
+        assert!(legacy.get("estateNames").is_none());
+        legacy["estateDescriptions"] = json!({"500":"Original description"});
+        let loaded = Grid::from_json(
+            &serde_json::to_vec(&legacy).unwrap(),
+            1,
+            chrono::Utc::now().naive_utc(),
+            None,
+        )
+        .unwrap();
+        state.map.set(loaded);
+        for (status, body) in estate_and_token(&state, "500").await {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["name"], "");
+            assert_eq!(body["description"], "Original description");
+        }
+        for resp in estate_and_token_responses(&state, "500", &revalidating()).await {
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(!resp.headers().contains_key(header::LAST_MODIFIED));
+        }
+        state.map.set(grid_with_estate("500"));
+        for (status, body) in estate_and_token(&state, "500").await {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["description"], "");
+        }
     }
 }

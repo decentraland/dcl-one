@@ -28,6 +28,7 @@ fn served_path_of(format: &str, id: &str) -> String {
     let prefix = match format {
         "glb-br" => "m2",
         "glb" => "g4",
+        "ogg-mono" => "a1",
         _ => "t2",
     };
     format!("bevy/{prefix}/{ORIGINAL_CID}_{}", &id[id.len() - 6..])
@@ -63,6 +64,7 @@ fn parses_a_v3_manifest() {
                     "bevy/m1/{ORIGINAL_CID}",
                     "bevy/g4/{ORIGINAL_CID}",
                     "bevy/g4z9e12/{ORIGINAL_CID}_0123456789abcdef",
+                    "bevy/a1/{ORIGINAL_CID}",
                     "bevy/x1/{ORIGINAL_CID}",
                     "bevy/../etc/passwd",
                     "bevy/t2/a.br",
@@ -99,6 +101,7 @@ fn parses_a_v3_manifest() {
                 "model",
                 "glb"
             ),
+            (&*format!("bevy/a1/{ORIGINAL_CID}"), "audio", "ogg-mono"),
         ]
     );
 }
@@ -183,8 +186,23 @@ fn selects_the_first_variant_this_client_takes() {
     assert_eq!(
         taken_formats(),
         "ktx2-bc (BC1/BC5/BC7, unwrapped to DDS by the image loaders), \
-         glb (embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader); not glb-br"
+         glb (embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader); not glb-br, ogg-mono"
     );
+    // `ogg-mono` is taken only by the web build, whose audio host plays one channel: native
+    // keeps the original clip. The web row stands in for the lossy containers only: a `.wav` or
+    // `.flac` clip keeps its exact length, and its seamless loop, by reading its original
+    assert_eq!(AUDIO_EXTENSIONS, ["mp3", "ogg"]);
+    let mono = [variant(VARIANT_CID, "audio", "ogg-mono")];
+    assert!(supported_format(&mono[0]).is_none());
+    for file in [
+        "sounds/a.mp3",
+        "sounds/a.ogg",
+        "sounds/a.wav",
+        "sounds/a.flac",
+    ] {
+        assert!(select_variant(&mono, file, true, none_bad).is_none());
+        assert!(!could_have_variant(file));
+    }
     assert!(could_have_variant("a.glb"));
     // the earlier mesh format is not in the schema any more
     assert!(supported_format(&variant(VARIANT_CID, "model", "glb-meshopt")).is_none());
@@ -261,7 +279,7 @@ fn io_with_cache(label: &str) -> (Arc<IpfsIo>, PathBuf) {
 #[tokio::test]
 async fn variants_are_off_by_default() {
     let (io, dir) = io_with_cache("off");
-    io.request_bevy_variants(SCENE);
+    io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
     assert!(io.bevy_variants.manifests.lock_ignore_poison().is_empty());
     let path = content_path("tex.png");
     let ipfs_path = IpfsPath::new_from_path(&path).unwrap().unwrap();
@@ -274,7 +292,7 @@ async fn preview_and_local_scenes_ask_for_no_manifest() {
     let (mut io, dir) = io_with_cache("preview");
     Arc::get_mut(&mut io).unwrap().is_preview = true;
     io.set_bevy_variants_base(Some("https://abgen.example"), "test");
-    io.request_bevy_variants(SCENE);
+    io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
     let mut state = io.bevy_variants.manifest(SCENE).unwrap();
     let state = state
         .wait_for(|state| !matches!(state, ManifestState::Pending))
@@ -301,7 +319,7 @@ async fn a_near_lod_descriptor_comes_from_the_variants_base() {
 }
 
 #[tokio::test]
-async fn a_far_lod_is_offered_on_the_terms_of_a_manifest_and_bc() {
+async fn a_far_lod_is_offered_with_a_base_on_an_eligible_scene_and_bc() {
     let (mut io, dir) = io_with_cache("far-lod");
     assert_eq!(
         io.bevy_far_lod(SCENE),
@@ -354,6 +372,14 @@ async fn a_missing_far_lod_is_remembered_and_failures_pause_far_lods() {
     };
     let status = reqwest::StatusCode::from_u16;
 
+    // the variants client turning itself off for the session leaves far LODs to their breaker
+    for _ in 0..BREAKER_FAILURES {
+        io.bevy_variants.transport_failed("connection refused");
+    }
+    assert!(io.bevy_variants.disabled().is_some());
+    assert!(!io.far_lods_off());
+    assert!(io.far_lod_may_request());
+
     // a 404 is remembered for the scene, by its lower-case id
     let missing = url("bafkreiMissing");
     io.far_lod_fetched(&missing, Err(Some(status(404).unwrap())));
@@ -405,46 +431,10 @@ async fn a_missing_far_lod_is_remembered_and_failures_pause_far_lods() {
         io.bevy_far_lod("bafkreimissing"),
         FarLodSource::Unavailable(_)
     ));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[tokio::test]
-async fn far_lods_outlive_the_variants_session_switch() {
-    let (io, dir) = io_with_cache("far-lod-session-switch");
-    io.set_bevy_variants_base(Some("https://abgen.example"), "test");
-    io.context.write().await.about = Some(ServerAbout {
-        content: Some(EndpointConfig {
-            healthy: true,
-            public_url: "https://peer.example/content".to_owned(),
-        }),
-        ..Default::default()
-    });
-    let _ = io.bevy_variants.bc.set(true);
-    let url = |scene: &str| match io.bevy_far_lod(scene) {
-        FarLodSource::Url(url) => url,
-        other => panic!("{scene}: {other:?}"),
-    };
-
-    // manifest and texture failures turn the variants client off for the session
-    for _ in 0..BREAKER_FAILURES {
-        io.bevy_variants.transport_failed("connection refused");
-    }
+    // a pause is not off: far LODs stay spawned
+    assert!(!io.far_lods_off());
     assert!(io.bevy_variants.disabled().is_some());
-
-    // far LODs are still offered, and their own breaker sees the outage
-    assert!(matches!(io.bevy_far_lod(SCENE), FarLodSource::Url(_)));
-    assert!(!io.far_lods_off());
-    assert!(io.far_lod_may_request());
-    for n in 0..far_lod::FAR_LOD_BREAKER_FAILURES {
-        io.far_lod_fetched(&url(&format!("bafkrei{n}")), Err(None));
-    }
-    let status = io.far_lod_status();
-    assert_eq!(status.failures, far_lod::FAR_LOD_BREAKER_FAILURES);
-    assert!(status.paused_for.is_some());
-    assert!(!io.far_lod_may_request());
-    assert!(!io.far_lods_off());
-
-    // an answer resumes them
+    // an answer resumes far LODs, the session switch still tripped
     io.far_lod_fetched(&url("bafkrei0"), Ok(()));
     assert!(io.far_lod_status().paused_for.is_none());
     assert!(io.far_lod_may_request());
@@ -619,6 +609,125 @@ async fn a_texture_variant_is_served_as_its_ktx2_and_cached_under_its_url() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A deployed scene with `files`, all of the same original.
+async fn deployed_scene(io: &Arc<IpfsIo>, files: &[&str]) {
+    io.context.write().await.entities.insert(
+        SCENE.to_owned(),
+        IpfsEntity {
+            collection: ContentMap::from_content(
+                files
+                    .iter()
+                    .map(|file| ((*file).to_owned(), ORIGINAL_CID.to_owned())),
+            ),
+            metadata: None,
+        },
+    );
+}
+
+/// Whether a variant answered the read of the scene's `file`.
+async fn read_variant(io: &Arc<IpfsIo>, file: &str) -> bool {
+    let path = content_path(file);
+    let ipfs_path = IpfsPath::new_from_path(&path).unwrap().unwrap();
+    io.read_bevy_variant(&ipfs_path, &path).await.is_some()
+}
+
+fn counts(load_count: u64, variant_load_count: u64) -> VariantLoadCounts {
+    VariantLoadCounts {
+        load_count,
+        variant_load_count,
+    }
+}
+
+/// A scene whose `tex.png` has a BC7 variant served beside its original; the texture's path.
+async fn scene_with_served_texture(label: &str) -> (Arc<IpfsIo>, PathBuf, PathBuf) {
+    let (io, dir) = io_with_cache(label);
+    let (ktx2, cid) = bc7_variant();
+    let (base, _log) = serve(vec![
+        (format!("/{}", served_path(&cid)), ktx2),
+        (
+            format!("/contents/{ORIGINAL_CID}"),
+            b"original png".to_vec(),
+        ),
+    ])
+    .await;
+    scene_with_variant(&io, &base, &cid).await;
+    (io, dir, content_path("tex.png"))
+}
+
+/// With variants off, each deployed file a variant could stand in for counts under its entity's
+/// kind as an original; other files do not count.
+#[tokio::test]
+async fn with_variants_off_a_deployed_texture_counts_as_an_original() {
+    let (io, dir) = io_with_cache("load-counts-off");
+    deployed_scene(&io, &["tex.png", "other.png", "main.js"]).await;
+    io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
+    assert!(!read_variant(&io, "tex.png").await);
+    assert!(!read_variant(&io, "other.png").await);
+    assert!(!read_variant(&io, "main.js").await);
+    assert_eq!(
+        io.bevy_variants.load_counts(),
+        [
+            (VariantEntityKind::Scene, counts(2, 0)),
+            (VariantEntityKind::Wearable, VariantLoadCounts::default()),
+            (VariantEntityKind::Emote, VariantLoadCounts::default()),
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file name the entity did not deploy never counts.
+#[tokio::test]
+async fn a_file_the_entity_did_not_deploy_does_not_count() {
+    let (io, dir) = io_with_cache("load-counts-undeployed");
+    deployed_scene(&io, &["tex.png"]).await;
+    io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
+    assert!(!read_variant(&io, "missing.png").await);
+    assert_eq!(io.bevy_variants.load_counts()[0].1, counts(0, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An entity's reads count only once its kind is known, under the first kind asked for.
+#[tokio::test]
+async fn reads_count_under_the_first_kind_asked_for() {
+    let (io, dir, path) = scene_with_served_texture("load-counts-kind").await;
+    read_all(&io, &path).await;
+    assert_eq!(io.bevy_variants.load_counts()[0].1, counts(0, 0));
+    io.request_bevy_variants(SCENE, VariantEntityKind::Wearable);
+    io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
+    read_all(&io, &path).await;
+    assert_eq!(io.bevy_variants.load_counts()[0].1, counts(0, 0));
+    assert_eq!(io.bevy_variants.load_counts()[1].1, counts(1, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file read again, as a reload or a colliders-only load reads it, counts once.
+#[tokio::test]
+async fn a_file_read_again_counts_once() {
+    let (io, dir, path) = scene_with_served_texture("load-counts-reread").await;
+    io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
+    read_all(&io, &path).await;
+    read_all(&io, &path).await;
+    assert_eq!(io.bevy_variants.load_counts()[0].1, counts(1, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A variant that fails to load leaves its file counted as the original, which the reload
+/// reads.
+#[tokio::test]
+async fn a_failed_variant_counts_its_file_as_the_original() {
+    let (io, dir, path) = scene_with_served_texture("load-counts-failed").await;
+    io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
+    read_all(&io, &path).await;
+    assert!(io
+        .bevy_variants
+        .decode_failed(&path, "x", &["ktx2-bc"])
+        .is_some());
+    assert_eq!(io.bevy_variants.load_counts()[0].1, counts(1, 0));
+    assert_eq!(read_all(&io, &path).await, b"original png");
+    assert_eq!(io.bevy_variants.load_counts()[0].1, counts(1, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Wearables and emotes register their entity with the catalyst's content url as its own base
 /// (`collectibles::request_collectibles`) and request its manifest as a scene does: the
 /// manifest is fetched from the variants base and the entity's files read as their variants.
@@ -679,7 +788,7 @@ async fn a_wearable_entity_fetches_its_manifest_and_reads_its_variants() {
     io.set_bevy_variants_base(Some(&base), "test");
     let _ = io.bevy_variants.bc.set(true);
 
-    io.request_bevy_variants(WEARABLE);
+    io.request_bevy_variants(WEARABLE, VariantEntityKind::Wearable);
     // A read waits for the manifest only until its deadline, then reads the original. The
     // deadline has its own test; this one reads after the manifest is there.
     let mut manifest = io.bevy_variants.manifest(WEARABLE).unwrap();
@@ -970,6 +1079,51 @@ fn a_variant_that_fails_to_decode_is_marked_bad_once() {
 }
 
 #[test]
+fn is_ogg_reads_the_capture_pattern() {
+    assert!(is_ogg(b"OggS\0\x02"));
+    assert!(!is_ogg(b"glTF\x02\0\0\0"));
+    assert!(!is_ogg(b"ID3\x04"));
+    assert!(!is_ogg(b"Ogg"));
+    assert!(!is_ogg(b""));
+}
+
+/// An `ogg-mono` variant that fails to decode as audio is marked bad and its cached copy handed
+/// back to drop, so the clip reloads from its original.
+#[test]
+fn an_audio_clip_that_fails_to_decode_is_reloaded_from_the_original() {
+    let variants = BevyVariants::default();
+    let path = content_path("sounds/a.mp3");
+    variants.served(
+        &path,
+        ServedVariant {
+            scene: SCENE.to_owned(),
+            file: "sounds/a.mp3".to_owned(),
+            variant: served_path_of("ogg-mono", VARIANT_CID),
+            format: "ogg-mono".to_owned(),
+            url: "https://abgen.example/bevy/a1/variant".to_owned(),
+        },
+        false,
+    );
+    // an image fallback does not take a clip
+    assert!(variants
+        .decode_failed(&path, "x", <Image as VariantAsset>::FORMATS)
+        .is_none());
+    assert!(variants.is_served(&path));
+    assert_eq!(
+        variants
+            .decode_failed(
+                &path,
+                "unsupported audio format",
+                <bevy_kira_audio::AudioSource as VariantAsset>::FORMATS
+            )
+            .as_deref(),
+        Some("https://abgen.example/bevy/a1/variant")
+    );
+    assert!(!variants.is_served(&path));
+    assert!(variants.is_bad(&served_path_of("ogg-mono", VARIANT_CID)));
+}
+
+#[test]
 fn a_glb_br_model_that_fails_to_load_is_not_reloaded() {
     let variants = BevyVariants::default();
     let path = content_path("models/a.glb");
@@ -1245,7 +1399,7 @@ async fn a_pending_base_that_settles_off_serves_nothing() {
         .lock_ignore_poison()
         .insert(SCENE.to_owned(), receiver);
     io.route_bevy_variants_by_flag(Some(&base), "test");
-    io.request_bevy_variants("bafkreiother");
+    io.request_bevy_variants("bafkreiother", VariantEntityKind::Scene);
     let path = content_path("tex.png");
     let io2 = io.clone();
     let path2 = path.clone();
@@ -1330,7 +1484,7 @@ async fn a_flagged_base_outside_decentraland_is_never_requested() {
         ..Default::default()
     });
     io.route_bevy_variants_by_flag(Some(&default), "config");
-    io.request_bevy_variants(SCENE);
+    io.request_bevy_variants(SCENE, VariantEntityKind::Scene);
     let mut app = App::new();
     app.insert_resource(common::structs::AppConfig::default())
         .insert_resource(IpfsResource { inner: io.clone() })

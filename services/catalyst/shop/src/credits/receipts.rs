@@ -9,17 +9,18 @@
 //!   row, and a redelivered event, or the other of a purchase's settled
 //!   events, adds none. The address the buyer typed into Checkout rides
 //!   along when the event carries it (a session event).
-//! - [`run_pass`] (the `credits-purchase-receipts` job): claim the due rows
-//!   under a lease, send each after the grant's commit and outside any
-//!   transaction, then [`record`] guarded on the claim. The recipient is the
+//! - The dispatcher calls [`run_pass`] to claim the due rows under a lease.
+//!   It sends each after the grant's commit and outside any transaction.
+//!   [`record`] checks the claim before storing the result. The recipient is the
 //!   row's address, else the Checkout Session's read back from Stripe (a
 //!   `payment_intent.succeeded` that settled first carries none), else the
 //!   account's (`social.subscriptions.email`); none ends the row `skipped`.
 //!   A purchase reversed before its send (`refunded`, `disputed`) is
-//!   `skipped`: the email says its Credits are ready. A transient failure
-//!   backs off as the waitlist does (30 s doubling to an hour, five attempts
-//!   then `failed`); an unconfigured sender ends the row `skipped`, never a
-//!   silent success. A terminal row drops its address.
+//!   `skipped`: the email says its Credits are ready. A transient failure or a
+//!   refused key is retried as the waitlist's is until the receipt is sent,
+//!   since no other copy exists; a message the provider refuses, or did not
+//!   answer for by the fifth attempt, ends `failed`; an unconfigured sender ends the row `skipped`, never
+//!   a silent success. A terminal row drops its address.
 //!
 //! The reversal cutoff is the dispatch check: after the recipient and name
 //! lookups, right before the provider call, the worker re-reads the
@@ -43,8 +44,9 @@ use chrono::NaiveDateTime;
 use serde_json::json;
 use sqlx::PgPool;
 
+use crate::email::{self, BODY, CONTENT_WIDTH, FONT, HEADING, RUBY};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::shared::now_utc;
 use crate::subscriptions::AvailabilityMailer;
 use crate::subscriptions::delivery::{
@@ -54,7 +56,8 @@ use crate::subscriptions::delivery::{
 use super::metrics;
 use super::stripe::StripeClient;
 
-pub const JOB_NAME: &str = "credits-purchase-receipts";
+pub(crate) const WAKE: &str = crate::shared::notifications::wake::RECEIPTS;
+const LEASE_NAME: &str = "credits-purchase-receipts";
 pub const BATCH: i64 = 50;
 pub const SUBJECT: &str = "Your purchase was successful";
 /// A slow profile read never holds a receipt back: without a name the
@@ -90,24 +93,16 @@ pub struct Links {
 }
 
 impl Links {
-    /// `assets_url` defaults to `<shop>/email`, where the Shop app serves the
-    /// images from its `public/` directory.
-    pub fn new(shop_url: &str, assets_url: Option<&str>, preferences_url: &str) -> Self {
-        let shop_url = shop_url.trim_end_matches('/').to_string();
-        let assets_url = assets_url
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-            .map(|url| url.trim_end_matches('/').to_string())
-            .unwrap_or_else(|| format!("{shop_url}/email"));
+    pub fn new(shop_url: &str, assets_url: &str, preferences_url: &str) -> Self {
         Self {
-            shop_url,
-            assets_url,
+            shop_url: shop_url.trim_end_matches('/').to_string(),
+            assets_url: assets_url.trim_end_matches('/').to_string(),
             preferences_url: preferences_url.to_string(),
         }
     }
 }
 
-/// What the job and the test route send with.
+/// Sender shared by the dispatcher and the test route.
 pub struct Sender {
     pub mailer: Arc<dyn AvailabilityMailer>,
     /// `None` without the marketplace: every greeting drops the name.
@@ -144,6 +139,7 @@ impl Sender {
             .await
             .map_err(|failure| match failure {
                 SendFailure::Transient(e) => SendFailure::Transient(redact_addresses(&e)),
+                SendFailure::Unanswered(e) => SendFailure::Unanswered(redact_addresses(&e)),
                 SendFailure::Permanent(e) => SendFailure::Permanent(redact_addresses(&e)),
                 other => other,
             })
@@ -213,6 +209,8 @@ pub(crate) async fn enqueue_in_tx(
 pub struct Claimed {
     pub purchase_id: i64,
     pub attempts: i32,
+    /// With `attempts`, names this claim on the row.
+    pub lease_until: NaiveDateTime,
     pub address: String,
     pub credits: String,
     pub buyer_email: Option<String>,
@@ -228,6 +226,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
     type Row = (
         i64,
         i32,
+        NaiveDateTime,
         String,
         String,
         Option<String>,
@@ -244,7 +243,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
          SET attempts = r.attempts + 1, next_attempt_at = $3, updated_at = $1 \
          FROM due JOIN credits.purchases p ON p.id = due.purchase_id \
          WHERE r.purchase_id = due.purchase_id \
-         RETURNING r.purchase_id, r.attempts, p.address, p.credits::text, r.buyer_email, \
+         RETURNING r.purchase_id, r.attempts, r.next_attempt_at, p.address, p.credits::text, r.buyer_email, \
                    p.stripe_checkout_session, p.status",
     )
     .bind(now)
@@ -258,6 +257,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
             |(
                 purchase_id,
                 attempts,
+                lease_until,
                 address,
                 credits,
                 buyer_email,
@@ -266,6 +266,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
             )| Claimed {
                 purchase_id,
                 attempts,
+                lease_until,
                 address,
                 credits,
                 buyer_email,
@@ -276,7 +277,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
         .collect())
 }
 
-/// Records an outcome, guarded on the claim (still `pending`, same attempt):
+/// Records an outcome, guarded on the claim (still `pending`, same attempt and lease):
 /// a row another worker claimed after this lease ended is left to it. A
 /// terminal row drops its address. True when this claim's outcome landed.
 pub async fn record(
@@ -289,12 +290,13 @@ pub async fn record(
         Outcome::Sent(message_id) => sqlx::query(
             "UPDATE credits.purchase_receipts SET status = 'sent', sent_at = $3, provider_message_id = $4, \
              last_error = NULL, buyer_email = NULL, updated_at = $3 \
-             WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2",
+             WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2 AND next_attempt_at = $5",
         )
         .bind(claimed.purchase_id)
         .bind(claimed.attempts)
         .bind(now)
-        .bind(message_id),
+        .bind(message_id)
+        .bind(claimed.lease_until),
         Outcome::Skipped(reason) | Outcome::Failed(reason) => {
             let status = if matches!(outcome, Outcome::Skipped(_)) {
                 "skipped"
@@ -303,25 +305,29 @@ pub async fn record(
             };
             sqlx::query(
                 "UPDATE credits.purchase_receipts SET status = $4, last_error = $5, buyer_email = NULL, updated_at = $3 \
-                 WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2",
+                 WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2 AND next_attempt_at = $6",
             )
             .bind(claimed.purchase_id)
             .bind(claimed.attempts)
             .bind(now)
             .bind(status)
             .bind(reason)
+            .bind(claimed.lease_until)
         }
-        Outcome::Retry { after, error } => {
-            let next = now + chrono::Duration::from_std(*after).expect("backoff fits");
+        Outcome::Retry { .. } | Outcome::KeyRefused => {
+            let (next, error, uncount) = outcome.pending(now).expect("the row stays pending");
             sqlx::query(
-                "UPDATE credits.purchase_receipts SET next_attempt_at = $4, last_error = $5, updated_at = $3 \
-                 WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2",
+                "UPDATE credits.purchase_receipts SET next_attempt_at = $4, last_error = $5, updated_at = $3, \
+                 attempts = attempts - $7 \
+                 WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2 AND next_attempt_at = $6",
             )
             .bind(claimed.purchase_id)
             .bind(claimed.attempts)
             .bind(now)
             .bind(next)
             .bind(error)
+            .bind(claimed.lease_until)
+            .bind(uncount)
         }
     };
     Ok(query.execute(pool).await?.rows_affected() == 1)
@@ -378,16 +384,41 @@ fn reversed(status: &str) -> Outcome {
     ))
 }
 
-/// The purchase's status now, if this claim (`attempts`) still holds its
-/// pending receipt; `None` when another claim took it over.
+/// Gives back the attempt of the receipts a stopped pass claimed and did not try, which stay
+/// due when the claim's lease ends.
+async fn uncount(pool: &PgPool, untried: &[Claimed]) -> sqlx::Result<()> {
+    let Some(claim) = untried.first() else {
+        return Ok(());
+    };
+    let (ids, attempts): (Vec<i64>, Vec<i32>) = untried
+        .iter()
+        .map(|row| (row.purchase_id, row.attempts))
+        .unzip();
+    sqlx::query(
+        "UPDATE credits.purchase_receipts r SET attempts = r.attempts - 1 \
+         FROM unnest($1::bigint[], $2::integer[]) AS c(purchase_id, attempts) \
+         WHERE r.purchase_id = c.purchase_id AND r.status = 'pending' \
+           AND r.attempts = c.attempts AND r.next_attempt_at = $3",
+    )
+    .bind(ids)
+    .bind(attempts)
+    .bind(claim.lease_until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The purchase's status now, if this claim still holds its pending receipt;
+/// `None` when another claim took it over.
 async fn status_at_dispatch(pool: &PgPool, claimed: &Claimed) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
         "SELECT p.status FROM credits.purchase_receipts r \
          JOIN credits.purchases p ON p.id = r.purchase_id \
-         WHERE r.purchase_id = $1 AND r.status = 'pending' AND r.attempts = $2",
+         WHERE r.purchase_id = $1 AND r.status = 'pending' AND r.attempts = $2 AND r.next_attempt_at = $3",
     )
     .bind(claimed.purchase_id)
     .bind(claimed.attempts)
+    .bind(claimed.lease_until)
     .fetch_optional(pool)
     .await
 }
@@ -439,20 +470,15 @@ pub async fn run_pass(
         ..Default::default()
     };
     let configured = sender.mailer.is_configured();
-    for row in &claimed {
+    for (tried, row) in claimed.iter().enumerate() {
         let Some(outcome) = dispatch(pool, sender, stripe, row, configured).await? else {
+            summary.lost += 1;
             tracing::info!(
                 purchase_id = row.purchase_id,
                 "purchase receipt claimed again elsewhere; left to that claim"
             );
             continue;
         };
-        match &outcome {
-            Outcome::Sent(_) => summary.sent += 1,
-            Outcome::Skipped(_) => summary.skipped += 1,
-            Outcome::Failed(_) => summary.failed += 1,
-            Outcome::Retry { .. } => summary.retried += 1,
-        }
         // The recipient is PII: the purchase id identifies the receipt.
         match &outcome {
             Outcome::Sent(_) => {
@@ -464,23 +490,35 @@ pub async fn run_pass(
             Outcome::Failed(e) => {
                 tracing::warn!(purchase_id = row.purchase_id, error = %e, "purchase receipt failed")
             }
-            Outcome::Retry { .. } => {}
+            Outcome::Retry { .. } | Outcome::KeyRefused => {}
         }
         if record(pool, row, now_utc(), &outcome).await? {
+            summary.count(&outcome);
             match &outcome {
                 Outcome::Sent(_) => metrics::receipt("sent"),
                 Outcome::Skipped(_) => metrics::receipt("skipped"),
                 Outcome::Failed(_) => metrics::receipt("failed"),
-                Outcome::Retry { .. } => {}
+                Outcome::Retry { .. } | Outcome::KeyRefused => {}
             }
+        } else {
+            summary.lost += 1;
+            tracing::info!(
+                purchase_id = row.purchase_id,
+                "purchase receipt claimed again elsewhere before its outcome; left to that claim"
+            );
+        }
+        if outcome == Outcome::KeyRefused {
+            summary.key_refused = true;
+            uncount(pool, &claimed[tried + 1..]).await?;
+            break;
         }
     }
     Ok(summary)
 }
 
-/// The `credits-purchase-receipts` job, on the node that holds the credits
-/// writes (`OPS_WRITES_ENABLED`), as the other credits writers.
-pub fn spawn_job(state: &super::SharedState, interval: Duration, jobs: &Jobs) {
+/// Only nodes allowed to write Credits may drain purchase receipts.
+/// Keep the existing lease name during a rolling deployment.
+pub(super) fn register_delivery(state: &super::SharedState, interval: Duration, jobs: &Jobs) {
     let Some(sender) = state.receipts.get() else {
         return;
     };
@@ -496,9 +534,10 @@ pub fn spawn_job(state: &super::SharedState, interval: Duration, jobs: &Jobs) {
         );
     }
     let state = state.clone();
-    jobs.spawn_periodic_leased(
-        JOB_NAME,
+    jobs.register_delivery(
+        LEASE_NAME,
         PeriodicCfg::every(interval.max(Duration::from_secs(1)))
+            .with_wake(WAKE)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {
@@ -512,6 +551,13 @@ pub fn spawn_job(state: &super::SharedState, interval: Duration, jobs: &Jobs) {
                     tracing::info!(?summary, "purchase receipts pass");
                     ctx.progress(format!("{summary:?}"));
                 }
+                if summary.provider_down() {
+                    tracing::warn!(
+                        waiting = summary.retried,
+                        "the email provider took no purchase receipt of this pass; they wait for a retry"
+                    );
+                }
+                anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                 Ok(())
             }
         },
@@ -540,49 +586,15 @@ pub fn format_credits(credits: &str) -> String {
     }
 }
 
-const CONTENT_WIDTH: u32 = 600;
 const HERO_HEIGHT: u32 = 240;
 /// Sampled from the hero gradient under the figure: what Outlook shows if
 /// the image is blocked.
 const HERO_FALLBACK: &str = "#632087";
-const RUBY: &str = "#FF2D55";
-const HEADING: &str = "#161518";
-const BODY: &str = "#43404A";
-const SNOW: &str = "#FCFCFC";
 const CREDITS_LABEL: &str = "#ECEBED";
-const FOOTER_TEXT: &str = "#696969";
-const DIVIDER: &str = "#808080";
-/// Inter is the design font; no webmail loads a web font, so the stack
-/// falls back to the same grotesque metrics.
-const FONT: &str =
-    "'Inter',-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif";
 /// Left offset of the figure inside the hero: the coin stack takes the rest.
 const FIGURE_OFFSET: u32 = 306;
 const GLYPH_GAP: u32 = 8;
 const LABEL_GAP: u32 = 4;
-const SOCIALS: [(&str, &str, u32); 7] = [
-    ("discord", "https://dcl.gg/discord", 28),
-    ("github", "https://github.com/decentraland", 23),
-    ("x", "https://x.com/decentraland", 25),
-    (
-        "instagram",
-        "https://instagram.com/decentraland_foundation/",
-        28,
-    ),
-    (
-        "youtube",
-        "https://youtube.com/@decentraland_foundation",
-        32,
-    ),
-    ("tiktok", "https://tiktok.com/@decentraland_fdn", 29),
-    (
-        "linkedin",
-        "https://linkedin.com/company/decentralandorg",
-        28,
-    ),
-];
-const SOCIAL_ICON_HEIGHT: u32 = 28;
-const SOCIAL_GAP: u32 = 36;
 
 /// The receipt as email-client-safe HTML and its text twin: table layout
 /// and inline styles, the hero a background image with the live figure on
@@ -613,8 +625,6 @@ pub fn render_purchase_receipt(
         shop = links.shop_url,
         preferences = links.preferences_url,
     );
-    let safe_shop_url = escape_html(&links.shop_url);
-    let safe_preferences_url = escape_html(&links.preferences_url);
     let greeting = match username {
         Some(name) => format!(
             r#"Hey there <span style="color:{RUBY};">{}</span>, your purchase was successful! &#127881;"#,
@@ -622,48 +632,9 @@ pub fn render_purchase_receipt(
         ),
         None => "Hey there, your purchase was successful! &#127881;".to_string(),
     };
-    let social_cells: String = SOCIALS
-        .iter()
-        .enumerate()
-        .map(|(index, (name, href, width))| {
-            let padding = if index == 0 { 0 } else { SOCIAL_GAP };
-            format!(
-                r#"<td style="padding:0 0 0 {padding}px;"><a href="{href}" target="_blank" style="text-decoration:none;"><img src="{assets}/social-{name}.png" width="{width}" height="{SOCIAL_ICON_HEIGHT}" alt="{name}" style="display:block;width:{width}px;height:{SOCIAL_ICON_HEIGHT}px;border:0;" /></a></td>"#
-            )
-        })
-        .collect();
-    let title = escape_html(&subject);
-    let preheader = escape_html(&preheader);
     let amount_html = escape_html(&amount);
-    let html = format!(
-        r#"<!doctype html>
-<html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta name="x-apple-disable-message-reformatting" />
-<meta name="color-scheme" content="light" />
-<meta name="supported-color-schemes" content="light" />
-<title>{title}</title>
-<!--[if mso]><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml><![endif]-->
-<!--[if !mso]><!-->
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&display=swap" rel="stylesheet" />
-<!--<![endif]-->
-</head>
-<body style="margin:0;padding:0;background-color:#ffffff;">
-<div style="display:none;font-size:1px;color:#ffffff;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">{preheader}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#ffffff;border-collapse:collapse;">
-<tr><td style="padding:0;font-size:0;line-height:0;">
-<img src="{assets}/top-bar.png" width="{CONTENT_WIDTH}" height="11" alt="" style="display:block;width:100%;height:11px;border:0;" />
-</td></tr>
-<tr><td align="center" style="padding:29px 16px 0 16px;">
-<table role="presentation" width="{CONTENT_WIDTH}" cellpadding="0" cellspacing="0" border="0" style="width:{CONTENT_WIDTH}px;max-width:{CONTENT_WIDTH}px;border-collapse:collapse;">
-
-<tr><td align="center" style="padding:0;">
-<img src="{assets}/logo.png" width="48" height="48" alt="Decentraland" style="display:block;width:48px;height:48px;border:0;" />
-</td></tr>
-
-<tr><td align="center" style="padding:24px 0 0 0;font-family:{FONT};font-size:20px;line-height:24px;font-weight:700;color:{HEADING};">
+    let content = format!(
+        r#"<tr><td align="center" style="padding:24px 0 0 0;font-family:{FONT};font-size:20px;line-height:24px;font-weight:700;color:{HEADING};">
 {greeting}
 </td></tr>
 
@@ -702,40 +673,18 @@ pub fn render_purchase_receipt(
 Your Credits are ready! Use them for creator-made Wearables and Emotes, or a new NAME the community will recognize. Credits never expire, so shop now or save them for your next favorite look.
 </td></tr>
 
-<tr><td align="center" style="padding:24px 0 0 0;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
-<tr><td width="368" height="42" align="center" valign="middle" bgcolor="{RUBY}" style="width:368px;height:42px;background-color:{RUBY};border-radius:11px;">
-<a href="{safe_shop_url}" target="_blank" style="display:block;width:368px;height:42px;line-height:42px;font-family:{FONT};font-size:14.69px;font-weight:700;color:{SNOW};text-decoration:none;text-transform:uppercase;text-align:center;">go shopping</a>
-</td></tr>
-</table>
-</td></tr>
-
-<tr><td style="padding:65px 0 0 0;">
-<table role="presentation" width="{CONTENT_WIDTH}" cellpadding="0" cellspacing="0" border="0" style="width:{CONTENT_WIDTH}px;border-collapse:collapse;">
-<tr><td align="center" style="padding:0;">
-<table role="presentation" width="534" cellpadding="0" cellspacing="0" border="0" style="width:534px;border-collapse:collapse;">
-<tr><td style="font-size:0;line-height:0;border-top:1px solid {DIVIDER};">&nbsp;</td></tr>
-</table>
-</td></tr>
-<tr><td align="center" style="padding:38px 0 0 0;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;"><tr>{social_cells}</tr></table>
-</td></tr>
-<tr><td align="center" style="padding:35px 0 0 0;font-family:{FONT};font-size:14.5px;line-height:23px;color:{FOOTER_TEXT};">
-This is an automated message, no reply is necessary.
-</td></tr>
-<tr><td align="center" style="padding:0;font-family:{FONT};font-size:14.5px;line-height:24px;">
-<a href="{safe_preferences_url}" target="_blank" style="color:{RUBY};text-decoration:none;">Unsubscribe</a>
-</td></tr>
-</table>
-</td></tr>
-
-</table>
-</td></tr>
-<tr><td style="padding:0 0 40px 0;font-size:0;line-height:0;">&nbsp;</td></tr>
-</table>
-</body>
-</html>"#
+"#
     );
+    let html = email::frame(&email::Frame {
+        title: &subject,
+        preheader: &preheader,
+        assets_url: &links.assets_url,
+        content: &content,
+        button: ("go shopping", &links.shop_url),
+        note: "This is an automated message, no reply is necessary.",
+        footer: ("Unsubscribe", &links.preferences_url),
+        narrows: false,
+    });
     RenderedEmail {
         subject,
         html,

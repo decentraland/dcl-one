@@ -117,10 +117,10 @@ impl FriendshipMutationLimiter {
         // when that first EXPIRE fails, leaving a persistent key.
         let window_ms = if window.is_finite()
             && window.fract() == 0.0
-            && window >= i64::MIN as f64
-            && window < i64::MAX as f64
+            && window >= crate::casts::approx_f64(i64::MIN)
+            && window < crate::casts::approx_f64(i64::MAX)
         {
-            (window as i64).checked_mul(1000)
+            crate::casts::f64_to_i64(window).checked_mul(1000)
         } else {
             None
         };
@@ -146,7 +146,7 @@ impl FriendshipMutationLimiter {
                 dcl_metrics::counter!("friendship_rate_limiter_unavailable").increment(1);
                 true
             }
-            Ok((count, _)) => (count as f64) <= limit,
+            Ok((count, _)) => crate::casts::approx_f64(count) <= limit,
             Err(error) => {
                 tracing::error!(%error, "friendship rate limiter unavailable; allowing action");
                 dcl_metrics::counter!("friendship_rate_limiter_unavailable").increment(1);
@@ -157,8 +157,15 @@ impl FriendshipMutationLimiter {
 
     pub(crate) async fn cleanup_expired(&self) -> Result<u64, sqlx::Error> {
         Ok(sqlx::query(
-            "DELETE FROM social.friendship_mutation_limits WHERE ctid = ANY(ARRAY(SELECT ctid FROM social.friendship_mutation_limits WHERE expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint ORDER BY expires_at_ms, key LIMIT 1000)) AND expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
-            .execute(&self.pool).await?.rows_affected())
+            "DELETE FROM social.friendship_mutation_limits WHERE ctid = ANY(ARRAY( \
+                 SELECT ctid FROM social.friendship_mutation_limits \
+                 WHERE expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint \
+                 ORDER BY expires_at_ms, key LIMIT 1000 FOR UPDATE SKIP LOCKED \
+             )) AND expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
     }
 }
 
@@ -221,7 +228,7 @@ struct Budget {
 impl Budget {
     fn full(limits: &AdmissionLimits, now: Instant) -> Self {
         Self {
-            tokens: limits.subscription_burst as f64,
+            tokens: crate::casts::approx_len_f64(limits.subscription_burst),
             updated_at: now,
         }
     }
@@ -229,7 +236,7 @@ impl Budget {
     fn replenish(&mut self, limits: &AdmissionLimits, now: Instant) {
         let elapsed = now.saturating_duration_since(self.updated_at).as_secs_f64();
         self.tokens = (self.tokens + elapsed * limits.subscriptions_per_second)
-            .min(limits.subscription_burst as f64);
+            .min(crate::casts::approx_len_f64(limits.subscription_burst));
         self.updated_at = now;
     }
 }
@@ -315,6 +322,18 @@ impl Admission {
         true
     }
 
+    /// Ends every socket of `address`, of both protocols; returns how many.
+    pub fn end_all(&self, address: &str, code: u16, reason: &'static str) -> usize {
+        let inner = self.inner.lock();
+        let Some(state) = inner.connected.get(&address.to_lowercase()) else {
+            return 0;
+        };
+        for (socket, _) in &state.sockets {
+            socket.end(code, reason);
+        }
+        state.sockets.len()
+    }
+
     /// Whether the socket still holds its slot (a displaced one does not).
     pub fn holds(&self, address: &str, handle: &Arc<SocketClose>) -> bool {
         self.inner
@@ -342,7 +361,7 @@ impl Admission {
         let (address, state) = slot.remove_entry();
         let mut budget = state.budget;
         budget.replenish(&limits, now);
-        if budget.tokens >= limits.subscription_burst as f64 {
+        if budget.tokens >= crate::casts::approx_len_f64(limits.subscription_burst) {
             return;
         }
         if inner.idle.len() >= limits.idle_budget_capacity
@@ -378,9 +397,46 @@ impl Admission {
     }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn friendship_cleanup_skips_locked_rows_and_retries_after_release() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let limiter = FriendshipMutationLimiter::new(pool.clone());
+        sqlx::query(
+            "INSERT INTO social.friendship_mutation_limits(key,attempts,expires_at_ms) VALUES \
+         ('locked',1,1),('free',1,2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM social.friendship_mutation_limits WHERE key='locked' FOR UPDATE",
+        )
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        let removed =
+            tokio::time::timeout(std::time::Duration::from_secs(5), limiter.cleanup_expired())
+                .await
+                .expect("locked entries must not delay the batch")
+                .unwrap();
+        assert_eq!(removed, 1);
+        lock.rollback().await.unwrap();
+        assert_eq!(limiter.cleanup_expired().await.unwrap(), 1);
+    }
 
     #[test]
     fn the_ninth_socket_displaces_the_oldest() {
@@ -811,11 +867,14 @@ mod tests {
         sqlx::query("INSERT INTO social.friendship_mutation_limits(key,attempts,expires_at_ms) SELECT $1 || i,1,floor(extract(epoch FROM now())*1000)::bigint-1000 FROM generate_series(1,1200)i")
             .bind(format!("expired:{prefix}:")).execute(&l.pool).await.unwrap();
         assert_eq!(l.cleanup_expired().await.unwrap(), 1000);
-        let remainder = l.cleanup_expired().await.unwrap();
-        assert!(
-            (200..=1000).contains(&remainder),
-            "the shared scratch database may contain other expired test counters"
-        );
+        // The scratch database is shared with tests running in parallel, whose own counters
+        // expire too and sort ahead of ours; each pass removes at most 1000, so go on until a
+        // pass is short instead of assuming how many rows are left.
+        let mut passes = 0;
+        while l.cleanup_expired().await.unwrap() == 1000 {
+            passes += 1;
+            assert!(passes < 50, "cleanup must drain in bounded passes");
+        }
         let own_remaining: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM social.friendship_mutation_limits WHERE key LIKE $1",
         )

@@ -26,6 +26,31 @@ to `~/.local/share/cef` at runtime; on Linux the loader needs `LD_LIBRARY_PATH` 
 `source/readme.md`), and on Windows the desktop workflow's staging shows what CEF needs; there
 `CEF_PATH` takes a Windows path, and `just` runs from Git Bash (see [Platforms](platforms.md#native)).
 
+A `--realm` (or a `--deep-link`'s realm) that is not Decentraland's or the deployment's own asks
+first: the client holds the world on the home realm and the HUD shows its launch gate, where
+Continue travels to the realm and Exit quits. Trusted without asking: a world name; loopback on any
+scheme; over https only, the three named `decentraland.org` hosts, any host under
+`decentraland.zone` and a host under a custom `--base-domain`; and the realm provider, worlds server
+and catalyst the client resolved (`common::trusted_realm`); the HUD also looks the realm up in the
+catalyst server list before it asks. `--preview` and `--editor` never ask, and neither does a run
+with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). A `--content-server` does not
+change the question: its override reaches the realm when Continue takes the player there. The web page
+applies the same rule to `?realm=` before the engine loads, with no exemption a link could set. It
+reads the server list only from a catalyst the gate does not ask about itself: with an untrusted
+`baseDomain`, `gateway` or `catalyst` in the link nothing is fetched before the player answers.
+
+The gate can stop asking about a value. Behind Advanced, "Always allow" remembers each exact
+`name=value` pair on the gate, on this device, when the player continues with it ticked. The next
+launch carrying exactly that pair does not stop on it; any other value of the same parameter does. Four
+kinds of row are asked about every time: one with no value of its own (`sceneJs`), a `gateway` value the
+Explorer refused, a `systemScene`, since it replaces the Explorer's interface and whoever serves that
+address later would take the session over, and an `http://` or `ws://` address that is not on this
+machine, since on another network someone else answers as that host. The pairs are kept with the HUD's
+stored values (the engine's `hud-prefs.json` on desktop), at most 50 of them, and Settings lists them
+in the Gameplay tab, where Forget All makes
+each ask again. On desktop the engine does not read the list: it still starts with the world held
+on the home realm for a `--realm` it does not trust, and the HUD then travels there without asking.
+
 For an isolated native session, set `DCL_PROFILE_DIR` to an absolute directory before launching.
 Config, logs and content cache use that directory instead of the OS profile. Temporary
 embedded-browser data continues to use the process's temporary directory. Relative or empty
@@ -35,6 +60,30 @@ their temporary workspace; this does not redirect explicit scene exports to loca
 
 With Nix, `nix develop .#explorer` from the repository root has the tools and libraries of this
 loop on Linux and macOS, and one Cargo build directory for every worktree (see `source/readme.md`).
+
+### Wayland and X11
+
+On Linux one binary has the two window systems. The window is on Wayland when `WAYLAND_DISPLAY`
+names a reachable session, and on X11 otherwise; `WAYLAND_SOCKET` is cleared and its descriptor
+closed at startup before threads start so the window and the HUD's browser always use the same
+backend. When the Wayland
+session cannot be reached (a variable left from another session, or no `libwayland-client`) and
+`DISPLAY` is set, the client says so and starts on X11. The check is the connection only: a session
+that answers but cannot make the window has no fallback, and the client stops. To force X11 on a
+session that has Wayland, start the client with `WAYLAND_DISPLAY= WAYLAND_SOCKET=` (or
+`WAYLAND_DISPLAY=` empty).
+
+On a Wayland window:
+
+- The `Fullscreen` window setting uses borderless fullscreen (`WindowMode::BorderlessFullscreen`)
+  because Wayland has no exclusive fullscreen mode.
+- The compositor's cursor does not follow the gamepad pointer or the console's cursor steps:
+  Wayland lets no client move the pointer, so gamepad cursor warps are skipped there (and console
+  cursor steps log `could not set cursor position`). Use X11 for a gamepad pointer.
+- The HUD's browser has no clipboard of its own. The engine copies for it, and types the text of a
+  paste when it sees Ctrl+V or Shift+Insert on the window. A paste key that the console plays
+  (`/press_key`) pastes nothing in the HUD.
+- The session's clipboard takes a copy only after a real key or button event.
 
 ### Gateway routing
 
@@ -62,6 +111,7 @@ integrated web client, Sites supplies its origin's service URLs at boot.
 On desktop, native HTTP Fetch from the bundled bridge or an operator-selected
 `--system-scene` can reach loopback and LAN services outside preview, including through
 an explicit HTTP service override. The HTTP client blocks link-local and metadata addresses.
+
 Ordinary and authoritative hosted scenes use their own address policies. Native scene
 WebSockets follow the same rule as native Fetch: preview (on desktop or on an authoritative
 server launched in preview), the bundled bridge and an operator-selected `--system-scene` on
@@ -70,23 +120,60 @@ every non-preview scene on the authoritative server, needs `wss://` to a public 
 Link-local and metadata addresses stay blocked in every mode. TLS
 certificates are checked against the operating system's trust store.
 
+Native scene Fetch ignores automatic proxy settings, including proxy environment variables.
+It requires a direct connection on networks that mandate an HTTP proxy.
+
+On web, a scene's Fetch and WebSocket go through the same permission, the same limits (five
+requests and thirty-two sockets a scene, the caps on what a socket buffers and receives, and on
+a scene server the request deadline and response size) and the same `wss://` rule. The browser
+resolves names and makes the connections, so the address rule covers what a URL itself says:
+an address written in it, or `localhost`, is refused where native would refuse it. A name
+that resolves to a private address, and an address a redirect leads to, are left to the
+browser's own local-network protection. A request carries no cookies and no referrer. The
+client follows redirects; a scene server fails a request that is redirected. None of this
+applies to a page opened with `sceneJs`, which runs scenes outside the scene container.
+
 Use HTTPS for remote deployments. Plain HTTP sends signed headers and any request
 credentials in cleartext.
 
-The gateway flag leaves Pulse, social RPC, Ethereum RPC and storage on their explicit
+The gateway flag leaves Pulse, social RPC, Ethereum RPC, storage and Credits on their explicit
 overrides or base-domain defaults. The default base domain is `decentraland.org`.
 Pulse also accepts the `PULSE_SERVER` environment variable. Configure a private deployment with
-`--pulse-server <host[:port]>`, `--social-rpc wss://example.org/social-rpc`,
-`--ethereum-rpc wss://example.org/rpc` and `--storage https://storage.example.org`
-as appropriate for that deployment. Storage delegates authorize an origin, so select
-the intended storage origin explicitly. The authentication page and public Reels links
+`--pulse-server <host[:port]>`, `--social-rpc wss://example.org/social-rpc` and
+`--ethereum-rpc wss://example.org/rpc` as appropriate for that deployment. Storage and Credits
+are the headless server's alone, so only the headless binary takes their flags. Storage
+delegates authorize an origin, so select the intended storage origin explicitly with
+`--storage https://storage.example.org`. A server sends its scenes' storage requests there
+itself, since scenes reach storage only through the engine. It takes HTTPS, or an in-cluster
+service over HTTP in the form `http://<name>.<namespace>.svc.cluster.local[:port]`; with any
+other storage value the server runs and answers its scenes' storage requests as unavailable
+([scene storage](security.md#scene-storage)). A server that pays scene Credits signs its Credits
+requests the same way: set `--credits https://credits.example.org` when it is not the base
+domain's, over HTTPS only. Storage and Credits hostnames must resolve to public addresses, as a
+scene's own requests must; an in-cluster storage service may resolve to private addresses
+instead. The authentication page and public Reels links
 also keep their configured destinations, set with `--auth-page https://example.org/auth`
 and `--reels https://example.org/reels` when needed.
+
+The web client takes the same gateway as `?gateway=<url>`. Both HUD hosts route their own requests
+with the segments from the engine's service table (`library/explorer-core/lib/gateway.ts`) and
+hand the gateway to the engine; both sign the paths a `gateway.` host forwards. A link with any
+gateway other than `https://gateway.<base>`, with no port or path, for a
+session on `decentraland.org` or `decentraland.zone`, stops on the untrusted-launch prompt; on
+`/play`, the page's own origin outside those domains is trusted too. A gateway with a path is never trusted,
+since a node proxies other hosts under `/_scene/<host>`. A `decentraland://` link selects one with
+`gateway=<url>`. The native client accepts from a link only such a gateway of its base domain,
+since a link reaches it without a prompt, and refuses to start with any other. An explicit `--gateway` takes precedence over the link's.
+A gateway also carries feature flags, as `--gateway` does: its `/feature-flags` is one document
+for everyone, so a session with a gateway has no per-player A/B or rollout group. `/play` without
+`?gateway=` reads the flags service directly, keeping them; pass `--feature-flags` (or
+`?featureFlags=`) to keep them with a gateway.
 
 With Python 3 and Node.js 24 installed, run
 `cargo test --locked -p common gateway_routes_match_deployment -- --ignored` from the
 Explorer workspace to compare its resolved routes with the HUD resolver and the rendered nginx maps.
-This also checks signature paths and the intentionally separate RPC and storage defaults.
+This also checks signature paths, the intentionally separate RPC and storage defaults, and that
+the HUD's `?gateway=` resolves to the same endpoints as `--gateway`.
 
 To package, follow the [desktop workflow](../../../../.github/workflows/bevy-explorer-desktop.yml):
 pinned Rust, protoc, CEF and platform libraries, including `CEF_PATH`. With those installed:
@@ -97,6 +184,8 @@ corepack pnpm@12.21.0 --dir react-web install --frozen-lockfile --ignore-scripts
 corepack pnpm@12.21.0 --dir react-web/bridge-scene install --frozen-lockfile --ignore-scripts
 corepack pnpm@12.21.0 --dir react-web/bridge-scene --filter @dcl/hashing build
 corepack pnpm@12.21.0 --dir react-web run bundle:native
+corepack pnpm@12.21.0 --dir movement-scene install --frozen-lockfile --ignore-scripts
+corepack pnpm@12.21.0 --dir movement-scene run export-native
 cargo build --release --locked --package dcl_deno_ipc
 cargo build --release --locked
 ```
@@ -139,7 +228,8 @@ the transfer traces. The web client continues to use the browser's Network panel
 ## Web
 
 `just wasm` builds the wasm package and the sandbox worker bundle, then starts the page dev
-server and the bridge. The page boots the engine from `deploy/web/engine/pkg/`. Kill any stale
+server and the bridge and movement scenes' live previews (:8100, :8101), which the page runs in
+place of the exports a build ships. The page boots the engine from `deploy/web/engine/pkg/`. Kill any stale
 dev server on the ports first; a reused one serves the old build.
 
 For the distributable, run `make web` in repository-root `apps/bevy-explorer`
@@ -147,7 +237,7 @@ For the distributable, run `make web` in repository-root `apps/bevy-explorer`
 does not start a dev server. `make web-dev` skips wasm optimization. Import the artifact
 with `python3 tooling/fetch-play.py --from-build apps/bevy-explorer/dist/web` from the
 repository root, then follow the root README to run Sites. Sites serves it under `/play`
-with its HUD host, `apps/ui3/src/play`, which runs the same shared HUD as `react-web`; see
+with its HUD host, `apps/bevy-explorer/src/play`, which runs the same shared HUD as `react-web`; see
 `rendering/bevy-explorer/README.md` for what each host keeps. Full DevTools logging needs DevTools open before the page loads.
 The engine console lives in the app iframe.
 
@@ -200,6 +290,15 @@ Sidebar entry or Cancel (Escape), which closes any popup, menu page or side pane
 Pulse and LiveKit rooms show one connection button. It changes from **Disconnect**
 to **Connect** when paused, and is disabled when there is no controllable connection.
 
+Remote IK shares a camera-based player limit between foot placement and gaze.
+Use `/ik crowd` to read the limit, whether ranking is active and the number selected
+on the last frame. In preview, set `/ik crowd limit N` or use the Remote IK panel.
+Zero allows all remote players. The nearest N visible remote players qualify,
+including those behind the camera. Players already selected keep IK for an extra
+10% of the limit, rounded up, before fading out. Hidden players take no slots. A player
+enters the ranking once either the foot or head rig is ready. The local player
+always keeps IK.
+
 World and Scene Loading show where the player is and which load stage is active.
 Deployment shows the Sites build serving `/play` and the commit the page's `catalyst` service reports, which is
 this deployment's APIs only behind its own gateway; it reads once each time it is expanded. The Explorer's own build
@@ -208,6 +307,11 @@ Performance and Memory and limits expose the engine's measurements and budgets: 
 frame-time snapshots, the frame-time breakdown and the memory tiers; a `performance-profiler`
 build adds Render and Profiler, Bevy's per-pass render timings and the scope profiler
 ([profiling](profiling.md)).
+In **LOD**, **Debug imposters** colors the visible 3D proxies by the requested tile, so two
+neighbors sharing a fallback bake are distinguishable. Turning it off restores the original
+shaders. In any build, `/debug_imposters [true|false]` sets the same session toggle and replies
+with `debug imposters: true` or `debug imposters: false`. `/lod_state` reports `debug_imposters`
+along with tile counts, asset counts and VRAM.
 The room, voice, rendering, media and avatar sections appear with the plugins that
 supply them. When several readings need the same scene, peer or sample, the panel
 shows the cause once. Expand the reading count to see which fields it affects.
@@ -252,7 +356,9 @@ State, in every build:
   parcel whose scene refuses the player, a scene or world ban, since that scene is not loaded for
   them (`sceneState:"refused"`, no `sceneHash`, a `warning`); a failed or broken scene ends the
   wait at once with `settled:false` and a `warning` naming its state, and so does a frozen one
-  once its glTFs have loaded; the timeout (60 s by default, at most 300, counted from the command, a
+  once its glTFs have loaded. A scene that has stopped also reports `loadsAgain`: `true` when it
+  failed to download for a reason that may pass, so the lifecycle loads it again later as a new
+  instance while it is required (the `warning` says so), `false` otherwise; the timeout (60 s by default, at most 300, counted from the command, a
   realm change included) answers `settled:false` with a `warning` naming what it waited for; one
   that expires before the teleport request is answered (during a realm change, say) has no
   `sceneHash`. Without `--wait` it answers at once, and `--timeout-seconds` without `--wait` is an
@@ -262,7 +368,7 @@ State, in every build:
   `reloaded`, `sceneHash`, `sceneState`, `ticksWaited`, `renderedFrames`, `settleMs`, `settled`, a
   `hint` that the scene starts from scratch (its counters and scene-UI ids are new), and a
   `warning` when the wait expired or the new instance failed, broke or froze (`the scene is
-  frozen; it will not become ready`), with `settled:false`. A ready scene is `running`: past tick 5 with nothing blocking it (its
+  frozen; it will not become ready`), with `settled:false` and `loadsAgain` as for a teleport. A ready scene is `running`: past tick 5 with nothing blocking it (its
   glTFs loaded), which is when its content replaces its stand-ins and a teleport releases the
   player; until then it is `starting` or `blocked`. A teleport also releases the player onto a
   scene that will load no further (broken, or frozen with its glTFs loaded), which is the scene a
@@ -278,18 +384,40 @@ State, in every build:
   (`state` is `running`), the scene readiness the two `--wait` commands above wait for; a
   teleport's wait also needs the player landed. Every `null` has its reason in `unavailable`. Of
   every scene: counts by load stage (`spawned`, `definition`, `crdt`, `javascript`, `failed`,
-  `running`, `blocked`, `broken`), `gltf`, `preloads`, `texturePreloads`, `current` and
+  `running`, `blocked`, `broken`), `retrying` (the failed scenes whose failure may pass, which the
+  lifecycle loads again if they are still required when their wait is over), `gltf`, `preloads`, `texturePreloads`, `current` and
   `settleWaits` (the `--wait` commands still waiting). The scene's title (`name`), SDK version
   and tick are in `/current_scene_state`, which reads the scene once the player has landed.
+  `firstRing` is the latest arrival (`/world_state`'s `arrivals`) whose first ring, the player's
+  scene and every scene within one parcel of the player, has been ready, and `sinceReadyMs`;
+  `null` before one. A driver timing a teleport from outside waits for `firstRing.arrival` to
+  reach the teleport's arrival and dates it as the reply's time less `sinceReadyMs`. A
+  destination already loaded, or an empty parcel, is ready on its first frame in world.
 - `/avatar_state [all|<address>]`: avatars as selected (body shape, wearables, emotes, forced
   slots), as rendered (built or not, wearables by category, hidden categories), the files it
-  could not be built from (`loadFailures`: bodies and wearables its builds leave out, `noBody`
+  could not be built from (`loadFailures`: bodies and wearables its builds leave out, `fetches`
+  for wearables whose fetch failed in the last pass, `noBody`
   when neither its body nor the default body could be built) and the emote
   each plays (with `idle`: whether a triggered emote may take over, which a scene's non-idle
   movement animation does not let it), as a JSON array; the player's by default. The HUD's preview avatars are tagged
   `preview`. Rendered URNs are normalised (lowercase, default wearables included); selected ones
   are as written. The HUD uses `/avatar_state --panel` for a single local-player report.
   It shows the completed model while a replacement loads and explains missing readings.
+- `/avatar_pose_lod [true|false]` reads or sets remote pose sampling in preview only. Sessions start
+  at full rate and return to full rate on leaving preview. With sampling enabled, the
+  remote avatars selected by `/ik crowd` keep full-rate poses at any distance. By default
+  the nearest 100 eligible avatars qualify and selected avatars stay through rank 110.
+  The same camera ranking sets the next frame's pose rates. The next 100 rigs
+  run at up to 30 Hz, the following 100 at up to 15 Hz and the rest at up to 8 Hz.
+  Each group keeps its faster rate until it passes its cutoff by 10% (by default
+  through ranks 110, 220 and 330). Use `/ik crowd limit 10` to protect the nearest
+  ten in a close crowd and shift the other cutoffs to 110 and 210. A limit of
+  zero keeps all poses at full rate.
+  Photo mode, cinematic views and active scene texture cameras restore full rate for
+  all avatars without changing the switch. The reply gives the requested switch in
+  `enabled`. For the last completed frame, `active` says whether the camera permits
+  sampling and `held` counts avatars whose pose was held. Movement, transitions and
+  root events continue between samples. Held bones skip events.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview
   only): local demo avatars with random base wearables, up to 1024. `catalog <urn,urn,...>`
   adds wearable URNs to a catalog the random looks (`spawn`, `randomize`) draw from instead;
@@ -300,43 +428,63 @@ State, in every build:
   `seed <n>` gives the avatar at each position the same look in every session of one build, so
   two runs compare the same crowd; `seed` alone goes back to a new crowd each time.
   `cap <n>` sets Max Avatars for the session only (1 to 1025), past the setting's range (1 to 100), and
-  `cap all` sets no cap, as the player's Unlimited Avatars setting does, so real players and scene avatars hide no demo avatar: either wins
-  over the Max Avatars and Unlimited Avatars settings, which it neither changes nor saves, until `cap` alone goes back
-  to the setting. The reply is JSON: `count`, `built` (demo avatars whose build finished), `shown` (not
+  `cap all` sets no cap, as the player's Unlimited Avatars setting does, so real players hide no demo avatar: either wins
+  over the Max Avatars and Unlimited Avatars settings, which show it disabled while the config file keeps the player's
+  values, until `cap` alone goes back to the setting. The reply is JSON: `count`, `built` (demo avatars whose build finished), `shown` (not
   hidden) and `drawn` (a mesh in some view this frame), `cap` (the one in force, `"all"` for none), `sessionCap`
   (what `cap` set, else `null`),
   `layout`, `seed`, `maleOnly`, `wearables`, `catalog` (its size), `emote`; the avatars a `clear` or `remove-random`
   removes are not counted in its own reply. The Avatar debug section of the debug panel shows
   the counts and sets the cap, layout and seed. The E2E package's `avatar-sweep` drives it.
 - `/spring_bones [true|false]`: spring bones, the swing of a wearable's own bones (hair, tails,
-  capes): `enabled` (the Jiggle Bones setting, which an argument sets and saves),
+  capes): `enabled` (an argument sets it for this run: the Jiggle Bones setting shows it
+  disabled, and the config file keeps the player's),
   `simulated_avatars` of at most `max_simulated_avatars`, `simulated_chains`, and for the player's
   built avatar `player_simulated`, `chains`, `joints` (spring bones in them) and `longest_chain`,
   each `null` with a reason in `unavailable` until the avatar is built. The player is simulated
   first, then the avatars nearest the camera and in front of it. The Spring bones debug section
   reads it.
+- `/run_overrides [clear <field>|clear all]`: the values this run uses in place of the
+  player's, as JSON `{"overrides": [{"field", "run", "player"}], "summary"}` (no avatar cap is
+  `"all"`; the debug panel's Run overrides section shows `summary` and clears them all): from the settings launch flags (`--fps`,
+  `--vsync`, `--no_fog`, `--threads`, `--impost`, `--impost_multi`, `--bake`, `--sysinfo`,
+  `--scene_log_to_console`), the console commands that set a setting (`/fps`, `/scene_threads`,
+  `/fog`, `/impost`, `/impost_multisample`, `/spring_bones`, `/avatar_demo cap`), Auto Graphics (shadows, render scale
+  and bloom while lowered) and the host (`/session_graphics`). Their settings show the run's value, disabled; the config file keeps
+  the player's, and a preset or setting changed meanwhile changes the player's. A field has one
+  override: a later one replaces the earlier (the host's `/session_graphics fps 30` replaces
+  `--fps`), and `clear`, or ending the later one, gives the player's value back, not the earlier
+  one's.
 - `/chat_history [count]`: the last chat messages sent and received (200 kept), oldest first,
   with the sender's address and `messageId`, and `total` counting every message so far. Commands,
   emote markers and direct messages are left out; `/dm_history` has those.
-- `/time [hours] [speed] [--force] [--resume]`: the time of day. Bare, it reports
+- `/time [hours] [speed] [--force] [--resume] [--day-cycle]`: the time of day. Bare, it reports
   `time H:M -> H:M, speed S (elapsed: <seconds since midnight>)`: the time the sky shows. While
-  the scene the player stands in holds it (`/sky_state` `sceneLocked`), the Skybox menu is off
+  the scene the player stands in, or the realm's fixed time, holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
   and a `/time` without `--force` moves the clock, not the sky. With the "Allow overriding
   scene controls" setting on nothing is locked and a time the clock is stopped at here wins
-  until a scene's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
+  until a scene's or a realm's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
   `/time` that sets a time or a speed; `--resume` runs the clock again and hands the sky back.
-  `/sky_state` adds `timeSource` (`skybox`, `scene` or `clock`), `sceneLocked` and
-  `overrideAllowed`, the Skybox debug section's readings.
+  `--day-cycle` does the same and also puts the clock at the time the day cycle has reached: the
+  cycle follows UTC, a day every two hours from midnight, while the clock is stopped or set
+  elsewhere. Under `--autopilot` it starts at 10:00 with the engine instead, and under
+  `--test_scenes` it stands at 10:00. The minimap's Auto switch sends it when turned on.
+  `/sky_state` adds `timeSource` (`skybox`, `scene`, `realm` or `clock`), `dayCycleHour` (the cycle's
+  time, where `--day-cycle` returns), `sceneLocked` and `overrideAllowed`, the Skybox debug
+  section's readings.
 - `/permissions_in_force`: the permissions whose effect acts on the player now, as JSON:
   `inForce`, a list of `scene` (the hash of the scene that causes it, a portable's or a
   neighbour's included) and `type` (`ForceCamera` while the scene holds the camera,
   `HideAvatarsNametags` while it hides the player's avatar, passport or nametag,
   `SetLocomotion` while it changes or blocks the player's movement). The HUD's permissions
-  popover lists the ones of the scene the player stands in under "In force now".
+  popover lists the ones of the scene the player stands in, and of each running portable, under
+  "In force now".
 - `/voice_state`: the mic (`available`, `enabled`, and `sceneBlocked` while the scene the player
   stands in turns nearby voice off or its room refuses the player) and, in LiveKit builds, each voice room's state
   and the addresses speaking.
-- `/nametag_state`: the nametags, as JSON: `visible` (the `/nametags [bool]` toggle), `shown`,
+- `/nametag_state`: the nametags, as JSON: `visible` (the `/nametags [bool]` toggle, which the
+  nametags key, N by default, flips in the world and in photo mode; the value stays when photo
+  mode closes), `shown`,
   `sceneAvatars` (of those shown, the tags over a scene's avatars), `plates` (of those shown, the
   tags with a scene's `AvatarNametag` plate) and `hidden` (the tags that
   don't show), `atlas` (the glyph atlas' distance-field and colour page sizes, in
@@ -385,12 +533,16 @@ State, in every build:
   `count`), the `account` and where its saved list stands (`load`: `idle` signed out, `loading`,
   `loaded`, `failed`). `/nearby_mute on|off <address>` mutes or unmutes one, as the profile
   menu's Hush and Hear do, and saves it on the social service.
-- `/connectivity_state`: `connectionLost`, `probing`, `everConnected`, `suppressed` and `rooms`
-  (`scope`, `state`, `retryAt`). Scope names identify realm, scene or private chat rooms without
-  adapter URLs or credentials. `/connectivity_retry` requests immediate recovery and a new
+- `/connectivity_state`: `connectionLost`, `probing`, `everConnected`, `suppressed`,
+  `sessionEnded` (another sign-in of the account ended the session, under
+  `alfa-stop-on-duplicate-identity`) and `rooms` (`scope`, `state`, `retryAt`). Scope names
+  identify realm, scene or private chat rooms, and `pulse` the avatar connection, without adapter
+  URLs or credentials. A Pulse, realm, scene or island row still connecting after 30 s reads
+  `not_connected`, unless the realm has no multiplayer by design or the world is held. `/connectivity_retry` requests immediate recovery and a new
   reachability check; terminal admission failures and intentional pauses stay stopped.
   The Connectivity debug section exposes both. The HUD's Connection Lost alert has Retry and
-  Exit Application buttons; recovery dismisses it, while Exit signs out through the existing session flow.
+  Exit Application buttons; recovery dismisses it, while Exit leaves the Explorer and the alert stays up meanwhile.
+  `sessionEnded` opens Session Ended.
   Room states share the same calculation as voice and room diagnostics: first admission is
   `connecting`, a refused dial is `failed`, and pauses and terminal refusals retain their
   specific labels. Room diagnostic `attempts` counts failures since the last stable reset.
@@ -402,8 +554,11 @@ State, in every build:
   why, waiting for the endpoint flag, or waiting for the GPU's texture formats), `formats` (the
   variant formats this build takes and those it does not), `manifestCounts` (manifests loaded,
   none, failed, not eligible and pending), `manifests` (each entity's manifest state: scene,
-  wearable or emote), `served` (variants downloaded and read from the cache), `servedByFormat`
-  (the same per format: `ktx2-bc`, `glb`, and `glb-br` on web), `fallbacks` (files that loaded
+  wearable or emote), `served` (variants downloaded and read from the cache), `loadsByKind`
+  (per scene, wearable and emote: the textures and `.glb` models, and on web the audio clips,
+  whose latest read a variant answered, of all such files, each counted once and with variants off too, where `served`
+  counts every serve, reloads included), `servedByFormat`
+  (the same per format: `ktx2-bc`, `glb`, and `glb-br` and `ogg-mono` on web), `fallbacks` (files that loaded
   their original instead), `fallbacksByFormat` (those whose chosen variant failed, per format)
   and `recentFallbacks` (the last 20, with the file, its entity and the reason).
 - `/scene_topics`: the **Scene messages** debug section's routing, topic-traffic and policy
@@ -413,6 +568,9 @@ State, in every build:
   `filteredOutboundCrdt` and `invalidMessages` cover the engine's message policy across channels;
   `binaryPayloadLimit` is 13,269 bytes on egress. Counters are cumulative since startup, and
   filtering counts packets whose CRDT records changed.
+- `/scene_profile [seconds]`: the functions the script of the scene the player stands in
+  spent its time in, the Scene Script Profile debug section's reading
+  ([what it measures](scene-container.md#where-a-scenes-script-time-goes)).
 - `/item_purchase_state`: the scene item purchase (`openExplorerUi` with `EU_ITEM_PURCHASE`) as
   JSON, the Scene item purchase debug section's source: `hudListeners` (HUDs subscribed to
   requests; with none, a request is answered `REJECTED_FEATURE_DISABLED`), `active` (the request
@@ -422,6 +580,15 @@ State, in every build:
   `closed` event is still to come; such a scene's next request is `WAS_ALREADY_OPEN`). No price,
   balance, wallet or scene-written text appears. `/item_purchase_cancel` drops the request in flight: an open one reports
   `Dismissed` to its scene, and the HUD's confirmation stays up with its later reports ignored.
+- `/explorer_ui_state`: the menu pages scenes open (`openExplorerUi` with a fullscreen panel) as
+  JSON, the Scene-opened menu pages debug section's source: `open` (the menu page the HUD reports,
+  `Shop` included), `keyListeners` (HUDs taking the key actions that open the other pages; with
+  none, those pages are answered `REJECTED_FEATURE_DISABLED`) and `shopListeners` (HUDs
+  subscribed to Shop requests; with none, `EU_SHOP` and `EU_SHOP_NAMES` are answered
+  `REJECTED_FEATURE_DISABLED`), `pending` (the request the HUD has
+  been asked for and has not shown or refused: `ui`, `scene`, `requestId`), `tracked` (the same
+  for the page a scene opened that is still showing, whose `closed` event is owed) and `last`
+  (the last request answered, with its `verdict`).
 - `/home_state`: the home as JSON, the Home debug section's source: `account` (the signed-in
   wallet address, the key of its home; `null` before sign-in and for a guest with no account),
   `pinned` (that account's home as
@@ -509,6 +676,18 @@ State, in every build:
   controls the camera). With `on` or `off` it opens or closes the mode, which lands a frame
   later; the second word is the source the analytics record, `console` by default (the HUD's
   buttons pass `button`). The debug panel's "Photo mode" section binds it.
+  `--position x y z`, `--look-at x y z` and `--fov F` (Decentraland world coordinates, degrees
+  from 10 to 120) place the photo camera, opening photo mode first when it is closed (with `on`
+  or no state; not with `off`), and reply the same state once the camera is there, with `placed`
+  (where it landed, Decentraland world coordinates, where `position` is the engine's), `settled`
+  and `settleMs`. A part not given stays as it is; aiming levels the roll. `--timeout-seconds S`
+  (5 by default, at most 300, only with a pose flag) bounds the landing: when photo mode has not
+  opened by then, a scene camera or leaving the world keeps it closed, or a later request closes
+  it first (`/photo_mode off`, the photo mode key), `settled` is `false` and `warning` says why. Refused, `{"refused", "cause"}`, before anything opens: a position
+  more than 50 m from the player (`cause.limit` `reach`), a scene holding the camera
+  (`cause.holder` `scene`), the player out of the world, or another pose still landing
+  (`cause.holder` `photo_mode --position`). The debug panel's "Photo mode" section binds
+  `--position`, `--look-at` and `--fov` too, one flag an input.
 - `/take_photo [button|shortcut|console]`: a photo in photo mode, captured from the window, cut to
   the photo frame, encoded and uploaded to the camera-reel service; the reply is the same state,
   and a refusal names why (mode off, a photo in flight, the storage unknown or full, the capture
@@ -518,39 +697,72 @@ State, in every build:
   owner's, or absent) lands in `lastError`. The E2E capture scenario restores with it.
 - `/open_deep_link <url>` (standalone): applies a `decentraland://` place link (realm, position)
   as `--deep-link` does at launch, and answers once the realm or the teleport is set. Sign-in links
-  are not handled.
+  are not handled. A realm the launch would have asked about is refused, with the reason: a
+  running client has nothing to ask a link with. That covers every catalyst but the client's own,
+  since the command does not read the server list.
 
-- `/tree_wind [true|false]`: whether the landscape's trees and bushes sway in the wind. Still,
-  they stand in their rest pose, so two frames of them agree whenever they were taken; the visual
-  scenarios hold them still for their frames.
+- `/tree_wind [true|false]`: whether the landscape's trees, bushes, grass, flowers and reeds sway
+  in the wind. Still, they stand in their rest pose, so two frames of them agree whenever they
+  were taken; the visual scenarios hold them still for their frames. The debug panel's
+  "Landscape" section toggles it ("Tree wind").
+- `/landscape [ground|trees|grass|impostors] [true|false]`: the landscape layers as JSON:
+  `ground`, `trees` and `grass` (each layer's toggle; `grass` covers the grass, flowers and
+  reeds), `treeCount` (the trees, bushes and stones drawing a model or an impostor), `treeLods`
+  (those in range by what they draw: model, impostor, nothing; one drawing both around its
+  switch counts as each), `grassParcels` (empty parcels
+  carrying grass), `grassTufts` (grass tufts in their meshes), `loadDistance` (the scene load
+  distance), `landscapeDistance` (how far the landscape reaches, in m), `treeWind` (whether the
+  landscape sways, as `/tree_wind` sets it), `impostors` (whether distant trees and bushes draw
+  their impostors; without, they are culled once past their model's range) and `groundTextures`
+  (`loading`, `loaded` or `failed`: the ground, sand and cliff textures; until one loads, or if it
+  fails, its part of the ground or cliffs is drawn in a flat colour). With a layer and a value it
+  shows or hides that layer, or switches the impostors, in preview mode only. The debug panel's
+  "Landscape" section binds it.
+- `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
+  [--panel | --all-scenes]`: the active scene's log lines (the debug panel's parcel with `--panel`,
+  or every loaded scene labelled as `[scene:<label>]` with `--all-scenes`, which conflicts with
+  `--panel`), oldest first, from each scene's ring of its last 1000 lines. Every line, of any scene
+  and of the client, takes its `seq` from one counter. The first line is a header `latestSeq=N
+  dropped=N source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` or the
+  `--all-scenes` exact 512 KiB rendered byte budget left older lines out):
+  `latestSeq` is the newest seq given out, to pass as the next read's `--since` (only lines after
+  it), and `dropped` counts the lines after the cursor that were evicted before this read (exact
+  without `--since`; with it, the most it can be). A `/reload` starts the scene's ring again: the
+  new scene's lines take later seqs, so the cursor still selects only them, but the lines the old
+  scene wrote after the cursor are gone and `dropped` does not count them. `count` keeps the
+  newest lines (20, or all with `--since`). `--client` adds the engine's own warnings and errors
+  from a ring of the last 1000 (and with `--all-scenes`, its info lines from a separate ring of
+  the last 1000). Every returned line (scene or client) is cut at 4096 bytes, scrubbed of
+  credentials on read, and has control/line-separator/bidi characters escaped; scene labels are
+  truncated to 64 bytes with brackets and control characters escaped. On the web a client line
+  logged while its ring is being read or written is
+  not kept, and a read whose cursor it follows counts it in `dropped`. Every line reads
+  `<seq> [<time>] [scene] <severity> <text>`, `<seq> [<time>] [scene:<label>] <severity> <text>`
+  or `<seq> [<time>] [client:<target>] <severity> <text>`. A scene line's time is the scene's own
+  clock, in seconds since it started; a client line's is the engine's, in seconds since launch: the
+  two clocks differ, and the seq gives the order across them. A text's further lines are indented
+  four spaces.
+  `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
+  `error` (what it writes with `console.error` or throws, and what the engine reports about it),
+  so `--severity error` reads every failure of the scene; the client's lines are `warn` or
+  `error`. So `trace`, `debug` and `info` show the same lines. With `--client`, a failure the
+  engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
+  the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
   section's reading. On the web each row also carries the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
   source was created), `retryDelaySeconds` (the wait before the scheduled one, else null),
-  `retryGaveUp` and `lastError`.
-- `/media_state --audio [--only-playing]`: a different reply, the JSON of the sound of the scene
-  under the player (an error
-  `No scene world found at the current parcel.` off every scene): `scene` (`hash`, `title`,
-  base `parcel`), `sceneIsCurrent` (`false` while the player arrives and the scene is not shown yet) and `note`
-  (why its emitters are muted, else `null`),
-  `listener` (the player, Decentraland coordinates), `summary` (`total`, `playing`,
-  `audioSources`, `streams`, `videos`: the whole scene, whatever the filter), `onlyPlaying`,
-  `returned`, and `entries` nearest first (no transform last): `kind` (`audio_source`,
-  `audio_stream`, `video_player`), `crdtEntityId`, `source` (the clip path; a stream's origin
-  only), `state`, `playing` (sounding now), `requested` (the scene's `playing`), `loop`,
-  `spatial`, `volume` (`authored`, the component's as the engine reads it: 1 when unset, kept within 0 to
-  1; `live`, the gain the engine sends: the
-  volume setting, 0 while the scene is not current, a spatial emitter's distance falloff),
-  `distance` (from the player), `position`. An emitter adds `pitch`, `currentTime` and
-  `duration` (seconds); `state` is `playing`, `ready` (loaded, not asked to play), `loading`
-  (the clip is still loading, or it is asked to play and the engine has not started it yet), `ended` (a clip that is not looped played to its end: the engine stops it but does
-  not write `playing: false` back to the scene, nor an `AudioEvent` for an emitter), `error` or
-  `none` (no clip). A stream or video adds `scheduled` (chosen to play: one per scene, nearest)
-  and its player's last reported state (`playing`, `loading`, `paused`, `error`, ...) with
-  `currentTime` and `duration` for a video; without a playback backend it stays `none`.
-  `--only-playing`, which needs `--audio`, keeps the sounding ones. The streams and videos are
-  read through the same walk as the reply without `--audio`, which lists every scene's players
-  with their backend detail and is unchanged.
+  `retryGaveUp` and `lastError`. `clips` lists the scene `AudioSource`s (`clipCount` of them):
+  each one's `entity`, `scene`, `clip`, what the scene asks (`requested`, `loop`), whether its
+  play has started (`playing`: kira has an instance natively, the page a graph on the web; a
+  queued play is not), its clip's `loadState` (`Loading`, `Loaded`, `Failed`) and the last
+  `AudioEvent` state the scene was sent (`lastEvent`, such as `MS_READY`).
+- `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, the shadows, render scale and bloom it
+  lowered, the last frame, CPU and GPU medians (`gpuMs`, null when no frame had a GPU time), the display's
+  frame time, the seconds left of the warm-up,
+  `waitingForBoundary` (a descent in which no rung helped ended, or something else ended one of
+  its overrides, and none is tried until the next boundary), and the messages the controller raised). `/auto_graphics_notice` raises a sample message
+  (shadows off, 70%, not counted) without changing any setting, to check the HUD's Auto Graphics toast.
 
 On the web only:
 
@@ -574,7 +786,51 @@ Movement:
 
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
-  and its height over it (the debug panel's Locomotion section).
+  and its height over it, whether a tap of the walk key toggled walking on (`walkToggled`), and, of
+  the last 600 frames a scene's reply moved the player, how many applied a reply from an earlier
+  frame (`reusedReplies`: `[reused, frames]`) and the longest run of them (`longestReusedRun`)
+  (the debug panel's Locomotion section). The run is how many frames late the slowest reply was. A
+  late reply counts as reused on each frame it misses and not on the frame it arrives, so half the
+  frames reused with a longest run of 1 means every reply is a frame late. That depends on the
+  machine's load: on web, read it beside the Scene Loop section's last loop budget.
+- `/move_player_to <x> <y> <z> [duration] [--camera-target x y z] [--avatar-target x y z] [--wait
+  [--timeout-seconds S]]` (preview only): moves the player to a Decentraland world point, over
+  `duration` seconds or at once, as a scene's `movePlayerTo` does and through the same mapping
+  (`RpcCall::move_player`): `--camera-target` turns the camera along the line from the new position
+  (the feet) to a point, and `--avatar-target` turns the avatar to face one (the camera target
+  without it). The camera takes that direction in every mode, so the point is not centred from the
+  eyes or from an orbiting camera. Without `--wait` it replies `moved to (x, y, z)` or, with a
+  duration, `arrived at (x, y, z)`. With `--wait` it replies JSON once the player has moved, stands
+  on the ground and has been still (under 0.3 m/s) for 0.25 s: `position` (Decentraland world
+  coordinates), `parcel`, `settled`, `settleMs`. A move to a point in the air has not settled until
+  the player lands. When `--timeout-seconds` runs out first, `settled` is `false` and `warning`
+  names what it waited for: the move, the landing or the stillness. It defaults to 10 s after the
+  duration, held to 300, and takes at most 300. `settled` says the player is still, not that the
+  scene there is ready: the move does not wait for a scene that has not loaded, and the player can
+  settle before its colliders exist. For a ready scene use `/teleport --wait`. A move another move
+  replaces fails with `move cancelled` either way. The player removed while it waits fails with
+  `the player was removed`.
+- `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]`: walks the player to a
+  Decentraland world point through the movement scene (the controller portable by default), as a
+  scene's `walkPlayerTo` does, stopping within 0.5 m. It replies `arrived at (x, y, z)`, or fails
+  with `walk failed or timed out`. The movement scene applies the active `InputModifier`, which the
+  engine sends it in `AvatarMovementInfo.active_input_modifier`, so a modifier that disables
+  movement fails the walk. `--ignore-input-modifiers` (preview and editor mode only) sends every
+  scene no active input modifier in the broadcasts that carry that walk's target, so the movement
+  scene walks as it would with none; the scene's modifier is untouched and is sent again from the
+  first broadcast without the target, the frame the walk ends. Outside preview and editor mode the
+  flag fails with `--ignore-input-modifiers works only in preview or editor mode` and no walk
+  starts, as a published scene's freeze is not for a player to walk out of; the walk without the
+  flag works in every build. Only the engine's walk takes it: a scene's `walkPlayerTo` request has
+  no such field and always walks with the modifier.
+- `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
+  out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
+  and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`
+  `blending`, whose `level` and `levelInEffect` use the same names: `first_person`,
+  `third_person` and `drone`). It is refused, `{"refused", "cause"}`, while photo mode holds the camera
+  (`cause.holder` `photo_mode`) and while a scene's camera mode area or virtual camera does
+  (`cause.holder` `scene`, with the scene's `scene` title, `sceneHash` and the `mode` it holds:
+  a level or `cinematic`). The debug panel's "Camera" section binds it as "Zoom level".
 
 Scene animations:
 
@@ -621,22 +877,89 @@ The HUD and input:
   engine answers it; one it never answers needs a page reload.
 - `/press_key <code> [--state down|up]`, with the key named as `KeyboardEvent.code` names it, and
   `/click_at <x> <y> [--button left|right|middle] [--normalized]`: logical pixels from the top
-  left, or 0 to 1 of the window with `--normalized`. It replies JSON: `x` and `y` in pixels,
+  left, or 0 to 1 of the window with `--normalized`; a coordinate that is no finite number is
+  refused. It replies JSON: `x` and `y` in pixels,
   `normalized`, `button`, `screen` and, on the web, `input` (`trusted` or `synthetic`).
+- `/drag_at <x1> <y1> <x2> <y2> [--button left|right|middle] [--normalized] [--frames N]`: press
+  at the first position, move to the second over `N` frames (one move a frame, 20 by default, 1
+  to 600) and release there, in the same coordinates as `/click_at`. Both positions must be
+  inside the window: one outside it is refused, since nothing there would take the release. Each
+  move is mouse motion, as a moving mouse's is, so the HUD, scene UI (press on one element,
+  release on another) and an entity's `PetDrag` get a person's drag. The release is queued with
+  the press natively, and always sent on the web, so it is played once the press has been. On the
+  web a failed move, or a page that draws no frame for a second (a hidden tab draws none),
+  releases where the last delivered move left the pointer, and the command fails with the first
+  error. The drag holds the mouse until it has replied: meanwhile `/drag_at`, `/click_at`,
+  `/hud_click` and `/hud_fill` fail with `{"refused": "a drag is in progress (drag_at); retry
+  when it completes", "cause": {"holder": "drag_at"}}`; `/press_key` is never refused. On the web
+  `/click_at`, `/hud_click` and `/hud_fill` hold the mouse the same way while they run (with a
+  test runner each waits for the runner's answers, and a fill holds it from its click to its
+  text): each of the four is refused until the holder has sent its last input, the refusal naming
+  it, as in `{"refused": "a fill is in progress (hud_fill); retry when it completes", "cause":
+  {"holder": "hud_fill"}}`. Natively
+  the gate takes in the pointer commands too: `/hover_entity` and `/click_entity` are refused the
+  same way during a drag, and `/drag_at` is refused, naming `hover_entity`, `click_entity` or
+  `click_entity --event down` as the holder, while one of them runs or holds a press. Natively
+  `/drag_at` is also refused while a `/hud_click` or `/hud_fill` has not replied (`{"refused": "a
+  HUD command holds the mouse (hud_fill); retry when it has replied", "cause": {"holder":
+  "hud_fill"}}`), since that command clicks once the page has said where its control is;
+  `/click_at`, `/hud_click` and `/hud_fill` do not refuse one another natively. On the web
+  the page runs the drag and the engine the pointer commands, and neither refuses the other. It
+  replies once the release has been played, JSON: `from` and `to` (`x`, `y` in pixels), `normalized`
+  (`from`, `to`), `frames`, `button`, `screen` and, on the web, `input`. Without a DevTools
+  client the web's `synthetic` drag is the pointer and mouse events alone. Each carries what the
+  engine's window library reads from a real one: its offset on the element it lands on and, for
+  a move, its distance (`movementX`, `movementY`) and a coalesced copy of itself. So the world
+  gets the press where it was aimed, the cursor's path and the motion, and an entity's `PetDrag`
+  follows a `synthetic` drag too; a `synthetic` `/click_at` has the same offset. The press goes to
+  the element under it. Once an element has asked to capture the pointer, the moves and the
+  release after that go to that element wherever they land, as a person's drag's do, until it
+  lets the capture go or leaves the page. The engine's canvas asks at every press, so a
+  `synthetic` drag from the world that ends over the HUD still releases the engine's button. A
+  HUD surface that follows a drag past its own edge asks at the press or, as the map and the
+  lobby's rail do, at the move that takes the drag past its threshold, and gets its release
+  either way. With no capture each event goes to the element under it, and a release with
+  nothing under it goes to the element that took the press, if the page still has it. A move's
+  distance is in CSS pixels, which is what
+  Chrome on macOS reports for a `trusted` move too: at a pixel ratio of 2 a `synthetic` and a
+  `trusted` right-button drag of the same length turned the camera about as far. A browser that
+  reports a real mouse's distance in device pixels would turn it further for a real mouse than
+  for a `synthetic` drag; no such browser was measured. The press moves
+  no focus, no `click` follows a release on the pressed element, and the page gets no user
+  activation, so the browser refuses a `synthetic` press the pointer lock. A drag that starts over
+  the world is the left-drag camera's gesture too: with that setting on it starts the pan, as a
+  person's drag does, unless the pan refuses the press (`/left_drag_state` reads the setting, the
+  phase and the last refusal or interruption); the reply does not say whether the camera turned.
+  On the web the pan lasts only while the browser grants the pointer lock it asks for: once the
+  browser refuses or drops the lock the pan ends, a few frames in, and `/left_drag_state` gives
+  `browser lock dropped, or refused for a mouse or key press`. A right-button drag over the world
+  turns the camera while the button is down. One whose release comes within 0.25 s of its press
+  is also a tap of the camera lock, which toggles it: the camera then follows the mouse with no
+  button down, until the next tap. The default 20 frames take 0.17 s where the page draws 120
+  frames a second, so give a right-button drag more `--frames` than that.
 - `/hover_entity <entity> [--bounds] [--frames N] [--timeout-frames N]`, `/hover_entity --clear`
-  and `/click_entity <entity> [--bounds] [--button pointer|primary|secondary] [--event
-  click|down|up] [--timeout-frames N]`: hover or click a scene entity of the active scene by id
-  through the pointer pipeline, on native and web alike. The pointer ray is aimed from the camera
-  at the entity, and a click presses the key or mouse button bound to the action. The reply is
+  and `/click_entity <entity> [--bounds] [--button <action>] [--event click|down|up]
+  [--timeout-frames N]`: hover or click a scene entity of the active scene by id through the
+  pointer pipeline, on native and web alike. The pointer ray is aimed from the camera at the
+  entity, and a click presses the key or mouse button bound to the action, any scene input action
+  by its lowercase SDK name (`pointer`, the default, `primary`, `jump`, `action_3`, ...). The reply is
   JSON: `hit` (`entity`, `container`, `scene`, `playerDistance`, `cameraDistance`, or `null`), the
   hover `entries`, the pointer `events` the scene got (`event`, `button`, `tick`) and a `diagnosis`
   (`null`, `blocked by entity <id>`, `entity not live`, `input held by the HUD`,
-  `timed out waiting for target|hover|tick|release`). `--event down` keeps the press
+  `no PetDown came for the entity`, `timed out waiting for target|hover|tick|release`). A press that brings no `PetDown`
+  is released once the scene has ticked, not held until `--timeout-frames`; `entries` shows whether the
+  entity has a `PetDown` entry for the button in reach. `--event down` keeps the press
   held until `--event up` or `/hover_entity --clear`; other pointer commands are refused meanwhile
   (`src/automation/pointer.rs`). `--frames` is at most 1800, and a hover's deadline is never
   shorter than its frames plus 3, whatever `--timeout-frames` says.
   A blocked outcome is a resolved reply with `diagnosis` set, not a failure.
   [Interaction](interaction.md) has every option and reply field.
+- `/debug_pointer [true|false]` (preview only): show, hide or (without an argument) toggle the
+  pointer target in the debug overlay, and reply JSON with what the pointer targets now: `kind`
+  (`scene_entity`, `ui`, `avatar`, `nothing`), `container`, `scene`, `mesh`, `inPlayerScene`,
+  `hitPoint`, `playerDistance`, `cameraDistance`, `entries`, `rayFromScreenCenter`,
+  `aimedByCommand` and `ray`. It
+  presses and hovers nothing ([Interaction](interaction.md#reading-the-pointer-target)).
 - `/raycast_stats` (JSON: the capped tier's `budgetMs`, `ran`, `deferred` and `spentMs`, and the
   uncapped tier's `uncappedRan` and `uncappedSpentMs`, each for its last frame with raycasts to
   cast) and `/raycast_budget [ms|auto]` (show the capped budget, a tenth of the target frame, or
@@ -645,12 +968,12 @@ The HUD and input:
 The accepted design makes these commands the client's agent surface in every build,
 so agents and tests share the same interface. Its native implementation asks the page where
 a control is, then clicks through CEF and types key by key (`src/react_hud_cef/automation.rs`),
-always `trusted`, and `/press_key` and `/click_at` feed the engine the window's own input events
+always `trusted`, and `/press_key`, `/click_at` and `/drag_at` feed the engine the window's own input events
 (`src/automation.rs`). On the web, `engine.js` runs the HUD and input commands in the page. There
 they get real input when a DevTools client has installed `window.__dclTrustedInput` (the web driver
 does, see below); elsewhere (the DevTools console, a page script) they fall back to DOM events,
 which prove the HUD's handlers but not the browser's input path, and give a page script nothing it
-lacks. `/hud_click`, `/hud_fill` and `/click_at` say which in `"input"`: `trusted` or `synthetic`.
+lacks. `/hud_click`, `/hud_fill`, `/click_at` and `/drag_at` say which in `"input"`: `trusted` or `synthetic`.
 Arguments are split on whitespace, and a double-quoted run is one argument, with `\"` and `\\`
 escaping inside it (`/chat nearby "two  words"`); a command typed in the chat input splits the
 same way. A command that takes JSON (the HUD commands, `/set_component`) takes the rest of the
@@ -659,7 +982,7 @@ has the rules every automation command follows. The preview-only
 commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 On the web, `/hover_entity`, `/click_entity`, `/raycast_stats` and `/raycast_budget` go to the engine
-through `engine_console_command` and write Bevy input events, unlike `/press_key` and `/click_at`,
+through `engine_console_command` and write Bevy input events, unlike `/press_key`, `/click_at` and `/drag_at`,
 which go through the page's trusted input; they need no DevTools client.
 
 **The loopback console contract.** The design requires every native build, including headless client mode, to carry a
@@ -678,12 +1001,13 @@ The headless client registers the state commands that have meaning without a win
 **Trusted input on the web: a stable contract.** A DevTools client that drives the page (the web
 driver in `local-harness/web-driver`, or a Playwright or Puppeteer script through `exposeBinding`
 and its own mouse and keyboard) installs `window.__dclTrustedInput(json)` in every frame of the
-page's origin. The page keeps the finding: `/hud_click`, `/hud_fill`, `/press_key` and `/click_at`
+page's origin. The page keeps the finding: `/hud_click`, `/hud_fill`, `/press_key`, `/click_at` and `/drag_at`
 locate the control and call the hook with one JSON string, `{"id", "op", ...}`:
 
 | `op` | fields |
 | --- | --- |
 | `click` | `x`, `y` (CSS pixels in the calling frame's viewport), `button`: `left`, `right` or `middle` |
+| `mouse` | `type`: `down` (move there, then press), `move` (move there with the button held) or `up` (release there); `x`, `y` and `button` as for `click`. `/drag_at` sends a `down`, a `move` each animation frame and an `up`, and the page sends no `click` between that `down` and `up` |
 | `key` | `code`, `key`, `keyCode` (Windows virtual key code), `text` (optional), `location` (0, 1 left, 2 right), `state` (optional, `down` or `up`; absent presses and releases) |
 | `insertText` | `text` |
 
@@ -701,7 +1025,15 @@ of the contract.
   first, tick "preserve log" on Console and Network and "show timestamps", then type the URL.
   Attached late, the console holds only the last ~1500 lines. The Chrome extension sees only
   the top frame, never the engine.
-- **The log level is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
+- **Change the log filter while the client runs.** `/log_filter <directives>` replaces the
+  whole filter, in `RUST_LOG` syntax (`/log_filter info,comms=debug,scene_runner=trace`): start
+  with a bare level, or targets no directive names log nothing. `/log_filter` alone replies with
+  the startup and current filter, and `/log_filter startup` restores the startup filter. An
+  invalid directive rejects the whole string. The debug panel's Log levels section shows both
+  filters, applies directives and resets. The filter applies to every layer, so a filter that
+  drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
+  the profiler's spans, and one that drops `webgpu_build` drops benchmark log lines.
+- **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
   the scene runner's info lines vanish.
 - **Regression hunts start with the dependency bumps.** Diff `package.json`, both lockfiles
@@ -723,7 +1055,8 @@ of the contract.
 
 - **Out-of-bounds culling can't be tested against localhost.** A loopback realm forces
   show-out-of-bounds on regardless of `--preview`. Point the client at the same preview server
-  by LAN address, `--realm http://$(ipconfig getifaddr en0):<port>`. Colliders follow the same
+  by LAN address, `--realm http://$(ipconfig getifaddr en0):<port>`, and continue past the launch
+  gate, which asks about a LAN address. Colliders follow the same
   switch: a run that shows out-of-bounds geometry keeps its colliders on, and any other run turns
   off a collider that leaves the bounds and counts it in the debug panel's Scene Content section,
   and cuts collider queries to the space each scene is drawn in.
@@ -732,6 +1065,10 @@ of the contract.
 - **The bridge scene's build output is not what the engine loads.** After any bridge-scene
   source change run `pnpm run export-native` (native) or `pnpm run bundle` (web) from
   `react-web/bridge-scene/`, or the client runs the stale scene from the exported folder.
+  The movement scene is the same: a native run loads `assets/movement-scene` when it exists
+  (`pnpm run export-native` in `movement-scene/`), else the world `movecontroller.dcl.eth`; to
+  run a scene under development without exporting, pass `--portables` with its preview server.
+  The web dev server needs neither export: it runs both scenes' live previews.
 - **Local SDK builds install through overrides, never `file:` paths** in a scene's
   `package.json`. The `@dcl/sdk` tarball carries internal `file:` references that break once
   moved.
@@ -746,6 +1083,14 @@ of the contract.
 - `cargo test --all`, not `cargo test -p <crate>`. The full workspace unifies `serde_json` with
   `preserve_order` from `deno_core`, so a per-crate run can pass on map ordering that the
   workspace run breaks. Parse JSON in tests; never compare serialised strings.
+- A passing test logs no `ERROR`, so one in the output means a failure. An ECS fixture builds
+  only the resources and entities its systems use, and calls `test_logging::init()` (a
+  dev-dependency) instead of adding `LogPlugin`: the harness captures the logs and prints them
+  when the test fails. Capture follows the test thread and threads it spawns; logs from Bevy's
+  process-wide global task pools go to whichever test initialized them first, so pass
+  `--nocapture` (with `RUST_LOG`) when inspecting pooled async work or a passing test.
+- `av::test::test_ffmpeg` needs network access: it fetches an HTTPS video to check the decoder
+  in the binary that also links libwebrtc. The other AV tests read a local source.
 - `react-web`: `pnpm test` runs the checked-in Vitest suite. The Playwright visual/engine
   gate specs and configs are absent from this public checkout; the corresponding package
   scripts do not establish suite availability. See `react-web/review.md` for the optional

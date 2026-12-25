@@ -2,18 +2,35 @@
 use super::AppState;
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily};
 use serde::Serialize;
-use std::time::Duration;
 
+pub(super) const LEGACY_FENCED_SOCKETS: GaugeFamily<0> = GaugeFamily::new(
+    "dcl_connector_legacy_fenced_sockets",
+    "Legacy registrations eligible for realm ownership checks on this replica.",
+    None,
+    &[],
+);
+pub(super) const LEGACY_ASSIGNMENT_READS: CounterFamily<0> = CounterFamily::new(
+    "dcl_connector_legacy_assignment_reads_total",
+    "Successful legacy ownership SQL reads, including queries returning no matching assignment.",
+    None,
+    &[],
+);
+pub(super) const LEGACY_ASSIGNMENT_ATTEMPTS: CounterFamily<0> = CounterFamily::new(
+    "dcl_connector_legacy_assignment_attempts_total",
+    "Legacy ownership SQL read attempts, including failures and timeouts.",
+    None,
+    &[],
+);
+const START_TIME_SECONDS: GaugeFamily<0> = GaugeFamily::new(
+    "dcl_connector_start_time_seconds",
+    "Unix timestamp when the connector started.",
+    Some(dcl_metrics::Unit::Seconds),
+    &[],
+);
 const UPTIME_SECONDS: GaugeFamily<0> = GaugeFamily::new(
     "dcl_connector_uptime_seconds",
     "Connector uptime in seconds.",
     Some(dcl_metrics::Unit::Seconds),
-    &[],
-);
-const PEERS: GaugeFamily<0> = GaugeFamily::new(
-    "dcl_connector_peers",
-    "Peers in the shared statistics snapshot. Use max across serve replicas in each fleet.",
-    None,
     &[],
 );
 const ISLANDS: GaugeFamily<0> = GaugeFamily::new(
@@ -58,12 +75,6 @@ const FEED_PUBLISH_DROPPED: CounterFamily<0> = CounterFamily::new(
     None,
     &[],
 );
-const STATISTICS_PUBLISH_DROPPED: CounterFamily<0> = CounterFamily::new(
-    "dcl_connector_statistics_publish_dropped_total",
-    "Locally dropped statistics observations.",
-    None,
-    &[],
-);
 const FEED_ASSIGNMENT_COALESCED: CounterFamily<0> = CounterFamily::new(
     "dcl_connector_feed_assignment_coalesced_total",
     "Assignments coalesced in a socket mailbox.",
@@ -102,8 +113,11 @@ const ISLAND_CHANGED_DROPPED_CLOSE: CounterFamily<0> = CounterFamily::new(
 );
 
 pub const FAMILIES: &[Descriptor] = &[
+    LEGACY_FENCED_SOCKETS.descriptor,
+    LEGACY_ASSIGNMENT_READS.descriptor,
+    LEGACY_ASSIGNMENT_ATTEMPTS.descriptor,
+    START_TIME_SECONDS.descriptor,
     UPTIME_SECONDS.descriptor,
-    PEERS.descriptor,
     ISLANDS.descriptor,
     FEED_CONNECTED.descriptor,
     FEED_DELIVERED.descriptor,
@@ -111,7 +125,6 @@ pub const FAMILIES: &[Descriptor] = &[
     ISLAND_CHANGED_DEDUPLICATED.descriptor,
     FEED_UNDECODABLE.descriptor,
     FEED_PUBLISH_DROPPED.descriptor,
-    STATISTICS_PUBLISH_DROPPED.descriptor,
     FEED_ASSIGNMENT_COALESCED.descriptor,
     FEED_ASSIGNMENT_OVERSIZED.descriptor,
     SOCKET_WRITE_TIMEOUT.descriptor,
@@ -120,11 +133,18 @@ pub const FAMILIES: &[Descriptor] = &[
     ISLAND_CHANGED_DROPPED_CLOSE.descriptor,
 ];
 
-pub(super) fn record_diagnostics(state: &AppState) {
-    let snapshot = health(state);
-    UPTIME_SECONDS.handle([]).set(snapshot.uptime_secs as f64);
-    PEERS.handle([]).set(snapshot.peers_total as f64);
-    ISLANDS.handle([]).set(snapshot.islands_total as f64);
+pub(crate) fn record_diagnostics(state: &AppState) {
+    state.statistics.population().publish_metrics();
+    let snapshot = counters(state);
+    START_TIME_SECONDS
+        .handle([])
+        .set(crate::casts::u64_f64(state.started_unix_secs));
+    UPTIME_SECONDS
+        .handle([])
+        .set(crate::casts::i64_f64(uptime_secs(state)));
+    ISLANDS.handle([]).set(crate::casts::usize_f64(
+        state.statistics.public_island_count(),
+    ));
     FEED_CONNECTED
         .handle([])
         .set(u8::from(snapshot.feed_connected) as f64);
@@ -141,9 +161,6 @@ pub(super) fn record_diagnostics(state: &AppState) {
     FEED_PUBLISH_DROPPED
         .handle([])
         .absolute(snapshot.feed_publish_dropped);
-    STATISTICS_PUBLISH_DROPPED
-        .handle([])
-        .absolute(snapshot.statistics_publish_dropped);
     FEED_ASSIGNMENT_COALESCED
         .handle([])
         .absolute(snapshot.feed_assignment_coalesced);
@@ -163,35 +180,27 @@ pub(super) fn record_diagnostics(state: &AppState) {
         .handle([])
         .absolute(state.feed.dropped_close_count());
 }
-/// Emit the same snapshot as the public JSON diagnostics on the process recorder.
-/// Sampling runs independently of Prometheus scrape timing.
-pub(super) fn start_metrics(state: &AppState, jobs: &crate::jobs::Jobs) {
-    let state = state.clone();
-    jobs.spawn_periodic(
-        "archipelago-metrics",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(15)),
-        move |_| {
-            record_diagnostics(&state);
-            std::future::ready(Ok(()))
-        },
-    );
-}
-
 /// The feed counters are appended, never reordered: the byte-exact shape assertions upstream
 /// parity keeps are written against the first four fields.
 #[derive(Serialize)]
 struct HealthResp {
     healthy: bool,
     uptime_secs: i64,
-    peers_total: usize,
+    peers_total: Option<usize>,
     islands_total: usize,
+    #[serde(flatten)]
+    counters: ConnectorCounters,
+}
+
+/// Both the scrape and HTTP diagnostics reuse the existing feed and socket counters.
+#[derive(Serialize)]
+struct ConnectorCounters {
     feed_connected: bool,
     feed_delivered: u64,
     feed_no_session_socket: u64,
     feed_deduplicated: u64,
     feed_undecodable: u64,
     feed_publish_dropped: u64,
-    statistics_publish_dropped: u64,
     feed_assignment_coalesced: u64,
     feed_assignment_oversized: u64,
     socket_write_timeout: u64,
@@ -199,21 +208,39 @@ struct HealthResp {
     feed_assignment_full: u64,
 }
 
+/// `peers_total` counts the peers `/comms/peers` lists (the Genesis members of the population
+/// view), `null` while the view is unavailable: unknown, not zero. `islands_total` counts every
+/// island in Pulse's topology.
 fn health(s: &AppState) -> HealthResp {
-    let snapshot = s.statistics.snapshot();
-    let uptime = s.started_at.elapsed().as_secs() as i64;
+    let population = s.statistics.population().read();
     HealthResp {
         healthy: true,
-        uptime_secs: uptime,
-        peers_total: snapshot.peers.len(),
-        islands_total: crate::stats::render::public_island_count(&snapshot),
+        uptime_secs: uptime_secs(s),
+        // The placed Genesis members, one per wallet: what `/comms/peers` lists.
+        peers_total: (population.state() != crate::population::State::Unavailable).then(|| {
+            population
+                .parcel_counts(&crate::population::Realm::Genesis)
+                .iter()
+                .map(|(_, count)| count)
+                .sum()
+        }),
+        islands_total: s.statistics.public_island_count(),
+        counters: counters(s),
+    }
+}
+
+fn uptime_secs(s: &AppState) -> i64 {
+    i64::try_from(s.started_at.elapsed().as_secs()).unwrap_or(i64::MAX)
+}
+
+fn counters(s: &AppState) -> ConnectorCounters {
+    ConnectorCounters {
         feed_connected: s.outbox.is_linked(),
         feed_delivered: s.feed.delivered_count(),
         feed_no_session_socket: s.feed.no_session_socket_count(),
         feed_deduplicated: s.feed.deduplicated_count(),
         feed_undecodable: s.feed.undecodable_count(),
         feed_publish_dropped: s.outbox.dropped(),
-        statistics_publish_dropped: s.observations.dropped(),
         feed_assignment_coalesced: s.feed.coalesced_count(),
         feed_assignment_oversized: s.feed.assignment_oversized_count(),
         socket_write_timeout: s.feed.socket_write_timeout_count(),

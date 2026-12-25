@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import './test/setup'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { maxUint256 } from 'viem'
 import { fetchCollectionListings, fetchItemTradeId } from './listings'
 
@@ -38,8 +38,8 @@ describe('fetchCollectionListings', () => {
 
     const urls = fetchMock.mock.calls.map(call => new URL(call[0] as string))
     expect(urls.map(url => url.origin + url.pathname).sort()).toEqual([
-      'https://marketplace-api.decentraland.zone/v1/items',
-      'https://marketplace-api.decentraland.zone/v3/catalog/unified'
+      `${window.location.origin}/marketplace-api/v1/items`,
+      `${window.location.origin}/marketplace-api/v3/catalog/unified`
     ])
     expect(urls.every(url => url.searchParams.get('contractAddress') === CONTRACT)).toBe(true)
 
@@ -56,6 +56,17 @@ describe('fetchCollectionListings', () => {
     expect(listings.has('5')).toBe(false)
   })
 
+  it("is at the order's own price while a discount runs, not at what a buyer pays", async () => {
+    const other = { ...creditsItem, itemId: '6', tradeId: 'trade-6' }
+    mockServer([creditsItem, other], [
+      { itemId: '0', priceCredits: 450, compareAtCredits: 500, source: 'native' },
+      { itemId: '6', priceCredits: 500, compareAtCredits: null, source: 'native' }
+    ])
+    const listings = await fetchCollectionListings(CONTRACT)
+    expect(listings.get('0')).toMatchObject({ currency: 'credits', credits: 500 })
+    expect(listings.get('6')).toMatchObject({ currency: 'credits', credits: 500 })
+  })
+
   it('says which marketplace each order was signed for, so a discount knows which listings it reaches', async () => {
     const onV3 = { ...creditsItem, tradeContractAddress: '0xE38EF22ABE871513555CBA89ADFE45AB4F548ADA' }
     mockServer([onV3, manaItem], catalog)
@@ -66,8 +77,26 @@ describe('fetchCollectionListings', () => {
   })
 
   it('fails when either request fails', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ error: 'nope' }, 500))
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse({ error: 'nope' }, 500)))
     await expect(fetchCollectionListings(CONTRACT)).rejects.toThrow(/500/)
+  })
+
+  describe('when a request is refused', () => {
+    let refused: Response[]
+
+    beforeEach(() => {
+      refused = []
+      fetchMock.mockImplementation(() => {
+        const response = jsonResponse({ error: 'nope' }, 500)
+        refused.push(response)
+        return Promise.resolve(response)
+      })
+    })
+
+    it('should leave no unread body behind', async () => {
+      await expect(fetchCollectionListings(CONTRACT)).rejects.toThrow(/500/)
+      expect(refused.every(response => response.bodyUsed || !!response.body?.locked)).toBe(true)
+    })
   })
 })
 
@@ -83,7 +112,7 @@ describe('fetchItemTradeId', () => {
     )
     await expect(fetchItemTradeId(CONTRACT, '3')).resolves.toBe('trade-9')
     const url = new URL(fetchMock.mock.calls[0][0] as string)
-    expect(url.pathname).toBe('/v3/catalog/unified')
+    expect(url.pathname).toBe('/marketplace-api/v3/catalog/unified')
     expect(url.searchParams.get('itemId')).toBe('3')
     expect(url.searchParams.get('listingType')).toBe('primary')
     fetchMock.mockResolvedValueOnce(jsonResponse({ data: [] }))

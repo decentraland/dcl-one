@@ -1,6 +1,6 @@
 import { Filter } from './Filters/types';
 import type { AssetNode, AssetNodeFolder, AssetNodeItem, IAsset } from './types';
-import { mapAssetTypeToFilter } from './utils';
+import { getOpenTarget, isBuiltInPath, mapAssetTypeToFilter } from './utils';
 import { getParentPath } from './file-ops';
 
 export const ROOT = 'File System';
@@ -29,95 +29,54 @@ interface TreeGenerationResult {
   filters: Set<Filter>;
 }
 
-// Main tree generation function
+// Main tree generation function. `nodes` are the top-level folders and files.
 export const generateAssetTree = (
-  folders: AssetNodeFolder[],
+  nodes: AssetNode[],
   openNodes: Set<string>,
   searchTerm: string = '',
   activeFilter: Filter = Filter.All,
 ): TreeGenerationResult => {
   const tree = new Map<string, TreeNode>();
   const foundFilters = new Set<Filter>();
-
-  // Initialize root node
-  tree.set(ROOT, {
-    children: folders.map(folder => folder.name),
-    name: ROOT,
-    type: 'folder',
-    parent: null,
-  });
   openNodes.add(ROOT);
 
-  // Helper function to process a folder and get valid children
-  const processFolder = (
-    folderNode: AssetNodeFolder,
-    currentPath: string,
-  ): { children: string[]; hasValidChildren: boolean } => {
-    const validChildren: string[] = [];
-    let hasValidChildren = false;
-
-    for (const child of folderNode.children) {
-      const childPath = joinPath(currentPath, child.name);
-
-      if (child.type === 'folder') {
-        const { children: subChildren, hasValidChildren: hasValid } = processFolder(
-          child as AssetNodeFolder,
-          childPath,
-        );
-        if (hasValid) {
-          tree.set(childPath, {
-            ...child,
-            children: subChildren,
-            parent: folderNode,
-            matches: [],
-          });
-          validChildren.push(childPath);
-          hasValidChildren = true;
-        }
-      } else {
-        const assetNode = child as AssetNodeItem;
-        const filter = mapAssetTypeToFilter(assetNode.asset);
-        if (filter) foundFilters.add(filter);
-
-        if (shouldIncludeAsset(assetNode.asset, activeFilter)) {
-          validChildren.push(childPath);
-          hasValidChildren = true;
-          tree.set(childPath, {
-            ...assetNode,
-            parent: folderNode,
-            matches: hasSearchMatch(childPath, searchTerm) ? [childPath] : [],
-          });
-        }
-      }
-    }
-
-    return { children: validChildren, hasValidChildren };
-  };
-
-  // Build the filtered tree
-  const validRootFolders: string[] = [];
-
-  for (const folder of folders) {
-    const folderPath = folder.name;
-    const { children, hasValidChildren } = processFolder(folder, folderPath);
-
-    if (hasValidChildren) {
-      validRootFolders.push(folderPath);
-      tree.set(folderPath, {
-        ...folder,
-        children,
-        parent: null,
+  // Adds `child` (at `childPath`) to the tree; true when it holds something to show.
+  const processNode = (
+    child: AssetNode,
+    childPath: string,
+    parent: AssetNodeFolder | null,
+  ): boolean => {
+    if (child.type === 'folder') {
+      const children = child.children.filter(grandChild =>
+        processNode(grandChild, joinPath(childPath, grandChild.name), child),
+      );
+      if (!children.length) return false;
+      tree.set(childPath, {
+        ...child,
+        children: children.map(grandChild => joinPath(childPath, grandChild.name)),
+        parent,
         matches: [],
       });
+      return true;
     }
-  }
+    const assetNode = child as AssetNodeItem;
+    const filter = mapAssetTypeToFilter(assetNode.asset);
+    if (filter) foundFilters.add(filter);
+    if (!shouldIncludeAsset(assetNode.asset, activeFilter)) return false;
+    tree.set(childPath, {
+      ...assetNode,
+      parent,
+      matches: hasSearchMatch(childPath, searchTerm) ? [childPath] : [],
+    });
+    return true;
+  };
 
-  // Update root node with only valid folders
+  const rootChildren = nodes.filter(node => processNode(node, node.name, null));
   tree.set(ROOT, {
     name: ROOT,
     type: 'folder',
     parent: null,
-    children: validRootFolders,
+    children: rootChildren.map(node => node.name),
   });
 
   return { tree, filters: foundFilters };
@@ -203,3 +162,34 @@ export const countMatches = (
   visit(ROOT);
   return counts;
 };
+
+/**
+ * The nodes the explorer shows greyed: the assets a publish leaves out (`isUnpublished`, which
+ * also covers the assets inside a folder it leaves out), and the folders holding such assets and
+ * none it carries. Files that open in the code editor or the browser (code, documents, pages)
+ * never grey: they don't go into an entity, so there is nothing to warn about, and a folder
+ * holding only those (`design/`, `src/`) stays bright too.
+ */
+export function getUnpublishedNodes(
+  tree: Map<string, TreeNode>,
+  isUnpublished: (path: string) => boolean,
+): Set<string> {
+  const greyed = new Set<string>();
+  const visit = (id: string): 'published' | 'unpublished' | 'none' => {
+    const node = tree.get(id);
+    if (!node || isBuiltInPath(id)) return 'none';
+    if (node.type !== 'folder') {
+      if (getOpenTarget(id)) return 'none';
+      if (!isUnpublished(id)) return 'published';
+      greyed.add(id);
+      return 'unpublished';
+    }
+    const contents = (node.children ?? []).map(visit);
+    const left = contents.includes('unpublished') && !contents.includes('published');
+    if (left) greyed.add(id);
+    if (left) return 'unpublished';
+    return contents.includes('published') ? 'published' : 'none';
+  };
+  getChildren(ROOT, tree).forEach(visit);
+  return greyed;
+}

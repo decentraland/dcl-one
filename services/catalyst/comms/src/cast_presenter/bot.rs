@@ -7,7 +7,7 @@
 //!
 //! - `{"type":"init","url","token"}` is the first line, so the token is never
 //!   on argv or in the environment. The bot connects and answers
-//!   `{"type":"ready","roomMetadata","participantCount"}`, or
+//!   `{"type":"ready","roomSid","roomMetadata","participantCount"}`, or
 //!   `{"type":"error","code","message"}` and exits: `connect-failed` when
 //!   LiveKit refused the token, `connect-unavailable` when it could not be
 //!   reached or did not answer.
@@ -18,6 +18,9 @@
 //!   (base64 RGBA; the bot repeats the last frame every 500 ms),
 //!   `publishData {data}` (base64 bytes, reliable), `updateMetadata
 //!   {metadata}` and `shutdown`. A command without an answer in 10 s fails.
+//! - `mediaBegin`, `mediaChunk {data}` (base64), `mediaPlay` start a clip.
+//!   `mediaPause`, `mediaResume`, `mediaStop` control that clip. `mediaEnded`
+//!   carries the play command id and success flag so stale events can be ignored.
 //! - Events: `dataReceived {identity, payload}` (base64 packet; only from
 //!   the room metadata's presenters and carrying `presentation:`, so scene
 //!   traffic never crosses), `roomMetadata {metadata}`, `participantCount
@@ -64,9 +67,26 @@ pub struct RoomData {
 /// The room as the bot last reported it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoomState {
+    pub sid: String,
     pub metadata: String,
     /// The room's audience: no presentation bot, no RTMP ingress.
     pub participants: usize,
+    pub media_ended: Option<(u64, bool)>,
+    /// Record transitions at the producer. A watch receiver may miss a brief
+    /// visit between two empty-room notifications.
+    pub empty_since: Option<tokio::time::Instant>,
+}
+
+impl RoomState {
+    pub(super) fn set_participants(&mut self, count: usize) {
+        self.participants = count;
+        if count == 0 {
+            self.empty_since
+                .get_or_insert_with(tokio::time::Instant::now);
+        } else {
+            self.empty_since = None;
+        }
+    }
 }
 
 /// A failed connect: the bot refused the token, or it did not start or answer.
@@ -80,6 +100,13 @@ pub enum ConnectError {
     Unavailable(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipControl {
+    Pause,
+    Resume,
+    Stop,
+}
+
 /// A connected bot.
 #[async_trait::async_trait]
 pub trait BotLink: Send + Sync {
@@ -87,6 +114,8 @@ pub trait BotLink: Send + Sync {
     async fn push_frame(&self, frame: &Frame) -> anyhow::Result<()>;
     async fn publish_data(&self, packet: Vec<u8>) -> anyhow::Result<()>;
     async fn update_metadata(&self, metadata: String) -> anyhow::Result<()>;
+    async fn play_clip(&self, bytes: bytes::Bytes) -> anyhow::Result<u64>;
+    async fn control_clip(&self, action: ClipControl) -> anyhow::Result<()>;
     /// Disconnects and releases the bot; never fails.
     async fn shutdown(&self);
 }
@@ -108,12 +137,16 @@ pub trait Rooms: Send + Sync {
     /// Whether the bot `identity` of `room` holds the room's active Cast
     /// credential: a bot of a revoked or rotated one does not.
     async fn holds_credential(&self, room: &str, identity: &str) -> anyhow::Result<bool>;
+    async fn is_presenter(&self, room: &str, sid: &str, identity: &str) -> anyhow::Result<bool>;
 }
 
 #[async_trait::async_trait]
 impl Rooms for crate::gatekeeper::CommsState {
     fn room_service(&self) -> crate::shared::livekit::RoomServiceClient<'_> {
         Self::room_service(self)
+    }
+    async fn is_presenter(&self, room: &str, sid: &str, identity: &str) -> anyhow::Result<bool> {
+        Ok(crate::gatekeeper::room_metadata::is_presenter(&self.pool, room, sid, identity).await?)
     }
     async fn holds_credential(&self, room: &str, identity: &str) -> anyhow::Result<bool> {
         Ok(
@@ -136,8 +169,17 @@ pub struct ProcessLauncher {
 
 type Pending = Arc<parking_lot::Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>>;
 
+/// Reclaim the acknowledgement slot even when a session drops its upload.
+struct PendingAck<'a>(&'a Pending, u64);
+
+impl Drop for PendingAck<'_> {
+    fn drop(&mut self) {
+        self.0.lock().remove(&self.1);
+    }
+}
+
 struct ProcessLink {
-    stdin: Mutex<Option<ChildStdin>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     child: Mutex<Option<Child>>,
     pending: Pending,
     next_id: AtomicU64,
@@ -155,19 +197,40 @@ struct Line {
     payload: Option<String>,
     metadata: Option<String>,
     room_metadata: Option<String>,
+    room_sid: Option<String>,
     participant_count: Option<usize>,
     count: Option<usize>,
     reason: Option<String>,
+    ok: Option<bool>,
 }
 
-async fn write_line(stdin: &Mutex<Option<ChildStdin>>, line: &[u8]) -> anyhow::Result<()> {
-    let mut guard = stdin.lock().await;
-    let pipe = guard
-        .as_mut()
-        .ok_or_else(|| anyhow::anyhow!("bot stdin closed"))?;
-    pipe.write_all(line).await?;
-    pipe.flush().await?;
-    Ok(())
+/// Reserve the pipe in command order, then let the writer own this one
+/// complete line. A stalled upload future cannot hold the mutex while the
+/// session awaits get-state or mediaStop. Cancelling the caller never starts
+/// another chunk and never leaves an incomplete line in front of the stop.
+async fn write_line<W>(stdin: &Arc<Mutex<Option<W>>>, line: Vec<u8>) -> anyhow::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
+    let mut guard = tokio::time::timeout_at(deadline, stdin.clone().lock_owned()).await?;
+    crate::shared::task::spawn_with(async move {
+        let pipe = guard
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("bot stdin closed"))?;
+        let write = async {
+            pipe.write_all(&line).await?;
+            pipe.flush().await
+        };
+        let written = tokio::time::timeout_at(deadline, write).await;
+        if !matches!(written, Ok(Ok(()))) {
+            // Never prefix another command with a partial line after failure.
+            guard.take();
+        }
+        written??;
+        Ok(())
+    })
+    .await?
 }
 
 fn json_line(value: &Value) -> anyhow::Result<Vec<u8>> {
@@ -201,28 +264,23 @@ impl ProcessLink {
     }
 
     /// Writes command `id`'s line and waits for its answer.
-    async fn request(&self, id: u64, line: &[u8]) -> anyhow::Result<()> {
+    async fn request(&self, id: u64, line: Vec<u8>) -> anyhow::Result<()> {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().insert(id, tx);
-        if let Err(e) = write_line(&self.stdin, line).await {
-            self.pending.lock().remove(&id);
-            return Err(e);
-        }
+        let _ack = PendingAck(&self.pending, id);
+        write_line(&self.stdin, line).await?;
         match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
             Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(why))) => Err(anyhow::anyhow!(why)),
             Ok(Err(_)) => Err(anyhow::anyhow!("bot exited")),
-            Err(_) => {
-                self.pending.lock().remove(&id);
-                Err(anyhow::anyhow!("bot did not answer in time"))
-            }
+            Err(_) => Err(anyhow::anyhow!("bot did not answer in time")),
         }
     }
 
     async fn command(&self, mut command: Value) -> anyhow::Result<()> {
         let id = self.next_id();
         command["id"] = json!(id);
-        self.request(id, &json_line(&command)?).await
+        self.request(id, json_line(&command)?).await
     }
 }
 
@@ -237,7 +295,7 @@ impl BotLink for ProcessLink {
         let id = self.next_id();
         let frame = frame.clone();
         let line = tokio::task::spawn_blocking(move || frame_line(id, &frame)).await?;
-        self.request(id, &line).await
+        self.request(id, line).await
     }
 
     async fn publish_data(&self, packet: Vec<u8>) -> anyhow::Result<()> {
@@ -248,6 +306,32 @@ impl BotLink for ProcessLink {
     async fn update_metadata(&self, metadata: String) -> anyhow::Result<()> {
         self.command(json!({"type": "updateMetadata", "metadata": metadata}))
             .await
+    }
+
+    async fn play_clip(&self, bytes: bytes::Bytes) -> anyhow::Result<u64> {
+        // Bound the entire upload, in addition to each pipe write and ack.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        self.command(json!({"type":"mediaBegin"})).await?;
+        for chunk in bytes.chunks(256 * 1024) {
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "media upload timed out"
+            );
+            self.command(json!({"type":"mediaChunk", "data":BASE64.encode(chunk)}))
+                .await?;
+        }
+        let id = self.next_id();
+        self.request(id, json_line(&json!({"type":"mediaPlay","id":id}))?)
+            .await?;
+        Ok(id)
+    }
+    async fn control_clip(&self, action: ClipControl) -> anyhow::Result<()> {
+        let kind = match action {
+            ClipControl::Pause => "mediaPause",
+            ClipControl::Resume => "mediaResume",
+            ClipControl::Stop => "mediaStop",
+        };
+        self.command(json!({"type":kind})).await
     }
 
     async fn shutdown(&self) {
@@ -282,13 +366,32 @@ fn spawn_reader(
             };
             match (line.kind.as_str(), line.id) {
                 ("ready", _) => {
-                    room_tx.send_replace(RoomState {
+                    let Some(sid) = line
+                        .room_sid
+                        .filter(|sid| !sid.is_empty() && sid.len() <= 128)
+                    else {
+                        if let Some(tx) = ready_tx.take() {
+                            let _ = tx.send(Err(ConnectError::Unavailable(
+                                "bot omitted room SID".to_owned(),
+                            )));
+                        }
+                        break;
+                    };
+                    let mut room = RoomState {
+                        sid,
                         metadata: line.room_metadata.unwrap_or_default(),
-                        participants: line.participant_count.unwrap_or(0),
-                    });
+                        ..Default::default()
+                    };
+                    room.set_participants(line.participant_count.unwrap_or(0));
+                    room_tx.send_replace(room);
                     if let Some(tx) = ready_tx.take() {
                         let _ = tx.send(Ok(()));
                     }
+                }
+                ("mediaEnded", Some(id)) => {
+                    room_tx.send_modify(|room| {
+                        room.media_ended = Some((id, line.ok.unwrap_or(false)))
+                    });
                 }
                 ("ack", Some(id)) => {
                     if let Some(tx) = pending.lock().remove(&id) {
@@ -333,7 +436,7 @@ fn spawn_reader(
                 }
                 ("participantCount", _) => {
                     let count = line.count.unwrap_or(0);
-                    room_tx.send_modify(|room| room.participants = count);
+                    room_tx.send_modify(|room| room.set_participants(count));
                 }
                 ("disconnected", _) => {
                     let reason = line.reason.unwrap_or_default();
@@ -362,7 +465,7 @@ impl BotLauncher for ProcessLauncher {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| ConnectError::Unavailable(format!("cannot start the bot: {e}")))?;
-        let stdin = Mutex::new(child.stdin.take());
+        let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stdout = child.stdout.take().expect("piped stdout");
         if let Some(stderr) = child.stderr.take() {
             crate::shared::task::spawn(async move {
@@ -386,7 +489,7 @@ impl BotLauncher for ProcessLauncher {
         let ready = async {
             let init = json_line(&json!({"type": "init", "url": url, "token": token}))
                 .map_err(|e| ConnectError::Unavailable(e.to_string()))?;
-            write_line(&link.stdin, &init)
+            write_line(&link.stdin, init)
                 .await
                 .map_err(|e| ConnectError::Unavailable(e.to_string()))?;
             match tokio::time::timeout(CONNECT_TIMEOUT, ready_rx).await {
@@ -417,6 +520,30 @@ impl BotLauncher for ProcessLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unpolled_upload_cannot_block_the_following_stop() {
+        use tokio::io::AsyncReadExt;
+
+        let (pipe, mut reader) = tokio::io::duplex(1);
+        let stdin = Arc::new(Mutex::new(Some(pipe)));
+        let mut upload = Box::pin(write_line(&stdin, b"chunk\n".to_vec()));
+        assert!(futures::poll!(&mut upload).is_pending());
+        // The session is handling another command and cannot poll the upload.
+        let mut output = [0; 11];
+        let (stop, received) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                write_line(&stdin, b"stop\n".to_vec()),
+                reader.read_exact(&mut output)
+            )
+        })
+        .await
+        .expect("writer failed to make progress");
+        stop.unwrap();
+        received.unwrap();
+        drop(upload);
+        assert_eq!(&output, b"chunk\nstop\n");
+    }
 
     #[test]
     fn a_frame_line_is_the_json_command() {

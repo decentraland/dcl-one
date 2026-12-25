@@ -43,10 +43,12 @@ function Where() {
 
 function show({
   active = "notifications",
+  creditsSettings = true,
   chrome = signedOutChrome,
   entries = [`/account/${active ?? ""}`],
 }: {
   active?: AccountSection | null;
+  creditsSettings?: boolean;
   chrome?: ChromeAuth;
   entries?: (string | { pathname: string; state: unknown })[];
 } = {}) {
@@ -56,7 +58,9 @@ function show({
         path: "/account/:section?",
         element: (
           <ChromeAuthContext.Provider value={chrome}>
-            <AccountLayout active={active}>{(id) => <Section signer={id.signer} />}</AccountLayout>
+            <AccountLayout active={active} creditsSettings={creditsSettings}>
+              {(id) => <Section signer={id.signer} />}
+            </AccountLayout>
           </ChromeAuthContext.Provider>
         ),
       },
@@ -91,6 +95,17 @@ describe("AccountLayout", () => {
   describe("when the member is signed in", () => {
     beforeEach(() => {
       state.auth = { identity, status: "connected" };
+    });
+
+    describe("and Credits Settings is switched off", () => {
+      beforeEach(() => {
+        show({ creditsSettings: false });
+      });
+
+      it("should list the sections without it", () => {
+        const links = screen.getAllByRole("link").filter((link) => link.closest("nav"));
+        expect(links.map((link) => link.getAttribute("href"))).toEqual(["/account/wallets", "/account/notifications"]);
+      });
     });
 
     describe("and the notifications section is open", () => {
@@ -309,7 +324,11 @@ describe("AccountLayout", () => {
         function Host() {
           const [, setTick] = useState(0);
           switchAccount = () => setTick((n) => n + 1);
-          return <AccountLayout active="notifications">{(id) => <FirstSigner signer={id.signer} />}</AccountLayout>;
+          return (
+            <AccountLayout active="notifications" creditsSettings>
+              {(id) => <FirstSigner signer={id.signer} />}
+            </AccountLayout>
+          );
         }
         const hostRouter = createMemoryRouter([{ path: "/", element: <Host /> }]);
         render(<RouterProvider router={hostRouter} />);

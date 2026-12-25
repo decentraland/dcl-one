@@ -14,6 +14,69 @@ SPEC.loader.exec_module(gateway)
 
 
 class ConfigurationTest(unittest.TestCase):
+    def test_referrer_policy_preserves_stricter_upstream_policies(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        text = gateway.render(table, cfg, "/mime.types")
+        maps = nginx_map.parse(text)
+        default = "strict-origin-when-cross-origin"
+        for policy, expected in (("", default), ("no-referrer", "no-referrer"), ("same-origin", "same-origin"),
+                                 ("strict-origin", "strict-origin"), ("unsafe-url", default), ("unknown", default)):
+            with self.subTest(policy=policy):
+                request = nginx_map.Request(maps, uri="/blog", upstream_http_referrer_policy=policy)
+                self.assertEqual(request["gateway_referrer_policy"], expected)
+
+    def test_every_level_that_hides_a_header_also_hides_the_upstream_referrer_policy(self):
+        # nginx inherits proxy_hide_header only where a level declares none of its own.
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        env = {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_CONTENT_DIR": "/content",
+               "GATEWAY_APIS_UPSTREAMS": "a:1", "GATEWAY_PRIMARY_UPSTREAMS": "a:1"}
+        for active in ("false", "true"):
+            with self.subTest(active=active):
+                text = gateway.render(table, gateway.settings({**env, "GATEWAY_ACTIVE_READINESS": active}), "/mime.types")
+                # Each location's own directives, up to its closing brace.
+                locations = [body.split("\n}")[0] for body in re.sub(r"(?m)^\s+\}$", "}", text).split("location ")[1:]]
+                hiding = [body for body in locations if re.search(r"proxy_hide_header (?!Referrer-Policy)", body)]
+                self.assertEqual(bool(hiding), active == "true")
+                self.assertEqual(text.count("    proxy_hide_header Referrer-Policy;\n    # A gateway error"), 1)
+                for body in hiding:
+                    self.assertIn("proxy_hide_header Referrer-Policy;", body)
+
+    def test_preview_protects_the_token_when_the_upstream_cannot_supply_headers(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        maps = nginx_map.parse(gateway.render(table, cfg, "/mime.types"))
+        for uri in ("/blog/preview", "/blog/preview/", "/Blog/Preview", "/BLOG/PREVIEW/"):
+            with self.subTest(uri=uri):
+                request = nginx_map.Request(maps, uri=uri, upstream_http_referrer_policy="")
+                self.assertEqual(request["gateway_referrer_policy"], "no-referrer")
+        for uri in ("/blog/preview-guide", "/blog/preview/guide", "/x/blog/preview"):
+            with self.subTest(uri=uri):
+                ordinary = nginx_map.Request(maps, uri=uri, upstream_http_referrer_policy="")
+                self.assertEqual(ordinary["gateway_referrer_policy"], "strict-origin-when-cross-origin")
+
+    def test_explicit_content_mount_preserves_legacy_default_and_redirect_gate(self):
+        table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
+        for values, expected in (({}, ""),
+                                 ({"GATEWAY_STORAGE_ROOT": "/content"}, "/content/contents"),
+                                 ({"GATEWAY_CONTENT_DIR": "/shared/content"}, "/shared/content"),
+                                 ({"GATEWAY_STORAGE_ROOT": "/legacy", "GATEWAY_CONTENT_DIR": "/shared/content/"},
+                                  "/shared/content")):
+            with self.subTest(values=values):
+                cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", **values})
+                self.assertEqual(cfg["content_dir"], expected)
+                text = gateway.render(table, cfg, "/mime.types")
+                body = text.split("location ^~ /__protected_storage/ {\n", 1)[1].split("\n}", 1)[0]
+                if expected:
+                    self.assertTrue(body.startswith(
+                        'internal;\nif ($upstream_http_x_accel_redirect = "") { return 404; }\n'), body)
+                    self.assertIn(f"\nalias {expected}/;", body)
+                    self.assertIn("max_ranges 0;", body)
+                    self.assertIn("set $storage_etag $upstream_http_etag;", body)
+                    self.assertIn("add_header ETag $storage_etag always;", body)
+                else:
+                    self.assertEqual(body, "return 404;")
+
     def test_rejects_configuration_injection_before_starting_nginx(self):
         bad = {
             "GATEWAY_DOMAIN": ["example.org;\ninclude /tmp/x", "*.example.org", "https://example.org", "a..b"],
@@ -25,6 +88,7 @@ class ConfigurationTest(unittest.TestCase):
             "GATEWAY_TRUSTED_SYNC_PEER_IPS": ["203.0.113.1;", "peer.example", "fe80::1%eth0"],
             "GATEWAY_RESOLVERS": ["127.0.0.1;include", "resolver.example", "fe80::1%eth0"],
             "GATEWAY_STORAGE_ROOT": ["relative", "/data;include", "/data\nroot"],
+            "GATEWAY_CONTENT_DIR": ["relative", "/data;include", "/data\nroot", "/"],
         }
         for key, values in bad.items():
             for value in values:
@@ -117,10 +181,13 @@ class ConfigurationTest(unittest.TestCase):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
         table = {"sites": files, "internal": [], "node": [], "deploy": [], "aliases": []}
         text = gateway.render(table, cfg, "/mime.types")
-        for location in ("= /press", "/press/"):
+        for location in ("= /press", "/press/", "= /storage", "/storage/"):
             with self.subTest(location=location):
                 self.assertTrue(f"location {location} {{\nproxy_pass http://sites;" in text)
         self.assertNotIn("location /press {", text)
+        for name in ("assetlinks.json", "apple-app-site-association"):
+            self.assertIn("location = /.well-known/" + name + " {\nproxy_pass http://sites;", text)
+        self.assertNotIn("location /.well-known/ {", text)
 
     def test_sites_cannot_claim_internal_api_paths(self):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
@@ -197,7 +264,7 @@ class ConfigurationTest(unittest.TestCase):
                 # The app's deploy answers are axum Json: application/json, no charset.
                 self.assertIn("default_type application/json;", body)
                 for header in ["X-Content-Type-Options nosniff",
-                               "Referrer-Policy strict-origin-when-cross-origin",
+                               "Referrer-Policy $gateway_referrer_policy",
                                "Cross-Origin-Opener-Policy $coop_fallback",
                                "Access-Control-Allow-Origin $cors_fallback"]:
                     self.assertIn(f"add_header {header} always;", body)
@@ -330,7 +397,7 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIn("proxy_request_buffering off;", content)
         worlds = re.search(r'location ~ "\^/worlds-content-server/entities/\*\$" \{\n([^}]*)\}', text)[1]
         self.assertNotIn("proxy_request_buffering", worlds)
-        self.assertEqual(text.count("proxy_request_buffering"), 1)
+        self.assertEqual(text.count("proxy_request_buffering"), 2, "content deploys and item videos")
 
     def test_deploy_routes_cap_concurrent_uploads_per_address(self):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
@@ -350,15 +417,29 @@ class ConfigurationTest(unittest.TestCase):
         table = {"sites": [], "internal": ["/metrics"], "node": [], "aliases": [], "deploy": ["/entities"]}
         text = gateway.render(table, cfg, "/mime.types")
         body = re.search(r"location \^~ /__protected_storage/ \{\n(.*?)\n\}", text, re.S)[1]
-        # The app's Cache-Control passes through the redirect; a second one would double it.
-        self.assertNotIn("Cache-Control", body)
-        self.assertIn("add_header Access-Control-Expose-Headers "
-                      "$upstream_http_access_control_expose_headers always;", body)
+        self.assertIn("proxy_set_header X-Storage-Cache-Handoff 1;", text)
+        self.assertIn("set $storage_cache_control $upstream_http_x_storage_cache_control;", body)
+        self.assertIn("add_header Cache-Control $storage_cache_control;", body)
+        self.assertIn("error_page 403 404 500 = @storage_unavailable;", body)
+        self.assertIn("add_header Cache-Control no-store always;", text.split("location @storage_unavailable")[1])
+        self.assertIn("set $storage_exposed $upstream_http_access_control_expose_headers;", body)
+        self.assertIn("add_header Access-Control-Expose-Headers $storage_exposed always;", body)
         # A blob opened as a page runs sandboxed behind the redirect too.
-        self.assertIn("add_header Content-Security-Policy "
-                      "$upstream_http_content_security_policy always;", body)
+        self.assertIn("set $storage_policy $upstream_http_content_security_policy;", body)
+        self.assertIn("add_header Content-Security-Policy $storage_policy always;", body)
         # Ranges the app does not answer itself get the whole file, as upstream.
         self.assertIn("max_ranges 0;", body)
+
+    def test_active_mode_reads_files_only_in_the_file_server(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_CONTENT_DIR": "/content",
+                                "GATEWAY_ACTIVE_READINESS": "true", "GATEWAY_APIS_UPSTREAMS": "api:5210"})
+        table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
+        text = gateway.render(table, cfg, "/mime.types")
+        self.assertNotIn("alias /content/", text)
+        self.assertIn("server unix:/tmp/gateway/files.sock max_conns=", text)
+        files = gateway.render_files(cfg)
+        self.assertEqual(re.findall(r"\blisten [^;]+", files), ["listen unix:/tmp/gateway/files.sock"])
+        self.assertIn("alias /content/; sendfile on; etag off; max_ranges 0;", files)
 
     def test_report_evidence_cap_matches_the_route_limit(self):
         root = Path(__file__).parents[3] / "services/catalyst"
@@ -400,6 +481,83 @@ class ConfigurationTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(any(gateway.CAST_PRESENTATION_CAP in body
                                      for regex, body in regexes if regex.search(path)))
+
+    def test_item_videos_stream_to_the_node_under_its_body_bound(self):
+        root = Path(__file__).parents[3] / "services/catalyst"
+        source = (root / "builder/src/items/video.rs").read_text()
+        video = re.search(r"pub const DEFAULT_MAX_BYTES: u64 = ([^;]+);", source)[1].replace("_", "")
+        limit = re.search(r"pub const BODY_LIMIT: usize = ([^;]+);", source)[1]
+        places = (root / "builder/src/items/places.rs").read_text()
+        idle = re.search(r"pub const IDLE_TIMEOUT: Duration = Duration::from_secs\((\d+)\);", places)[1]
+        expr = limit.replace("DEFAULT_MAX_BYTES as usize", f"({video})")
+        self.assertRegex(expr, r"^[\d\s*+()]+$")
+        self.assertEqual(gateway.BUILDER_VIDEO_CAP, str(eval(expr)))
+        self.assertEqual(gateway.BUILDER_VIDEO_IDLE, f"{idle}s")
+        _, regexes = self.worlds_locations()
+        for path in ["/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/videos",
+                     "/builder-api/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/videos"]:
+            with self.subTest(path=path):
+                body = next(body for regex, body in regexes if regex.search(path))
+                self.assertIn("proxy_pass http://apis;", body)
+                self.assertIn(f"client_max_body_size {gateway.BUILDER_VIDEO_CAP};", body)
+                self.assertIn("proxy_request_buffering off;", body)
+                self.assertIn(f"client_body_timeout {gateway.BUILDER_VIDEO_IDLE};", body)
+                self.assertIn(f"proxy_send_timeout {gateway.BUILDER_VIDEO_IDLE};", body)
+                self.assertIn("limit_conn deploy_uploads", body)
+        for path in ["/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/files",
+                     "/x/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/videos",
+                     "/v1/items/a/b/videos"]:
+            with self.subTest(path=path):
+                self.assertFalse(any(gateway.BUILDER_VIDEO_CAP in body or "proxy_request_buffering" in body
+                                     for regex, body in regexes if regex.search(path)))
+
+    def test_builder_collection_saves_take_the_nodes_large_body(self):
+        root = Path(__file__).parents[3] / "services/catalyst"
+        source = (root / "builder/src/lib.rs").read_text()
+        expr = re.search(r"pub const LARGE_BODY_LIMIT: usize = ([^;]+);", source)[1]
+        self.assertRegex(expr, r"^[\d\s*]+$")
+        self.assertEqual(gateway.BUILDER_LARGE_BODY_CAP, f"{eval(expr) // (1024 * 1024)}m")
+        _, regexes = self.worlds_locations()
+        collection = "6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55"
+        for path in [f"/v1/collections/{collection}", f"/builder-api/v1/collections/{collection}/tos",
+                     f"/builder-api/v1/collections/{collection}/publish", f"/v1/collections/{collection}/publish/"]:
+            with self.subTest(path=path):
+                body = next(body for regex, body in regexes if regex.search(path))
+                self.assertIn("proxy_pass http://apis;", body)
+                self.assertIn(f"client_max_body_size {gateway.BUILDER_LARGE_BODY_CAP};", body)
+        for path in [f"/v1/collections/{collection}/items", f"/v1/collections/{collection}/curation",
+                     f"/x/v1/collections/{collection}", "/v1/collections"]:
+            with self.subTest(path=path):
+                self.assertFalse(any(f"client_max_body_size {gateway.BUILDER_LARGE_BODY_CAP};" in body
+                                     for regex, body in regexes if regex.search(path)))
+
+    def test_a_validators_verdict_reaches_the_node_under_the_body_it_accepts(self):
+        source = (Path(__file__).parents[3] / "services/catalyst/builder/src/handlers/validator.rs").read_text()
+        expr = re.search(r"pub const VERDICT_BODY: usize = ([^;]+);", source)[1]
+        self.assertRegex(expr, r"^[\d\s<]+$")
+        self.assertEqual(gateway.BUILDER_VERDICT_CAP, f"{eval(expr) // (1024 * 1024)}m")
+        _, regexes = self.worlds_locations()
+        collection = "6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55"
+        for path in [f"/v1/collections/{collection}/validation-result",
+                     f"/builder-api/v1/collections/{collection}/validation-result"]:
+            with self.subTest(path=path):
+                body = next(body for regex, body in regexes if regex.search(path))
+                self.assertIn("proxy_pass http://apis;", body)
+                self.assertIn(f"client_max_body_size {gateway.BUILDER_VERDICT_CAP};", body)
+        for path in [f"/v1/collections/{collection}", f"/x/v1/collections/{collection}/validation-result",
+                     f"/v1/collections/{collection}/validation-result/x"]:
+            with self.subTest(path=path):
+                self.assertFalse(any(f"client_max_body_size {gateway.BUILDER_VERDICT_CAP};" in body
+                                     for regex, body in regexes if regex.search(path)))
+
+    def test_item_files_are_capped_per_address_like_every_upload(self):
+        _, regexes = self.worlds_locations()
+        for path in ["/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/files",
+                     "/builder-api/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/files"]:
+            with self.subTest(path=path):
+                body = next(body for regex, body in regexes if regex.search(path))
+                self.assertIn("client_max_body_size 21m;", body)
+                self.assertIn("limit_conn deploy_uploads", body)
 
     def test_camera_reel_upload_cap_admits_the_multipart_limit(self):
         root = Path(__file__).parents[3] / "services/catalyst"
@@ -453,6 +611,27 @@ class ConfigurationTest(unittest.TestCase):
                 gateway.main()
         self.assertEqual(exit.exception.code, 2)
         run.assert_not_called()
+
+    def test_active_dispatch_refuses_a_shared_or_symlinked_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            table = root / "routes.json"
+            table.write_text(json.dumps(self.production_table()))
+            alias = root / "alias"
+            alias.symlink_to(root)
+            public = root / "public"
+            public.mkdir()
+            public.chmod(0o755)
+            argv = ["gateway.py", "--table", str(table), "--nginx", "nginx", "--mime", "/mime", "--check"]
+            env = {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_ACTIVE_READINESS": "true"}
+            with (mock.patch("sys.argv", argv), mock.patch.dict("os.environ", env, clear=True),
+                  mock.patch.object(gateway.subprocess, "run") as run, mock.patch("sys.stderr")):
+                for folder in (public, alias):
+                    with self.subTest(folder=folder), self.assertRaises(SystemExit):
+                        gateway.main(folder)
+                run.assert_not_called()
+                gateway.main(root)
+                run.assert_called_once()
 
     def worlds_locations(self):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})
@@ -652,12 +831,15 @@ class ConfigurationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Two locations have the name = /ui-gallery"):
             gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types")
 
-    def test_robots_txt_routes_to_sites(self):
+    def test_discovery_documents_route_to_sites(self):
         root = Path(__file__).parents[3]
         sites = sorted(path.name for path in (root / "apps/sites/src/routes/routes").iterdir())
         table = {"sites": sites, "internal": [], "aliases": [], "node": [], "deploy": []}
         config = gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types")
-        self.assertIn("location = /robots.txt {\nproxy_pass http://sites;", config)
+        for document in ("robots.txt", "llms.txt", "sitemap.xml", "sitemap-blog.xml", "sitemap-pages.xml",
+                         "sitemap-events.xml", "sitemap-places.xml", "whitepaper.pdf", "whitepaper2.pdf"):
+            with self.subTest(document=document):
+                self.assertIn("location = /" + document + " {\nproxy_pass http://sites;", config)
         self.assertNotIn("location = /robots[ {", config)
 
     def test_content_page_is_sites_only_on_the_apex_host(self):

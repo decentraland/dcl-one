@@ -186,6 +186,40 @@ pub(super) fn ephemeral_message(ephemeral: &str, expiration: &str) -> String {
     format!("Decentraland Login\nEphemeral address: {ephemeral}\nExpiration: {expiration}")
 }
 
+/// The header a relay read proves its requester with. The authorize page and
+/// its relay are Sites' (`apps/sites/src/data/lib/auth/native-request.ts`):
+/// the names and the two derivations below are the ones written there.
+pub(super) const RELAY_SECRET_HEADER: &str = "x-native-auth-secret";
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+/// What the authorize link carries of this process's relay secret: the relay
+/// keeps it and answers only a read that presents the secret itself.
+pub(super) fn relay_reader(secret: &str) -> String {
+    sha256_hex(secret)
+}
+
+/// The six digits the authorize page asks for before it signs. They depend
+/// on the whole request, so a code matches one request only. Every input is
+/// in the link, so the digits do not show the page which app made the
+/// request: they make the person read them off the app they started.
+pub(super) fn confirmation_code(
+    id: &str,
+    ephemeral: &str,
+    expiration: &str,
+    reader: &str,
+) -> String {
+    let digest = sha256_hex(&format!(
+        "Decentraland native sign-in code\n{id}\n{}\n{expiration}\n{reader}",
+        ephemeral.to_lowercase()
+    ));
+    let n = u32::from_str_radix(&digest[..8], 16).unwrap_or_default();
+    format!("{:06}", n % 1_000_000)
+}
+
 /// The address a relayed approval proves, or why it proves nothing. Nothing
 /// in the entry is trusted: the ephemeral and expiration must be the ones
 /// this process minted, and the signature must recover to the named signer.
@@ -307,9 +341,11 @@ pub(super) fn parse_holdings(lands: &Value, operated: &Value) -> Holdings {
         v.get("elements")
             .and_then(|e| e.as_array())
             .map(|arr| {
-                arr.iter()
-                    .filter(|e| e.get("category").and_then(|c| c.as_str()) == Some(cat))
-                    .count() as i64
+                crate::casts::len_i64(
+                    arr.iter()
+                        .filter(|e| e.get("category").and_then(|c| c.as_str()) == Some(cat))
+                        .count(),
+                )
             })
             .unwrap_or(0)
     };
@@ -1158,6 +1194,35 @@ mod tests {
             auth_bases(Some("  ")).map(|b| b.page),
             public.map(|b| b.page),
             "blank is unset"
+        );
+    }
+
+    /// The page derives the same digits from the link, and the relay the same
+    /// reader from the secret: these are the values Sites' own test pins.
+    #[test]
+    fn the_code_and_the_reader_match_the_authorize_page() {
+        let secret = "11".repeat(32);
+        let reader = relay_reader(&secret);
+        assert_eq!(
+            reader,
+            "3138bb9bc78df27c473ecfd1410f7bd45ebac1f59cf3ff9cfe4db77aab7aedd3"
+        );
+        let code = confirmation_code(
+            "0123456789abcdef0123456789abcdef",
+            "0x00000000000000000000000000000000000000AB",
+            "2027-01-01T00:00:00.000Z",
+            &reader,
+        );
+        assert_eq!(code, "007628");
+        assert_ne!(
+            code,
+            confirmation_code(
+                "0123456789abcdef0123456789abcdef",
+                "0x00000000000000000000000000000000000000ac",
+                "2027-01-01T00:00:00.000Z",
+                &reader,
+            ),
+            "another session key is another code"
         );
     }
 

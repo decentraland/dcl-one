@@ -34,6 +34,10 @@ message ProfileVersionAnnouncement {
 // Since the server doesn't simulate the scenes state, it trusts the values from the client
 message PlayerStateInput {
   PlayerState state = 1;
+  // When the sender sampled `state`: milliseconds of a monotonic clock, modulo 2^16.
+  // The clock may start anywhere. It must not be rebased or jump within a connection.
+  // Without this field, the server stamps the state with its arrival time.
+  optional uint32 sample_ms = 2;
 }
 
 // Client sends resync request if it has a gap in the known sequences and, thus, can't apply a delta.
@@ -98,6 +102,17 @@ message SceneListenerHandshakeRequest {
   repeated SceneListenerAoi aoi = 2;
   // Mirrors HandshakeRequest.protocol_features; a client that omits it decodes to 0 = baseline wire.
   uint32 protocol_features = 4;
+  reserved 3;
+  // The realm and parcels this listener may observe, signed by the authoritative key and bound to
+  // the address that signs auth_chain. dcl-one only: not in upstream decentraland/protocol yet.
+  SceneListenerGrant grant = 5;
+}
+
+// A scene-listener grant: the UTF-8 grant text and its EIP-191 personal_sign signature
+// (0x-prefixed, 65 bytes) by the authoritative key.
+message SceneListenerGrant {
+  string payload = 1;
+  string signature = 2;
 }
 
 // Scene-listener AoI reassignment: replaces the area of interest announced at connect, in
@@ -125,7 +140,22 @@ message ClientMessage {
     ApplicationJoin application_join = 12;
     ApplicationLeave application_leave = 13;
     ApplicationSend application_send = 14;
+    SceneContentRegistration scene_content = 15;
   }
+}
+
+// Names a file of a scene, a clip or a sound, that the sender's inputs refer to by `index`
+// (SceneAnimation). Sent reliably, once for each file on a connection.
+//
+// An index is used once: each registration takes the next one, from 1. The server holds the latest
+// 256 of a connection, so registering index N retires index N - 256; a sender that needs a retired
+// file registers it again under a new index. The server holds them until the connection ends,
+// whatever becomes of the sender's avatar. The server accepts 20 registrations a second from a
+// connection, 64 at once, and drops one over that.
+message SceneContentRegistration {
+  uint32 index = 1;
+  string scene_hash = 2;
+  string content_hash = 3;
 }
 
 message ApplicationJoin {

@@ -36,6 +36,13 @@ const API: Needs = Needs {
     ..Needs::NONE
 };
 
+/// The scenarios that look for their bots among the members Pulse publishes: the bots stand in a
+/// realm of their own, which no public route lists.
+const MEMBERS: Needs = Needs {
+    statistics_bus: true,
+    ..API
+};
+
 const MODERATION: Needs = Needs {
     moderator: true,
     ..API
@@ -46,9 +53,8 @@ const RESTART: Needs = Needs {
     ..API
 };
 
-/// The interval at which the connector sweeps for bans: the server's default unless the stack
-/// file says the stack runs with another (`limits.ban_sweep_interval_ms`).
-fn ban_sweep(ctx: &Ctx) -> Duration {
+/// Allow for recovery after a missed hint, including a stack override of the delay.
+fn ban_recovery(ctx: &Ctx) -> Duration {
     Duration::from_millis(ctx.stack().limits.ban_sweep_interval_ms)
 }
 
@@ -57,7 +63,7 @@ pub static CONNECT_FULL_STACK: Scenario = Scenario {
     tags: &["connections", "connect"],
     guards: &["the .NET connection-string fixture"],
     summary: "One wallet through archipelago and Pulse gets an island whose token is its own; two bots standing close share an island",
-    needs: API,
+    needs: MEMBERS,
     hostile: false,
     default_repeat: 1,
     run: |ctx| -> ScenarioFuture { Box::pin(connect_full_stack(ctx)) },
@@ -129,7 +135,7 @@ pub static SECOND_DEVICE_TAKEOVER: Scenario = Scenario {
     tags: &["connections", "session", "races"],
     guards: &["dcl-one #1205", "Pulse #34", "Pulse #54"],
     summary: "The same wallet on a second device, in three orders across archipelago and Pulse: Pulse ends the old device, the new one is welcomed and assigned, the wallet is one peer, and the old device's archipelago socket stays open and gets nothing more",
-    needs: API,
+    needs: MEMBERS,
     hostile: false,
     default_repeat: 6,
     run: |ctx| -> ScenarioFuture { Box::pin(second_device_takeover(ctx)) },
@@ -195,7 +201,7 @@ async fn second_device_takeover(ctx: Ctx) -> Result<()> {
             )
             .await?;
             let gap = ctx.offset_within(Duration::from_millis(400));
-            ctx.note("gap before the signature, ms", gap.as_millis() as u64);
+            ctx.note("gap before the signature, ms", crate::casts::millis(gap));
             let (pulse, finished) = tokio::join!(
                 pulse_up(&ctx, "new-pulse", &new_identity, &realm, here),
                 async {
@@ -277,7 +283,7 @@ pub static STALE_SOCKET_RECONNECT: Scenario = Scenario {
     tags: &["connections", "session", "faults"],
     guards: &["dcl-one #1205"],
     summary: "The archipelago socket goes silent without closing; the same device connects again and is welcomed and assigned although the server still holds the stale socket",
-    needs: API,
+    needs: MEMBERS,
     hostile: false,
     default_repeat: 1,
     run: |ctx| -> ScenarioFuture { Box::pin(stale_socket_reconnect(ctx)) },
@@ -323,9 +329,9 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
         .map_err(|reason| anyhow!("the new socket: {reason}"))?;
     pulse.expect_alive()?;
 
-    // what the statistics route says before the new socket has heartbeated is a measurement: the
+    // what the published members say before the new socket has heartbeated is a measurement: the
     // server closes the stale socket and may drop the wallet from the list with it
-    let before = crate::oracle::peers(api(&ctx)?).await?;
+    let before = statistics(&ctx)?.peers()?;
     ctx.note(
         "listed after the reconnect, before a heartbeat",
         crate::oracle::of_wallet(&before, &wallet).len(),
@@ -333,18 +339,16 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
     // once the new socket heartbeats, the wallet is one peer, and stays one
     again.heartbeat(here);
     expect_peer_count(&ctx, &wallet, 1).await?;
-    let api_url = api(&ctx)?.clone();
+    let statistics = statistics(&ctx)?;
     holds_for_async(
         &ctx,
-        "the statistics route lists the wallet once while its new socket is connected",
+        "the published members list the wallet once while its new socket is connected",
         Duration::from_secs(4),
         Duration::from_millis(500),
         || {
-            let (api_url, wallet) = (api_url.clone(), wallet.clone());
+            let (statistics, wallet) = (statistics.clone(), wallet.clone());
             async move {
-                let peers = crate::oracle::peers(&api_url)
-                    .await
-                    .map_err(|error| format!("{error:#}"))?;
+                let peers = statistics.peers().map_err(|error| format!("{error:#}"))?;
                 let held = crate::oracle::of_wallet(&peers, &wallet).len();
                 if held == 1 {
                     Ok(())
@@ -382,8 +386,8 @@ pub static ASSIGNMENT_ORDER: Scenario = Scenario {
     name: "assignment-order",
     tags: &["connections", "assignment", "races"],
     guards: &["dcl-one #837", "dcl-one #795", "dcl-one #782"],
-    summary: "Bots hop between two distant spots; each bot's assignments carry its own token and the last one matches the island the statistics route lists",
-    needs: API,
+    summary: "Bots hop between two distant spots; each bot's assignments carry its own token and the last one matches the island the published statistics list",
+    needs: MEMBERS,
     hostile: false,
     default_repeat: 2,
     run: |ctx| -> ScenarioFuture { Box::pin(assignment_order(ctx)) },
@@ -431,21 +435,21 @@ async fn assignment_order(ctx: Ctx) -> Result<()> {
 
     // all three stand at `home`: they end in one island, each bot's last assignment is that island
     // and agrees with the statistics route, and every token is the bot's own
-    let api = api(&ctx)?.clone();
+    let statistics = statistics(&ctx)?;
     expect_async(
         &ctx,
         "every bot's last assignment is the island the statistics route lists for it, and they agree",
         Duration::from_secs(30),
         Duration::from_millis(300),
         || {
-            let api = api.clone();
+            let statistics = statistics.clone();
             let lasts: Vec<_> = devices
                 .iter()
                 .map(|device| device.archipelago.assignments().last().map(|a| island_key(&a.island).to_owned()))
                 .collect();
             let wallets: Vec<String> = identities.iter().map(|identity| identity.address()).collect();
             async move {
-                let peers = crate::oracle::peers(&api).await.map_err(|error| format!("{error:#}"))?;
+                let peers = statistics.peers().map_err(|error| format!("{error:#}"))?;
                 let mut listed = Vec::new();
                 for (index, wallet) in wallets.iter().enumerate() {
                     let island = crate::oracle::of_wallet(&peers, wallet)
@@ -521,7 +525,7 @@ async fn mints_under_churn(ctx: Ctx) -> Result<()> {
         }
         let results = together(MINTS_AT_A_TIME, |index| {
             let gatekeeper = gatekeeper.clone();
-            let identity = ctx.identity(10 + index as u32);
+            let identity = ctx.identity(10 + crate::casts::index_u32(index));
             let scene_realm = scene_realm.clone();
             let scene_id = format!("e2e-scene-{}", index % 2);
             async move {
@@ -569,7 +573,7 @@ pub static BAN_EVICTION: Scenario = Scenario {
     name: "ban-eviction",
     tags: &["connections", "moderation", "slow"],
     guards: &["Pulse 01095db", "dcl-one #1184"],
-    summary: "Banning a connected wallet disconnects it from Pulse with Banned and from archipelago within the sweep interval; a reconnect is refused; the ban is always lifted",
+    summary: "Banning a connected wallet disconnects it from Pulse with Banned and from archipelago by the next recovery check; a reconnect is refused; the ban is always lifted",
     needs: MODERATION,
     hostile: true,
     default_repeat: 1,
@@ -621,14 +625,17 @@ async fn ban_checks(
         .expect_disconnect_with(
             ctx,
             DisconnectReason::Banned,
-            ban_sweep(ctx) + Duration::from_secs(15),
+            ban_recovery(ctx) + Duration::from_secs(15),
         )
         .await?;
-    ctx.note("Pulse eviction, ms", started.elapsed().as_millis() as u64);
+    ctx.note(
+        "Pulse eviction, ms",
+        crate::casts::millis(started.elapsed()),
+    );
     expect_or(
         ctx,
         "the archipelago socket is closed after the ban",
-        ban_sweep(ctx) + Duration::from_secs(15),
+        ban_recovery(ctx) + Duration::from_secs(15),
         || {
             let view = device.archipelago.view();
             if view.closed || view.kicked.is_some() {
@@ -641,7 +648,7 @@ async fn ban_checks(
     .await?;
     ctx.note(
         "archipelago eviction, ms",
-        started.elapsed().as_millis() as u64,
+        crate::casts::millis(started.elapsed()),
     );
 
     // a reconnect is refused on both services

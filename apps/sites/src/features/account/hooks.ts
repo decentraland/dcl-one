@@ -11,7 +11,7 @@ import {
 } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
-import { optOutOfCredits } from "@/data/lib/account/credits";
+import { joinCredits, optOutOfCredits } from "@/data/lib/account/credits";
 import {
   confirmEmail,
   putEmail,
@@ -107,12 +107,21 @@ export function useUpdateSubscription() {
  */
 export function useSetEmail() {
   const client = useQueryClient();
-  return useMutation({
-    mutationFn: ({ identity, email }: { identity: AuthIdentity; email: string }) =>
-      putEmail(identity, email),
+  const subscriptionReadCount = (signer: string) =>
+    client.getQueryState(accountKeys.subscription(signer))?.dataUpdateCount ?? 0;
+  const mutation = useMutation({
+    mutationFn: async ({ identity, email }: { identity: AuthIdentity; email: string }) => {
+      await putEmail(identity, email);
+      // Count reads from acceptance: a concurrent read before the PUT completed cannot confirm it.
+      return subscriptionReadCount(identity.signer);
+    },
     onSuccess: (_result, { identity }) =>
       client.invalidateQueries({ queryKey: accountKeys.subscription(identity.signer) }),
   });
+  return {
+    ...mutation,
+    awaitingRead: mutation.isSuccess && subscriptionReadCount(mutation.variables.identity.signer) === mutation.data,
+  };
 }
 
 export function useCreditsStatus(identity: AuthIdentity | null) {
@@ -128,6 +137,16 @@ export function useOptOutOfCredits() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({ identity }: { identity: AuthIdentity }) => optOutOfCredits(identity),
+    onSuccess: (_result, { identity }) =>
+      client.invalidateQueries({ queryKey: accountKeys.creditsStatus(identity.signer) }),
+  });
+}
+
+/** The POST answers only that it was taken, so the status is read again. */
+export function useJoinCredits() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ identity }: { identity: AuthIdentity }) => joinCredits(identity),
     onSuccess: (_result, { identity }) =>
       client.invalidateQueries({ queryKey: accountKeys.creditsStatus(identity.signer) }),
   });

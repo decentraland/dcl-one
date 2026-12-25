@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use crate::protocol::pulse::decentraland::common::Vector3;
 use crate::protocol::pulse::decentraland::pulse::{
-    EmoteStopReason, GlideState, PlayerAnimationFlags, PlayerState, TeleportRequest,
+    EmoteStopReason, GlideState, PlayerAnimationFlags, PlayerState, SceneAnimation, TeleportRequest,
 };
 use crate::pulse::interest::ParcelEncoder;
 use crate::pulse::messages::spec;
 use crate::pulse::realm_grids::RealmSpatialGrids;
+use crate::pulse::sender_clock::SenderClock;
 
 pub const NO_SEQ: u32 = u32::MAX;
 
@@ -15,11 +16,310 @@ pub const NO_SEQ: u32 = u32::MAX;
 pub struct EmoteState {
     pub emote_id: Option<Arc<str>>,
     pub start_seq: u32,
+    /// When the server took the start in. The emote's timer runs on this time.
     pub start_tick: u32,
+    /// When the emote started on the subject's own time. Observers are told this start.
+    pub start_sample_tick: u32,
     pub duration_ms: Option<u32>,
     pub mask: Option<i32>,
 
     pub stop_reason: Option<EmoteStopReason>,
+}
+
+/// A file of a scene, a clip or a sound, with the id the server names it by to observers
+/// (`SceneContentKey` in `pulse_server.proto`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SceneContent {
+    pub id: u32,
+    pub scene_hash: Arc<str>,
+    pub content_hash: Arc<str>,
+}
+
+/// The id of every scene file some peer's connection or snapshot still names. A file is held for
+/// as long as something names it, and an id is never given to another file.
+#[derive(Debug, Default)]
+pub struct SceneContentTable {
+    by_file: HashMap<(Arc<str>, Arc<str>), std::sync::Weak<SceneContent>>,
+    last_id: u32,
+    /// The size past which the files nothing names any more are dropped.
+    prune_at: usize,
+}
+
+impl SceneContentTable {
+    pub fn intern(&mut self, scene_hash: &str, content_hash: &str) -> Arc<SceneContent> {
+        let file: (Arc<str>, Arc<str>) = (Arc::from(scene_hash), Arc::from(content_hash));
+        if let Some(held) = self.by_file.get(&file).and_then(std::sync::Weak::upgrade) {
+            return held;
+        }
+        if self.by_file.len() >= self.prune_at {
+            self.by_file.retain(|_, held| held.strong_count() > 0);
+            self.prune_at = (self.by_file.len() * 2).max(1024);
+        }
+        // 0 is "no clip" on the wire.
+        self.last_id = self.last_id.wrapping_add(1).max(1);
+        let content = Arc::new(SceneContent {
+            id: self.last_id,
+            scene_hash: file.0.clone(),
+            content_hash: file.1.clone(),
+        });
+        self.by_file.insert(file, Arc::downgrade(&content));
+        content
+    }
+}
+
+/// The scene files one connection registered (`SceneContentRegistration` in
+/// `pulse_client.proto`), by the index its inputs name them with: the latest
+/// [`Self::CAPACITY`] indices, in rising order.
+#[derive(Debug, Clone, Default)]
+pub struct SceneContentRegistry {
+    entries: std::collections::VecDeque<(u32, Arc<SceneContent>)>,
+    /// The animation of an input that names a file by an index the connection has not registered
+    /// yet.
+    awaited: Option<AwaitedClip>,
+}
+
+/// When and where a subject made an animation change that the server took in only later, once the
+/// files it names were registered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChangeMoment {
+    pub server_tick: u32,
+    /// `server_tick` on the subject's own time.
+    pub sample_tick: u32,
+    pub parcel: i32,
+    pub position_x: u32,
+    pub position_y: u32,
+    pub position_z: u32,
+    pub velocity_x: u32,
+    pub velocity_y: u32,
+    pub velocity_z: u32,
+    pub rotation_y: u32,
+}
+
+impl ChangeMoment {
+    /// A snapshot's own tick and pose.
+    pub fn of_snapshot(snapshot: &PeerSnapshot) -> Self {
+        Self {
+            server_tick: snapshot.server_tick,
+            sample_tick: snapshot.sample_tick,
+            parcel: snapshot.parcel,
+            position_x: snapshot.position_x,
+            position_y: snapshot.position_y,
+            position_z: snapshot.position_z,
+            velocity_x: snapshot.velocity_x,
+            velocity_y: snapshot.velocity_y,
+            velocity_z: snapshot.velocity_z,
+            rotation_y: snapshot.rotation_y,
+        }
+    }
+
+    /// An input that arrived at `server_tick`, sampled at `sample_tick`.
+    pub fn of(server_tick: u32, sample_tick: u32, state: &PlayerState) -> Self {
+        Self {
+            server_tick,
+            sample_tick,
+            parcel: state.parcel_index,
+            position_x: state.position_x,
+            position_y: state.position_y,
+            position_z: state.position_z,
+            velocity_x: state.velocity_x,
+            velocity_y: state.velocity_y,
+            velocity_z: state.velocity_z,
+            rotation_y: state.rotation_y,
+        }
+    }
+}
+
+/// The animation of an input that named a file, its clip or a sound, by an index its connection
+/// had not registered: what the input asked to play, and when and where.
+#[derive(Debug, Clone)]
+struct AwaitedClip {
+    /// The highest of those indices: registrations come in rising order, so its registration is
+    /// the last the input waits for.
+    index: u32,
+    animation: SceneAnimation,
+    moment: ChangeMoment,
+}
+
+impl SceneContentRegistry {
+    pub const CAPACITY: u32 = 256;
+
+    /// Whether a registration may still bring `index`: it is above every index registered. The
+    /// registration goes reliably and the input that names it does not, so the input can come
+    /// first.
+    fn may_register(&self, index: u32) -> bool {
+        index > self.entries.back().map_or(0, |(last, _)| *last)
+    }
+
+    /// The highest index `animation` names, as its clip or a sound, that a registration may still
+    /// bring.
+    fn awaited_index(&self, animation: &SceneAnimation) -> Option<u32> {
+        let named = animation.clip.iter().chain(&animation.sounds).copied();
+        named.filter(|index| self.may_register(*index)).max()
+    }
+
+    /// Take in the animation of an input that arrived at `moment`. One that names a file by an
+    /// index a registration may still bring waits for the highest such index, with its seek and
+    /// sounds. The wait lasts while the inputs name the same clip, as the ones after it do,
+    /// without its seek and sounds. Any other input ends the wait: the sender plays something
+    /// else by now.
+    pub fn note_input(
+        &mut self,
+        animation: Option<&SceneAnimation>,
+        moment: impl FnOnce() -> ChangeMoment,
+    ) {
+        let Some(animation) = animation else {
+            self.awaited = None;
+            return;
+        };
+        if self.waits_through(animation) {
+            return;
+        }
+        self.awaited = self.awaited_index(animation).map(|index| AwaitedClip {
+            index,
+            animation: animation.clone(),
+            moment: moment(),
+        });
+    }
+
+    /// Whether an input that carries `animation` is one a wait lasts through: it names the clip
+    /// of the input that waits. It changes nothing of the animation either, or the clip would
+    /// play ahead of the sounds that input waits for, and they would follow at an earlier time.
+    fn waits_through(&self, animation: &SceneAnimation) -> bool {
+        self.awaited
+            .as_ref()
+            .is_some_and(|awaited| awaited.animation.clip == animation.clip)
+    }
+
+    /// End a wait: the subject teleported, and an input that waited was made at the place it
+    /// left. The inputs after it name the clip from the new place, and wait from there.
+    pub fn end_wait(&mut self) {
+        self.awaited = None;
+    }
+
+    /// The animation that waited for `index`, now registered, with when and where its input
+    /// asked for it.
+    pub fn take_awaited(&mut self, index: u32) -> Option<(SceneAnimation, ChangeMoment)> {
+        let awaited = self.awaited.take_if(|awaited| awaited.index == index)?;
+        Some((awaited.animation, awaited.moment))
+    }
+
+    /// Hold `content` under `index`, retiring the indices [`Self::CAPACITY`] or more below it.
+    /// `false` for an index that is 0 or not above every one registered before: an index names
+    /// one file for the whole connection.
+    pub fn register(&mut self, index: u32, content: Arc<SceneContent>) -> bool {
+        if index == 0 || self.entries.back().is_some_and(|(last, _)| index <= *last) {
+            return false;
+        }
+        self.entries.push_back((index, content));
+        // a lower index can no longer be registered
+        self.awaited.take_if(|awaited| awaited.index < index);
+        while self
+            .entries
+            .front()
+            .is_some_and(|(first, _)| index - first >= Self::CAPACITY)
+        {
+            self.entries.pop_front();
+        }
+        true
+    }
+
+    pub fn get(&self, index: u32) -> Option<&Arc<SceneContent>> {
+        let at = self
+            .entries
+            .binary_search_by_key(&index, |(held, _)| *held)
+            .ok()?;
+        Some(&self.entries[at].1)
+    }
+}
+
+/// The clip a scene plays on a subject, as the server holds it (`SceneAnimation` in
+/// `pulse_shared.proto`). The numbers are the sender's wire codes, relayed as sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneClip {
+    pub content: Arc<SceneContent>,
+    pub speed: u32,
+    pub transition_seconds: u32,
+    pub flags: u32,
+    pub tilt_pitch: u32,
+    pub tilt_roll: u32,
+}
+
+/// A subject's scene-driven animation: the clip it plays, if any, and the latest seek and set of
+/// sounds with how many of each the server has accepted. The counts outlive the clip, so an
+/// observer can tell a new seek or sound from one it has already been sent.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SceneAnimationState {
+    pub clip: Option<SceneClip>,
+    pub seek_count: u32,
+    pub playback_time: f32,
+    pub sound_count: u32,
+    pub sounds: Vec<Arc<SceneContent>>,
+}
+
+impl SceneAnimationState {
+    /// What the subject plays after an input that carries `input`: no clip when it carries none,
+    /// the held clip's file when it names an index `registered` does not hold (none if no clip is
+    /// held), and a seek or sounds only while a clip plays. An input that names a file, its clip
+    /// or a sound, by an index a registration may still bring changes nothing of the animation: it
+    /// is taken in when the last of those registrations arrives
+    /// ([`SceneContentRegistry::take_awaited`]). Nor do the inputs after it that name the same
+    /// clip. Returns `held` itself when nothing changes.
+    pub fn after_input(
+        held: &Arc<Self>,
+        input: Option<&SceneAnimation>,
+        registered: &SceneContentRegistry,
+    ) -> Arc<Self> {
+        if input.is_some_and(|input| {
+            registered.awaited_index(input).is_some() || registered.waits_through(input)
+        }) {
+            return held.clone();
+        }
+        let clip = input.and_then(|input| {
+            let content = input
+                .clip
+                .and_then(|index| registered.get(index))
+                .or_else(|| held.clip.as_ref().map(|clip| &clip.content))?
+                .clone();
+            Some(SceneClip {
+                content,
+                speed: input
+                    .speed
+                    .unwrap_or_else(|| spec::SCENE_ANIMATION_SPEED.encode(1.0)),
+                transition_seconds: input.transition_seconds.unwrap_or(0),
+                flags: input.flags.unwrap_or(0),
+                tilt_pitch: input
+                    .tilt_pitch
+                    .unwrap_or_else(|| spec::SCENE_ANIMATION_TILT.encode(0.0)),
+                tilt_roll: input
+                    .tilt_roll
+                    .unwrap_or_else(|| spec::SCENE_ANIMATION_TILT.encode(0.0)),
+            })
+        });
+        let mut next = Self {
+            clip,
+            ..(**held).clone()
+        };
+        if let (Some(input), Some(_)) = (input, &next.clip) {
+            if let Some(time) = input.playback_time {
+                next.seek_count = next.seek_count.wrapping_add(1);
+                next.playback_time = time;
+            }
+            let sounds: Vec<_> = input
+                .sounds
+                .iter()
+                .filter_map(|index| registered.get(*index).cloned())
+                .collect();
+            if !sounds.is_empty() {
+                next.sound_count = next.sound_count.wrapping_add(1);
+                next.sounds = sounds;
+            }
+        }
+        if next == **held {
+            held.clone()
+        } else {
+            Arc::new(next)
+        }
+    }
 }
 
 /// Canonical per-peer state. Quantized fields hold the client's raw wire codes,
@@ -28,7 +328,12 @@ pub struct EmoteState {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PeerSnapshot {
     pub seq: u32,
+    /// When the server took the state in. The server's own logic (emote timers, ordering) runs on
+    /// this time.
     pub server_tick: u32,
+    /// When the subject sampled this state, as the sender's [`SenderClock`] places it on the
+    /// server's clock. Observers are sent this time as the state's `server_tick`.
+    pub sample_tick: u32,
 
     pub parcel: i32,
     pub position_x: u32,
@@ -55,6 +360,11 @@ pub struct PeerSnapshot {
 
     pub emote: Option<EmoteState>,
 
+    pub scene_animation: Arc<SceneAnimationState>,
+    /// When and where the subject made the animation change this snapshot brings, when that is
+    /// not this snapshot's own tick and pose: the change waited for a registration.
+    pub animation_moment: Option<ChangeMoment>,
+
     pub realm: Option<Arc<str>>,
 
     pub last_teleport_seq: u32,
@@ -62,7 +372,11 @@ pub struct PeerSnapshot {
 
 impl PeerSnapshot {
     /// Exact wire-code comparison after validation. A teleport always needs its first input.
-    pub fn matches_player_state(&self, state: &PlayerState) -> bool {
+    pub fn matches_player_state(
+        &self,
+        state: &PlayerState,
+        registered: &SceneContentRegistry,
+    ) -> bool {
         let point = state.point_at_raw();
         !self.is_teleport
             && self.parcel == state.parcel_index
@@ -81,8 +395,16 @@ impl PeerSnapshot {
             && self.point_at_x == point.map(|p| p.0)
             && self.point_at_y == point.map(|p| p.1)
             && self.point_at_z == point.map(|p| p.2)
-            && self.animation_flags == state.state_flags as i32
+            && self.animation_flags == state.state_flags.cast_signed()
             && self.glide_state == state.glide_state
+            && Arc::ptr_eq(
+                &self.scene_animation,
+                &SceneAnimationState::after_input(
+                    &self.scene_animation,
+                    state.scene_animation.as_ref(),
+                    registered,
+                ),
+            )
     }
 
     pub fn is_emoting(&self) -> bool {
@@ -94,6 +416,8 @@ struct PeerRing {
     ring: Vec<PeerSnapshot>,
     last_seq: u32,
     active: bool,
+    scene_content: SceneContentRegistry,
+    clock: SenderClock,
 }
 
 pub struct SnapshotBoard {
@@ -110,6 +434,8 @@ impl SnapshotBoard {
                 ring: vec![PeerSnapshot::default(); ring_capacity],
                 last_seq: NO_SEQ,
                 active: false,
+                scene_content: SceneContentRegistry::default(),
+                clock: SenderClock::default(),
             });
         }
         Self {
@@ -121,13 +447,24 @@ impl SnapshotBoard {
 
     /// Returns what was actually written: the caller's snapshot with `emote`, `realm` and
     /// `last_teleport_seq` resolved by carry-forward, so the realm grid is fed the resolved realm
-    /// rather than the `None` a movement publish carries.
+    /// rather than the `None` a movement publish carries, and with its `sample_tick` placed on the
+    /// subject's clock. A teleport keeps the clock: it changes neither the sender's clock nor its
+    /// route, and later states are still placed after the teleport's.
     pub fn publish(&mut self, id: u32, snapshot: PeerSnapshot) -> PeerSnapshot {
         let index = id as usize;
-        let emote = snapshot
-            .emote
-            .clone()
-            .or_else(|| self.inherit_emote_state(index));
+        let sample_tick = self.sample_tick(id, snapshot.server_tick);
+        let emote = match snapshot.emote.clone() {
+            // The start goes as far before its arrival as this snapshot does. Later snapshots
+            // keep it, so every observer is told the same start.
+            Some(mut emote) if emote.start_seq == snapshot.seq => {
+                let placed_before = snapshot.server_tick.wrapping_sub(sample_tick);
+                let placed_before = placed_before.cast_signed().max(0).cast_unsigned();
+                emote.start_sample_tick = emote.start_tick.wrapping_sub(placed_before);
+                Some(emote)
+            }
+            Some(emote) => Some(emote),
+            None => self.inherit_emote_state(index),
+        };
         let realm = snapshot.realm.clone().or_else(|| self.inherit_realm(index));
         let last_teleport_seq = if snapshot.is_teleport {
             snapshot.seq
@@ -139,6 +476,7 @@ impl SnapshotBoard {
             emote,
             realm,
             last_teleport_seq,
+            sample_tick,
             ..snapshot
         };
 
@@ -183,6 +521,19 @@ impl SnapshotBoard {
         self.peers[id as usize].last_seq
     }
 
+    pub fn observe_sample(&mut self, id: u32, arrival: u32, sample_ms: Option<u32>) {
+        self.peers[id as usize].clock.observe(arrival, sample_ms);
+    }
+
+    /// Where a state taken in at `server_tick` lies on the subject's own time, after its latest
+    /// state.
+    pub fn sample_tick(&self, id: u32, server_tick: u32) -> u32 {
+        let p = &self.peers[id as usize];
+        let previous = (p.last_seq != NO_SEQ)
+            .then(|| p.ring[(p.last_seq as usize) % self.ring_capacity].sample_tick);
+        p.clock.place(server_tick, previous)
+    }
+
     pub fn try_read(&self, id: u32) -> Option<&PeerSnapshot> {
         let p = &self.peers[id as usize];
         if !p.active || p.last_seq == NO_SEQ {
@@ -217,12 +568,23 @@ impl SnapshotBoard {
         let p = &mut self.peers[id as usize];
         p.active = false;
         p.last_seq = NO_SEQ;
+        p.clock.reset();
         for slot in p.ring.iter_mut() {
             *slot = PeerSnapshot::default();
         }
         if let Ok(pos) = self.active_ids.binary_search(&id) {
             self.active_ids.remove(pos);
         }
+    }
+
+    /// The scene files the peer's connection registered. They outlive the avatar's state: a
+    /// suspended avatar keeps them, and the connection's end drops them.
+    pub fn scene_content(&self, id: u32) -> &SceneContentRegistry {
+        &self.peers[id as usize].scene_content
+    }
+
+    pub fn scene_content_mut(&mut self, id: u32) -> &mut SceneContentRegistry {
+        &mut self.peers[id as usize].scene_content
     }
 
     pub fn active_peers(&self) -> &[u32] {
@@ -292,10 +654,27 @@ impl PeerSnapshotPublisher<'_> {
             decode_local_position(state.position_x, state.position_y, state.position_z);
         let global_position = encoder.decode_to_global_position(state.parcel_index, local_position);
 
+        // An emote start keeps the clip the subject plays; only a movement input changes it.
+        let held_animation = board
+            .try_read(from)
+            .map(|prev| prev.scene_animation.clone())
+            .unwrap_or_default();
+        let scene_animation = if emote.is_some() {
+            held_animation
+        } else {
+            SceneAnimationState::after_input(
+                &held_animation,
+                state.scene_animation.as_ref(),
+                board.scene_content(from),
+            )
+        };
+
         let emote_state = emote.map(|e| EmoteState {
             emote_id: Some(e.emote_id.into()),
             start_seq: seq,
             start_tick: e.start_tick.unwrap_or(now),
+            // placed by `publish`
+            start_sample_tick: e.start_tick.unwrap_or(now),
             duration_ms: e.duration_ms,
             mask: e.mask,
             stop_reason: None,
@@ -306,6 +685,8 @@ impl PeerSnapshotPublisher<'_> {
         let snapshot = PeerSnapshot {
             seq,
             server_tick: now,
+            // placed by `publish`
+            sample_tick: now,
             parcel: state.parcel_index,
             position_x: state.position_x,
             position_y: state.position_y,
@@ -323,10 +704,12 @@ impl PeerSnapshotPublisher<'_> {
             point_at_x: point.map(|p| p.0),
             point_at_y: point.map(|p| p.1),
             point_at_z: point.map(|p| p.2),
-            animation_flags: state.state_flags as i32,
+            animation_flags: state.state_flags.cast_signed(),
             glide_state: state.glide_state,
             is_teleport: false,
             emote: emote_state,
+            scene_animation,
+            animation_moment: None,
             realm: realm.map(Arc::from),
             last_teleport_seq: 0,
         };
@@ -359,7 +742,10 @@ impl PeerSnapshotPublisher<'_> {
         let mut point_at_x = None;
         let mut point_at_y = None;
         let mut point_at_z = None;
+        let mut scene_animation = Arc::default();
+        board.scene_content_mut(from).end_wait();
         if let Some(prev) = board.try_read(from) {
+            scene_animation = prev.scene_animation.clone();
             rotation_y = prev.rotation_y;
             head_yaw = prev.head_yaw;
             head_pitch = prev.head_pitch;
@@ -371,6 +757,8 @@ impl PeerSnapshotPublisher<'_> {
         let snapshot = PeerSnapshot {
             seq,
             server_tick: now,
+            // placed by `publish`
+            sample_tick: now,
             parcel: parcel_index,
             position_x,
             position_y,
@@ -392,6 +780,8 @@ impl PeerSnapshotPublisher<'_> {
             glide_state: GlideState::PropClosed as i32,
             is_teleport: true,
             emote: None,
+            scene_animation,
+            animation_moment: None,
             realm: Some(Arc::from(realm.as_str())),
             last_teleport_seq: 0,
         };
@@ -727,6 +1117,7 @@ mod tests {
                     emote_id: Some("wave".into()),
                     start_seq: 0,
                     start_tick: 100,
+                    start_sample_tick: 100,
                     duration_ms: None,
                     mask: Some(5),
                     stop_reason: None,
@@ -760,6 +1151,7 @@ mod tests {
                     emote_id: None,
                     start_seq: 0,
                     start_tick: 100,
+                    start_sample_tick: 100,
                     duration_ms: None,
                     mask: None,
                     stop_reason: Some(EmoteStopReason::Cancelled),
@@ -818,6 +1210,31 @@ mod tests {
         assert_eq!(b.wallet_by_peer(2), None);
         b.remove(5);
         assert_eq!(b.peer_by_wallet("0xw"), None);
+    }
+
+    /// a file something still names keeps its id; one nothing names is forgotten, and comes back
+    /// under an id no file has had
+    #[test]
+    fn a_scene_file_keeps_its_id_while_named_and_no_id_is_given_twice() {
+        let mut table = SceneContentTable::default();
+        let walk = table.intern("scene", "walk");
+        assert_eq!(table.intern("scene", "walk").id, walk.id);
+        assert_ne!(table.intern("other", "walk").id, walk.id);
+
+        let mut ids = std::collections::HashSet::from([walk.id]);
+        for n in 0..3000 {
+            assert!(ids.insert(table.intern("scene", &format!("file-{n}")).id));
+        }
+        // the files nothing names were dropped along the way, the named one was not
+        assert!(table.by_file.len() < 3000);
+        assert_eq!(table.intern("scene", "walk").id, walk.id);
+
+        let first = walk.id;
+        drop(walk);
+        assert!(
+            ids.insert(table.intern("scene", "walk").id),
+            "not {first} again"
+        );
     }
 }
 

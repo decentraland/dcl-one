@@ -54,9 +54,13 @@ fn encode_scene_v1(scene: &SceneId) -> String {
     for ch in scene.as_str().chars() {
         if ch == '\u{212a}' {
             encoded.push('/');
-        } else if let Some(index) = SCENE_CONTRACTIONS_V1.iter().position(|&entry| entry == ch) {
+        } else if let Some((_, letter)) = SCENE_CONTRACTIONS_V1
+            .iter()
+            .zip('A'..)
+            .find(|&(&entry, _)| entry == ch)
+        {
             encoded.push(' ');
-            encoded.push((b'A' + index as u8) as char);
+            encoded.push(letter);
         } else {
             encoded.push(ch);
         }
@@ -146,13 +150,27 @@ pub fn private_voice_chat_room_name(call_id: &uuid::Uuid) -> String {
     format!("{PRIVATE_VOICE_CHAT_ROOM_PREFIX}{call_id}")
 }
 
+pub(crate) fn private_room(call_id: uuid::Uuid, generation: Option<uuid::Uuid>) -> String {
+    let name = private_voice_chat_room_name(&call_id);
+    match generation {
+        None => name,
+        Some(id) => format!("{name}:{id}"),
+    }
+}
+
 pub fn is_private_voice_chat_room(room_name: &str) -> bool {
     room_name.starts_with(PRIVATE_VOICE_CHAT_ROOM_PREFIX)
 }
 
 /// The call id a private room name carries, if it is one.
 pub fn private_call_id_from_room_name(room_name: &str) -> Option<uuid::Uuid> {
-    uuid::Uuid::parse_str(room_name.strip_prefix(PRIVATE_VOICE_CHAT_ROOM_PREFIX)?).ok()
+    let suffix = room_name.strip_prefix(PRIVATE_VOICE_CHAT_ROOM_PREFIX)?;
+    if let Some((call, generation)) = suffix.split_once(':') {
+        let id = uuid::Uuid::parse_str(call).ok()?;
+        let generation = uuid::Uuid::parse_str(generation).ok()?;
+        return (private_room(id, Some(generation)) == room_name).then_some(id);
+    }
+    uuid::Uuid::parse_str(suffix).ok()
 }
 
 pub fn is_community_voice_chat_room(room_name: &str) -> bool {
@@ -163,9 +181,28 @@ pub fn community_voice_chat_room_name(community: &CommunityId) -> String {
     format!("{COMMUNITY_VOICE_CHAT_ROOM_PREFIX}{}", community.as_uuid())
 }
 
+pub(crate) fn community_room(community: CommunityId, generation: Option<uuid::Uuid>) -> String {
+    let name = community_voice_chat_room_name(&community);
+    match generation {
+        None => name,
+        Some(id) => format!("{name}:{id}"),
+    }
+}
+
 /// The community id carried by its room name.
 pub fn community_id_from_room_name(room_name: &str) -> Option<CommunityId> {
-    CommunityId::parse(room_name.strip_prefix(COMMUNITY_VOICE_CHAT_ROOM_PREFIX)?).ok()
+    community_room_parts(room_name).map(|(id, _)| id)
+}
+
+pub(crate) fn community_room_parts(room_name: &str) -> Option<(CommunityId, Option<uuid::Uuid>)> {
+    let suffix = room_name.strip_prefix(COMMUNITY_VOICE_CHAT_ROOM_PREFIX)?;
+    if let Some((community, generation)) = suffix.split_once(':') {
+        let id = CommunityId::parse(community).ok()?;
+        let generation = uuid::Uuid::parse_str(generation).ok()?;
+        return (community_room(id, Some(generation)) == room_name)
+            .then_some((id, Some(generation)));
+    }
+    CommunityId::parse(suffix).ok().map(|id| (id, None))
 }
 
 /// The room a Pulse cluster is published as; no other room shape here starts
@@ -307,6 +344,8 @@ impl ActiveDeployment {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
+    #[error("the World avatar realm catalogue is unavailable")]
+    AvatarCatalogueUnavailable,
     #[error("unknown or ambiguous canonical room {0}")]
     UnresolvedRoom(String),
     #[error("Scene \"{scene}\" not found in world \"{world}\".")]

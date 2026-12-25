@@ -25,6 +25,7 @@ use crate::gatekeeper::auth::{
     verify_signed_fetch,
 };
 use crate::gatekeeper::errors::{ApiError, conflict, not_found_labeled, unauthorized};
+use crate::gatekeeper::room_metadata::{self, AdminRole};
 use crate::gatekeeper::streaming::cast::{Keys, recheck_keys};
 use crate::gatekeeper::{CommsState, SharedState};
 use crate::shared::signed_fetch::SignedPath;
@@ -222,10 +223,63 @@ pub async fn add_admin(
     }
     state
         .moderation
-        .add_admin(place.admin_key(), &admin, &sf.signer)
+        .add_admin(
+            place.admin_key(),
+            &admin,
+            &sf.signer,
+            context.lobby.as_deref(),
+        )
         .await?;
     scene::add_admin(&state, &context.rooms, &admin).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The presenter role that ends with `admin`'s grant: none when they manage the
+/// scene without it, by the rule that promotes a manager who joins.
+async fn role_of_grant<'a>(
+    state: &'a CommsState,
+    context: &'a Context<'a>,
+    admin: &Address,
+) -> Result<Option<AdminRole<'a>>, ApiError> {
+    let room = context.room.as_str();
+    let mut role = AdminRole {
+        room,
+        lapsed: Vec::new(),
+    };
+    let Some(granters) = room_metadata::presenter_granters(&state.pool, room, admin).await? else {
+        return Ok(Some(role));
+    };
+    let ungranted = PlaceLookup::resolved(
+        state,
+        context.place.place_id(),
+        context.footprint.clone(),
+        scene::NO_ADMINS,
+    );
+    if manages(state, &ungranted, admin).await? {
+        return Ok(None);
+    }
+    for granter in granters {
+        if manages(state, &context.place, &granter).await? {
+            break;
+        }
+        role.lapsed.push(granter);
+    }
+    Ok(Some(role))
+}
+
+/// A scene's manager or not; an authority that cannot be read is an error.
+async fn manages(
+    state: &CommsState,
+    place: &PlaceLookup<'_>,
+    wallet: &Address,
+) -> Result<bool, ApiError> {
+    match scene::strict_scene_manager_decision(state, place, wallet).await {
+        crate::PermissionDecision::Allowed => Ok(true),
+        crate::PermissionDecision::Refused(
+            crate::AuthorityNotEstablished::RefusedLacksAuthority { .. },
+        ) => Ok(false),
+        crate::PermissionDecision::Refused(why) => Err(why.into()),
+    }
 }
 
 /// DELETE /scene-admin JSON {admin}; legacy query targets remain bound to
@@ -265,9 +319,15 @@ pub async fn remove_admin(
             }
             why => why.into(),
         })?;
+    let role = role_of_grant(&state, &context, &admin).await?;
     state
         .moderation
-        .remove_admin(place.admin_key(), &admin)
+        .remove_admin(
+            place.admin_key(),
+            &admin,
+            context.lobby.as_deref(),
+            role.as_ref(),
+        )
         .await?;
     // The key the removed admin generated, or reached through this grant.
     for room in &context.rooms {
@@ -462,6 +522,7 @@ pub async fn ban_user(
             &sf.signer,
             &rooms,
             &context.place_title,
+            context.lobby.as_deref(),
         )
         .await?;
     scene::kick(&state, &rooms, &target).await;
@@ -496,7 +557,12 @@ pub async fn unban_user(
     let target = target_address(&state, &input, "banned_address", Some("banned_name")).await?;
     state
         .moderation
-        .scene_unban(context.ban_key.as_str(), &target, &context.place_title)
+        .scene_unban(
+            context.ban_key.as_str(),
+            &target,
+            &context.place_title,
+            context.lobby.as_deref(),
+        )
         .await?;
     // Admission and retry cancellation commit even while LiveKit is unavailable.
     // Inventory and derived room metadata are repaired by maintenance if this

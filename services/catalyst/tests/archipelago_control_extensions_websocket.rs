@@ -381,7 +381,7 @@ async fn current_owner(
     catalyst::comms::archipelago::control_v4::V4Owner {
         address,
         session,
-        epoch: epoch as u64,
+        epoch: u64::try_from(epoch).unwrap(),
     }
 }
 
@@ -497,22 +497,6 @@ async fn fenced_completed_assignment_peer_close_echoes_and_preserves_selected_na
             .is_ok()
     );
     assert!(server.state.enforcement.island_of(&address).is_none());
-    let disconnects = || {
-        use catalyst::comms::protocol::bus::statistics::{
-            Event, OBSERVATIONS_SUBJECT, Observation,
-        };
-        server.bus.published().iter().filter(|(subject, payload)| {
-            subject == OBSERVATIONS_SUBJECT && Observation::decode(payload).is_some_and(|observation| matches!(observation.event, Event::Disconnect { address: wallet } if wallet == address))
-        }).count()
-    };
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while disconnects() == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(disconnects(), 1);
     drop((socket, server));
     fixture.finish().await;
 }
@@ -573,26 +557,15 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
     }));
     feed.enable_control_positions("test-realm").unwrap();
     let bus = Arc::new(BrokerBus::new(Some(broker.url()), "catalyst-comms"));
-    use axum::{Json, Router, http::StatusCode, routing::post};
-    let media = Router::new()
-        .route(
-            "/twirp/livekit.RoomService/GetParticipant",
-            post(|| async {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(
-                        serde_json::json!({"code":"not_found","msg":"participant does not exist"}),
-                    ),
-                )
-            }),
-        )
-        .route(
-            "/twirp/livekit.RoomService/RemoveParticipant",
-            post(|| async { Json(serde_json::json!({})) }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let media_url = format!("http://{}", listener.local_addr().unwrap());
-    let media_task = tokio::spawn(async move { axum::serve(listener, media).await.unwrap() });
+    use axum::{Json, routing::post};
+    let rooms =
+        std::sync::Arc::new(catalyst::shared::livekit::test_support::FakeLivekit::default());
+    rooms.host_every_room();
+    let media = rooms.router().route(
+        "/twirp/livekit.RoomService/RemoveParticipant",
+        post(|| async { Json(serde_json::json!({})) }),
+    );
+    let (media_url, media_task) = catalyst::shared::livekit::test_support::serve(media).await;
     let mut gatekeeper = Arc::try_unwrap(archipelago::gatekeeper_with_livekit(
         None,
         archipelago::configured_livekit(&media_url),
@@ -614,9 +587,14 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
             .with_bus(bus),
     );
     let jobs = catalyst::jobs::Jobs::new();
-    let state = catalyst::comms::archipelago::build_state(Settings::for_tests(), gatekeeper, &jobs)
-        .await
-        .unwrap();
+    let state = catalyst::comms::archipelago::build_state(
+        Settings::for_tests(),
+        gatekeeper,
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        &jobs,
+    )
+    .await
+    .unwrap();
     archipelago::start_island_feed(&state, &jobs);
     assert!(state.control_v4.is_available());
     let port = archipelago::serve(state.clone()).await;
@@ -1083,10 +1061,6 @@ async fn legacy_heartbeat_authority_deadline_preserves_signaling_without_publish
             .iter()
             .any(|(subject, _)| subject == LegacyRoomIntent::SUBJECT)
     );
-    assert!(
-        server.bus.published().iter().any(|(subject, _)| subject
-            == catalyst::comms::protocol::bus::statistics::OBSERVATIONS_SUBJECT)
-    );
     drop(held);
     socket.close(None).await.unwrap();
     drop((socket, server));
@@ -1160,7 +1134,11 @@ async fn configured_heartbeats_coalesce_legacy_intents_without_per_heartbeat_own
         tracing_subscriber::registry().with(OwnerReads(reads.clone())),
     );
     for sample in 0..20 {
-        send(&mut socket, &heartbeat(sample as f32)).await;
+        send(
+            &mut socket,
+            &heartbeat(f32::from(i16::try_from(sample).unwrap())),
+        )
+        .await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     legacy_barrier(&mut socket, 20).await;

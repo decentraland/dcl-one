@@ -43,13 +43,21 @@ from here ([SDK ADR](2026-10-26-sdk-in-dcl-one.md), follow-up 1).
   environment, which only `main` and `auth-server` may deploy to (a repository setting), and each
   package's trusted publisher requires it. The environment is the gate, not the filename. A branch
   the environment admits can publish any dist-tag by editing its copy of the workflow, so
-  `auth-server` is a protected branch that takes pull requests only.
+  `auth-server` is a protected branch that takes pull requests only. `@dcl/protocol`
+  publishes through the same environment, so it relies on that protection too.
 - PR previews cannot pass that gate: a pull request's run is not a run of those branches, and npm rejects
   trusted publishing from `pull_request_target`, which GitHub also blocks by default in public
   repositories. So previews publish from the pull request's own run to separate packages,
   `@dcl-regenesislabs/*`, whose trusted publishers name `sdk.yml` and no environment. Any branch
   of this repository can publish anything to those names; nothing should depend on them beyond
   trying a pull request. A fork's pull request is skipped.
+- One exception: the Explorer's bridge scene builds with a preview, because it sets
+  `PostProcessing`, which no release of the SDK exports
+  ([SDK ADR](2026-10-26-sdk-in-dcl-one.md)). Its `package.json` names one exact preview version
+  and its lockfile holds each package's integrity hash, so a later publish to those names cannot
+  change what the scene installs; npm does not let a published version be replaced. Moving the
+  pin to another preview is a reviewed change to that scene. The exception ends when the scene
+  builds from a release of the SDK (SDK ADR, follow-up 3).
 - SDK and Explorer compatibility is by commit, not by a shared protocol version: a scene built
   with `@dcl/sdk` from a commit assumes the components `library/protocol` had there.
 - The Explorer workflows keep their tag prefixes; moving them to `--latest=false` and the image
@@ -57,9 +65,9 @@ from here ([SDK ADR](2026-10-26-sdk-in-dcl-one.md), follow-up 1).
 
 ## Follow-ups
 
-1. A protocol release workflow publishing `@dcl/protocol` from `library/protocol` under
-   `protocol-v<version>`, for the consumers outside this repository (Godot and Unity take the
-   proto files, TypeScript services take `out-ts`); it needs a version scheme and the package made
-   public.
+1. A versioned protocol release from `.github/workflows/protocol-release.yml`, which publishes
+   `@dcl/protocol@next` from `library/protocol` today, under `protocol-v<version>`, for the
+   consumers outside this repository (Godot and Unity take the proto files, TypeScript services
+   take `out-ts`); it needs a version scheme.
 2. A release-everything dispatcher that starts each scope's release run and creates the one
    release that claims "Latest", listing the scope versions it shipped.

@@ -32,8 +32,8 @@ export interface LoginDriver {
   loginGuest(): Promise<void>
   /** Create a guest account that persists across visits (a thirdweb guest wallet) and sign in
    *  with it, replacing any earlier guest. Absent where there is no engine to take the identity;
-   *  `loginGuest` stays the throwaway guest (?guest=1, scene previews). */
-  loginPersistentGuest?(pick?: NewAccountPick): Promise<void>
+   *  `loginGuest` stays the throwaway guest (?guest=1, scene previews). Returns the accepted address when known. */
+  loginPersistentGuest?(pick?: NewAccountPick): Promise<string | void>
   /** Email sign-in, in three steps so a wrong code is told before the lobby: send the code to
    *  `email`; check it, which makes the account's identity where its key is kept (the web shell, or
    *  this page on native) and fails with an EmailLoginError code (features/auth/thirdweb.ts) for a
@@ -57,12 +57,13 @@ export interface LoginDriver {
   loginWithIdentity(identity: AuthIdentity, defaultOnError?: boolean, guest?: boolean, pick?: NewAccountPick): Promise<void>
   /** Reuse the existing login (the "Jump in" button). Each backend logs in the way it
    *  supports: console `/login_identity` for the engine, `loginPrevious` over the bridge.
-   *  `defaultOnError` as for loginWithIdentity. */
-  jumpIn(defaultOnError?: boolean): Promise<void>
+   *  Returns the accepted address when known. `defaultOnError` as for loginWithIdentity. */
+  jumpIn(defaultOnError?: boolean): Promise<string | void>
   /** Fresh sign-in through the engine's remote-wallet flow (SystemApi.loginNew): the engine
    *  opens the auth site in the user's external browser and streams back a verification code
    *  as a 'loginCode' message; resolves when the user approves there. Only the bridge backends
-   *  implement it — its absence means fresh sign-in is a same-origin auth redirect (web). */
+   *  implement it — its absence means fresh sign-in is the web shell's: a same-origin auth
+   *  redirect, or its own wallet sign-in where the origin has no auth site. */
   loginNew?(): Promise<void>
   /** Post a message to the scene (e.g. sendChat). */
   send(msg: PageToScene): void
@@ -86,8 +87,16 @@ export interface LoginDriver {
    *  the login footer bar. Optional — the mock has no engine to download. */
   loadProgress?(): number
   loadStep?(): string | null
+  /** How many times the engine loader has reported, the boot's sign of life. Optional — as above. */
+  loadReports?(): number
   /** Last Rust panic text captured from the engine, or null. Optional — the mock has no engine. */
   enginePanic?(): { message: string } | null
+  /** A start-up failure the page saw (its boot module not loading, or its initialisation, GPU set-up
+   *  or launched run failing to start), or null. Optional — the mock has no engine. */
+  bootFailure?(): string | null
+  /** Whether the launched engine drew its first frame. Optional — a driver without it, or that
+   *  answers undefined, is watched for a panic after its launch but not for a first frame. */
+  engineFirstFrame?(): boolean | undefined
   /** Clear the stashed panic once consumed, so a later read can't surface a stale one. Optional — mock. */
   clearEnginePanic?(): void
   /** Re-arm the engine crash watchdog after the host dismisses a runtime crash (resets its `shown`

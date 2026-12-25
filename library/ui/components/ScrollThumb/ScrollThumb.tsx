@@ -1,6 +1,8 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import styles from './ScrollThumb.module.css'
 
+export const webScrollbarClassName = styles.nativeWeb
+
 const MIN_THUMB = 40
 
 export type ScrollThumbProps = {
@@ -11,15 +13,20 @@ export type ScrollThumbProps = {
   /** Down the scroller's side (`y`) or along its bottom (`x`). */
   axis?: 'x' | 'y'
   /**
-   * `outline` is a translucent pill with a white rim. `dark` fills the pill, for a scroller over a
-   * light or busy surface. `solid` is a white pill with no rim.
+   * `outline` is a translucent pill with a white rim. `dark` uses the dark Figma scrollbar (see `size`).
+   * `solid` is a white pill with no rim. `web` uses the 6px translucent web scrollbar.
    */
-  tone?: 'outline' | 'dark' | 'solid'
+  tone?: 'outline' | 'dark' | 'solid' | 'web'
+  /**
+   * The `dark` tone's width, Figma's Scrollbar sizes: `lg` 16px (the default), `md` 12px or `sm` 10px, the one a
+   * white dropdown panel carries. The other tones have one.
+   */
+  size?: 'sm' | 'md' | 'lg'
   className?: string
 }
 
 /**
- * A 14px pill drawn beside a scroller whose own scrollbar is hidden. It follows the scroller by
+ * A pill drawn beside a scroller whose own scrollbar is hidden. It follows the scroller by
  * writing its own style on scroll and resize, with no React render, and hides while everything
  * fits. A drag of the pill scrolls, and a press on the track beside it brings the pill under the
  * pointer first. It is hidden from assistive technology: the scroller stays keyboard scrollable.
@@ -30,6 +37,7 @@ export function ScrollThumb({
   length,
   axis = 'y',
   tone = 'outline',
+  size = 'lg',
   className
 }: ScrollThumbProps) {
   const track = useRef<HTMLSpanElement>(null)
@@ -136,6 +144,7 @@ export function ScrollThumb({
         .join(' ')}
       data-axis={axis}
       data-tone={tone}
+      data-size={tone === 'dark' && size !== 'lg' ? size : undefined}
       aria-hidden="true"
     >
       <span ref={thumb} className={styles.thumb} />

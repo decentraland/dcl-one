@@ -5,12 +5,16 @@
 //                 (slots past FREE_SLOTS carry names the player owns now)
 //                 (a guest's saves last until the scene restarts)
 //                 a save only fills an empty slot
-//                 with no name owned, deleting an extra slot clears every extra slot
-//                 a refused one → outfitSaveFailed to the page
+//                 without a NAME, deleting one of several extra outfits keeps them all
+//                 until the player confirms deleting the whole second row
+//                 a refused single delete → outfits with needsRowConfirmation
+//                 a failed read or deploy → outfitSaveFailed to the page
 //   busy → outfitBusy to the page around every save, delete, preview and equip, whatever its outcome;
 //          a preview's and an equip's lasts until the Backpack's avatar has loaded the outfit
-//   pictures → localStorage, per account and slot: a cache, never deployed, a missing one taken once
-//              the outfit is on the avatar
+//   pictures → localStorage, per account and slot: kept on this device, never deployed. A missing
+//              one (another device's outfit, another explorer's) is taken off screen while the
+//              Saved Outfits are shown (showOutfits), or once the outfit is on the avatar. Outfits
+//              are shown at once; pictures the storage was not open for follow when it opens
 //   preview → the Backpack's look, as an equip, until restoreOutfitPreview puts back the look from
 //             before the first preview (the page: leaving Saved Outfits, closing the Backpack);
 //             revertAvatar (the page, Revert) forgets that look with the draft it drops
@@ -21,15 +25,18 @@ import { BevyApi } from '../bevy-api'
 import { catalystBase, getJson, HttpError } from '../http'
 import { readOwnedNames } from './profile'
 import { sendEquipped } from './wearables'
+import { itemUrn } from './urns'
 import { currentLook, editLook } from './avatarDraft'
-import { captureAvatarThumbnail, lookShown } from './avatarPreview'
+import { captureAvatarThumbnail, lookShown, renderOutfitPicture, waitFrames } from './avatarPreview'
 import { identity } from '../identity'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import type { OutfitColor, OutfitData, OutfitsData } from '@explorer-core/engine/generated'
 import type { Ctx } from '../bridge'
-import type { Outfit, OutfitsMetadata, RGBColor } from '@explorer-core/engine/protocol'
+import { FREE_SLOTS, planOutfitDeletion } from '@explorer-core/engine/outfitDeletion'
+import type { Outfit, OutfitsMessage, OutfitsMetadata, RGBColor } from '@explorer-core/engine/protocol'
 
-// The engine gives system scenes a persistent localStorage, keyed by the scene hash: a deploy empties it.
+// The engine gives this scene a persistent localStorage per player, kept across builds. On the web
+// it opens after sign-in, started by the first read, and every read throws until it has.
 declare const localStorage: {
   getItem: (key: string) => string | null
   setItem: (key: string, value: string) => void
@@ -38,8 +45,6 @@ declare const localStorage: {
 
 const EMPTY: OutfitsMetadata = { outfits: [], namesForExtraSlots: [] }
 const GREY: OutfitColor = { r: 0.5, g: 0.5, b: 0.5, a: 1 }
-// The catalyst takes slots 5 to 9 only with a name the deployer owns.
-const FREE_SLOTS = 5
 // Each listed name is an ownership check at the catalyst.
 const MAX_NAMES = 5
 
@@ -50,17 +55,19 @@ const MAX_THUMBNAIL_LENGTH = 1024 * 1024
 // The catalyst's lambdas lag a deploy, so this session's last known outfits win over a fresh read.
 const known = new Map<string, OutfitsMetadata>()
 
-// One picture per slot, so a save rewrites one image.
+// One picture per slot, so a save rewrites one image. It is kept with the outfit it shows: another
+// device or explorer can refill the slot, and then the picture counts as missing.
 const thumbKey = (address: string, slot: number): string => `outfit-thumb:${address.toLowerCase()}:${slot}`
+type StoredThumbnail = { outfit: string; picture: string }
 
-function isThumbnail(value: string | null): value is string {
-  return value != null && value.startsWith(THUMBNAIL_PREFIX) && value.length <= MAX_THUMBNAIL_LENGTH
+function isThumbnail(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith(THUMBNAIL_PREFIX) && value.length <= MAX_THUMBNAIL_LENGTH
 }
 
-function thumbnailOf(address: string, slot: number): string | null {
+function thumbnailOf(address: string, slot: number, outfit: Outfit): string | null {
   try {
-    const value = localStorage.getItem(thumbKey(address, slot))
-    return isThumbnail(value) ? value : null
+    const stored = JSON.parse(localStorage.getItem(thumbKey(address, slot)) ?? 'null') as Partial<StoredThumbnail> | null
+    return stored?.outfit === outfitPrint(outfit) && isThumbnail(stored.picture) ? stored.picture : null
   } catch {
     return null
   }
@@ -70,16 +77,40 @@ function withThumbnails(address: string, metadata: OutfitsMetadata): OutfitsMeta
   return {
     ...metadata,
     outfits: metadata.outfits.map((o) => {
-      const thumbnail = thumbnailOf(address, o.slot)
+      const thumbnail = thumbnailOf(address, o.slot, o.outfit)
       return thumbnail != null ? { ...o, thumbnail } : o
     })
   }
 }
 
-function writeThumbnail(address: string, slot: number, thumbnail: string | null): void {
+const STORAGE_WAIT_FRAMES = 300
+const STORAGE_PROBE_FRAMES = 10
+
+function storageOpen(): boolean {
   try {
-    if (isThumbnail(thumbnail)) localStorage.setItem(thumbKey(address, slot), thumbnail)
-    else localStorage.removeItem(thumbKey(address, slot))
+    localStorage.getItem(thumbKey('0x0', 0))
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function storageReady(): Promise<boolean> {
+  for (let waited = 0; ; waited += STORAGE_PROBE_FRAMES) {
+    if (storageOpen()) return true
+    if (waited >= STORAGE_WAIT_FRAMES) return false
+    await waitFrames(STORAGE_PROBE_FRAMES)
+  }
+}
+
+function writeThumbnail(address: string, slot: number, shown: { outfit: Outfit; thumbnail: string | null } | null): void {
+  try {
+    if (shown != null && isThumbnail(shown.thumbnail)) {
+      const stored: StoredThumbnail = { outfit: outfitPrint(shown.outfit), picture: shown.thumbnail }
+      localStorage.setItem(thumbKey(address, slot), JSON.stringify(stored))
+    } else {
+      localStorage.removeItem(thumbKey(address, slot))
+    }
   } catch (e) {
     console.error('[outfits] thumbnail write failed', e)
   }
@@ -128,10 +159,16 @@ async function namesFor(address: string, metadata: OutfitsMetadata): Promise<str
 
 // A guest's outfits stay in this session; anyone else's are deployed, and kept once the catalyst
 // takes them. A refused deploy leaves the catalyst, and so the session's copy, as it was.
-async function store(address: string, isGuest: boolean, next: OutfitsMetadata): Promise<OutfitsMetadata> {
+async function store(
+  address: string,
+  isGuest: boolean,
+  next: OutfitsMetadata,
+  current: () => boolean
+): Promise<OutfitsMetadata | null> {
   let kept = next
   if (!isGuest) {
     kept = { ...next, namesForExtraSlots: await namesFor(address, next) }
+    if (!current()) return null
     await BevyApi.deployOutfits(address, toDeploy(kept))
   }
   known.set(address.toLowerCase(), kept)
@@ -167,18 +204,14 @@ async function loadMetadata(address: string, isGuest: boolean): Promise<OutfitsM
   return metadata
 }
 
-// Same look, whatever the key order. Both sides are normalized: opaque colours, a forceRender list.
+// The outfit's look whatever the key order. Outfits are normalized: opaque colours, a forceRender list.
+function outfitPrint(o: Outfit): string {
+  const color = ({ r, g, b, a }: OutfitColor): number[] => [r, g, b, a]
+  return JSON.stringify([o.bodyShape, color(o.eyes.color), color(o.hair.color), color(o.skin.color), o.wearables, o.forceRender])
+}
+
 function sameOutfit(a: Outfit, b: Outfit): boolean {
-  const color = ({ r, g, b, a }: OutfitColor): string => `${r},${g},${b},${a}`
-  const list = (l: string[]): string => JSON.stringify(l)
-  return (
-    a.bodyShape === b.bodyShape &&
-    color(a.eyes.color) === color(b.eyes.color) &&
-    color(a.hair.color) === color(b.hair.color) &&
-    color(a.skin.color) === color(b.skin.color) &&
-    list(a.wearables) === list(b.wearables) &&
-    list(a.forceRender) === list(b.forceRender)
-  )
+  return outfitPrint(a) === outfitPrint(b)
 }
 
 // Capture the Backpack's CURRENT look into a deployable Outfit (colors default to grey if absent).
@@ -204,12 +237,44 @@ function forgetPreview(): void {
   beforePreview = null
   previews++
 }
-identity.onChange(forgetPreview)
+// Bumped when the Saved Outfits show or hide and on account changes: only the latest walk over the
+// missing pictures goes on.
+let picturing = 0
+// Counts account changes: pictures that turn up late for an earlier account are not shown.
+let accounts = 0
+identity.onChange(() => {
+  forgetPreview()
+  picturing++
+  accounts++
+})
+
+// A stored colour's alpha never reaches the look.
+function lookOf(outfit: Outfit): OutfitLook {
+  return {
+    bodyShape: outfit.bodyShape,
+    eyes: rgb(outfit.eyes.color),
+    hair: rgb(outfit.hair.color),
+    skin: rgb(outfit.skin.color),
+    wearables: outfit.wearables,
+    forceRender: outfit.forceRender
+  }
+}
+
+// Outfits whose picture failed this session (a wearable that doesn't load) are not tried again.
+const unpicturable = new Set<string>()
 
 export function registerOutfits(ctx: Ctx): void {
   // Pictures of the account the outfits belong to, even if the player changed meanwhile.
-  const emit = async (address: string | null, metadata: OutfitsMetadata): Promise<void> => {
-    ctx.send({ kind: 'outfits', metadata: address != null ? withThumbnails(address, metadata) : metadata })
+  const emit = async (
+    address: string | null,
+    metadata: OutfitsMetadata,
+    result: Pick<OutfitsMessage, 'savedWearables' | 'needsRowConfirmation'> = {}
+  ): Promise<void> => {
+    ctx.send({
+      kind: 'outfits',
+      metadata: address != null ? withThumbnails(address, metadata) : metadata,
+      ...result
+    })
   }
 
   // Applies a change to the stored outfits. A failed read refuses it; a change the edit or the
@@ -217,21 +282,19 @@ export function registerOutfits(ctx: Ctx): void {
   const apply = async (
     me: { userId: string; isGuest: boolean },
     change: { slot: number; action: 'save' | 'delete' },
+    current: () => boolean,
     edit: (metadata: OutfitsMetadata) => OutfitsMetadata
   ): Promise<OutfitsMetadata | null> => {
-    let metadata: OutfitsMetadata
+    if (!current()) return null
+    let metadata: OutfitsMetadata | undefined
     try {
       metadata = await loadMetadata(me.userId, me.isGuest)
-    } catch (e) {
-      ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e) })
-      return null
-    }
-    try {
+      if (!current()) return null
       const next = edit(metadata)
-      return next === metadata ? metadata : await store(me.userId, me.isGuest, next)
+      return next === metadata ? metadata : await store(me.userId, me.isGuest, next, current)
     } catch (e) {
-      await emit(me.userId, metadata)
-      ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e) })
+      if (metadata != null && current()) await emit(me.userId, metadata)
+      if (current()) ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e) })
       return null
     }
   }
@@ -257,7 +320,49 @@ export function registerOutfits(ctx: Ctx): void {
       console.error('[outfits] read failed', e)
       return EMPTY
     })
+    const open = storageOpen()
     await emit(me.userId, metadata)
+    if (open) return
+    // The page asks once: the pictures follow when the storage opens, if it does. A save or delete
+    // meanwhile has shown its own.
+    const account = accounts
+    if (!(await storageReady()) || account !== accounts) return
+    await serially(async () => {
+      const now = await loadMetadata(me.userId, me.isGuest).catch(() => null)
+      if (now == null || account !== accounts) return
+      if (!now.outfits.some((o) => thumbnailOf(me.userId, o.slot, o.outfit) != null)) return
+      await emit(me.userId, now)
+    })
+  })
+
+  ctx.on('showOutfits', async (msg) => {
+    const walk = ++picturing
+    if (!msg.shown) return
+    const current = (): boolean => walk === picturing
+    const me = getPlayer()
+    if (me == null || !(await storageReady()) || !current()) return
+    const metadata = await loadMetadata(me.userId, me.isGuest).catch(() => null)
+    for (const { slot, outfit } of metadata?.outfits ?? []) {
+      if (!current()) return
+      if (thumbnailOf(me.userId, slot, outfit) != null) continue
+      const key = `${me.userId.toLowerCase()}:${slot}:${outfitPrint(outfit)}`
+      if (unpicturable.has(key)) continue
+      const thumbnail = await renderOutfitPicture(lookOf(outfit))
+      if (thumbnail == null) {
+        unpicturable.add(key)
+        continue
+      }
+      if (!current()) return
+      await serially(async () => {
+        // A save or delete may have changed the slot meanwhile.
+        const now = await loadMetadata(me.userId, me.isGuest).catch(() => null)
+        const held = now?.outfits.find((o) => o.slot === slot)
+        if (now == null || held == null || !sameOutfit(held.outfit, outfit)) return
+        if (thumbnailOf(me.userId, slot, outfit) != null) return
+        writeThumbnail(me.userId, slot, { outfit, thumbnail })
+        await emit(me.userId, now)
+      })
+    }
   })
 
   // Save the current look into the empty `slot`, then re-emit. The page offers only empty slots; one
@@ -268,21 +373,26 @@ export function registerOutfits(ctx: Ctx): void {
       const me = getPlayer()
       const look = currentLook()
       if (me == null || look == null) return
+      const current = identity.session(() => getPlayer()?.userId ?? null)
       const thumbnail = await captureAvatarThumbnail()
       await serially(async () => {
         const outfit = currentOutfit(look)
-        const next = await apply(me, { slot: msg.slot, action: 'save' }, (metadata) => {
+        let changed = false
+        const next = await apply(me, { slot: msg.slot, action: 'save' }, current, (metadata) => {
           const held = metadata.outfits.find((o) => o.slot === msg.slot)
           if (held != null && sameOutfit(held.outfit, outfit)) return metadata
           if (held != null) throw new Error(`slot ${msg.slot} holds an outfit`)
           const outfits = [...metadata.outfits]
           outfits.push({ slot: msg.slot, outfit })
           outfits.sort((a, b) => a.slot - b.slot)
+          changed = true
           return { ...metadata, outfits }
         })
         if (next == null) return
-        writeThumbnail(me.userId, msg.slot, thumbnail)
-        await emit(me.userId, next)
+        const saved = next.outfits.find((o) => o.slot === msg.slot)?.outfit ?? outfit
+        writeThumbnail(me.userId, msg.slot, { outfit: saved, thumbnail })
+        if (!current()) return
+        await emit(me.userId, next, changed ? { savedWearables: saved.wearables.map(itemUrn) } : {})
       })
     })
   })
@@ -291,20 +401,27 @@ export function registerOutfits(ctx: Ctx): void {
     await busy(msg.slot, 'delete', async () => {
       const me = getPlayer()
       if (me == null) return
+      const current = identity.session(() => getPlayer()?.userId ?? null)
       await serially(async () => {
-        // With no name owned, the catalyst refuses any deploy that still holds a slot past the free
-        // ones, so deleting one of them one at a time is refused while another remains: clear them all.
-        const clearExtras =
-          msg.slot >= FREE_SLOTS && !me.isGuest && (await readOwnedNames(me.userId).catch(() => undefined))?.length === 0
-        const removed = (o: { slot: number }): boolean => (clearExtras ? o.slot >= FREE_SLOTS : o.slot === msg.slot)
+        const names =
+          msg.slot >= FREE_SLOTS && !me.isGuest ? await readOwnedNames(me.userId).catch(() => undefined) : undefined
         let slots: number[] = []
-        const next = await apply(me, { slot: msg.slot, action: 'delete' }, (metadata) => {
-          slots = metadata.outfits.filter(removed).map((o) => o.slot)
-          return { ...metadata, outfits: metadata.outfits.filter((o) => !removed(o)) }
+        let needsRowConfirmation = false
+        const next = await apply(me, { slot: msg.slot, action: 'delete' }, current, (metadata) => {
+          const plan = planOutfitDeletion(metadata.outfits, msg, names)
+          if (plan === 'missing') return metadata
+          if (plan === 'confirmRow') {
+            needsRowConfirmation = true
+            return metadata
+          }
+          slots = plan.removed
+          return { ...metadata, outfits: plan.remaining }
         })
         if (next == null) return
-        for (const slot of slots.length > 0 ? slots : [msg.slot]) writeThumbnail(me.userId, slot, null)
-        await emit(me.userId, next)
+        for (const slot of slots) writeThumbnail(me.userId, slot, null)
+        if (!current()) return
+        if (names != null) ctx.send({ kind: 'ownedNames', names })
+        await emit(me.userId, next, needsRowConfirmation ? { needsRowConfirmation } : {})
       })
     })
   })
@@ -327,14 +444,7 @@ export function registerOutfits(ctx: Ctx): void {
       })
       const found = metadata?.outfits.find((o) => o.slot === slot)?.outfit
       if (found == null || !current()) return null
-      const change: OutfitLook = {
-        bodyShape: found.bodyShape,
-        eyes: rgb(found.eyes.color),
-        hair: rgb(found.hair.color),
-        skin: rgb(found.skin.color),
-        wearables: found.wearables,
-        forceRender: found.forceRender
-      }
+      const change = lookOf(found)
       editLook(change)
       put = currentOutfit(change)
       // Re-emit the equipped set resolved from the outfit's wearables (by urn, independent of the
@@ -347,7 +457,8 @@ export function registerOutfits(ctx: Ctx): void {
       return found
     })
     if (me == null || worn == null) return
-    if (thumbnailOf(me.userId, slot) == null) {
+    if (action === 'equip' && shows()) ctx.send({ kind: 'outfitEquipped' })
+    if (thumbnailOf(me.userId, slot, worn) == null) {
       // Changed since, or while the picture was taken: the avatar may not show this outfit.
       if (!shows()) return
       const thumbnail = await captureAvatarThumbnail()
@@ -357,8 +468,8 @@ export function registerOutfits(ctx: Ctx): void {
         const now = await loadMetadata(me.userId, me.isGuest).catch(() => null)
         const held = now?.outfits.find((o) => o.slot === slot)
         if (now == null || held == null || !sameOutfit(held.outfit, worn)) return
-        if (thumbnailOf(me.userId, slot) != null) return
-        writeThumbnail(me.userId, slot, thumbnail)
+        if (thumbnailOf(me.userId, slot, worn) != null) return
+        writeThumbnail(me.userId, slot, { outfit: worn, thumbnail })
         await emit(me.userId, now)
       })
     }
@@ -376,7 +487,7 @@ export function registerOutfits(ctx: Ctx): void {
 
   ctx.on('equipOutfit', async (msg) => {
     beforePreview = null
-    await wear(msg.slot, 'equip', () => true)
+    await wear(msg.slot, 'equip', identity.session(() => getPlayer()?.userId ?? null))
   })
 
   // The draft is dropped (./avatarDraft): a restore would put it back for the next close to deploy.

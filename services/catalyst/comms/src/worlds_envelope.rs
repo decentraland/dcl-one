@@ -30,6 +30,9 @@ pub enum ApiError {
     #[error("{0}")]
     UploadShed(String),
 
+    #[error("{0}")]
+    StorageBusy(String),
+
     /// 408: multipart receive or processing deadline exceeded.
     #[error("{0}")]
     RequestTimeout(String),
@@ -38,6 +41,15 @@ pub enum ApiError {
     /// `{error: <crypto-middleware message>, message: SIGNED_FETCH_MESSAGE}`.
     #[error("{error}")]
     SignedFetch { status: u16, error: String },
+
+    /// 503 naming the `index` source that cannot answer yet: the shared
+    /// unavailable envelope (`source`, `configure`, `Retry-After`). Not
+    /// `source`: thiserror reads a field of that name as the error's cause.
+    #[error("{message}")]
+    SourceUnavailable {
+        index: crate::chain_index::source::Source,
+        message: String,
+    },
 }
 
 /// The `message` of every signed-fetch refusal on the worlds routes.
@@ -99,7 +111,9 @@ impl ApiError {
             ApiError::Http { status, .. } | ApiError::SignedFetch { status, .. } => *status,
             ApiError::Internal(_) => 500,
             ApiError::TooManyRequests { .. } => 429,
-            ApiError::UploadShed(_) => 503,
+            ApiError::UploadShed(_)
+            | ApiError::StorageBusy(_)
+            | ApiError::SourceUnavailable { .. } => 503,
             ApiError::RequestTimeout(_) => 408,
         }
     }
@@ -110,7 +124,10 @@ impl ApiError {
             ApiError::SignedFetch { error, .. } => error.clone(),
             ApiError::Internal(_) => "internal error".to_string(),
             ApiError::TooManyRequests { message, .. } => message.clone(),
-            ApiError::UploadShed(m) | ApiError::RequestTimeout(m) => m.clone(),
+            ApiError::UploadShed(m) | ApiError::StorageBusy(m) | ApiError::RequestTimeout(m) => {
+                m.clone()
+            }
+            ApiError::SourceUnavailable { message, .. } => message.clone(),
         }
     }
 }
@@ -209,7 +226,13 @@ impl IntoResponse for ApiError {
             )
                 .into_response(),
             ApiError::UploadShed(m) => shed_response(&m),
+            ApiError::StorageBusy(m) => {
+                catalyst_storage::retry_later(envelope(StatusCode::SERVICE_UNAVAILABLE, &m))
+            }
             ApiError::RequestTimeout(m) => timeout_response(&m),
+            ApiError::SourceUnavailable { index, message } => {
+                crate::chain_index::source::unavailable(index, &message)
+            }
             ApiError::SignedFetch { status, error } => (
                 StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 Json(json!({ "error": error, "message": SIGNED_FETCH_MESSAGE })),
@@ -260,6 +283,9 @@ mod tests {
                 .headers()
                 .contains_key(RETRY_AFTER)
         );
+        let storage = ApiError::StorageBusy("busy".into()).into_response();
+        assert_eq!(storage.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(storage.headers()[RETRY_AFTER], "5");
         assert_eq!(
             ApiError::UploadShed("busy".into())
                 .into_response()

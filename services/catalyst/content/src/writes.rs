@@ -2,7 +2,7 @@
 //! local write path, `POST /entities` and `DELETE /scenes/{coord}`.
 //!
 //! A local deploy makes this node the authority for an entity no peer has
-//! (a local scene carries its `content.local_entities` provenance, an
+//! (a local scene, wearable or emote carries its `content.local_entities` provenance, an
 //! unpublish its tombstone), and peer sync is not a backup of that state,
 //! so DATABASE.md ("Bootstrap, schema versions and local writes") requires a restore of this
 //! node's database, blobs and credentials to be demonstrated before the
@@ -12,7 +12,7 @@
 //! the body is read, so a body that is not a form at all gets its 400 only
 //! on a node that takes deploys (the fixture `create-entity-400-not-multipart`).
 //!
-//! The console's read-only toggle (`ContentState::read_only`, upstream's
+//! The console's read-only switch (`ContentState::is_read_only`, upstream's
 //! `READ_ONLY`) is checked first: upstream does not register the write route
 //! in that mode, so both routes answer this router's not-found, the answer a
 //! client or forwarder reads as a read-only catalyst.
@@ -64,9 +64,8 @@ pub fn bootstrapping_response() -> Response {
     response
 }
 
-/// The switch alone, for a content write that is not a deploy (the
-/// forwarding lane's requeue): `None` lets it through.
-pub fn refuse_switch(state: &super::ContentState) -> Option<Response> {
+/// Return the disabled response when the write switch is off.
+fn refuse_switch(state: &super::ContentState) -> Option<Response> {
     (!state.writes_enabled()).then(disabled_response)
 }
 

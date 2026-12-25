@@ -1,9 +1,9 @@
-//! The Cast presenter: an in-world presentation, PDF slides published into
+//! The Cast presenter: an in-world presentation, PDF and PPTX slides published into
 //! the scene's LiveKit room as a video track and driven over the data
 //! channel, in place of upstream's Node service
-//! (`decentraland/cast-presenter-server` @ cae78612).
+//! (`decentraland/cast-presenter-server` @ 96178887).
 //!
-//! `serve` mounts [`router`] under `/cast-presenter-service`, upstream's host
+//! `serve` mounts [`router_with_drive`] under `/cast-presenter-service`, upstream's host
 //! label, so `POST <node>/cast-presenter-service/presentations` is the route
 //! (and the gateway's subdomain rule sends
 //! `cast-presenter-service.<domain>/presentations` there). The Admin Toolkit
@@ -42,10 +42,14 @@
 //!   LiveKit refuses answers 401 on the JSON path (checked before the
 //!   download; 503 when the bot or LiveKit is unavailable) and 500 on the
 //!   multipart path, as upstream.
-//! - PDF slides ([`render`] names the renderer and why), one SCREENSHARE
-//!   track, the commands `navigate`, `get-state`, `stop` and
-//!   `overlay:update` from the room's presenters, the state broadcast and
-//!   bot metadata ([`wire`]), and the idle reaper ([`session`]).
+//! - Each PDF or PPTX slide and embedded clip is read by a short-lived
+//!   local process. Only file bytes and an operation cross the input pipe.
+//!   See [`session`] for admission, deadlines and cancellation.
+//! - PDF and PPTX slides ([`render`] names the renderer and why), one SCREENSHARE
+//!   track, the commands `navigate`, `get-state`, `stop`,
+//!   `overlay:update` and video controls from the room's presenters,
+//!   the state broadcast and
+//!   bot metadata ([`wire`]), and the idle deadline ([`session`]).
 //! - Client composition, with `CAST_PRESENTER_PUBLIC_URL` only: the state
 //!   names the current slide as a picture (`slide`) and the presenter
 //!   (`presenterIdentity`: the request's, then a presenter's
@@ -55,22 +59,27 @@
 //!   upstream drops it
 //!   (`docs/adr/2026-11-20-cast-client-composition.md`).
 //!
-//! Not yet: PPTX (answers 422), embedded video playback (`video:play`
-//! answers upstream's `presentation:error` event, the other `video:*`
-//! commands are ignored, `videoState` stays `idle`, and there is no
-//! `presentation-video` track or `slideVideos[i].source`) and upstream's
-//! `/api/drive-video` and `/ping`.
+//! - `GET /status` answers `{"active": bool}`: whether a bot holds a slot
+//!   ([`session`]), so a deployment can wait before it replaces this process.
+//!   An upload still being read holds none. Upstream has no such route.
+//! - `GET /ping` responds independently of presentation capacity. The
+//!   `GET /api/drive-video` proxy streams public files by ID for current
+//!   Drive playback or a configured allowlist.
 //!
 //! The LiveKit connection lives in a `cast-bot` process ([`bot`]); with no
 //! `CAST_BOT_BIN` or no LiveKit configured the route answers 503.
 
 pub mod bot;
+mod drive;
 pub mod files;
 pub mod http;
 pub mod render;
 pub mod session;
 pub mod ssrf;
 pub mod wire;
+mod worker;
+
+pub use worker::render_once;
 
 #[cfg(test)]
 mod tests;
@@ -99,7 +108,6 @@ pub fn presenter(
         max_concurrent,
         public_url,
     );
-    presenter.spawn_reaper();
     presenter.set_room_service(rooms);
     Some(presenter)
 }
@@ -116,15 +124,28 @@ const CORS: crate::shared::cors::HttpServerCors = crate::shared::cors::HttpServe
 };
 
 pub fn router(presenter: Option<Arc<Presenter>>) -> Router {
+    router_with_drive(presenter, "", None)
+}
+
+/// Mount the presenter with the operator's optional Drive playback policy.
+pub fn router_with_drive(
+    presenter: Option<Arc<Presenter>>,
+    allowed_ids: &str,
+    cors_origin: Option<&str>,
+) -> Router {
+    let drive = drive::router(presenter.clone(), allowed_ids, cors_origin);
     Router::new()
+        .route("/ping", get(|| async { "/ping" }))
+        .route("/status", get(http::status))
         .route("/presentations", post(http::create_presentation))
         .route(
             "/presentations/{id}/slides/{file}",
             get(http::slide_picture),
         )
-        .layer(axum::middleware::from_fn(http::security_headers))
         .layer(axum::middleware::from_fn(|request, next| {
             CORS.run(request, next)
         }))
         .with_state(presenter)
+        .merge(drive)
+        .layer(axum::middleware::from_fn(http::security_headers))
 }

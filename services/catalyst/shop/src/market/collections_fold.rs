@@ -27,12 +27,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use alloy_primitives::U256;
 
 use super::collections_index::{
-    CollectionEvent, KIND_ADD_ITEM, KIND_COMPLETE, KIND_CREATORSHIP_TRANSFERRED, KIND_ISSUE,
-    KIND_OWNERSHIP_TRANSFERRED, KIND_PROXY_CREATED, KIND_RESCUE_ITEM, KIND_SET_APPROVED,
-    KIND_SET_EDITABLE, KIND_SET_GLOBAL_MANAGER, KIND_SET_GLOBAL_MINTER, KIND_SET_ITEM_MINTER,
-    KIND_UPDATE_ITEM_DATA, Seed,
+    CollectionEvent, Factories, KIND_ADD_ITEM, KIND_COMPLETE, KIND_CREATORSHIP_TRANSFERRED,
+    KIND_ISSUE, KIND_OWNERSHIP_TRANSFERRED, KIND_PROXY_CREATED, KIND_RESCUE_ITEM,
+    KIND_SET_APPROVED, KIND_SET_EDITABLE, KIND_SET_GLOBAL_MANAGER, KIND_SET_GLOBAL_MINTER,
+    KIND_SET_ITEM_MINTER, KIND_UPDATE_ITEM_DATA, Seed,
 };
-use super::sales_index::STORE_MATIC;
 
 pub const WEARABLE_V2: &str = "wearable_v2";
 pub const SMART_WEARABLE_V1: &str = "smart_wearable_v1";
@@ -213,6 +212,7 @@ pub struct ItemRow {
     pub reviewed_at: i64,
     pub sold_at: i64,
     pub first_listed_at: Option<i64>,
+    pub content_hash: Option<String>,
 }
 
 /// Why a walked collection has no row at a block yet.
@@ -270,6 +270,7 @@ struct ItemState {
     allowances: Vec<(String, U256)>,
     /// The first block time the store could mint it.
     first_listed_at: Option<i64>,
+    content_hash: Option<String>,
 }
 
 impl ItemState {
@@ -281,6 +282,7 @@ impl ItemState {
 /// A collection being folded: the state the contract keeps, as the events
 /// applied so far left it.
 struct CollectionState {
+    factories: Factories,
     contract: String,
     name: String,
     symbol: String,
@@ -312,12 +314,8 @@ fn decimal(v: &Option<String>) -> Option<U256> {
     v.as_deref().and_then(|s| U256::from_str_radix(s, 10).ok())
 }
 
-/// The catalogue base of an item's thumbnail, as the subgraph writes it.
+/// The mainnet catalogue's base of an item's thumbnail, as the subgraph writes it.
 pub const IMAGE_BASE: &str = "https://peer.decentraland.org/lambdas/collections/contents";
-
-pub fn collection_urn(contract: &str) -> String {
-    format!("urn:decentraland:matic:collections-v2:{contract}")
-}
 
 impl CollectionState {
     fn item(&mut self, id: Option<U256>) -> Result<Option<&mut ItemState>, NeedsReplay> {
@@ -333,7 +331,7 @@ impl CollectionState {
         let id = decimal(&e.item_id);
         let position = (e.block_number, e.log_index);
         let t = e.block_time;
-        let store = STORE_MATIC;
+        let store = self.factories.store;
         match e.kind {
             KIND_ADD_ITEM => {
                 let Some(id) = id else { return Ok(()) };
@@ -358,12 +356,14 @@ impl CollectionState {
                         sold_at: None,
                         allowances: Vec::new(),
                         first_listed_at: store_global.then_some(t),
+                        content_hash: e.content_hash.clone(),
                     },
                 );
             }
             KIND_RESCUE_ITEM => {
                 if let Some(item) = self.item(id)? {
                     item.meta = parse_metadata(e.metadata.as_deref().unwrap_or_default());
+                    item.content_hash = e.content_hash.clone();
                     item.updated_at = t;
                 }
                 self.updated_at = t;
@@ -468,8 +468,9 @@ impl CollectionState {
     }
 
     fn rows(self) -> (CollectionRow, Vec<ItemRow>) {
-        let urn = collection_urn(&self.contract);
-        let store = STORE_MATIC;
+        let factories = self.factories;
+        let urn = factories.collection_urn(&self.contract);
+        let store = factories.store;
         let (creator, approved, store_global) =
             (self.creator.clone(), self.approved, self.store_global);
         let items = self
@@ -488,7 +489,7 @@ impl CollectionState {
                 Some(ItemRow {
                     item_id: id,
                     item_type: meta.item_type,
-                    image: format!("{IMAGE_BASE}/{item_urn}/thumbnail"),
+                    image: factories.item_image(&item_urn),
                     urn: item_urn,
                     creator: creator.clone(),
                     beneficiary: item.beneficiary,
@@ -516,6 +517,7 @@ impl CollectionState {
                     reviewed_at: item.reviewed_at,
                     sold_at: item.sold_at.unwrap_or(0),
                     first_listed_at: item.first_listed_at,
+                    content_hash: item.content_hash,
                 })
             })
             .collect();
@@ -549,8 +551,10 @@ impl CollectionState {
 /// Folds `contract` from its creation: its `events` (every kind but
 /// `issue`, plus the issues of item minters holding a finite allowance, in
 /// chain order, all at or below `upto`), its creation read and its items'
-/// mints. Items whose metadata no type takes have no row.
+/// mints. Items whose metadata no type takes have no row. `factories` are the
+/// walked chain's, which names the collection and its items.
 pub fn fold(
+    factories: Factories,
     contract: &str,
     events: &[CollectionEvent],
     seed: Option<&Seed>,
@@ -577,6 +581,7 @@ pub fn fold(
         .and_then(|e| e.previous_account.clone())
         .unwrap_or_else(|| seed.creator.clone());
     let mut state = CollectionState {
+        factories,
         contract: contract.to_string(),
         name: seed.name.clone(),
         symbol: seed.symbol.clone(),
@@ -617,11 +622,13 @@ pub fn fold(
 /// of the collection at the newest event. An event naming an item without a
 /// row asks for a fold from the creation instead.
 pub fn resume(
+    factories: Factories,
     collection: CollectionRow,
     items: Vec<ItemRow>,
     events: &[CollectionEvent],
 ) -> Result<(CollectionRow, Vec<ItemRow>), NeedsReplay> {
     let mut state = CollectionState {
+        factories,
         contract: collection.contract_address,
         name: collection.name,
         symbol: collection.symbol,
@@ -665,6 +672,7 @@ pub fn resume(
                     sold_at: (row.sold_at != 0).then_some(row.sold_at),
                     allowances: row.minters.into_iter().zip(row.minter_allowances).collect(),
                     first_listed_at: row.first_listed_at,
+                    content_hash: row.content_hash,
                 };
                 (row.item_id, item)
             })
@@ -697,6 +705,8 @@ mod tests {
         reason = "test fixtures use small literal values"
     )]
 
+    use super::super::collections_index::{AMOY, POLYGON};
+    use super::super::sales_index::STORE_MATIC;
     use super::*;
     use crate::chain_index::rpc::RpcLog;
 
@@ -783,7 +793,7 @@ mod tests {
     }
 
     fn folded(events: Vec<CollectionEvent>) -> (CollectionRow, Vec<ItemRow>) {
-        fold(C, &events, Some(&seed(1)), &HashMap::new(), 1_000).unwrap()
+        fold(POLYGON, C, &events, Some(&seed(1)), &HashMap::new(), 1_000).unwrap()
     }
 
     #[test]
@@ -904,7 +914,12 @@ mod tests {
             .iter()
             .filter_map(|l| {
                 let block = super::super::chain_walk::log_position(l).0;
-                super::super::collections_index::decode_log(l, 1_600_000_000 + block).unwrap()
+                super::super::collections_index::decode_log(
+                    super::super::collections_index::POLYGON,
+                    l,
+                    1_600_000_000 + block,
+                )
+                .unwrap()
             })
             .filter(|e| e.contract_address == contract)
             .collect();
@@ -927,7 +942,7 @@ mod tests {
             is_editable: true,
             read_block: 97_800_000,
         };
-        let (c, items) = fold(contract, &walked, Some(&read), &mints, 97_895_000).unwrap();
+        let (c, items) = fold(POLYGON, contract, &walked, Some(&read), &mints, 97_895_000).unwrap();
         assert_eq!(c.name, "World Track Memorabilia");
         assert_eq!(c.search_text, "world track memorabilia");
         assert_eq!(
@@ -1008,6 +1023,35 @@ mod tests {
         assert_eq!(goggles.updated_at, 1_600_000_000 + 97_732_792);
     }
 
+    /// An item's content hash is the one its newest `AddItem` or
+    /// `RescueItem` set, as the subgraph's `contentHash`; a data update
+    /// keeps it.
+    #[test]
+    fn an_items_content_hash_is_its_newest_add_or_rescue() {
+        let mut events = created(10);
+        events.extend([
+            CollectionEvent {
+                content_hash: Some("bafkreiadded".into()),
+                ..add(11, 0, HAT)
+            },
+            CollectionEvent {
+                item_id: Some("0".into()),
+                metadata: Some(HAT.into()),
+                content_hash: Some("bafkreirescued".into()),
+                ..ev(KIND_RESCUE_ITEM, 12)
+            },
+            CollectionEvent {
+                item_id: Some("0".into()),
+                amount: Some("9".into()),
+                beneficiary: Some(OTHER.into()),
+                metadata: Some(HAT.into()),
+                ..ev(KIND_UPDATE_ITEM_DATA, 13)
+            },
+        ]);
+        let (_, items) = folded(events);
+        assert_eq!(items[0].content_hash.as_deref(), Some("bafkreirescued"));
+    }
+
     /// Intended difference: a minter or manager is listed once while its
     /// newest grant set it, in address order (the subgraph appends on every
     /// grant, in grant order).
@@ -1025,6 +1069,28 @@ mod tests {
         let (c, _) = folded(events);
         assert_eq!(c.minters, [MINTER, OTHER], "in address order");
         assert_eq!(c.managers, [OTHER]);
+    }
+
+    /// A chain's rows follow its own store, and no other chain's.
+    #[test]
+    fn the_store_is_the_folded_chains() {
+        let mut events = created(10);
+        events.extend([
+            add(11, 0, HAT),
+            item_minter(
+                12,
+                0,
+                "0xe36abc9ec616c83caaa386541380829106149d68",
+                U256::MAX,
+            ),
+        ]);
+        for (factories, on_sale) in [(AMOY, true), (POLYGON, false)] {
+            let read = seed(1);
+            let (_, items) =
+                fold(factories, C, &events, Some(&read), &HashMap::new(), 1_000).unwrap();
+            assert_eq!(items[0].search_is_store_minter, on_sale);
+            assert_eq!(items[0].first_listed_at, on_sale.then_some(1_012));
+        }
     }
 
     /// Intended difference: the store sells an item while it is a global
@@ -1122,14 +1188,14 @@ mod tests {
         let events = created(10);
         let mints = HashMap::new();
         assert_eq!(
-            fold(C, &events, None, &mints, 1_000).unwrap_err(),
+            fold(POLYGON, C, &events, None, &mints, 1_000).unwrap_err(),
             Pending::Seed
         );
         assert_eq!(
-            fold(C, &events, Some(&seed(1_001)), &mints, 1_000).unwrap_err(),
+            fold(POLYGON, C, &events, Some(&seed(1_001)), &mints, 1_000).unwrap_err(),
             Pending::Seed
         );
-        let (c, _) = fold(C, &events, Some(&seed(1_000)), &mints, 1_000).unwrap();
+        let (c, _) = fold(POLYGON, C, &events, Some(&seed(1_000)), &mints, 1_000).unwrap();
         assert_eq!(
             (c.creator.as_str(), c.is_approved, c.is_editable),
             (CREATOR, false, true)
@@ -1145,13 +1211,13 @@ mod tests {
             grant(KIND_SET_APPROVED, 12, MINTER, true),
             grant(KIND_SET_EDITABLE, 13, MINTER, false),
         ]);
-        let (c, _) = fold(C, &set, Some(&seed(5_000)), &mints, 1_000).unwrap();
+        let (c, _) = fold(POLYGON, C, &set, Some(&seed(5_000)), &mints, 1_000).unwrap();
         assert_eq!(
             (c.creator.as_str(), c.is_approved, c.is_editable),
             (MINTER, true, false)
         );
         assert_eq!(
-            fold(C, &events[1..], Some(&seed(1)), &mints, 1_000).unwrap_err(),
+            fold(POLYGON, C, &events[1..], Some(&seed(1)), &mints, 1_000).unwrap_err(),
             Pending::NotCreated
         );
     }
@@ -1183,7 +1249,7 @@ mod tests {
             })
             .cloned()
             .collect();
-        fold(C, &walked, Some(read), &mints, upto).unwrap()
+        fold(POLYGON, C, &walked, Some(read), &mints, upto).unwrap()
     }
 
     fn numbered(kinds: Vec<CollectionEvent>) -> Vec<CollectionEvent> {
@@ -1275,7 +1341,7 @@ mod tests {
         for cut in 2..history.len() {
             let (done, rest) = history.split_at(cut);
             let (c, items) = fold_all(done, &read, done.last().unwrap().block_number);
-            let resumed = resume(c, items, rest).unwrap();
+            let resumed = resume(POLYGON, c, items, rest).unwrap();
             assert_eq!(resumed, whole, "cut after {} events", cut);
         }
     }
@@ -1310,7 +1376,7 @@ mod tests {
             let (done, rest) = history.split_at(cut);
             let (c, items) = fold_all(done, &read, done.last().unwrap().block_number);
             assert_eq!(
-                resume(c, items, rest).unwrap(),
+                resume(POLYGON, c, items, rest).unwrap(),
                 whole,
                 "cut after {cut} events"
             );
@@ -1326,7 +1392,7 @@ mod tests {
             name: "Élan Vital".into(),
             ..seed(1)
         };
-        let (c, items) = fold(C, &events, Some(&read), &HashMap::new(), 1_000).unwrap();
+        let (c, items) = fold(POLYGON, C, &events, Some(&read), &HashMap::new(), 1_000).unwrap();
         assert_eq!(c.search_text, "Élan vital");
         assert_eq!(items[0].search_text, "Élan hat Ö cap");
     }
@@ -1345,11 +1411,11 @@ mod tests {
             ..ev(KIND_RESCUE_ITEM, 30)
         };
         assert_eq!(
-            resume(c.clone(), items.clone(), &[rescue]),
+            resume(POLYGON, c.clone(), items.clone(), &[rescue]),
             Err(NeedsReplay)
         );
         let mint = issue(31, 0, CREATOR);
-        let (_, items) = resume(c, items, &[mint]).unwrap();
+        let (_, items) = resume(POLYGON, c, items, &[mint]).unwrap();
         assert_eq!(items[0].total_supply, U256::from(1));
     }
 
@@ -1376,5 +1442,48 @@ mod tests {
             ),
             (EMOTE_V1, Some("simple_outcome"), 1_013)
         );
+    }
+
+    /// The rows name the chain the walk is bound to, as that chain's
+    /// collections subgraph does, from a replay and from a resume alike.
+    #[test]
+    fn urns_and_thumbnails_are_of_the_walked_chain() {
+        let mut events = created(1);
+        events.push(add(2, 3, HAT));
+        for (factories, urn, peer) in [
+            (
+                POLYGON,
+                "urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000c0",
+                "https://peer.decentraland.org",
+            ),
+            (
+                AMOY,
+                "urn:decentraland:amoy:collections-v2:0x00000000000000000000000000000000000000c0",
+                "https://peer.decentraland.zone",
+            ),
+        ] {
+            let named = |(c, items): (CollectionRow, Vec<ItemRow>)| {
+                assert_eq!(c.urn, urn);
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].urn, format!("{urn}:3"));
+                assert_eq!(
+                    items[0].image,
+                    format!("{peer}/lambdas/collections/contents/{urn}:3/thumbnail")
+                );
+                (c, items)
+            };
+            let (c, items) = named(
+                fold(
+                    factories,
+                    C,
+                    &events,
+                    Some(&seed(1)),
+                    &HashMap::new(),
+                    1_000,
+                )
+                .unwrap(),
+            );
+            named(resume(factories, c, items, &[issue(5, 3, MINTER)]).unwrap());
+        }
     }
 }

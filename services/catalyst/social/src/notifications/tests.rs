@@ -29,7 +29,6 @@ async fn state(settings: Settings) -> Option<SharedState> {
         settings,
         crate::http::Outbound::for_tests(),
         None,
-        None,
     )))
 }
 
@@ -171,7 +170,15 @@ async fn unsigned_scene_signed_and_missigned_requests_are_refused() {
 
 #[tokio::test]
 async fn signed_list_read_subscription_and_opt_outs_round_trip() {
-    let Some(state) = state(Settings::default()).await else {
+    let Some(state) = state(Settings {
+        email: super::EmailConfig {
+            notifications_cdn_url: "https://node.example.org/notifications/assets".into(),
+            ..Settings::default().email
+        },
+        ..Settings::default()
+    })
+    .await
+    else {
         return;
     };
     let pool = state.store.pool().clone();
@@ -181,7 +188,14 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     let base = chrono::Utc::now().timestamp_millis()
         + (Uuid::new_v4().as_u128() % 1_000_000_000) as i64
         + 1_000_000_000_000;
-    let older = seed_notification(&pool, &me, base + 1, false).await;
+    let older = super::store::test_support::seed_notification_with_metadata(
+        &pool,
+        &me,
+        base + 1,
+        false,
+        json!({"image": "/notifications/assets/streaming/streaming-notification.png"}),
+    )
+    .await;
     let newer = seed_notification(&pool, &me, base + 2, false).await;
     seed_notification(&pool, &fresh_address(), base + 3, false).await;
 
@@ -202,6 +216,10 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
             .map(|i| i["id"].as_str().unwrap().to_string())
             .collect::<Vec<_>>(),
         vec![newer.to_string(), older.to_string()]
+    );
+    assert_eq!(
+        items[1]["metadata"]["image"],
+        "https://node.example.org/notifications/assets/streaming/streaming-notification.png"
     );
     assert_eq!(items[0]["timestamp"], json!((base + 2).to_string()));
     assert_eq!(items[0]["type"], json!("bid_received"));
@@ -422,6 +440,61 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     )
     .await;
     assert_eq!(body["optedOut"], json!(false));
+}
+
+#[tokio::test]
+async fn a_stored_credits_row_with_the_retired_icon_lists_without_an_image() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let pool = state.store.pool().clone();
+    let wallet = alloy::signers::local::PrivateKeySigner::random();
+    let me = Address::parse(&format!("{:#x}", wallet.address())).unwrap();
+    let stored = json!({
+        "image": "/notifications/assets/credits/notification-icon.png",
+        "title": "Weekly Goal Completed!",
+    });
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = super::store::test_support::seed_notification_with_metadata(
+        &pool,
+        &me,
+        now,
+        false,
+        stored.clone(),
+    )
+    .await;
+    sqlx::query("UPDATE social.notifications SET type = 'credits_goal_completed' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let path = "/notifications/notifications";
+    let headers = signed_headers_by(
+        &wallet,
+        "get",
+        path,
+        r#"{"signer":"dcl:explorer"}"#,
+        true,
+        &now.to_string(),
+    )
+    .await;
+    let (status, body) = send(app(state), "GET", path, headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["notifications"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["id"], json!(id.to_string()));
+    assert_eq!(items[0]["type"], json!("credits_goal_completed"));
+    assert_eq!(
+        items[0]["metadata"],
+        json!({ "title": "Weekly Goal Completed!" })
+    );
+    let kept: Value = sqlx::query_scalar("SELECT metadata FROM social.notifications WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, stored, "the stored row stays as it was");
 }
 
 #[tokio::test]
@@ -796,6 +869,249 @@ async fn broadcast_is_bearer_gated_and_validated() {
 }
 
 #[tokio::test]
+async fn set_email_and_confirm_email_refuse_a_cold_outage_before_turnstile() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/{}",
+        listener.local_addr().unwrap(),
+        Uuid::new_v4()
+    );
+    let verify_url = format!("http://{}/verify", listener.local_addr().unwrap());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/verify",
+                    axum::routing::post(move || async move {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        axum::Json(json!({"success":true}))
+                    }),
+                )
+                .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        )
+        .await
+    });
+    let Some(state) = state(Settings {
+        email: super::EmailConfig {
+            turnstile_secret_key: Some("test-only".into()),
+            dapps_flags: super::email::DappsFlags(Arc::new(
+                crate::explore::api::feature_flags::Snapshot::from_document(
+                    json!({"flags":{"dapps-turnstile-verification":true},"variants":{}}),
+                    true,
+                ),
+            )),
+            disposable_list_url: url,
+            disposable_min_domains: 1,
+            ..Settings::default().email
+        },
+        ..Settings::default()
+    })
+    .await
+    else {
+        return;
+    };
+    assert!(state.email.turnstile_secret().is_some());
+    let set = "/notifications/set-email";
+    let (status, _) = send(
+        app(state.clone()),
+        "PUT",
+        set,
+        signed("put", set).await,
+        Some(json!({"email":"person@example.org"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let request = send(
+        app(state.clone()),
+        "PUT",
+        "/notifications/confirm-email",
+        HeaderMap::new(),
+        Some(json!({
+            "address": fresh_address().as_str(),
+            "code": "a".repeat(32),
+            "turnstileToken": "single-use"
+        })),
+    );
+    super::email::TEST_TURNSTILE_URL
+        .scope(verify_url, async {
+            assert_eq!(request.await.0, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            // A valid challenge would hit the stub if validation ran first.
+            let verdict = super::email::verify_turnstile(
+                &state.http,
+                state.email.turnstile_secret(),
+                Some("control"),
+            )
+            .await
+            .unwrap();
+            assert!(verdict.0);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        })
+        .await;
+}
+
+/// Three mails an hour may go to one address; an attempt counts unless its mail was surely not sent.
+#[tokio::test]
+async fn a_confirmation_the_provider_did_not_take_is_not_counted() {
+    use tokio::io::AsyncReadExt;
+
+    let mailer = async |api_url: String| {
+        state(Settings {
+            email: super::EmailConfig {
+                api_url,
+                sendgrid_api_key: Some("test-only".into()),
+                from_email: Some("sender@example.org".into()),
+                notification_template_id: Some("generic".into()),
+                ..Settings::default().email
+            },
+            ..Settings::default()
+        })
+        .await
+    };
+    let set = "/notifications/set-email";
+    let ask = async |state: &SharedState, email: &str| {
+        let wallet = alloy::signers::local::PrivateKeySigner::random();
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let signer = r#"{"signer":"dcl:explorer"}"#;
+        let headers = signed_headers_by(&wallet, "put", set, signer, true, &now).await;
+        let body = Some(json!({ "email": email }));
+        send(app(state.clone()), "PUT", set, headers, body).await.0
+    };
+    let email = || format!("new-{}@example.com", Uuid::new_v4().simple());
+
+    // The provider answers each of these in turn, then takes every mail.
+    let answers = Arc::new(parking_lot::Mutex::new(vec![400, 401, 429, 500, 503]));
+    let provider = Router::new().fallback(move || {
+        let status = answers.lock().pop().unwrap_or(202);
+        async move { StatusCode::from_u16(status).unwrap() }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, provider).await });
+    let Some(answering) = mailer(url).await else {
+        return;
+    };
+    let refused = email();
+    for _ in 0..5 {
+        let status = ask(&answering, &refused).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    for expected in [204, 204, 204, 429] {
+        assert_eq!(ask(&answering, &refused).await, expected);
+    }
+
+    // Nothing listens at the first address; the second reads the request and hangs up.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let unreachable = mailer(url).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let _ = socket.read(&mut [0; 4096]).await;
+        }
+    });
+    let silent = mailer(url).await.unwrap();
+    let unanswered = email();
+    for (mailer, expected) in [
+        (&unreachable, 500),
+        (&unreachable, 500),
+        (&unreachable, 500),
+        (&silent, 500),
+        (&silent, 500),
+        (&silent, 500),
+        (&silent, 429),
+    ] {
+        assert_eq!(ask(mailer, &unanswered).await, expected);
+    }
+}
+
+/// The profile is read before a mail is counted, and not to clear or refuse an address.
+#[tokio::test]
+async fn a_request_that_ends_during_the_profile_read_counts_no_mail() {
+    // Of its own: a table of it is locked.
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let mails = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let sent = mails.clone();
+    let provider = Router::new().fallback(move |axum::Json(mail): axum::Json<Value>| {
+        sent.lock().push(mail);
+        async { StatusCode::ACCEPTED }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, provider).await });
+    let settings = Settings {
+        email: super::EmailConfig {
+            api_url,
+            sendgrid_api_key: Some("test-only".into()),
+            from_email: Some("sender@example.org".into()),
+            notification_template_id: Some("generic".into()),
+            domain_blacklist: vec!["spam.com".into()],
+            ..Settings::default().email
+        },
+        ..Settings::default()
+    };
+    let http = crate::http::Outbound::for_tests();
+    let state = Arc::new(State::new(pool.clone(), settings, http, None));
+    let wallet = alloy::signers::local::PrivateKeySigner::random();
+    let ask = async |email: &str| {
+        let set = "/notifications/set-email";
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let signer = r#"{"signer":"dcl:explorer"}"#;
+        let headers = signed_headers_by(&wallet, "put", set, signer, true, &now).await;
+        let body = Some(json!({ "email": email }));
+        send(app(state.clone()), "PUT", set, headers, body).await.0
+    };
+    let address = wallet.address().to_string().to_lowercase();
+    let profile = json!({
+        "address": address, "name": "Somebody", "profile_picture_url": "", "has_claimed_name": false,
+    });
+    sqlx::query("INSERT INTO social.registry_profile_cache (profile_key, profile, expires_at) VALUES ($1, $2, timezone('UTC', now()) + interval '1 hour')")
+        .bind(&address)
+        .bind(&profile)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE social.registry_profile_cache IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    assert_eq!(ask("").await, 204, "clearing reads no profile");
+    assert_eq!(ask("me@spam.com").await, 400, "a refusal reads no profile");
+    let reading = async {
+        let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+        while !sqlx::query_scalar::<_, bool>(waiting)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        status = ask("me@example.com") => panic!("answered {status} without the profile"),
+        () = reading => {}
+    }
+    lock.rollback().await.unwrap();
+
+    for expected in [204, 204, 204, 429] {
+        assert_eq!(ask("me@example.com").await, expected);
+    }
+    let mails = mails.lock();
+    assert_eq!(mails.len(), 3);
+    let data = &mails[0]["personalizations"][0]["dynamic_template_data"];
+    assert_eq!(data["titleHighlight"], "Somebody");
+}
+
+#[tokio::test]
 async fn set_email_and_confirm_email_validate_before_touching_the_mailer() {
     let Some(state) = state(Settings {
         email: super::EmailConfig {
@@ -947,7 +1263,7 @@ async fn confirm_email_answers_the_old_messages_and_rechecks_the_blacklist() {
     };
     let code = "c".repeat(32);
     let (ok, blocked) = (fresh_address(), fresh_address());
-    for (address, email) in [(&ok, "me@example.com"), (&blocked, "me@spam.com")] {
+    for (address, email) in [(&ok, "confirms@example.com"), (&blocked, "me@spam.com")] {
         sqlx::query("INSERT INTO social.unconfirmed_emails (address, email, code, source) VALUES ($1, $2, $3, 'account')")
             .bind(address)
             .bind(email)
@@ -969,7 +1285,7 @@ async fn confirm_email_answers_the_old_messages_and_rechecks_the_blacklist() {
     let (status, _) = confirm(&ok, &code).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let sub = state.store.get_subscription(&ok).await.unwrap();
-    assert_eq!(sub.email, Some(Some("me@example.com".into())));
+    assert_eq!(sub.email, Some(Some("confirms@example.com".into())));
 
     // A disposable domain is refused at confirm time once the list holds it.
     let disposable = fresh_address();
@@ -2303,7 +2619,6 @@ mod ingest {
                 ..Settings::default()
             },
             crate::http::Outbound::for_tests(),
-            None,
             None,
         )))
     }

@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use futures_util::StreamExt;
 use livekit::prelude::*;
+use livekit::webrtc::audio_stream::native::NativeAudioStream;
+use livekit::webrtc::video_stream::native::NativeVideoStream;
 use livekit_api::access_token::{AccessToken, VideoGrants};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -159,6 +162,30 @@ async fn until<T>(
     .expect("viewer sees it in time")
 }
 
+async fn both_tracks_muted(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+    identity: &str,
+) {
+    let mut video = false;
+    let mut audio = false;
+    until(events, |event| {
+        if let RoomEvent::TrackMuted {
+            publication,
+            participant,
+        } = event
+            && participant.identity().to_string() == identity
+        {
+            match publication.name().as_str() {
+                "presentation-video" => video = true,
+                "presentation-audio" => audio = true,
+                _ => {}
+            }
+        }
+        (audio && video).then_some(())
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_bot_publishes_slides_and_carries_data_both_ways() {
     let Ok(server_bin) = std::env::var("LIVEKIT_SERVER_BIN") else {
@@ -226,6 +253,7 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         .await;
     let ready = bot.answer().await;
     assert_eq!(ready["type"], "ready", "{ready}");
+    assert!(ready["roomSid"].as_str().is_some_and(|sid| !sid.is_empty()));
     assert_eq!(ready["participantCount"], 1);
 
     assert_eq!(
@@ -233,6 +261,11 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
             .await["type"],
         "ack"
     );
+    let duplicate = bot
+        .command(json!({"type": "publishVideo", "width": 64, "height": 48}))
+        .await;
+    assert_eq!(duplicate["code"], "command-failed");
+    assert_eq!(duplicate["message"], "presentation video already published");
     let rgba = BASE64.encode(vec![200u8; 64 * 48 * 4]);
     assert_eq!(
         bot.command(json!({"type": "frame", "width": 64, "height": 48, "rgba": rgba}))
@@ -245,15 +278,17 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         .await;
     assert_eq!(refused_frame["type"], "error");
 
-    let (source, name, publisher) = until(&mut events, |event| match event {
+    let (source, name, publisher, track) = until(&mut events, |event| match event {
         RoomEvent::TrackSubscribed {
             publication,
             participant,
+            track: RemoteTrack::Video(track),
             ..
         } => Some((
             publication.source(),
             publication.name(),
             participant.identity().to_string(),
+            track,
         )),
         _ => None,
     })
@@ -261,6 +296,178 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
     assert_eq!(source, TrackSource::Screenshare);
     assert_eq!(name, "presentation");
     assert_eq!(publisher, identity);
+    let mut original = NativeVideoStream::new(track.rtc_track());
+    // A seekable clip has its index at the end. Generate it locally,
+    // upload it over the same IPC as a deck, and observe both publications.
+    let clip = tempfile::NamedTempFile::new().unwrap();
+    let generated =
+        Command::new(std::env::var_os("CAST_FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into()))
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:size=96x64:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+                "-f",
+                "mp4",
+                "-y",
+            ])
+            .arg(clip.path())
+            .status()
+            .await
+            .unwrap();
+    assert!(generated.success());
+    let bytes = std::fs::read(clip.path()).unwrap();
+    assert_eq!(
+        bot.command(json!({"type":"mediaBegin"})).await["type"],
+        "ack"
+    );
+    for part in bytes.chunks(8192) {
+        assert_eq!(
+            bot.command(json!({"type":"mediaChunk","data":BASE64.encode(part)}))
+                .await["type"],
+            "ack"
+        );
+    }
+    let play = bot.command(json!({"type":"mediaPlay"})).await;
+    assert_eq!(play["type"], "ack", "{play}");
+    assert_eq!(
+        bot.command(json!({"type":"mediaPause"})).await["type"],
+        "ack"
+    );
+    assert_eq!(
+        bot.command(json!({"type":"mediaResume"})).await["type"],
+        "ack"
+    );
+    let mut audio = None;
+    let mut video = None;
+    until(&mut events, |event| {
+        if let RoomEvent::TrackSubscribed {
+            publication,
+            participant,
+            track,
+            ..
+        } = event
+            && participant.identity().to_string() == identity
+        {
+            match publication.name().as_str() {
+                "presentation-video" => {
+                    assert_eq!(publication.source(), TrackSource::Screenshare);
+                    if let RemoteTrack::Video(track) = track {
+                        video = Some(NativeVideoStream::new(track.rtc_track()));
+                    }
+                }
+                "presentation-audio" => {
+                    assert_eq!(publication.source(), TrackSource::ScreenshareAudio);
+                    if let RemoteTrack::Audio(track) = track {
+                        audio = Some(NativeAudioStream::new(track.rtc_track(), 48_000, 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (audio.is_some() && video.is_some()).then_some(())
+    })
+    .await;
+    // The viewer never switches its chosen track. The blue movie differs
+    // from the light gray slide even if the SFU downsizes the frame.
+    async fn see_frame(stream: &mut NativeVideoStream, dark: bool) {
+        tokio::time::timeout(WAIT, async {
+            while let Some(frame) = stream.next().await {
+                let pixels = frame.buffer.to_i420();
+                if (pixels.data().0[0] < 100) == dark {
+                    return;
+                }
+            }
+            panic!("slide track closed");
+        })
+        .await
+        .expect("expected frame on original track");
+    }
+    see_frame(&mut original, true).await;
+    see_frame(&mut video.unwrap(), true).await;
+    let mut audio = audio.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while let Some(frame) = audio.next().await {
+            if frame.data.iter().any(|sample| sample.unsigned_abs() > 100) {
+                return;
+            }
+        }
+        panic!("audio track closed");
+    })
+    .await
+    .expect("expected decoded tone");
+    let ended = bot.answer().await;
+    assert_eq!(
+        ended,
+        json!({"type":"mediaEnded","id":play["id"],"ok":true})
+    );
+    see_frame(&mut original, false).await;
+    both_tracks_muted(&mut events, identity).await;
+    // The node may already have sent controls while EOF was in flight.
+    for control in ["mediaPause", "mediaResume"] {
+        assert_eq!(bot.command(json!({"type": control})).await["type"], "ack");
+    }
+    assert_eq!(
+        bot.command(json!({"type":"mediaStop"})).await["type"],
+        "ack"
+    );
+
+    // A second play reuses the tracks. Stopping during playback cancels
+    // the decoder and restores the slide without waiting for EOF.
+    assert_eq!(
+        bot.command(json!({"type":"mediaBegin"})).await["type"],
+        "ack"
+    );
+    assert_eq!(
+        bot.command(json!({"type":"mediaChunk","data":BASE64.encode(&bytes)}))
+            .await["type"],
+        "ack"
+    );
+    assert_eq!(
+        bot.command(json!({"type":"mediaPlay"})).await["type"],
+        "ack"
+    );
+    see_frame(&mut original, true).await;
+    assert_eq!(
+        bot.command(json!({"type":"mediaPause"})).await["type"],
+        "ack"
+    );
+    assert_eq!(
+        bot.command(json!({"type":"mediaStop"})).await["type"],
+        "ack"
+    );
+    see_frame(&mut original, false).await;
+    both_tracks_muted(&mut events, identity).await;
+    assert_eq!(
+        bot.command(json!({"type":"mediaResume"})).await["type"],
+        "error"
+    );
+
+    // An invalid clip fails closed and leaves the slide session usable.
+    assert_eq!(
+        bot.command(json!({"type":"mediaBegin"})).await["type"],
+        "ack"
+    );
+    assert_eq!(
+        bot.command(json!({"type":"mediaChunk","data":BASE64.encode(b"invalid")}))
+            .await["type"],
+        "ack"
+    );
+    assert_eq!(
+        bot.command(json!({"type":"mediaPlay"})).await["type"],
+        "error"
+    );
 
     let metadata = r#"{"role":"presentation","presentationId":"p1"}"#;
     assert_eq!(

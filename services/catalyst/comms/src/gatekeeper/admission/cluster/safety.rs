@@ -5,7 +5,7 @@ use crate::metrics::declarations;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use super::subscriber::GatewayError;
+use super::subscriber::{ClusterGateway, GatewayError};
 use crate::protocol::pulse::decentraland::pulse::PendingTakeover;
 
 const CAPACITY: i64 = 10_000;
@@ -14,11 +14,16 @@ const CAPACITY_LOCK: i64 = 4_638_100_557_221;
 // Keep token expiry and quarantine coverage aligned with these margins:
 // durable_tests::durable_unknown_never_enters_quarantine_final_and_restart_waits_all_issuer_tokens
 // and subscriber::tests::subscriber_caps_programmatic_token_ttl_to_its_quarantine_budget.
-pub(super) const LIVEKIT_TOKEN_LEEWAY: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const LIVEKIT_TOKEN_LEEWAY: std::time::Duration =
+    std::time::Duration::from_secs(crate::shared::livekit::TOKEN_LEEWAY);
 pub(super) const TOKEN_EXPIRY_SAFETY: std::time::Duration = std::time::Duration::from_secs(2);
 const FULL_MAX_ISSUER_WAIT_SECONDS: u64 = super::MAX_ISLAND_TOKEN_TTL_SECONDS
     + LIVEKIT_TOKEN_LEEWAY.as_secs()
     + TOKEN_EXPIRY_SAFETY.as_secs();
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "the issuer wait is about two minutes of seconds"
+)]
 const SETTLED_RETENTION_SECONDS: i64 = FULL_MAX_ISSUER_WAIT_SECONDS as i64;
 
 #[derive(Clone)]
@@ -111,6 +116,21 @@ pub enum Settlement {
     Quarantine(u64),
 }
 
+/// A stored takeover claimed for one attempt.
+pub(crate) struct DueTakeover {
+    pub wallet: String,
+    pub source: String,
+    pub successor: String,
+    pub operation: PendingTakeover,
+}
+
+/// What the registered Pulse generation must say of a source before a wallet is locked.
+#[derive(Clone, Copy)]
+enum SourceRule<'a> {
+    Current { audience: &'a str, source: &'a str },
+    Superseded { audience: &'a str, source: &'a str },
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum RemovalOutcome {
     Positive,
@@ -173,11 +193,21 @@ impl SafetyStore {
     pub(crate) async fn lock(&self, wallet: &str) -> Result<SafetyLease, GatewayError> {
         self.lock_with_source(wallet, None).await
     }
-    /// Boxed so its awaiters don't re-prove the future `Send`.
     pub(crate) fn lock_with_source<'a>(
         &'a self,
         wallet: &'a str,
         source: Option<(&'a str, &'a str)>,
+    ) -> futures::future::BoxFuture<'a, Result<SafetyLease, GatewayError>> {
+        let rule = source
+            .filter(|_| self.generation_required)
+            .map(|(audience, source)| SourceRule::Current { audience, source });
+        self.lock_under(wallet, rule)
+    }
+    /// Boxed so its awaiters don't re-prove the future `Send`.
+    fn lock_under<'a>(
+        &'a self,
+        wallet: &'a str,
+        rule: Option<SourceRule<'a>>,
     ) -> futures::future::BoxFuture<'a, Result<SafetyLease, GatewayError>> {
         Box::pin(async move {
             if wallet.is_empty() || wallet != wallet.to_ascii_lowercase() {
@@ -194,12 +224,18 @@ impl SafetyStore {
                     .await
                     .map_err(|_| GatewayError::Unknown)?;
             }
-            if self.generation_required
-                && let Some((audience, source)) = source
-            {
-                super::generation::lock(&mut tx, audience, source)
-                    .await
-                    .map_err(|_| GatewayError::Unknown)?;
+            match rule {
+                Some(SourceRule::Current { audience, source }) => {
+                    super::generation::lock(&mut tx, audience, source)
+                        .await
+                        .map_err(|_| GatewayError::Unknown)?;
+                }
+                Some(SourceRule::Superseded { audience, source }) => {
+                    super::generation::lock_superseded(&mut tx, audience, source)
+                        .await
+                        .map_err(|_| GatewayError::Unknown)?;
+                }
+                None => {}
             }
             sqlx::query(
                 "INSERT INTO social.island_admission_fences(wallet) VALUES ($1) ON CONFLICT DO NOTHING",
@@ -223,14 +259,15 @@ impl SafetyStore {
                 .map_err(|_| GatewayError::Unknown)?;
             if generation <= 0
                 || token_floor < 0
-                || token_floor as u64 > crate::protocol::bus::cluster::MAX_CONSUMER_SECONDS
+                || crate::casts::non_negative(token_floor)
+                    > crate::protocol::bus::cluster::MAX_CONSUMER_SECONDS
             {
                 return Err(GatewayError::Unknown);
             }
             Ok(SafetyLease {
                 snapshot: SafetySnapshot {
-                    generation: generation as u64,
-                    token_floor: token_floor as u64,
+                    generation: crate::casts::non_negative(generation),
+                    token_floor: crate::casts::non_negative(token_floor),
                 },
                 tx,
             })
@@ -343,7 +380,75 @@ impl SafetyStore {
         operation: &PendingTakeover,
         pulse_floor: u64,
     ) -> Result<Option<Dispatch>, GatewayError> {
-        let mut lease = self.lock(wallet).await?;
+        self.begin_takeover_through(None, wallet, source, operation, pulse_floor)
+            .await
+    }
+
+    pub(super) async fn begin_takeover_through(
+        &self,
+        gateway: Option<&dyn ClusterGateway>,
+        wallet: &str,
+        source: &str,
+        operation: &PendingTakeover,
+        pulse_floor: u64,
+    ) -> Result<Option<Dispatch>, GatewayError> {
+        let lease = self.lock(wallet).await?;
+        self.begin_receipt(
+            lease,
+            gateway,
+            wallet,
+            source,
+            operation,
+            pulse_floor,
+            false,
+        )
+        .await
+    }
+
+    /// The same attempt for a receipt whose Pulse was replaced, checked in its transaction.
+    /// Every floor that Pulse held came from a confirmed cutoff, so the wallet's stored floor
+    /// already covers it.
+    pub(super) async fn begin_superseded_takeover(
+        &self,
+        gateway: &dyn ClusterGateway,
+        audience: &str,
+        due: &DueTakeover,
+    ) -> Result<Option<Dispatch>, GatewayError> {
+        let source = due.source.as_str();
+        let lease = self
+            .lock_under(
+                &due.wallet,
+                Some(SourceRule::Superseded { audience, source }),
+            )
+            .await?;
+        self.begin_receipt(
+            lease,
+            Some(gateway),
+            &due.wallet,
+            source,
+            &due.operation,
+            0,
+            true,
+        )
+        .await
+    }
+
+    /// `room_retired` is proven by the caller's lock: no later credential can name the room, so
+    /// a removal that may still arrive there can only repeat what a new one does.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per receipt fact its two callers prove differently"
+    )]
+    async fn begin_receipt(
+        &self,
+        mut lease: SafetyLease,
+        gateway: Option<&dyn ClusterGateway>,
+        wallet: &str,
+        source: &str,
+        operation: &PendingTakeover,
+        pulse_floor: u64,
+        room_retired: bool,
+    ) -> Result<Option<Dispatch>, GatewayError> {
         let row=sqlx::query("SELECT latest_dispatch,predecessor_session,predecessor_cluster,predecessor_realm,acknowledged,retired_by_source FROM social.island_takeover_receipts WHERE wallet=$1 AND source_incarnation=$2 AND takeover_id=$3")
             .bind(wallet).bind(source).bind(&operation.takeover_id).fetch_optional(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?.ok_or(GatewayError::Unknown)?;
         if row.get::<String, _>("predecessor_session") != operation.displaced_session
@@ -357,13 +462,20 @@ impl SafetyStore {
         let latest: Option<Uuid> = row.get("latest_dispatch");
         if let Some(id) = latest {
             let current = Self::dispatch(&mut lease.tx, id).await?;
-            if !matches!(
-                current.state,
-                DispatchState::Rejected | DispatchState::SettledLate
-            ) {
+            let repeats = match current.state {
+                DispatchState::Rejected | DispatchState::SettledLate => true,
+                DispatchState::Dispatched if room_retired => {
+                    Self::replace_uncertain(&mut lease.tx, id).await?
+                }
+                _ => false,
+            };
+            if !repeats {
                 lease.commit().await?;
                 return Ok(Some(current));
             }
+        }
+        if let Some(gateway) = gateway {
+            gateway.check_removal_dispatch(&mut lease.tx).await?;
         }
         let room = crate::rooms::island_room_name(&operation.displaced_cluster_id);
         let result = self
@@ -387,6 +499,18 @@ impl SafetyStore {
         lease.commit().await?;
         Ok(result)
     }
+
+    /// Frees the wallet's one active attempt from a removal nobody still waits for. It never
+    /// raises the token floor.
+    async fn replace_uncertain(
+        tx: &mut Transaction<'static, Postgres>,
+        id: Uuid,
+    ) -> Result<bool, GatewayError> {
+        let replaced = sqlx::query("UPDATE social.island_cleanup_dispatches SET state='superseded',settled_at=timezone('UTC',clock_timestamp()) WHERE dispatch_id=$1 AND purpose='pulse_takeover' AND state='dispatched' AND created_at<=timezone('UTC',clock_timestamp())-$2*interval '1 second'")
+            .bind(id).bind(UNCERTAIN_AFTER_SECONDS).execute(&mut **tx).await.map_err(|_|GatewayError::Unknown)?;
+        Ok(replaced.rows_affected() == 1)
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per dispatch row field"
@@ -414,7 +538,9 @@ impl SafetyStore {
         }
         let (now,prior):(i64,i64)=sqlx::query_as("SELECT floor(extract(epoch FROM timezone('UTC',clock_timestamp())))::bigint,COALESCE((SELECT max(cutoff) FROM social.island_cleanup_dispatches WHERE wallet=$1),0)")
             .bind(wallet).fetch_one(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
-        let cutoff = (now as u64)
+        let now = u64::try_from(now).map_err(|_| GatewayError::Unknown)?;
+        let prior = u64::try_from(prior).map_err(|_| GatewayError::Unknown)?;
+        let cutoff = now
             .checked_add(5)
             .ok_or(GatewayError::Unknown)?
             .max(floor + 1)
@@ -425,12 +551,13 @@ impl SafetyStore {
                     .checked_add(1)
                     .ok_or(GatewayError::Unknown)?,
             )
-            .max((prior as u64).checked_add(1).ok_or(GatewayError::Unknown)?);
+            .max(prior.checked_add(1).ok_or(GatewayError::Unknown)?);
         if cutoff > crate::protocol::bus::cluster::MAX_CONSUMER_SECONDS
-            || cutoff.saturating_sub(now as u64) >= 59
+            || cutoff.saturating_sub(now) >= 59
         {
             return Err(GatewayError::Unknown);
         }
+        let cutoff_param = i64::try_from(cutoff).map_err(|_| GatewayError::Unknown)?;
         if let Some(previous) = previous {
             sqlx::query("UPDATE social.island_cleanup_dispatches SET state='superseded',quarantine_until=NULL WHERE dispatch_id=$1 AND state='settled_late'")
                 .bind(previous).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
@@ -443,7 +570,7 @@ impl SafetyStore {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO social.island_cleanup_dispatches(dispatch_id,wallet,purpose,pulse_source,pulse_takeover_id,enforcement_cause,intent_root_key,intent_target_key,intent_generation,room_name,participant_identity,cutoff,fence_generation,phase,state) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'dispatched')")
             .bind(id).bind(wallet).bind(purpose).bind(source).bind(takeover).bind(enforcement.map(|v|v.0)).bind(enforcement.map(|v|v.1)).bind(enforcement.map(|v|v.2)).bind(enforcement.map(|v|v.3))
-            .bind(room).bind(identity).bind(cutoff as i64).bind(i64::try_from(lease.snapshot.generation).map_err(|_|GatewayError::Unknown)?.checked_add(1).ok_or(GatewayError::Unknown)?).bind(phase.as_str())
+            .bind(room).bind(identity).bind(cutoff_param).bind(i64::try_from(lease.snapshot.generation).map_err(|_|GatewayError::Unknown)?.checked_add(1).ok_or(GatewayError::Unknown)?).bind(phase.as_str())
             .execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
         Self::advance(&mut lease.tx, wallet, None).await?;
         Ok(Some(Dispatch {
@@ -461,12 +588,15 @@ impl SafetyStore {
     ) -> Result<Dispatch, GatewayError> {
         let row=sqlx::query("SELECT cutoff,state,quarantine_until,phase FROM social.island_cleanup_dispatches WHERE dispatch_id=$1").bind(id).fetch_one(&mut **tx).await.map_err(|_|GatewayError::Unknown)?;
         let cutoff: i64 = row.try_get("cutoff").map_err(|_| GatewayError::Unknown)?;
-        if cutoff <= 0 || cutoff as u64 > crate::protocol::bus::cluster::MAX_CONSUMER_SECONDS {
+        if cutoff <= 0
+            || crate::casts::non_negative(cutoff)
+                > crate::protocol::bus::cluster::MAX_CONSUMER_SECONDS
+        {
             return Err(GatewayError::Unknown);
         }
         Ok(Dispatch {
             dispatch_id: id,
-            cutoff: cutoff as u64,
+            cutoff: crate::casts::non_negative(cutoff),
             state: DispatchState::decode(row.try_get("state").map_err(|_| GatewayError::Unknown)?)?,
             quarantine_until: row
                 .try_get("quarantine_until")
@@ -480,8 +610,12 @@ impl SafetyStore {
         wallet: &str,
         floor: Option<u64>,
     ) -> Result<(), GatewayError> {
+        let floor = floor
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| GatewayError::Unknown)?;
         sqlx::query("UPDATE social.island_admission_fences SET generation=generation+1,token_floor=GREATEST(token_floor,COALESCE($2,token_floor)),updated_at=timezone('UTC',clock_timestamp()) WHERE wallet=$1")
-            .bind(wallet).bind(floor.map(|v|v as i64)).execute(&mut **tx).await.map_err(|_|GatewayError::Unknown)?;
+            .bind(wallet).bind(floor).execute(&mut **tx).await.map_err(|_|GatewayError::Unknown)?;
         Ok(())
     }
     /// An immutable dispatch UUID, never its scheduling lease, owns settlement.
@@ -546,11 +680,37 @@ impl SafetyStore {
         let ids: Vec<&str> = pending.iter().map(|v| v.takeover_id.as_str()).collect();
         sqlx::query("UPDATE social.island_takeover_receipts r SET acknowledged=true,claim_id=NULL,claim_until=NULL FROM social.island_cleanup_dispatches d WHERE r.wallet=$1 AND r.source_incarnation=$2 AND r.retired_by_source IS NULL AND NOT(r.takeover_id=ANY($3)) AND r.latest_dispatch=d.dispatch_id AND d.wallet=r.wallet AND d.state='confirmed'")
             .bind(wallet).bind(source).bind(ids).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
-        // This lock re-reads the latest exact immutable attempt, never a
-        // pre-lock observation. Local retirement cannot masquerade as ack.
-        sqlx::query("UPDATE social.island_takeover_receipts r SET retired_by_source=$2,claim_id=NULL,claim_until=NULL FROM social.island_cleanup_dispatches d,social.island_admission_fences f WHERE r.wallet=$1 AND r.source_incarnation<>$2 AND NOT r.acknowledged AND r.retired_by_source IS NULL AND r.latest_dispatch=d.dispatch_id AND d.wallet=r.wallet AND d.purpose='pulse_takeover' AND d.pulse_source=r.source_incarnation AND d.pulse_takeover_id=r.takeover_id AND d.room_name='island-'||r.predecessor_cluster AND d.participant_identity=r.wallet AND d.state='confirmed' AND d.settled_at IS NOT NULL AND f.wallet=r.wallet AND f.token_floor>=d.cutoff")
-            .bind(wallet).bind(source).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
+        Self::retire_confirmed(&mut lease.tx, wallet, source).await?;
         lease.commit().await
+    }
+
+    /// Retires a replaced Pulse's confirmed takeovers without its successor's snapshot, which
+    /// a wallet that left never gets.
+    pub(super) async fn retire_superseded(
+        &self,
+        audience: &str,
+        wallet: &str,
+        source: &str,
+    ) -> Result<(), GatewayError> {
+        let mut lease = self
+            .lock_under(wallet, Some(SourceRule::Superseded { audience, source }))
+            .await?;
+        let current: String = sqlx::query_scalar("SELECT source_incarnation::text FROM social.pulse_authority_generation WHERE deployment_audience=$1")
+            .bind(audience).fetch_one(&mut *lease.tx).await.map_err(|_| GatewayError::Unknown)?;
+        Self::retire_confirmed(&mut lease.tx, wallet, &current).await?;
+        lease.commit().await
+    }
+
+    /// This lock re-reads the latest exact immutable attempt, never a
+    /// pre-lock observation. Local retirement cannot masquerade as ack.
+    async fn retire_confirmed(
+        tx: &mut Transaction<'static, Postgres>,
+        wallet: &str,
+        source: &str,
+    ) -> Result<(), GatewayError> {
+        sqlx::query("UPDATE social.island_takeover_receipts r SET retired_by_source=$2,claim_id=NULL,claim_until=NULL FROM social.island_cleanup_dispatches d,social.island_admission_fences f WHERE r.wallet=$1 AND r.source_incarnation<>$2 AND NOT r.acknowledged AND r.retired_by_source IS NULL AND r.latest_dispatch=d.dispatch_id AND d.wallet=r.wallet AND d.purpose='pulse_takeover' AND d.pulse_source=r.source_incarnation AND d.pulse_takeover_id=r.takeover_id AND d.room_name='island-'||r.predecessor_cluster AND d.participant_identity=r.wallet AND d.state='confirmed' AND d.settled_at IS NOT NULL AND f.wallet=r.wallet AND f.token_floor>=d.cutoff")
+            .bind(wallet).bind(source).execute(&mut **tx).await.map_err(|_|GatewayError::Unknown)?;
+        Ok(())
     }
 }
 impl SafetyStore {
@@ -602,10 +762,11 @@ impl SafetyStore {
                         || fence.audience != audience
                         || fence.lane != "realm"
                         || fence.owner_session != stamp.session
-                        || fence.owner_epoch != epoch as u64
-                        || fence.fencing_token != token as u64
-                        || !(fence.assignment_revision == revision as u64
-                            || fence.assignment_revision == (revision as u64).saturating_add(1))
+                        || fence.owner_epoch != crate::casts::non_negative(epoch)
+                        || fence.fencing_token != crate::casts::non_negative(token)
+                        || !(fence.assignment_revision == crate::casts::non_negative(revision)
+                            || fence.assignment_revision
+                                == crate::casts::non_negative(revision).saturating_add(1))
                     {
                         return Err(GatewayError::Unknown);
                     }
@@ -633,6 +794,14 @@ impl SafetyStore {
     pub(crate) async fn begin_quarantine_final(
         &self,
         id: Uuid,
+    ) -> Result<Option<Dispatch>, GatewayError> {
+        self.begin_quarantine_final_through(id, None).await
+    }
+
+    pub(super) async fn begin_quarantine_final_through(
+        &self,
+        id: Uuid,
+        gateway: Option<&dyn ClusterGateway>,
     ) -> Result<Option<Dispatch>, GatewayError> {
         let wallet: Option<String> = sqlx::query_scalar(
             "SELECT wallet FROM social.island_cleanup_dispatches WHERE dispatch_id=$1",
@@ -669,7 +838,8 @@ impl SafetyStore {
         .fetch_one(&mut *lease.tx)
         .await
         .map_err(|_| GatewayError::Unknown)?;
-        let cutoff = (now as u64)
+        let now = u64::try_from(now).map_err(|_| GatewayError::Unknown)?;
+        let cutoff = now
             .checked_add(5)
             .ok_or(GatewayError::Unknown)?
             .max(
@@ -686,9 +856,13 @@ impl SafetyStore {
                     .ok_or(GatewayError::Unknown)?,
             );
         if cutoff > crate::protocol::bus::cluster::MAX_CONSUMER_SECONDS
-            || cutoff.saturating_sub(now as u64) >= 59
+            || cutoff.saturating_sub(now) >= 59
         {
             return Err(GatewayError::Unknown);
+        }
+        let cutoff_param = i64::try_from(cutoff).map_err(|_| GatewayError::Unknown)?;
+        if let Some(gateway) = gateway {
+            gateway.check_removal_dispatch(&mut lease.tx).await?;
         }
         let changed=sqlx::query("UPDATE social.island_cleanup_dispatches SET state='superseded',quarantine_until=NULL WHERE dispatch_id=$1 AND wallet=$2 AND state='quarantine' AND settled_at IS NOT NULL")
             .bind(id).bind(&wallet).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?.rows_affected();
@@ -697,7 +871,7 @@ impl SafetyStore {
         }
         let next = Uuid::new_v4();
         sqlx::query("INSERT INTO social.island_cleanup_dispatches(dispatch_id,wallet,purpose,pulse_source,pulse_takeover_id,enforcement_cause,intent_root_key,intent_target_key,intent_generation,room_name,participant_identity,cutoff,fence_generation,phase,state) SELECT $2,wallet,purpose,pulse_source,pulse_takeover_id,enforcement_cause,intent_root_key,intent_target_key,intent_generation,room_name,participant_identity,$3,$4,'quarantine_final','dispatched' FROM social.island_cleanup_dispatches WHERE dispatch_id=$1 AND wallet=$5 AND state='superseded' AND settled_at IS NOT NULL")
-            .bind(id).bind(next).bind(cutoff as i64).bind(i64::try_from(lease.snapshot.generation).map_err(|_|GatewayError::Unknown)?.checked_add(1).ok_or(GatewayError::Unknown)?).bind(&wallet).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
+            .bind(id).bind(next).bind(cutoff_param).bind(i64::try_from(lease.snapshot.generation).map_err(|_|GatewayError::Unknown)?.checked_add(1).ok_or(GatewayError::Unknown)?).bind(&wallet).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
         sqlx::query("UPDATE social.island_takeover_receipts SET latest_dispatch=$2 WHERE wallet=$3 AND latest_dispatch=$1")
             .bind(id).bind(next).bind(&wallet).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
         Self::advance(&mut lease.tx, &wallet, None).await?;
@@ -713,10 +887,51 @@ impl SafetyStore {
         }))
     }
 
-    pub(crate) async fn due_takeovers(&self) -> Result<Vec<(String, String)>, GatewayError> {
-        let claim = Uuid::new_v4();
-        sqlx::query_as("WITH due AS (SELECT r.wallet,r.source_incarnation,r.takeover_id FROM social.island_takeover_receipts r LEFT JOIN social.island_cleanup_dispatches d ON d.dispatch_id=r.latest_dispatch AND d.wallet=r.wallet WHERE NOT r.acknowledged AND r.retired_by_source IS NULL AND r.next_attempt_at<=timezone('UTC',clock_timestamp()) AND (r.claim_until IS NULL OR r.claim_until<=timezone('UTC',clock_timestamp())) AND (d.dispatch_id IS NULL OR d.state IN ('confirmed','rejected','settled_late') OR (d.state='quarantine' AND d.quarantine_until<=timezone('UTC',clock_timestamp()))) ORDER BY r.next_attempt_at,r.wallet,r.source_incarnation,r.takeover_id FOR UPDATE OF r SKIP LOCKED LIMIT 16) UPDATE social.island_takeover_receipts r SET claim_id=$1,claim_until=timezone('UTC',clock_timestamp())+interval '15 seconds',next_attempt_at=timezone('UTC',clock_timestamp())+interval '1 second' FROM due WHERE r.wallet=due.wallet AND r.source_incarnation=due.source_incarnation AND r.takeover_id=due.takeover_id RETURNING r.wallet,r.last_successor_session")
-            .bind(claim).fetch_all(&self.pool).await.map_err(|_|GatewayError::Unknown)
+    /// Due takeovers of every Pulse that `audience`'s generation has not replaced.
+    pub(crate) async fn due_takeovers(
+        &self,
+        audience: Option<&str>,
+    ) -> Result<Vec<DueTakeover>, GatewayError> {
+        self.claim_takeovers(audience, false, 16).await
+    }
+
+    /// Due takeovers of replaced Pulses, which no Pulse asks for any more.
+    pub(crate) async fn due_superseded_takeovers(
+        &self,
+        audience: &str,
+        limit: i64,
+    ) -> Result<Vec<DueTakeover>, GatewayError> {
+        self.claim_takeovers(Some(audience), true, limit).await
+    }
+
+    /// A replaced Pulse's quarantine is claimed before its floor too: the first look starts
+    /// this process's own full wait, which would otherwise begin only after the stored one.
+    async fn claim_takeovers(
+        &self,
+        audience: Option<&str>,
+        superseded: bool,
+        limit: i64,
+    ) -> Result<Vec<DueTakeover>, GatewayError> {
+        type Row = (String, String, String, String, String, String, String);
+        let rows: Vec<Row> = sqlx::query_as("WITH due AS (SELECT r.wallet,r.source_incarnation,r.takeover_id FROM social.island_takeover_receipts r LEFT JOIN social.island_cleanup_dispatches d ON d.dispatch_id=r.latest_dispatch AND d.wallet=r.wallet WHERE NOT r.acknowledged AND r.retired_by_source IS NULL AND r.next_attempt_at<=timezone('UTC',clock_timestamp()) AND (r.claim_until IS NULL OR r.claim_until<=timezone('UTC',clock_timestamp())) AND (d.dispatch_id IS NULL OR d.state IN ('confirmed','rejected','settled_late') OR (d.state='quarantine' AND ($3 OR d.quarantine_until<=timezone('UTC',clock_timestamp()))) OR ($3 AND d.state='dispatched' AND d.created_at<=timezone('UTC',clock_timestamp())-$5*interval '1 second')) AND (EXISTS(SELECT 1 FROM social.pulse_authority_generation WHERE deployment_audience=$2) AND NOT EXISTS(SELECT 1 FROM social.pulse_authority_generation g WHERE g.source_incarnation::text=r.source_incarnation))=$3 ORDER BY r.next_attempt_at,r.wallet,r.source_incarnation,r.takeover_id FOR UPDATE OF r SKIP LOCKED LIMIT $4) UPDATE social.island_takeover_receipts r SET claim_id=$1,claim_until=timezone('UTC',clock_timestamp())+interval '15 seconds',next_attempt_at=timezone('UTC',clock_timestamp())+interval '1 second' FROM due WHERE r.wallet=due.wallet AND r.source_incarnation=due.source_incarnation AND r.takeover_id=due.takeover_id RETURNING r.wallet,r.source_incarnation,r.last_successor_session,r.takeover_id,r.predecessor_session,r.predecessor_cluster,r.predecessor_realm")
+            .bind(Uuid::new_v4()).bind(audience).bind(superseded).bind(limit).bind(UNCERTAIN_AFTER_SECONDS)
+            .fetch_all(&self.pool).await.map_err(|_|GatewayError::Unknown)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(wallet, source, successor, takeover_id, session, cluster, realm)| DueTakeover {
+                    wallet,
+                    source,
+                    successor,
+                    operation: PendingTakeover {
+                        takeover_id,
+                        displaced_session: session,
+                        displaced_cluster_id: cluster,
+                        displaced_realm: realm,
+                    },
+                },
+            )
+            .collect())
     }
 
     /// Resume an established positive closure after its scheduling intent has
@@ -884,7 +1099,7 @@ impl crate::gatekeeper::CommsState {
         if lease.commit().await.is_err() {
             return false;
         }
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let now = crate::casts::unix_millis();
         super::subscriber::floor_wait_ms(stamp.token_not_before, now) == Some(0)
             && super::subscriber::floor_wait_ms(stamp.credential_not_before, now) == Some(0)
     }
@@ -921,7 +1136,7 @@ impl crate::gatekeeper::CommsState {
         if lease.commit().await.is_err() {
             return false;
         }
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let now = crate::casts::unix_millis();
         super::subscriber::floor_wait_ms(stamp.token_not_before, now) == Some(0)
             && super::subscriber::floor_wait_ms(stamp.credential_not_before, now) == Some(0)
     }
@@ -940,8 +1155,9 @@ impl SafetyStore {
             sqlx::query("WITH due AS (SELECT r.wallet,r.source_incarnation,r.takeover_id FROM social.island_takeover_receipts r JOIN social.island_cleanup_dispatches d ON d.wallet=r.wallet AND d.dispatch_id=r.latest_dispatch JOIN social.island_admission_fences f ON f.wallet=r.wallet WHERE r.wallet=$1 AND (r.acknowledged OR r.retired_by_source IS NOT NULL) AND d.state='confirmed' AND d.settled_at IS NOT NULL AND f.token_floor>=d.cutoff AND d.cutoff+$2<floor(extract(epoch FROM timezone('UTC',clock_timestamp()))) AND d.settled_at+$2*interval '1 second'<timezone('UTC',clock_timestamp()) ORDER BY r.created_at,r.source_incarnation,r.takeover_id FOR UPDATE OF r SKIP LOCKED LIMIT 64) DELETE FROM social.island_takeover_receipts r USING due WHERE r.wallet=due.wallet AND r.source_incarnation=due.source_incarnation AND r.takeover_id=due.takeover_id")
                 .bind(&wallet).bind(SETTLED_RETENTION_SECONDS).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
             // A known rejection never advanced a floor and had no remote
-            // effect. Superseded attempts are positively settled, while the
-            // immutable logical receipt/newer attempt retains the obligation.
+            // effect. Superseded attempts are positively settled, or uncertain in
+            // a replaced Pulse's room, while the immutable logical
+            // receipt/newer attempt retains the obligation.
             // Confirmed attempts additionally require their durable floor.
             sqlx::query("WITH due AS (SELECT d.dispatch_id FROM social.island_cleanup_dispatches d JOIN social.island_admission_fences f ON f.wallet=d.wallet WHERE d.wallet=$1 AND d.state IN ('confirmed','rejected','superseded') AND d.settled_at IS NOT NULL AND (d.state<>'confirmed' OR f.token_floor>=d.cutoff) AND d.cutoff+$2<floor(extract(epoch FROM timezone('UTC',clock_timestamp()))) AND d.settled_at+$2*interval '1 second'<timezone('UTC',clock_timestamp()) AND NOT EXISTS(SELECT 1 FROM social.island_takeover_receipts r WHERE r.latest_dispatch=d.dispatch_id) ORDER BY d.settled_at,d.dispatch_id FOR UPDATE OF d SKIP LOCKED LIMIT 64) DELETE FROM social.island_cleanup_dispatches d USING due WHERE d.dispatch_id=due.dispatch_id")
                 .bind(&wallet).bind(SETTLED_RETENTION_SECONDS).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
@@ -956,6 +1172,56 @@ impl SafetyStore {
         }
         Ok(())
     }
+}
+
+/// Past a removal's deadline and its settlement, so a row still `dispatched` is uncertain.
+const UNCERTAIN_AFTER_SECONDS: i64 = 30;
+
+/// The wallets kept out of nearby chat, read from shared rows: every replica reports the same.
+/// A replaced Pulse's uncertain removal is sent again, so it counts as superseded.
+pub(crate) async fn sample_held(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let mut tx = crate::gatekeeper::webhook::durable::begin(pool).await?;
+    let (superseded, superseded_age, uncertain, uncertain_age): (i64, f64, i64, f64) = sqlx::query_as(
+        "WITH uncertain AS MATERIALIZED (
+             SELECT d.wallet, d.created_at FROM social.island_cleanup_dispatches d
+             WHERE d.state = 'dispatched'
+               AND d.created_at <= timezone('UTC', clock_timestamp()) - $1 * interval '1 second'
+               AND (d.pulse_source IS NULL
+                    OR NOT EXISTS (SELECT 1 FROM social.pulse_authority_generation)
+                    OR EXISTS (SELECT 1 FROM social.pulse_authority_generation g
+                               WHERE g.source_incarnation::text = d.pulse_source))),
+         superseded AS (
+             SELECT r.wallet, r.created_at FROM social.island_takeover_receipts r
+             LEFT JOIN social.island_cleanup_dispatches d
+                    ON d.dispatch_id = r.latest_dispatch AND d.wallet = r.wallet
+             WHERE NOT r.acknowledged AND r.retired_by_source IS NULL
+               AND d.state IS DISTINCT FROM 'confirmed'
+               AND EXISTS (SELECT 1 FROM social.pulse_authority_generation)
+               AND NOT EXISTS (SELECT 1 FROM social.pulse_authority_generation g
+                               WHERE g.source_incarnation::text = r.source_incarnation)
+               AND NOT EXISTS (SELECT 1 FROM uncertain u WHERE u.wallet = r.wallet))
+         SELECT s.wallets, GREATEST(0, COALESCE(EXTRACT(EPOCH FROM timezone('UTC', clock_timestamp()) - s.oldest), 0))::float8,
+                u.wallets, GREATEST(0, COALESCE(EXTRACT(EPOCH FROM timezone('UTC', clock_timestamp()) - u.oldest), 0))::float8
+         FROM (SELECT count(DISTINCT wallet) AS wallets, min(created_at) AS oldest FROM superseded) s,
+              (SELECT count(*) AS wallets, min(created_at) AS oldest FROM uncertain) u",
+    )
+    .bind(UNCERTAIN_AFTER_SECONDS)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    declarations::ISLAND_SUPERSEDED_TAKEOVER_WALLETS
+        .handle([])
+        .set(crate::casts::i64_f64(superseded));
+    declarations::ISLAND_SUPERSEDED_TAKEOVER_OLDEST_AGE_SECONDS
+        .handle([])
+        .set(superseded_age);
+    declarations::ISLAND_UNCERTAIN_CLEANUP_WALLETS
+        .handle([])
+        .set(crate::casts::i64_f64(uncertain));
+    declarations::ISLAND_UNCERTAIN_CLEANUP_OLDEST_AGE_SECONDS
+        .handle([])
+        .set(uncertain_age);
+    Ok(())
 }
 #[cfg(test)]
 mod durable_tests {
@@ -1700,11 +1966,11 @@ mod durable_tests {
         );
         assert!(
             !store
-                .due_takeovers()
+                .due_takeovers(None)
                 .await
                 .unwrap()
                 .iter()
-                .any(|(w, _)| w == &wallet),
+                .any(|due| due.wallet == wallet),
             "obsolete confirmed completion must not be replayed"
         );
         assert_eq!(
@@ -1805,6 +2071,84 @@ mod durable_tests {
                 .unwrap()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn held_wallet_sample_separates_replaced_pulse_and_uncertain_takeovers() {
+        let Some((store, admin, name)) = isolated().await else {
+            return;
+        };
+        crate::db::apply_schema(&store.pool).await.unwrap();
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let handle = recorder.handle();
+        let sample = async |expected: [&str; 4]| {
+            sample_held(&store.pool).await.unwrap();
+            let rendered = handle.render();
+            for (family, value) in [
+                "superseded_takeover_wallets",
+                "superseded_takeover_oldest_age_seconds",
+                "uncertain_cleanup_wallets",
+                "uncertain_cleanup_oldest_age_seconds",
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                let line = format!("\ncomms_island_{family} {value}");
+                assert!(rendered.contains(&line), "{line} missing: {rendered}");
+            }
+        };
+        let old = Uuid::new_v4().to_string();
+        for wallet in ["prepared", "in-flight", "uncertain"] {
+            store
+                .prepare_takeover(wallet, &old, "next", &takeover("one"))
+                .await
+                .unwrap();
+        }
+        store
+            .prepare_takeover("prepared", &old, "next", &takeover("two"))
+            .await
+            .unwrap();
+        for wallet in ["in-flight", "uncertain"] {
+            store
+                .begin_takeover(wallet, &old, &takeover("one"), 0)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        // A confirmed removal holds nobody: admission lets this wallet in.
+        store
+            .prepare_takeover("confirmed", &old, "next", &takeover("one"))
+            .await
+            .unwrap();
+        let removed = store
+            .begin_takeover("confirmed", &old, &takeover("one"), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .settle(removed.dispatch_id, Settlement::Confirmed)
+            .await
+            .unwrap();
+        store.snapshot("confirmed").await.unwrap();
+        sqlx::query("UPDATE social.island_takeover_receipts SET created_at=timezone('UTC',now())-interval '1 hour'").execute(&store.pool).await.unwrap();
+        sqlx::query("UPDATE social.island_cleanup_dispatches SET created_at=timezone('UTC',now())-interval '2 hours' WHERE wallet='uncertain'").execute(&store.pool).await.unwrap();
+        // Without a registered Pulse nothing proves the receipts' own was replaced.
+        sample(["0", "0", "1", "7200."]).await;
+        let register = "INSERT INTO social.pulse_authority_generation(deployment_audience,epoch,source_incarnation) VALUES ('held',1,$1::uuid) ON CONFLICT(deployment_audience) DO UPDATE SET source_incarnation=EXCLUDED.source_incarnation";
+        sqlx::query(register)
+            .bind(&old)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        sample(["0", "0", "1", "7200."]).await;
+        sqlx::query(register)
+            .bind(Uuid::new_v4().to_string())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        sample(["3", "3600.", "0", "0"]).await;
+        teardown(store, admin, name).await;
     }
 
     #[tokio::test]
@@ -1932,7 +2276,7 @@ mod durable_tests {
             .fetch_one(&store.pool)
             .await
             .unwrap(),
-            d.cutoff as i64
+            i64::try_from(d.cutoff).unwrap()
         );
         teardown(store, admin, name).await;
     }

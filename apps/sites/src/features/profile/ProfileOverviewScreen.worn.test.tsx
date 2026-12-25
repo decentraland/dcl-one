@@ -23,7 +23,8 @@ import type { ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-co
 import { emptyProfile } from "@/data/lib/catalyst/social/profile";
 import { profileKeys } from "@/data/lib/profile/queries";
 
-import { ProfileOverviewScreen } from "./ProfileOverviewScreen";
+import { ProfileShell } from "./ProfileShell";
+import { ProfileOverviewScreen, ProfilePortrait } from "./ProfileOverviewScreen";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const URNS = [
@@ -51,7 +52,9 @@ function show({ worn = URNS, own = false }: { worn?: string[]; own?: boolean } =
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const profile = { ...emptyProfile(A), name: "Alice", wornCollectibles: worn };
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileOverviewScreen profile={profile} hasProfile own={own} tabs={tabs} onTab={vi.fn()} /> }],
+    [{ path: "*", element: <ProfileShell profile={profile} own={own} tabs={tabs} active="overview" onTab={vi.fn()} aside={<ProfilePortrait profile={profile} hasProfile />}>
+      <ProfileOverviewScreen profile={profile} hasProfile own={own} />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}`] },
   );
   render(
@@ -94,12 +97,23 @@ describe("profile overview, equipped items", () => {
     expect(within(section()).getByText("Not for sale")).toBeTruthy();
   });
 
-  it("shows the member's own items without the buy actions", async () => {
+  it("makes no sale claim for a worn item whose resales are unknown, and links it to the Shop", async () => {
+    net.fetchWornCollectibles.mockResolvedValue([card(0, { payment: { kind: "resalesUnknown" } })]);
+
+    show();
+
+    expect(await within(section()).findByRole("link", { name: "View in Shop: Jacket 0" })).toBeTruthy();
+    expect(within(section()).queryByText("Not for sale")).toBeNull();
+    expect(within(section()).queryByRole("link", { name: "Buy Jacket 0" })).toBeNull();
+  });
+
+  it("offers View instead of Buy on the member's own items", async () => {
     net.fetchWornCollectibles.mockResolvedValue([card(0)]);
 
     show({ own: true });
 
-    expect(await within(section()).findByRole("link", { name: "Jacket 0" })).toBeTruthy();
+    const cardLink = await within(section()).findByRole("link", { name: "Jacket 0" });
+    expect(within(section()).getByRole("link", { name: "View Jacket 0" }).getAttribute("href")).toBe(cardLink.getAttribute("href"));
     expect(within(section()).queryByRole("link", { name: "Buy Jacket 0" })).toBeNull();
   });
 

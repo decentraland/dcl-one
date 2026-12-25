@@ -393,10 +393,10 @@ pub async fn user_names(
         if authority.observes() {
             match authority.owned_names(&address, Purpose::Display).await {
                 Ok(answer) => answer.value,
-                Err(NamesError::NotEstablished(message)) => {
+                Err(NamesError::NotEstablished(message) | NamesError::Ambiguous(message)) => {
                     return super::unavailable(super::Source::NftIndex, &message);
                 }
-                Err(NamesError::Failed(e)) => {
+                Err(NamesError::Failed(e) | NamesError::Transient(e)) => {
                     tracing::warn!(error = %e, address, "names source failed");
                     return fetcher_error(&requested);
                 }
@@ -497,12 +497,10 @@ async fn items_by_owner(
         include_definitions,
         publications,
     );
-    let body = state
-        .by_owner_cache
-        .get_or_fetch(key, || async {
-            owned_items_body(state, &copies, include_definitions, extract).await
-        })
-        .await;
+    let body = super::readers::shared_response(&state.by_owner_cache, key, || {
+        owned_items_body(state, &copies, include_definitions, extract)
+    })
+    .await;
     match body {
         Ok(body) => Json(body).into_response(),
         Err(response) => response,

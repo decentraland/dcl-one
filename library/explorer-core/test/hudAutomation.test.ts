@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  DRAG_FRAME_TIMEOUT_MS,
   LOGIN_COMMANDS,
   PAGE_COMMANDS,
   TRUSTED_INPUT_TIMEOUT_MS,
@@ -210,6 +211,12 @@ describe('describing a control', () => {
     expect(describeControl({ name: 'Conversations', role: 'navigation' })).toMatchObject({ found: true, role: 'navigation' })
   })
 
+  it('gives an aside its implicit complementary role and reads its text', () => {
+    const root = render('<aside aria-label="Item details"><span>Red Hat</span><span>epic</span></aside>')
+    place(root.querySelector('aside')!, 0, 0, 200, 300)
+    expect(describeControl({ name: 'Item details', role: 'complementary' })).toMatchObject({ found: true, role: 'complementary', text: 'Red Hat epic' })
+  })
+
   it('reads values and checked state', () => {
     const root = render('<input type="checkbox" aria-label="Mute" checked><button aria-pressed="true">Mic</button>')
     for (const el of Array.from(root.children)) place(el, 0, 0)
@@ -229,6 +236,23 @@ describe('acting on the web', () => {
     await clickControl({ name: 'Backpack' })
     expect(seen).toEqual(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'])
     expect(document.activeElement).toBe(button)
+  })
+
+  it('reports the pointing device for a synthetic click when the browser supports it', async () => {
+    class Device {
+      constructor(readonly options: { firesTouchEvents: boolean }) {}
+    }
+    vi.stubGlobal('InputDeviceCapabilities', Device)
+    try {
+      const root = render('<button>Backpack</button>')
+      const button = place(root.firstElementChild!, 0, 0)
+      let click: Event | undefined
+      button.addEventListener('click', (event) => { click = event })
+      await clickControl({ name: 'Backpack' })
+      expect(click).toMatchObject({ detail: 1, sourceCapabilities: { options: { firesTouchEvents: false } } })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('refuses a control a user could not click', async () => {
@@ -813,6 +837,7 @@ describe('trusted input from a test runner', () => {
       }
       for (let digit = 0; digit <= 9; digit++) {
         expect(keyDefinition(`Digit${digit}`)).toStrictEqual(key(String(digit), 48 + digit, String(digit)))
+        expect(keyDefinition(`Numpad${digit}`)).toStrictEqual(key(String(digit), 96 + digit, String(digit), 3))
       }
       for (let n = 1; n <= 12; n++) expect(keyDefinition(`F${n}`)).toStrictEqual(key(`F${n}`, 111 + n))
       const named: [string, ReturnType<typeof key>][] = [
@@ -849,7 +874,7 @@ describe('trusted input from a test runner', () => {
         ['Backslash', key('\\', 220, '\\')]
       ]
       for (const [code, definition] of named) expect(keyDefinition(code)).toStrictEqual(definition)
-      for (const unknown of ['Keyb', 'F13', 'F0', 'Digit10', 'Hyper', 'constructor']) expect(keyDefinition(unknown)).toBeNull()
+      for (const unknown of ['Keyb', 'F13', 'F0', 'Digit10', 'Numpad10', 'NumpadA', 'Hyper', 'constructor']) expect(keyDefinition(unknown)).toBeNull()
     })
   })
 
@@ -895,6 +920,225 @@ describe('trusted input from a test runner', () => {
         req({ op: 'click', x: 400, y: 450, button: 'left' }),
         req({ op: 'click', x: 1599, y: 899, button: 'left' })
       ])
+    })
+  })
+
+  describe('dragging between two positions', () => {
+    it('presses, moves a frame at a time and releases with the runner, and replies where', async () => {
+      Object.defineProperty(window, 'innerWidth', { value: 1600, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true })
+      Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true })
+      expect(JSON.parse(await PAGE_COMMANDS['/drag_at'].run('0.25 0.5 0.75 0.5 --normalized --frames 4'))).toStrictEqual({
+        from: { x: 400, y: 450 },
+        to: { x: 1200, y: 450 },
+        normalized: { from: { x: 0.25, y: 0.5 }, to: { x: 0.75, y: 0.5 } },
+        frames: 4,
+        button: 'left',
+        screen: { width: 1600, height: 900, scale: 2 },
+        input: 'trusted'
+      })
+      const mouse = (type: string, x: number, y: number) => req({ op: 'mouse', type, x, y, button: 'left' })
+      expect(sent).toEqual([
+        mouse('down', 400, 450),
+        mouse('move', 600, 450),
+        mouse('move', 800, 450),
+        mouse('move', 1000, 450),
+        mouse('move', 1200, 450),
+        mouse('up', 1200, 450)
+      ])
+    })
+
+    it('drags with the button asked for, 20 frames unless told otherwise', async () => {
+      const reply = JSON.parse(await PAGE_COMMANDS['/drag_at'].run('10 20 30 40 --button right'))
+      expect(reply).toMatchObject({ from: { x: 10, y: 20 }, to: { x: 30, y: 40 }, frames: 20, button: 'right' })
+      expect(sent).toHaveLength(22)
+      expect(sent.every((request) => request.op === 'mouse' && request.button === 'right')).toBe(true)
+    })
+
+    it('releases where the last move got to when a move fails, and fails with its error', async () => {
+      answer = (request) => (request.type === 'move' && request.x === 20 ? 'Input.dispatchMouseEvent failed' : null)
+      await expect(PAGE_COMMANDS['/drag_at'].run('0 0 40 0 --frames 4')).rejects.toThrow('Input.dispatchMouseEvent failed')
+      expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10', 'move:20', 'up:10'])
+    })
+
+    it('refuses what it cannot drag, asking for nothing', async () => {
+      const run = PAGE_COMMANDS['/drag_at'].run
+      await expect(run('1 2 3')).rejects.toThrow('expected /drag_at <x1> <y1> <x2> <y2>')
+      await expect(run('1 2 3 four')).rejects.toThrow('expected /drag_at <x1> <y1> <x2> <y2>')
+      await expect(run('1 2 3 4 --frames 0')).rejects.toThrow('frames must be 1 to 600')
+      await expect(run('1 2 3 4 --frames 601')).rejects.toThrow('frames must be 1 to 600')
+      await expect(run('1 2 3 4 --frames 2.5')).rejects.toThrow('frames must be 1 to 600')
+      await expect(run('1 2 3 4 --button x')).rejects.toThrow('unknown button `x`: use left, right or middle')
+      await expect(run('1 2 3 4 --wait')).rejects.toThrow('unexpected `--wait`')
+      await expect(run('0.5 0.5 2 0.5 --normalized')).rejects.toThrow('normalized coordinates run from 0 to 1')
+      expect(sent).toEqual([])
+    })
+
+    it('refuses an end outside the page, asking for nothing', async () => {
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: 720, configurable: true })
+      const run = PAGE_COMMANDS['/drag_at'].run
+      await expect(run('640 360 1400 360')).rejects.toThrow('(1400, 360) is outside the page (1280 by 720)')
+      await expect(run('-1 360 640 360')).rejects.toThrow('(-1, 360) is outside the page')
+      await expect(run('640 360 640 720')).rejects.toThrow('(640, 720) is outside the page')
+      expect(sent).toEqual([])
+      // the last pixel is inside
+      expect(JSON.parse(await run('0 0 1279 719 --frames 1'))).toMatchObject({ to: { x: 1279, y: 719 } })
+    })
+
+    describe('holding the mouse', () => {
+      const refusal = JSON.stringify({ refused: 'a drag is in progress (drag_at); retry when it completes', cause: { holder: 'drag_at' } })
+      // the page's frames, drawn by hand: a drag waits for one before each move and before the release
+      let frames: FrameRequestCallback[]
+      // the runner's answers and what the drag does next are microtasks
+      const settle = async (): Promise<void> => {
+        for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+      }
+      const drawFrame = async (): Promise<void> => {
+        await settle()
+        for (const frame of frames.splice(0)) frame(0)
+        await settle()
+      }
+      beforeEach(() => {
+        frames = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => undefined)
+      })
+      afterEach(() => {
+        vi.unstubAllGlobals()
+      })
+
+      it('refuses the other mouse commands, and a second drag, until its release has been sent', async () => {
+        placeButton()
+        place(render('<input aria-label="Search">').firstElementChild!, 10, 80, 200, 30)
+        const drag = command('/drag_at', '0 0 40 0 --frames 4')
+        await drawFrame()
+        expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10'])
+
+        await expect(command('/click_at', '500 500')).rejects.toThrow(refusal)
+        await expect(command('/drag_at', '100 100 200 100')).rejects.toThrow(refusal)
+        await expect(command('/hud_click', 'Backpack')).rejects.toThrow(refusal)
+        await expect(command('/hud_fill', '{"name":"Search","text":"x"}')).rejects.toThrow(refusal)
+        // a key is no mouse input
+        expect(await command('/press_key', 'KeyB')).toBe('pressed KeyB')
+
+        for (let frame = 0; frame < 4; frame++) await drawFrame()
+        expect(JSON.parse(await drag)).toMatchObject({ to: { x: 40, y: 0 }, frames: 4 })
+        // nothing but the drag reached the mouse, and its moves kept their button to the release
+        expect(sent.filter((request) => request.op !== 'key').map((request) => `${request.type}:${request.x}`)).toEqual([
+          'down:0',
+          'move:10',
+          'move:20',
+          'move:30',
+          'move:40',
+          'up:40'
+        ])
+        // released: the mouse is free again
+        expect(JSON.parse(await command('/click_at', '500 500'))).toMatchObject({ x: 500, y: 500 })
+      })
+
+      it('is refused while a click or a fill is still running, naming the command that holds the mouse', async () => {
+        placeButton()
+        place(render('<input aria-label="Search">').firstElementChild!, 10, 80, 200, 30)
+        const held = (work: string, holder: string): string =>
+          JSON.stringify({ refused: `${work} is in progress (${holder}); retry when it completes`, cause: { holder } })
+        const done = (request: Sent): void => runnerWindow.__dclTrustedInputDone!(request.id, null)
+        // the runner has the input and has not answered yet
+        answer = () => false
+
+        const clickAtPoint = command('/click_at', '500 500')
+        await settle()
+        await expect(command('/drag_at', '0 0 40 0 --frames 2')).rejects.toThrow(held('a click', 'click_at'))
+        await expect(command('/hud_click', 'Backpack')).rejects.toThrow(held('a click', 'click_at'))
+        done(sent[0])
+        expect(JSON.parse(await clickAtPoint)).toMatchObject({ x: 500, y: 500 })
+
+        const click = command('/hud_click', 'Backpack')
+        await settle()
+        await expect(command('/drag_at', '0 0 40 0 --frames 2')).rejects.toThrow(held('a click', 'hud_click'))
+        await expect(command('/click_at', '500 500')).rejects.toThrow(held('a click', 'hud_click'))
+        done(sent[1])
+        expect(JSON.parse(await click)).toMatchObject({ name: 'Backpack' })
+
+        // a fill holds it from its click to its text: a press between them would take the focus
+        const fill = command('/hud_fill', '{"name":"Search","text":"x"}')
+        await settle()
+        done(sent[2])
+        await settle()
+        expect(sent.map((request) => request.op)).toEqual(['click', 'click', 'click', 'insertText'])
+        await expect(command('/drag_at', '0 0 40 0 --frames 2')).rejects.toThrow(held('a fill', 'hud_fill'))
+        await expect(command('/hud_fill', '{"name":"Search","text":"y"}')).rejects.toThrow(held('a fill', 'hud_fill'))
+        done(sent[3])
+        expect(JSON.parse(await fill)).toMatchObject({ name: 'Search', input: 'trusted' })
+
+        // the refused commands asked the runner for nothing, and the mouse is free for a drag
+        expect(sent).toHaveLength(4)
+        answer = () => null
+        const drag = command('/drag_at', '0 0 40 0 --frames 2')
+        for (let frame = 0; frame < 3; frame++) await drawFrame()
+        expect(JSON.parse(await drag)).toMatchObject({ to: { x: 40, y: 0 } })
+      })
+
+      it('frees the mouse when a click or a fill fails', async () => {
+        placeButton()
+        place(render('<input aria-label="Search">').firstElementChild!, 10, 80, 200, 30)
+        answer = () => 'Input.dispatchMouseEvent failed'
+        await expect(command('/click_at', '5 5')).rejects.toThrow('Input.dispatchMouseEvent failed')
+        await expect(command('/hud_click', 'Backpack')).rejects.toThrow('Input.dispatchMouseEvent failed')
+        await expect(command('/hud_fill', '{"name":"Search","text":"x"}')).rejects.toThrow('Input.dispatchMouseEvent failed')
+        // a command refused for what it was asked to click never held it
+        await expect(command('/hud_click', 'No such control')).rejects.toThrow('no HUD control matches')
+        answer = () => null
+        expect(JSON.parse(await command('/click_at', '5 5'))).toMatchObject({ x: 5, y: 5 })
+      })
+
+      it('frees the mouse when the drag fails', async () => {
+        answer = (request) => (request.type === 'move' ? 'Input.dispatchMouseEvent failed' : null)
+        const drag = command('/drag_at', '0 0 40 0 --frames 4').catch((e: Error) => e.message)
+        await drawFrame()
+        expect(await drag).toBe('Input.dispatchMouseEvent failed')
+        expect(JSON.parse(await command('/click_at', '5 5'))).toMatchObject({ x: 5, y: 5 })
+      })
+
+      it('releases and fails when the page stops drawing frames mid-drag', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        let outcome = 'pending'
+        void command('/drag_at', '0 0 40 0 --frames 4').then(
+          () => (outcome = 'answered'),
+          (e: Error) => (outcome = e.message)
+        )
+        await drawFrame()
+        await drawFrame()
+        // the tab is hidden: no frame comes
+        await vi.advanceTimersByTimeAsync(DRAG_FRAME_TIMEOUT_MS - 1)
+        expect(outcome).toBe('pending')
+        expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10', 'move:20'])
+        await vi.advanceTimersByTimeAsync(1)
+        expect(DRAG_FRAME_TIMEOUT_MS).toBe(1_000)
+        expect(outcome).toBe('the page drew no frame within 1000 ms (a hidden tab draws none): released after 2 of 4 moves')
+        expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10', 'move:20', 'up:20'])
+        // and the mouse is free
+        expect(JSON.parse(await command('/click_at', '5 5'))).toMatchObject({ x: 5, y: 5 })
+      })
+
+      it('still releases when no frame comes before the release', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const drag = command('/drag_at', '0 0 40 0 --frames 1')
+        await drawFrame()
+        expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:40'])
+        await vi.advanceTimersByTimeAsync(DRAG_FRAME_TIMEOUT_MS)
+        expect(JSON.parse(await drag)).toMatchObject({ to: { x: 40, y: 0 } })
+        expect(sent.at(-1)).toMatchObject({ type: 'up', x: 40 })
+      })
+    })
+
+    it("fails with the move's error when the release fails too", async () => {
+      answer = (request) => (request.type === 'move' ? 'the move failed' : request.type === 'up' ? 'the release failed' : null)
+      await expect(PAGE_COMMANDS['/drag_at'].run('0 0 40 0 --frames 4')).rejects.toThrow('the move failed')
+      expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10', 'up:0'])
+      // the release's own error when nothing failed before it
+      answer = (request) => (request.type === 'up' ? 'the release failed' : null)
+      await expect(PAGE_COMMANDS['/drag_at'].run('0 0 40 0 --frames 1')).rejects.toThrow('the release failed')
     })
   })
 
@@ -1011,6 +1255,353 @@ describe('without a test runner', () => {
     expect(JSON.parse(await PAGE_COMMANDS['/click_at'].run('5 5'))).toMatchObject({ x: 5, y: 5, button: 'left' })
   })
 
+  it('drags with DOM events on what is under each point, the button held until the release', async () => {
+    const root = render('<div id="left"></div><div id="right"></div>')
+    const [left, right] = Array.from(root.children)
+    place(left!, 0, 0, 50, 50)
+    place(right!, 50, 0, 50, 50)
+    const seen: string[] = []
+    for (const el of [left!, right!]) {
+      for (const type of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup', 'click']) {
+        el.addEventListener(type, (e) => seen.push(`${type}:${el.id}:${(e as MouseEvent).buttons}`))
+      }
+    }
+    expect(JSON.parse(await PAGE_COMMANDS['/drag_at'].run('10 10 90 10 --frames 2'))).toMatchObject({
+      from: { x: 10, y: 10 },
+      to: { x: 90, y: 10 },
+      frames: 2,
+      input: 'synthetic'
+    })
+    expect(seen).toEqual([
+      'pointerdown:left:1',
+      'mousedown:left:1',
+      'pointermove:right:1',
+      'mousemove:right:1',
+      'pointermove:right:1',
+      'mousemove:right:1',
+      'pointerup:right:0',
+      'mouseup:right:0'
+    ])
+  })
+
+  // jsdom has no pointer capture: stand in for the browser's two methods, noting each call that
+  // reaches them, and hand back what restores the prototype
+  function stubPointerCapture(): { calls: string[]; set: unknown; release: unknown; restore: () => void } {
+    const proto = Element.prototype as { setPointerCapture?: unknown; releasePointerCapture?: unknown }
+    const before = { set: proto.setPointerCapture, release: proto.releasePointerCapture }
+    const calls: string[] = []
+    const set = function (this: Element, pointerId: number): void {
+      calls.push(`set:${this.id}:${pointerId}`)
+    }
+    const release = function (this: Element, pointerId: number): void {
+      calls.push(`release:${this.id}:${pointerId}`)
+    }
+    proto.setPointerCapture = set
+    proto.releasePointerCapture = release
+    const restore = (): void => {
+      if (before.set != null) proto.setPointerCapture = before.set
+      else delete proto.setPointerCapture
+      if (before.release != null) proto.releasePointerCapture = before.release
+      else delete proto.releasePointerCapture
+    }
+    return { calls, set, release, restore }
+  }
+
+  function logMouse(seen: string[], ...elements: Element[]): void {
+    for (const el of elements) {
+      for (const type of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup']) {
+        el.addEventListener(type, (e) => {
+          const mouse = e as MouseEvent
+          if (e.target === el) seen.push(`${type}:${el.id}:${mouse.buttons}:${mouse.offsetX},${mouse.offsetY}`)
+        })
+      }
+    }
+  }
+
+  it('sends the rest of a drag to the element that captured its press, also over what covers it', async () => {
+    // the engine's canvas with a HUD panel over its right half; then a HUD surface that follows a
+    // drag past its own edge, pressed on a child of it
+    const root = render('<canvas id="world"></canvas><div id="panel"></div><div id="surface"><span id="knob"></span></div>')
+    const [world, panel, surface] = Array.from(root.children) as [Element, Element, Element]
+    const knob = surface.firstElementChild!
+    place(world, 0, 0, 200, 100)
+    place(panel, 100, 0, 100, 100)
+    place(surface, 0, 200, 50, 50)
+    place(knob, 10, 210, 10, 10)
+    const page = stubPointerCapture()
+    try {
+      // as winit does on its canvas at a mouse press, whatever the browser answers
+      for (const el of [world, surface]) {
+        el.addEventListener('pointerdown', (e) => el.setPointerCapture((e as PointerEvent).pointerId))
+      }
+      const seen: string[] = []
+      logMouse(seen, world, panel, surface, knob)
+      // from the world onto the panel: every event is the canvas's, placed on the canvas
+      await PAGE_COMMANDS['/drag_at'].run('10 10 150 20 --frames 2')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:world:1:10,10',
+        'mousedown:world:1:10,10',
+        'pointermove:world:1:80,15',
+        'mousemove:world:1:80,15',
+        'pointermove:world:1:150,20',
+        'mousemove:world:1:150,20',
+        'pointerup:world:0:150,20',
+        'mouseup:world:0:150,20'
+      ])
+      // pressed on the knob, the surface asked: the rest is the surface's, out over the world too
+      await PAGE_COMMANDS['/drag_at'].run('15 215 15 50 --frames 1')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:knob:1:5,5',
+        'mousedown:knob:1:5,5',
+        'pointermove:surface:1:15,-150',
+        'mousemove:surface:1:15,-150',
+        'pointerup:surface:0:15,-150',
+        'mouseup:surface:0:15,-150'
+      ])
+      // each request went on to the page's own method, which is back as it was after the drag
+      expect(page.calls).toEqual(['set:world:1', 'set:surface:1'])
+      expect(Element.prototype.setPointerCapture).toBe(page.set)
+      expect(Element.prototype.releasePointerCapture).toBe(page.release)
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('leaves a page with no pointer capture without one after a drag', async () => {
+    const root = render('<div id="pad"></div>')
+    const pad = place(root.firstElementChild!, 0, 0, 50, 50)
+    const asked: boolean[] = []
+    // during a dispatch the page can ask, whatever it has itself
+    pad.addEventListener('pointerdown', () => asked.push(typeof pad.setPointerCapture === 'function'))
+    await PAGE_COMMANDS['/drag_at'].run('10 10 40 10 --frames 1')
+    expect(asked).toEqual([true])
+    expect('setPointerCapture' in Element.prototype).toBe(false)
+    expect('releasePointerCapture' in Element.prototype).toBe(false)
+  })
+
+  it('follows a capture asked for at a move: a map that pans past its edge gets the release, and lets go', async () => {
+    // as the HUD map does: the press is noted, the capture is asked for once the drag has passed
+    // its threshold, and the release (or a cancel) ends the pan and lets the capture go
+    const root = render('<div id="map"></div><div id="toolbar"></div>')
+    const [map, toolbar] = Array.from(root.children) as [Element, Element]
+    place(map, 0, 0, 100, 100)
+    place(toolbar, 100, 0, 100, 100)
+    const page = stubPointerCapture()
+    try {
+      let press: { x: number; dragging: boolean } | null = null
+      const pans: number[] = []
+      map.addEventListener('pointerdown', (e) => (press = { x: (e as PointerEvent).clientX, dragging: false }))
+      map.addEventListener('pointermove', (e) => {
+        const move = e as PointerEvent
+        if (press == null) return
+        if (!press.dragging && Math.abs(move.clientX - press.x) > 4) {
+          press.dragging = true
+          map.setPointerCapture(move.pointerId)
+        }
+        if (press.dragging) pans.push(move.clientX)
+      })
+      map.addEventListener('pointerup', (e) => {
+        if (press?.dragging === true) map.releasePointerCapture((e as PointerEvent).pointerId)
+        press = null
+      })
+      const seen: string[] = []
+      logMouse(seen, map, toolbar)
+      // 4 moves of 30 px from the map out over the toolbar: the first asks, the rest are the map's
+      await PAGE_COMMANDS['/drag_at'].run('50 50 170 50 --frames 4')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:map:1:50,50',
+        'mousedown:map:1:50,50',
+        'pointermove:map:1:80,50',
+        'mousemove:map:1:80,50',
+        'pointermove:map:1:110,50',
+        'mousemove:map:1:110,50',
+        'pointermove:map:1:140,50',
+        'mousemove:map:1:140,50',
+        'pointermove:map:1:170,50',
+        'mousemove:map:1:170,50',
+        'pointerup:map:0:170,50',
+        'mouseup:map:0:170,50'
+      ])
+      expect(pans).toEqual([80, 110, 140, 170])
+      // the pan has ended: the map holds no press, and the page's own methods heard both calls
+      expect(press).toBeNull()
+      expect(page.calls).toEqual(['set:map:1', 'release:map:1'])
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('goes back to what is under each point once the capture is let go, or its element has left the page', async () => {
+    const root = render('<div id="grip"></div><div id="side"></div>')
+    const [grip, side] = Array.from(root.children) as [Element, Element]
+    place(grip, 0, 0, 100, 100)
+    place(side, 100, 0, 100, 100)
+    const page = stubPointerCapture()
+    try {
+      let moves = 0
+      let after: (() => void) | null = null
+      grip.addEventListener('pointerdown', (e) => grip.setPointerCapture((e as PointerEvent).pointerId))
+      grip.addEventListener('pointermove', () => {
+        if (++moves === 2) after?.()
+      })
+      const seen: string[] = []
+      logMouse(seen, grip, side)
+      // the grip lets its capture go at the second move, over the side: the rest is the side's
+      after = () => grip.releasePointerCapture(1)
+      await PAGE_COMMANDS['/drag_at'].run('50 50 170 50 --frames 4')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:grip:1:50,50',
+        'mousedown:grip:1:50,50',
+        'pointermove:grip:1:80,50',
+        'mousemove:grip:1:80,50',
+        'pointermove:grip:1:110,50',
+        'mousemove:grip:1:110,50',
+        'pointermove:side:1:40,50',
+        'mousemove:side:1:40,50',
+        'pointermove:side:1:70,50',
+        'mousemove:side:1:70,50',
+        'pointerup:side:0:70,50',
+        'mouseup:side:0:70,50'
+      ])
+      // the grip is taken out of the page at the second move (a panel closed mid-drag): a detached
+      // element gets no more of the drag
+      moves = 0
+      after = () => grip.remove()
+      await PAGE_COMMANDS['/drag_at'].run('50 50 170 50 --frames 4')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:grip:1:50,50',
+        'mousedown:grip:1:50,50',
+        'pointermove:grip:1:80,50',
+        'mousemove:grip:1:80,50',
+        'pointermove:grip:1:110,50',
+        'mousemove:grip:1:110,50',
+        'pointermove:side:1:40,50',
+        'mousemove:side:1:40,50',
+        'pointermove:side:1:70,50',
+        'mousemove:side:1:70,50',
+        'pointerup:side:0:70,50',
+        'mouseup:side:0:70,50'
+      ])
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('sends no release to a pressed element that has left the page when nothing is under the release', async () => {
+    const root = render('<div id="pad"></div>')
+    const pad = place(root.firstElementChild!, 0, 0, 50, 50)
+    const seen: string[] = []
+    for (const type of ['pointerdown', 'pointerup']) pad.addEventListener(type, () => seen.push(type))
+    // the pad is removed once pressed, and nothing is under any later point
+    pad.addEventListener('mousedown', () => {
+      pad.remove()
+      atPoint = () => null
+    })
+    await expect(PAGE_COMMANDS['/drag_at'].run('10 10 40 10 --frames 1')).rejects.toThrow('nothing at (40, 10)')
+    expect(seen).toEqual(['pointerdown'])
+  })
+
+  it('releases on the element that took the press when nothing is under the release', async () => {
+    const root = render('<div id="pad"></div>')
+    const pad = place(root.firstElementChild!, 0, 0, 50, 50)
+    const seen: string[] = []
+    for (const type of ['pointerdown', 'mousedown', 'pointermove', 'pointerup', 'mouseup']) {
+      pad.addEventListener(type, (e) => seen.push(`${type}:${(e as MouseEvent).buttons}`))
+    }
+    // the page gets narrower once the press has landed: nothing is under any later point
+    pad.addEventListener('mousedown', () => (atPoint = () => null))
+    await expect(PAGE_COMMANDS['/drag_at'].run('10 10 40 10 --frames 2')).rejects.toThrow('nothing at (25, 10)')
+    expect(seen).toEqual(['pointerdown:1', 'mousedown:1', 'pointerup:0', 'mouseup:0'])
+  })
+
+  it("gives each move of a drag what the engine's window library reads: its distance, and itself as its one coalesced event", async () => {
+    const root = render('<div id="pad"></div>')
+    const pad = place(root.firstElementChild!, 20, 10, 200, 100)
+    type Part = { x: number; y: number; dx: number; dy: number; buttons: number }
+    type Move = { type: string; dx: number; dy: number; offset: number[]; coalesced?: Part[] }
+    const moves: Move[] = []
+    pad.addEventListener('pointermove', (e) => {
+      const move = e as PointerEvent
+      moves.push({
+        type: move.type,
+        dx: move.movementX,
+        dy: move.movementY,
+        offset: [move.offsetX, move.offsetY],
+        coalesced: move.getCoalescedEvents().map((part) => ({ x: part.clientX, y: part.clientY, dx: part.movementX, dy: part.movementY, buttons: part.buttons }))
+      })
+    })
+    pad.addEventListener('mousemove', (e) => {
+      const move = e as MouseEvent
+      moves.push({ type: move.type, dx: move.movementX, dy: move.movementY, offset: [move.offsetX, move.offsetY] })
+    })
+    const ends: (string | number)[][] = []
+    for (const type of ['pointerdown', 'pointerup']) {
+      pad.addEventListener(type, (e) => {
+        const end = e as PointerEvent
+        ends.push([type, end.getCoalescedEvents().length, end.movementX, end.offsetX, end.offsetY])
+      })
+    }
+    // the copies a move is given, as given: the test DOM hands a listener copies of them
+    const given: number[][] = []
+    const RealPointerEvent = PointerEvent
+    vi.stubGlobal(
+      'PointerEvent',
+      class extends RealPointerEvent {
+        constructor(type: string, init?: PointerEventInit) {
+          super(type, init)
+          for (const part of init?.coalescedEvents ?? []) given.push([part.offsetX, part.offsetY])
+        }
+      }
+    )
+    try {
+      // 25 px right and 10 px down in 4 moves: whole pixels each, adding up to the whole way
+      await PAGE_COMMANDS['/drag_at'].run('30 20 55 30 --frames 4')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    const part = (x: number, y: number, dx: number, dy: number): Part => ({ x, y, dx, dy, buttons: 1 })
+    // the pad's corner is at (20, 10): an offset is the distance from it
+    expect(moves).toEqual([
+      { type: 'pointermove', dx: 6, dy: 3, offset: [16.25, 12.5], coalesced: [part(36.25, 22.5, 6, 3)] },
+      { type: 'mousemove', dx: 6, dy: 3, offset: [16.25, 12.5] },
+      { type: 'pointermove', dx: 7, dy: 2, offset: [22.5, 15], coalesced: [part(42.5, 25, 7, 2)] },
+      { type: 'mousemove', dx: 7, dy: 2, offset: [22.5, 15] },
+      { type: 'pointermove', dx: 6, dy: 3, offset: [28.75, 17.5], coalesced: [part(48.75, 27.5, 6, 3)] },
+      { type: 'mousemove', dx: 6, dy: 3, offset: [28.75, 17.5] },
+      { type: 'pointermove', dx: 6, dy: 2, offset: [35, 20], coalesced: [part(55, 30, 6, 2)] },
+      { type: 'mousemove', dx: 6, dy: 2, offset: [35, 20] }
+    ])
+    expect(given).toEqual([
+      [16.25, 12.5],
+      [22.5, 15],
+      [28.75, 17.5],
+      [35, 20]
+    ])
+    // the press and the release are no motion, and say where they are as a move does
+    expect(ends).toEqual([
+      ['pointerdown', 0, 0, 10, 10],
+      ['pointerup', 0, 0, 35, 20]
+    ])
+  })
+
+  it('gives the events of a click the offset a real one has: the distance from the corner of what it lands on', async () => {
+    const root = render('<div></div>')
+    const target = place(root.firstElementChild!, 20, 10, 200, 100)
+    const seen: (string | number)[][] = []
+    for (const type of ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      target.addEventListener(type, (e) => seen.push([type, (e as MouseEvent).offsetX, (e as MouseEvent).offsetY]))
+    }
+    await PAGE_COMMANDS['/click_at'].run('25 30')
+    expect(seen).toEqual([
+      ['pointermove', 5, 20],
+      ['pointerdown', 5, 20],
+      ['mousedown', 5, 20],
+      ['pointerup', 5, 20],
+      ['mouseup', 5, 20],
+      ['click', 5, 20]
+    ])
+  })
+
   it('clicks at a position with the button asked for: click, auxclick or contextmenu', async () => {
     const root = render('<div></div>')
     const target = place(root.firstElementChild!, 0, 0)
@@ -1047,6 +1638,7 @@ describe("the native bridge's hudAutomation listener", () => {
     }
     vi.stubGlobal('BroadcastChannel', class { postMessage() {} })
     installCefNativeBridge()
+    replies.length = 0 // what the bridge sends as it starts is not a reply
     hear = listeners.get('hudAutomation')!
   })
   afterEach(() => {

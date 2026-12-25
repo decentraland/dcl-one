@@ -48,9 +48,10 @@ numbers.
   carries the windows of its sampled time summed (`snapshot.hudMainThreadCost`, `null` when none
   arrived).
 - **Hiccup threshold.** The larger of 50 ms and two target frame times: 50 ms at 60 FPS and
-  above, 66.7 ms at a 30 FPS cap, 50 ms uncapped. The target is the session override
-  (`/session_graphics fps`), else the configured one, capped at the monitor's refresh rate under
-  vsync.
+  above, 66.7 ms at a 30 FPS cap, 50 ms uncapped. The target is the configured one, or the run's
+  override (`--fps`, `/fps`, `/session_graphics fps`), capped at the monitor's refresh rate under
+  vsync. A field has one override: the debug panel's 30 FPS limit shows and ends whichever fps
+  override is in force, a launch flag's included, and ending it gives the player's target back.
 - **Frame time breakdown.** Where the previous frame's wall time went, smoothed: the main world's
   schedules (`First` through `Last`), the scene loop until its deadline, the frame limiter's sleep
   (native), the render world's CPU time from `ExtractCommands` on (extraction and the swapchain wait
@@ -113,11 +114,11 @@ cap frame time did not change. With the feature on, macOS rendering is broken wh
 table records, as it is in a `tracy` build. Turn it on with
 `--features performance-profiler` natively (`tracy` turns it on too), `python3
 apps/bevy-explorer/build-web.py --performance-profiler` or
-`WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web. On the web
-Bevy's `tracing-wasm` layer, which writes the engine's log to the browser console, also marks and
-measures every span on the page's performance timeline, entries nothing clears: in a web build
-with the feature, the page's memory and main-thread time grow over the session, and the table's
-times include that cost. With the feature, a native session-log line
+`WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web. On the web, the
+console layer sends log events to the browser console. It skips span callbacks and disables
+event timings so the browser does not retain a mark and a measure for each span and event.
+The in-app profiler records scopes independently of this layer.
+With the feature, a native session-log line
 logged inside a system carries its spans (`schedule{name=Update}:system{name=...}:`).
 
 A row is one scope since the last reset: its kind (`ecs_system`, `schedule`, `render_graph_node`,
@@ -161,19 +162,23 @@ to the same spans the in-app profiler reads:
 just native-tracy --realm <realm>
 ```
 
+The runtime log filter (`/log_filter`) filters Tracy and the scope profiler too: keep `bevy`
+and `webgpu_build` at their startup levels or above while profiling, or the frame marks and
+spans disappear.
+
 Tracy shows the main thread's schedules and systems, the task pool's systems, the render world's
 nodes and, on Vulkan and DX12, GPU zones per pass (`bevy_render`'s `tracy_gpu`); each frame ends
 at Bevy's frame mark after present. `trace_tracy_memory` (a Bevy feature, add it to the `tracy`
-feature list to use it) attributes allocations. For a Chrome-format trace instead, build with
-Bevy's `trace_chrome` and set `TRACE_CHROME=<file>`; open it in `chrome://tracing`.
+feature list to use it) attributes allocations.
 
 ## The benchmark's numbers
 
 The autopilot's CSV holds every frame's CPU and GPU time (`benchmark.md`, *Files*). When the
 measured phase ends the engine logs two `perf_summary` lines: the CPU and GPU p99 and hiccup
 counts over the whole phase with the threshold in effect, the peak engine memory, the JavaScript
-heap sum, the entity count and the sample count; then, in a `performance-profiler` build, the
+heap sum, the entity count, the sample count and each content type's Bevy variant load counts;
+then, in a `performance-profiler` build, the
 top 30 scopes by self time over every frame of the phase, focused or not (the profiler's table,
 reset when the phase starts; the line is empty without the feature). The report
-shows them as *Hiccups per run*, *Peak memory* and *Top scopes* (`benchmark.md`, *Reading the
-results*).
+shows them as *Hiccups per run*, *Peak memory*, *Top scopes* and *Scene / Wearable / Emote loads
+from variants* (`benchmark.md`, *Reading the results*).

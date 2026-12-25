@@ -73,15 +73,39 @@ pub enum Event {
     },
 }
 
+/// What the ENet host sent, and what it could not send, since the last [`Host::take_traffic`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HostTraffic {
+    /// Payload bytes of packets ENet accepted for sending.
+    pub sent_bytes: u64,
+    /// Packets ENet accepted for sending.
+    pub sent_packets: u64,
+    /// Packets ENet refused to queue.
+    pub rejected: u64,
+    /// Datagrams the socket had no room for.
+    pub would_block: u64,
+}
+
+/// What the host's own send calls counted; the socket counts [`HostTraffic::would_block`].
+#[derive(Debug, Default)]
+struct SendCounts {
+    sent_bytes: u64,
+    sent_packets: u64,
+    rejected: u64,
+}
+
 pub struct Host {
     inner: enet::Host<ReadySocket>,
     application_global: ApplicationGlobal,
     application_peers: HashMap<PeerId, ApplicationBudget>,
+    sends: SendCounts,
 }
 
 struct ReadySocket {
     socket: UdpSocket,
     warnings: WarningThrottle,
+    /// Datagrams the socket had no room for since the last [`Host::take_traffic`].
+    would_block: u64,
     #[cfg(test)]
     faults: SocketFaults,
 }
@@ -91,6 +115,7 @@ impl ReadySocket {
         Self {
             socket,
             warnings: WarningThrottle::default(),
+            would_block: 0,
             #[cfg(test)]
             faults: SocketFaults::default(),
         }
@@ -141,7 +166,10 @@ impl enet::Socket for ReadySocket {
     fn send(&mut self, address: SocketAddr, buffer: &[u8]) -> std::io::Result<usize> {
         match self.try_send_to(buffer, address) {
             Ok(sent) => Ok(sent),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                self.would_block += 1;
+                Ok(0)
+            }
             Err(error) => {
                 self.lost("send", &error);
                 Ok(0)
@@ -279,9 +307,20 @@ impl ManualClock {
     }
 
     pub(crate) fn advance(&self, by: Duration) {
-        self.0
-            .fetch_add(by.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(
+            crate::casts::millis(by),
+            std::sync::atomic::Ordering::SeqCst,
+        );
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "ENet ids index the host's peer_limit slots; the server builds it with ENET_CAPACITY (4095)"
+)]
+#[inline]
+fn from_enet_peer(id: enet::PeerID) -> PeerId {
+    id.0 as PeerId
 }
 
 fn to_enet_peer(id: PeerId) -> enet::PeerID {
@@ -351,7 +390,19 @@ impl Host {
             inner,
             application_global: ApplicationBudget::global(),
             application_peers: HashMap::new(),
+            sends: SendCounts::default(),
         })
+    }
+
+    /// The traffic counted since the last call.
+    pub fn take_traffic(&mut self) -> HostTraffic {
+        let sends = std::mem::take(&mut self.sends);
+        HostTraffic {
+            sent_bytes: sends.sent_bytes,
+            sent_packets: sends.sent_packets,
+            rejected: sends.rejected,
+            would_block: std::mem::take(&mut self.inner.socket_mut().would_block),
+        }
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -365,12 +416,20 @@ impl Host {
             .map(|addr| addr.ip().to_string())
     }
 
+    /// ENet's smoothed round-trip time to `peer`; `None` for a slot with no connected peer.
+    pub fn peer_rtt(&mut self, peer: PeerId) -> Option<Duration> {
+        self.inner
+            .get_peer_mut(to_enet_peer(peer))
+            .filter(|peer| peer.state() == enet::PeerState::Connected)
+            .map(|peer| peer.round_trip_time())
+    }
+
     pub fn connect(&mut self, addr: SocketAddr, channels: u8) -> std::io::Result<PeerId> {
         let peer = self
             .inner
             .connect(addr, channels as usize, 0)
             .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
-        Ok(peer.id().0 as PeerId)
+        Ok(from_enet_peer(peer.id()))
     }
 
     /// An error is the socket's own: what is left once [`ReadySocket`] has carried on through the
@@ -383,7 +442,7 @@ impl Host {
                 channel_id,
                 kind,
             }) => Ok(Some(Event::ReceiveLimitExceeded {
-                peer: peer.0 as PeerId,
+                peer: from_enet_peer(peer),
                 channel: channel_id,
                 kind,
             })),
@@ -394,17 +453,17 @@ impl Host {
                     ENET_PEER_TIMEOUT_MS,
                     ENET_PEER_TIMEOUT_MS,
                 );
-                self.application_peers.remove(&(peer.0 as PeerId));
+                self.application_peers.remove(&(from_enet_peer(peer)));
                 Ok(Some(Event::Connect {
-                    peer: peer.0 as PeerId,
+                    peer: from_enet_peer(peer),
                     ip: None,
                     webtransport_connection: None,
                 }))
             }
             Some(enet::EventNoRef::Disconnect { peer, .. }) => {
-                self.application_peers.remove(&(peer.0 as PeerId));
+                self.application_peers.remove(&(from_enet_peer(peer)));
                 Ok(Some(Event::Disconnect {
-                    peer: peer.0 as PeerId,
+                    peer: from_enet_peer(peer),
                 }))
             }
             Some(enet::EventNoRef::Receive {
@@ -414,7 +473,7 @@ impl Host {
             }) => {
                 let packet = Packet::from_enet(channel_id, &packet);
                 Ok(Some(Event::Receive {
-                    peer: peer.0 as PeerId,
+                    peer: from_enet_peer(peer),
                     channel: channel_id,
                     packet,
                 }))
@@ -453,25 +512,41 @@ impl Host {
         }
     }
 
-    pub async fn send(&mut self, peer: PeerId, packet: Packet) -> std::io::Result<()> {
+    /// Queues `packet` for `peer`. Returns whether ENet took it: `false` for a slot with no
+    /// connected peer or a packet ENet refused, which is counted as a rejection.
+    pub async fn send(&mut self, peer: PeerId, packet: Packet) -> std::io::Result<bool> {
         let kind = packet_kind(&packet);
+        let sent_bytes = packet.data.len();
         let raw = if packet.flags.is_unthrottled() {
             enet::Packet::new_unthrottled(packet.data.as_ref(), kind)
         } else {
             enet::Packet::new(packet.data.as_ref(), kind)
         };
         let Some(p) = self.inner.get_peer_mut(to_enet_peer(peer)) else {
-            return Ok(());
+            return Ok(false);
         };
         if p.state() != enet::PeerState::Connected {
-            return Ok(());
+            return Ok(false);
         }
-        let _ = p.send(packet.channel, &raw);
-        Ok(())
+        match p.send(packet.channel, &raw) {
+            Ok(()) => {
+                self.count_sent(sent_bytes);
+                Ok(true)
+            }
+            Err(_) => {
+                self.sends.rejected += 1;
+                Ok(false)
+            }
+        }
     }
 
     pub async fn send_application(&mut self, peer: PeerId, packet: Packet) -> std::io::Result<()> {
         self.queue_application(peer, packet, false).await
+    }
+
+    /// Bytes of the global data and control send budgets held by queued application packets.
+    pub(super) fn application_budget_used(&self) -> (usize, usize) {
+        self.application_global.used()
     }
 
     pub(super) async fn queue_application(
@@ -481,6 +556,7 @@ impl Host {
         control: bool,
     ) -> std::io::Result<()> {
         let kind = packet_kind(&packet);
+        let sent_bytes = packet.data.len();
         let p = self
             .inner
             .get_peer_mut(to_enet_peer(peer))
@@ -505,8 +581,19 @@ impl Host {
         } else {
             enet::Packet::new(payload, kind)
         };
+        // A failure is the caller's to count: it is the relay's delivery that failed.
         p.send(packet.channel, &raw)
-            .map_err(|error| std::io::Error::other(format!("application send: {error:?}")))
+            .map_err(|error| std::io::Error::other(format!("application send: {error:?}")))?;
+        self.count_sent(sent_bytes);
+        Ok(())
+    }
+
+    fn count_sent(&mut self, bytes: usize) {
+        self.sends.sent_bytes = self
+            .sends
+            .sent_bytes
+            .saturating_add(crate::casts::len_u64(bytes));
+        self.sends.sent_packets += 1;
     }
 
     #[cfg(test)]
@@ -643,6 +730,51 @@ mod tests {
             HOST_FLUSH_CALLS.with(|c| c.get()),
             1,
             "expected a single coalesced flush for the whole tick, not one per message"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_packet_enet_refuses_counts_as_rejected_not_sent() {
+        let config = HostConfig {
+            bind: loopback(),
+            max_peers: 8,
+            channel_limit: 3,
+        };
+        let mut server = Host::bind(config.clone()).await.unwrap();
+        let mut client = Host::bind(config).await.unwrap();
+        client.connect(server.local_addr().unwrap(), 3).unwrap();
+        let mut server_peer = None;
+        for _ in 0..200 {
+            if let Some(Event::Connect { peer, .. }) = server.service().await.unwrap() {
+                server_peer = Some(peer);
+                break;
+            }
+            let _ = client.service().await.unwrap();
+        }
+        let peer = server_peer.expect("enet loopback handshake did not complete");
+        let _ = server.take_traffic();
+
+        // ENet refuses a channel past the three the connection opened.
+        let taken = server
+            .send(peer, Packet::reliable(3, vec![1u8, 2, 3]))
+            .await
+            .unwrap();
+        assert!(!taken);
+        assert!(
+            server
+                .send(peer, Packet::reliable(0, vec![1u8, 2, 3]))
+                .await
+                .unwrap()
+        );
+
+        assert_eq!(
+            server.take_traffic(),
+            HostTraffic {
+                sent_bytes: 3,
+                sent_packets: 1,
+                rejected: 1,
+                would_block: 0,
+            }
         );
     }
 

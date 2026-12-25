@@ -17,9 +17,19 @@ export const MOCK_SWITCHES = [
   'mockcall',
   'mockstream',
   'mockportables',
-  // a scene holding the time of day: the Skybox menu locked
+  // a scene holding the time of day: the Night/Day controls locked
   'mocksky',
   'mockEvents',
+  // the Backpack's wearables pages failing: every read, or only the first one
+  'mockWearables',
   // the players nearby reacting, with reactions shown on screen
-  'mockreactions'
+  'mockreactions',
+  // a scene asking for the Shop on a section
+  'mockshop',
+  // the Gallery's camera reel: every fifth delete refused, and its size
+  'mockreel',
+  'mockphotos',
+  'mocknoname',
+  // every World's access answer: password, denied or invited
+  'mockaccess'
 ] as const

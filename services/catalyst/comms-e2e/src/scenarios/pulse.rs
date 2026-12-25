@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use catalyst_comms::pulse::decentraland::pulse::PlayerInitialState;
-use catalyst_comms::pulse::hardening::{DEFAULT_CORRUPT_BURST, DisconnectReason};
+use catalyst_comms::pulse::hardening::{
+    DEFAULT_CORRUPT_BURST, DisconnectReason, INPUT_SUSTAINED_OVERFLOW_MS,
+};
 use catalyst_comms::pulse::simulation::DEFAULT_PENDING_AUTH_CLEAN_TIMEOUT_MS;
 use futures::future::{join_all, try_join_all};
 use parking_lot::Mutex;
@@ -96,7 +98,7 @@ pub static RATE_LIMITS: Scenario = Scenario {
     name: "pulse-rate-limits",
     tags: &["pulse", "limits"],
     guards: &["dcl-one #1208", "dcl-one #999", "Pulse 89ed3e1"],
-    summary: "Inputs and discrete events under, at and over the budget of the stack file: connected for a 3 s window at or under it, ended with code 9 or 10 over it",
+    summary: "Inputs and discrete events under, at and over the budget of the stack file: connected for a 6 s window at or under it and through a burst of inputs over it, ended with code 9 for inputs kept over it for 5 s and code 10 for discrete events over it",
     needs: Needs::NONE,
     hostile: true,
     default_repeat: 1,
@@ -426,7 +428,7 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
                     messages::emote_start(
                         "wave",
                         Some(limits.max_emote_duration_ms.saturating_add(1)),
-                        Some(standing),
+                        Some(standing.clone()),
                         None,
                     ),
                     Channel::Reliable,
@@ -688,7 +690,7 @@ async fn auth_timeout(ctx: Ctx) -> Result<()> {
             PENDING_AUTH_TIMEOUT + Duration::from_secs(15),
         )
         .await?;
-    ctx.note("auth_timeout_ms", started.elapsed().as_millis() as u64);
+    ctx.note("auth_timeout_ms", crate::casts::millis(started.elapsed()));
     bystander.expect_alive()
 }
 
@@ -696,8 +698,13 @@ async fn auth_timeout(ctx: Ctx) -> Result<()> {
 // pulse-rate-limits
 
 /// How long a steady rate is held: long enough for the burst to be spent and the refill rate to
-/// be what is tested.
-const STEADY_WINDOW: Duration = Duration::from_secs(3);
+/// be what is tested, and longer than `INPUT_SUSTAINED_OVERFLOW_MS`, so that a server that limits
+/// too hard ends a bot sending at the budget inside the window.
+const STEADY_WINDOW: Duration = Duration::from_secs(6);
+
+/// Extra time past `INPUT_SUSTAINED_OVERFLOW_MS` for the burst that a flooding bot spends first,
+/// and for scheduling.
+const FLOOD_MARGIN: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Budget {
@@ -716,7 +723,7 @@ impl Budget {
     /// One event of this budget: a movement input, or in turn a teleport, an emote start and an
     /// emote stop. `number` tells events apart so none repeats the last.
     fn send(self, bot: &PulseBot, realm: &str, here: [f32; 3], number: u32) -> Result<()> {
-        let spot = offset(here, (number % 2) as f32, 0.0);
+        let spot = offset(here, crate::casts::f32_from_u32(number % 2), 0.0);
         match self {
             Budget::Input => bot.move_to(spot),
             Budget::Discrete => match number % 3 {
@@ -797,13 +804,33 @@ impl Probe<'_> {
             None => {
                 stay_connected(
                     self.ctx,
-                    &format!("{count} {label} events back to back, at the budget"),
+                    &format!("{count} {label} events back to back keep the connection"),
                     &[&bot],
                     Duration::from_millis(500),
                 )
                 .await
             }
         }
+    }
+
+    /// A bot that sends `rate_hz` events a second and must be ended with `reason`.
+    async fn flood(&self, rate_hz: f64, reason: DisconnectReason) -> Result<()> {
+        let bot = self.bot().await?;
+        let period = Duration::from_secs_f64(1.0 / rate_hz);
+        let window = Duration::from_millis(u64::from(INPUT_SUSTAINED_OVERFLOW_MS)) + FLOOD_MARGIN;
+        let started = Instant::now();
+        let mut sent = 0_u32;
+        while started.elapsed() < window && bot.alive().is_ok() {
+            self.budget.send(&bot, self.realm, self.here, sent)?;
+            sent += 1;
+            tokio::time::sleep_until(tokio::time::Instant::from_std(started + period * sent)).await;
+        }
+        let label = self.budget.label();
+        bot.expect_disconnect_with(self.ctx, reason, SOON)
+            .await
+            .with_context(|| {
+                format!("{label} events at {rate_hz}/s for {window:?} are over the budget")
+            })
     }
 }
 
@@ -844,15 +871,15 @@ async fn rate_limits(ctx: Ctx) -> Result<()> {
         probe(6, Budget::Discrete, "at"),
         probe(7, Budget::Discrete, "burst-at"),
         probe(8, Budget::Discrete, "over"),
+        probe(9, Budget::Input, "burst-over"),
     ];
     tokio::try_join!(
         probes[0].steady(input_hz * 0.8),
         probes[1].steady(input_hz),
         probes[2].at_once(input_burst, None),
-        probes[3].at_once(
-            input_burst * 2 + limits.input_max_hz,
-            Some(DisconnectReason::InputRateExceeded)
-        ),
+        // a burst over the input bucket, as after an uplink stall, must keep the connection
+        probes[8].at_once(input_burst * 2 + limits.input_max_hz, None),
+        probes[3].flood(input_hz * 3.0, DisconnectReason::InputRateExceeded),
         probes[4].steady(discrete_hz * 0.8),
         probes[5].steady(discrete_hz),
         probes[6].at_once(discrete_burst, None),
@@ -906,7 +933,7 @@ async fn same_wallet_race(ctx: Ctx) -> Result<()> {
     let first = ctx.first_of_two();
     let second = 1 - first;
     let gap = ctx.offset_within(Duration::from_millis(100));
-    ctx.note("handshake_gap_us", gap.as_micros() as u64);
+    ctx.note("handshake_gap_us", crate::casts::micros(gap));
     let signed_at = now_ms();
     let options = |which: usize, timestamp_ms: i64| HandshakeOptions {
         initial_state: messages::initial_state(&grid, &realm, spots[which]),
@@ -1073,7 +1100,7 @@ async fn swarm(ctx: &Ctx, first_index: u32, count: usize, addresses: &[IpAddr]) 
         }
     }
     let outcomes = join_all(pending.iter().map(|(position, bot)| {
-        let identity = ctx.identity(first_index + *position as u32);
+        let identity = ctx.identity(first_index + crate::casts::index_u32(*position));
         async move {
             bot.handshake(
                 ctx,
@@ -1125,7 +1152,11 @@ async fn walk_and_watch(
     loop {
         walker.expect_alive()?;
         observer.expect_alive()?;
-        let spot = offset(here, 1.0 + (step % 40) as f32 * 0.15, 1.0);
+        let spot = offset(
+            here,
+            1.0 + crate::casts::f32_from_u32(step % 40) * 0.15,
+            1.0,
+        );
         *last_sent.lock() = spot;
         walker.move_to(spot)?;
         step += 1;
@@ -1150,7 +1181,7 @@ async fn handshake_swarm(ctx: Ctx) -> Result<()> {
     if cap <= 0 {
         bail!("the stack file has no per-address pre-auth budget, so there is none to test");
     }
-    let cap = cap as usize;
+    let cap = usize::try_from(cap)?;
     let realm = ctx.realm("arena");
     let here = meeting_place(&ctx);
     let (observer_id, walker_id) = (ctx.identity(0), ctx.identity(1));
@@ -1302,7 +1333,11 @@ async fn churner(
     let mut cycle = 0_u32;
     loop {
         let identity = ctx.identity(10 + slot * 1000 + cycle);
-        let spot = offset(here, 1.0 + (slot % 3) as f32, 1.0 + (slot / 3) as f32);
+        let spot = offset(
+            here,
+            1.0 + crate::casts::f32_from_u32(slot % 3),
+            1.0 + crate::casts::f32_from_u32(slot / 3),
+        );
         let bot = enter_at(
             ctx,
             &format!("churn-{slot}-{cycle}"),
@@ -1380,7 +1415,10 @@ async fn churn(ctx: Ctx) -> Result<()> {
     };
 
     let staying: Vec<(PulseBot, String)> = finished.into_iter().flatten().collect();
-    ctx.note("bots_still_connected", staying.len() as u32);
+    ctx.note(
+        "bots_still_connected",
+        crate::casts::index_u32(staying.len()),
+    );
     for (position, observer) in observers.iter().enumerate() {
         let mut roster = vec![observer_ids[1 - position].address()];
         roster.extend(staying.iter().map(|(_, wallet)| wallet.clone()));
@@ -1561,7 +1599,7 @@ async fn walk_forever(walker: &PulseBot, here: [f32; 3], current: &Mutex<[f32; 3
     let mut step = 0_u32;
     loop {
         walker.expect_alive()?;
-        let spot = offset(here, 1.0 + (step % 40) as f32 * 0.1, 1.0);
+        let spot = offset(here, 1.0 + crate::casts::f32_from_u32(step % 40) * 0.1, 1.0);
         *current.lock() = spot;
         walker.move_to(spot)?;
         step += 1;
@@ -1803,10 +1841,12 @@ async fn resync_requests(ctx: Ctx) -> Result<()> {
             // of the stack: other players only add to it. The requests this run made for a
             // subject the asker can see (every one but the unknown subject) each are answered
             // once the subject next moves, so at least that many must have been added.
-            let answered = requests
-                .iter()
-                .filter(|(label, _, _)| *label != "unknown-subject")
-                .count() as f64;
+            let answered = crate::casts::usize_f64(
+                requests
+                    .iter()
+                    .filter(|(label, _, _)| *label != "unknown-subject")
+                    .count(),
+            );
             if after - before < answered {
                 bail!(
                     "the server's resync count grew from {before} to {after}, by less than the {answered} requests this run made for a subject the asker sees"
@@ -1913,8 +1953,15 @@ async fn stall_and_resume(ctx: Ctx) -> Result<()> {
         .enumerate()
     {
         let spot = offset(here, 1.0, 1.0);
-        let (walker, identity) =
-            walker_behind(&ctx, &link, &observer, &realm, 1 + number as u32, spot).await?;
+        let (walker, identity) = walker_behind(
+            &ctx,
+            &link,
+            &observer,
+            &realm,
+            1 + crate::casts::index_u32(number),
+            spot,
+        )
+        .await?;
         link.set(direction, Fault::Stall);
         stay_connected(
             &ctx,
@@ -1976,7 +2023,7 @@ async fn stall_and_resume(ctx: Ctx) -> Result<()> {
     // the link is passing again whatever happened, so the connection can end its own way
     ctx.note(
         "transport_timeout_ms",
-        stalled_at.elapsed().as_millis() as u64,
+        crate::casts::millis(stalled_at.elapsed()),
     );
     let code = code?;
     if code != 0 {

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   BASE_PX_PER_PARCEL,
+  MAX_BASE_LEVEL_TILES,
   MAX_DETAIL_TILES,
   ORIGIN_X,
   ORIGIN_Y,
@@ -11,6 +12,8 @@ import {
   growRect,
   levelFor,
   parcelTileFor,
+  baseChunkPrefix,
+  baseChunkUrl,
   parseSatelliteManifest,
   planDetail,
   rectContains,
@@ -109,6 +112,25 @@ describe('parcelTileFor', () => {
   })
 })
 
+describe('the base chunks source', () => {
+  const tiles = 'https://dcl.example/satellite-maps'
+  const named = parseSatelliteManifest({ sections: { '0,0': 'v1' }, base: 'base-1' })
+  const unnamed = parseSatelliteManifest({ sections: { '0,0': 'v1' } })
+
+  it('is the tile source\'s own set where the manifest names one', () => {
+    expect(baseChunkPrefix(named, tiles)).toBe('https://dcl.example/satellite-maps/base/base-1')
+    expect(baseChunkPrefix(named, `${tiles}/`)).toBe('https://dcl.example/satellite-maps/base/base-1')
+    expect(baseChunkUrl(3, 5, baseChunkPrefix(named, tiles))).toBe('https://dcl.example/satellite-maps/base/base-1/3%2C5.jpg')
+  })
+
+  it('is the community\'s chunks where it names none, or there is no tile source or manifest', () => {
+    for (const prefix of [baseChunkPrefix(unnamed, tiles), baseChunkPrefix(named, null), baseChunkPrefix(null, tiles)]) {
+      expect(prefix).toBeNull()
+      expect(baseChunkUrl(3, 5, prefix)).toBe(tileUrl(3, 5))
+    }
+  })
+})
+
 describe('tileUrl', () => {
   it('encodes the comma between column and row', () => {
     expect(tileUrl(3, 5)).toMatch(/3%2C5\.jpg$/)
@@ -172,8 +194,17 @@ describe('planDetail', () => {
   const BASE_PX_PARCEL_MAX = BASE_PX_PER_PARCEL * 32
   const around = (x: number, y: number, half: number) => ({ xMin: x - half, xMax: x + half, yMin: y - half, yMax: y + half })
 
-  it('asks for no tiles at the base level', () => {
-    expect(planDetail(around(0, 0, 20), BASE_PX_PER_PARCEL)).toEqual({ level: 3, tiles: [] })
+  it('lists the level-3 tiles at the base zoom, which cover the stale base chunks', () => {
+    // 40 parcels across the origin: chunk columns and rows 3 and 4
+    expect(planDetail(around(0, 0, 20), BASE_PX_PER_PARCEL)).toEqual({
+      level: 3,
+      tiles: [
+        { level: 3, i: 3, j: 3 },
+        { level: 3, i: 4, j: 3 },
+        { level: 3, i: 3, j: 4 },
+        { level: 3, i: 4, j: 4 }
+      ]
+    })
   })
 
   it('lists the tiles of the chosen level', () => {
@@ -191,8 +222,27 @@ describe('planDetail', () => {
     expect(plan.tiles.length).toBeLessThanOrEqual(MAX_DETAIL_TILES)
   })
 
-  it('falls back to the base imagery when even level 4 is too many tiles', () => {
-    expect(planDetail(around(0, 0, 150), BASE_PX_PARCEL_MAX)).toEqual({ level: 3, tiles: [] })
+  it('steps down to level 3 when even level 4 is too many tiles, keeping the 16 nearest the centre', () => {
+    // the whole grid is 64 level-3 tiles; the four around the origin are the nearest
+    const plan = planDetail(around(0, 0, 150), BASE_PX_PARCEL_MAX)
+    expect(plan.level).toBe(3)
+    expect(plan.tiles).toHaveLength(MAX_BASE_LEVEL_TILES)
+    expect(plan.tiles.slice(0, 4)).toEqual(
+      expect.arrayContaining([
+        { level: 3, i: 3, j: 3 },
+        { level: 3, i: 4, j: 3 },
+        { level: 3, i: 3, j: 4 },
+        { level: 3, i: 4, j: 4 }
+      ])
+    )
+    // every dropped tile lies at least as far from the centre as every kept one
+    const centre = (t: { i: number; j: number }): number => Math.hypot(-133 + t.i * 40, 132 - t.j * 40)
+    const farthestKept = Math.max(...plan.tiles.map(centre))
+    for (let j = 0; j < 8; j++) {
+      for (let i = 0; i < 8; i++) {
+        if (!plan.tiles.some((t) => t.i === i && t.j === j)) expect(centre({ i, j })).toBeGreaterThanOrEqual(farthestKept)
+      }
+    }
   })
 
   it('has nothing to ask for off the grid', () => {
@@ -244,28 +294,44 @@ describe('rect helpers', () => {
 })
 
 describe('the tile manifest', () => {
-  const manifest = parseSatelliteManifest({ sections: { '0,0': 'v 1', '3,4': '2026-11-19' } })
+  const manifest = parseSatelliteManifest({ sections: { '0,0': 'v_1', '3,4': '2026-11-19' } })
 
   it('keeps the sections with a version', () => {
     expect(manifest).toEqual(
       new Map([
-        ['0,0', 'v 1'],
+        ['0,0', 'v_1'],
         ['3,4', '2026-11-19']
       ])
     )
   })
 
   it('drops malformed sections and rejects other documents', () => {
-    expect(parseSatelliteManifest({ sections: { '0,0': 'v1', x: 'v1', '1,1': 3, '2,2': '' } })).toEqual(new Map([['0,0', 'v1']]))
+    expect(parseSatelliteManifest({ sections: { '0,0': 'v1', x: 'v1', '1,1': 3, '2,2': '', '5,5': '..', '8,1': 'v1', '3,3': '../v1', '4,4': 'v 1' } })).toEqual(new Map([['0,0', 'v1']]))
     expect(parseSatelliteManifest(null)).toBeNull()
     expect(parseSatelliteManifest({})).toBeNull()
+    expect(parseSatelliteManifest({ sections: [] })).toBeNull()
+    expect(parseSatelliteManifest({ sections: {} })).toEqual(new Map())
     expect(parseSatelliteManifest('sections')).toBeNull()
   })
 
+  it('keeps the base chunk set it names, by a usable version only', () => {
+    expect(parseSatelliteManifest({ sections: { '0,0': 'v1' }, base: 'base-1' })).toEqual(
+      new Map([
+        ['0,0', 'v1'],
+        ['base', 'base-1']
+      ])
+    )
+    for (const unusable of ['', '..', '../x', 'a/b', 'v 1', 7, null, ['v']]) {
+      expect(parseSatelliteManifest({ sections: { '0,0': 'v1' }, base: unusable })).toEqual(new Map([['0,0', 'v1']]))
+    }
+    // the set is no section: a tile path is built from sections only
+    expect(satelliteTilePath(parseSatelliteManifest({ sections: {}, base: 'base-1' })!, { level: 3, i: 0, j: 0 })).toBeNull()
+  })
+
   it('builds the tile path from its section, version, level and position', () => {
-    expect(satelliteTilePath(manifest as ReadonlyMap<string, string>, { level: 3, i: 0, j: 0 })).toBe('sections/0%2C0/v%201/3/0%2C0.ktx2')
+    expect(satelliteTilePath(manifest as ReadonlyMap<string, string>, { level: 3, i: 0, j: 0 })).toBe('sections/0%2C0/v_1/3/0%2C0.jpg')
     // level 5 tile (13, 17) lies in section (3, 4)
-    expect(satelliteTilePath(manifest as ReadonlyMap<string, string>, { level: 5, i: 13, j: 17 })).toBe('sections/3%2C4/2026-11-19/5/13%2C17.ktx2')
+    expect(satelliteTilePath(manifest as ReadonlyMap<string, string>, { level: 5, i: 13, j: 17 })).toBe('sections/3%2C4/2026-11-19/5/13%2C17.jpg')
   })
 
   it('has no path for a section the manifest lacks', () => {

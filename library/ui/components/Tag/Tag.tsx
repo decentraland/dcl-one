@@ -13,7 +13,9 @@ import styles from './Tag.module.css'
 /**
  * Status: `live`, `online`, `streaming`, `listening`, `voiceStream`, `featured`. Location:
  * `location` (coordinates or a World's name). Community: `public`, `private` and `role` (owner,
- * moderator). `realm`. Age rating: `teen`, `adult`, `restricted`.
+ * moderator). `realm`. Age rating: `teen`, `adult`, `restricted`. `category`: a post's category as a
+ * coloured pill. `item`: Figma's item-category-tag, a 26px translucent pill in capitals with the caller's 16px `icon`
+ * (a LAND's kind and network).
  */
 export type TagVariant =
   | 'live'
@@ -30,14 +32,27 @@ export type TagVariant =
   | 'teen'
   | 'adult'
   | 'restricted'
+  | 'category'
+  | 'label'
+  | 'item'
 
-export type TagProps = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
-  variant: TagVariant
-  appearance?: 'emphasized'
+/**
+ * A `category` pill's colour. `updates`, `communities` and `about` are Figma's `category-tag` colours; `ruby`,
+ * `violet` and `orange` are brand colours under the primary text.
+ */
+export type TagTone = 'updates' | 'communities' | 'about' | 'ruby' | 'violet' | 'orange'
+
+type TagCommon = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
+  /**
+   * `emphasized` is the brand fill in capitals. `overlay` is a 32px pill of 40% black under white body/sm text, for a
+   * tag set over a map or a picture (the LAND preview's coordinates).
+   */
+  appearance?: 'emphasized' | 'overlay'
   /**
    * The text. `live`, `listening`, `voiceStream`, `featured`, `public`, `private` and the age
-   * ratings have an English default; pass the localized word. `location`, `role` and `realm` show
-   * what the caller gives; `online` and `streaming` show their status text when the count is absent.
+   * ratings have an English default; pass the localized word. `location`, `role`, `realm` and
+   * `category` show what the caller gives; `online` and `streaming` show their status text when the
+   * count is absent.
    */
   children?: ReactNode
   /** The number after the players mark of `online`, `streaming`, `voiceStream` and `realm`. */
@@ -45,6 +60,76 @@ export type TagProps = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
   /** What the count means, for assistive technology: "24 players". Without it the number is read alone. */
   countLabel?: string
 }
+
+export type TagProps = TagCommon &
+  (
+    | {
+        variant: 'category'
+        /** The pill's colour. `about` by default. */
+        tone?: TagTone
+        /**
+         * The pill's size. `md` (default) is Figma's `category-tag`: 24px high, 26px from 1024px, 12px capitals.
+         * `lg` is not in Figma: 31px high, 16px bold capitals.
+         */
+        size?: 'md' | 'lg'
+        container?: never
+        emphasis?: never
+        icon?: never
+        viewport?: never
+      }
+    | {
+        /** Figma's generic `tag` (3742:28456): a short status or value, such as a purchase's "Processing". */
+        variant: 'label'
+        /** The surface: `light` (white at 10%, the default), `dark` (black at 40%) or `none`. */
+        container?: 'none' | 'light' | 'dark'
+        /**
+         * `primary` (the default): semibold primary text. `secondary`: regular secondary text. `secondaryOnBrand`:
+         * Figma's secondary tone on a brand surface, regular text in text/secondary-on-brand.
+         */
+        emphasis?: 'primary' | 'secondary' | 'secondaryOnBrand'
+        /** Figma's icon on: a decorative mark before the text, 18px (16px below 1024px; 14px at `xs`), in the text's colour. */
+        icon?: ReactNode
+        /**
+         * `md` (default) is the 26px tag (24px below 1024px) with body/sm text. `sm` is Figma's size sm: 24px at every
+         * width, radius/xs and a 20px line (a community's role in a list). `xs` is Figma's size xs, read with
+         * `container="none"`: 22px high, body/xs text, a 14px icon and no space at its ends.
+         */
+        size?: 'md' | 'sm' | 'xs'
+        tone?: never
+        viewport?: never
+      }
+    | {
+        variant: 'item'
+        /** The mark before the text, decorative: 16px on desktop, 14px on mobile. */
+        icon?: ReactNode
+        /** Figma's viewport: `desktop` 26px (the default), `mobile` 24px; `responsive` is the mobile tag below 768px or on a coarse pointer. */
+        viewport?: 'desktop' | 'mobile' | 'responsive'
+        tone?: never
+        size?: never
+        container?: never
+        emphasis?: never
+      }
+    | {
+        /** Figma's `community-type` (9803:3828): who can see something, with a lock or a globe before the word. */
+        variant: 'public' | 'private'
+        /** `md` (default) is Figma's: 12px text and a 10px mark. `lg` is not in Figma: 16px text and a 14px mark, beside a page title. */
+        size?: 'md' | 'lg'
+        tone?: never
+        container?: never
+        emphasis?: never
+        icon?: never
+        viewport?: never
+      }
+    | {
+        variant: Exclude<TagVariant, 'category' | 'label' | 'item' | 'public' | 'private'>
+        tone?: never
+        size?: never
+        container?: never
+        emphasis?: never
+        icon?: never
+        viewport?: never
+      }
+  )
 
 const DEFAULT_TEXT: Partial<Record<TagVariant, string>> = {
   live: 'Live',
@@ -102,14 +187,14 @@ function ListeningMark() {
   )
 }
 
-function mark(variant: TagVariant): ReactNode {
+function mark(variant: TagVariant, large = false): ReactNode {
   switch (variant) {
     case 'live':
       return <GeneralLive className={styles.icon} size={18} {...hidden} />
     case 'online':
       return <span className={styles.dot} aria-hidden="true" />
     case 'streaming':
-      return <StreamMark size={18} />
+      return <StreamMark size={16} />
     case 'voiceStream':
       return (
         <span className={styles.halo} aria-hidden="true">
@@ -123,9 +208,9 @@ function mark(variant: TagVariant): ReactNode {
     case 'location':
       return <GeneralMapPin className={styles.icon} size={14} {...hidden} />
     case 'public':
-      return <GeneralPublic className={styles.icon} size={10} {...hidden} />
+      return <GeneralPublic className={styles.icon} size={large ? 14 : 10} {...hidden} />
     case 'private':
-      return <GeneralPrivate className={styles.icon} size={10} {...hidden} />
+      return <GeneralPrivate className={styles.icon} size={large ? 14 : 10} {...hidden} />
     default:
       return null
   }
@@ -136,7 +221,21 @@ function mark(variant: TagVariant): ReactNode {
  * a count after it. It is text, not a control. Every mark is decorative, so the text, the count
  * label or the age rating's word carries the meaning; colour is never the only sign.
  */
-export function Tag({ variant, appearance, children, count, countLabel, className, ...rest }: TagProps) {
+export function Tag({
+  variant,
+  appearance,
+  children,
+  count,
+  countLabel,
+  tone,
+  size,
+  container,
+  emphasis,
+  icon,
+  viewport,
+  className,
+  ...rest
+}: TagProps) {
   const text = TEXTLESS.has(variant) && count != null ? null : (children ?? DEFAULT_TEXT[variant])
   const ratingName = RATING_NAMES[variant]
   // The one letter of an age rating is read as its word, unless the caller names the tag.
@@ -151,8 +250,13 @@ export function Tag({ variant, appearance, children, count, countLabel, classNam
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
       data-appearance={appearance}
+      {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
+      {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
+      {...(variant === 'item' ? { 'data-viewport': viewport ?? 'desktop' } : null)}
+      {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
+      {...(variant === 'label' && (size === 'sm' || size === 'xs') ? { 'data-size': size } : null)}
     >
-      {mark(variant)}
+      {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}
       {WITH_COUNT.has(variant) && count != null ? (
         <span className={styles.count}>

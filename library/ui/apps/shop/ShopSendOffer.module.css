@@ -1,0 +1,194 @@
+/* The offer dialog (ShopSendOffer) on the web modal with its title bar (Modal layout="titled"), as Send Offer (DCL-ONE)
+   draws it: the line, the item and the fields 32px apart (space/32), the price and the expiration date side by side
+   16px apart and stacked on a phone. "Offer sent!": the 64px success illustration 16px over the body/md text, centred. */
+@layer dcl.components {
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-32);
+  }
+
+  .lead {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .form {
+    outline: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+
+  .form[hidden] {
+    display: none;
+  }
+
+  /* A field's error grows its column only: the other keeps its place at the top. The dark scheme draws the browser's
+     own calendar button light. */
+  .fields {
+    color-scheme: dark;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--dcl-space-16);
+    align-items: start;
+  }
+
+  /* A line under the fields, such as how long the offer lasts. */
+  .note {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  /* An amount too long for the button, right over the buttons; a long run of decimals breaks onto the next line. */
+  .amount {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .amount svg {
+    vertical-align: -0.125em;
+  }
+
+  /* What the offer's approval covers, and the warning when the open offers add up to more than the balance. */
+  .terms {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+
+  .approval {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+    overflow-wrap: anywhere;
+  }
+
+  /* The mark stays with its amount, which breaks only when it is longer than the line. */
+  .approval strong {
+    display: inline-block;
+    max-width: 100%;
+    color: var(--dcl-text-primary);
+  }
+
+  .approval strong svg {
+    vertical-align: -0.2em;
+  }
+
+  /* An offer on its way, as the Ethereum send dialog draws one: what to do now under the spinner, then the steps in a
+     box. It takes the focus only to keep it in the dialog, so it draws no ring. */
+  .sending {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-32);
+    outline: none;
+  }
+
+  .now {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-8);
+    align-items: center;
+    text-align: center;
+  }
+
+  .nowLead {
+    composes: text68656164696e672f35 from '../../foundations/typography/text-styles.module.css';
+    margin: var(--dcl-space-8) 0 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .steps {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    margin: 0;
+    padding: var(--dcl-space-16);
+    border-radius: var(--dcl-radius-lg);
+    background: var(--dcl-transparencies-black-20);
+    list-style: none;
+  }
+
+  .step {
+    display: flex;
+    gap: var(--dcl-space-12);
+    align-items: flex-start;
+  }
+
+  .stepMark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    height: 24px;
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .step[data-state='done'] .stepMark {
+    color: var(--dcl-feedback-success);
+  }
+
+  .stepText {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .stepLabel {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .step[data-state='current'] .stepLabel {
+    color: var(--dcl-text-primary);
+    font-weight: 600;
+  }
+
+  .stepDetail {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .price {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dcl-space-8);
+  }
+
+  .usd {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .sent {
+    outline: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    align-items: center;
+  }
+
+  .illustration {
+    display: block;
+    width: 64px;
+    height: 64px;
+    border-radius: var(--dcl-radius-full);
+  }
+
+  .text {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+    text-align: center;
+  }
+
+  @media (max-width: 767px) {
+    .fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

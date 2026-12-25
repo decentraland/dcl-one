@@ -71,8 +71,9 @@ fn is_fetching_land(f: &PriceFilters) -> bool {
         )
 }
 
-fn to_catalog_filters(f: &PriceFilters) -> CatalogFilters {
+fn to_catalog_filters(f: &PriceFilters, mana_rate: Option<&str>) -> CatalogFilters {
     CatalogFilters {
+        mana_rate: mana_rate.map(str::to_owned),
         is_wearable_head: f.is_wearable_head,
         is_wearable_accessory: f.is_wearable_accessory,
         is_wearable_smart: f.is_wearable_smart,
@@ -95,13 +96,16 @@ fn to_catalog_filters(f: &PriceFilters) -> CatalogFilters {
     }
 }
 
-/// The histogram SQL: every on-sale item's effective minimum price.
+/// The histogram SQL: every on-sale item's effective minimum price, in MANA
+/// wei (a USD-pegged order at `mana_rate`).
 pub fn build_prices_query(
     f: &PriceFilters,
+    mana_rate: Option<&str>,
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
 ) -> (String, sqlx::postgres::PgArguments) {
-    let (inner, args) = build_catalog_query(&to_catalog_filters(f), true, now, since, false);
+    let (inner, args) =
+        build_catalog_query(&to_catalog_filters(f, mana_rate), true, now, since, false);
     let sql = format!(
         "SELECT COALESCE(NULLIF(catalog.min_price_num, {MAX_NUMERIC_NUMBER}::numeric), CASE WHEN catalog.search_is_store_minter THEN catalog.price::numeric END)::text AS price FROM ({inner}) AS catalog"
     );
@@ -162,6 +166,8 @@ pub async fn prices(
             .map_err(nft_prices_error);
     }
 
+    // Read before the snapshot opens; the gates below still answer first.
+    let rate = super::items::mana_usd_rate(state).await;
     let mut read = catalogue::preflight(
         state,
         Purpose::Priced,
@@ -172,7 +178,8 @@ pub async fn prices(
     read.trades_ready(state).await?;
     let now = read.now.naive_utc();
     let since = super::trades::mirrored_since(&state.settings, now);
-    let (sql, args) = build_prices_query(f, now, since);
+    let rate = super::items::rate_to_numeric_string(rate?);
+    let (sql, args) = build_prices_query(f, Some(&rate), now, since);
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_all(&mut *read.tx)
         .await
@@ -293,10 +300,12 @@ mod tests {
         let f = parse_filters(&[
             ("category".to_string(), "wearable".to_string()),
             ("itemRarity".to_string(), "epic".to_string()),
+            ("emoteGender".to_string(), "female".to_string()),
         ])
         .unwrap();
         let (sql, _) = build_prices_query(
             &f,
+            None,
             chrono::DateTime::from_timestamp(1_700_000_000, 0)
                 .unwrap()
                 .naive_utc(),
@@ -305,7 +314,11 @@ mod tests {
         assert!(
             sql.contains("AS price FROM (")
                 && sql.contains("unified_trades")
-                && !sql.contains("LIMIT"),
+                && sql.contains("items.body_shapes @>")
+                && !sql
+                    .replace(&crate::market::catalog::listing_nft_tail_ctes_sql(), "")
+                    .replace(&crate::market::trade_events::caught_up_sql("c"), "")
+                    .contains("LIMIT"),
             "{sql}"
         );
         assert!(is_fetching_land(

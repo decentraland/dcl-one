@@ -1,7 +1,7 @@
 use bevy::ecs::system::RunSystemOnce;
 use common::{
     profile::SerializedProfile,
-    structs::{CameraOverride, CameraZoomLevel, CinematicSettings, PlayerModifiers},
+    structs::{AudioSettings, CameraOverride, CameraZoomLevel, CinematicSettings, PlayerModifiers},
 };
 use comms::BlockedOrBanned;
 
@@ -12,7 +12,6 @@ use scene_runner::{
 };
 
 use super::*;
-use crate::BeyondMaxAvatars;
 
 const ADDRESS: &str = "0x00000000000000000000000000000000000012ab";
 
@@ -153,6 +152,42 @@ fn the_voice_badge_follows_speech_mutes_and_the_microphone() {
     assert_eq!(voice_badge(call, false, false, true), Voice::Speaking);
 }
 
+#[test]
+fn hear_others_off_takes_nearby_badges_away_and_leaves_a_calls() {
+    let mut app = App::new();
+    app.init_resource::<MicState>()
+        .init_resource::<NearbyMutes>()
+        .init_resource::<AudioSettings>()
+        .add_systems(Update, resolve_voice);
+    let nearby = app
+        .world_mut()
+        .spawn((NametagVoice(Voice::Off), Speaking { in_call: false }))
+        .id();
+    let call = app
+        .world_mut()
+        .spawn((NametagVoice(Voice::Off), Speaking { in_call: true }))
+        .id();
+    let badge = |app: &App, player| app.world().get::<NametagVoice>(player).unwrap().0;
+
+    app.update();
+    assert_eq!(badge(&app, nearby), Voice::Speaking);
+    assert_eq!(badge(&app, call), Voice::Speaking);
+
+    app.world_mut()
+        .resource_mut::<AudioSettings>()
+        .hear_nearby_voice = false;
+    app.update();
+    assert_eq!(badge(&app, nearby), Voice::Off);
+    assert_eq!(badge(&app, call), Voice::Speaking);
+
+    app.world_mut()
+        .resource_mut::<AudioSettings>()
+        .hear_nearby_voice = true;
+    app.update();
+    assert_eq!(badge(&app, nearby), Voice::Speaking);
+    assert_eq!(badge(&app, call), Voice::Speaking);
+}
+
 fn shape(id: &str, name: Option<&str>) -> PbAvatarShape {
     PbAvatarShape {
         id: id.to_owned(),
@@ -208,10 +243,17 @@ fn scene_avatar_app() -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<MicState>()
+        .init_resource::<AudioSettings>()
         .init_resource::<NearbyMutes>()
+        .add_event::<SystemApi>()
         .add_systems(
             Update,
-            (resolve_scene_avatar_content, resolve_voice).chain(),
+            (
+                set_system_scene_nametags,
+                resolve_scene_avatar_content,
+                resolve_voice,
+            )
+                .chain(),
         );
     app
 }
@@ -399,6 +441,394 @@ fn previews_and_restyled_players_get_no_scene_avatar_tag() {
     }
 }
 
+/// The tag a system scene puts on its avatar: `scale` times a player's.
+fn system_tag(name: &str, claimed: bool) -> AvatarShapeNametag {
+    AvatarShapeNametag {
+        name: name.to_owned(),
+        claimed,
+        color: None,
+        scale: 2.4,
+    }
+}
+
+#[test]
+fn a_system_scene_tag_reads_as_a_claimed_or_an_unclaimed_name() {
+    let preview = shape(ADDRESS, Some("Ignored"));
+    let claimed = NametagContent::from_system(&system_tag("Ada", true), &preview).unwrap();
+    assert_eq!(
+        (claimed.name.as_str(), claimed.suffix.as_str()),
+        ("Ada", "")
+    );
+    assert!(claimed.verified && !claimed.official);
+    assert_eq!(claimed.color, name_color("Ada", ADDRESS, true));
+    assert_eq!(claimed.scale, 2.4);
+
+    // not claimed: the end of the avatar's id, as a scene avatar's, and the name's and id's hue
+    let unclaimed = NametagContent::from_system(&system_tag("Ada#9999", false), &preview).unwrap();
+    assert_eq!(
+        (unclaimed.name.as_str(), unclaimed.suffix.as_str()),
+        ("Ada", "#12ab")
+    );
+    assert!(!unclaimed.verified);
+    assert_eq!(unclaimed.color, name_color("Ada", ADDRESS, false));
+    // a checksummed address reads as its player's own tag does, in lower case
+    let checksummed = shape(&ADDRESS.replace("ab", "AB"), None);
+    let same = NametagContent::from_system(&system_tag("Ada", false), &checksummed).unwrap();
+    assert_eq!(
+        (same.suffix.as_str(), same.color),
+        ("#12ab", name_color("Ada", ADDRESS, false))
+    );
+
+    // a colour given wins
+    let chosen = AvatarShapeNametag {
+        color: Some(system_bridge::NameColor {
+            r: 0.5,
+            g: 0.25,
+            b: 1.0,
+        }),
+        ..system_tag("Ada", true)
+    };
+    let chosen = NametagContent::from_system(&chosen, &preview).unwrap();
+    assert_eq!(chosen.color, Color::srgb(0.5, 0.25, 1.0));
+
+    // read as a scene's plate colour is: each channel held to 0..=1, one that isn't finite
+    // reads 0
+    let given = |r: f32, g: f32, b: f32| AvatarShapeNametag {
+        color: Some(system_bridge::NameColor { r, g, b }),
+        ..system_tag("Ada", true)
+    };
+    let held = NametagContent::from_system(&given(2.0, -1.0, 0.5), &preview).unwrap();
+    assert_eq!(held.color, Color::srgb(1.0, 0.0, 0.5));
+    for ((r, g, b), shown) in [
+        ((f32::NAN, 0.5, 0.5), Color::srgb(0.0, 0.5, 0.5)),
+        ((0.5, f32::INFINITY, 0.5), Color::srgb(0.5, 0.0, 0.5)),
+        ((0.5, 0.5, f32::NEG_INFINITY), Color::srgb(0.5, 0.5, 0.0)),
+    ] {
+        let read = NametagContent::from_system(&given(r, g, b), &preview).unwrap();
+        assert_eq!(read.color, shown, "{r} {g} {b}");
+    }
+
+    // a blank name asks for no tag, and a size out of bounds is held to them
+    for blank in ["", "  ", "#ab"] {
+        assert!(NametagContent::from_system(&system_tag(blank, true), &preview).is_none());
+    }
+    for (given, scale) in [
+        (100.0, 4.0),
+        (0.0, 0.25),
+        (f32::NAN, 1.0),
+        (f32::INFINITY, 1.0),
+    ] {
+        let tag = AvatarShapeNametag {
+            scale: given,
+            ..system_tag("Ada", true)
+        };
+        let content = NametagContent::from_system(&tag, &preview).unwrap();
+        assert_eq!(content.scale, scale, "{given}");
+    }
+}
+
+/// Makes `root` the scene that numbers `avatar` as its entity 600: the system scene, or another.
+fn number_avatar(app: &mut App, root: Entity, avatar: Entity, system: bool) -> SceneEntityId {
+    let id = scene_context(app, root, system);
+    name_entity(app, root, id, avatar);
+    id
+}
+
+/// Makes `root` a scene, the system scene or another, whose entity 600 the engine doesn't have yet.
+fn scene_context(app: &mut App, root: Entity, system: bool) -> SceneEntityId {
+    let context = RendererSceneContext::new(
+        dcl_types::SceneId(root),
+        "scene".to_owned(),
+        String::new(),
+        false,
+        0,
+        "scene".to_owned(),
+        IVec2::ZERO,
+        [IVec2::ZERO].into_iter().collect(),
+        Vec::new(),
+        scene_material::SceneBounds::default(),
+        Vec::new(),
+        root,
+        0.0,
+        false,
+        "",
+        false,
+        false,
+    );
+    let mut root = app.world_mut().entity_mut(root);
+    root.insert(context);
+    if system {
+        root.insert(SuperUserScene);
+    }
+    // the scene's entity 600
+    SceneEntityId::new(600, 0)
+}
+
+/// The scene at `root` names `avatar` as its entity `id`: the engine has it now.
+fn name_entity(app: &mut App, root: Entity, id: SceneEntityId, avatar: Entity) {
+    app.world_mut()
+        .get_mut::<RendererSceneContext>(root)
+        .unwrap()
+        .associate_bevy_entity(id, avatar);
+}
+
+/// A built preview avatar of the scene at `root`, as the engine makes it for the scene's entity.
+fn spawn_preview(app: &mut App, root: Entity) -> Entity {
+    let preview = spawn_scene_avatar(app, root, &shape(ADDRESS, None));
+    app.world_mut()
+        .entity_mut(preview)
+        .insert(NametagHeadOffset(0.4));
+    preview
+}
+
+/// The system scene's `setAvatarShapeNametag` for its entity `entity`.
+fn set_system_tag(app: &mut App, entity: SceneEntityId, nametag: Option<AvatarShapeNametag>) {
+    app.world_mut()
+        .send_event(SystemApi::SetAvatarShapeNametag {
+            entity: entity.as_proto_u32().unwrap(),
+            nametag,
+        });
+}
+
+#[test]
+fn a_system_scene_puts_a_tag_on_its_avatar_and_takes_it_away() {
+    let mut app = scene_avatar_app();
+    let root = app.world_mut().spawn_empty().id();
+    // the avatar's own name never shows: only the tag the scene puts on it
+    let preview = spawn_scene_avatar(&mut app, root, &shape(ADDRESS, Some("Ignored")));
+    app.world_mut()
+        .entity_mut(preview)
+        .insert(NametagHeadOffset(0.4));
+    let id = number_avatar(&mut app, root, preview, true);
+    app.update();
+    assert_eq!(name_of(&app, preview), None);
+
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    let content = app.world().get::<NametagContent>(preview).unwrap();
+    assert_eq!(content.name, "Ada");
+    assert!(content.verified && content.suffix.is_empty());
+    assert_eq!(content.scale, 2.4);
+
+    // another name, not claimed
+    set_system_tag(&mut app, id, Some(system_tag("Adam", false)));
+    app.update();
+    let content = app.world().get::<NametagContent>(preview).unwrap();
+    assert_eq!(
+        (content.name.as_str(), content.suffix.as_str()),
+        ("Adam", "#12ab")
+    );
+
+    // taken away
+    set_system_tag(&mut app, id, None);
+    app.update();
+    assert_eq!(name_of(&app, preview), None);
+    assert!(app.world().get::<SystemSceneNametag>(preview).is_none());
+
+    // put back, then the avatar's shape goes: the tag goes with it
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    assert_eq!(name_of(&app, preview).as_deref(), Some("Ada"));
+    app.world_mut().entity_mut(preview).remove::<AvatarShape>();
+    app.update();
+    assert_eq!(name_of(&app, preview), None);
+    assert!(app.world().get::<SystemSceneNametag>(preview).is_none());
+}
+
+#[test]
+fn a_tag_put_on_before_the_avatars_shape_arrives_shows_once_it_is_built() {
+    let mut app = scene_avatar_app();
+    let root = app.world_mut().spawn_empty().id();
+    // the scene's entity is in the engine, its AvatarShape not yet
+    let preview = app
+        .world_mut()
+        .spawn(SceneEntity {
+            root,
+            scene_id: dcl_types::SceneId::DUMMY,
+            id: SceneEntityId::ROOT,
+        })
+        .id();
+    let id = number_avatar(&mut app, root, preview, true);
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    assert!(app.world().get::<SystemSceneNametag>(preview).is_some());
+    assert_eq!(name_of(&app, preview), None);
+
+    let look = shape(ADDRESS, None);
+    app.world_mut().entity_mut(preview).insert((
+        AvatarShape(look.clone()),
+        selection(&look),
+        NametagHeadOffset(0.4),
+    ));
+    app.update();
+    assert_eq!(name_of(&app, preview).as_deref(), Some("Ada"));
+}
+
+#[test]
+fn a_tag_asked_before_the_engine_has_the_entity_shows_once_it_does() {
+    let mut app = scene_avatar_app();
+    let root = app.world_mut().spawn_empty().id();
+    let id = scene_context(&mut app, root, true);
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+
+    // the scene's entity and its shape arrive later, and nothing is asked again
+    let preview = spawn_preview(&mut app, root);
+    name_entity(&mut app, root, id, preview);
+    app.update();
+    app.update();
+    assert_eq!(name_of(&app, preview).as_deref(), Some("Ada"));
+}
+
+#[test]
+fn a_waiting_tag_goes_with_a_clear_its_entity_or_its_scene() {
+    // taken away while it waits
+    let mut app = scene_avatar_app();
+    let root = app.world_mut().spawn_empty().id();
+    let id = scene_context(&mut app, root, true);
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    set_system_tag(&mut app, id, None);
+    app.update();
+    let preview = spawn_preview(&mut app, root);
+    name_entity(&mut app, root, id, preview);
+    app.update();
+    app.update();
+    assert_eq!(name_of(&app, preview), None);
+
+    // its entity died while it waited: a later entity with the number is another one, not its
+    let mut app = scene_avatar_app();
+    let root = app.world_mut().spawn_empty().id();
+    let id = scene_context(&mut app, root, true);
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    app.world_mut()
+        .get_mut::<RendererSceneContext>(root)
+        .unwrap()
+        .set_dead(id);
+    app.update();
+    let reborn = SceneEntityId::new(id.id, id.generation + 1);
+    let preview = spawn_preview(&mut app, root);
+    name_entity(&mut app, root, reborn, preview);
+    app.update();
+    app.update();
+    assert_eq!(name_of(&app, preview), None);
+
+    // the scene it was asked in went: a new system scene's entity of the same number is not it
+    let mut app = scene_avatar_app();
+    let root = app.world_mut().spawn_empty().id();
+    let id = scene_context(&mut app, root, true);
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    app.world_mut().entity_mut(root).despawn();
+    let next = app.world_mut().spawn_empty().id();
+    scene_context(&mut app, next, true);
+    let preview = spawn_preview(&mut app, next);
+    name_entity(&mut app, next, id, preview);
+    app.update();
+    app.update();
+    assert_eq!(name_of(&app, preview), None);
+}
+
+#[test]
+fn a_word_is_taken_only_while_there_is_one_system_scene() {
+    // a tag waiting in the one system scene there is
+    let mut app = scene_avatar_app();
+    let first = app.world_mut().spawn_empty().id();
+    let id = scene_context(&mut app, first, true);
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+
+    // another system scene comes, naming an entity of the same number: it never takes the tag,
+    // which stays the first scene's
+    let second = app.world_mut().spawn_empty().id();
+    scene_context(&mut app, second, true);
+    let theirs = spawn_preview(&mut app, second);
+    name_entity(&mut app, second, id, theirs);
+    let ours = spawn_preview(&mut app, first);
+    name_entity(&mut app, first, id, ours);
+    app.update();
+    app.update();
+    assert_eq!(name_of(&app, ours).as_deref(), Some("Ada"));
+    assert_eq!(name_of(&app, theirs), None);
+
+    // while both are up, a word can't be told apart: it is dropped
+    set_system_tag(&mut app, id, Some(system_tag("Bob", true)));
+    app.update();
+    app.update();
+    assert_eq!(name_of(&app, ours).as_deref(), Some("Ada"));
+    assert_eq!(name_of(&app, theirs), None);
+}
+
+#[test]
+fn the_last_word_on_a_tag_in_an_update_wins() {
+    let mut app = scene_avatar_app();
+    let root = app.world_mut().spawn_empty().id();
+    let preview = spawn_preview(&mut app, root);
+    let id = number_avatar(&mut app, root, preview, true);
+    app.update();
+
+    // put on and taken away in one update, on an avatar with none: none
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    set_system_tag(&mut app, id, None);
+    app.update();
+    assert!(app.world().get::<SystemSceneNametag>(preview).is_none());
+    assert_eq!(name_of(&app, preview), None);
+
+    // tagged, then taken away and put back in one update: still tagged
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    assert_eq!(name_of(&app, preview).as_deref(), Some("Ada"));
+    set_system_tag(&mut app, id, None);
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    assert_eq!(name_of(&app, preview).as_deref(), Some("Ada"));
+}
+
+#[test]
+fn only_the_system_scenes_own_avatars_take_its_tag() {
+    let mut app = scene_avatar_app();
+    // another scene's avatar, numbered as the system scene numbers its own
+    let root = app.world_mut().spawn_empty().id();
+    let guide = spawn_scene_avatar(&mut app, root, &shape("guide-0001", None));
+    app.world_mut()
+        .entity_mut(guide)
+        .insert(NametagHeadOffset(0.4));
+    let id = number_avatar(&mut app, root, guide, false);
+    set_system_tag(&mut app, id, Some(system_tag("Ada", true)));
+    app.update();
+    app.update();
+    assert!(app.world().get::<SystemSceneNametag>(guide).is_none());
+    assert_eq!(name_of(&app, guide), None);
+}
+
+#[test]
+fn a_tag_drawn_larger_grows_alike() {
+    let quads = [Quad::rect(
+        Rect::new(-40.0, 0.0, 40.0, 32.0),
+        CORNER_RADIUS,
+        BACKGROUND,
+    )];
+    let (one, reach_one) = quad_mesh(&quads, 1.0);
+    let (larger, reach_larger) = quad_mesh(&quads, 2.5);
+    assert_eq!(reach_larger, reach_one * 2.5);
+    let positions = |mesh: &Mesh| {
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|positions| positions.as_float3())
+            .unwrap()
+            .to_vec()
+    };
+    for (a, b) in positions(&one).iter().zip(positions(&larger)) {
+        assert_eq!([a[0] * 2.5, a[1] * 2.5, a[2]], b);
+    }
+    // the uvs stay: a shape is drawn from its own units, so it grows with the quad
+    let uvs = |mesh: &Mesh| match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(bevy::render::mesh::VertexAttributeValues::Float32x2(uvs)) => uvs.clone(),
+        other => panic!("the tag's uvs are two floats each: {other:?}"),
+    };
+    assert_eq!(uvs(&one), uvs(&larger));
+}
+
 /// A world with the camera at the origin looking down -z, and the systems that give each
 /// player their tag and decide which names show.
 fn tag_app() -> App {
@@ -530,6 +960,24 @@ fn a_name_out_of_range_is_hidden_and_keeps_its_tag() {
 }
 
 #[test]
+fn a_system_scene_avatars_tag_shows_for_its_own_camera_wherever_the_player_is() {
+    let mut app = tag_app();
+    // both far out of the player's camera's range; one is a system scene's tagged avatar
+    let preview = spawn_player(&mut app, "Ada", 500.0);
+    app.world_mut()
+        .entity_mut(preview)
+        .insert(SystemSceneNametag(system_tag("Ada", true)));
+    let player = spawn_player(&mut app, "Bob", 500.0);
+    app.update();
+    assert!(shown(&app, preview));
+    assert!(!shown(&app, player));
+    // nametags turned off hide it as well
+    app.world_mut().resource_mut::<NametagsVisible>().0 = false;
+    app.update();
+    assert!(!shown(&app, preview));
+}
+
+#[test]
 fn a_hidden_name_keeps_its_tag_and_its_message() {
     let mut app = tag_app();
     let ada = spawn_player(&mut app, "Ada", 10.0);
@@ -546,7 +994,7 @@ fn a_hidden_name_keeps_its_tag_and_its_message() {
     app.update();
     assert!(shown(&app, ada));
 
-    // a scene area hiding nametags, a block or a ban, and the nearest-avatars cap
+    // a scene area hiding nametags, and a block or a ban
     app.world_mut().entity_mut(ada).insert(HiddenNametag);
     app.update();
     assert!(!shown(&app, ada));
@@ -555,10 +1003,6 @@ fn a_hidden_name_keeps_its_tag_and_its_message() {
     app.update();
     assert!(!shown(&app, ada));
     app.world_mut().entity_mut(ada).remove::<BlockedOrBanned>();
-    app.world_mut().entity_mut(ada).insert(BeyondMaxAvatars);
-    app.update();
-    assert!(!shown(&app, ada));
-    app.world_mut().entity_mut(ada).remove::<BeyondMaxAvatars>();
     // the avatar itself hidden
     app.world_mut().entity_mut(ada).insert(PlayerModifiers {
         hide: true,
@@ -1090,7 +1534,10 @@ fn nametag_shader_compiles() {
             render_resource::{Extent3d, TextureDimension, TextureFormat},
         },
     };
-    use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app, render_target};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, headless_app,
+        render_target,
+    };
 
     use super::layout::Tail;
 
@@ -1129,23 +1576,26 @@ fn nametag_shader_compiles() {
     let rect = Rect::new(-40.0, 0.0, 40.0, 32.0);
     let badge = Rect::new(0.0, 8.0, 14.0, 22.0);
     let glyph = |bitmap| Quad::glyph(badge, Vec2::ZERO, Vec2::ONE, bitmap, LinearRgba::WHITE);
-    let (mesh, _) = quad_mesh(&[
-        Quad::tail(
-            Tail {
-                origin: Vec2::new(0.0, 1.0),
-                scale: 1.0,
-            },
-            BORDER_COLOR,
-        ),
-        Quad::gradient(rect, CORNER_RADIUS, MENTION_RING_BOTTOM, MENTION_RING_TOP),
-        Quad::rect(rect, CORNER_RADIUS, BACKGROUND),
-        glyph(false),
-        glyph(true),
-        Quad::icon(badge, Icon::Verified, Color::WHITE),
-        Quad::icon(badge, Icon::Official, Color::WHITE),
-        Quad::icon(badge, Icon::Hushed, HUSHED_COLOR),
-        Quad::voice_bar(badge, VOICE_BAR_LOW, VOICE_BAR_HIGH, VOICE_COLOR),
-    ]);
+    let (mesh, _) = quad_mesh(
+        &[
+            Quad::tail(
+                Tail {
+                    origin: Vec2::new(0.0, 1.0),
+                    scale: 1.0,
+                },
+                BORDER_COLOR,
+            ),
+            Quad::gradient(rect, CORNER_RADIUS, MENTION_RING_BOTTOM, MENTION_RING_TOP),
+            Quad::rect(rect, CORNER_RADIUS, BACKGROUND),
+            glyph(false),
+            glyph(true),
+            Quad::icon(badge, Icon::Verified, Color::WHITE),
+            Quad::icon(badge, Icon::Official, Color::WHITE),
+            Quad::icon(badge, Icon::Hushed, HUSHED_COLOR),
+            Quad::voice_bar(badge, VOICE_BAR_LOW, VOICE_BAR_HIGH, VOICE_COLOR),
+        ],
+        1.0,
+    );
     let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
 
     world.spawn((
@@ -1171,6 +1621,7 @@ fn nametag_shader_compiles() {
     ));
 
     compile_pipelines(&mut app);
+    assert_web_binding_budget::<NametagMaterial>(&app);
     assert!(
         fragment_pipelines(&app, "embedded://shaders/nametag.wgsl") >= 1,
         "the nametag was not drawn"

@@ -12,6 +12,8 @@
 // @magic-ext/oauth2 when upstream does.
 
 import { magicApiKey } from "./magic-config";
+import { signInKindFor } from "./signin-kind";
+import { WalletSignInEndedError } from "./wallet";
 
 type Eip1193 = { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
 export type MagicClient = {
@@ -21,7 +23,7 @@ export type MagicClient = {
     getIdToken(options: { lifespan: number }): Promise<string>;
   };
   oauth2: {
-    loginWithRedirect(config: { provider: string; redirectURI: string; customData?: string }): Promise<unknown>;
+    loginWithRedirect(config: { provider: string; redirectURI: string; customData?: string; loginHint?: string }): Promise<unknown>;
     getRedirectResult(): Promise<{ oauth?: { userInfo?: { email?: string } } }>;
   };
   rpcProvider: Eip1193;
@@ -37,17 +39,60 @@ export function hasMagicSession(): boolean {
   }
 }
 
-export async function magicClient(apiKey: string): Promise<MagicClient> {
-  const [{ Magic }, { OAuthExtension }] = await Promise.all([import("magic-sdk"), import("@magic-ext/oauth2")]);
-  return new Magic(apiKey, { extensions: [new OAuthExtension()] }) as unknown as MagicClient;
+/** The browser's Magic marker can outlive a login, so it must accompany this account's managed sign-in. */
+export function magicSigningKeyFor(account: string): string {
+  return signInKindFor(account) === "managed" && hasMagicSession() ? magicApiKey() : "";
 }
 
-/** Notes that this browser's session came through Magic. */
+type MagicLogin = { rpcProvider: Eip1193; user: { isLoggedIn(): Promise<boolean> } };
+
+/**
+ * What Magic says of `account`'s login: `current`; `another` when it plainly answered that another address is logged in;
+ * `ended` when it plainly answered that none is (logged out, or no account). Any other answer is `unknown`; a read that
+ * fails throws. Every caller signs on the answer, and a signature can move the account's own funds, so only a login
+ * answer of exactly `true` can be `current`: any answer but `true` or `false` is `unknown`. Without a `true`, Magic is
+ * asked nothing more.
+ */
+export async function magicAccountState(magic: MagicLogin, account: string): Promise<"current" | "another" | "ended" | "unknown"> {
+  const loggedIn: unknown = await magic.user.isLoggedIn();
+  if (loggedIn === false) return "ended";
+  if (loggedIn !== true) return "unknown";
+  const accounts = await magic.rpcProvider.request({ method: "eth_accounts" });
+  if (!Array.isArray(accounts)) return "unknown";
+  const [first] = accounts as unknown[];
+  if (typeof first === "string" && first.toLowerCase() === account.toLowerCase()) return "current";
+  if (accounts.length === 0) return "ended";
+  return typeof first === "string" && /^0x[0-9a-fA-F]{40}$/.test(first) ? "another" : "unknown";
+}
+
+export async function requireMagicAccount(magic: MagicLogin, account: string): Promise<void> {
+  if ((await magicAccountState(magic, account)) !== "current") throw new WalletSignInEndedError("Your sign-in has ended. Sign in again on this site.");
+}
+
+/** A Magic client; with `network`, one whose provider is on that chain through that RPC (Magic's frame reaches only the RPCs it allows). */
+export async function magicClient(apiKey: string, network?: { rpcUrl: string; chainId: number }): Promise<MagicClient> {
+  const [{ Magic }, { OAuthExtension }] = await Promise.all([import("magic-sdk"), import("@magic-ext/oauth2")]);
+  return new Magic(apiKey, { extensions: [new OAuthExtension()], ...(network ? { network } : {}) }) as unknown as MagicClient;
+}
+
+/**
+ * Notes that this browser's session came through Magic, with a mark of its own: a signature started under one sign-in is
+ * never finished under the next, even the same account's (`typed-data.ts`).
+ */
 export function markMagicSession(): void {
   try {
-    localStorage.setItem(MARKER, "1");
+    localStorage.setItem(MARKER, globalThis.crypto?.randomUUID?.() ?? `${Date.now()}:${Math.random()}`);
   } catch {
     // Without the marker a sign-out still clears this site's session; only Magic's own may outlive it.
+  }
+}
+
+/** The mark of this browser's Magic sign-in, or null when there is none. Compared, never shown. */
+export function magicSessionMark(): string | null {
+  try {
+    return localStorage.getItem(MARKER);
+  } catch {
+    return null;
   }
 }
 

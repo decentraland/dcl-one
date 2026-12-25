@@ -488,6 +488,7 @@ where
         }
     }
     tx.commit().await?;
+    super::notifications::after_commit(pool, settings).await;
     tracing::info!(event = %event_id, actor, mirrored, "event moderation recorded");
     Ok(true)
 }
@@ -790,9 +791,12 @@ pub(super) fn invalid_image(url: &str) -> ApiError {
 
 /// `isInsideWorldLimits(x, y)` for every event, world events included
 /// (`createEvent.ts:95-103`, `updateEvent.ts:349-357`).
-pub(super) fn check_world_limits(x: i32, y: i32, body: &Value) -> Result<(), ApiError> {
-    if super::handlers::is_inside_world_limits(x, y) {
-        Ok(())
+/// The checked coordinates; one outside `i32` is outside the world.
+pub(super) fn check_world_limits(x: i64, y: i64, body: &Value) -> Result<(i32, i32), ApiError> {
+    if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y))
+        && super::handlers::is_inside_world_limits(x, y)
+    {
+        Ok((x, y))
     } else {
         Err(ApiError::with_data(
             400,
@@ -847,7 +851,7 @@ pub fn validate_create(body: &CreateEvent, now: DateTime<Utc>) -> Result<DateTim
     if !(-170..=170).contains(&body.x) || !(-170..=170).contains(&body.y) {
         return Err(ApiError::bad_request("coordinates out of range"));
     }
-    check_world_limits(body.x, body.y, &echo)?;
+    check_world_limits(body.x.into(), body.y.into(), &echo)?;
     let recurrent = body.recurrent.unwrap_or(false);
     let frequency = body.recurrent_frequency.as_deref();
     let until = body.recurrent_until.as_deref().and_then(parse_rfc3339);
@@ -883,6 +887,7 @@ pub fn build_create_raw(
     place_id: Option<&str>,
     world: bool,
     now: DateTime<Utc>,
+    jump_in_site_url: &str,
 ) -> Result<Value, ApiError> {
     let span = Duration::try_milliseconds(body.duration.max(0))
         .ok_or_else(|| ApiError::bad_request(max_duration_message()))?;
@@ -895,7 +900,14 @@ pub fn build_create_raw(
         .url
         .clone()
         .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| super::metadata::jump_in_url(body.server.as_deref(), body.x, body.y));
+        .unwrap_or_else(|| {
+            super::metadata::jump_in_url(
+                jump_in_site_url,
+                body.server.as_deref(),
+                body.x.into(),
+                body.y.into(),
+            )
+        });
     let mut seen = std::collections::HashSet::new();
     let schedules: Vec<String> = body
         .schedules
@@ -1238,9 +1250,7 @@ where
     Ok(())
 }
 
-/// `posters::resolve` with upstream's refusal text (`validateImageUrl`);
-/// a node without a blob store cannot hold the poster: 503, as upstream
-/// answered without its bucket (`utils.ts:838-843`).
+/// `posters::resolve` with upstream's refusal text (`validateImageUrl`).
 pub(super) async fn resolve_poster<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     image: &str,
@@ -1277,6 +1287,21 @@ pub async fn create_as(
     signer: &str,
     settings: &crate::Settings,
     places: Option<&crate::places::PlacesComponent>,
+) -> Result<String, ApiError> {
+    let generated_url = body.url.as_deref().is_none_or(str::is_empty);
+    create_with_url_source(pool, body, creator, signer, settings, places, generated_url).await
+}
+
+/// The HTTP route fills the default before validating its request envelope.
+/// Retain its provenance when the resulting body already carries that URL.
+pub(super) async fn create_with_url_source(
+    pool: &PgPool,
+    body: &CreateEvent,
+    creator: &str,
+    signer: &str,
+    settings: &crate::Settings,
+    places: Option<&crate::places::PlacesComponent>,
+    generated_url: bool,
 ) -> Result<String, ApiError> {
     let mut body = body.clone();
     // `createEvent.ts:83-93`: the custom url, then the images.
@@ -1315,7 +1340,15 @@ pub async fn create_as(
     )
     .await?;
     let id = generate_id();
-    let mut doc = build_create_raw(body, creator, start_at, place_id.as_deref(), world, now)?;
+    let mut doc = build_create_raw(
+        body,
+        creator,
+        start_at,
+        place_id.as_deref(),
+        world,
+        now,
+        &settings.jump_in_site_url,
+    )?;
     doc["id"] = json!(id);
     if let Some(raw) = doc.as_object() {
         validate_references(pool, raw).await?;
@@ -1327,16 +1360,9 @@ pub async fn create_as(
         validate_community(pool, community, creator, "access to", &echo).await?;
     }
     if let Some(raw) = doc.as_object_mut() {
+        super::metadata::set_jump_url_source(raw, generated_url);
         let mut conn = pool.acquire().await?;
-        super::metadata::enrich(
-            &mut conn,
-            raw,
-            None,
-            true,
-            &settings.events_base_url,
-            places,
-        )
-        .await?;
+        super::metadata::enrich(&mut conn, raw, None, &settings.events_base_url, places).await?;
     }
     let mut tx = pool.begin().await?;
     let created_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
@@ -1385,6 +1411,7 @@ pub async fn create_as(
     .await?;
     super::notifications::record_transition(&mut tx, &id, None, &doc, true, settings).await?;
     tx.commit().await?;
+    super::notifications::after_commit(pool, settings).await;
     tracing::info!(event = %id, signer = operator, creator, "event created");
     Ok(id)
 }
@@ -1988,8 +2015,16 @@ mod tests {
             .is_ok()
         );
         assert!(serde_json::from_value::<CreateEvent>(json!({ "name": "n", "start_at": "x", "duration": 1, "x": 0, "y": 0, "admin": true })).is_err(), "unknown fields are refused");
-        let doc =
-            build_create_raw(&body(start), ADMIN_CREATOR, start, Some("p"), false, now).unwrap();
+        let doc = build_create_raw(
+            &body(start),
+            ADMIN_CREATOR,
+            start,
+            Some("p"),
+            false,
+            now,
+            &crate::Settings::for_tests().jump_in_site_url,
+        )
+        .unwrap();
         assert_eq!(
             (
                 doc["approved"].clone(),

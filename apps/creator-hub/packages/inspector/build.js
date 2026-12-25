@@ -12,13 +12,25 @@ const PRODUCTION = process.argv.includes('--production');
 
 const externalModulesArray = getNotBundledModules();
 
-// The shared ui3 and library/ui components are bundled from source. Their files sit outside this
-// workspace, so `react` is pinned to the copy installed here: one React per bundle.
-const UI3_ALIAS = {
-  '@ui': path.resolve(__dirname, '../../../ui3/src'),
+// The Creator Hub atoms and the library/ui components are bundled from source. Their files sit
+// outside this package, so `react` is pinned to the copy installed here: one React per bundle.
+const SHARED_ALIAS = {
+  '@atoms': path.resolve(__dirname, '../creator-hub/renderer/src/atoms'),
   '@dcl/one-ui': path.resolve(__dirname, '../../../../library/ui'),
   react: path.dirname(require.resolve('react/package.json')),
   'react-dom': path.dirname(require.resolve('react-dom/package.json')),
+};
+
+// This React 18 host takes only the foundations (icons, tokens) from the `@dcl/one-ui` entry: the
+// full entry also carries the sites and Shop apps, whose assets and styles this bundle doesn't load
+// (Tooltip comes by its own path). `tsconfig.json`, `tsconfig.shared.json` and `vitest.config.js`
+// map the bare name the same way; extend them with any new export.
+const ONE_UI_FOUNDATIONS = path.resolve(__dirname, '../../../../library/ui/foundations/index.ts');
+const oneUiFoundationsPlugin = {
+  name: 'one-ui-foundations',
+  setup(build) {
+    build.onResolve({ filter: /^@dcl\/one-ui$/ }, () => ({ path: ONE_UI_FOUNDATIONS }));
+  },
 };
 
 async function main() {
@@ -31,11 +43,18 @@ async function main() {
     bundle: true,
     platform: 'browser',
     outfile: 'public/bundle.js',
-    alias: UI3_ALIAS,
+    assetNames: 'editor-tools/[name]-[hash]',
+    alias: SHARED_ALIAS,
+    // @gltf-transform/core's NodeIO imports these lazily; the editor uses WebIO only.
+    external: ['node:fs', 'node:path'],
+    plugins: [oneUiFoundationsPlugin],
     sourcemap: 'linked',
     minify: PRODUCTION,
     loader: {
       '.png': 'dataurl',
+      // The editor tools' pictures (terrain presets, textures): files beside the bundle,
+      // fetched when shown, instead of ~800 KB of base64 in it.
+      '.jpg': 'file',
       '.svg': 'dataurl',
       '.eot': 'dataurl',
       '.woff': 'dataurl',
@@ -56,7 +75,23 @@ async function main() {
     define: { ...getEnvVars(), INSPECTOR_DEV_PARSER: JSON.stringify(!PRODUCTION) },
   });
 
+  // The terrain tool's worker (`lib/tools/terrain/worker.ts`), served beside the bundle.
+  const terrainWorker = await esbuild.context({
+    entryPoints: ['src/lib/tools/terrain/worker.ts'],
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    outfile: 'public/terrain-worker.js',
+    assetNames: 'editor-tools/[name]-[hash]',
+    alias: SHARED_ALIAS,
+    sourcemap: 'linked',
+    minify: PRODUCTION,
+    loader: { '.png': 'dataurl', '.jpg': 'file' },
+    define: getEnvVars(),
+  });
+
   if (WATCH_MODE) {
+    await terrainWorker.watch();
     await context.watch();
     // esbuild serves the bundle + public/ on an internal port, fronted by the
     // isolation proxy below (esbuild's serve() can't set response headers).
@@ -69,8 +104,8 @@ async function main() {
     console.log(`> Serving on http://localhost:${publicPort}`);
   } else {
     console.time('> Building browser bundle');
-    await context.rebuild();
-    await context.dispose();
+    await Promise.all([context.rebuild(), terrainWorker.rebuild()]);
+    await Promise.all([context.dispose(), terrainWorker.dispose()]);
     console.timeEnd('> Building browser bundle');
   }
 
@@ -267,8 +302,8 @@ function runTsc(args) {
 
 async function runTypeChecker() {
   console.time('> Running typechecker');
-  // tsconfig.json reads the types of the shared ui3 files from this referenced project.
-  await runTsc(['-p', 'tsconfig.ui3.json']);
+  // tsconfig.json reads the types of the shared files from this referenced project.
+  await runTsc(['-p', 'tsconfig.shared.json']);
 
   if (WATCH_MODE) {
     // Runs until the build stops and prints its own errors.

@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use super::eip1654::Eip1654Validator;
 use super::error::AuthError;
+use crate::js_date::js_number;
 use dcl_http::{jsonrpc, read_body_capped};
 
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -69,6 +70,30 @@ pub type CallGate = Arc<dyn Fn() -> Result<(), AuthError> + Send + Sync>;
 
 tokio::task_local! {
     static CALL_GATE: CallGate;
+    static CALL_OBSERVER: fn(&'static str, &'static str, Duration);
+}
+
+// Capture the observer before awaiting. A cancelled future may be dropped outside its task scope.
+struct CallObservation {
+    observe: fn(&'static str, &'static str, Duration),
+    method: &'static str,
+    started: std::time::Instant,
+    outcome: &'static str,
+}
+
+impl Drop for CallObservation {
+    fn drop(&mut self) {
+        (self.observe)(self.method, self.outcome, self.started.elapsed());
+    }
+}
+
+/// Observe completed or cancelled JSON-RPC calls in this future. Only method, outcome and duration
+/// leave the validator. Cached verdicts and calls rejected before sending are excluded.
+pub async fn with_call_observer<F: std::future::Future>(
+    observer: fn(&'static str, &'static str, Duration),
+    future: F,
+) -> F::Output {
+    CALL_OBSERVER.scope(observer, future).await
 }
 
 /// `future` with every JSON-RPC call an [`RpcEip1654Validator`] makes in it
@@ -212,7 +237,7 @@ impl RpcEip1654Validator {
         }
     }
 
-    async fn rpc(&self, method: &str, params: Value) -> Result<Value, EthCallError> {
+    async fn rpc(&self, method: &'static str, params: Value) -> Result<Value, EthCallError> {
         if let Ok(Err(refused)) = CALL_GATE.try_with(|gate| gate()) {
             return Err(EthCallError::Failed(refused));
         }
@@ -231,7 +256,19 @@ impl RpcEip1654Validator {
             }
             timeout = timeout.min(budget.per_call);
         }
-        let result = self.send(method, params, timeout).await;
+        let mut observation = CALL_OBSERVER
+            .try_with(|&observe| CallObservation {
+                observe,
+                method,
+                started: std::time::Instant::now(),
+                outcome: "cancelled",
+            })
+            .ok();
+        let mut failure = "rpc_error";
+        let result = self.send(method, params, timeout, &mut failure).await;
+        if result.is_ok() {
+            failure = "invalid_call_result";
+        }
         // A malformed answer is the node's fault, never a refusal to read past.
         let result = match result {
             Ok(Value::String(answer))
@@ -247,6 +284,13 @@ impl RpcEip1654Validator {
             }
             other => other,
         };
+        if let Some(call) = &mut observation {
+            call.outcome = match &result {
+                Ok(_) => "ok",
+                Err(EthCallError::Reverted) => "contract_revert",
+                Err(EthCallError::Failed(_)) => failure,
+            };
+        }
         if let (Some(budget), Err(EthCallError::Failed(_))) = (&budget, &result) {
             budget.failed.store(true, Ordering::SeqCst);
         }
@@ -258,6 +302,7 @@ impl RpcEip1654Validator {
         method: &str,
         params: Value,
         timeout: Duration,
+        failure: &mut &'static str,
     ) -> Result<Value, EthCallError> {
         let body = jsonrpc::request(1, method, params);
         let resp = self
@@ -268,6 +313,11 @@ impl RpcEip1654Validator {
             .send()
             .await
             .map_err(|e| {
+                *failure = if e.is_timeout() {
+                    "timeout"
+                } else {
+                    "transport_error"
+                };
                 #[cfg(test)]
                 tests::observe_rpc_send_error(method, &e);
                 failed(format!("RPC request failed: {}", e.without_url()))
@@ -283,7 +333,16 @@ impl RpcEip1654Validator {
         }
         let bytes = read_body_capped(resp, MAX_RPC_RESPONSE_BYTES)
             .await
-            .map_err(|e| failed(format!("Failed to read RPC response: {e}")))?;
+            .map_err(|e| {
+                // The capped reader returns the original reqwest error for body
+                // interruptions. Its only other failure is the response byte limit.
+                *failure = match e.downcast_ref::<reqwest::Error>() {
+                    Some(err) if err.is_timeout() => "timeout",
+                    Some(_) => "transport_error",
+                    None => "response_too_large",
+                };
+                failed(format!("Failed to read RPC response: {e}"))
+            })?;
         jsonrpc::parse_envelope(status, &bytes)
             .and_then(jsonrpc::result_of)
             .map_err(|e| match e {
@@ -370,7 +429,7 @@ impl<'a> VerificationBlocks<'a> {
         }
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value, AuthError> {
+    async fn request(&self, method: &'static str, params: Value) -> Result<Value, AuthError> {
         self.rpc.rpc(method, params).await.map_err(|e| match e {
             EthCallError::Failed(e) => e,
             EthCallError::Reverted => invalid_block("block lookup reverted"),
@@ -427,8 +486,8 @@ impl<'a> VerificationBlocks<'a> {
     }
 
     async fn select(&mut self, started_ms: i64) -> Result<u64, AuthError> {
-        let target = started_ms as f64 / 1000.0;
-        let lookup_now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+        let target = js_number(started_ms.into()) / 1000.0;
+        let lookup_now = js_number(chrono::Utc::now().timestamp_millis().into()) / 1000.0;
         self.select_at(target, lookup_now).await
     }
 
@@ -502,6 +561,12 @@ fn invalid_block(message: &str) -> AuthError {
     AuthError::Eip1654ValidationFailed(message.into())
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "checked first: a non-negative integer below 2^64, which converts exactly"
+)]
 fn block_integer(number: f64) -> Result<u64, AuthError> {
     if !number.is_finite() || number < 0.0 || number.fract() != 0.0 || number >= u64::MAX as f64 {
         return Err(invalid_block(
@@ -518,7 +583,7 @@ fn block_quantity(value: &Value) -> Result<f64, AuthError> {
         .ok_or_else(|| invalid_block("block lookup returned no hex quantity"))?;
     let number = u64::from_str_radix(text, 16)
         .map_err(|_| invalid_block("block lookup returned an invalid quantity"))?;
-    Ok(number as f64)
+    Ok(js_number(number.into()))
 }
 
 /// Why `eth_call` gave no result: the contract reverted, which is its answer that the
@@ -851,6 +916,84 @@ mod tests {
     }
     fn rpc_error() -> Value {
         serde_json::json!({"error":{"code":-32000,"message":"controlled failure"}})
+    }
+
+    #[tokio::test]
+    async fn cancelled_rpc_keeps_its_observer_outside_the_scope() {
+        static OUTCOMES: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+        let (rpc, _, task) = scripted_rpc(vec![magic()]).await;
+        let mut call = Box::pin(with_call_observer(
+            |_, outcome, _| OUTCOMES.lock().unwrap().push(outcome),
+            rpc.rpc("eth_call", serde_json::json!([])),
+        ));
+        assert!(futures::poll!(&mut call).is_pending());
+        drop(call);
+        assert_eq!(*OUTCOMES.lock().unwrap(), ["cancelled"]);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn rpc_observer_distinguishes_body_timeout_and_overflow() {
+        use axum::{Router, body::Body, routing::post};
+        static OUTCOMES: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+        let app = Router::new()
+            .route(
+                "/slow",
+                post(|| async {
+                    Body::from_stream(futures::stream::once(async {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        Ok::<_, std::io::Error>("late")
+                    }))
+                }),
+            )
+            .route(
+                "/large",
+                post(|| async { vec![0u8; MAX_RPC_RESPONSE_BYTES + 1] }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        with_call_observer(
+            |_, outcome, _| OUTCOMES.lock().unwrap().push(outcome),
+            async {
+                for path in ["slow", "large"] {
+                    let rpc = RpcEip1654Validator::with_timeout(
+                        format!("http://{address}/{path}"),
+                        Client::new(),
+                        Duration::from_secs(1),
+                    );
+                    let Err(EthCallError::Failed(error)) =
+                        rpc.rpc("eth_call", serde_json::json!([])).await
+                    else {
+                        panic!("unexpected RPC result")
+                    };
+                    assert!(error.to_string().contains("Failed to read RPC response"));
+                }
+            },
+        )
+        .await;
+        task.abort();
+        assert_eq!(*OUTCOMES.lock().unwrap(), ["timeout", "response_too_large"]);
+    }
+
+    #[tokio::test]
+    async fn rpc_observer_only_sees_the_scoped_calls() {
+        static CALLS: std::sync::Mutex<Vec<(&str, &str)>> = std::sync::Mutex::new(Vec::new());
+        let (rpc, _, task) = scripted_rpc(vec![magic(), rpc_error(), magic()]).await;
+        with_call_observer(
+            |method, outcome, _| CALLS.lock().unwrap().push((method, outcome)),
+            async {
+                assert!(rpc.rpc("eth_call", serde_json::json!([])).await.is_ok());
+                assert!(rpc.rpc("eth_call", serde_json::json!([])).await.is_err());
+            },
+        )
+        .await;
+        assert!(rpc.rpc("eth_call", serde_json::json!([])).await.is_ok());
+        assert_eq!(
+            *CALLS.lock().unwrap(),
+            [("eth_call", "ok"), ("eth_call", "rpc_error")]
+        );
+        task.abort();
     }
 
     #[tokio::test]

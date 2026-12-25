@@ -12,6 +12,7 @@
 //! this surface's own: the shared `dcl_auth::signed_fetch` window also serves
 //! services ported from other upstreams.
 
+use crate::shared::casts::ApproxF64;
 use axum::http::HeaderMap;
 
 use crate::auth::eip1654::Eip1654Validator;
@@ -117,7 +118,7 @@ pub enum AuthChainError {
     CatalystUnavailable(String),
     /// The client source spent its contract-wallet checks (`eip1654_budget`).
     RateLimited,
-    /// The whole `Invalid metadata content: …` message.
+    /// The whole `Invalid metadata content: …` message: a scene's request, or a comms handshake.
     SceneSignerRejected(String),
 }
 
@@ -208,7 +209,7 @@ pub fn check_freshness(raw: Option<&str>, now_ms: i64) -> Result<f64, AuthChainE
     if !timestamp.is_finite() {
         return Err(AuthChainError::InvalidTimestamp(raw.to_string()));
     }
-    let now = now_ms as f64;
+    let now = now_ms.approx_f64();
     if timestamp + EXPIRATION_MS < now {
         return Err(AuthChainError::Expired(format!(
             "Expired signature: signature timestamp: {}, timestamp expiration: {}, local timestamp: {now_ms}",
@@ -362,7 +363,7 @@ fn match_payloads(authority: &str, payloads: &[String]) -> Result<(), AuthChainE
 }
 
 /// Stage order as upstream's `verify()`: chain, timestamp, freshness,
-/// metadata parse, the scene gate, then the signature: 6.x over every
+/// metadata parse, the scene gate (a comms handshake refused with it), then the signature: 6.x over every
 /// candidate path, the legacy shape only behind the key guard. `paths` are
 /// the candidates in order (`mod.rs::signed_paths`).
 pub async fn verify_request(
@@ -377,7 +378,10 @@ pub async fn verify_request(
     check_freshness(timestamp_raw, now_ms)?;
     let metadata_raw = header_str(headers, AUTH_METADATA_HEADER);
     let metadata = metadata_object(metadata_raw)?;
-    if !scene_signer_permits(&metadata) {
+    // A comms handshake is signed for the endpoint a realm names, never for a storage route.
+    if !scene_signer_permits(&metadata)
+        || crate::auth::signed_fetch::carries_handshake_intent(metadata_raw.unwrap_or(""))
+    {
         return Err(AuthChainError::SceneSignerRejected(format!(
             "Invalid metadata content: {}",
             safe(&JsValue::Object(metadata).stringify())

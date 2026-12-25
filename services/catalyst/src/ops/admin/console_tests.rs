@@ -20,7 +20,7 @@ use crate::content::{ContentState, Settings as ContentSettings};
 use crate::http::Outbound;
 use crate::storage::Storage;
 
-const TOKEN: &str = "console-test-bearer";
+const TOKEN: &str = "console-test-bearer-0123456789abcdef";
 
 async fn storage() -> Arc<Storage> {
     let tmp = std::env::temp_dir().join(format!(
@@ -50,7 +50,7 @@ async fn console(pool: &PgPool, ops_writes: bool, domains: Domains) -> (Router, 
 
 async fn post(app: &Router, cookie: &str, path: &str, body: Value) -> (StatusCode, Value) {
     let (status, headers, body) = send(app, "POST", path, &[("cookie", cookie)], Some(body)).await;
-    let refusal = body["body"]["message"]
+    let refusal = body["body"][refusal_key(path)]
         .as_str()
         .is_some_and(|m| m.contains("_WRITES_ENABLED=false"));
     if status == StatusCode::SERVICE_UNAVAILABLE && refusal {
@@ -75,11 +75,27 @@ fn random_address() -> String {
     wallet(&PrivateKeySigner::random())
 }
 
+/// The field of a proxied answer that carries an area's refusal: the
+/// builder answers builder-server's envelope (`error`), every other area its
+/// own `message`.
+fn refusal_key(path: &str) -> &'static str {
+    if path.starts_with("/admin/api/builder/") {
+        "error"
+    } else {
+        "message"
+    }
+}
+
 fn assert_refused(status: StatusCode, body: &Value, switch: &str) {
+    assert_refused_in(status, body, switch, "message");
+}
+
+/// [`assert_refused`] for an area that answers its refusal in `key`.
+fn assert_refused_in(status: StatusCode, body: &Value, switch: &str, key: &str) {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["ok"], false, "{body}");
     assert_eq!(body["status"], 503, "{body}");
-    let message = body["body"]["message"].as_str().unwrap_or_default();
+    let message = body["body"][key].as_str().unwrap_or_default();
     assert!(
         message.contains(&format!("{switch}=false")),
         "the domain's own 503 names {switch}: {body}"
@@ -132,6 +148,119 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
 }
 
 #[tokio::test]
+async fn console_grant_treats_the_key_as_opaque() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let state = crate::shop::credits::State::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::shop::credits::Settings {
+            writes_enabled: true,
+            admin_token: Some("credits-tok".into()),
+            ..crate::shop::credits::Settings::for_tests()
+        },
+        crate::shop::credits::Sources {
+            market: None,
+            price: None,
+        },
+        None,
+    );
+    let (app, actor, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            credits: Some(Arc::new(state)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let user = random_address();
+    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
+    let request =
+        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")});
+    for replayed in [false, true] {
+        let (status, body) = post(&app, &cookie, "/admin/api/credits/grant", request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["replayed"], replayed);
+    }
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
+         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
+    )
+    .bind(&user)
+    .bind(&actor)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 1);
+    cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
+async fn a_console_revoke_under_one_key_applies_once() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let state = crate::shop::credits::State::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::shop::credits::Settings {
+            writes_enabled: true,
+            admin_token: Some("credits-tok".into()),
+            ..crate::shop::credits::Settings::for_tests()
+        },
+        crate::shop::credits::Sources {
+            market: None,
+            price: None,
+        },
+        None,
+    );
+    let (app, actor, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            credits: Some(Arc::new(state)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, _, page) = send(&app, "GET", "/admin/data", &[("cookie", &cookie)], None).await;
+    assert!(
+        page.as_str()
+            .unwrap_or_default()
+            .contains("data-fields=\"address,amount,reason,idempotencyKey\""),
+        "the Revoke button sends the key"
+    );
+
+    let user = random_address();
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/credits/grant",
+        json!({"address": user, "amount": "10", "idempotencyKey": key}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for replayed in [false, true] {
+        let (status, body) = post(
+            &app,
+            &cookie,
+            "/admin/api/credits/revoke",
+            json!({"address": user, "amount": "4", "idempotencyKey": key}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["body"],
+            json!({"address": user, "applied": "4", "available": "6", "uncovered": "0", "replayed": replayed})
+        );
+    }
+    cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
 async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
         return;
@@ -149,7 +278,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
             crate::shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ))
@@ -168,7 +296,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         crate::shop::credits::Sources {
             market: None,
             price: None,
-            economy: None,
         },
         None,
     ));
@@ -477,7 +604,6 @@ async fn social_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Dom
         pool.clone(),
         notifications,
         Outbound::for_tests(),
-        None,
         None,
     ));
     let badges = crate::social::badges::Settings {
@@ -1008,8 +1134,10 @@ async fn create_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Dom
             store,
             denylist,
             Outbound::for_tests(),
+            Outbound::for_tests(),
             None,
             None,
+            std::sync::Arc::default(),
             builder,
         )
         .unwrap(),
@@ -1019,6 +1147,48 @@ async fn create_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Dom
         builder: Some(builder),
         ..Default::default()
     }
+}
+
+#[tokio::test]
+async fn a_console_item_approval_names_the_content_hash_it_approves() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let (app, actor, cookie) =
+        console(&pool, true, create_domains(&pool, true, Some(TOKEN)).await).await;
+    let (status, _, page) = send(&app, "GET", "/admin/create", &[("cookie", &cookie)], None).await;
+    let page = page.as_str().unwrap_or_default().to_string();
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains("name=\"content_hash\"") && page.contains("name=\"content_hashes\""),
+        "the item status form takes the hash an approval names"
+    );
+    assert!(
+        page.contains("data-fields=\"collection_id,item_ids,status,content_hashes\""),
+        "and the bulk button sends the hashes with it"
+    );
+
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/builder/items-status",
+        json!({ "collection_id": uuid::Uuid::new_v4().to_string(), "item_ids": "not-a-uuid",
+                "status": "approved", "content_hashes": "{" }),
+    )
+    .await;
+    assert_eq!(
+        (status, body["body"]["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid-body")),
+        "a textarea that is not JSON is refused before the builder is called: {body}"
+    );
+    assert!(
+        body["body"]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("contentHashes is not JSON"),
+        "{body}"
+    );
+    cleanup(&pool, &actor).await;
 }
 
 #[tokio::test]
@@ -1053,7 +1223,7 @@ async fn creator_calls_follow_the_create_gate() {
         ),
     ] {
         let (status, body) = post(&app, &cookie, path, body).await;
-        assert_refused(status, &body, "CREATE_WRITES_ENABLED");
+        assert_refused_in(status, &body, "CREATE_WRITES_ENABLED", refusal_key(path));
     }
     assert!(console_rows(&pool, &actor).await.is_empty());
 
@@ -1129,8 +1299,11 @@ async fn creator_calls_follow_the_create_gate() {
     )
     .await;
     assert!(
-        status.is_success() || status == StatusCode::NOT_FOUND,
-        "{status} {body}"
+        matches!(
+            status,
+            StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
+        ),
+        "the builder's own answer for an unknown collection, or while its copy can't tell: {status} {body}"
     );
     let rows = console_rows(&pool, &actor).await;
     assert_eq!(
@@ -1148,7 +1321,7 @@ async fn creator_calls_follow_the_create_gate() {
 
 #[tokio::test]
 async fn relay_calls_are_open_while_writes_are_off_and_audit_the_host_only() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     let relay = |token: Option<&str>| {
@@ -1512,6 +1685,60 @@ async fn the_console_pages_show_a_visitor_the_sign_in_card_and_an_operator_the_c
     );
 }
 
+/// The answer names the entry also when only the reload after it fails.
+#[tokio::test]
+async fn a_denylist_change_whose_reload_fails_names_the_stored_entry() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let content = Arc::new(ContentState::new(
+        pool.clone(),
+        ContentSettings::for_tests(),
+        storage().await,
+    ));
+    let settings =
+        crate::explore::api::Settings::for_tests(crate::explore::api::Sources::defaults());
+    let api =
+        crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
+            .await
+            .unwrap();
+    let (app, _, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            explorer_api: Some(api.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    // A column only the reload reads.
+    sqlx::query("ALTER TABLE explore_api.denylist_users RENAME COLUMN wallet_raw TO hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let wallet = json!({ "wallet": random_address() });
+    for (action, entry) in [
+        ("add", "added"),
+        ("remove", "undone"),
+        ("remove", "exempted"),
+    ] {
+        let path = format!("/admin/api/explorer-api/blocklist-{action}");
+        let (status, body) = post(&app, &cookie, &path, wallet.clone()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["body"]["entry"], entry, "{body}");
+        assert!(body["body"]["error"].is_string(), "{body}");
+    }
+    // Nothing stored, no entry named.
+    sqlx::query("ALTER TABLE explore_api.denylist_users_local RENAME TO hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = "/admin/api/explorer-api/blocklist-add";
+    let (status, body) = post(&app, &cookie, path, wallet).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body["body"].get("entry").is_none(), "{body}");
+}
+
 #[tokio::test]
 async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
@@ -1644,7 +1871,20 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
         (StatusCode::OK, Some(true)),
         "{body}"
     );
+    assert_eq!(body["body"]["entry"], "undone", "{body}");
     assert!(!api.denylist.contains(&denied));
+    let (_, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/explorer-api/blocklist-remove",
+        json!({ "wallet": denied }),
+    )
+    .await;
+    assert_eq!(
+        (&body["body"]["removed"], &body["body"]["entry"]),
+        (&json!(false), &json!("exempted")),
+        "{body}"
+    );
 
     let (status, body) = post(
         &app,
@@ -1695,6 +1935,7 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
             ("places.poi.delete", "ok"),
             ("places.pois.list", "ok"),
             ("places.poi.create", "ok"),
+            ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.add", "ok"),
             ("explorer-api.flags.clear", "ok"),
@@ -1750,10 +1991,10 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         raw,
     };
     let rows = vec![
-        mirrored(&place, json!({ "id": place })),
+        mirrored(&place, json!({ "id": place, "user_count": 12 })),
         mirrored(
             &world,
-            json!({ "id": world, "world": true, "world_name": world_name }),
+            json!({ "id": world, "world": true, "world_name": world_name, "user_count": 12 }),
         ),
     ];
     crate::explore::places::mirror::upsert_rows(&pool, &rows)
@@ -1814,6 +2055,11 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         (StatusCode::OK, Some("A")),
         "{body}"
     );
+    assert_eq!(
+        body["body"]["data"]["user_count"],
+        serde_json::Value::Null,
+        "no population is attached, and the mirrored headcount is no part of the answer: {body}"
+    );
     let (status, body) = post(
         &app,
         &cookie,
@@ -1850,6 +2096,57 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         (StatusCode::OK, Some(true)),
         "a world by its name: {body}"
     );
+    // What the console form sends: every select as a string, a blank image
+    // left out of the body.
+    let image = "https://images.example.org/world.jpg";
+    for (form, expected, why) in [
+        (
+            json!({ "world_id": world_name, "highlighted": "true", "highlighted_image": image, "clear_highlighted_image": "false" }),
+            json!(image),
+            "set",
+        ),
+        (
+            json!({ "world_id": world_name, "highlighted": "true", "clear_highlighted_image": "false" }),
+            json!(image),
+            "a blank image keeps it",
+        ),
+        (
+            json!({ "world_id": world_name, "highlighted": "true", "clear_highlighted_image": "true" }),
+            Value::Null,
+            "the clear option clears it",
+        ),
+        (
+            json!({ "world_id": world_name, "highlighted": true, "highlighted_image": image }),
+            json!(image),
+            "set again",
+        ),
+        (
+            json!({ "world_id": world_name, "highlighted": true, "highlighted_image": null }),
+            Value::Null,
+            "null clears it too",
+        ),
+    ] {
+        let (status, body) = post(&app, &cookie, "/admin/api/places/world-highlight", form).await;
+        assert_eq!(
+            (status, body["body"]["data"]["highlighted_image"].clone()),
+            (StatusCode::OK, expected),
+            "{why}: {body}"
+        );
+    }
+    for form in [
+        json!({ "world_id": world_name, "highlighted": true, "highlighted_image": "//cdn.example.org/a.jpg" }),
+        json!({ "world_id": world_name, "highlighted": "true", "highlighted_image": image, "clear_highlighted_image": "true" }),
+        json!({ "world_id": world_name, "highlighted": "true", "clear_highlighted_image": "yes" }),
+    ] {
+        let (status, _) = post(
+            &app,
+            &cookie,
+            "/admin/api/places/world-highlight",
+            form.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{form}");
+    }
     let (status, _) = post(
         &app,
         &cookie,
@@ -1986,6 +2283,11 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
             ("events.moderate", "ok"),
             ("places.world.rating", "error"),
             ("places.world.highlight", "ok"),
+            ("places.world.highlight", "ok"),
+            ("places.world.highlight", "ok"),
+            ("places.world.highlight", "ok"),
+            ("places.world.highlight", "ok"),
+            ("places.world.highlight", "ok"),
             ("places.place.rating", "ok"),
             ("places.place.disable", "ok"),
             ("places.place.rating", "ok"),
@@ -1993,6 +2295,7 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
     );
     for sql in [
         "DELETE FROM explore.place_moderation WHERE place_id = ANY($1)",
+        "DELETE FROM explore.place_ranking WHERE place_id = ANY($1)",
         "DELETE FROM explore.place WHERE id = ANY($1)",
         "DELETE FROM explore.event_moderation WHERE event_id = ANY($1)",
         "DELETE FROM explore.events_local WHERE id = ANY($1)",

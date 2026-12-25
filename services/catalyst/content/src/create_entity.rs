@@ -8,7 +8,7 @@
 //! server checks, runs the content validator (the LAND leg through
 //! `land_authz`) and persists the whole deployment in ONE call of the
 //! hash-named deploy function, `content.local_entities` provenance included
-//! for a local scene.
+//! for a local scene, wearable or emote.
 //!
 //! Answers: 200 `{creationTimestamp}`, the stored `local_timestamp`; an
 //! entity already deployed answers its stored one once the form carries its
@@ -84,6 +84,7 @@
 //! quota and not resuming its signer's own upload, or from an account over
 //! its byte rate, is turned away (429) before any file is buffered.
 
+use crate::shared::casts::ApproxF64;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -523,7 +524,7 @@ fn spool_unavailable(e: &std::io::Error) -> Response {
 /// `upload_budget_refused_received_bytes`.
 fn budget_exhausted_after(received: u64) -> Response {
     dcl_metrics::histogram!(crate::metrics::REFUSED_BYTES, "route" => SPOOL_ROUTE)
-        .record(received as f64);
+        .record(received.approx_f64());
     budget_exhausted()
 }
 
@@ -735,7 +736,7 @@ pub fn deployment_failure_response(failure: DeployFailure) -> Response {
 /// (a retry then answers the stored timestamp) or did not.
 fn processing_timed_out(timeout: Duration) -> Response {
     tracing::warn!(
-        timeout_ms = timeout.as_millis() as u64,
+        timeout_ms = crate::shared::casts::millis(timeout),
         "POST /entities: deployment processing timed out"
     );
     deployment_failure_response(DeployFailure::Unavailable(vec![format!(
@@ -787,56 +788,19 @@ pub async fn other_method(State(state): State<SharedState>) -> Response {
         .into_response()
 }
 
-/// The client the `POST /entities` limits count. Behind the gateway the
-/// socket peer is a proxy in `HTTP_TRUSTED_PROXY_CIDRS`, and its single
-/// `X-Real-IP` names the client (the proxy itself when missing); any other
-/// peer is counted by its own address, since the route is reachable without
-/// the gateway and a forwarding header from it is the client's own choice.
-/// Without a socket (in-process callers and tests) the forwarded address is
-/// read as before.
+/// The client the `POST /entities` limits count. A request always counts
+/// against someone: a private peer against its own address, and one behind a
+/// trusted proxy that names no client against the proxy. Without a socket
+/// (in-process callers and tests) the forwarded address is read.
 fn deploy_client(
     headers: &HeaderMap,
-    peer: Option<std::net::IpAddr>,
+    peer: Option<std::net::SocketAddr>,
     trusted_proxies: &[ipnet::IpNet],
 ) -> String {
-    use crate::shared::client_ip::{client_ip, is_trusted_proxy, single_real_ip};
-    let Some(peer) = peer.map(|p| p.to_canonical()) else {
-        return client_ip(headers);
-    };
-    if is_trusted_proxy(peer, trusted_proxies) {
-        single_real_ip(headers).unwrap_or(peer).to_string()
-    } else {
-        if looks_like_an_untrusted_proxy(headers, peer) {
-            warn_untrusted_proxy_once(peer);
-        }
-        peer.to_string()
-    }
-}
-
-/// An untrusted private or loopback peer that forwards `X-Real-IP`: most
-/// likely the gateway or another backend proxy missing from
-/// `HTTP_TRUSTED_PROXY_CIDRS`, so every deployer behind it shares its limits.
-/// A direct client on a public address, or a local one sending no header, is
-/// not one.
-fn looks_like_an_untrusted_proxy(headers: &HeaderMap, peer: std::net::IpAddr) -> bool {
-    use crate::shared::client_ip::{is_internal, single_real_ip};
-    // A header equal to the peer is the server's own pin, not a proxy's.
-    is_internal(peer)
-        && headers.contains_key("x-real-ip")
-        && single_real_ip(headers) != Some(peer.to_canonical())
-}
-
-/// Once per process: a node without the setting cannot tell its proxy from a
-/// client, so it says so instead of refusing to start.
-fn warn_untrusted_proxy_once(peer: std::net::IpAddr) {
-    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        tracing::warn!(
-            %peer,
-            "POST /entities: a private or loopback peer forwards X-Real-IP but is not in \
-             HTTP_TRUSTED_PROXY_CIDRS, so its clients share one deploy limit and daily quota; \
-             list the backend proxy networks there"
-        );
+    use crate::shared::client_ip::{client_ip, limit_source};
+    match limit_source(headers, peer, trusted_proxies) {
+        Some(source) => source.address().to_string(),
+        None => client_ip(headers),
     }
 }
 
@@ -856,13 +820,14 @@ pub async fn create_entity(
     };
     let client_ip = deploy_client(
         &headers,
-        connect.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip()),
+        connect.map(|axum::Extension(axum::extract::ConnectInfo(peer))| peer),
         &state.settings.trusted_proxy_cidrs,
     );
     // Upstream's burst limit: every request counts, none is given back.
     if let Err(retry_after) = state.deploy_burst.try_consume(&client_ip) {
         return Ok(quota_exceeded_response(retry_after));
     }
+    state.sync.refresh().await;
     if !state.sync.takes_some_deploys() {
         return Ok(writes::bootstrapping_response());
     }
@@ -973,13 +938,13 @@ fn counting_body(
 /// Upstream's 408 for a body that did not arrive within `timeout`, with
 /// what did arrive (`uploadTimedOutMessage`).
 fn upload_timed_out(timeout: Duration, received: u64, declared: Option<u64>) -> Response {
-    let timeout_ms = timeout.as_millis() as f64;
+    let timeout_ms = timeout.as_millis().approx_f64();
     let received_text = match declared {
         Some(declared) => format!("{received} of {declared}"),
         None => received.to_string(),
     };
     let bytes_per_second = if timeout_ms > 0.0 {
-        received as f64 * 1000.0 / timeout_ms
+        received.approx_f64() * 1000.0 / timeout_ms
     } else {
         0.0
     };
@@ -1196,6 +1161,7 @@ async fn deploy_regular(
             tracing::warn!(entity_id = %entity_id, error = %e, "POST /entities - replay lookup failed");
         }
     }
+    state.sync.refresh().await;
     if !state.sync.takes_deploys() {
         let Some(entity_type) = entity_type_of(entity.as_ref()) else {
             return Ok(Answer::Decided(deployment_failure_response(
@@ -1225,7 +1191,7 @@ async fn deploy_regular(
     );
 
     let refundable = is_refundable(entity.as_ref());
-    let multipart_us = request_started.elapsed().as_micros() as u64;
+    let multipart_us = crate::shared::casts::micros(request_started.elapsed());
     let deploy_started = std::time::Instant::now();
     match deployer
         .deploy_entity(uploads, &entity_id, auth_chain, "LOCAL")
@@ -1240,8 +1206,8 @@ async fn deploy_regular(
                 phase = "publish",
                 entity_id,
                 multipart_us,
-                deploy_us = deploy_started.elapsed().as_micros() as u64,
-                elapsed_us = request_started.elapsed().as_micros() as u64
+                deploy_us = crate::shared::casts::micros(deploy_started.elapsed()),
+                elapsed_us = crate::shared::casts::micros(request_started.elapsed())
             );
             Ok(Answer::Decided(created_response(creation_timestamp)))
         }
@@ -1264,6 +1230,7 @@ async fn partial_batch(
     fields: BTreeMap<String, String>,
     files: Vec<(String, Upload)>,
 ) -> AppResult<Response> {
+    state.sync.refresh().await;
     if !state.sync.takes_deploys_of("scene") {
         return Ok(writes::bootstrapping_response());
     }
@@ -1292,7 +1259,9 @@ async fn partial_batch(
         auth_chain,
         files,
         requested_at_ms: chrono::Utc::now().timestamp_millis()
-            - request.started.elapsed().as_millis() as i64,
+            - crate::shared::casts::saturating_i64(crate::shared::casts::millis(
+                request.started.elapsed(),
+            )),
     };
     let mut admission = partial_deployments::Admission::default();
     let timeout = state.settings.deployment_processing_timeout;
@@ -1327,6 +1296,32 @@ async fn partial_batch(
 mod tests {
     use super::*;
 
+    /// Every request counts against someone: no peer leaves the limits.
+    #[test]
+    fn a_deploy_always_counts_against_an_address() {
+        let proxies = ["10.0.0.0/8".parse().unwrap()];
+        for (peer, real_ip, client) in [
+            (Some("198.51.100.4"), Some("203.0.113.9"), "198.51.100.4"),
+            (Some("10.0.0.5"), Some("203.0.113.9"), "203.0.113.9"),
+            (Some("10.0.0.5"), Some("172.17.0.3"), "172.17.0.3"),
+            (Some("10.0.0.5"), None, "10.0.0.5"),
+            (Some("172.18.0.2"), Some("203.0.113.9"), "172.18.0.2"),
+            (Some("::ffff:127.0.0.1"), None, "127.0.0.1"),
+            (None, Some("203.0.113.9"), "203.0.113.9"),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(ip) = real_ip {
+                headers.insert("x-real-ip", ip.parse().unwrap());
+            }
+            let peer = peer.map(|ip| std::net::SocketAddr::new(ip.parse().unwrap(), 1));
+            assert_eq!(
+                deploy_client(&headers, peer, &proxies),
+                client,
+                "{peer:?} {real_ip:?}"
+            );
+        }
+    }
+
     /// Startup counts each spool directory of an exited process it removes, and leaves the
     /// rest of the folder.
     #[tokio::test]
@@ -1340,7 +1335,9 @@ mod tests {
             format!("2-{}", uuid::Uuid::new_v4().simple()),
             "operator-files".to_string(),
         ] {
-            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::create_dir_all(root.join(&name)).unwrap();
+            // Each has an unlocked owner file; only the spool-named ones are a dead process's.
+            std::fs::write(root.join(name).join(".owner"), b"").unwrap();
         }
         let recorder = crate::series::test_support::recorder();
         let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
@@ -1478,41 +1475,6 @@ mod tests {
             f.insert(format!("authChain[{i}][signature]"), format!("0xs{i}"));
         }
         f
-    }
-
-    #[test]
-    fn a_private_peer_forwarding_x_real_ip_looks_like_an_untrusted_proxy() {
-        let mut forwarded = HeaderMap::new();
-        forwarded.insert("x-real-ip", header::HeaderValue::from_static("203.0.113.9"));
-        for peer in [
-            "10.1.2.3",
-            "172.18.0.4",
-            "192.168.1.2",
-            "127.0.0.1",
-            "100.64.0.1",
-            "169.254.1.1",
-            "::1",
-            "fd00::4",
-            "fe80::1",
-            "::ffff:172.18.0.4",
-        ] {
-            let peer = peer.parse().unwrap();
-            assert!(looks_like_an_untrusted_proxy(&forwarded, peer), "{peer}");
-            assert!(
-                !looks_like_an_untrusted_proxy(&HeaderMap::new(), peer),
-                "no header: {peer}"
-            );
-        }
-        for peer in ["198.51.100.7", "100.128.0.1", "2001:db8::1"] {
-            let peer = peer.parse().unwrap();
-            assert!(!looks_like_an_untrusted_proxy(&forwarded, peer), "{peer}");
-        }
-        let mut pinned = HeaderMap::new();
-        pinned.insert("x-real-ip", header::HeaderValue::from_static("172.18.0.4"));
-        assert!(
-            !looks_like_an_untrusted_proxy(&pinned, "172.18.0.4".parse().unwrap()),
-            "the server's own pin"
-        );
     }
 
     #[test]

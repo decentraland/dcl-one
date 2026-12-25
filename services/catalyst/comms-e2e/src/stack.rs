@@ -32,6 +32,11 @@ pub struct Stack {
     /// The environment variable that holds the moderator token.
     #[serde(default)]
     pub moderator_token_env: Option<String>,
+    /// The environment variable that holds the address of the message broker the stack's servers
+    /// publish their statistics on (it may carry credentials). The people of a run in a realm of
+    /// its own are in no public route, so the scenarios that look for them read this stream.
+    #[serde(default)]
+    pub statistics_bus_env: Option<String>,
     #[serde(default)]
     pub explorer: Option<ExplorerTarget>,
     /// The environment variable that holds the private key of the wallet Pulse admits as a scene
@@ -168,20 +173,20 @@ impl Grid {
         if world.iter().any(|value| !value.is_finite()) {
             return None;
         }
-        let size = self.parcel_size as f32;
+        let size = crate::casts::f32_from_i32(self.parcel_size);
         let (x, z) = ((world[0] / size).floor(), (world[2] / size).floor());
         if x.abs() > 1e6 || z.abs() > 1e6 {
             return None;
         }
-        let (x, z) = (x as i32, z as i32);
+        let (x, z) = (crate::casts::trunc_i32(x), crate::casts::trunc_i32(z));
         let encoder = self.encoder();
         if !encoder.is_valid_coordinate(x, z) {
             return None;
         }
         let local = [
-            world[0] - x as f32 * size,
+            world[0] - crate::casts::f32_from_i32(x) * size,
             world[1],
-            world[2] - z as f32 * size,
+            world[2] - crate::casts::f32_from_i32(z) * size,
         ];
         Some((encoder.encode(x, z), local))
     }
@@ -189,18 +194,22 @@ impl Grid {
     /// The world position of a parcel index and an offset inside it.
     pub fn world(&self, parcel_index: i32, local: [f32; 3]) -> [f32; 3] {
         let (x, z) = self.encoder().decode(parcel_index);
-        let size = self.parcel_size as f32;
+        let size = crate::casts::f32_from_i32(self.parcel_size);
         [
-            x as f32 * size + local[0],
+            crate::casts::f32_from_i32(x) * size + local[0],
             local[1],
-            z as f32 * size + local[2],
+            crate::casts::f32_from_i32(z) * size + local[2],
         ]
     }
 
     /// The centre of a parcel, at ground level.
     pub fn parcel_centre(&self, x: i32, z: i32) -> [f32; 3] {
-        let size = self.parcel_size as f32;
-        [(x as f32 + 0.5) * size, 0.0, (z as f32 + 0.5) * size]
+        let size = crate::casts::f32_from_i32(self.parcel_size);
+        [
+            (crate::casts::f32_from_i32(x) + 0.5) * size,
+            0.0,
+            (crate::casts::f32_from_i32(z) + 0.5) * size,
+        ]
     }
 }
 
@@ -235,7 +244,7 @@ impl Default for Limits {
             discrete_rate_per_sec: hardening::DEFAULT_DISCRETE_RATE_PER_SEC,
             discrete_burst: hardening::DEFAULT_DISCRETE_BURST,
             max_emote_duration_ms: hardening::DEFAULT_MAX_EMOTE_DURATION_MS,
-            max_realm_length: hardening::DEFAULT_MAX_REALM_LENGTH,
+            max_realm_length: catalyst_comms::protocol::realm::DEFAULT_MAX_REALM_LENGTH,
             max_handshake_attempts: hardening::DEFAULT_MAX_HANDSHAKE_ATTEMPTS,
             max_concurrent_pre_auth_per_ip: hardening::DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP,
             max_sockets_per_ip: DEFAULT_MAX_SOCKETS_PER_IP,
@@ -267,6 +276,7 @@ impl Stack {
             serve_metrics: None,
             livekit: None,
             moderator_token_env: None,
+            statistics_bus_env: None,
             explorer: None,
             scene_listener_key_env: None,
             restart_command: None,
@@ -358,11 +368,12 @@ impl Stack {
     }
 
     /// The names of the environment variables the stack file says hold secrets: the moderator
-    /// token, the LiveKit key and secret and the scene listener key. A child process that has no
+    /// token, the statistics broker address, the LiveKit key and secret and the scene listener key. A child process that has no
     /// use for them is started without them.
     pub fn secret_variables(&self) -> Vec<&str> {
         [
             self.moderator_token_env.as_deref(),
+            self.statistics_bus_env.as_deref(),
             self.scene_listener_key_env.as_deref(),
             self.livekit.as_ref().map(|target| target.key_env.as_str()),
             self.livekit
@@ -623,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ban_sweep_is_the_servers_unless_the_stack_file_says_otherwise() {
+    fn ban_recovery_uses_the_server_default_unless_overridden() {
         let default = stack_at("http://127.0.0.1:1");
         assert_eq!(
             default.limits.ban_sweep_interval_ms,
@@ -783,14 +794,14 @@ mod tests {
         assert_eq!(local, [8.0, 1.5, 8.0]);
         assert_eq!(grid.world(index, local), [24.0, 1.5, -8.0]);
         // one parcel past the padded edge, on each axis, and anything not finite
-        let far_x = (grid.max_parcel_x + grid.padding + 1) as f32 * 16.0 + 1.0;
+        let far_x = crate::casts::f32_from_i32(grid.max_parcel_x + grid.padding + 1) * 16.0 + 1.0;
         assert!(grid.locate([far_x, 0.0, 0.0]).is_none());
-        let far_z = (grid.min_parcel_z - grid.padding - 1) as f32 * 16.0 + 1.0;
+        let far_z = crate::casts::f32_from_i32(grid.min_parcel_z - grid.padding - 1) * 16.0 + 1.0;
         assert!(grid.locate([0.0, 0.0, far_z]).is_none());
         assert!(grid.locate([f32::NAN, 0.0, 0.0]).is_none());
         assert!(grid.locate([1e30, 0.0, 0.0]).is_none());
         // the last padded parcel is still inside
-        let edge_x = (grid.max_parcel_x + grid.padding) as f32 * 16.0 + 1.0;
+        let edge_x = crate::casts::f32_from_i32(grid.max_parcel_x + grid.padding) * 16.0 + 1.0;
         assert!(grid.locate([edge_x, 0.0, 0.0]).is_some());
     }
 }

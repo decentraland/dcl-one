@@ -16,15 +16,12 @@ fn contains_ignore_case(text: &str, word: &str) -> bool {
 }
 
 /// The clips of a ground jump on its way up, from its start clip, for each take-off gait.
-const JUMPS: [&str; 9] = [
+const JUMPS: [&str; 6] = [
     "Jump_Start",
     "Jog_Jump_Start",
     "Run_Jump_Start",
-    "Jump_Rise_Loop",
     "Jump_Mid",
-    "Jog_Jump_Rise_Loop",
     "Jog_Jump_Mid",
-    "Run_Jump_Rise_Loop",
     "Run_Jump_Mid",
 ];
 /// The air jump's clips: an air jump plays one of them from its start.
@@ -37,11 +34,20 @@ const DOUBLE_JUMPS: [&str; 6] = [
     "DoubleJump_Run_Right",
 ];
 
+/// The movement scene's clips of the falls and the hard landing, by file name without extension.
+pub const LONG_FALL_CLIP: &str = "Long_Fall_Loop";
+pub const SLIDE_CLIP: &str = "Slide";
+pub const HARD_LANDING_ENTER_CLIP: &str = "Hard_Landing_Enter";
+pub const HARD_LANDING_LOOP_CLIP: &str = "Hard_Landing_Loop";
+
 /// What the file name of a clip of the movement scene (`movement-scene/assets/animations`) says
 /// about the avatar's motion. Any other clip is [`Self::None`]. [`Self::of_other_scene_clip`] reads
 /// the clips of any other scene.
 ///
-/// The fall loops and touchdowns are not jumps, so walking off a ledge is not a jump.
+/// The fall loops and touchdowns are not jumps. The scene counts a walk-off as a jump once the fall
+/// outlasts the window in which a ground jump may still take off, and then plays the jump's start
+/// clip, so that fall is a jump. A walk-off back on the ground within that window only plays the
+/// fall loop, so it is not.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ClipMotion {
     #[default]
@@ -51,6 +57,12 @@ pub enum ClipMotion {
     GlideOpening,
     Gliding,
     GlideClosing,
+    LongFall,
+    /// Down a face too steep to stand on.
+    Slide,
+    /// The hard landing that holds the avatar where a long fall ended. Its last clip, the getting
+    /// up, plays once the hold is over and is no motion.
+    Stunned,
 }
 
 impl ClipMotion {
@@ -60,7 +72,13 @@ impl ClipMotion {
             stem if DOUBLE_JUMPS.contains(&stem) => Self::DoubleJump,
             "Gliding_AvatarStartRig" => Self::GlideOpening,
             "Gliding_AvatarForwardRig" | "Gliding_AvatarIdleRig" => Self::Gliding,
-            "Gliding_AvatarEndRig" | "Hard_Landing_GliderRig" => Self::GlideClosing,
+            "Gliding_AvatarEndRig"
+            | "Gliding_Idle_Jump_EndRig"
+            | "Gliding_Jog_Jump_EndRig"
+            | "Gliding_Run_Jump_EndRig" => Self::GlideClosing,
+            LONG_FALL_CLIP => Self::LongFall,
+            SLIDE_CLIP => Self::Slide,
+            HARD_LANDING_ENTER_CLIP | HARD_LANDING_LOOP_CLIP => Self::Stunned,
             _ => Self::None,
         }
     }
@@ -91,14 +109,33 @@ impl ClipMotion {
         match self {
             Self::Jump => 1,
             Self::DoubleJump | Self::GlideOpening | Self::Gliding => 2,
-            Self::None | Self::GlideClosing => 0,
+            Self::None | Self::GlideClosing | Self::LongFall | Self::Slide | Self::Stunned => 0,
         }
+    }
+
+    /// Whether the clip shows a fall that a hard landing can end.
+    pub fn may_land_hard(self) -> bool {
+        matches!(self, Self::LongFall | Self::Slide | Self::GlideOpening)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_movement_scene_has_the_clips_named_here() {
+        let clips = std::path::Path::new(env!("DCL_ONE_ROOT"))
+            .join("rendering/bevy-explorer/source/movement-scene/assets/animations");
+        for name in [
+            LONG_FALL_CLIP,
+            SLIDE_CLIP,
+            HARD_LANDING_ENTER_CLIP,
+            HARD_LANDING_LOOP_CLIP,
+        ] {
+            assert!(clips.join(format!("{name}.glb")).is_file(), "{name}");
+        }
+    }
 
     #[test]
     fn the_movement_scenes_clips_name_their_motion() {
@@ -108,23 +145,19 @@ mod tests {
             ("Walk.glb", ClipMotion::None),
             ("Jog.glb", ClipMotion::None),
             ("Run.glb", ClipMotion::None),
-            ("Jog_Stop.glb", ClipMotion::None),
             ("Jump_Start.glb", ClipMotion::Jump),
-            ("Jump_Rise_Loop.glb", ClipMotion::Jump),
             ("Jump_Mid.glb", ClipMotion::Jump),
             ("Jump_Fall_Loop.glb", ClipMotion::None),
-            ("Jump_End.glb", ClipMotion::None),
+            ("Idle_Jump_End.glb", ClipMotion::None),
             ("Jog_Jump_Start.glb", ClipMotion::Jump),
-            ("Jog_Jump_Rise_Loop.glb", ClipMotion::Jump),
             ("Jog_Jump_Mid.glb", ClipMotion::Jump),
             ("Jog_Jump_Fall_Loop.glb", ClipMotion::None),
             ("Jog_Jump_End.glb", ClipMotion::None),
             ("Run_Jump_Start.glb", ClipMotion::Jump),
-            ("Run_Jump_Rise_Loop.glb", ClipMotion::Jump),
             ("Run_Jump_Mid.glb", ClipMotion::Jump),
             ("Run_Jump_Fall_Loop.glb", ClipMotion::None),
             ("Run_Jump_End.glb", ClipMotion::None),
-            ("Long_Fall_Loop.glb", ClipMotion::None),
+            ("Long_Fall_Loop.glb", ClipMotion::LongFall),
             ("DoubleJump_Base.glb", ClipMotion::DoubleJump),
             ("DoubleJump_Base_Right.glb", ClipMotion::DoubleJump),
             ("DoubleJump_Jog.glb", ClipMotion::DoubleJump),
@@ -135,11 +168,13 @@ mod tests {
             ("Gliding_AvatarForwardRig.glb", ClipMotion::Gliding),
             ("Gliding_AvatarIdleRig.glb", ClipMotion::Gliding),
             ("Gliding_AvatarEndRig.glb", ClipMotion::GlideClosing),
-            ("Hard_Landing_GliderRig.glb", ClipMotion::GlideClosing),
-            // a hard landing is no motion the clip names
-            ("Hard_Landing.glb", ClipMotion::None),
-            ("Hard_Landing_Enter.glb", ClipMotion::None),
-            ("Hard_Landing_Loop.glb", ClipMotion::None),
+            ("Gliding_Idle_Jump_EndRig.glb", ClipMotion::GlideClosing),
+            ("Gliding_Jog_Jump_EndRig.glb", ClipMotion::GlideClosing),
+            ("Gliding_Run_Jump_EndRig.glb", ClipMotion::GlideClosing),
+            ("Slide.glb", ClipMotion::Slide),
+            ("Hard_Landing_Enter.glb", ClipMotion::Stunned),
+            ("Hard_Landing_Loop.glb", ClipMotion::Stunned),
+            // plays once the stun is over
             ("Hard_Landing_Exit.glb", ClipMotion::None),
         ] {
             assert_eq!(
@@ -183,6 +218,7 @@ mod tests {
             ("Jump_Start.glb", ClipMotion::None),
             ("Gliding_AvatarForwardRig.glb", ClipMotion::None),
             ("Hard_Landing_Enter.glb", ClipMotion::None),
+            ("Slide.glb", ClipMotion::None),
             ("gl", ClipMotion::None),
         ] {
             assert_eq!(ClipMotion::of_other_scene_clip(clip), motion, "{clip}");

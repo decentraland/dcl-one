@@ -11,6 +11,7 @@ use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
+pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
 pub use priority_gate::{PriorityGate, Ticket};
@@ -57,6 +58,8 @@ use bevy::{
         Diagnostic, DiagnosticMeasurement, DiagnosticPath, DiagnosticsStore, RegisterDiagnostic,
     },
     ecs::system::SystemParam,
+    gltf::GltfImageSettings,
+    image::{ImageLoaderSettings, ImageSampler},
     platform::collections::HashMap,
     prelude::*,
     reflect::TypePath,
@@ -76,10 +79,11 @@ use bevy_console::{ConsoleCommand, PrintConsoleLine};
 use common::{
     platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::{RpcResultReceiver, RpcResultSender},
+    runtime_analytics::{LoadingEvent, LoadingOrigin, RealmLoadResult},
     sets::RealmLifecycle,
     structs::{
-        server_mode, AppConfig, CommsConfig, CurrentRealm, PreviewMode, ServerConfiguration,
-        WorldHold,
+        server_mode, AppConfig, CommsConfig, CurrentRealm, PlayerBounds, PreviewMode, PrimaryUser,
+        ServerConfiguration, WorldHold,
     },
     util::TaskCompat,
 };
@@ -246,13 +250,11 @@ impl AssetLoader for SceneJsLoader {
     ) -> Result<Self::Asset, Self::Error> {
         let mut bytes = Vec::default();
         reader.read_to_end(&mut bytes).await?;
-        Ok(SceneJsFile(Arc::new(String::from_utf8(bytes).map_err(
-            |e| std::io::Error::new(ErrorKind::InvalidData, e),
-        )?)))
+        SceneJsFile::from_bytes(bytes).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
     }
 
     fn extensions(&self) -> &[&str] {
-        &["js"]
+        &["js", "wasm"]
     }
 }
 
@@ -399,10 +401,46 @@ impl IpfsAssetServer<'_, '_> {
         content_hash: &str,
         settings: impl Fn(&mut S) + Send + Sync + 'static,
     ) -> Result<Handle<T>, anyhow::Error> {
-        let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
+        self.load_content_file_variant(file_path, content_hash, "", settings)
+    }
+
+    /// Loads an image file with `settings`, on the asset path of their
+    /// [`image_variant`](ipfs_path::image_variant): the path is named from the value the load
+    /// applies, so no two sets of settings share one.
+    pub fn load_image_variant(
+        &self,
+        file_path: &str,
+        content_hash: &str,
+        settings: GltfImageSettings,
+    ) -> Result<Handle<Image>, anyhow::Error> {
+        self.load_content_file_variant(
+            file_path,
+            content_hash,
+            &ipfs_path::image_variant(&settings),
+            move |s: &mut ImageLoaderSettings| {
+                s.is_srgb = settings.is_srgb;
+                s.sampler = ImageSampler::Descriptor(settings.sampler.clone());
+                s.asset_usage = settings.asset_usage;
+            },
+        )
+    }
+
+    /// As `load_content_file_with_settings`, on an asset path of its own when `variant` is not
+    /// empty: the asset server keeps one asset for a path, with the settings of its first load.
+    pub fn load_content_file_variant<T: Asset, S: Settings>(
+        &self,
+        file_path: &str,
+        content_hash: &str,
+        variant: &str,
+        settings: impl Fn(&mut S) + Send + Sync + 'static,
+    ) -> Result<Handle<T>, anyhow::Error> {
+        let mut ipfs_path = IpfsPath::new(IpfsType::new_content_file(
             content_hash.to_owned(),
             file_path.to_owned(),
         ));
+        if !variant.is_empty() {
+            ipfs_path = ipfs_path.with_keyvalue(IpfsKey::Variant, variant.to_owned());
+        }
         Ok(self
             .server
             .load_with_settings(PathBuf::from(&ipfs_path), settings))
@@ -607,7 +645,6 @@ impl ManifestNumber {
 
 pub struct IpfsIoPlugin {
     pub preview: bool,
-    pub assets_root: Option<String>,
     pub starting_realm: Option<String>,
     pub content_server_override: Option<String>,
     pub num_slots: usize,
@@ -617,24 +654,19 @@ impl Plugin for IpfsIoPlugin {
     fn build(&self, app: &mut App) {
         info!("remote server: {:?}", self.starting_realm);
 
-        let file_path = self.assets_root.clone().unwrap_or("assets".to_owned());
+        let file_path = "assets".to_owned();
         #[cfg(not(target_arch = "wasm32"))]
         let default_reader = FileAssetReader::new(file_path.clone());
         #[cfg(target_arch = "wasm32")]
         let default_reader = HttpWasmAssetReader::new(file_path.clone());
 
         #[cfg(not(target_arch = "wasm32"))]
-        let cache_root = if self.assets_root.is_some() {
-            // use app folder for unit tests
-            Some(default_reader.root_path().join("cache"))
-        } else {
-            Some(
-                project_directories()
-                    .unwrap()
-                    .data_local_dir()
-                    .join("cache"),
-            )
-        };
+        let cache_root = Some(
+            project_directories()
+                .unwrap()
+                .data_local_dir()
+                .join("cache"),
+        );
         #[cfg(target_arch = "wasm32")]
         let cache_root = None;
         info!("cache folder {cache_root:?}");
@@ -682,6 +714,7 @@ impl Plugin for IpfsIoPlugin {
         );
 
         app.add_event::<ChangeRealmEvent>();
+        app.add_event::<LoadingEvent>();
         app.init_resource::<WorldCommsSecret>();
         app.init_resource::<CurrentRealm>();
         app.add_systems(
@@ -723,8 +756,8 @@ impl Plugin for IpfsIoPlugin {
             let content_server_override = self.content_server_override.clone();
             IoTaskPool::get()
                 .spawn_compat(async move {
-                    // a failure is published by set_realm itself (no realm to stay in at boot)
-                    let _ = ipfs.set_realm(realm, content_server_override, None).await;
+                    ipfs.set_starting_realm(realm, content_server_override)
+                        .await;
                 })
                 .detach();
         }
@@ -750,6 +783,14 @@ impl RealmInitialLocation {
     /// The realm's own spawn, on its default spawn points.
     pub const BASE: Self = Self::Base { spawn_point: None };
 }
+
+/// How long a realm change waits for each answer it needs from the new realm: its about (with its
+/// retries), its scene list and a world's manifest.
+/// A realm that takes the request and never answers would keep the change pending, with the player
+/// held on the loading screen until the HUD's two-minute limit ends it on Connection Error.
+/// Bounded, the about (the change fails and the player stays) and then the scene list and the
+/// manifest (each left out, as when it fails) end within 90 s, after a world's own checks.
+const REALM_ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 /// Switch to a new realm
 #[derive(clap::Parser, ConsoleCommand)]
@@ -805,12 +846,43 @@ pub struct RealmChangeIds {
     was_banned: bool,
 }
 
+/// A launch's `--content-server` that waits with its realm. The launch's realm waits for the
+/// player's word (`DecentralandArguments::realm_awaits_consent`), so the engine booted on another
+/// one and the override, which is that realm's, was left out of the boot. The first change to
+/// `realm` that lands takes it, as the boot would have; until one lands it stays, so a change that
+/// fails is retried with it.
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub struct HeldRealmContentServer {
+    pub realm: String,
+    pub content_server: String,
+}
+
+impl HeldRealmContentServer {
+    fn is_for(&self, realm: &str) -> bool {
+        map_realm_name(realm) == map_realm_name(&self.realm)
+    }
+}
+
 /// A realm change being attempted, see [`change_realm`].
 pub struct InFlightRealmChange {
     id: u64,
     realm: String,
     report: bool,
-    result: RpcResultReceiver<Result<(), String>>,
+    result: RpcResultReceiver<Result<(), RealmChangeError>>,
+}
+
+#[derive(Clone, Serialize)]
+enum RealmChangeError {
+    Refused(String),
+    Load(String),
+}
+
+impl RealmChangeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Refused(message) | Self::Load(message) => message,
+        }
+    }
 }
 
 pub fn change_realm(
@@ -829,31 +901,61 @@ pub fn change_realm(
     wallet: Option<Res<Wallet>>,
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
-    platform_ban: Option<Res<PlatformBanStatus>>,
-    mut commands: Commands,
+    (platform_ban, bounds): (Option<Res<PlatformBanStatus>>, Option<Res<PlayerBounds>>),
+    (mut commands, players, mut loading, held_content_server): (
+        Commands,
+        Query<(Entity, &Transform), With<PrimaryUser>>,
+        EventWriter<LoadingEvent>,
+        Option<Res<HeldRealmContentServer>>,
+    ),
 ) {
     // Polled before the realm watch: a change's result is sent after its realm config, so a
     // success seen here is applied below in this same run.
     let mut released = false;
+    let mut held_realm_entered = false;
     let latest = ids.latest_request;
     in_flight.retain_mut(|change| {
         let result = match change.result.poll_once() {
             Ok(None) => return true,
             Ok(Some(result)) => result,
-            Err(()) => return false,
+            Err(()) => {
+                if change.id == latest {
+                    loading.write(LoadingEvent::RealmResolved {
+                        id: change.id,
+                        result: RealmLoadResult::Refused,
+                    });
+                }
+                return false;
+            }
         };
         // A failed change leaves the player in the current realm, so the landing target it set up
         // for the new one must not carry over to a later change. Only the latest request owns it.
-        if result.is_err() && change.id == latest {
-            *target = RealmInitialLocation::None;
+        if change.id == latest {
+            if result.is_err() {
+                *target = RealmInitialLocation::None;
+            }
+            loading.write(LoadingEvent::RealmResolved {
+                id: change.id,
+                result: match &result {
+                    Ok(()) => RealmLoadResult::Applied,
+                    Err(RealmChangeError::Refused(_)) => RealmLoadResult::Refused,
+                    Err(RealmChangeError::Load(_)) => RealmLoadResult::Failed,
+                },
+            });
         }
-        if result.is_ok() {
-            released = true;
-        }
+        released |= result.is_ok();
+        held_realm_entered |= result.is_ok()
+            && held_content_server
+                .as_deref()
+                .is_some_and(|held| held.is_for(&change.realm));
         if change.report {
             print.write(PrintConsoleLine::new(match result {
                 Ok(_) => format!("Realm set to `{}`", change.realm),
-                Err(e) => format!("Failed to set realm `{}`: {e}", change.realm),
+                Err(error) => format!(
+                    "Failed to set realm `{}`: {}",
+                    change.realm,
+                    error.into_message()
+                ),
             }));
         }
         false
@@ -905,6 +1007,11 @@ pub fn change_realm(
     if released && world_hold.is_some() {
         commands.remove_resource::<WorldHold>();
     }
+    // the launch's content server has reached its realm: a later change there carries its own
+    let held_content_server = held_content_server.filter(|_| !held_realm_entered);
+    if held_realm_entered {
+        commands.remove_resource::<HeldRealmContentServer>();
+    }
 
     let platform_ban = platform_ban.filter(|status| status.ban().is_some());
     let newly_banned = platform_ban.is_some() && !ids.was_banned;
@@ -921,13 +1028,22 @@ pub fn change_realm(
     }
 
     if !change_realm_requests.is_empty() {
-        if preview_mode.is_preview {
-            const DISABLED: &str = "Changing realm is disabled in preview mode.";
+        // a run held to its parcels (`--bounds`) stays in the realm it started in, whatever asks
+        // (a scene, the HUD's bridge scene, the console, a deep link): its parcels are that realm's,
+        // and its walls stand there. The realm it starts in comes with the app, not as a request.
+        let refused = if preview_mode.is_preview {
+            Some("Changing realm is disabled in preview mode.")
+        } else if bounds.is_some() {
+            Some(PlayerBounds::HELD)
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
             print.write(PrintConsoleLine {
-                line: DISABLED.to_owned(),
+                line: refused.to_owned(),
             });
             for request in change_realm_requests.read() {
-                request.response.send(Err(DISABLED.to_owned()));
+                request.response.send(Err(refused.to_owned()));
             }
             // as for a change that failed: the landing asked for is not kept for a later change
             *target = RealmInitialLocation::None;
@@ -942,7 +1058,12 @@ pub fn change_realm(
 
             let ipfs = ipfs.clone();
             let new_realm = map_realm_name(&request.new_realm);
-            let content_server_override = request.content_server_override.to_owned();
+            let content_server_override = request.content_server_override.clone().or_else(|| {
+                held_content_server
+                    .as_deref()
+                    .filter(|held| held.is_for(&request.new_realm))
+                    .map(|held| held.content_server.clone())
+            });
             let response = request.response.clone();
             let (sx, rx) = RpcResultSender::channel();
             ids.issued += 1;
@@ -973,6 +1094,14 @@ pub fn change_realm(
                 report: request.report,
                 result: rx,
             });
+            loading.write(LoadingEvent::RealmRequested {
+                id: ids.issued,
+                origin: players
+                    .single()
+                    .ok()
+                    .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
+                held: world_hold.is_some(),
+            });
             // A world is entered only once it says the player may (see world_access). Not on a
             // server (it hosts, it never enters) and not without an identity (nothing to check
             // against, and no comms to be kept out of).
@@ -995,7 +1124,7 @@ pub fn change_realm(
                     let result = async {
                         // a known platform ban refuses the change before world access
                         if banned {
-                            return Err(REALM_CHANGE_BANNED.to_owned());
+                            return Err(RealmChangeError::Refused(REALM_CHANGE_BANNED.to_owned()));
                         }
                         let secret = match &world {
                             Some((world, wallet)) => {
@@ -1012,15 +1141,17 @@ pub fn change_realm(
                             }
                             None => None,
                         };
-                        if superseded.is_superseded() {
-                            return Err(superseded.refusal());
+                        tokio::select! {
+                            biased;
+                            // a later request, or a platform ban, drops a change that is waiting
+                            refusal = superseded.wait() => Err(RealmChangeError::Refused(refusal)),
+                            result = ipfs.set_realm(new_realm, content_server_override, secret) => {
+                                result.map_err(|e| RealmChangeError::Load(e.to_string()))
+                            }
                         }
-                        ipfs.set_realm(new_realm, content_server_override, secret)
-                            .await
-                            .map_err(|e| e.to_string())
                     }
                     .await;
-                    response.send(result.clone());
+                    response.send(result.clone().map_err(RealmChangeError::into_message));
                     sx.send(result);
                 })
                 .detach();
@@ -1029,7 +1160,7 @@ pub fn change_realm(
 }
 
 pub fn map_realm_name(request: &str) -> String {
-    if request.ends_with(".dcl.eth") && !request.starts_with("https://") {
+    if common::trusted_realm::is_world_name(request) {
         common::base_domain::url(
             common::base_domain::Service::WorldsServer,
             &format!("/world/{request}"),
@@ -1051,6 +1182,7 @@ pub struct IpfsEntity {
 
 #[derive(Default)]
 pub struct IpfsContext {
+    require_content_map: bool,
     about_url: String,
     base_url: String,
     entities: HashMap<String, IpfsEntity>,
@@ -1130,6 +1262,8 @@ fn readiness_retry_delay(
 }
 
 pub struct IpfsIo {
+    /// How long a realm change waits for each answer of the new realm, `REALM_ANSWER_LIMIT`.
+    realm_answer_limit: Duration,
     /// Effective preview-only delay before a real outbound request, without holding a slot.
     preview_delay_ms: AtomicU32,
     is_preview: bool, // determines whether we always retry failed assets immediately
@@ -1192,6 +1326,7 @@ impl IpfsIo {
             static_files: static_paths,
             #[cfg(not(target_arch = "wasm32"))]
             allowed_file_roots: Default::default(),
+            realm_answer_limit: REALM_ANSWER_LIMIT,
             client: platform::http_client_builder()
                 .connect_timeout(Duration::from_secs(5))
                 .use_native_tls()
@@ -1304,6 +1439,12 @@ impl IpfsIo {
         &self.request_slots
     }
 
+    /// Require deployed scene files even when the guest runs in client mode.
+    /// Call before starting any scene so a URL miss cannot reach the cache or network.
+    pub fn require_scene_content_map(&self) {
+        self.context.blocking_write().require_content_map = true;
+    }
+
     pub fn set_concurrent_remote_count(&self, count: usize) {
         let mut context = self.context.blocking_write();
         if count == context.num_slots {
@@ -1325,9 +1466,9 @@ impl IpfsIo {
         }
     }
 
-    /// Switch to `new_realm`. The current realm is only left once the new one has answered, so a
-    /// failure keeps the player where they are; with no current realm (boot) a failure is published
-    /// as a disconnected realm, as before.
+    /// Switch to `new_realm`. The current realm is only left once the new one has given all its
+    /// answers, so a change that fails, or is dropped while it waits, keeps the player where they
+    /// are; before any realm was published (boot) a failure is published as a disconnected realm.
     pub async fn set_realm(
         &self,
         new_realm: String,
@@ -1353,6 +1494,23 @@ impl IpfsIo {
             }
         }
         res
+    }
+
+    /// Loads the realm the engine starts on, unless a realm change lands while it waits: the
+    /// player is where they asked to be by then.
+    async fn set_starting_realm(&self, realm: String, content_server_override: Option<String>) {
+        let mut published = self.realm_config_receiver.clone();
+        let landed = async {
+            let connected =
+                |config: &Option<RealmConfig>| config.as_ref().is_some_and(|c| c.connected);
+            let _ = published.wait_for(connected).await;
+        };
+        tokio::select! {
+            biased;
+            () = landed => (),
+            // a failure is published by set_realm itself (no realm to stay in at boot)
+            _ = self.set_realm(realm, content_server_override, None) => (),
+        }
     }
 
     pub fn set_realm_about(&self, about: ServerAbout) {
@@ -1389,58 +1547,61 @@ impl IpfsIo {
         content_server_override: Option<String>,
         secret: Option<String>,
     ) -> Result<(), anyhow::Error> {
-        let mut retries = 0;
-        let mut about;
-        let mut final_url;
-        loop {
-            let about_raw =
-                platform::TracedJsonResponse::send(self.client.get(format!("{new_realm}/about")))
-                    .await
-                    .map_err(|e| anyhow!(e))?;
-            if about_raw.status() != StatusCode::OK {
-                return Err(anyhow!("status: {}", about_raw.discard()));
+        let limit = self.realm_answer_limit;
+        let no_answer = |what: &str| anyhow!("{what} did not answer within {limit:?}");
+        let (final_url, mut about) = platform::within(limit, async {
+            let mut retries = 0;
+            loop {
+                let about_raw = platform::TracedJsonResponse::send(
+                    self.client.get(format!("{new_realm}/about")),
+                )
+                .await
+                .map_err(|e| anyhow!(e))?;
+                if about_raw.status() != StatusCode::OK {
+                    return Err(anyhow!("status: {}", about_raw.discard()));
+                }
+                let final_url = about_raw.url().to_string();
+                let about = about_raw.json::<ServerAbout>().await?;
+                // with no scenes and no map data, we will not have much of value
+                // sometimes this occurs for misdeployed load balancers, so let's retry a couple of times
+                retries += 1;
+                if retries == 3
+                    || about.configurations.as_ref().is_some_and(|config| {
+                        config
+                            .scenes_urn
+                            .as_ref()
+                            .is_some_and(|scenes| !scenes.is_empty())
+                            || config.map.is_some()
+                    })
+                {
+                    return Ok((final_url, about));
+                }
             }
-            final_url = about_raw.url().to_string();
+        })
+        .await
+        // the player reads this one
+        .unwrap_or_else(|| Err(no_answer("the realm")))?;
 
-            about = about_raw.json::<ServerAbout>().await?;
-            if about.configurations.as_ref().is_some_and(|config| {
-                config
-                    .scenes_urn
-                    .as_ref()
-                    .is_some_and(|scenes| !scenes.is_empty())
-                    || config.map.is_some()
-            }) {
-                break;
-            }
-            // with no scenes and no map data, we will not have much of value
-            // sometimes this occurs for misdeployed load balancers, so let's retry a couple of times
-            retries += 1;
-            if retries == 3 {
-                break;
-            }
-        }
-
-        // The destination answered: only now leave the current realm.
-        self.realm_config_sender.send(None).expect("channel closed");
-        let mut write = self.context.write().await;
-        if write.about.is_some() {
-            info!("disconnecting");
-        }
-
-        write.about = None;
-        drop(write);
-
-        if let Err(e) = self.update_scene_urns(&mut about, &new_realm).await {
+        if let Err(e) = platform::within(limit, self.update_scene_urns(&mut about, &new_realm))
+            .await
+            .unwrap_or_else(|| Err(no_answer("the realm's scene list")))
+        {
             error!("failed to update scene urns: {e}");
         }
-        let spawn_parcel = match self.world_spawn_parcel(&about, &new_realm).await {
-            Ok(spawn_parcel) => spawn_parcel,
-            Err(e) => {
-                warn!("failed to fetch the world manifest: {e}");
-                None
-            }
-        };
+        let spawn_parcel =
+            match platform::within(limit, self.world_spawn_parcel(&about, &new_realm))
+                .await
+                .unwrap_or_else(|| Err(no_answer("the realm's manifest")))
+            {
+                Ok(spawn_parcel) => spawn_parcel,
+                Err(e) => {
+                    warn!("failed to fetch the world manifest: {e}");
+                    None
+                }
+            };
 
+        // The destination has answered: only now leave the current realm, with nothing awaited
+        // until the new one is published, so a change dropped while it waits has left nothing.
         let mut write = self.context.write().await;
         if let (Some(cs), Some(content)) = (&content_server_override, about.content.as_mut()) {
             content.public_url = format!("{cs}/content/");
@@ -1580,6 +1741,33 @@ impl IpfsIo {
         Ok(Some(buffer))
     }
 
+    /// A registered export can supply the same immutable bytes to any scene.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn read_file_realm_cid(&self, hash: &str) -> Option<Vec<u8>> {
+        if !content_hash::is_content_hash_filename(hash) {
+            return None;
+        }
+        let roots = self.allowed_file_roots.read_ignore_poison().clone();
+        for root in roots {
+            let Ok(path) = async_fs::canonicalize(root.join_relative(hash)?).await else {
+                continue;
+            };
+            if !path.starts_with(&root)
+                || !async_fs::metadata(&path)
+                    .await
+                    .is_ok_and(|entry| entry.is_file())
+            {
+                continue;
+            }
+            if let Ok(bytes) = async_fs::read(path).await {
+                if content_hash::matches_content_hash(hash, &bytes) {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    }
+
     /// Drops the native cache entry under `key` and returns whether it existed. Web eviction
     /// goes through `web_cache`.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1637,25 +1825,7 @@ impl IpfsIo {
                     )
                     .await
                     .map_err(|e| fetch_error(e, "active-entities"))?;
-                    let active_entities: ActiveEntitiesResponse =
-                        serde_json::from_slice(&fetched.body).map_err(|e| anyhow!(e))?;
-                    let mut res = Vec::default();
-                    for entity in active_entities.0 {
-                        // return active entity struct
-                        res.push(EntityDefinition {
-                            id: entity.id.unwrap(),
-                            pointers: entity.pointers,
-                            metadata: entity.metadata,
-                            content: ContentMap::from_content(
-                                entity
-                                    .content
-                                    .into_iter()
-                                    .map(|ipfs| (ipfs.file, ipfs.hash)),
-                            ),
-                        });
-                    }
-
-                    Ok(res)
+                    active_entities_from_response(&fetched.body)
                 })
             }
             ActiveEntitiesRequest::Urns(paths) => {
@@ -1757,10 +1927,6 @@ impl IpfsIo {
 
     pub fn client(&self) -> reqwest::Client {
         self.client.clone()
-    }
-
-    pub async fn ipfs_hash(&self, ipfs_path: &IpfsPath) -> Option<String> {
-        ipfs_path.hash(&*self.context.read().await)
     }
 
     pub async fn entity_definition(&self, hash: &str) -> Option<(IpfsEntity, String)> {
@@ -1913,6 +2079,36 @@ impl IpfsIo {
             .unwrap_or_default();
         files.sort();
         files
+    }
+
+    /// The path [`Self::read`] takes for a scene's `readFile` of `file`, with the file's content
+    /// hash. A scene reads only what its own content map names. A name shaped as a url is refused
+    /// before the map is consulted: an asset load fetches such a name as itself when the map lacks
+    /// it (`IpfsType::url_target`), and refusing it here keeps that path out of reach even if the
+    /// map changes before the read.
+    pub async fn scene_file(
+        &self,
+        scene_hash: &str,
+        file: &str,
+    ) -> Result<(PathBuf, String), anyhow::Error> {
+        let read_path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+            scene_hash.to_owned(),
+            file.to_owned(),
+        )));
+        // check what the reader will take from the path: the content server chose the scene's id,
+        // and with a separator in it that is another scene and file
+        let path = IpfsPath::new_from_path(&read_path)?
+            .filter(|path| path.scene_hash() == Some(scene_hash))
+            .ok_or_else(|| {
+                anyhow!("readFile: {file:?} has no path of its own in the scene's content")
+            })?;
+        if path.content_path().is_some_and(ipfs_path::is_url) {
+            anyhow::bail!("readFile: {file:?} is a url; a scene reads only its own content files");
+        }
+        let hash = path
+            .hash(&*self.context.read().await)
+            .ok_or_else(|| anyhow!("readFile: {file:?} is not in the scene's content"))?;
+        Ok((read_path, hash))
     }
 
     /// Re-fetch the current scene's entity from its content server and replace the collection. A
@@ -2149,6 +2345,10 @@ struct ActiveEntitiesPointersRequest {
     pointers: Vec<String>,
 }
 
+/// The most pointers or ids one `POST /entities/active` request may name: the content server
+/// refuses a longer list with a 400 (its `maxItems`), so a caller with more sends the rest later.
+pub const MAX_ACTIVE_ENTITY_POINTERS: usize = 1000;
+
 pub enum ActiveEntitiesRequest {
     Pointers(Vec<String>),
     Urns(Vec<IpfsPath>),
@@ -2156,6 +2356,37 @@ pub enum ActiveEntitiesRequest {
 
 #[derive(Deserialize, Debug)]
 pub struct ActiveEntitiesResponse(Vec<EntityDefinitionJson>);
+
+/// The entities of an active-entities answer. An entity the server sent without an id is left
+/// out with a warning and its pointers go unanswered; the other entities of the answer stand.
+fn active_entities_from_response(body: &[u8]) -> Result<Vec<EntityDefinition>, anyhow::Error> {
+    let active_entities: ActiveEntitiesResponse =
+        serde_json::from_slice(body).map_err(|e| anyhow!(e))?;
+    Ok(active_entities
+        .0
+        .into_iter()
+        .filter_map(|entity| {
+            let Some(id) = entity.id else {
+                warn!(
+                    "active entity without an id left out, pointers {:?}",
+                    entity.pointers
+                );
+                return None;
+            };
+            Some(EntityDefinition {
+                id,
+                pointers: entity.pointers,
+                metadata: entity.metadata,
+                content: ContentMap::from_content(
+                    entity
+                        .content
+                        .into_iter()
+                        .map(|ipfs| (ipfs.file, ipfs.hash)),
+                ),
+            })
+        })
+        .collect())
+}
 
 impl IpfsIo {
     /// Read an asset: a plain path from the default reader, an ipfs path from the cache or the
@@ -2227,6 +2458,14 @@ impl IpfsIo {
             }
 
             let cache_key = ipfs_path.cache_key(&*self.context.read().await);
+            // a prefix load takes the first bytes of a whole file already held
+            let prefix_len = ipfs_path.prefix_len();
+            let prefix = |mut bytes: Vec<u8>| {
+                if let Some(len) = prefix_len {
+                    bytes.truncate(len);
+                }
+                bytes
+            };
 
             if let Some(key) = &cache_key {
                 debug!("hash: {}", key.name());
@@ -2234,7 +2473,14 @@ impl IpfsIo {
                     ipfs_io_read_state.send_failure(self.read_disk_cache(key).await)?
                 {
                     ipfs_io_read_state.send_cached(cached.len());
-                    return Ok(Box::new(VecReader::new(cached)));
+                    return Ok(Box::new(VecReader::new(prefix(cached))));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let CacheKey::Content(hash) = key {
+                    if let Some(bytes) = self.read_file_realm_cid(hash).await {
+                        ipfs_io_read_state.send_cached(bytes.len());
+                        return Ok(Box::new(VecReader::new(prefix(bytes))));
+                    }
                 }
             }
 
@@ -2271,18 +2517,11 @@ impl IpfsIo {
             // file realm: a `file://` baseUrl (local static scene export, e.g. `--system-scene <dir>`)
             // reads straight from disk — no cache write, no request slot, no retries.
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(local) = remote.strip_prefix("file://") {
-                // url normalization writes windows paths as `file:///C:/...`; the path
-                // component's leading slash isn't part of the disk path, so strip it
-                // when a drive letter follows (unix absolute paths keep theirs)
-                let local = match local.as_bytes() {
-                    [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &local[1..],
-                    _ => local,
-                };
+            if remote.starts_with("file://") {
                 // canonicalize (resolving `..` and symlinks) and require a registered root, so
                 // urn-supplied baseUrls / content hashes can't address arbitrary disk paths
-                let local = std::fs::canonicalize(local)
-                    .ok()
+                let local = file_url_path(&remote)
+                    .and_then(|local| std::fs::canonicalize(local).ok())
                     .filter(|canonical| {
                         self.allowed_file_roots
                             .read_ignore_poison()
@@ -2320,7 +2559,7 @@ impl IpfsIo {
             if sw_caches {
                 if let Some(cached) = web_cache::read(&remote).await {
                     ipfs_io_read_state.send_cached(cached.len());
-                    return Ok(Box::new(VecReader::new(cached)));
+                    return Ok(Box::new(VecReader::new(prefix(cached))));
                 }
             }
 
@@ -2340,6 +2579,14 @@ impl IpfsIo {
                 };
             }
 
+            // a prefix is fetched alone: never cached, and never shared with a whole-file download
+            if let Some(len) = prefix_len {
+                let scene = ipfs_path.scene_hash().map(str::to_owned);
+                let data = self.clone().fetch_prefix(&remote, len, scene).await;
+                let data = ipfs_io_read_state.send_failure(data)?;
+                return Ok(Box::new(VecReader::new(data)));
+            }
+
             // a failure is answered from memory for the retry window, or for the session when the
             // server said a content hash's url is wrong; preview always asks again
             let repeat = {
@@ -2350,23 +2597,25 @@ impl IpfsIo {
                     failed.forget(&remote);
                     None
                 } else {
-                    failed.repeat(
-                        &remote,
-                        Instant::now(),
-                        matches!(cache_key, Some(CacheKey::Content(_))),
-                    )
+                    // the answer may pass when the failure it repeats may
+                    failed
+                        .repeat(
+                            &remote,
+                            Instant::now(),
+                            matches!(cache_key, Some(CacheKey::Content(_))),
+                        )
+                        .map(|repeat| (repeat, failed.may_pass(&remote)))
                 }
             };
-            if let Some(repeat) = repeat {
+            if let Some((repeat, may_pass)) = repeat {
                 let message = match repeat {
                     Repeat::Recent => format!("(repeat request for failed `{remote}`)"),
                     Repeat::Session(status) => format!(
                         "(repeat request for `{remote}`, which answered {status} earlier this session)"
                     ),
                 };
-                return ipfs_io_read_state.send_failure(Err(AssetReaderError::Io(Arc::new(
-                    std::io::Error::other(message),
-                ))));
+                return ipfs_io_read_state
+                    .send_failure(Err(DownloadFailed::reader_error(message, may_pass)));
             }
 
             // the scene the file belongs to decides its place in the request slot queue
@@ -2642,11 +2891,43 @@ fn apply_max_downloads(config: Option<Res<common::structs::AppConfig>>, ipfs: Re
     }
 }
 
+/// The disk path a `file://` url names. `IpfsPath::to_url` serialises urls, so a space or `#` in a
+/// path arrives escaped and is decoded here.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_url_path(remote: &str) -> Option<PathBuf> {
+    // a host would become a network share on Windows, which the reader would connect to before
+    // checking the registered roots
+    url::Url::parse(remote)
+        .ok()
+        .filter(|url| url.scheme() == "file" && url.host().is_none())?
+        .to_file_path()
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        b64_split_at_key, ContentMap, EndpointConfig, IpfsContext, IpfsModifier, ServerAbout,
+        active_entities_from_response, b64_split_at_key, ContentMap, EndpointConfig, IpfsContext,
+        IpfsModifier, ServerAbout,
     };
+
+    #[test]
+    fn an_active_entity_without_an_id_is_left_out_and_the_others_stay() {
+        let body = br#"[
+            {"pointers":["urn:decentraland:matic:collections-v2:0xabc:0"],"content":[],"metadata":{}},
+            {"id":"bafy-hat","pointers":["urn:decentraland:matic:collections-v2:0xabc:1"],
+             "content":[{"file":"hat.glb","hash":"bafy-glb"}],"metadata":{}}
+        ]"#;
+
+        let entities = active_entities_from_response(body).expect("a valid answer");
+
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].id, "bafy-hat");
+        assert_eq!(
+            entities[0].pointers,
+            ["urn:decentraland:matic:collections-v2:0xabc:1"]
+        );
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn read_request_headers(stream: &std::net::TcpStream) {
@@ -2711,6 +2992,472 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     const NOT_MODIFIED: &str =
         "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n";
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn realm_change_test_app() -> (bevy::prelude::App, bevy::prelude::Entity) {
+        use super::*;
+        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_event::<ChangeRealmEvent>()
+            .add_event::<PrintConsoleLine>()
+            .add_event::<LoadingEvent>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<WorldCommsSecret>()
+            .insert_resource(RealmInitialLocation::None)
+            .insert_resource(IpfsResource {
+                inner: Arc::new(IpfsIo::new(
+                    false,
+                    Box::new(MemoryAssetReader {
+                        root: Dir::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    #[cfg(feature = "ipfs_debug")]
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            })
+            .add_systems(Update, change_realm);
+        let player = app
+            .world_mut()
+            .spawn((PrimaryUser::default(), Transform::default()))
+            .id();
+        (app, player)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn realm_progress_preserves_whether_the_player_was_held_at_request() {
+        use super::*;
+
+        let (realm, server) = scene_list_server(4, |i, _| {
+            if i.is_multiple_of(2) {
+                ok_with_tag(r#"{"configurations":{"map":{"sizes":[]}}}"#)
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned()
+            }
+        });
+        let (mut app, player) = realm_change_test_app();
+        app.insert_resource(WorldHold);
+
+        for held in [true, false] {
+            let (response, mut result) = RpcResultSender::channel();
+            app.world_mut().send_event(ChangeRealmEvent {
+                new_realm: realm.clone(),
+                content_server_override: None,
+                response,
+                report: false,
+            });
+            let start = std::time::Instant::now();
+            let mut events = Vec::new();
+            while !matches!(events.last(), Some(LoadingEvent::RealmResolved { .. })) {
+                app.update();
+                events.extend(
+                    app.world_mut()
+                        .resource_mut::<Events<LoadingEvent>>()
+                        .drain(),
+                );
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result
+                .poll_once()
+                .expect("realm reply channel")
+                .expect("realm replied")
+                .expect("realm accepted");
+            assert!(matches!(
+                events.as_slice(),
+                [LoadingEvent::RealmRequested { id, origin: Some(origin), held: at_request },
+                 LoadingEvent::RealmResolved { id: resolved, result: RealmLoadResult::Applied }]
+                    if id == resolved && origin.player == player && *at_request == held
+            ));
+            assert!(!app.world().contains_resource::<WorldHold>());
+        }
+        server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_bounded_run_refuses_every_realm_change_that_reaches_the_handler() {
+        use super::*;
+
+        // a change sent straight to the handler, past the scene API's and the teleport's own checks
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
+        *app.world_mut().resource_mut::<RealmInitialLocation>() = RealmInitialLocation::Parcel {
+            parcel: IVec2::new(5, 5),
+            spawn_point: None,
+        };
+        let (response, mut result) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: "https://realm.example".to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        app.update();
+        assert_eq!(
+            result.poll_once().expect("realm reply channel"),
+            Some(Err(PlayerBounds::HELD.to_owned()))
+        );
+        // the landing asked for is not kept, and the realm never changed
+        assert_eq!(
+            *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert!(app
+            .world_mut()
+            .resource_mut::<Events<LoadingEvent>>()
+            .drain()
+            .all(|event| !matches!(event, LoadingEvent::RealmRequested { .. })));
+    }
+
+    /// Sends a change to `realm` and runs the app until it is answered and resolved.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn change_realm_and_wait(app: &mut bevy::prelude::App, realm: &str) -> Result<(), String> {
+        use super::*;
+
+        let (response, mut result) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: realm.to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        let start = std::time::Instant::now();
+        let mut resolved = false;
+        let mut reply = None;
+        while !(resolved && reply.is_some()) {
+            app.update();
+            resolved |= app
+                .world_mut()
+                .resource_mut::<Events<LoadingEvent>>()
+                .drain()
+                .any(|event| matches!(event, LoadingEvent::RealmResolved { .. }));
+            if reply.is_none() {
+                reply = result.poll_once().expect("realm reply channel");
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        reply.unwrap()
+    }
+
+    const REALM_ABOUT: &str = r#"{"configurations":{"map":{"sizes":[]}}}"#;
+    const GONE: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    /// A realm that answers its first request with `about`, if given, and no other one. Those
+    /// connections stay open while the receiver they arrive on is kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn silent_realm(
+        mut about: Option<String>,
+    ) -> (String, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, unanswered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                read_request_headers(&stream);
+                match about.take() {
+                    Some(about) => stream.write_all(about.as_bytes()).unwrap(),
+                    None if sender.send(stream).is_err() => break,
+                    None => (),
+                }
+            }
+        });
+        (format!("http://{address}"), unanswered)
+    }
+
+    /// A realm that answers one change to it, with no scene list.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn plain_realm() -> (String, std::thread::JoinHandle<Vec<Option<String>>>) {
+        scene_list_server(2, |i, _| match i {
+            0 => ok_with_tag(REALM_ABOUT),
+            _ => GONE.to_owned(),
+        })
+    }
+
+    /// [`realm_change_test_app`] with a short limit on a realm's answers.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn impatient_realm_change_test_app() -> bevy::prelude::App {
+        use super::*;
+
+        let (mut app, _) = realm_change_test_app();
+        Arc::get_mut(&mut app.world_mut().resource_mut::<IpfsResource>().inner)
+            .expect("no change is under way")
+            .realm_answer_limit = Duration::from_secs(2);
+        app
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_realm_that_never_answers_ends_the_change_where_the_player_is() {
+        use super::*;
+
+        let mut app = impatient_realm_change_test_app();
+        let (home, home_server) = plain_realm();
+        change_realm_and_wait(&mut app, &home).expect("the realm the player is in");
+        home_server.join().unwrap();
+
+        // an about that never comes: the change fails before the HUD's two-minute limit, and the
+        // player stays in the realm they are in
+        let (silent, _unanswered) = silent_realm(None);
+        assert_eq!(
+            change_realm_and_wait(&mut app, &silent),
+            Err("the realm did not answer within 2s".to_owned())
+        );
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{home}/about")
+        );
+
+        // an about that comes, with a scene list that never does: the realm is entered
+        let (slow_list, _unanswered) = silent_realm(Some(ok_with_tag(REALM_ABOUT)));
+        change_realm_and_wait(&mut app, &slow_list).expect("about answered");
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{slow_list}/about")
+        );
+    }
+
+    // A change still waiting for its scene list when another is asked for is dropped: its limit
+    // must not take the player out of the realm they are in by then.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_replaced_while_it_waits_leaves_the_realm_alone() {
+        use super::*;
+
+        let mut app = impatient_realm_change_test_app();
+        let (home, home_server) = plain_realm();
+        change_realm_and_wait(&mut app, &home).expect("the realm the player is in");
+        home_server.join().unwrap();
+
+        // whether the change that replaces it fails or lands
+        let (gone, gone_server) = scene_list_server(1, |_, _| GONE.to_owned());
+        let (next, next_server) = plain_realm();
+        for (replacement, lands, ends_in) in [(&gone, false, &home), (&next, true, &next)] {
+            let (waiting, unanswered) = silent_realm(Some(ok_with_tag(REALM_ABOUT)));
+            let (response, mut replaced) = RpcResultSender::channel();
+            app.world_mut().send_event(ChangeRealmEvent {
+                new_realm: waiting,
+                content_server_override: None,
+                response,
+                report: false,
+            });
+            app.update();
+            let _scene_list = unanswered
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("its scene list is asked for");
+
+            let result = change_realm_and_wait(&mut app, replacement);
+            assert_eq!(result.is_ok(), lands, "{result:?}");
+            let start = std::time::Instant::now();
+            let answer = loop {
+                app.update();
+                if let Some(answer) = replaced.poll_once().expect("realm reply channel") {
+                    break answer;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            assert_eq!(answer, Err(world_access::SUPERSEDED.to_owned()));
+            app.update();
+            let realm = app.world().resource::<CurrentRealm>();
+            assert!(realm.connected);
+            assert_eq!(realm.about_url, format!("{ends_in}/about"));
+        }
+        gone_server.join().unwrap();
+        next_server.join().unwrap();
+    }
+
+    // The realm the engine starts on is no change in flight, so nothing replaces it: one that
+    // lands while it waits does.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_starting_realm_still_waiting_gives_way_to_a_change_that_landed() {
+        use super::*;
+
+        let mut app = impatient_realm_change_test_app();
+        let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+        let (starting, unanswered) = silent_realm(Some(ok_with_tag(REALM_ABOUT)));
+        let boot = IoTaskPool::get()
+            .spawn_compat(async move { ipfs.set_starting_realm(starting, None).await });
+        let _scene_list = unanswered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("its scene list is asked for");
+
+        let (next, next_server) = plain_realm();
+        change_realm_and_wait(&mut app, &next).expect("the realm the player asked for");
+        next_server.join().unwrap();
+        bevy::tasks::block_on(boot);
+        app.update();
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{next}/about")
+        );
+    }
+
+    // With no realm yet (boot), a failed change publishes its realm as disconnected. Once one was
+    // published, it publishes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_change_is_published_only_before_any_realm() {
+        use super::*;
+
+        let (gone, server) = scene_list_server(2, |_, _| GONE.to_owned());
+        let (app, _) = realm_change_test_app();
+        let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+        let published = || {
+            let config = ipfs.realm_config_receiver.borrow();
+            config.as_ref().map(|config| config.connected)
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let fail = || {
+            runtime
+                .block_on(ipfs.set_realm(gone.clone(), None, None))
+                .expect_err("the realm is gone")
+        };
+
+        fail();
+        assert_eq!(published(), Some(false));
+        ipfs.set_realm_about(ServerAbout::default());
+        fail();
+        assert_eq!(published(), Some(true));
+        server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_held_launchs_content_server_goes_to_its_realm_once_a_change_there_lands() {
+        use super::*;
+
+        const ABOUT: &str = r#"{"configurations":{"map":{"sizes":[]}},"content":{"healthy":true,"publicUrl":"https://realm.example/content/"}}"#;
+        const NOT_FOUND: &str =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const UNAVAILABLE: &str =
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        // a landed change asks for the realm's about, then its scenes; a failed one stops at the
+        // about. The held realm: a change that fails, one that lands, and one after it.
+        let (realm, server) = scene_list_server(5, |i, _| match i {
+            0 => UNAVAILABLE.to_owned(),
+            1 | 3 => ok_with_tag(ABOUT),
+            _ => NOT_FOUND.to_owned(),
+        });
+        let (elsewhere, elsewhere_server) = scene_list_server(2, |i, _| match i {
+            0 => ok_with_tag(ABOUT),
+            _ => NOT_FOUND.to_owned(),
+        });
+        let held = HeldRealmContentServer {
+            realm: realm.clone(),
+            content_server: "http://127.0.0.1:5000".to_owned(),
+        };
+        let content_url = |app: &App| app.world().resource::<CurrentRealm>().public_url.clone();
+
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(held.clone());
+        // another realm does not take it
+        change_realm_and_wait(&mut app, &elsewhere).expect("the other realm");
+        assert_eq!(content_url(&app), "https://realm.example/content");
+        assert_eq!(
+            app.world().get_resource::<HeldRealmContentServer>(),
+            Some(&held)
+        );
+        // a change to the held realm that fails leaves it for the next one
+        change_realm_and_wait(&mut app, &realm).expect_err("the held realm answers 503");
+        assert_eq!(
+            app.world().get_resource::<HeldRealmContentServer>(),
+            Some(&held)
+        );
+        // the one that lands takes it
+        change_realm_and_wait(&mut app, &realm).expect("the held realm");
+        assert_eq!(content_url(&app), "http://127.0.0.1:5000/content");
+        assert!(!app.world().contains_resource::<HeldRealmContentServer>());
+        // and a later change there is a realm change like any other
+        change_realm_and_wait(&mut app, &realm).expect("the held realm again");
+        assert_eq!(content_url(&app), "https://realm.example/content");
+        server.join().unwrap();
+        elsewhere_server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn policy_refusals_do_not_report_loading_failures() {
+        use super::*;
+        use common::platform_ban::{PlatformBanInfo, PlatformBanSource};
+
+        let (realm, server) = scene_list_server(1, |_, _| {
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned()
+        });
+        let (mut app, _) = realm_change_test_app();
+        let mut ban = PlatformBanStatus::new();
+        ban.apply_platform_ban(
+            Some(PlatformBanInfo::from_refusal("fixture ban")),
+            PlatformBanSource::SceneAdmissionRefusal,
+            0.0,
+        );
+        app.insert_resource(ban);
+
+        for banned in [true, false] {
+            if !banned {
+                app.world_mut().remove_resource::<PlatformBanStatus>();
+            }
+            app.insert_resource(RealmInitialLocation::Parcel {
+                parcel: IVec2::ONE,
+                spawn_point: None,
+            });
+            let (response, mut result) = RpcResultSender::channel();
+            app.world_mut().send_event(ChangeRealmEvent {
+                new_realm: realm.clone(),
+                content_server_override: None,
+                response,
+                report: false,
+            });
+            let start = std::time::Instant::now();
+            let mut reply = None;
+            let mut events = Vec::new();
+            loop {
+                app.update();
+                if reply.is_none() {
+                    reply = result.poll_once().expect("realm reply channel closed");
+                }
+                events.extend(
+                    app.world_mut()
+                        .resource_mut::<Events<LoadingEvent>>()
+                        .drain()
+                        .filter_map(|event| match event {
+                            LoadingEvent::RealmResolved { result, .. } => Some(result),
+                            _ => None,
+                        }),
+                );
+                if reply.is_some()
+                    && *app.world().resource::<RealmInitialLocation>() == RealmInitialLocation::None
+                {
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let error = reply.unwrap().unwrap_err();
+            if banned {
+                assert_eq!(error, REALM_CHANGE_BANNED);
+                assert_eq!(events, [RealmLoadResult::Refused]);
+            } else {
+                assert!(error.contains("503"), "{error}");
+                assert_eq!(events, [RealmLoadResult::Failed]);
+            }
+        }
+        server.join().unwrap();
+    }
 
     /// An `IpfsIo` caching under a fresh folder, and that folder.
     #[cfg(not(target_arch = "wasm32"))]
@@ -3159,6 +3906,177 @@ mod tests {
             ("b/z.png", "hash_bs"),
         ] {
             assert_eq!(map.hash(src).as_deref(), Some(expected), "{src}");
+        }
+    }
+
+    /// A content map of `file://` urls, as `item_render` registers an item's local files.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn local_item(files: &[(&str, &std::path::Path)]) -> IpfsContext {
+        let mut context = IpfsContext::default();
+        super::IpfsIo::insert_collection(
+            &mut context,
+            "item".to_owned(),
+            ContentMap::from_content(files.iter().map(|(key, path)| {
+                let url = url::Url::from_file_path(path).unwrap();
+                ((*key).to_owned(), url.to_string())
+            })),
+            Some(IpfsModifier {
+                base_url: Some(String::new()),
+            }),
+            None,
+        );
+        context
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn target(context: &IpfsContext, file: &str) -> anyhow::Result<String> {
+        use crate::ipfs_path::{IpfsPath, IpfsType};
+        IpfsPath::new(IpfsType::new_content_file(
+            "item".to_owned(),
+            file.to_owned(),
+        ))
+        .to_url(context)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_local_file_url_reads_back_the_path_it_names() {
+        let dir = std::env::temp_dir().join("an item #2? 100%");
+        let path = dir.join("My Shirt #1.glb");
+        let context = local_item(&[("male/shirt.glb", path.as_path())]);
+        let remote = target(&context, "male/shirt.glb").unwrap();
+        assert_eq!(super::file_url_path(&remote), Some(path));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_url_that_names_a_host_is_no_local_path() {
+        assert_eq!(super::file_url_path("file://evil.example/share/x"), None);
+        assert_eq!(super::file_url_path("file://10.0.0.1/share/x"), None);
+        // built from a real path: Windows accepts a local file url only with a drive letter
+        let path = std::env::temp_dir().join("x");
+        let local = url::Url::from_file_path(&path).unwrap().to_string();
+        assert_eq!(super::file_url_path(&local), Some(path.clone()));
+        let named = local.replacen("file:///", "file://localhost/", 1);
+        assert_eq!(super::file_url_path(&named), Some(path));
+    }
+
+    /// A scene whose content map holds `data/Config.json` and a key spelled as a url.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn scene_with_a_file(name: &str) -> (std::sync::Arc<super::IpfsIo>, std::path::PathBuf) {
+        let (ipfs, cache) = ipfs_with_cache(name);
+        ipfs.add_collection_async(
+            "bafyscene".to_owned(),
+            ContentMap::from_content([
+                ("data/Config.json".to_owned(), "bafyconfig".to_owned()),
+                ("https://evil.example/x".to_owned(), "bafyurlkey".to_owned()),
+            ]),
+            None,
+            None,
+        )
+        .await;
+        (ipfs, cache)
+    }
+
+    // a url, in any shape the loader would fetch as itself on a map miss, is refused before any
+    // lookup, even one the content map holds as a key: the map can change before the read
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_never_reads_a_url() {
+        let (ipfs, cache) = scene_with_a_file("scene-file-url").await;
+        for name in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://evil.example/x",
+            "HTTPS://EVIL.EXAMPLE/x",
+            " http://127.0.0.1:8080/",
+            "http:169.254.169.254",
+            "\thttps://evil.example\n",
+            "/https://evil.example/x",
+            "\\https://evil.example/x",
+            "file:///etc/passwd",
+            "ws://127.0.0.1:9000",
+        ] {
+            let refusal = ipfs.scene_file("bafyscene", name).await.unwrap_err();
+            assert!(
+                refusal.to_string().contains("is a url"),
+                "{name}: {refusal}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    // a name the scene's content map lacks is refused, and so is any name of a scene with no map
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_reads_nothing_outside_its_content() {
+        let (ipfs, cache) = scene_with_a_file("scene-file-outside").await;
+        for (scene, name) in [
+            ("bafyscene", "data/other.json"),
+            ("bafyscene", "../bafyother/scene.json"),
+            ("bafyscene", "bafyconfig"),
+            ("bafyscene", ""),
+            ("bafyunknown", "data/config.json"),
+        ] {
+            let refusal = ipfs.scene_file(scene, name).await.unwrap_err();
+            assert!(
+                refusal.to_string().contains("not in the scene's content"),
+                "{scene} {name}: {refusal}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    // a content server chooses the scene's id, and a separator in it moves part of the id into the
+    // file the reader takes from the path, or the whole path out of the scene's content
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_id_cannot_redirect_a_mapped_file() {
+        let (ipfs, cache) = ipfs_with_cache("scene-file-id");
+        let absolute = cache.to_str().unwrap();
+        // the scene and file that `bafyscene/models` and `tree.glb` read back as
+        ipfs.add_collection_async(
+            "bafyscene".to_owned(),
+            ContentMap::new_single("models/tree.glb".to_owned(), "bafyother".to_owned()),
+            None,
+            None,
+        )
+        .await;
+        for (scene, name) in [
+            ("bafyscene/http:", "127.0.0.1/private"),
+            ("bafyscene\\https:", "evil.example/x"),
+            ("bafyscene/models", "tree.glb"),
+            (absolute, "secret"),
+        ] {
+            ipfs.add_collection_async(
+                scene.to_owned(),
+                ContentMap::new_single(name.to_owned(), "bafyfile".to_owned()),
+                None,
+                None,
+            )
+            .await;
+            assert!(
+                ipfs.scene_file(scene, name).await.is_err(),
+                "{scene} {name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    // a glTF names its buffers and images by uri: one the item's map lacks must not be fetched as
+    // itself, from the network or from another item's folder
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pinned_local_item_resolves_only_the_files_it_maps() {
+        let path = std::env::temp_dir().join("item").join("a.glb");
+        let mut context = local_item(&[("male/a.glb", path.as_path())]);
+        context.require_content_map = true;
+        assert!(target(&context, "male/a.glb").is_ok());
+        for uri in [
+            "https://example.com/probe.bin",
+            "file:///etc/passwd",
+            "file:///tmp/other-item/a.png",
+        ] {
+            assert!(target(&context, uri).is_err(), "{uri} resolved");
         }
     }
 }

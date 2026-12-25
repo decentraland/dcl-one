@@ -1932,12 +1932,6 @@ mod bounds_tests {
     }
     #[async_trait::async_trait]
     impl crate::gatekeeper::bus::NatsBus for HeldAuthority {
-        async fn statistics_control(
-            &self,
-            payload: Vec<u8>,
-        ) -> Result<Vec<u8>, crate::gatekeeper::bus::RequestError> {
-            self.bus.statistics_control(payload).await
-        }
         fn is_enabled(&self) -> bool {
             true
         }
@@ -2415,8 +2409,8 @@ mod bounds_tests {
             pending_takeovers: vec![],
         };
         let mut stamp = PulseAdmissionStamp::from_snapshot(&plan, 0).unwrap();
-        stamp.safety_generation = generation as u64;
-        stamp.safety_token_floor = token_floor as u64;
+        stamp.safety_generation = u64::try_from(generation).unwrap();
+        stamp.safety_token_floor = u64::try_from(token_floor).unwrap();
         let bus = Arc::new(InProcessBus::new());
         bus.respond_to_requests(Arc::new(move |_, _| Ok(plan.encode_to_vec())));
         let gatekeeper = Arc::new(
@@ -2444,6 +2438,7 @@ mod bounds_tests {
         let state = crate::archipelago::build_state(
             crate::archipelago::Settings::for_tests(),
             gatekeeper,
+            std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
             &jobs,
         )
         .await

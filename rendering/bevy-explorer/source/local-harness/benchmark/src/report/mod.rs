@@ -46,6 +46,8 @@ pub const EXIT_NO_DATA: i32 = 2;
 const RUNS_ON: &str = "runs_on.txt";
 
 pub struct ReportOptions {
+    /// Include per-run entry diagnostics. Verdicts always use the full CSV.
+    pub entry: bool,
     /// Searched for sections, itself included.
     pub dir: PathBuf,
     pub title: String,
@@ -68,12 +70,25 @@ pub struct BenchmarkReport {
     pub markdown: String,
     /// Whether any section has data.
     pub has_data: bool,
+    /// One line per section and per expected label without one, in the report's order.
+    pub machines: Vec<MachineVerdict>,
     /// What went wrong reading a section, for the job log.
     pub warnings: Vec<String>,
 }
 
+/// A machine's outcome in one line, for a summary across several reports.
+pub struct MachineVerdict {
+    /// The leg's label (`runs_on.txt`), or the folder's name when it has none.
+    pub label: String,
+    /// The section's title.
+    pub name: String,
+    /// Its 🔴 and 🟢 verdicts, or why it has none.
+    pub verdict: String,
+}
+
 /// One measured run of a build: its frame-time metrics and the exceptions its log holds.
 struct BuildBenchmarkRun {
+    entry: Option<stats::EntryTiming>,
     sample_count: u64,
     frame_time_ms: [f32; 6],
     exception_count: u64,
@@ -86,6 +101,8 @@ struct BuildBenchmarkRun {
 
 /// A build's runs in a section, outliers excluded.
 struct BuildBenchmarkRunsStatistics {
+    /// Each included run's optional diagnostics paired with its full-session CPU 1% worst.
+    entries: Vec<(stats::EntryTiming, f32)>,
     run_count: usize,
     /// The median sample count.
     median_sample_count: u64,
@@ -104,6 +121,16 @@ struct BuildBenchmarkRunsStatistics {
     scope_self_ms_per_run: Vec<(String, f32)>,
     /// Per metric of [`stats::LOAD_TIME_METRICS`], across the runs whose log holds it.
     load_time_ms: [MeasuredRuns; 2],
+    /// Per kind of [`perf_summary::VARIANT_ENTITY_KINDS`], summed over the summaries that hold
+    /// both of its counts; `None` when none does.
+    variant_loads: [Option<VariantLoadSums>; 3],
+}
+
+/// A content type's Bevy variant load counts, summed over runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VariantLoadSums {
+    load_count_sum: u64,
+    variant_load_count_sum: u64,
 }
 
 /// A value across the runs that measured it.
@@ -166,6 +193,7 @@ enum RunnerCaveat {
 }
 
 struct RunnerSection {
+    label: String,
     title: String,
     change: BuildBenchmarkRunsStatistics,
     /// None when no baseline run produced data: the table shows the change alone.
@@ -274,20 +302,17 @@ pub fn build_report(options: &ReportOptions) -> Result<BenchmarkReport, Failure>
     let mut release_findings = Vec::new();
     let mut labels = Vec::new();
     let mut has_data = false;
+    let mut machines = Vec::new();
     // whether a section had baseline runs to compare with, and release runs
     let mut compared = false;
     let mut release_compared = false;
     // whether every section with data is one whose leg could not run the release
     let mut release_never_measured = true;
     for folder in &folders {
+        let labels_before = labels.len();
         let result = read_label(folder).and_then(|label| {
             labels.push(label.clone());
-            read_section(
-                folder,
-                label,
-                options.expected_runs,
-                options.release.is_some(),
-            )
+            read_section(folder, label, options)
         });
         match result {
             Ok(section) => {
@@ -300,6 +325,11 @@ pub fn build_report(options: &ReportOptions) -> Result<BenchmarkReport, Failure>
                 findings.extend(section.significant_metric_changes());
                 release_findings.extend(section.release_metric_changes());
                 sections += &render::runner_section(&section);
+                machines.push(MachineVerdict {
+                    label: section.label.clone(),
+                    name: section.title.clone(),
+                    verdict: render::machine_verdict(&section),
+                });
                 has_data = true;
             }
             Err(message) => {
@@ -310,6 +340,14 @@ pub fn build_report(options: &ReportOptions) -> Result<BenchmarkReport, Failure>
                 };
                 warnings.push(format!("could not gather the results of {name}: {message}"));
                 sections += &render::failure(&name, &message);
+                let label = labels[labels_before..].first().cloned();
+                machines.push(MachineVerdict {
+                    name: label
+                        .as_deref()
+                        .map_or_else(|| name.clone(), render::display_name),
+                    label: label.unwrap_or(name),
+                    verdict: render::MACHINE_UNREADABLE.to_string(),
+                });
             }
         }
     }
@@ -319,6 +357,11 @@ pub fn build_report(options: &ReportOptions) -> Result<BenchmarkReport, Failure>
         if !labels.contains(label) && !reported.contains(&label.as_str()) {
             reported.push(label);
             sections += &render::missing(label);
+            machines.push(MachineVerdict {
+                label: label.clone(),
+                name: render::display_name(label),
+                verdict: render::MACHINE_MISSING.to_string(),
+            });
         }
     }
 
@@ -346,6 +389,7 @@ pub fn build_report(options: &ReportOptions) -> Result<BenchmarkReport, Failure>
     Ok(BenchmarkReport {
         markdown,
         has_data,
+        machines,
         warnings,
     })
 }
@@ -387,23 +431,21 @@ enum ReleaseExpectation {
     NotMeasured,
 }
 
-/// `expected_release`: the legs were given the latest release, so a section without its runs
-/// says so.
+/// Read one folder's section, noting a missing release when `options.release` is set.
 fn read_section(
     folder: &Path,
     label: String,
-    expected_runs: u64,
-    expected_release: bool,
+    options: &ReportOptions,
 ) -> Result<RunnerSection, String> {
-    let change = read_runs(folder, CHANGE_BUILD)?;
+    let change = read_runs(folder, CHANGE_BUILD, options.entry)?;
     if change.is_empty() {
         return Err(format!("no {CHANGE_BUILD} run CSVs were found"));
     }
-    let base = read_runs(folder, BASE_BUILD)?;
-    let release = read_runs(folder, RELEASE_BUILD)?;
+    let base = read_runs(folder, BASE_BUILD, options.entry)?;
+    let release = read_runs(folder, RELEASE_BUILD, options.entry)?;
     let expected_release = if folder.join(RELEASE_NOT_MEASURED).is_file() {
         ReleaseExpectation::NotMeasured
-    } else if expected_release {
+    } else if options.release.is_some() {
         ReleaseExpectation::Measured
     } else {
         ReleaseExpectation::NotGiven
@@ -413,13 +455,13 @@ fn read_section(
         change,
         base,
         release,
-        expected_runs,
+        options.expected_runs,
         expected_release,
     ))
 }
 
 /// A build's runs (`<build>_<i>.csv` and its `.log`) in name order.
-fn read_runs(folder: &Path, build: &str) -> Result<Vec<BuildBenchmarkRun>, String> {
+fn read_runs(folder: &Path, build: &str, entry: bool) -> Result<Vec<BuildBenchmarkRun>, String> {
     let mut csvs = Vec::new();
     let entries = fs::read_dir(folder).map_err(|error| error.to_string())?;
     for entry in entries {
@@ -436,7 +478,8 @@ fn read_runs(folder: &Path, build: &str) -> Result<Vec<BuildBenchmarkRun>, Strin
     csvs.sort();
     csvs.iter()
         .map(|csv| {
-            let (sample_count, frame_time_ms) = stats::read_run_frame_times(csv)?;
+            let mut timing = entry.then(|| stats::EntryTiming::new(csv));
+            let (sample_count, frame_time_ms) = stats::read_run_frame_times(csv, timing.as_mut())?;
             let log = csv.with_extension("log");
             let (exception_count, exception_kinds) = exceptions::count(&log).map_err(|error| {
                 format!("{}: {}", file_name(&log), out::safe(&error.to_string()))
@@ -448,6 +491,7 @@ fn read_runs(folder: &Path, build: &str) -> Result<Vec<BuildBenchmarkRun>, Strin
                 format!("{}: {}", file_name(&log), out::safe(&error.to_string()))
             })?;
             Ok(BuildBenchmarkRun {
+                entry: timing,
                 sample_count,
                 frame_time_ms,
                 exception_count,
@@ -595,6 +639,7 @@ fn compare_builds(
 
     RunnerSection {
         title: render::display_name(&label),
+        label,
         change,
         baseline_comparison,
         release_comparison,
@@ -703,6 +748,13 @@ fn build_benchmark_runs_statistics(runs: &[BuildBenchmarkRun]) -> BuildBenchmark
         .map(|mib| mib as f32)
         .collect();
     BuildBenchmarkRunsStatistics {
+        entries: runs
+            .iter()
+            .filter_map(|run| {
+                let entry = run.entry.clone()?;
+                Some((entry, run.frame_time_ms[stats::CPU_WORST_ONE_PERCENT]))
+            })
+            .collect(),
         run_count: runs.len(),
         median_sample_count: stats::median_int(runs.iter().map(|run| run.sample_count)),
         frame_time_ms: std::array::from_fn(|m| {
@@ -726,6 +778,20 @@ fn build_benchmark_runs_statistics(runs: &[BuildBenchmarkRun]) -> BuildBenchmark
         scope_self_ms_per_run,
         load_time_ms: std::array::from_fn(|m| {
             MeasuredRuns::of(runs.iter().filter_map(|run| run.load_time_ms[m]).collect())
+        }),
+        variant_loads: std::array::from_fn(|k| {
+            summaries
+                .iter()
+                .filter_map(|summary| {
+                    Some(VariantLoadSums {
+                        load_count_sum: summary.load_count_by_kind[k]?,
+                        variant_load_count_sum: summary.variant_load_count_by_kind[k]?,
+                    })
+                })
+                .reduce(|sum, run| VariantLoadSums {
+                    load_count_sum: sum.load_count_sum + run.load_count_sum,
+                    variant_load_count_sum: sum.variant_load_count_sum + run.variant_load_count_sum,
+                })
         }),
     }
 }
@@ -803,6 +869,7 @@ mod tests {
     #[test]
     fn a_release_session_that_cannot_be_compared_withholds_its_verdicts_and_says_why() {
         let run = || BuildBenchmarkRun {
+            entry: None,
             sample_count: 1000,
             frame_time_ms: [10.0; 6],
             exception_count: 0,
@@ -871,6 +938,7 @@ mod tests {
     #[test]
     fn the_hiccup_and_memory_verdicts_each_need_two_runs_a_build_that_measured_the_value() {
         let run = |summary: Option<ExplorerPerfSummary>| BuildBenchmarkRun {
+            entry: None,
             sample_count: 1000,
             frame_time_ms: [10.0; 6],
             exception_count: 0,
@@ -962,6 +1030,7 @@ mod tests {
     #[test]
     fn a_fleet_leg_in_chrome_on_macos_gets_no_gpu_verdict() {
         let run = |cpu: f32, gpu: f32| BuildBenchmarkRun {
+            entry: None,
             sample_count: 1000,
             frame_time_ms: [cpu, cpu, cpu, gpu, gpu, gpu],
             load_time_ms: [None, None],
@@ -1003,6 +1072,37 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn the_variant_loads_sum_over_the_summaries_that_hold_both_counts() {
+        let run = |load_count_by_kind, variant_load_count_by_kind| BuildBenchmarkRun {
+            entry: None,
+            sample_count: 1000,
+            frame_time_ms: [10.0; 6],
+            load_time_ms: [None, None],
+            exception_count: 0,
+            exception_kinds: ExceptionKindCounts::default(),
+            perf_summary: Some(ExplorerPerfSummary {
+                load_count_by_kind,
+                variant_load_count_by_kind,
+                ..ExplorerPerfSummary::default()
+            }),
+        };
+        let statistics = build_benchmark_runs_statistics(&[
+            run([Some(100), Some(10), None], [Some(40), Some(0), None]),
+            run([Some(100), Some(10), Some(2)], [Some(60), None, Some(2)]),
+        ]);
+        let sums = |load_count_sum, variant_load_count_sum| {
+            Some(VariantLoadSums {
+                load_count_sum,
+                variant_load_count_sum,
+            })
+        };
+        assert_eq!(
+            statistics.variant_loads,
+            [sums(200, 100), sums(10, 0), sums(2, 2)]
+        );
     }
 
     #[test]

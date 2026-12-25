@@ -1,22 +1,12 @@
 //! Observe durable cursors independently of the workers that advance them.
-use crate::chain_index::{
-    logs::{LogSource, RpcSource},
-    rpc::Rpc,
-};
+use crate::chain_index::observation;
+use crate::land_authz;
+use crate::shared::casts::ApproxF64;
 use crate::shop::market::{MarketplaceState, chain_jobs, chain_walk::ChainNet, mirrors, trades};
-use crate::{
-    http,
-    jobs::{Jobs, PeriodicCfg},
-    land_authz,
-};
 use chrono::{NaiveDateTime, Utc};
-use futures::future::join_all;
 use sqlx::PgPool;
-use std::{
-    collections::{BTreeSet, HashMap},
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::Mutex, time::Instant};
 
 const SOURCE_OBSERVED: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
     "catalyst_index_source_observed",
@@ -40,6 +30,12 @@ const PUBLICATION_EXPECTED: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFami
     "catalyst_index_publication_expected",
     "Whether the cursor is expected to publish.",
     None,
+    &["source", "network"],
+);
+const HEAD_AGE_SECONDS: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
+    "catalyst_index_head_age_seconds",
+    "Age of the last verified head read by an indexer.",
+    Some(dcl_metrics::Unit::Seconds),
     &["source", "network"],
 );
 const LAG_BLOCKS: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
@@ -101,6 +97,7 @@ pub(super) const FAMILIES: &[dcl_metrics::Descriptor] = &[
     LAG_LIMIT_BLOCKS.descriptor,
     HELD_AT_STOP.descriptor,
     PUBLICATION_EXPECTED.descriptor,
+    HEAD_AGE_SECONDS.descriptor,
     LAG_BLOCKS.descriptor,
     LAST_BLOCK.descriptor,
     FOLDED_BLOCK.descriptor,
@@ -127,7 +124,8 @@ impl Target {
 
 struct CursorTarget {
     target: Target,
-    url: Option<String>,
+    endpoint: Option<Vec<u8>>,
+    max_age: Duration,
     stop_block: Option<u64>,
     chain_id: u64,
     lag_limit: u64,
@@ -146,22 +144,39 @@ struct Monitor {
     mirrors: Vec<MirrorTarget>,
 }
 
-pub(super) fn spawn(
-    jobs: &Jobs,
-    market: &Arc<MarketplaceState>,
-    land: &land_authz::Settings,
-    rentals: Option<bool>,
-) {
-    let monitor = Arc::new(Monitor::configured(market, land, rentals));
-    let (pool, http) = (market.pool.clone(), market.http.clone());
-    jobs.spawn_periodic(
-        "index-metrics",
-        PeriodicCfg::every(Duration::from_secs(60)),
-        move |_| {
-            let (monitor, pool, http) = (monitor.clone(), pool.clone(), http.clone());
-            async move { monitor.sample(&pool, &http).await }
-        },
-    );
+pub(super) struct Sampler {
+    monitor: Monitor,
+    pool: PgPool,
+    last_attempt: Mutex<Option<Instant>>,
+}
+
+impl Sampler {
+    pub(super) fn new(
+        market: &Arc<MarketplaceState>,
+        land: &land_authz::Settings,
+        rentals: Option<bool>,
+    ) -> Self {
+        Self {
+            monitor: Monitor::configured(market, land, rentals),
+            pool: market.pool.clone(),
+            last_attempt: Mutex::new(None),
+        }
+    }
+
+    pub(super) async fn refresh(&self) {
+        // Coalesce simultaneous requests, including the first scrape. Never
+        // advance the timestamp when a required progress read fails.
+        let mut last = self.last_attempt.lock().await;
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        match tokio::time::timeout(Duration::from_secs(2), self.monitor.sample(&self.pool)).await {
+            Ok(Ok(())) => (),
+            Ok(Err(error)) => tracing::warn!(%error, "index metrics read failed"),
+            Err(_) => tracing::warn!("index metrics read timed out"),
+        }
+        *last = Some(Instant::now());
+    }
 }
 
 impl Monitor {
@@ -174,14 +189,22 @@ impl Monitor {
         for net in ChainNet::ALL {
             for (index, url) in chain_jobs::expected_cursors(market, net, rentals) {
                 let settings = &market.settings.market.indexes;
+                let Ok(chain_id) = u64::try_from(index.chain_id()) else {
+                    tracing::warn!(
+                        source = index.indexer(),
+                        "index chain ID is negative; not reported"
+                    );
+                    continue;
+                };
                 cursors.push(CursorTarget {
                     target: Target {
                         source: index.indexer(),
                         network: net.db_name().into(),
                     },
-                    url,
+                    endpoint: url.as_deref().map(observation::endpoint),
+                    max_age: settings.interval.saturating_add(Duration::from_secs(180)),
                     stop_block: settings.stop_block(net),
-                    chain_id: index.chain_id() as u64,
+                    chain_id,
                     lag_limit: net.confirmations() + net.publish_lag(),
                 });
             }
@@ -192,7 +215,8 @@ impl Monitor {
                     source: "land_authz",
                     network: land.network.clone(),
                 },
-                url: land.rpc_url.clone(),
+                endpoint: land.rpc_url.as_deref().map(observation::endpoint),
+                max_age: land.interval.saturating_add(Duration::from_secs(180)),
                 stop_block: land.stop_block,
                 chain_id: if land.network == crate::chain_index::registries::NETWORK_SEPOLIA {
                     11_155_111
@@ -241,7 +265,7 @@ impl Monitor {
     }
 }
 
-// The schema bounds both reads by the number of source/network pairs.
+// Cursor and mirror rows are bounded by the number of source/network pairs.
 #[derive(sqlx::FromRow)]
 struct Cursor {
     source: String,
@@ -263,32 +287,17 @@ struct Mirror {
     pages: i64,
 }
 
-impl Monitor {
-    async fn sample(&self, pool: &PgPool, http: &http::Outbound) -> anyhow::Result<()> {
-        // Projections may share a network label while using separate RPCs or chain IDs.
-        let urls: BTreeSet<_> = self
-            .cursors
-            .iter()
-            .filter_map(|c| c.url.as_deref())
-            .collect();
-        let heads = join_all(urls.into_iter().map(|url| async move {
-            let source = RpcSource::new(Rpc::at(http, url));
-            let probe = async {
-                let chain = source.chain_id().await.ok()?.value;
-                Some((chain, source.head().await.ok()?.value))
-            };
-            (
-                url,
-                tokio::time::timeout(Duration::from_secs(10), probe)
-                    .await
-                    .ok()
-                    .flatten(),
-            )
-        }))
-        .await
-        .into_iter()
-        .collect::<HashMap<_, _>>();
+#[derive(sqlx::FromRow)]
+struct Head {
+    endpoint: Vec<u8>,
+    chain_id: i64,
+    height: i64,
+    observed_at: NaiveDateTime,
+}
 
+impl Monitor {
+    async fn sample(&self, pool: &PgPool) -> anyhow::Result<()> {
+        let started = Instant::now();
         let cursors = sqlx::query_as::<_, Cursor>(
             "SELECT indexer AS source, network, last_block, folded_block, folded_at, chain_id, full_history,
                     quarantined_at IS NOT NULL AS quarantined FROM shop.chain_cursor
@@ -304,23 +313,49 @@ impl Monitor {
              UNION ALL SELECT 'trades', 'offchain', upstream_url, completed_at, pages_fetched
                     FROM shop.trades_mirror WHERE id = 1"
         ).fetch_all(pool).await?;
+        // Optional during a rolling migration. Read progress first and leave
+        // room to publish it even if the head table is locked or unavailable.
+        let endpoints: Vec<_> = self
+            .cursors
+            .iter()
+            .filter_map(|c| c.endpoint.clone())
+            .collect();
+        let read_heads = sqlx::query_as::<_,Head>(
+            "SELECT endpoint, chain_id, height, observed_at FROM meta.index_head WHERE endpoint = ANY($1)"
+        ).bind(endpoints).fetch_all(pool);
+        let budget = Duration::from_millis(1900)
+            .saturating_sub(started.elapsed())
+            .min(Duration::from_millis(250));
+        let heads = match tokio::time::timeout(budget, read_heads).await {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "index head read failed, reporting unknown lag");
+                Vec::new()
+            }
+            Err(_) => {
+                tracing::warn!("index head read timed out, reporting unknown lag");
+                Vec::new()
+            }
+        };
         let now = Utc::now().naive_utc();
         for c in &self.cursors {
             let row = cursors
                 .iter()
                 .find(|r| r.source == c.target.source && r.network == c.target.network);
-            let probe = c.url.as_deref().and_then(|url| heads[url]);
-            let head = match probe {
-                Some((id, height)) if id == c.chain_id => Some(height),
-                Some((id, _)) => {
-                    tracing::debug!(network = %c.target.network, source = c.target.source, expected = c.chain_id, actual = id, "index RPC chain ID mismatch");
-                    None
-                }
-                None => {
-                    tracing::debug!(network = %c.target.network, source = c.target.source, "index RPC head unavailable");
-                    None
-                }
-            };
+            let observation = heads.iter().find(|h| {
+                Some(&h.endpoint) == c.endpoint.as_ref()
+                    && u64::try_from(h.chain_id).ok() == Some(c.chain_id)
+                    && h.observed_at <= now + chrono::Duration::minutes(1)
+            });
+            if c.endpoint.is_some() {
+                c.target.set(
+                    HEAD_AGE_SECONDS,
+                    age(now, observation.map(|h| h.observed_at)),
+                );
+            }
+            let head = observation
+                .filter(|h| (now - h.observed_at).to_std().unwrap_or_default() <= c.max_age)
+                .and_then(|h| u64::try_from(h.height).ok());
             if row.is_none() {
                 tracing::debug!(network = %c.target.network, source = c.target.source, "matching index cursor missing");
             }
@@ -334,13 +369,18 @@ impl Monitor {
         }
         SAMPLE_TIMESTAMP_SECONDS
             .handle([])
-            .set(now.and_utc().timestamp() as f64);
+            .set(gauge(now.and_utc().timestamp()));
         Ok(())
     }
 }
 
 fn age(now: NaiveDateTime, at: Option<NaiveDateTime>) -> f64 {
-    at.map_or(f64::NAN, |at| (now - at).num_seconds().max(0) as f64)
+    at.map_or(f64::NAN, |at| gauge((now - at).num_seconds().max(0)))
+}
+
+/// An integer as a gauge sample.
+fn gauge(n: impl Into<i128>) -> f64 {
+    n.into().approx_f64()
 }
 
 impl CursorTarget {
@@ -349,11 +389,12 @@ impl CursorTarget {
         let lag = head
             .zip(row)
             .filter(|(_, r)| {
-                self.target.source == "land_authz" || r.chain_id == Some(self.chain_id as i64)
+                self.target.source == "land_authz"
+                    || r.chain_id.and_then(|c| u64::try_from(c).ok()) == Some(self.chain_id)
             })
-            .map(|(h, r)| (h as i128 - i128::from(r.last_block)).max(0) as f64);
+            .map(|(h, r)| gauge((i128::from(h) - i128::from(r.last_block)).max(0)));
         t.set(SOURCE_OBSERVED, f64::from(lag.is_some()));
-        t.set(LAG_LIMIT_BLOCKS, self.lag_limit as f64);
+        t.set(LAG_LIMIT_BLOCKS, gauge(self.lag_limit));
         let held = self
             .stop_block
             .zip(row)
@@ -364,11 +405,10 @@ impl CursorTarget {
             f64::from(row.is_some_and(|r| r.full_history) && !held),
         );
         t.set(LAG_BLOCKS, lag.unwrap_or(f64::NAN));
-        t.set(LAST_BLOCK, row.map_or(f64::NAN, |r| r.last_block as f64));
+        t.set(LAST_BLOCK, row.map_or(f64::NAN, |r| gauge(r.last_block)));
         t.set(
             FOLDED_BLOCK,
-            row.and_then(|r| r.folded_block)
-                .map_or(f64::NAN, |b| b as f64),
+            row.and_then(|r| r.folded_block).map_or(f64::NAN, gauge),
         );
         t.set(FOLD_AGE_SECONDS, age(now, row.and_then(|r| r.folded_at)));
         t.set(
@@ -384,13 +424,20 @@ impl MirrorTarget {
         t.set(SOURCE_OBSERVED, f64::from(row.is_some()));
         t.set(MIRROR_AGE_LIMIT_SECONDS, self.max_age.as_secs_f64());
         t.set(MIRROR_AGE_SECONDS, age(now, row.and_then(|r| r.completed)));
-        t.set(MIRROR_PAGES, row.map_or(f64::NAN, |r| r.pages as f64));
+        t.set(MIRROR_PAGES, row.map_or(f64::NAN, |r| gauge(r.pages)));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        chain_index::{
+            logs::{LogSource, RpcSource},
+            rpc::Rpc,
+        },
+        http,
+    };
     use axum::{Json, Router, routing::post};
     use serde_json::{Value, json};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -406,6 +453,48 @@ mod tests {
             .find(|l| l.starts_with(&prefix) && labels.iter().all(|k| l.contains(k)))
             .unwrap_or_else(|| panic!("missing {name} for {source}/{network}"));
         line.split_whitespace().last().unwrap().parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn concurrent_scrapes_share_a_deadline_and_keep_the_last_good_sample() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let market = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            http::Outbound::for_tests(),
+            crate::shop::market::Settings::for_tests(),
+        ));
+        let sampler = Sampler::new(&market, &land_authz::Settings::for_tests(), None);
+        let recorder = crate::comms::metrics::prometheus_builder()
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        sampler.refresh().await;
+        let timestamp = || {
+            handle
+                .render()
+                .lines()
+                .find(|s| s.starts_with("catalyst_index_sample_timestamp_seconds "))
+                .unwrap()
+                .to_owned()
+        };
+        let good = timestamp();
+        let connection = pool.acquire().await.unwrap();
+        *sampler.last_attempt.lock().await = None;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(sampler.refresh(), sampler.refresh());
+        })
+        .await
+        .expect("two scrapes should wait for one two-second deadline");
+        assert_eq!(timestamp(), good);
+        drop(connection);
+        sampler.refresh().await;
+        assert_eq!(timestamp(), good);
+        *sampler.last_attempt.lock().await = None;
+        sampler.refresh().await;
+        assert_ne!(timestamp(), good);
     }
 
     #[tokio::test]
@@ -456,14 +545,34 @@ mod tests {
         land.stop_block = Some(35);
         let without_land_rpc = Monitor::configured(&market, &land, Some(false));
         land.stop_block = None;
-        land.rpc_url = Some(url);
+        land.rpc_url = Some(url.clone());
+        let recorder = observation::Recorder::new(&pool);
+        let source = RpcSource::new(Rpc::at(&http, &url)).recording(&recorder);
+        source.chain_id().await.unwrap();
+        source.head().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM meta.index_head WHERE endpoint=$1 AND chain_id=1)",
+            )
+            .bind(observation::endpoint(&url))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("verified head was not persisted");
+        server.abort();
+        let _ = server.await;
         let monitor = Monitor::configured(&market, &land, Some(true));
         let recorder = crate::comms::metrics::prometheus_builder()
             .unwrap()
             .build_recorder();
         let handle = recorder.handle();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-        without_land_rpc.sample(&pool, &http).await.unwrap();
+        without_land_rpc.sample(&pool).await.unwrap();
         let incomplete = handle.render();
         assert_eq!(
             gauge(
@@ -489,7 +598,7 @@ mod tests {
         );
         assert!(!incomplete.contains("source=\"rentals\""));
         assert!(!incomplete.contains("source=\"committee\""));
-        monitor.sample(&pool, &http).await.unwrap();
+        monitor.sample(&pool).await.unwrap();
         let text = handle.render();
         assert_eq!(gauge(&text, "lag_blocks", "nft", "ethereum"), 12.0);
         assert_eq!(gauge(&text, "quarantined", "nft", "ethereum"), 0.0);
@@ -505,19 +614,61 @@ mod tests {
         assert_eq!(gauge(&text, "source_observed", "sales", "matic"), 0.0);
         assert!(gauge(&text, "mirror_age_seconds", "items", "ethereum") >= 3600.0);
         assert_eq!(gauge(&text, "mirror_pages", "items", "ethereum"), 7.0);
+        // Mixed rollout: the cursor and mirror advance before the head table exists.
+        sqlx::query("ALTER TABLE meta.index_head RENAME TO pending_head")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.mirror_state SET pages_fetched=8")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=89 WHERE indexer='nft'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        monitor.sample(&pool).await.unwrap();
+        let degraded = handle.render();
+        assert_eq!(gauge(&degraded, "last_block", "nft", "ethereum"), 89.0);
+        assert_eq!(gauge(&degraded, "mirror_pages", "items", "ethereum"), 8.0);
+        assert_eq!(gauge(&degraded, "quarantined", "rentals", "ethereum"), 1.0);
+        assert!(gauge(&degraded, "lag_blocks", "nft", "ethereum").is_nan());
+        assert!(gauge(&degraded, "head_age_seconds", "nft", "ethereum").is_nan());
+        sqlx::query("ALTER TABLE meta.pending_head RENAME TO index_head")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=88 WHERE indexer='nft'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE meta.index_head IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), monitor.sample(&pool))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            gauge(&handle.render(), "last_block", "nft", "ethereum"),
+            88.0
+        );
+        blocker.rollback().await.unwrap();
         sqlx::query(
             "UPDATE shop.chain_cursor SET folded_at = timezone('UTC',now()) WHERE indexer = 'nft'",
         )
         .execute(&pool)
         .await
         .unwrap();
-        monitor.sample(&pool, &http).await.unwrap();
+        monitor.sample(&pool).await.unwrap();
         let healthy = handle.render();
         assert_eq!(gauge(&healthy, "source_observed", "nft", "ethereum"), 1.0);
         assert!(gauge(&healthy, "fold_age_seconds", "nft", "ethereum") < 60.0);
         sqlx::query("UPDATE land_authz.index_cursor SET estate_registry = 'other', last_block=99, folded_block=99, folded_at=timezone('UTC',now())")
             .execute(&pool).await.unwrap();
-        monitor.sample(&pool, &http).await.unwrap();
+        monitor.sample(&pool).await.unwrap();
         let wrong_land = handle.render();
         assert_eq!(
             gauge(
@@ -541,13 +692,34 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        monitor.sample(&pool, &http).await.unwrap();
+        monitor.sample(&pool).await.unwrap();
         assert_eq!(
             gauge(&handle.render(), "publication_expected", "nft", "ethereum"),
             0.0
         );
-        height.store(200, Ordering::Relaxed);
-        monitor.sample(&pool, &http).await.unwrap();
+        sqlx::query("UPDATE meta.index_head SET observed_at = observed_at - interval '1 hour'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        monitor.sample(&pool).await.unwrap();
+        let stale = handle.render();
+        assert!(gauge(&stale, "head_age_seconds", "nft", "ethereum") >= 3600.0);
+        assert!(gauge(&stale, "lag_blocks", "nft", "ethereum").is_nan());
+        assert_eq!(gauge(&stale, "source_observed", "nft", "ethereum"), 0.0);
+        observation::record(&pool, &url, 2, 500, Utc::now()).await;
+        observation::record(&pool, "other", 1, 500, Utc::now()).await;
+        monitor.sample(&pool).await.unwrap();
+        assert!(gauge(&handle.render(), "lag_blocks", "nft", "ethereum").is_nan());
+        observation::record(&pool, &url, 1, 200, Utc::now()).await;
+        observation::record(
+            &pool,
+            &url,
+            1,
+            300,
+            Utc::now() - chrono::Duration::minutes(1),
+        )
+        .await;
+        monitor.sample(&pool).await.unwrap();
         let stalled = handle.render();
         assert_eq!(gauge(&stalled, "last_block", "nft", "ethereum"), 88.0);
         assert_eq!(gauge(&stalled, "lag_blocks", "nft", "ethereum"), 112.0);
@@ -556,15 +728,13 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        monitor.sample(&pool, &http).await.unwrap();
+        monitor.sample(&pool).await.unwrap();
         assert!(gauge(&handle.render(), "lag_blocks", "nft", "ethereum").is_nan());
         sqlx::query("DELETE FROM shop.mirror_state")
             .execute(&pool)
             .await
             .unwrap();
-        server.abort();
-        let _ = server.await;
-        monitor.sample(&pool, &http).await.unwrap();
+        monitor.sample(&pool).await.unwrap();
         let missing = handle.render();
         assert_eq!(gauge(&missing, "source_observed", "items", "ethereum"), 0.0);
         assert!(gauge(&missing, "mirror_age_seconds", "items", "ethereum").is_nan());

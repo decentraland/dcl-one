@@ -24,9 +24,10 @@ use super::types::{
 use crate::identity::Address;
 use crate::notifications::errors::ApiError;
 
-/// Upstream's production `CDN_HOST`: the default base every asset path
-/// resolves against, so the URLs are upstream's.
-pub const DEFAULT_ASSET_BASE_URL: &str = "https://assets-cdn.decentraland.org";
+/// Upstream's production `CDN_HOST`: the base every asset path resolves
+/// against on a node that holds no badge art of its own, so the URLs are
+/// upstream's ([`crate::config::Config::badges_asset_base_url`]).
+pub const DEFAULT_ASSET_BASE_URL: &str = crate::config::Config::BADGES_UPSTREAM_ASSET_BASE_URL;
 /// The prefix earlier catalog rows (and the TS database import) wrote in
 /// front of the same relative paths; it resolves like a relative path.
 pub const LEGACY_ASSET_PREFIX: &str = "https://badges.decentraland.org/assets/";
@@ -227,7 +228,7 @@ impl BadgesStore {
         .await?)
     }
 
-    /// `BADGES_PUBLIC_ASSET_BASE_URL` without a trailing slash: the base
+    /// The resolved asset base without a trailing slash: the base
     /// [`ApplyOptions::notify`] takes.
     pub fn asset_base_url(&self) -> &str {
         &self.public_asset_base_url
@@ -273,7 +274,7 @@ impl BadgesStore {
                         tier_name: t["tier_name"].as_str().unwrap_or_default().to_string(),
                         description: t["description"].as_str().map(str::to_string),
                         assets: resolve_assets(&t["assets"], base),
-                        criteria_steps: t["steps"].as_i64().unwrap_or(0) as i32,
+                        criteria_steps: crate::casts::clamp_i32(t["steps"].as_i64().unwrap_or(0)),
                     })
                     .collect()
             } else {
@@ -454,8 +455,8 @@ impl BadgesStore {
         rows.sort_by(|((ia, a), _), ((ib, b), _)| b.cmp(a).then(ia.cmp(ib)));
         Ok(rows
             .into_iter()
-            .skip(offset.max(0) as usize)
-            .take(limit.max(0) as usize)
+            .skip(crate::casts::page(offset))
+            .take(crate::casts::page(limit))
             .map(|((index, _), tier)| {
                 let def = &catalog.defs[index];
                 let tier = tier.map(|i| &def.tiers[i]);

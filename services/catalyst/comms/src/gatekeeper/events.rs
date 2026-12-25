@@ -1,20 +1,77 @@
-//! The room events the gatekeeper hands to the crates above it: the LiveKit
-//! webhook verifies each SFU participant event, applies it to the live
-//! presence ([`crate::presence`]) itself and then passes it on to the
-//! [`RoomEventSink`] `serve` installs (`CommsState::with_room_event_sink`).
-//! `serve` installs a [`RoomEventFanout`] of worlds' `CoreState` (the worlds
-//! access log). A [`RoomEventStore`] (social's presence-badge recorder, when
-//! enabled) also receives the events the gatekeeper's own session ordering
-//! supersedes, so one webhook URL feeds all of them.
+//! The verified LiveKit webhook invalidates cached room occupancy. A
+//! [`RoomEventStore`] routes durable facts to the badge and credit receivers
+//! enabled at admission, including superseded sessions. After they accept,
+//! the [`RoomEventSink`] in `serve` observes non-superseded events for the
+//! Worlds access log. Neither path depends on a NATS subscription.
 
 use std::sync::Arc;
 
-/// A consumer of the SFU's participant events beside the gatekeeper (which
-/// holds them and feeds the live presence): the worlds access log (worlds'
-/// `CoreState`), so one LiveKit webhook URL feeds both. The world is already parsed.
+/// A best-effort observer of participant events, such as the Worlds access log.
+/// The world is already parsed.
 /// Called on the webhook's path: an implementation must not block.
 pub trait RoomEventSink: Send + Sync {
     fn observe_room_event(&self, event: &crate::protocol::bus::room_events::RoomEvent);
+}
+
+/// The fixed durable consumers selected by serve's independent write switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomEventReceiver {
+    Badges,
+    Credits,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomEventReceivers {
+    pub badges: bool,
+    pub credits: bool,
+}
+
+impl RoomEventReceivers {
+    pub const BADGES: Self = Self {
+        badges: true,
+        credits: false,
+    };
+    pub const CREDITS: Self = Self {
+        badges: false,
+        credits: true,
+    };
+    pub const ALL: Self = Self {
+        badges: true,
+        credits: true,
+    };
+
+    pub fn contains(self, receiver: RoomEventReceiver) -> bool {
+        match receiver {
+            RoomEventReceiver::Badges => self.badges,
+            RoomEventReceiver::Credits => self.credits,
+        }
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = RoomEventReceiver> {
+        [RoomEventReceiver::Badges, RoomEventReceiver::Credits]
+            .into_iter()
+            .filter(move |receiver| self.contains(*receiver))
+    }
+
+    pub(crate) fn bits(self) -> i16 {
+        i16::from(self.badges) | (i16::from(self.credits) << 1)
+    }
+
+    pub(crate) fn from_bits(bits: i16) -> Option<Self> {
+        (0..=3).contains(&bits).then_some(Self {
+            badges: bits & 1 != 0,
+            credits: bits & 2 != 0,
+        })
+    }
+}
+
+impl RoomEventReceiver {
+    pub(crate) fn bits(self) -> i16 {
+        match self {
+            Self::Badges => 1,
+            Self::Credits => 2,
+        }
+    }
 }
 
 /// A durable consumer of every verified participant event, including one the
@@ -22,9 +79,14 @@ pub trait RoomEventSink: Send + Sync {
 /// itself. An error fails the webhook, so LiveKit delivers the event again.
 #[async_trait::async_trait]
 pub trait RoomEventStore: Send + Sync {
+    /// Locally available consumers; admission snapshots this set durably.
+    fn receivers(&self) -> RoomEventReceivers;
+
+    /// Deliver only the named admitted receiver; never fan out to new receivers.
     async fn store_room_event(
         &self,
         event: &crate::protocol::bus::room_events::RoomEvent,
+        receiver: RoomEventReceiver,
     ) -> anyhow::Result<()>;
 }
 

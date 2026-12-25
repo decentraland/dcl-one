@@ -20,6 +20,7 @@ fn fixture(case: &str) -> PathBuf {
 
 fn options(case: &str) -> ReportOptions {
     ReportOptions {
+        entry: false,
         dir: fixture(case),
         title: "Benchmark".into(),
         pr: None,
@@ -480,6 +481,131 @@ fn no_folder_no_section_and_every_expected_label_missing() {
     );
 }
 
+#[test]
+fn every_machine_gets_one_verdict_line_and_a_missing_one_says_so() {
+    let mut options = options("ok");
+    options.expected_labels = vec!["intel-i3-chrome".into()];
+    let report = build(&options);
+    let lines: Vec<(&str, &str, &str)> = report
+        .machines
+        .iter()
+        .map(|m| (m.label.as_str(), m.name.as_str(), m.verdict.as_str()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (
+                "apple-m1-chrome",
+                "Apple M1 (Chrome)",
+                "🟢 CPU average 9% faster<br>🟢 CPU 1% worst 6% faster"
+            ),
+            (
+                "intel-i5-chrome",
+                "Intel Core i5 (Chrome)",
+                "🟢 CPU average 9% faster"
+            ),
+            ("intel-i3-chrome", "Intel Core i3 (Chrome)", "⚠️ no results"),
+        ]
+    );
+
+    let alone = report_of("missing-label");
+    assert_eq!(alone.machines.len(), 1);
+    assert_eq!(alone.machines[0].verdict, "⚠️ not compared");
+}
+
+#[test]
+fn the_command_writes_the_machine_lines_when_asked() {
+    let dir = scratch("report-machines");
+    let machines = dir.join("machines.tsv");
+    let output = command(&[
+        fixture("ok").to_str().unwrap(),
+        "--out",
+        dir.join("report.md").to_str().unwrap(),
+        "--machines",
+        machines.to_str().unwrap(),
+    ])
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(&machines).unwrap(),
+        "apple-m1-chrome\tApple M1 (Chrome)\t🟢 CPU average 9% faster<br>🟢 CPU 1% worst 6% faster\n\
+         intel-i5-chrome\tIntel Core i5 (Chrome)\t🟢 CPU average 9% faster\n"
+    );
+}
+
+#[test]
+fn entry_uses_interval_starts_and_keeps_the_full_report() {
+    let dir = scratch("report-entry");
+    std::fs::write(dir.join("runs_on.txt"), "intel-i5-chrome").unwrap();
+    // The first two rows straddle 2 s by one nanosecond. Frame 84 starts at 15 s.
+    let csv = concat!(
+        "\"Frame\",\"CPU Time\",\"GPU Time\"\r\n",
+        "80,1999.999999,2\r\n81,101.000001,2\r\n82,100,2\r\n83,12799,2\r\n",
+        "84,40000,2\r\n85,35000,2\r\n86,41000,2\r\n",
+    );
+    std::fs::write(dir.join("change_build_7.csv"), csv).unwrap();
+    std::fs::write(dir.join("change_build_7.log"), "").unwrap();
+    let out = dir.join("report.md");
+    let run = |entry: bool| {
+        let mut cmd = command(&[dir.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+        if entry {
+            cmd.arg("--entry");
+        }
+        assert!(cmd.status().unwrap().success());
+        std::fs::read_to_string(&out).unwrap()
+    };
+    let ordinary = run(false);
+    let detailed = run(true);
+    assert!(!ordinary.contains("Entry intervals"));
+    assert!(detailed.starts_with(&ordinary));
+    assert!(detailed.contains("Over 100 ms (first 2 s / total) | Full 1% worst | 15–90 s 1% worst"));
+    assert!(detailed
+        .contains("| Change 7 | 86 | 90000.000 | 41000.000 | 2 / 6 | 41000.00 | 40000.00 |"));
+}
+
+#[test]
+fn entry_omits_excluded_runs_and_marks_an_empty_late_window() {
+    let mut options = options("outlier");
+    options.entry = true;
+    let report = build(&options);
+    has_line(
+        &report,
+        "| Change 1 | 5 | 132.000 | 43.000 | 0 / 0 | 43.00 | — |",
+    );
+    assert!(!report.markdown.contains("| Change 2 |"));
+    assert!(report.markdown.contains("| Change 3 |"));
+    assert!(report.markdown.contains("| Baseline 1 |"));
+}
+
+#[test]
+fn entry_keeps_the_first_tied_peak_and_does_not_echo_untrusted_fields() {
+    let dir = scratch("report-entry-ties");
+    std::fs::write(dir.join("runs_on.txt"), "local-chrome").unwrap();
+    for (run, rows) in [
+        ("change_build_1", "300,100,1\n301,1900,1\n302,1900,1\n"),
+        ("release_build_untrusted", "<tag>,20,1\n"),
+    ] {
+        std::fs::write(
+            dir.join(format!("{run}.csv")),
+            format!("frame,cpu,gpu\n{rows}"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(format!("{run}.log")), "").unwrap();
+    }
+    let mut options = options("ok");
+    options.dir = dir;
+    options.entry = true;
+    let report = build(&options);
+    has_line(
+        &report,
+        "| Change 1 | 301 | 100.000 | 1900.000 | 1 / 2 | 1900.00 | — |",
+    );
+    has_line(&report, "| Release ? | — | — | — | — | 20.00 | — |");
+    assert!(!report.markdown.contains("<tag>"));
+    assert!(!report.markdown.contains("untrusted"));
+}
+
 fn command(arguments: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_benchmark"));
     command.arg("report").args(arguments);
@@ -492,6 +618,7 @@ fn command(arguments: &[&str]) -> Command {
         "RUN_URL",
         "EXPECTED_RUNS",
         "EXPECTED_LABELS",
+        "REPORT_MACHINES",
     ] {
         command.env_remove(variable);
     }

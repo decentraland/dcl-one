@@ -2,9 +2,10 @@
 // Plain fetch; the pure helpers below derive card fields from a DiscoverPlace and
 // are kept side-effect free so they're unit-testable.
 
-import { serviceUrl } from '@hud-host'
+import { gatewaySignedPath, serviceUrl } from '@hud-host'
 import { inShell, shellRequest } from '../../lib/shell'
 import type { StoredLogin } from '../auth/sso'
+import { populationState, withKnownCounts } from './population'
 
 const API_BASE = `${serviceUrl('places')}/api`
 
@@ -27,8 +28,6 @@ export interface FetchPlacesArgs {
   order_by?: PlacesOrderBy
   order?: PlacesOrder
   search?: string
-  /** Only points of interest (featured). */
-  only_pois?: boolean
   categories?: string[]
   /** Filter to a creator address (My Places). */
   owner?: string
@@ -42,10 +41,7 @@ function buildParams(args: FetchPlacesArgs, withCategories: boolean): URLSearchP
   params.set('order', args.order ?? 'desc')
   if (args.search) params.set('search', args.search)
   if (args.owner) params.set('owner', args.owner) // creator filter — applies to places and worlds alike
-  if (withCategories) {
-    if (args.only_pois) params.set('only_pois', 'true')
-    for (const c of args.categories ?? []) params.append('categories', c)
-  }
+  if (withCategories) for (const c of args.categories ?? []) params.append('categories', c)
   return params
 }
 
@@ -57,13 +53,14 @@ async function getPlaces(path: string, params: URLSearchParams, login?: StoredLo
     const sign = inShell
       ? (address: string, message: string) => shellRequest<string>('sign', { signer: address, message })
       : localSigner(login.identity)
-    headers = await signFetch(login.identity, 'GET', url, sign, {})
+    headers = await signFetch(login.identity, 'GET', url, sign, {}, gatewaySignedPath(url) ?? undefined)
   }
   const res = await fetch(url, { headers })
   if (!res.ok) throw new Error(`places API ${path} failed: ${res.status}`)
   const json = (await res.json()) as Partial<PlacesResponse>
   if (json.ok !== true || !Array.isArray(json.data)) throw new Error(`places API ${path} returned not-ok`)
-  return { ok: true, total: json.total ?? json.data.length, data: json.data }
+  // an unavailable population leaves each row's live count unknown, never 0
+  return { ok: true, total: json.total ?? json.data.length, data: withKnownCounts(json.data, populationState(res.headers)) }
 }
 
 // ---- request cache ----
@@ -102,14 +99,18 @@ export function fetchWorlds(args: FetchPlacesArgs = {}): Promise<PlacesResponse>
 }
 
 // ---- destinations ----
-// The feed decentraland.org/places and the desktop client read: places AND worlds in one list,
-// ordered `highlighted DESC, user_count DESC`, with live presence when with_realms_detail is set.
-// It ignores every order_by but most_active, and only matches searches of 3+ characters.
+// The feed decentraland.org/places and the desktop client read: places AND worlds in one list, with
+// live presence when with_realms_detail is set. It orders by `most_active` (headcount) or `like_score`
+// (the desktop client's Trending), and only matches searches of 3+ characters.
+
+export type DestinationsOrderBy = 'most_active' | 'like_score'
 
 export interface FetchDestinationsArgs {
   limit?: number
   offset?: number
-  order_by?: 'most_active'
+  order_by?: DestinationsOrderBy
+  /** Scenes built with SDK 7 only: the desktop client's Compatible Only. */
+  only_sdk7?: boolean
   search?: string
   categories?: string[]
   owner?: string
@@ -126,6 +127,7 @@ export function fetchDestinations(args: FetchDestinationsArgs = {}, login?: Stor
   if (q && q.length >= 3) params.set('search', q)
   if (args.owner) params.set('owner', args.owner)
   if (args.only_highlighted) params.set('only_highlighted', 'true')
+  if (args.only_sdk7) params.set('only_sdk7', 'true')
   if (args.only_favorites) {
     if (!login || login.guest) return Promise.reject(new Error('Sign in to see your favourites.'))
     params.set('only_favorites', 'true')
@@ -137,7 +139,8 @@ export function fetchDestinations(args: FetchDestinationsArgs = {}, login?: Stor
   return args.only_favorites ? getPlaces('/destinations', params, login) : cachedGet('/destinations', params)
 }
 
-export const BROWSE_ARGS = { limit: 48, offset: 0, order_by: 'most_active' as const }
+/** The Places page's first read: Trending, Compatible Only. */
+export const BROWSE_ARGS = { limit: 48, offset: 0, order_by: 'like_score' as const, only_sdk7: true }
 
 /** Warm the default Places view during login so the picker paints from cache (the cache dedupes). */
 export function prefetchPlaces(): void {
@@ -150,17 +153,17 @@ export function placeCoords(p: DiscoverPlace): string {
   return p.world ? (p.world_name ?? '') : (p.base_position ?? p.positions?.[0] ?? '')
 }
 
-export function placeRating(p: DiscoverPlace): number {
-  const likes = p.likes
-  const dislikes = p.dislikes
-  if (likes == null || dislikes == null) return 0
-  const total = likes + dislikes
-  if (total === 0) return 0
-  return Math.round((likes / total) * 100)
+/** The catalogue's `like_rate`, as a percentage. Only voters with enough activity weigh in it, so it is
+ *  not `likes / (likes + dislikes)`: the Sites cards and Place Detail show this same share. */
+export function placeRating({ like_rate }: DiscoverPlace): number | undefined {
+  if (like_rate == null || (typeof like_rate === 'string' && !like_rate.trim())) return undefined
+  const rate = Number(like_rate)
+  return Number.isFinite(rate) && rate >= 0 && rate <= 1 ? Math.round(rate * 100) : undefined
 }
 
-export function placePlayers(p: DiscoverPlace): number {
-  return p.user_count ?? 0
+/** The live count of a place; `null` when the server could not count. */
+export function placePlayers(p: DiscoverPlace): number | null {
+  return p.user_count ?? null
 }
 
 export function placeCreator(p: DiscoverPlace): string {
@@ -188,14 +191,17 @@ function isJunkContactName(name?: string | null): boolean {
   return !trimmed || trimmed === 'sdk'
 }
 
-/** Test deploys, auto roads, "Empty" scenes and placeholder covers — hidden like decentraland.org/places does. */
+/** Test deploys, auto roads, "Empty" scenes and placeholder covers — hidden like decentraland.org/places does. A
+ *  World's empty-looking entry is hidden only on a known count: an unknown one (`null`) keeps the World listed,
+ *  because it may have players. */
 export function isHiddenPlace(p: DiscoverPlace): boolean {
+  const players = placePlayers(p)
   const title = (p.title ?? '').trim().toLowerCase()
   if (title.includes('interactive-text') || title === 'empty') return true
   if (!p.world && (p.title?.startsWith('Road at ') ?? false) && (p.categories?.length ?? 0) === 0) return true
-  if (isPlaceholderImage(p.image) && !(p.world && placePlayers(p) > 0)) return true
+  if (isPlaceholderImage(p.image) && !(p.world && (players === null || players > 0))) return true
   if (p.owner || !isJunkContactName(p.contact_name)) return false
-  return p.world ? placePlayers(p) === 0 : true
+  return p.world ? players === 0 : true
 }
 
 export type PlaceTeleport =

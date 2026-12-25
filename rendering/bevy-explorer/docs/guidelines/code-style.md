@@ -22,7 +22,7 @@ takes `#![expect(dead_code, reason = …)]` with the reason that
   `Without<Playing>` split the work across two queries and make the state visible in the
   inspector; `if thing.playing` hides it.
 - One-shot facts are events. State is components. Bevy `States` are reserved for the handful
-  of platform toggles (microphone, transmitter, parcel grass).
+  of platform toggles (microphone, transmitter).
 - Scene data arrives as proto `Pb*` types and becomes an engine component through `TryFrom`.
   Keep the two apart: the proto type is the wire shape, the component is what systems read.
   Never redeclare a type whose shape already exists in the protocol or SDK crates; import it.
@@ -108,6 +108,12 @@ takes `#![expect(dead_code, reason = …)]` with the reason that
   never `.lock().unwrap()`: a panic while another thread held the lock then does not spread to
   every later caller. The guard comes back as the panicking thread left the data. Crates that do
   not depend on `common` recover with `unwrap_or_else(PoisonError::into_inner)`.
+  `tooling/bevy-lock-unwrap-check.py` rejects a line a change adds that takes one with `unwrap`
+  or `expect` outside test code; a `read()` or `write()` that is not a lock carries
+  `// not a std lock`.
+- An HTTP client starts from `platform::http_client_builder`. Clippy rejects
+  `reqwest::Client::new`, `Client::builder` and their blocking forms elsewhere (`clippy.toml`);
+  tests and dev-only tools allow the lint.
 - `anyhow` at boundaries (ops, loaders, fetches). A named error enum where a caller branches
   on the kind.
 - When one variant of a `match` is filtered by a flag, the guard goes inside that arm, not in

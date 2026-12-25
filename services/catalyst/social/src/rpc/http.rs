@@ -226,6 +226,7 @@ pub fn router(state: Shared) -> Router {
             "/v1/users/{address}/friendship-status",
             get(get_friendship_status),
         )
+        .route("/v1/users/{address}/friend-count", get(get_friend_count))
         .route("/v2/friendship-requests", get(get_friendship_requests))
         .route("/v1/friendship-requests", post(create_friendship_request))
         .route(
@@ -432,10 +433,9 @@ fn input_keys(bytes: &[u8]) -> Vec<String> {
             let mut keys = Vec::new();
             while let Some(key) = map.next_key::<String>()? {
                 map.next_value::<serde::de::IgnoredAny>()?;
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
+                keys.push(key);
             }
+            let mut keys = crate::communities::profiles::first_seen(keys.into_iter());
             let index = |key: &str| {
                 key.parse::<u32>()
                     .ok()
@@ -760,6 +760,22 @@ async fn get_friendship_status(
         .await
         .map_err(failed)?;
     data(StatusCode::OK, json!({ "status": status as i32 }))
+}
+
+/// How many friends `address` has, for any signed-in player: the total that player's own
+/// `/v2/friends` reports. A local route with no upstream counterpart, so it is absent from
+/// [`SOURCE_HTTP_ROUTES`]; it tells the number and never who the friends are.
+async fn get_friend_count(
+    AxumState(state): AxumState<Shared>,
+    headers: HeaderMap,
+    original: OriginalUri,
+    Path(address): Path<String>,
+) -> Answer {
+    let local = format!("/v1/users/{address}/friend-count");
+    signer(&state, &headers, &original, "get", local).await?;
+    let other = path_address(&address)?;
+    let total = state.ctx.db().count_friends(&other).await.map_err(failed)?;
+    data(StatusCode::OK, json!({ "total": total }))
 }
 
 async fn get_friendship_requests(
@@ -1137,7 +1153,10 @@ async fn get_incoming_private_voice_chat(
     let chat = state
         .ctx
         .db()
-        .incoming_private_voice_chat(&me)
+        .incoming_private_voice_chat(
+            &me,
+            state.ctx.voice_settings().private_voice_chat_expiration_ms,
+        )
         .await
         .map_err(failed)?
         .ok_or_else(|| CommError::not_found(ops::incoming_not_found(&me)))?;
@@ -1377,6 +1396,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_large_body_keeps_its_first_unknown_field() {
+        let fields: Vec<String> = (0..100_000).map(|n| format!("\"f{n}\":1")).collect();
+        let body = format!("{{\"address\":\"0x\",{},\"f0\":2}}", fields.join(","));
+        let keys = input_keys(body.as_bytes());
+        assert_eq!(keys.len(), 100_001);
+        assert_eq!(keys[..3], ["address", "f0", "f1"]);
+    }
+
+    #[test]
     fn metrics_handler_catalog_matches_actual_pinned_source_router() {
         let fixture: Value = serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"), "/services/catalyst/tests/fixtures/conformance/social/application-metrics-source-cases.json"))).unwrap();
         let actual = SOURCE_HTTP_ROUTES
@@ -1591,5 +1619,7 @@ mod tests {
         ] {
             assert!(doc["paths"][path][method].is_object(), "{method} {path}");
         }
+        // The local route beside them.
+        assert!(doc["paths"]["/v1/users/{address}/friend-count"]["get"].is_object());
     }
 }

@@ -7,7 +7,7 @@ import type { DeployOptions, DeployServer } from '/shared/types/deploy';
 import type { SceneExportResult, SceneSource } from '/shared/types/scene-export';
 import type { EmptySceneDeploy, EmptySceneDraft } from '/shared/types/land-unpublish';
 
-import type { PreviewOptions, ReleaseNotes } from './settings';
+import type { PreviewStartOptions, ReleaseNotes } from './settings';
 import type { Config, EditorConfig } from './config';
 import type { Env } from './env';
 import type { OxcParseResult } from './oxc';
@@ -26,6 +26,7 @@ import type {
   OptimizeResult,
   OptimizeScanResult,
   OptimizeToolsInfo,
+  TextureResizeRequest,
 } from './optimizer';
 import type { RecordingResult, RecordingStartResult, RecordingToolsStatus } from './recording';
 
@@ -96,7 +97,18 @@ export type BevyRealmSupervisionEvent =
 // project arrive; filter by `path`. Shared for the same reason as the events above.
 export const PROJECT_ASSETS_CHANGED_EVENT = 'project.assetsChanged';
 
-export type ProjectAssetsChangedEvent = { path: string };
+export type ProjectAssetsChangedEvent = {
+  path: string;
+  /** The changed catalog files since the last event, relative to `path` and `/`-separated. */
+  files?: string[];
+};
+
+// The editor's own scene save reached the disk in a watched project: the composite or
+// scene.json was written. The title bar's save status turns to "saved" on it. Events for
+// every watched project arrive; filter by `path`.
+export const PROJECT_SCENE_SAVED_EVENT = 'project.sceneSaved';
+
+export type ProjectSceneSavedEvent = { path: string };
 
 // Scene-graph mutation ops (AI assistant, Phase 2) run in the inspector iframe via its
 // SceneRpc. Main pushes an op request over this channel; the renderer routes it to the
@@ -194,6 +206,7 @@ export interface MobileDebugBroadcastResult {
 
 export interface Ipc {
   'electron.getEnvOverride': () => Env | null;
+  'electron.isEnvFromArgument': () => boolean;
   'electron.getUserDataPath': () => string;
   'electron.getDefaultScenesPath': () => string;
   'electron.getAppVersion': () => Promise<string>;
@@ -227,6 +240,7 @@ export interface Ipc {
     verifier: string,
   ) => Promise<{ status: number; body: string }>;
   'electron.openExternal': (url: string) => Promise<void>;
+  'electron.relaunch': () => void;
   'electron.openDeepLink': (url: string) => Promise<boolean>;
   'electron.logDeployment': (entry: DeploymentLogEntry) => Promise<void>;
   'electron.logRendererError': (entry: RendererErrorLogEntry) => Promise<void>;
@@ -239,6 +253,7 @@ export interface Ipc {
   'optimizer.revert': (path: string) => Promise<{ restored: number }>;
   'optimizer.tools': () => Promise<OptimizeToolsInfo>;
   'optimizer.installTools': (path: string) => Promise<OptimizeToolsInfo>;
+  'optimizer.resizeTextures': (textures: TextureResizeRequest[]) => Promise<Uint8Array[]>;
   'recording.start': (
     projectPath: string,
     projectTitle: string,
@@ -288,7 +303,7 @@ export interface Ipc {
   'code.removeEditor': (path: string) => Promise<EditorConfig[]>;
 
   'cli.init': (path: string, repo: string) => Promise<void>;
-  'cli.start': (path: string, opts: PreviewOptions, mobile?: boolean) => Promise<string>;
+  'cli.start': (path: string, opts: PreviewStartOptions, mobile?: boolean) => Promise<string>;
   'cli.deploy': (opts: DeployOptions) => Promise<DeployServer>;
   'cli.killPreview': (path: string) => Promise<void>;
   'cli.getMobilePreview': (path: string) => Promise<{ url: string; qr: string } | null>;
@@ -298,6 +313,7 @@ export interface Ipc {
   'analytics.getProjectId': (path: string) => Promise<string>;
   'feedback.send': (report: FeedbackReport) => Promise<FeedbackDelivery>;
   'npm.install': (path: string, packages?: string[]) => Promise<void>;
+  'npm.updateUnguardedProtocol': (path: string) => Promise<boolean>;
   'npm.getOutdatedDeps': (path: string, packages?: string[]) => Promise<Outdated>;
   'npm.getContextFiles': (path: string) => Promise<void>;
   'skills.getProjectStatus': (path: string) => Promise<SkillsUpdateStatus>;
@@ -317,6 +333,9 @@ export interface Ipc {
   'ai.revertTurn': (count: number) => Promise<AiRevertResult>;
   // Connection details for agents outside the Hub; null while `exposeMcpServer` is off.
   'ai.getMcpServerInfo': () => Promise<{ url: string; token: string } | null>;
+  // Open a file of the open scene that a reply linked: a page in the browser, any other file in
+  // the code editor. Rejects for a path outside the scene.
+  'ai.openProjectFile': (link: string) => Promise<void>;
   // The editor window's open scene: points the MCP server at it and, while `exposeMcpServer` is
   // on, writes its connection into the scene (`.mcp.json`) for Claude Code. sceneClosed detaches
   // the server and removes that file.
@@ -398,7 +417,15 @@ export type DeploymentLogEntry =
       target: 'world' | 'land';
       baseParcel: string;
     }
-  | { outcome: 'failed'; error: string };
+  | { outcome: 'failed'; error: string }
+  | {
+      outcome: 'status';
+      rootCID: string;
+      /** The asset-bundle registry the status is read from. */
+      registry: string;
+      /** `polling` when the status starts being read from `registry`, then the final result. */
+      result: string;
+    };
 
 /** An error a screen crashed on, written to main.log so a user's log shows it. */
 export type RendererErrorLogEntry = {

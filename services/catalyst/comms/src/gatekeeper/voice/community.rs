@@ -121,7 +121,17 @@ pub async fn community_voice_credentials_for(
         .into_result()?;
     let speaker_rights = claimed_role_grants_speaker_rights(&claimed_role);
     let is_speaker = is_create && speaker_rights;
-    let room_name = crate::rooms::community_voice_chat_room_name(&community_id);
+    let (tx, room_name) = match state
+        .voice_db
+        .prepare_community_join(community_id, &claimed_wallet, speaker_rights)
+        .await
+    {
+        Ok(admission) => admission,
+        Err(CommunityJoinError::CommunityNotFound) => {
+            return Err(ApiError::not_found("Community not found"));
+        }
+        Err(CommunityJoinError::Db(e)) => return Err(e.into()),
+    };
     let metadata = community_join_metadata(&claimed_role, is_speaker, body.profile_data.as_ref());
     let mut grants = join_grants(&room_name);
     grants.can_publish = is_speaker;
@@ -132,17 +142,7 @@ pub async fn community_voice_credentials_for(
         grants,
         Some(Value::Object(metadata).to_string()),
     )?;
-    match state
-        .voice_db
-        .join_user_to_community_room(community_id, &claimed_wallet, speaker_rights)
-        .await
-    {
-        Ok(()) => {}
-        Err(CommunityJoinError::CommunityNotFound) => {
-            return Err(ApiError::not_found("Community not found"));
-        }
-        Err(CommunityJoinError::Db(e)) => return Err(e.into()),
-    }
+    tx.commit().await?;
     Ok(connection_url)
 }
 
@@ -167,14 +167,18 @@ pub(super) async fn community_status(
 ) -> Result<(bool, i64, i64), ApiError> {
     let users = state.voice_db.community_users_in_room(community_id).await?;
     let now = now_ms();
-    let active_participants = users
-        .iter()
-        .filter(|u| state.voice_db.is_active_community_user(u, now))
-        .count() as i64;
-    let active_moderators = users
-        .iter()
-        .filter(|u| u.is_moderator && state.voice_db.is_active_community_user(u, now))
-        .count() as i64;
+    let active_participants = crate::casts::len_i64(
+        users
+            .iter()
+            .filter(|u| state.voice_db.is_active_community_user(u, now))
+            .count(),
+    );
+    let active_moderators = crate::casts::len_i64(
+        users
+            .iter()
+            .filter(|u| u.is_moderator && state.voice_db.is_active_community_user(u, now))
+            .count(),
+    );
     Ok((
         active_moderators > 0,
         active_participants,
@@ -358,7 +362,7 @@ pub async fn community_request_to_speak(
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
     merge_metadata(
         &state,
-        &crate::rooms::community_voice_chat_room_name(&community_id),
+        &state.voice_db.community_room(community_id).await?,
         &target,
         patch(&[("isRequestingToSpeak", serde_json::json!(true))]),
     )
@@ -376,7 +380,7 @@ pub async fn community_reject_speak_request(
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
     merge_metadata(
         &state,
-        &crate::rooms::community_voice_chat_room_name(&community_id),
+        &state.voice_db.community_room(community_id).await?,
         &target,
         patch(&[("isRequestingToSpeak", serde_json::json!(false))]),
     )
@@ -388,15 +392,14 @@ pub async fn community_reject_speak_request(
 
 pub(in crate::gatekeeper) async fn set_speaker(
     state: &CommsState,
-    community_id: CommunityId,
+    room: &str,
     target: &str,
     speaker: bool,
 ) -> Result<(), ApiError> {
-    let room = crate::rooms::community_voice_chat_room_name(&community_id);
     let service = state.room_service();
     let result = service
         .merge_participant_metadata_with_permission(
-            &room,
+            room,
             target,
             patch(&[
                 ("isRequestingToSpeak", serde_json::json!(false)),
@@ -413,7 +416,7 @@ pub(in crate::gatekeeper) async fn set_speaker(
             // demotion may fall back; a failed promotion never grants publishing.
             service
                 .update_participant(
-                    &room,
+                    room,
                     target,
                     None,
                     Some(serde_json::json!({
@@ -443,7 +446,13 @@ pub async fn community_promote_speaker(
 ) -> Result<Json<Value>, ApiError> {
     require_livekit(&state)?;
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
-    set_speaker(&state, community_id, &target, true).await?;
+    set_speaker(
+        &state,
+        &state.voice_db.community_room(community_id).await?,
+        &target,
+        true,
+    )
+    .await?;
     Ok(Json(
         serde_json::json!({ "message": "User promoted to speaker successfully" }),
     ))
@@ -455,7 +464,13 @@ pub async fn community_demote_speaker(
 ) -> Result<Json<Value>, ApiError> {
     require_livekit(&state)?;
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
-    set_speaker(&state, community_id, &target, false).await?;
+    set_speaker(
+        &state,
+        &state.voice_db.community_room(community_id).await?,
+        &target,
+        false,
+    )
+    .await?;
     Ok(Json(
         serde_json::json!({ "message": "User demoted to listener successfully" }),
     ))
@@ -481,23 +496,22 @@ pub async fn kick_from_community_room(
     community_id: CommunityId,
     target: &str,
 ) -> Result<(), ApiError> {
-    let room_name = crate::rooms::community_voice_chat_room_name(&community_id);
-    let room_service = state.room_service();
-    let (removed, deleted) = tokio::join!(
-        room_service.remove_participant(&room_name, target),
-        state.voice_db.remove_community_user(community_id, target)
-    );
-    if let Err(e) = removed {
-        tracing::warn!(error = %e, room = %room_name, addr = %target, "failed to remove community voice participant");
-        if let Err(db) = deleted {
-            tracing::warn!(error = %db, room = %room_name, addr = %target, "failed to delete community voice presence row");
-        }
-        return Err(ApiError::internal(format!(
-            "livekit remove participant: {e}"
-        )));
-    }
-    deleted?;
-    Ok(())
+    let room = state
+        .voice_db
+        .remove_community_user(community_id, target)
+        .await?;
+    kick_room(state, &room, target).await
+}
+
+pub(super) async fn kick_room(
+    state: &CommsState,
+    room: &str,
+    target: &str,
+) -> Result<(), ApiError> {
+    state.room_service().remove_participant(room,target).await.map_err(|e|{
+        tracing::warn!(error = %e, room, addr = %target, "failed to remove community voice participant");
+        ApiError::internal(format!("livekit remove participant: {e}"))
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -514,7 +528,7 @@ pub async fn community_mute_speaker(
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
     merge_metadata(
         &state,
-        &crate::rooms::community_voice_chat_room_name(&community_id),
+        &state.voice_db.community_room(community_id).await?,
         &target,
         patch(&[("muted", serde_json::json!(body.muted))]),
     )

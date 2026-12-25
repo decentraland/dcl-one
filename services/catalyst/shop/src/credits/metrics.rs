@@ -1,9 +1,8 @@
 // from: credits-server@d9c6a261:src/metrics.ts (metricDeclarations: credits_squid_head_known, credits_squid_head_lag_seconds), src/logic/usd-reconciler.ts (settled, recovered), src/controllers/handlers/stripe-webhook.ts (the credited, mismatch and reversal paths)
 //! The credits program's Prometheus families. `catalyst serve` records every
-//! one: the Stripe webhook, the authorize and admin routes and the credits
-//! jobs (`credits-usage-index`, `credits-settlement`,
-//! `credits-purchase-receipts`, the outbox tick) all run there, and serve
-//! registers [`FAMILIES`] on its registry (`serve_lifecycle::registry`);
+//! family through the Stripe webhook, authorize and admin routes, usage
+//! index, settlement and maintenance jobs, and the dispatcher's receipt
+//! handler. It registers [`FAMILIES`] on its registry (`serve_lifecycle::registry`).
 //! `catalyst index` records none.
 //!
 //! - A counter moves only after the transaction that made its fact true
@@ -46,6 +45,28 @@ use tokio_util::sync::CancellationToken;
 
 use super::errors::ApiError;
 use super::store::Credits;
+
+const RECEIVED_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
+    "credits_wallet_flags_received_total",
+    "Wallet flag messages received by the leased listener before validation or retries.",
+    None,
+    &[],
+);
+
+pub(super) fn received_wallet_flag() {
+    RECEIVED_WALLET_FLAGS.handle([]).increment(1);
+}
+
+const STRAY_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
+    "credits_wallet_flags_ignored_total",
+    "Wallet flag notifications ignored by this serving replica in API-only mode.",
+    None,
+    &[],
+);
+
+pub(super) fn stray_wallet_flag() {
+    STRAY_WALLET_FLAGS.handle([]).increment(1);
+}
 
 const PURCHASES: CounterFamily<1> = CounterFamily::new(
     "credits_purchases_total",
@@ -115,7 +136,7 @@ const USAGES_UNPAID: GaugeFamily<0> = GaugeFamily::new(
 );
 const REVOCATIONS: CounterFamily<1> = CounterFamily::new(
     "credits_revocations_total",
-    "revokeCredits outcomes for consumed credits, by status.",
+    "revokeCredits outcomes for consumed credits, by status; expired counts credits that expired before a send.",
     None,
     &["status"],
 );
@@ -127,6 +148,8 @@ const REVOCATIONS_PENDING: GaugeFamily<0> = GaugeFamily::new(
 );
 
 pub const FAMILIES: &[Descriptor] = &[
+    RECEIVED_WALLET_FLAGS.descriptor,
+    STRAY_WALLET_FLAGS.descriptor,
     PURCHASES.descriptor,
     PURCHASE_USD_CENTS.descriptor,
     PURCHASE_REVERSALS.descriptor,
@@ -204,6 +227,7 @@ fn flag(value: bool) -> &'static str {
 /// What one webhook transaction made true, recorded once it commits.
 #[derive(Debug, Default)]
 pub struct Facts {
+    pub(super) alert_queued: bool,
     purchase: Option<PurchaseOutcome>,
     granted_cents: i64,
     reversals: Vec<(ReversalKind, bool)>,
@@ -261,29 +285,38 @@ pub fn pledges(transition: Pledge, count: u64) {
 
 /// A CreditUsed log settled into a ledger debit. Call it after the commit.
 pub fn settlement(kind: &str, recovered: bool) {
-    let kind = if kind == "purchase" {
-        "purchase"
-    } else {
-        "remainder"
+    let kind = match kind {
+        "purchase" => "purchase",
+        super::settlement::NAME_ROUTE_OTHER_CREDIT => super::settlement::NAME_ROUTE_OTHER_CREDIT,
+        super::settlement::SPENT_ELSEWHERE => super::settlement::SPENT_ELSEWHERE,
+        _ => "remainder",
     };
     SETTLEMENTS.handle([kind, flag(recovered)]).increment(1);
 }
 
-/// One revocation pass's outcomes.
-pub fn revocations(sent: usize, confirmed: usize, failed: usize) {
-    for (status, n) in [("sent", sent), ("confirmed", confirmed), ("failed", failed)] {
+/// Revocations whose credit expired before they were sent.
+pub fn revocations_expired(rows: usize) {
+    if rows > 0 {
+        REVOCATIONS.handle(["expired"]).increment(rows as u64);
+    }
+}
+
+/// One revocation pass's outcomes, past the [`revocations_expired`] it counted itself.
+pub fn revocations(outcome: &super::settlement::RevocationOutcome) {
+    for (status, n) in [
+        ("sent", outcome.sent),
+        ("confirmed", outcome.confirmed),
+        ("failed", outcome.failed),
+    ] {
         if n > 0 {
             REVOCATIONS.handle([status]).increment(n as u64);
         }
     }
 }
 
-/// The gauges one leased job sets, cleared when the lease they were set
-/// under ends. The job owns one, built when it is spawned; [`Self::arm`] at
-/// each pass, with the pass's cancellation token (the lease session's,
-/// cancelled when the lease is lost, the run fails or the process stops),
-/// spawns one task per session that sets the gauges back to 0 once the
-/// session ends.
+/// A job arms one clear per lease or unleased process. Use the token
+/// spanning all passes. The dispatcher cancels a pass token when that pass
+/// finishes, while the gauges must remain visible until the lease ends.
 pub struct LeaseGauges {
     session: Mutex<Option<CancellationToken>>,
     clear: fn(),
@@ -302,7 +335,7 @@ impl LeaseGauges {
         Self::new(|| usage_index(false, Some(0.0)))
     }
 
-    /// The `credits-settlement` job's: the [`Snapshot`] gauges.
+    /// The settlement report owns the snapshot gauges for its lease.
     pub const fn settlement() -> Self {
         Self::new(|| Snapshot::default().record())
     }
@@ -332,7 +365,7 @@ pub fn usage_index(ready: bool, lag_seconds: Option<f64>) {
     }
 }
 
-/// The settlement gauges, from one read per settlement pass.
+/// The settlement gauges, from one read per settlement report pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub pledges_live: i64,
@@ -348,14 +381,14 @@ pub struct Snapshot {
 /// fold selects them (`settlement::CANDIDATES_SQL`). The live statuses are
 /// `authorize::LIVE_STATUSES` (a test holds them equal).
 pub(crate) const SNAPSHOT_SQL: &str = "SELECT \
-     (SELECT count(*) FROM credits.authorizations WHERE status IN ('authorized', 'retired'))::bigint AS pledges_live, \
-     (SELECT COALESCE(sum(usd_cents), 0) FROM credits.authorizations WHERE status IN ('authorized', 'retired'))::bigint AS pledged, \
+     count(*)::bigint AS pledges_live, COALESCE(sum(usd_cents), 0)::bigint AS pledged, \
      (SELECT count(*) FROM credits.usages u \
           JOIN credits.usage_index_cursor c ON c.chain_id = u.chain_id AND c.contract = u.contract \
           JOIN credits.authorizations a ON a.id = u.salt \
           LEFT JOIN credits.usage_settlements s ON s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index \
           WHERE c.folded_block IS NOT NULL AND u.block_number <= c.folded_block AND s.chain_id IS NULL)::bigint AS unpaid, \
-     (SELECT count(*) FROM credits.revocations WHERE status IN ('pending', 'sent'))::bigint AS revocations_pending";
+     (SELECT count(*) FROM credits.revocations WHERE status IN ('pending', 'sent'))::bigint AS revocations_pending \
+     FROM credits.authorizations WHERE status IN ('authorized', 'retired')";
 
 impl Snapshot {
     pub async fn read(credits: &Credits) -> Result<Self, ApiError> {

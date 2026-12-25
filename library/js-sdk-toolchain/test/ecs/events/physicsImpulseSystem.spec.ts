@@ -1,9 +1,5 @@
 import type { IEngine, PhysicsSystem } from '../../../packages/@dcl/ecs/src'
-import {
-  components,
-  createPhysicsSystem,
-  Engine
-} from '../../../packages/@dcl/ecs/src'
+import { components, createPhysicsSystem, Engine } from '../../../packages/@dcl/ecs/src'
 
 describe('Physics impulse helper system should', () => {
   function setup() {
@@ -139,7 +135,7 @@ describe('Physics impulse helper system should', () => {
   })
 
   it('not throw on first call (no prior state)', async () => {
-    const { engine, physics, tick } = setup()
+    const { physics, tick } = setup()
 
     await tick()
     expect(() => {
@@ -165,5 +161,60 @@ describe('Physics impulse helper system should', () => {
     const frame2 = PhysicsCombinedImpulse.get(engine.PlayerEntity)
     expect(frame2.vector).toEqual({ x: 0, y: 0, z: 7 })
     expect(frame2.eventId).toBe(2)
+  })
+
+  it('sum default and explicit Physics 1 impulses separately from Physics 2', async () => {
+    const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
+
+    await tick()
+    physics.applyImpulseToPlayer({ x: 0, y: 3, z: 0 })
+    physics.applyImpulseToPlayer({ x: 0, y: 1, z: 0 }, { physics: 1 })
+    physics.applyImpulseToPlayer({ x: 0, y: 1, z: 0 }, 6, { physics: 2 })
+    physics.applyImpulseToPlayer({ x: 2, y: 0, z: 0 }, { physics: 2 })
+
+    const impulse = PhysicsCombinedImpulse.get(engine.PlayerEntity)
+    expect(impulse.vector).toEqual({ x: 0, y: 4, z: 0 })
+    expect(impulse.vector2).toEqual({ x: 2, y: 6, z: 0 })
+    expect(impulse.eventId).toBe(1)
+  })
+
+  it('keep the options after an undefined magnitude', async () => {
+    const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
+
+    await tick()
+    const applyImpulse = physics.applyImpulseToPlayer as (...args: unknown[]) => void
+    applyImpulse({ x: 0, y: 3, z: 0 }, undefined, { physics: 2 })
+
+    const impulse = PhysicsCombinedImpulse.get(engine.PlayerEntity)
+    expect(impulse.vector).toBeUndefined()
+    expect(impulse.vector2).toEqual({ x: 0, y: 3, z: 0 })
+  })
+
+  it('leave vector unset for a Physics 2 impulse', async () => {
+    const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
+
+    await tick()
+    physics.applyImpulseToPlayer({ x: 0, y: 3, z: 0 }, { physics: 2 })
+
+    const impulse = PhysicsCombinedImpulse.get(engine.PlayerEntity)
+    expect(impulse.vector).toBeUndefined()
+    expect(impulse.vector2).toEqual({ x: 0, y: 3, z: 0 })
+  })
+
+  it('start a new event when the physics version changes between ticks', async () => {
+    const { engine, physics, PhysicsCombinedImpulse, tick } = setup()
+
+    await tick()
+    physics.applyImpulseToPlayer({ x: 0, y: 4, z: 0 }, { physics: 2 })
+    const first = PhysicsCombinedImpulse.get(engine.PlayerEntity)
+    expect(first.vector2).toEqual({ x: 0, y: 4, z: 0 })
+    expect(first.eventId).toBe(1)
+
+    await tick()
+    physics.applyImpulseToPlayer({ x: 2, y: 0, z: 0 })
+    const second = PhysicsCombinedImpulse.get(engine.PlayerEntity)
+    expect(second.vector).toEqual({ x: 2, y: 0, z: 0 })
+    expect(second.vector2).toBeUndefined()
+    expect(second.eventId).toBe(2)
   })
 })

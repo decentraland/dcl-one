@@ -11,7 +11,7 @@ use bevy::{
     ecs::{
         query::Has,
         schedule::{ExecutorKind, ScheduleLabel},
-        system::SystemParam,
+        system::{ScheduleSystem, SystemParam},
     },
     math::{FloatOrd, Vec3A, Vec3Swizzles},
     platform::collections::{HashMap, HashSet},
@@ -23,12 +23,13 @@ use bevy::{
     winit::WinitWindows,
 };
 
+use bevy_console::PrintConsoleLine;
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
     sets::{SceneLoopSets, SceneSets},
     structs::{
         AppConfig, AppError, CurrentRealm, DebugInfo, EditorMode, NoRenderApp, PreviewMode,
-        PrimaryCamera, PrimaryUser, SessionGraphics, TimeOfDay,
+        PrimaryCamera, PrimaryUser, TimeOfDay,
     },
     util::{dcl_assert, TryPushChildrenEx},
 };
@@ -50,7 +51,7 @@ use initialize_scene::{PortableScenes, TestingData};
 use ipfs::SceneIpfsLocation;
 use primary_entities::PrimaryEntities;
 use ui_core::ui_actions::{Click, On};
-use update_world::lights::LightsPlugin;
+use update_world::{lights::LightsPlugin, mesh_collider::parcel_answer_distance};
 use util::SceneUtilPlugin;
 mod debug_panel;
 
@@ -94,6 +95,7 @@ pub mod scene_lod;
 pub mod scene_partition;
 pub mod scene_spawn_slice;
 mod scene_traffic;
+mod sdk6_adapter;
 mod stage;
 #[cfg(test)]
 pub mod test;
@@ -112,7 +114,7 @@ pub struct SceneUpdates {
     pub eligible_jobs: usize,
     pub loop_end_time: Instant,
     /// The frame length `run_scene_loop` last targeted (vsync refresh rate or the fps target,
-    /// with the session override); None when the target is uncapped (fps 0).
+    /// a run's override included); None when the target is uncapped (fps 0).
     pub frame_target: Option<Duration>,
     pub scene_queue: VecDeque<(Entity, FloatOrd)>,
     /// Engine frames since startup (one per `update_scene_priority` run).
@@ -170,6 +172,13 @@ pub struct CrdtSnapshotEvent {
 pub struct EntityAllocatedEvent {
     pub scene_entity: Entity,
     pub results: Vec<Result<dcl_component::SceneEntityId, dcl_types::AllocError>>,
+}
+
+/// Carries the response to a [`RendererResponse::Profile`] request.
+#[derive(Event)]
+pub struct SceneProfileEvent {
+    pub scene_entity: Entity,
+    pub profile: Result<dcl_types::SceneProfile, String>,
 }
 
 // event which can be sent from anywhere to trigger replacing the current scene with the one specified
@@ -276,13 +285,37 @@ pub struct SceneLoopTiming {
     /// Scenes still eligible for a tick when the loop ended.
     pub eligible_scene_jobs_left_count: u32,
     /// The monitor's refresh rate in whole hertz, rounded up past it (60 Hz gives 61), when winit
-    /// reports one (native only). See [`SessionGraphics::paced_fps`].
+    /// reports one (native only). See [`AppConfig::paced_fps`].
     pub refresh_hz: Option<usize>,
 }
 
 #[derive(Resource)]
 pub struct SceneLoopSchedule {
     schedule: Schedule,
+}
+
+/// An empty scene loop, labelled `SceneLoopLabel`.
+impl Default for SceneLoopSchedule {
+    fn default() -> Self {
+        Self {
+            schedule: Schedule::new(SceneLoopLabel),
+        }
+    }
+}
+
+impl SceneLoopSchedule {
+    /// Adds systems to every pass of the scene loop; give each one a `SceneLoopSets` set.
+    ///
+    /// Call it while building a plugin, after `SceneRunnerPlugin` has inserted this resource.
+    /// `run_scene_loop` takes the schedule out for the frame and puts it back afterwards, so
+    /// systems added while the loop runs are lost.
+    pub fn add_systems<M>(
+        &mut self,
+        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+    ) -> &mut Self {
+        self.schedule.add_systems(systems);
+        self
+    }
 }
 
 /// The time from the start of one scene loop pass to the start of the next while the loop
@@ -390,7 +423,7 @@ impl Plugin for SceneRunnerPlugin {
         app.init_resource::<HudFocus>();
         // shared by pointer results, trigger areas and the avatar crate — owned here so
         // trigger areas keep working when the pointer-result systems are skipped
-        app.init_resource::<update_scene::pointer_results::AvatarColliders>();
+        app.add_plugins(update_scene::pointer_results::AvatarColliderSetsPlugin);
         app.init_resource::<update_scene::pointer_results::PointerRay>();
         // Default false; the app entry overrides it from the --editor arg / boot param.
         app.init_resource::<EditorMode>();
@@ -416,6 +449,7 @@ impl Plugin for SceneRunnerPlugin {
         app.add_event::<AppError>();
         app.add_event::<CrdtSnapshotEvent>();
         app.add_event::<EntityAllocatedEvent>();
+        app.add_event::<SceneProfileEvent>();
 
         app.configure_sets(
             Update,
@@ -447,7 +481,8 @@ impl Plugin for SceneRunnerPlugin {
         );
         app.add_plugins(loop_pacing::LoopPacingPlugin);
 
-        let mut scene_schedule = Schedule::new(SceneLoopLabel);
+        let mut scene_loop = SceneLoopSchedule::default();
+        let scene_schedule = &mut scene_loop.schedule;
         // most passes find nothing to do, so handing each system to a worker costs more
         // than running it
         scene_schedule.set_executor_kind(ExecutorKind::SingleThreaded);
@@ -466,9 +501,7 @@ impl Plugin for SceneRunnerPlugin {
         scene_schedule.add_systems(receive_scene_updates.in_set(SceneLoopSets::ReceiveFromScene));
         scene_schedule.add_systems(process_scene_entity_lifecycle.in_set(SceneLoopSets::Lifecycle));
 
-        app.insert_resource(SceneLoopSchedule {
-            schedule: scene_schedule,
-        });
+        app.insert_resource(scene_loop);
 
         app.add_plugins(SceneInputPlugin);
         app.add_plugins(SceneOutputPlugin);
@@ -495,6 +528,8 @@ impl Plugin for SceneRunnerPlugin {
                 .in_set(SceneSets::PostLoop),
         );
         app.init_resource::<load_timing::FirstRingTiming>();
+        // first-ring readiness is keyed to the arrivals
+        app.add_plugins(load_timing::ArrivalsPlugin);
         app.add_systems(
             Update,
             load_timing::report_scene_load_times.in_set(SceneSets::PostLoop),
@@ -522,14 +557,12 @@ fn run_scene_loop(world: &mut World) {
         .ok()
         .and_then(|window_ent| winit_windows.and_then(|ww| ww.get_window(window_ent)))
         .and_then(|window| window.current_monitor())
-        .and_then(|monitor| monitor.refresh_rate_millihertz());
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        // a Wayland output can report 0 for "not known"
+        .filter(|rr| *rr > 0);
     // TODO this should use video mode if we add fullscreen video modes
     let refresh_hz = refresh_rate.map(|rr| ((rr as f64 + 999.0) / 1000.0).ceil() as usize);
-    let fps = SessionGraphics::paced_fps(
-        world.get_resource::<SessionGraphics>(),
-        world.resource::<AppConfig>(),
-        refresh_hz,
-    ) as f64;
+    let fps = world.resource::<AppConfig>().paced_fps(refresh_hz) as f64;
     let scene_threads = world.resource::<AppConfig>().scene_threads;
     let mut loop_schedule = world.resource_mut::<SceneLoopSchedule>();
     let mut schedule = std::mem::take(&mut loop_schedule.schedule);
@@ -973,7 +1006,21 @@ impl ContainingScene<'_, '_> {
     }
 
     // get all scenes along a ray ordered by closest point, together with distance to closest point
-    pub fn get_ray(&self, position: Vec3, mut ray: Vec3) -> Vec<(Entity, f32)> {
+    pub fn get_ray(&self, position: Vec3, ray: Vec3) -> Vec<(Entity, f32)> {
+        self.get_swept(position, ray, 0.0)
+    }
+
+    // get all scenes a shape touches as it is swept along a ray, ordered by the distance from
+    // which each can answer, together with that distance. the shape reaches `radius` to each side
+    // of the ray, and touches a scene where it touches the space one of the scene's parcels is
+    // drawn in (`parcel_answer_distance`). with no radius it is the ray, and meets the scenes
+    // whose parcels it crosses
+    pub(crate) fn get_swept(
+        &self,
+        position: Vec3,
+        mut ray: Vec3,
+        radius: f32,
+    ) -> Vec<(Entity, f32)> {
         // global scenes first
         let mut results: Vec<(Entity, f32)> = self
             .portable_scenes
@@ -998,11 +1045,37 @@ impl ContainingScene<'_, '_> {
             return results;
         }
         let mut parcel = vec3_to_parcel(position);
+        // no scene is that far out, and the parcel arithmetic below would overflow there
+        let numbered = i32::from(i16::MIN)..=i32::from(i16::MAX);
+        if !numbered.contains(&parcel.x) || !numbered.contains(&parcel.y) {
+            return results;
+        }
+        // a shape with a radius also touches the parcels around the one its ray is in: one ring of
+        // them, as long as it reaches far less than a parcel's size
+        dcl_assert!(radius < PARCEL_SIZE / 2.0);
+        let ring = if radius > 0.0 { 1 } else { 0 };
 
         loop {
-            if let Some(scene) = self.get_parcel_position(parcel_to_vec3(parcel)) {
-                if !results.iter().any(|(ent, _)| *ent == scene) {
-                    results.push((scene, distance));
+            for near in ring_parcels(parcel, ring) {
+                let touched = if radius > 0.0 {
+                    match parcel_answer_distance(
+                        near,
+                        position.as_dvec3(),
+                        dir.as_dvec3(),
+                        f64::from(length),
+                        f64::from(radius),
+                    ) {
+                        Some(touched) => touched as f32,
+                        None => continue,
+                    }
+                } else {
+                    distance
+                };
+                if let Some(scene) = self.get_parcel_position(parcel_to_vec3(near)) {
+                    match results.iter_mut().find(|(ent, _)| *ent == scene) {
+                        Some((_, closest)) => *closest = closest.min(touched),
+                        None => results.push((scene, touched)),
+                    }
                 }
             }
 
@@ -1025,7 +1098,7 @@ impl ContainingScene<'_, '_> {
 
             distance = x_dist.min(z_dist);
             if distance > length {
-                return results;
+                break;
             }
 
             if x_dist < z_dist {
@@ -1034,6 +1107,12 @@ impl ContainingScene<'_, '_> {
                 parcel.y -= dir.z.signum() as i32;
             }
         }
+
+        // a parcel beside the ray can be touched before one the ray is in earlier in the walk
+        if radius > 0.0 {
+            results.sort_by(|a, b| a.1.total_cmp(&b.1));
+        }
+        results
     }
 }
 
@@ -1084,6 +1163,7 @@ mod player_scenes_tests {
                 ens: None,
                 super_user: false,
                 kind: initialize_scene::PortableKind::Startup,
+                realm_name: None,
             },
         );
         world.insert_resource(pointers);
@@ -1259,6 +1339,102 @@ mod player_scenes_tests {
         world.run_system_once(update_scene_priority).unwrap();
         assert!(wakes(&world, east) && wakes(&world, portable));
         assert!(!wakes(&world, here));
+    }
+}
+
+#[cfg(test)]
+mod unsupported_scene_tests {
+    use super::*;
+
+    /// A scene the engine cannot read all of runs on, and the player is told once, however
+    /// often that is said of it.
+    #[test]
+    fn a_scene_the_engine_cannot_read_all_of_runs_and_the_player_is_told_once() {
+        let mut app = App::new();
+        app.init_resource::<CrdtExtractors>();
+        let world = app.world_mut();
+        world.insert_resource(scene_spawn_slice::tests::scene_updates(None));
+        world.init_resource::<FrameCount>();
+        world.init_resource::<Toasts>();
+        world.init_resource::<Time>();
+        world.init_resource::<Events<RpcCallEvent>>();
+        world.init_resource::<Events<CrdtSnapshotEvent>>();
+        world.init_resource::<Events<EntityAllocatedEvent>>();
+        world.init_resource::<Events<SceneProfileEvent>>();
+        world.init_resource::<Events<PrintConsoleLine>>();
+
+        let root = world.spawn(DeletedSceneEntities::default()).id();
+        let mut context = RendererSceneContext::new(
+            SceneId(root),
+            String::new(),
+            String::new(),
+            false,
+            0,
+            "Somewhere".to_owned(),
+            IVec2::ZERO,
+            Default::default(),
+            Vec::new(),
+            Default::default(),
+            Vec::new(),
+            root,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        context.state = SceneState::Live {
+            handle: SceneThreadHandle {
+                sender: tokio::sync::mpsc::unbounded_channel().0,
+                kill_guard: None,
+                wake: SceneWake::default(),
+            },
+            in_flight: true,
+        };
+        world.entity_mut(root).insert(context);
+
+        let receive = world.register_system(receive_scene_updates);
+        let sender = world.resource::<SceneUpdates>().sender.clone();
+        for _ in 0..2 {
+            sender
+                .try_send((SceneId(root), SceneResponse::Unsupported("why".to_owned())))
+                .unwrap();
+            world.run_system(receive).unwrap();
+        }
+
+        let context = world.get::<RendererSceneContext>(root).unwrap();
+        assert!(!context.broken());
+        let mut lines = world.resource_mut::<Events<PrintConsoleLine>>();
+        let lines = lines
+            .drain()
+            .map(|line| line.line.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("\"Somewhere\" may not look or work as it should"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_title_is_told_quoted_on_one_line_and_short() {
+        assert_eq!(as_told(" Somewhere "), "\"Somewhere\"");
+        // nothing that ends the line or turns it round, and no run of spaces
+        for title in [
+            "Some\nwhere",
+            " Some\nwhere\u{7}\t",
+            "Some\r\nwhere",
+            "Some\u{2028}where",
+            "Some\u{202E}where",
+        ] {
+            assert_eq!(as_told(title), "\"Some where\"", "{title:?}");
+        }
+        assert_eq!(
+            as_told("\u{202E}\n\u{2066}"),
+            format!("\"{}\"", initialize_scene::UNTITLED)
+        );
+        let long = "x".repeat(100);
+        assert_eq!(as_told(&long), format!("\"{}…\"", "x".repeat(40)));
     }
 }
 
@@ -1441,6 +1617,165 @@ mod get_ray_tests {
             assert_eq!(hits, vec![]);
         }
     }
+
+    /// A world with one scene on each of `parcels`, and those scenes in the same order. Parcel
+    /// (x, y) spans world x from 16x to 16x + 16 and world z from -16y - 16 to -16y.
+    pub(crate) fn world_with_scenes<const N: usize>(
+        parcels: [(i32, i32); N],
+    ) -> (World, [Entity; N]) {
+        let mut world = World::new();
+        let mut pointers = ScenePointers::default();
+        let mut live = LiveScenes::default();
+        let scenes = parcels.map(|(x, y)| {
+            let scene = world.spawn_empty().id();
+            let hash = format!("{x},{y}");
+            live.scenes.insert(hash.clone(), scene);
+            pointers.insert(IVec2::new(x, y), PointerResult::Exists { hash, urn: None });
+            scene
+        });
+        world.insert_resource(pointers);
+        world.insert_resource(live);
+        world.init_resource::<PortableScenes>();
+        (world, scenes)
+    }
+
+    /// The radius of the swept shape of these tests, in metres: the avatar's. A scene is drawn
+    /// 0.05 m past its parcels, so the shape touches a scene 0.35 m from the scene's parcels.
+    const RADIUS: f32 = 0.3;
+
+    fn scenes_of(met: &[(Entity, f32)]) -> HashSet<Entity> {
+        met.iter().map(|(scene, _)| *scene).collect()
+    }
+
+    #[test]
+    fn a_swept_shape_meets_the_scene_beside_its_path() {
+        // centre is parcel (0, 0), east is (1, 0): the edge between them is at x = 16
+        let (mut world, [centre, east]) = world_with_scenes([(0, 0), (1, 0)]);
+
+        let [on_the_ray, beside, past_the_radius, further, short_of] = world
+            .run_system_once(|containing: ContainingScene| {
+                // along -z inside centre, 0.2 m from east
+                let near_the_edge = Vec3::new(15.8, 1.0, -2.0);
+                [
+                    containing.get_ray(near_the_edge, Vec3::NEG_Z * 10.0),
+                    containing.get_swept(near_the_edge, Vec3::NEG_Z * 10.0, RADIUS),
+                    // the same path 0.33 m from east: past the radius, within what east is drawn to
+                    containing.get_swept(Vec3::new(15.67, 1.0, -2.0), Vec3::NEG_Z * 10.0, RADIUS),
+                    // the same path 0.4 m from east
+                    containing.get_swept(Vec3::new(15.6, 1.0, -2.0), Vec3::NEG_Z * 10.0, RADIUS),
+                    // towards east, ending 0.2 m short of it
+                    containing.get_swept(Vec3::new(10.0, 1.0, -8.0), Vec3::X * 5.8, RADIUS),
+                ]
+            })
+            .unwrap();
+
+        assert_eq!(on_the_ray, vec![(centre, 0.0)]);
+        for met in [beside, past_the_radius] {
+            assert_eq!(met.len(), 2, "{met:?}");
+            assert!(met.contains(&(centre, 0.0)) && met.contains(&(east, 0.0)));
+        }
+        assert_eq!(further, vec![(centre, 0.0)]);
+
+        // it touches east 0.35 m before the edge, 5.65 m along, and a stop at east's edge is
+        // reported a millimetre before that
+        assert_eq!(short_of.len(), 2);
+        assert_eq!(short_of[0], (centre, 0.0));
+        assert_eq!(short_of[1].0, east);
+        assert!((short_of[1].1 - 5.649).abs() < 2e-4, "{short_of:?}");
+    }
+
+    #[test]
+    fn a_shape_swept_straight_down_meets_the_scenes_within_its_reach() {
+        // centre is parcel (0, 0), east is (1, 0), north-east is (1, 1): x from 16, z below -16
+        let (mut world, [centre, east, north_east]) = world_with_scenes([(0, 0), (1, 0), (1, 1)]);
+
+        let [at_the_edge, at_the_corner, in_the_middle] = world
+            .run_system_once(|containing: ContainingScene| {
+                let down = Vec3::NEG_Y * 10.0;
+                [
+                    containing.get_swept(Vec3::new(15.8, 5.0, -8.0), down, RADIUS),
+                    containing.get_swept(Vec3::new(15.8, 5.0, -15.8), down, RADIUS),
+                    containing.get_swept(Vec3::new(8.0, 5.0, -8.0), down, RADIUS),
+                ]
+            })
+            .unwrap();
+
+        assert_eq!(scenes_of(&at_the_edge), HashSet::from_iter([centre, east]));
+        assert_eq!(
+            scenes_of(&at_the_corner),
+            HashSet::from_iter([centre, east, north_east])
+        );
+        assert_eq!(in_the_middle, vec![(centre, 0.0)]);
+        for (_, touched) in at_the_edge.iter().chain(&at_the_corner) {
+            assert_eq!(*touched, 0.0);
+        }
+    }
+
+    #[test]
+    fn the_scenes_a_swept_shape_meets_are_ordered_by_where_it_first_touches_them() {
+        // centre is parcel (0, 0), west is (-1, 0), north is (0, 1): z below -16
+        let (mut world, [centre, west, north]) = world_with_scenes([(0, 0), (-1, 0), (0, 1)]);
+
+        // along -x through centre into west, 0.2 m from north all the way
+        let met = world
+            .run_system_once(|containing: ContainingScene| {
+                containing.get_swept(Vec3::new(14.0, 1.0, -15.8), Vec3::NEG_X * 20.0, RADIUS)
+            })
+            .unwrap();
+
+        // centre and north from the start, then west 0.35 m before the path enters it
+        assert_eq!(met.len(), 3, "{met:?}");
+        assert_eq!(scenes_of(&met[..2]), HashSet::from_iter([centre, north]));
+        assert_eq!((met[0].1, met[1].1), (0.0, 0.0));
+        assert_eq!(met[2].0, west);
+        assert!((met[2].1 - 13.649).abs() < 2e-4, "{met:?}");
+    }
+
+    #[test]
+    fn a_descending_shape_meets_a_scene_from_where_a_stop_at_its_top_can_be_reported() {
+        // centre is parcel (0, 0), east is (1, 0): the edge between them is at x = 16
+        let (mut world, [centre, east]) = world_with_scenes([(0, 0), (1, 0)]);
+
+        // towards east, 5 cm down for each metre along
+        let path = Vec3::new(1.0, -0.05, 0.0).normalize();
+        let met = world
+            .run_system_once(move |containing: ContainingScene| {
+                containing.get_swept(Vec3::new(10.0, 25.0, -8.0), path * 10.0, RADIUS)
+            })
+            .unwrap();
+
+        // it touches east's parcel 5.65 m on along x. A stop at the top east is drawn to, whose
+        // height the lookup does not know, is reported a millimetre above that top: 2 cm
+        // earlier along this path
+        assert_eq!(met.len(), 2, "{met:?}");
+        assert_eq!(met[0], (centre, 0.0));
+        assert_eq!(met[1].0, east);
+        let touched = 5.65 / path.x;
+        let before = 0.001 / -path.y;
+        assert!((met[1].1 - (touched - before)).abs() < 2e-4, "{met:?}");
+    }
+
+    #[test]
+    fn a_cast_from_far_beyond_any_parcel_meets_no_scene() {
+        let (mut world, _) = world_with_scenes([(0, 0)]);
+
+        // further out than a parcel's number can hold
+        let origin = Vec3::new(1.0e12, 1.0, -1.0e12);
+        let casts = world
+            .run_system_once(move |containing: ContainingScene| {
+                [
+                    containing.get_ray(origin, Vec3::X * 10.0),
+                    containing.get_ray(origin, Vec3::NEG_Z * 10.0),
+                    containing.get_swept(origin, Vec3::X * 10.0, RADIUS),
+                    containing.get_swept(origin, Vec3::NEG_Y * 10.0, RADIUS),
+                ]
+            })
+            .unwrap();
+
+        for met in casts {
+            assert_eq!(met, vec![]);
+        }
+    }
 }
 
 // serialized realm info, rebuilt only when the realm or a scene room changes
@@ -1570,6 +1905,10 @@ mod dispatch_dt_tests {
     }
 }
 
+/// Advance this scene by a fixed interval per dispatch during offline capture.
+#[derive(Component)]
+pub struct FixedCaptureClock;
+
 fn send_scene_updates(
     mut scenes: Query<(
         Entity,
@@ -1577,6 +1916,7 @@ fn send_scene_updates(
         &GlobalTransform,
         Has<SuperUserScene>,
         Option<&mut scene_traffic::SceneTraffic>,
+        Has<FixedCaptureClock>,
     )>,
     mut updates: ResMut<SceneUpdates>,
     time: Res<Time>,
@@ -1646,7 +1986,7 @@ fn send_scene_updates(
             .0
             .iter()
             .map(|(hash, (addr, _))| {
-                realm_info.room = Some(common::util::redact_access_token(addr));
+                realm_info.room = Some(common::scrub::credentials(addr).into_owned());
                 realm_info.is_connected_scene_room = Some(true);
                 // the realm this scene is in, which an orchestrated engine is told per scene —
                 // it is in none itself, so its own name is no answer for any of them
@@ -1667,7 +2007,8 @@ fn send_scene_updates(
 
     updates.scene_queue.pop_front();
 
-    let (_, mut context, scene_transform, is_super, traffic) = scenes.get_mut(ent).unwrap();
+    let (_, mut context, scene_transform, is_super, traffic, capture) =
+        scenes.get_mut(ent).unwrap();
 
     // only live scenes are queued, so this only fails if the scene broke this frame
     let Some(sender) = context.sender().cloned() else {
@@ -1812,7 +2153,11 @@ fn send_scene_updates(
     // add engine info, only for the scene actually being sent
     buf.clear();
     DclWriter::new(buf).write(&PbEngineInfo {
-        frame_number: engine_info.frame.0,
+        frame_number: if capture {
+            context.tick_number
+        } else {
+            engine_info.frame.0
+        },
         total_runtime: context.total_runtime as f32,
         tick_number: context.tick_number,
         scene_hidden: engine_info.scene_hidden(),
@@ -1835,7 +2180,12 @@ fn send_scene_updates(
     };
 
     let now = time.elapsed_secs_f64();
-    let dt = dispatch_dt(context.tick_number, context.last_sent, now);
+    let dt = if capture && context.tick_number > SCENE_FIRST_DISPATCH_TICK {
+        // The guest clock advances independently of asset I/O.
+        1.0 / 30.0
+    } else {
+        dispatch_dt(context.tick_number, context.last_sent, now)
+    };
 
     let crdt = context.crdt_store.take_updates();
     if let Some(mut traffic) = traffic {
@@ -1857,6 +2207,22 @@ fn send_scene_updates(
     updates.eligible_jobs -= 1;
 }
 
+/// A scene's title as a line of the engine's own in the chat has it: quoted, on one line, and
+/// at most `TOLD_TITLE` characters of it.
+fn as_told(title: &str) -> String {
+    const TOLD_TITLE: usize = 40;
+    use common::text::{capped, unbroken};
+    let title = title.chars().map(unbroken).collect::<String>();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // one with nothing to show is named as one with no title
+    let title = if title.is_empty() {
+        initialize_scene::UNTITLED.to_owned()
+    } else {
+        title
+    };
+    format!("\"{}\"", capped(&title, TOLD_TITLE, |c| c))
+}
+
 // system to run the current active script
 fn receive_scene_updates(
     mut commands: Commands,
@@ -1868,7 +2234,11 @@ fn receive_scene_updates(
     mut toaster: Toaster,
     mut snapshot_events: EventWriter<CrdtSnapshotEvent>,
     mut entity_allocated_events: EventWriter<EntityAllocatedEvent>,
+    mut profile_events: EventWriter<SceneProfileEvent>,
+    mut console_lines: EventWriter<PrintConsoleLine>,
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
+    // the scenes the player has been told the engine cannot read all of, by hash
+    mut told: Local<HashSet<std::sync::Arc<str>>>,
 ) {
     loop {
         let maybe_completed_job = match updates.receiver().try_recv() {
@@ -1885,6 +2255,13 @@ fn receive_scene_updates(
                     entity_allocated_events.write(EntityAllocatedEvent {
                         scene_entity: scene_id.0,
                         results,
+                    });
+                    None
+                }
+                SceneResponse::Profile(profile) => {
+                    profile_events.write(SceneProfileEvent {
+                        scene_entity: scene_id.0,
+                        profile,
                     });
                     None
                 }
@@ -1910,7 +2287,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::CompareSnapshot(compare) => {
                     debug!("[{scene_id:?}] requested snapshot");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,
@@ -1934,6 +2315,29 @@ fn receive_scene_updates(
                         });
                     }
                     Some(root)
+                }
+                SceneResponse::Unsupported(why) => {
+                    if let Ok(mut context) = scenes.get_mut(scene_id.0) {
+                        warn!(
+                            "[{scene_id:?}] {} ({}): the engine cannot read all that its SDK writes: {why}",
+                            context.title, context.hash
+                        );
+                        let timestamp = context.total_runtime;
+                        context.log(SceneLogMessage {
+                            timestamp,
+                            level: SceneLogLevel::SceneError,
+                            message: format!(
+                                "the engine cannot read all that this scene's SDK writes: {why}"
+                            ),
+                        });
+                        if told.insert(context.hash.clone()) {
+                            console_lines.write(PrintConsoleLine::new(format!(
+                                "{} may not look or work as it should: this version of Decentraland doesn't support everything in the SDK it was built with.",
+                                as_told(&context.title)
+                            )));
+                        }
+                    }
+                    None
                 }
                 SceneResponse::Ok(census, mut crdt, runtime, messages, rpc_calls) => {
                     // scene ids are the scene root entity
@@ -2018,7 +2422,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::ImmediateRpcCall(call) => {
                     debug!("[{scene_id:?}] immediate rpc: {call:?}");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,

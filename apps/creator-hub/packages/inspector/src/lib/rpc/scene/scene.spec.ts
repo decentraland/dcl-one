@@ -4,12 +4,16 @@ import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import { InMemoryTransport, RPC } from '@dcl/mini-rpc';
 import type { Store } from '../../../redux/store';
 import { fetchLatestCatalog, getAssetById } from '../../logic/catalog';
+import { hasOutdatedCopies } from '../../sdk/smart-item-updates';
 import { getAssetCatalog, getDataLayerInterface } from '../../../redux/data-layer';
 import { EditorComponentNames, type SceneSpawnPoint } from '../../sdk/components';
 import { resolveActiveSceneComponent } from '../../sdk/components/scene-metadata-version';
 import { BevySceneContext } from '../../renderer/bevy/BevySceneContext';
 import { onSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
+import { onSmartItemUpdateRequest } from '../../logic/smart-item-update-requests';
+import { onRiggedModelsForgotten } from '../../logic/rigged-model-cache';
 import { SceneClient } from './client';
+import { MAX_ENTITY_NAME_LENGTH } from './entity-args';
 import { SceneServer } from './server';
 import { getSceneClient } from './index';
 
@@ -25,7 +29,10 @@ vi.mock('../../../redux/data-layer', () => ({
   getDataLayerInterface: vi.fn(),
   refreshUndoRedoState: vi.fn(() => ({ type: 'data-layer/refreshUndoRedoState' })),
 }));
-vi.mock('../../../redux/store', () => ({ store: { dispatch: vi.fn() } }));
+vi.mock('../../../redux/store', () => ({
+  store: { dispatch: vi.fn(), getState: () => ({ app: {} }) },
+}));
+vi.mock('../../sdk/smart-item-updates', () => ({ hasOutdatedCopies: vi.fn(async () => false) }));
 vi.mock('./index', () => ({ getSceneClient: vi.fn() }));
 vi.mock('../../logic/config', async orig => ({
   ...(await (orig as () => Promise<Record<string, unknown>>)()),
@@ -328,6 +335,15 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
     });
   });
 
+  it('should ask for the smart item update without waiting for it', async () => {
+    const listener = vi.fn();
+    const off = onSmartItemUpdateRequest(listener);
+    await host.request('update_smart_items', {});
+    off();
+
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
   it('should still handle other agnostic controls (e.g. toggle_ground_grid)', async () => {
     await host.request('toggle_ground_grid', { enabled: false });
     expect(store.dispatch).toHaveBeenCalledWith(
@@ -343,6 +359,33 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
 
     expect(getAssetCatalog).toHaveBeenCalled();
     expect(store.dispatch).toHaveBeenCalledWith({ type: 'data-layer/getAssetCatalog' });
+  });
+
+  describe('notify_assets_changed: what was read from the changed files', () => {
+    let forgotten: (readonly string[] | undefined)[];
+    let unsubscribe: () => void;
+
+    beforeEach(() => {
+      vi.mocked(getAssetCatalog).mockReturnValue({ type: 'data-layer/getAssetCatalog' } as never);
+      forgotten = [];
+      unsubscribe = onRiggedModelsForgotten(paths => forgotten.push(paths));
+    });
+
+    afterEach(() => {
+      unsubscribe();
+    });
+
+    it('should be dropped for the files the host names', async () => {
+      await host.request('notify_assets_changed', { paths: ['assets/Models/suit.glb'] });
+
+      expect(forgotten).toEqual([['assets/Models/suit.glb']]);
+    });
+
+    it('should be dropped for every file when the host names none', async () => {
+      await host.request('notify_assets_changed', {});
+
+      expect(forgotten).toEqual([undefined]);
+    });
   });
 
   it('get_scene_metrics: returns the scene budget, limits and out-of-bounds from the store', async () => {
@@ -369,6 +412,7 @@ describe('SceneServer RPC scene mutations', () => {
   // A fake component registry: Transform exists on the entity, GltfContainer does not.
   const transform = { componentId: 1, componentName: 'core::Transform', has: () => true };
   const gltf = { componentId: 2, componentName: 'core::GltfContainer', has: () => false };
+  const name = { componentId: 3, componentName: 'core-schema::Name', has: () => true };
 
   beforeEach(() => {
     parent = new InMemoryTransport();
@@ -399,9 +443,10 @@ describe('SceneServer RPC scene mutations', () => {
       getComponent: (nameOrId: string | number) => {
         if (nameOrId === 'core::Transform' || nameOrId === 1) return transform;
         if (nameOrId === 'core::GltfContainer' || nameOrId === 2) return gltf;
+        if (nameOrId === 'core-schema::Name' || nameOrId === 3) return name;
         throw new Error('Component not found');
       },
-      componentsIter: () => [transform, gltf][Symbol.iterator](),
+      componentsIter: () => [transform, gltf, name][Symbol.iterator](),
     } as any;
 
     new SceneServer(iframe, store, undefined, undefined, ops as any, engine);
@@ -467,6 +512,53 @@ describe('SceneServer RPC scene mutations', () => {
     await expect(
       host.request('set_component', { entity: 512, component: 'Nope', value: {} }),
     ).rejects.toThrow('Unknown component');
+  });
+
+  describe('when create_entity is given a name that could break entity-names.ts', () => {
+    it.each([
+      ['a double quote', 'Sign "Welcome"'],
+      ['a control character', 'a\nb'],
+      ['a line separator', 'a\u2028b'],
+      ['more characters than the limit', 'x'.repeat(MAX_ENTITY_NAME_LENGTH + 1)],
+    ])('should refuse a name with %s and add nothing', async (_case, value) => {
+      await expect(host.request('create_entity', { name: value })).rejects.toThrow(/name/);
+      expect(ops.addChild).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when set_component sets a Name', () => {
+    describe('and the name could break entity-names.ts', () => {
+      it('should refuse it and change nothing', async () => {
+        await expect(
+          host.request('set_component', {
+            entity: 512,
+            component: 'Name',
+            value: { value: 'back\\slash' },
+          }),
+        ).rejects.toThrow('A name cannot hold');
+        expect(ops.updateValue).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('and the value is not a string', () => {
+      it('should refuse it and change nothing', async () => {
+        await expect(
+          host.request('set_component', { entity: 512, component: 'Name', value: { value: 7 } }),
+        ).rejects.toThrow('A Name value is { value: string }.');
+        expect(ops.updateValue).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('and the name is ordinary text', () => {
+      it('should set it', async () => {
+        await host.request('set_component', {
+          entity: 512,
+          component: 'Name',
+          value: { value: 'Front Door' },
+        });
+        expect(ops.updateValue).toHaveBeenCalledWith(name, 512, { value: 'Front Door' });
+      });
+    });
   });
 
   it('remove_component: removes the resolved component', async () => {
@@ -609,6 +701,42 @@ describe('SceneServer RPC catalog + script + smart item', () => {
     );
     expect(result).toEqual({ entity: 600, name: 'My Door' });
     vi.unstubAllGlobals();
+  });
+
+  it('place_smart_item: leaves the composite of older copies of the item in its folder', async () => {
+    vi.mocked(getAssetById).mockReturnValue({
+      id: 'door',
+      name: 'Wooden Door',
+      version: 2,
+      category: 'decorations',
+      tags: [],
+      contents: { 'model.glb': 'hash1', 'composite.json': 'hash2' },
+      composite: { version: 2, components: [{ name: 'core::GltfContainer', data: {} }] },
+    } as any);
+    vi.mocked(hasOutdatedCopies).mockResolvedValueOnce(true);
+    const importAsset = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(getDataLayerInterface).mockReturnValue({ importAsset } as any);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) })),
+    );
+    await host.request('place_smart_item', { assetId: 'door' });
+
+    const [{ content }] = importAsset.mock.calls[0];
+    expect([...content.keys()]).toEqual(['model.glb', 'composite.v2.json']);
+    vi.unstubAllGlobals();
+  });
+
+  describe('when place_smart_item is given a name that could break entity-names.ts', () => {
+    it('should refuse it before importing or spawning anything', async () => {
+      const importAsset = vi.fn();
+      vi.mocked(getDataLayerInterface).mockReturnValue({ importAsset } as any);
+      await expect(
+        host.request('place_smart_item', { assetId: 'door', name: 'Door"; evil(); "' }),
+      ).rejects.toThrow('A name cannot hold');
+      expect(importAsset).not.toHaveBeenCalled();
+      expect(ops.addAsset).not.toHaveBeenCalled();
+    });
   });
 
   it('place_smart_item: rejects a built-in animation and says how to play it', async () => {

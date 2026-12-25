@@ -113,6 +113,7 @@
 
 /* The shared search field's width: the row's free space on a phone, the reference's width from 1024px. */
 .search {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -124,11 +125,36 @@
   }
 }
 
-/* The category's shared select keeps the reference's minimum width instead of filling the row. */
+.suggestions {
+  composes: nativeWeb from '../../../components/ScrollThumb/ScrollThumb.module.css';
+  position: absolute;
+  z-index: 2;
+  inset: calc(100% + var(--dcl-space-4)) 0 auto;
+  max-height: min(45dvh, 400px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--dcl-space-4);
+}
+
+.suggestion {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+@media (forced-colors: active) {
+  .suggestion[aria-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* The category's shared Dropdown takes the box's width: about the reference's in the toolbar, the drawer's row in the drawer. */
 .selectBox {
   display: inline-flex;
   flex: none;
-  min-width: clamp(120px, 7.813vw, 150px);
+  flex-direction: column;
+  width: clamp(150px, 10.417vw, 200px);
 }
 
 .desktopOnly {
@@ -154,17 +180,6 @@
   margin-bottom: var(--dcl-space-16);
 }
 
-.drawerHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.drawerTitle {
-  composes: text68656164696e672f34 from '../../../foundations/typography/text-styles.module.css';
-  margin: 0;
-}
-
 .drawerSection {
   display: flex;
   flex-direction: column;
@@ -178,4 +193,5 @@
 
 .drawerSection .selectBox {
   display: flex;
+  width: 100%;
 }

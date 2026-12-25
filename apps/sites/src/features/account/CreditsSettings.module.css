@@ -1,5 +1,5 @@
-/* The credits section: the program status and the leave confirmation on the translucent black panel
- * decentraland.org's credits page uses. */
+/* The credits section (Figma Account Settings > Credits Settings): the program's outlined card with
+ * its status and Join or Leave. */
 .root {
   display: flex;
   flex-direction: column;
@@ -12,8 +12,8 @@
   box-sizing: border-box;
   width: 100%;
   padding: var(--dcl-space-16);
+  border: 1px solid var(--dcl-transparencies-white-10);
   border-radius: var(--dcl-radius-lg);
-  background: var(--dcl-transparencies-black-20);
 }
 
 @media (min-width: 1024px) {
@@ -23,28 +23,24 @@
 }
 
 .title {
-  composes: text68656164696e672f35 from '@dcl/one-ui/text-styles.module.css';
+  composes: text626f64792f736d2d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
   margin: 0;
 }
 
 .status {
-  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
-  margin: 0;
-}
-
-.statusValue {
-  font-weight: 600;
-}
-
-.enrolled {
-  font-weight: 600;
-  color: var(--dcl-feedback-success);
-}
-
-.description {
   composes: text626f64792f736d from '@dcl/one-ui/text-styles.module.css';
   margin: 0;
   color: var(--dcl-text-secondary);
+}
+
+.status:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
+
+.description {
+  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
 }
 
 .link {

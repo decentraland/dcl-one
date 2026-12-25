@@ -47,6 +47,7 @@ pub mod partial;
 pub mod permissions;
 pub mod quota;
 pub mod reprocess;
+pub mod rewards;
 pub mod scenes;
 pub mod settings;
 pub mod settings_policy;
@@ -58,6 +59,22 @@ pub mod wallet;
 /// store, so storing a part is a hard link.
 pub fn spool_root(storage: &catalyst_storage::Storage) -> std::path::PathBuf {
     storage.scratch_dir().join("worlds-uploads")
+}
+
+async fn eviction_pass(
+    pool: &PgPool,
+    ttl: Duration,
+) -> anyhow::Result<crate::jobs::RetentionBatch> {
+    let evicted = store::evict_retired_scenes(pool, ttl)
+        .await
+        .map_err(|e| anyhow::anyhow!("evicting retired scenes: {e:?}"))?;
+    if evicted > 0 {
+        tracing::debug!(evicted, "retired world scenes evicted");
+    }
+    Ok(crate::jobs::RetentionBatch::new(
+        evicted == store::EVICTION_BATCH.unsigned_abs(),
+        Duration::from_secs(3600),
+    ))
 }
 
 #[cfg(test)]
@@ -88,6 +105,9 @@ pub use upload_limits::UploadLimits;
 
 /// Rows per multi-row access-log INSERT; the drain takes whatever is queued up to this.
 const ACCESS_LOG_BATCH: usize = 256;
+
+/// The longest wait before a failed owner or quota pass is repeated.
+const MAINTENANCE_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// `WORLDS_OWNER_RECONCILE_INTERVAL_SECS`' default: 12 h, as the upstream's job.
 pub const DEFAULT_OWNER_RECONCILE_INTERVAL: std::time::Duration =
@@ -221,8 +241,8 @@ impl Settings {
 /// the moment the row changed (DATABASE.md: "Permission revocation must
 /// also take effect in the running room"). The scene host closes the
 /// sockets and comms evicts the LiveKit participants; the periodic
-/// `scene-host-sweep` remains the safety net for changes made outside these
-/// routes (comms' scene bans, an operator's SQL).
+/// `scene-host-authority` remains mandatory recovery for changes made outside
+/// these routes (Comms scene bans or direct SQL), even with scene maintenance off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Revocation {
     /// One wallet lost its admission to the world (`DELETE
@@ -307,19 +327,16 @@ pub struct CoreState {
     /// the signed-fetch routes; `None` refuses such chains.
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
     /// The live presence (`comms::presence`), shared with the read surface
-    /// (`WorldsState`), whose `/status` reports the occupied world rooms, and
-    /// read by the presence archive.
+    /// (`WorldsState`), whose `/status` reports the occupied world rooms.
     pub presence: Arc<Presence>,
     /// The name deny list, the same instance as `policy`'s ([`Policy::names`]).
     pub names: Arc<names::NameDenyList>,
+    owner_lookups: owners::InFlight,
     access_log_tx: mpsc::UnboundedSender<store::AccessLogEntry>,
     /// Taken by `spawn_jobs`; `flush_access_log` drains it in process until then.
     access_log_rx: Mutex<Option<mpsc::UnboundedReceiver<store::AccessLogEntry>>>,
     /// The running rooms a revocation reaches ([`CoreState::add_revocation_sink`]).
     revocation_sinks: parking_lot::RwLock<Vec<Arc<dyn RevocationSink>>>,
-    /// `WORLDS_FORWARD_UPSTREAM_URL`: every local publish is queued for it in
-    /// the publish transaction and sent by the `worlds-forward` job.
-    pub forwarder: Option<Arc<crate::content::forward::Forwarder>>,
     /// The per-wallet storage allowance (unlimited without chain reads).
     pub allowance: Arc<dyn quota::SpaceAllowance>,
     /// The user notices (permission grants, storage quota) and their links.
@@ -346,7 +363,7 @@ impl CoreState {
             .max_concurrent_uploads
             .min(u64::from((pool.options().get_max_connections() / 4).max(1)));
         let partial_sessions = Arc::new(tokio::sync::Semaphore::new(
-            partial_session_capacity as usize,
+            crate::shared::casts::to_usize(partial_session_capacity),
         ));
         Self {
             pool,
@@ -358,9 +375,9 @@ impl CoreState {
             presence: Arc::new(Presence::new()),
             names,
             access_log_tx,
+            owner_lookups: owners::InFlight::default(),
             access_log_rx: Mutex::new(Some(access_log_rx)),
             revocation_sinks: parking_lot::RwLock::new(Vec::new()),
-            forwarder: None,
             allowance: Arc::new(quota::Unlimited),
             notices: Arc::new(notices::Notices::default()),
             converter: None,
@@ -382,15 +399,6 @@ impl CoreState {
     /// Where user notices go (social's directory) and the Builder they link.
     pub fn with_notices(mut self, notices: notices::Notices) -> Self {
         self.notices = Arc::new(notices);
-        self
-    }
-
-    /// Turns on upstream forwarding ([`forwarding::LANE`]); `serve` spawns its job.
-    pub fn with_forwarder(
-        mut self,
-        forwarder: Option<Arc<crate::content::forward::Forwarder>>,
-    ) -> Self {
-        self.forwarder = forwarder;
         self
     }
 
@@ -450,28 +458,24 @@ impl CoreState {
     /// `community` was deleted, suspended or deactivated: each allow-list
     /// world listing it re-decides every participant.
     pub async fn community_closed(&self, community: uuid::Uuid) {
-        // Persist the entire affected set before advisory wakeups. Preserve an
+        // Persist the entire affected set before advisory wakeups. The queue keeps an
         // earlier edit's cutoff/revision so delayed closures cannot revoke fresh
         // secret admissions or erase newer edit obligations.
-        let names: Vec<String> = match sqlx::query_scalar(
-            "INSERT INTO social.world_access_rechecks AS q(world_name) \
-             SELECT wac.world_name FROM worlds.world_access_communities wac \
-             JOIN worlds.worlds w ON w.name=wac.world_name \
-             WHERE wac.community_id=$1 AND w.access_type='allow-list' \
-             ON CONFLICT(world_name) DO UPDATE SET next_attempt_at=LEAST(q.next_attempt_at,timezone('UTC',now())) \
-             RETURNING world_name",
-        ).bind(community).fetch_all(&self.pool).await {
-            Ok(names) => names,
-            Err(error) => {
-                tracing::warn!(%error, %community, "community closure recheck could not be persisted; attempting advisory policy recheck");
-                for world in self.worlds_listing_community(community).await {
-                    self.revoked(Revocation::AccessRecheck { world }).await;
-                }
-                return;
-            }
-        };
-        for world in names.iter().filter_map(|name| WorldName::parse(name).ok()) {
-            self.revoked(Revocation::AccessSetting { world }).await;
+        let worlds = self.worlds_listing_community(community).await;
+        if worlds.is_empty() {
+            return;
+        }
+        let persisted =
+            crate::comms::gatekeeper::revocation::wake_access_rechecks(&self.pool, &worlds).await;
+        if let Err(error) = &persisted {
+            tracing::warn!(%error, %community, "community closure recheck could not be persisted; attempting advisory policy recheck");
+        }
+        for world in worlds {
+            self.revoked(match persisted {
+                Ok(()) => Revocation::AccessSetting { world },
+                Err(_) => Revocation::AccessRecheck { world },
+            })
+            .await;
         }
     }
 
@@ -497,8 +501,7 @@ impl CoreState {
             .collect()
     }
 
-    /// Queues an access-log row for the batched drain (failures were only
-    /// ever logged).
+    /// Queues a best-effort access-log row for the batched drain.
     pub fn record_access(&self, world: &str, address: &str, action: &'static str, room: &str) {
         let entry = store::AccessLogEntry {
             world_name: world.to_lowercase(),
@@ -507,6 +510,7 @@ impl CoreState {
             room: room.to_string(),
         };
         if self.access_log_tx.send(entry).is_err() {
+            metrics::access_log_rows_dropped("queue_closed", 1);
             tracing::warn!("world access log drain is gone; row dropped");
         }
     }
@@ -523,70 +527,93 @@ impl CoreState {
                 }
             }
         }
-        store::insert_access_log(&self.pool, &batch).await?;
+        self.persist_access_log(&batch).await?;
         Ok(batch.len())
     }
 
-    /// The `worlds-access-log` job: drains the queue into `world_access_log`
-    /// in batches until shutdown, flushing what is left on cancel; the
-    /// fleet-wide hourly `worlds-scene-eviction` of expired retired scenes;
-    /// the fleet-wide `worlds-owner-reconcile` ([`owners`]); and the
-    /// fleet-wide `worlds-partial-upload-cleanup` of expired partial uploads.
+    async fn persist_access_log(&self, batch: &[store::AccessLogEntry]) -> Result<(), sqlx::Error> {
+        store::insert_access_log(&self.pool, batch)
+            .await
+            .inspect_err(|_| {
+                metrics::access_log_rows_dropped("insert_error", batch.len());
+            })
+    }
+
+    /// `worlds-maintenance` schedules `worlds-quota` and, with an ENS
+    /// resolver or authorizing NAME reader, `worlds-owner-reconcile`
+    /// ([`owners`]). Each keeps its own fleet lease and repeats a failed
+    /// pass after [`MAINTENANCE_RETRY`]. `worlds-access-log`
+    /// drains the queue in batches and flushes on shutdown.
+    /// `worlds-scene-eviction` runs hourly and `worlds-partial-upload-cleanup`
+    /// registers before file maintenance starts.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        jobs.spawn_leased_group("worlds-maintenance", |group| {
+            if self.policy.can_reconcile_owners() {
+                let state = self.clone();
+                group.register(
+                    "worlds-owner-reconcile",
+                    crate::jobs::PeriodicCfg::every(self.settings.owner_reconcile_interval)
+                        .with_jitter(std::time::Duration::from_secs(60))
+                        .with_error_backoff(MAINTENANCE_RETRY),
+                    move |_ctx| {
+                        let state = state.clone();
+                        async move {
+                            let report = owners::reconcile_owners(&state)
+                                .await
+                                .map_err(|e| anyhow::anyhow!("reconciling world owners: {e:?}"))?;
+                            tracing::info!(?report, "world owners reconciled");
+                            report.check_outcome()
+                        }
+                    },
+                );
+            } else if jobs.fleet_jobs() {
+                tracing::warn!(
+                    "worlds-owner-reconcile skipped because neither an ENS resolver nor a NAME authority is configured"
+                );
+            }
+            let state = self.clone();
+            group.register(
+                "worlds-quota",
+                crate::jobs::PeriodicCfg::every(quota::QUOTA_PASS_INTERVAL)
+                    .with_error_backoff(MAINTENANCE_RETRY),
+                move |_ctx| {
+                    let state = state.clone();
+                    async move { state.quota_pass().await }
+                },
+            );
+        });
         let state = self.clone();
-        jobs.spawn_periodic_leased(
-            "worlds-owner-reconcile",
-            crate::jobs::PeriodicCfg::every(self.settings.owner_reconcile_interval)
-                .with_jitter(std::time::Duration::from_secs(60)),
-            move |_ctx| {
-                let state = state.clone();
-                async move {
-                    let report = owners::reconcile_owners(&state)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("reconciling world owners: {e:?}"))?;
-                    tracing::info!(?report, "world owners reconciled");
-                    Ok(())
-                }
-            },
-        );
-        let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_file_sweep(
             "worlds-partial-upload-cleanup",
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_millis(
-                self.settings.partial_uploads.cleanup_interval_ms,
-            )),
-            move |_ctx| {
+            crate::jobs::file_maintenance::partial_upload_schedule(
+                std::time::Duration::from_millis(self.settings.partial_uploads.cleanup_interval_ms),
+            ),
+            move |ctx| {
                 let state = state.clone();
                 async move {
-                    partial::delete_expired_uploads(&state).await;
-                    Ok(())
+                    let report = partial::delete_expired_uploads(&state, ctx.cancel.clone()).await;
+                    ctx.progress(format!(
+                        "{} expired uploads removed, {} failed ({})",
+                        report.removed, report.failed, report.outcome
+                    ));
+                    report.check_outcome()
                 }
             },
         );
         metrics::partial_capacity(self.settings.partial_uploads.max_pending_bytes);
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "worlds-scene-eviction",
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(3600)),
+            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5))
+                .with_error_backoff(std::time::Duration::from_secs(60)),
             move |_ctx| {
                 let state = state.clone();
                 async move {
-                    let evicted =
-                        store::evict_retired_scenes(&state.pool, state.settings.scene_eviction_ttl)
-                            .await
-                            .map_err(|e| anyhow::anyhow!("evicting retired scenes: {e:?}"))?;
-                    tracing::info!(evicted, "retired world scenes evicted");
-                    Ok(())
+                    let pace = crate::jobs::RetentionPace::start(&state.pool);
+                    eviction_pass(&state.pool, state.settings.scene_eviction_ttl)
+                        .await
+                        .map(|batch| pace.after(batch))
                 }
-            },
-        );
-        let state = self.clone();
-        jobs.spawn_periodic_leased(
-            "worlds-quota",
-            crate::jobs::PeriodicCfg::every(quota::QUOTA_PASS_INTERVAL),
-            move |_ctx| {
-                let state = state.clone();
-                async move { state.quota_pass().await }
             },
         );
         let limits = &self.settings.upload_limits;
@@ -600,6 +627,10 @@ impl CoreState {
         tokio::spawn(async move {
             catalyst_storage::upload_spool::sweep_stale(&spool_root, stale_after).await;
         });
+        self.spawn_access_log(jobs);
+    }
+
+    fn spawn_access_log(self: &Arc<Self>, jobs: &Jobs) {
         let Some(mut rx) = self.access_log_rx.lock().take() else {
             return;
         };
@@ -608,23 +639,20 @@ impl CoreState {
             let mut batch = Vec::with_capacity(ACCESS_LOG_BATCH);
             loop {
                 let received = tokio::select! {
-                    n = rx.recv_many(&mut batch, ACCESS_LOG_BATCH) => n,
-                    _ = ctx.cancel.cancelled() => {
-                        while let Ok(entry) = rx.try_recv() {
-                            batch.push(entry);
-                        }
-                        0
+                    biased;
+                    _ = ctx.cancel.cancelled(), if !rx.is_closed() => {
+                        rx.close();
+                        continue;
                     }
+                    n = rx.recv_many(&mut batch, ACCESS_LOG_BATCH) => n,
                 };
-                if !batch.is_empty()
-                    && let Err(e) = store::insert_access_log(&state.pool, &batch).await
-                {
-                    tracing::warn!(error = %e, rows = batch.len(), "failed to persist world access log rows");
-                }
-                batch.clear();
                 if received == 0 {
                     return Ok(());
                 }
+                if let Err(e) = state.persist_access_log(&batch).await {
+                    tracing::warn!(error = %e, rows = batch.len(), "failed to persist world access log rows");
+                }
+                batch.clear();
             }
         });
     }
@@ -728,6 +756,7 @@ fn timed_routes() -> Router<SharedState> {
             "/world/{world_name}/scenes/{scene_coord}",
             delete(scenes::delete_scene),
         )
+        .route("/account-holdings/{wallet}", post(wallet::account_holdings))
         .route("/wallet/contribute", get(wallet::get_contributable_domains))
         .route("/wallet/{wallet}/stats", get(wallet::get_wallet_stats))
         .route("/admin/worlds", get(admin::list_worlds))

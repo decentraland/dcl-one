@@ -6,6 +6,128 @@
 
 mod declarations;
 pub use declarations::FAMILIES;
+pub mod capacity;
+pub mod labels;
+pub mod lifecycle;
+pub mod tally;
+pub mod traffic;
+
+use dcl_metrics::Descriptor;
+
+/// Every family Pulse records, one entry per module; the exporter and the test registry build
+/// from this list.
+pub const FAMILY_SETS: &[&[Descriptor]] = &[
+    FAMILIES,
+    lifecycle::FAMILIES,
+    traffic::FAMILIES,
+    capacity::FAMILIES,
+];
+
+/// Makes every series render from process start, at zero or empty; call once at startup.
+pub fn register_all_series() {
+    register_resync_seq_gap_series();
+    register_handshake_series();
+    register_avatar_admission_series();
+    register_event_series();
+    lifecycle::register_series();
+    traffic::register_series();
+    capacity::register_series();
+}
+
+/// What an avatar admission check settled on, the `outcome` label of
+/// `pulse_avatar_admissions_total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvatarAdmissionOutcome {
+    /// The realm is public, so no check is made.
+    Public,
+    Allowed,
+    Denied,
+    /// The authority gave no answer, or allowed a lease that had already run out.
+    Unavailable,
+    /// A lease ran out before it was renewed.
+    Expired,
+}
+
+impl AvatarAdmissionOutcome {
+    pub const ALL: [AvatarAdmissionOutcome; 5] = [
+        AvatarAdmissionOutcome::Public,
+        AvatarAdmissionOutcome::Allowed,
+        AvatarAdmissionOutcome::Denied,
+        AvatarAdmissionOutcome::Unavailable,
+        AvatarAdmissionOutcome::Expired,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AvatarAdmissionOutcome::Public => "public",
+            AvatarAdmissionOutcome::Allowed => "allowed",
+            AvatarAdmissionOutcome::Denied => "denied",
+            AvatarAdmissionOutcome::Unavailable => "unavailable",
+            AvatarAdmissionOutcome::Expired => "expired",
+        }
+    }
+}
+
+fn register_handshake_series() {
+    for outcome in lifecycle::HandshakeOutcome::ALL {
+        let _ = counter!(HANDSHAKES, "protocol" => "legacy", "outcome" => outcome.label());
+    }
+}
+
+fn register_avatar_admission_series() {
+    for outcome in AvatarAdmissionOutcome::ALL {
+        let _ = counter!(AVATAR_ADMISSIONS, "outcome" => outcome.label());
+    }
+}
+
+/// The other families of this module, which are otherwise first recorded on an event: counters
+/// read 0 and histograms and summaries are empty, and gauges read 0 until their first pass or
+/// event sets them, which is also their value while clustering, NATS or scene listeners are off.
+fn register_event_series() {
+    for name in [
+        CLUSTER_LOOKUPS,
+        CLUSTER_LOOKUP_REPLIES,
+        CLUSTER_PASSES,
+        CLUSTER_PASS_DURATION_US,
+        CLUSTER_REASSIGNMENTS,
+        CLUSTER_TAKEOVERS,
+        NATS_PUBLISHED,
+        NATS_PUBLISH_FAILED,
+        NATS_DROPPED,
+        NATS_SUPERSEDED,
+        NATS_RECONNECTS,
+        "pulse_recovery_refused_total",
+        FORBIDDEN_DROPPED,
+        AOI_CLIPPED,
+    ] {
+        let _ = counter!(name);
+    }
+    for name in [
+        CLUSTER_COUNT,
+        CLUSTER_PEERS,
+        CLUSTER_SIZE_MAX,
+        NATS_CONNECTED,
+        CONNECTED,
+        "pulse_recovery_wallets",
+        "pulse_admitted_connections",
+        "pulse_pending_auth_connections",
+    ] {
+        // An increment of 0 registers the gauge without overwriting a value already set.
+        gauge!(name).increment(0.0);
+    }
+    for name in [
+        CLUSTER_SIZE,
+        SIMULATION_TICK_DELAY,
+        SIMULATION_TICK_DURATION,
+        STATISTICS_MEMBERS_CHANGE_BYTES,
+        STATISTICS_CHECKPOINT_BYTES,
+        VISIBLE_SUBJECTS,
+        PARCELS,
+    ] {
+        let _ = histogram!(name);
+    }
+    register_statistics_series();
+}
 
 use std::{net::SocketAddr, time::Duration};
 
@@ -38,8 +160,10 @@ const CONNECTED: &str = "pulse_scene_listener_connected";
 const FORBIDDEN_DROPPED: &str = "pulse_scene_listener_forbidden_messages_dropped_total";
 const VISIBLE_SUBJECTS: &str = "pulse_scene_listener_visible_subjects";
 const PARCELS: &str = "pulse_scene_listener_parcels";
+const AOI_CLIPPED: &str = "pulse_scene_listener_aoi_clipped_total";
 const RESYNC_SEQ_GAP: &str = "pulse_resync_seq_gap";
 const HANDSHAKES: &str = "pulse_handshakes_total";
+const AVATAR_ADMISSIONS: &str = "pulse_avatar_admissions_total";
 pub(crate) const ENET_SOCKET_ERRORS: &str = "pulse_enet_socket_errors_total";
 
 pub(crate) const SIMULATION_TICK_DURATION: &str = "pulse_simulation_tick_duration_seconds";
@@ -59,8 +183,12 @@ const CLUSTER_PEERS: &str = "pulse_cluster_peers";
 const CLUSTER_SIZE: &str = "pulse_cluster_size";
 const CLUSTER_SIZE_MAX: &str = "pulse_cluster_size_max";
 
-pub fn handshake(protocol: &'static str, outcome: &'static str) {
-    counter!(HANDSHAKES, "protocol" => protocol, "outcome" => outcome).increment(1);
+pub fn handshake(protocol: &'static str, outcome: lifecycle::HandshakeOutcome) {
+    counter!(HANDSHAKES, "protocol" => protocol, "outcome" => outcome.label()).increment(1);
+}
+
+pub(crate) fn avatar_admission(outcome: AvatarAdmissionOutcome) {
+    counter!(AVATAR_ADMISSIONS, "outcome" => outcome.label()).increment(1);
 }
 
 /// A send or receive on the ENet UDP socket failed and cost one datagram; the server kept serving.
@@ -73,7 +201,7 @@ pub fn enet_socket_error(operation: &'static str, kind: std::io::ErrorKind) {
 /// Admission refusals count wallet/pass attempts; safety state is never evicted
 /// to make this gauge fall. There are no wallet labels.
 pub fn recovery_capacity(retained: usize, refused: u64) {
-    gauge!("pulse_recovery_wallets").set(retained as f64);
+    gauge!("pulse_recovery_wallets").set(crate::casts::usize_f64(retained));
     if refused > 0 {
         counter!("pulse_recovery_refused_total").increment(refused);
     }
@@ -83,8 +211,8 @@ pub fn recovery_capacity(retained: usize, refused: u64) {
 pub(crate) fn simulation_tick(delay: Duration, duration: Duration, admitted: usize, pending: i64) {
     histogram!(SIMULATION_TICK_DELAY).record(delay.as_secs_f64());
     histogram!(SIMULATION_TICK_DURATION).record(duration.as_secs_f64());
-    gauge!("pulse_admitted_connections").set(admitted as f64);
-    gauge!("pulse_pending_auth_connections").set(pending as f64);
+    gauge!("pulse_admitted_connections").set(crate::casts::usize_f64(admitted));
+    gauge!("pulse_pending_auth_connections").set(crate::casts::i64_f64(pending));
 }
 
 pub fn cluster_lookup_requested() {
@@ -95,26 +223,55 @@ pub fn cluster_lookup_submitted() {
     counter!(CLUSTER_LOOKUP_REPLIES).increment(1);
 }
 
-/// Refused observations are visible without per-producer labels or acknowledgments.
-pub fn statistics_observation_rejected() {
-    counter!("pulse_statistics_observations_rejected_total").increment(1);
+/// Expose the statistics member and recovery series before any member.
+pub fn register_statistics_series() {
+    statistics_members(0);
+    for reason in [RECOVERY_BACKLOG, RECOVERY_TRANSFER] {
+        let _ = counter!(STATISTICS_FORCED_RECOVERIES, "reason" => reason);
+    }
 }
 
-/// Expose both statistics capacity series before any handover or refusal.
-pub fn register_statistics_capacity_series() {
-    statistics_retained_connector_generations(0);
-    let _ = counter!("pulse_statistics_registration_capacity_refused_total");
+const STATISTICS_MEMBERS: &str = "pulse_statistics_members";
+const STATISTICS_MEMBERS_CHANGE_BYTES: &str = "pulse_statistics_members_change_bytes";
+const STATISTICS_CHECKPOINT_BYTES: &str = "pulse_statistics_checkpoint_bytes";
+const STATISTICS_FORCED_RECOVERIES: &str = "pulse_statistics_forced_recoveries_total";
+/// The change backlog passed its bounds, so queued changes were dropped for a snapshot.
+pub(crate) const RECOVERY_BACKLOG: &str = "backlog";
+/// A transfer was interrupted, oversized or sent while the broker link was down, so the next
+/// update is a snapshot.
+pub(crate) const RECOVERY_TRANSFER: &str = "transfer";
+/// Sizes of one encoded statistics update, 256 B to 64 MiB (the transfer cap).
+pub(crate) const STATISTICS_BYTES_BUCKETS: [f64; 10] = [
+    256.0,
+    1024.0,
+    4096.0,
+    16_384.0,
+    65_536.0,
+    262_144.0,
+    1_048_576.0,
+    4_194_304.0,
+    16_777_216.0,
+    67_108_864.0,
+];
+
+/// Native members listed by the latest member pass: wallets online, whatever their realm.
+pub fn statistics_members(members: usize) {
+    gauge!(STATISTICS_MEMBERS).set(crate::casts::usize_f64(members));
 }
 
-/// Retained outgoing connector generations, independent of the peer population.
-/// Initialized at Pulse startup so the capacity gauge is visible before handovers.
-pub fn statistics_retained_connector_generations(retained: usize) {
-    gauge!("pulse_statistics_retained_connector_generations").set(retained as f64);
+/// Encoded size of one `Members` change, per change published.
+pub fn statistics_members_change_bytes(bytes: usize) {
+    histogram!(STATISTICS_MEMBERS_CHANGE_BYTES).record(crate::casts::usize_f64(bytes));
 }
 
-/// Counts capacity refusals without producer or generation labels.
-pub fn statistics_registration_capacity_refused() {
-    counter!("pulse_statistics_registration_capacity_refused_total").increment(1);
+/// Encoded size of one snapshot (the 5 s checkpoint or a recovery), per snapshot published.
+pub fn statistics_checkpoint_bytes(bytes: usize) {
+    histogram!(STATISTICS_CHECKPOINT_BYTES).record(crate::casts::usize_f64(bytes));
+}
+
+/// A complete snapshot was forced out of turn, by `reason` (`backlog` or `transfer`).
+pub fn statistics_forced_recovery(reason: &'static str) {
+    counter!(STATISTICS_FORCED_RECOVERIES, "reason" => reason).increment(1);
 }
 
 const NATS_PUBLISHED: &str = "pulse_nats_published_total";
@@ -134,7 +291,7 @@ pub const CLUSTER_SIZE_BUCKETS: [f64; 13] = [
 
 /// One sample per cluster per pass, so quantiles are computed at query time.
 pub fn cluster_size(size: usize) {
-    histogram!(CLUSTER_SIZE).record(size as f64);
+    histogram!(CLUSTER_SIZE).record(crate::casts::usize_f64(size));
 }
 
 /// The per-pass totals. `pass_duration_us` is a sum paired with `passes` rather than a
@@ -153,9 +310,9 @@ pub fn cluster_pass(
     if reassignments > 0 {
         counter!(CLUSTER_REASSIGNMENTS).increment(reassignments);
     }
-    gauge!(CLUSTER_COUNT).set(count as f64);
-    gauge!(CLUSTER_PEERS).set(peers as f64);
-    gauge!(CLUSTER_SIZE_MAX).set(size_max as f64);
+    gauge!(CLUSTER_COUNT).set(crate::casts::usize_f64(count));
+    gauge!(CLUSTER_PEERS).set(crate::casts::usize_f64(peers));
+    gauge!(CLUSTER_SIZE_MAX).set(crate::casts::usize_f64(size_max));
 }
 
 /// One per publish whose session differs from the one the wallet's retained assignment was
@@ -212,11 +369,15 @@ pub fn scene_listener_forbidden_dropped() {
 }
 
 pub fn scene_listener_visible_subjects(n: usize) {
-    histogram!(VISIBLE_SUBJECTS).record(n as f64);
+    histogram!(VISIBLE_SUBJECTS).record(crate::casts::usize_f64(n));
 }
 
 pub fn scene_listener_parcels(n: usize) {
-    histogram!(PARCELS).record(n as f64);
+    histogram!(PARCELS).record(crate::casts::usize_f64(n));
+}
+
+pub fn scene_listener_aoi_clipped() {
+    counter!(AOI_CLIPPED).increment(1);
 }
 
 /// Tracks upstream Pulse `PulseMetrics.Simulation.RESYNC_SEQ_GAP_BUCKETS`; move it only in
@@ -249,6 +410,102 @@ pub fn resync_seq_gap(outcome: &'static str, latest_seq: u32, last_known_seq: u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_avatar_admission_outcome_renders_at_zero_from_start() {
+        let rendered = render_recorded(register_all_series);
+        for outcome in AvatarAdmissionOutcome::ALL {
+            let series = format!(
+                "pulse_avatar_admissions_total{{outcome=\"{}\"}} 0",
+                outcome.label()
+            );
+            assert!(
+                rendered.lines().any(|line| line == series),
+                "{series} missing in `{rendered}`"
+            );
+        }
+        assert_eq!(
+            AvatarAdmissionOutcome::ALL.map(AvatarAdmissionOutcome::label),
+            ["public", "allowed", "denied", "unavailable", "expired"]
+        );
+    }
+
+    /// The families with no event at start-up, each named exactly as it renders.
+    const RECORDED_ON_EVENT: [&str; 23] = [
+        "pulse_avatar_admissions_total",
+        "pulse_cluster_lookup_submitted_total",
+        "pulse_cluster_lookups_total",
+        "pulse_cluster_pass_duration_us_total",
+        "pulse_cluster_passes_total",
+        "pulse_cluster_peers",
+        "pulse_cluster_reassignments_total",
+        "pulse_cluster_size",
+        "pulse_cluster_size_max",
+        "pulse_cluster_takeovers_total",
+        "pulse_clusters",
+        "pulse_nats_dropped_total",
+        "pulse_nats_publish_failed_total",
+        "pulse_nats_reconnects_total",
+        "pulse_nats_superseded_total",
+        "pulse_recovery_refused_total",
+        "pulse_recovery_wallets",
+        "pulse_scene_listener_aoi_clipped_total",
+        "pulse_scene_listener_connected",
+        "pulse_scene_listener_forbidden_messages_dropped_total",
+        "pulse_scene_listener_parcels",
+        "pulse_scene_listener_visible_subjects",
+        "pulse_statistics_members_change_bytes",
+    ];
+
+    /// The name of every family the exposition carries a `# TYPE` line for.
+    fn rendered_families(rendered: &str) -> std::collections::HashSet<&str> {
+        rendered
+            .lines()
+            .filter_map(|line| line.strip_prefix("# TYPE "))
+            .filter_map(|line| line.split_whitespace().next())
+            .collect()
+    }
+
+    #[test]
+    fn families_recorded_on_an_event_render_at_zero_from_start_up() {
+        let rendered = render_recorded(register_all_series);
+        let families = rendered_families(&rendered);
+        for name in RECORDED_ON_EVENT {
+            assert!(families.contains(name), "{name} missing in `{rendered}`");
+        }
+        for zero in [
+            "pulse_clusters 0",
+            "pulse_cluster_passes_total 0",
+            "pulse_recovery_wallets 0",
+            "pulse_scene_listener_connected 0",
+            "pulse_cluster_size_count 0",
+            "pulse_scene_listener_visible_subjects_count 0",
+        ] {
+            assert!(
+                rendered.lines().any(|line| line == zero),
+                "{zero} missing in `{rendered}`"
+            );
+        }
+    }
+
+    /// Every declared family renders before its first event, except the socket errors, whose
+    /// `kind` label has no closed set to register.
+    #[test]
+    fn every_declared_family_renders_from_start_up() {
+        let rendered = render_recorded(register_all_series);
+        let families = rendered_families(&rendered);
+        for descriptor in FAMILY_SETS.iter().flat_map(|set| set.iter()) {
+            if descriptor.name == ENET_SOCKET_ERRORS {
+                assert!(!families.contains(descriptor.name));
+                continue;
+            }
+            assert!(
+                families.contains(descriptor.name),
+                "{} missing in `{rendered}`",
+                descriptor.name
+            );
+        }
+    }
 
     #[test]
     fn the_connection_gauge_renders_at_zero_before_any_connection() {

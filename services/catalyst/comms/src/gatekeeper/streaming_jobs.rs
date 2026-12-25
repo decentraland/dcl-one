@@ -7,11 +7,54 @@ use chrono::NaiveDateTime;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::super::{CommsState, errors::ApiError};
+use super::super::{CommsState, STREAMING_CLEANUP_JOB, errors::ApiError};
 use crate::Address;
 use crate::gatekeeper::removed_places::{PlaceContext, RemovedPlaces};
 use crate::interfaces::{StreamingNotification, StreamingNotificationKind};
 use crate::jobs::{Jobs, PeriodicCfg};
+
+/// Bounded hints from serve's shared subscription. The leased worker alone
+/// rechecks credentials; overflow and each lease acquisition request a full pass.
+#[derive(Default)]
+pub(crate) struct AuthorityHints {
+    waiting: parking_lot::Mutex<std::collections::BTreeSet<String>>,
+    ready: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl AuthorityHints {
+    pub(crate) fn changed(&self, payload: &str) {
+        Jobs::coalesce_hint(&mut self.waiting.lock(), payload);
+        if let Some(wake) = self.ready.get() {
+            wake();
+        }
+    }
+
+    fn take(&self, acquired: bool) -> std::collections::BTreeSet<String> {
+        let mut pending = std::mem::take(&mut *self.waiting.lock());
+        if acquired {
+            pending.clear();
+            pending.insert(String::new());
+        }
+        pending
+    }
+}
+
+impl CommsState {
+    pub(in crate::gatekeeper) async fn recheck_authority_hints(
+        self: &Arc<Self>,
+        acquired: bool,
+    ) -> sqlx::Result<()> {
+        for payload in self.authority_hints.take(acquired) {
+            if let Err(error) = super::cast::recheck_notified(self, &payload).await {
+                // The drained batch can include other places. Re-read them all
+                // even when the retry has no lease acquisition to trigger it.
+                self.authority_changed("");
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
 
 const BATCH: i64 = 20;
 const RECONCILE_BATCH: i64 = 20;
@@ -26,23 +69,23 @@ fn reconcile_bounds(now: NaiveDateTime) -> (NaiveDateTime, NaiveDateTime) {
 /// Each workflow has its own fleet lease and full execution budget. Slow owner
 /// preparation in enforcement cannot consume ingress cleanup's scheduling slot.
 pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
+    if !state.livekit.configured {
+        return;
+    }
     for (name, interval, workflow) in [
         ("comms-streaming-ttl", 60, Workflow::Streaming),
         ("comms-streaming-key-expiry", 600, Workflow::Keys),
         ("comms-streaming-key-recheck", 600, Workflow::Recheck),
-        ("comms-streaming-cleanup", 60, Workflow::Cleanup),
+        (STREAMING_CLEANUP_JOB, 60, Workflow::Cleanup),
     ] {
         let (state, cursor) = (state.clone(), Arc::new(parking_lot::Mutex::default()));
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             name,
             PeriodicCfg::every(Duration::from_secs(interval))
                 .with_error_backoff(Duration::from_secs(600)),
             move |ctx| {
                 let (state, cursor) = (state.clone(), cursor.clone());
                 async move {
-                    if !state.livekit.configured {
-                        return Ok(());
-                    }
                     run_budgeted(&ctx.cancel, async {
                         match workflow {
                             Workflow::Streaming => {
@@ -67,24 +110,39 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
             },
         );
     }
-    // Stale keys at once: the writes PostgreSQL announces. The recheck job
-    // above stays for the notifications no session received.
+    // On a new lease recheck everything, even if this replica saw no hints.
+    // The mailbox and topic are local. The periodically paged authority sweep
+    // above remains independent of this lease and handles silent transfers.
+    const LISTENER: &str = "comms-streaming-key-listener";
+    let wake = jobs.local_waker(LISTENER);
+    if state.authority_hints.ready.set(Box::new(wake)).is_err() {
+        tracing::warn!(
+            job = LISTENER,
+            "streaming jobs registered twice on the same CommsState, keeping the first registry's waker"
+        );
+    }
     let state = state.clone();
-    jobs.spawn_leased("comms-streaming-key-listener", move |ctx| {
-        let state = state.clone();
-        async move {
-            if state.livekit.configured {
-                let state = &state;
-                let check =
-                    |wake: String| async move { super::cast::recheck_notified(state, &wake).await };
-                tokio::select! {
-                    _ = ctx.cancel.cancelled() => {}
-                    _ = super::cast::listen(&state.pool, check) => {}
-                }
+    let mut acquisition = None;
+    jobs.register_media_with_handoff(
+        LISTENER,
+        PeriodicCfg::every(Duration::from_secs(600))
+            // Leased workers hand off. Unleased workers retry the saved
+            // full check in ten seconds without shortening the idle interval.
+            .with_error_backoff(Duration::from_secs(10))
+            .with_wake(LISTENER),
+        move |ctx| {
+            let state = state.clone();
+            let current = ctx
+                .lease()
+                .map_or(0, crate::jobs::LeaseControl::acquisition);
+            let acquired = acquisition.replace(current) != Some(current);
+            async move {
+                ctx.interruptible(state.recheck_authority_hints(acquired))
+                    .await??;
+                Ok(())
             }
-            Ok(())
-        }
-    });
+        },
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -675,18 +733,7 @@ async fn evict_publishers(state: &CommsState, row: &Cleanup) -> Result<(), ApiEr
     let Some(room) = room.filter(|r| !r.is_empty()) else {
         return Ok(());
     };
-    // The room's own successor, under whatever place: a world scene's key
-    // can replace one stored under the world's catalogue place.
-    let successor: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM social.scene_stream_access \
-         WHERE active AND id <> $1 AND room_id = $2 ORDER BY {} LIMIT 1",
-        super::ROOM_KEY_ORDER
-    )))
-    .bind(row.access_id)
-    .bind(&room)
-    .fetch_optional(&state.pool)
-    .await?;
-    super::cast::evict_revoked_publishers(state, &room, successor).await
+    super::cast::evict_revoked_publishers(state, &room, row.access_id).await
 }
 
 /// How long a reset intent waits for its replacement credential before it
@@ -976,6 +1023,8 @@ async fn notify(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), Ap
         }
     }
     for (index, recipient) in recipients.iter().enumerate().skip(cursor) {
+        let index = i32::try_from(index)
+            .map_err(|_| ApiError::internal("stream cleanup cursor out of range"))?;
         let mut metadata = metadata.clone();
         metadata["address"] = serde_json::json!(recipient.as_str());
         let event = StreamingNotification {
@@ -994,7 +1043,7 @@ async fn notify(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), Ap
         // A crash between acceptance and this checkpoint safely replays one
         // event/recipient identity; a successful prefix never starves its suffix.
         let changed=sqlx::query("UPDATE social.scene_stream_cleanup SET recipient_cursor=$4 WHERE access_id=$1 AND claim_token=$2 AND recipient_cursor=$3 AND recipients_resolved")
-            .bind(row.access_id).bind(token).bind(index as i32).bind(index as i32+1).execute(&state.pool).await?;
+            .bind(row.access_id).bind(token).bind(index).bind(index+1).execute(&state.pool).await?;
         if changed.rows_affected() == 0 {
             return Err(ApiError::internal("stream cleanup lease lost"));
         }
@@ -1092,6 +1141,32 @@ async fn clear_stale(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authority_hint_overflow_requests_one_full_recheck() {
+        let hints = AuthorityHints::default();
+        for i in 0..2048 {
+            hints.changed(&format!("world:{i}.dcl.eth"));
+        }
+        assert_eq!(
+            hints.take(false),
+            std::collections::BTreeSet::from([String::new()])
+        );
+        hints.changed("world:one.dcl.eth");
+        hints.changed("world:one.dcl.eth");
+        assert_eq!(hints.take(false).len(), 1);
+        hints.changed("world:pending.dcl.eth");
+        assert_eq!(
+            hints.take(true),
+            std::collections::BTreeSet::from([String::new()])
+        );
+        hints.changed("world:pending.dcl.eth");
+        hints.changed("");
+        assert_eq!(
+            hints.take(false),
+            std::collections::BTreeSet::from([String::new()])
+        );
+    }
 
     /// A world scene key's notice names the world under the key's place,
     /// with the footprint of the scene of the key's room; a resolver that
@@ -2210,7 +2285,7 @@ mod tests {
                 .fetch_one(&state.pool)
                 .await
                 .unwrap();
-                if cursor == index as i32 + 1 {
+                if cursor == i32::try_from(index).unwrap() + 1 {
                     break;
                 }
                 assert!(

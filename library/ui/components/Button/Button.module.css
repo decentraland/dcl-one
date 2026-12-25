@@ -2,7 +2,7 @@
 
 @layer dcl.components {
   .root {
-    --button-height: 56px;
+    composes: sized from './buttonSize.module.css';
     --button-gap: var(--dcl-space-12);
     --button-background: var(--dcl-primary-primary);
     --button-hover: var(--dcl-primary-primary-light-1);
@@ -33,36 +33,22 @@
     cursor: pointer;
   }
   .root[data-size='lg'] {
-    --button-mobile-height: 52px;
-    --button-height: 48px;
     --button-gap: var(--dcl-space-8);
     padding-inline: var(--dcl-space-24);
     border-radius: var(--dcl-radius-md);
     font-size: var(--dcl-font-size-button-lg);
   }
   .root[data-size='md'] {
-    --button-mobile-height: 48px;
-    --button-height: 40px;
     --button-gap: var(--dcl-space-8);
     font-size: var(--dcl-font-size-button-md);
     padding-inline: var(--dcl-space-16);
     border-radius: var(--dcl-radius-md);
   }
   .root[data-size='sm'] {
-    --button-mobile-height: 44px;
-    --button-height: 32px;
     --button-gap: var(--dcl-space-4);
     font-size: var(--dcl-font-size-button-sm);
     padding-inline: var(--dcl-space-12);
     border-radius: var(--dcl-radius-sm);
-  }
-  .root[data-viewport='mobile']:not([data-size='xl']) {
-    --button-height: var(--button-mobile-height);
-  }
-  @media (max-width: 767px), (pointer: coarse) {
-    .root[data-viewport='responsive']:not([data-size='xl']) {
-      --button-height: var(--button-mobile-height);
-    }
   }
   .root[data-variant='secondary'] {
     --button-background: var(--dcl-transparencies-white-10);
@@ -96,6 +82,18 @@
     --button-background: var(--dcl-transparencies-black-40);
     --button-hover: var(--dcl-neutrals-black);
     --button-pressed: var(--dcl-neutrals-black);
+  }
+  /* Figma's secondary-dark: 60% black, black on hover and press. Disabled and loading it also draws a 2px charcoal
+     rim inside its edge. */
+  .root[data-variant='secondaryDark'] {
+    --button-background: var(--dcl-transparencies-black-60);
+    --button-color: var(--dcl-text-primary);
+    --button-hover: var(--dcl-neutrals-black);
+    --button-pressed: var(--dcl-neutrals-black);
+    border-width: 0;
+  }
+  .root[data-variant='secondaryDark'][aria-disabled='true'] {
+    box-shadow: inset 0 0 0 2px var(--dcl-neutrals-charcoal);
   }
   .root[data-variant='outline'] {
     --button-background: transparent;
@@ -133,6 +131,46 @@
     --button-color: var(--dcl-neutrals-charcoal);
     --button-hover: var(--dcl-neutrals-pearl);
     --button-pressed: var(--dcl-neutrals-gray);
+  }
+  /* Not in Figma: a button set in running text (`inline`), read as a link. Like a native button it takes the
+     text's font but not its letter spacing, sits on the text's baseline and keeps its label on one line. */
+  .root[data-variant='inline'] {
+    --button-background: transparent;
+    --button-hover: transparent;
+    --button-pressed: transparent;
+    display: inline-block;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--dcl-space-0);
+    border: 0;
+    border-radius: 2px;
+    color: inherit;
+    font: inherit;
+    letter-spacing: normal;
+    text-align: start;
+    text-transform: none;
+    vertical-align: baseline;
+  }
+  /* On the label itself: the content box is an inline flex box, and a decoration set on the root does not reach
+     the text inside it. */
+  .root[data-variant='inline']:is(:hover, [data-force-state='hover']):not([aria-disabled='true'])
+    .label {
+    text-decoration: underline;
+  }
+  .root[data-variant='inline']:is(:focus-visible, [data-force-state='focus']) {
+    outline-color: var(--dcl-text-primary);
+    outline-offset: 2px;
+  }
+  /* labelStyle="plain": a label someone wrote, kept as written in body/sm-strong; the design's 20px icons at md. */
+  .root[data-label-style='plain'] {
+    font-weight: 600;
+    font-size: var(--dcl-font-size-body-sm-strong);
+    line-height: 1.5;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .root[data-label-style='plain'][data-size='md'] {
+    --button-icon-size: 20px;
   }
   .root:is(:hover, [data-force-state='hover']):not([aria-disabled='true']) {
     background: var(--button-hover);
@@ -201,6 +239,165 @@
     min-width: var(--button-height);
     min-height: var(--button-height);
   }
+  /* A small round icon-only button (`round`), set beside text or on a picture. Figma's `button-icon` set has no
+     24, 28 or 34px circle and no bordered one, so its looks come from the Sites controls it replaced (the address
+     copy, the blog's share buttons, the community picture's edit). */
+  .root[data-icon-only='true'][data-round] {
+    --button-height: var(--button-round);
+    width: var(--button-round);
+    height: var(--button-round);
+    min-width: var(--button-round);
+    min-height: var(--button-round);
+    padding: var(--dcl-space-0);
+    border-radius: var(--dcl-radius-full);
+  }
+  .root[data-round='24'] {
+    --button-round: 24px;
+  }
+  .root[data-round='28'] {
+    --button-round: 28px;
+  }
+  .root[data-round='32'] {
+    --button-round: 32px;
+  }
+  .root[data-round='34'] {
+    --button-round: 34px;
+  }
+  .root[data-icon-only='true'][data-round][data-variant='text'] {
+    --button-background: transparent;
+    --button-color: var(--dcl-text-secondary);
+    --button-hover: var(--dcl-bg-hover);
+    --button-pressed: var(--dcl-bg-hover);
+    border-width: 0;
+  }
+  .root[data-icon-only='true'][data-round][data-variant='outline'] {
+    --button-background: var(--dcl-bg-surface);
+    --button-border: var(--dcl-border-default);
+    --button-color: var(--dcl-text-primary);
+    --button-hover: var(--dcl-bg-surface-raised);
+    --button-pressed: var(--dcl-bg-surface-raised);
+  }
+  .root[data-icon-only='true'][data-round][data-variant='outline'],
+  .root[data-icon-only='true'][data-round][data-variant='outline']:is(
+      :hover,
+      :active,
+      [data-force-state='hover'],
+      [data-force-state='pressed']
+    ) {
+    box-shadow: none;
+  }
+  .root[data-icon-only='true'][data-round][data-variant='dark'] {
+    --button-background: var(--dcl-bg-surface-brand);
+    --button-border: var(--dcl-transparencies-white-40);
+    --button-color: var(--dcl-text-primary);
+    --button-hover: var(--dcl-bg-hover);
+    --button-pressed: var(--dcl-bg-hover);
+    border-width: 2px;
+  }
+  .root[data-icon-only='true'][data-round][data-variant='translucent'] {
+    --button-background: var(--dcl-transparencies-black-40);
+    --button-color: var(--dcl-neutrals-white);
+    --button-hover: var(--dcl-neutrals-black);
+    --button-pressed: var(--dcl-neutrals-black);
+    border-width: 0;
+  }
+  .root[data-icon-only='true'][data-round]:is(:focus-visible, [data-force-state='focus']) {
+    outline-color: var(--dcl-text-primary);
+    outline-offset: 2px;
+  }
+  /* Figma's button-icon, squared (`square`): a square icon-only button. Squared Dark (`translucent`) is 60% black,
+     80% on hover and press; Squared Transparent Light (`transparentLight`) has no fill, 10% white on hover and press.
+     The 4px corners of xxs and the 80% black have no token. */
+  .root[data-icon-only='true'][data-square] {
+    --button-height: var(--button-square);
+    width: var(--button-square);
+    height: var(--button-square);
+    min-width: var(--button-square);
+    min-height: var(--button-square);
+    padding: var(--dcl-space-0);
+    border-width: 0;
+    border-radius: var(--dcl-radius-md);
+  }
+  .root[data-icon-only='true'][data-square='xl'] {
+    --button-square: 56px;
+    --button-square-icon: 40px;
+    border-radius: var(--dcl-radius-lg);
+  }
+  .root[data-icon-only='true'][data-square='lg'] {
+    --button-square: 48px;
+    --button-square-icon: 32px;
+  }
+  .root[data-icon-only='true'][data-square='md'] {
+    --button-square: 40px;
+    --button-square-icon: 24px;
+  }
+  .root[data-icon-only='true'][data-square='sm'] {
+    --button-square: 32px;
+    --button-square-icon: 22px;
+    border-radius: var(--dcl-radius-sm);
+  }
+  .root[data-icon-only='true'][data-square='xs'] {
+    --button-square: 22px;
+    --button-square-icon: 16px;
+    border-radius: var(--dcl-radius-xs);
+  }
+  .root[data-icon-only='true'][data-square='xxs'] {
+    --button-square: 16px;
+    --button-square-icon: 14px;
+    border-radius: 4px;
+  }
+  .root[data-icon-only='true'][data-square][data-variant='translucent'] {
+    --button-background: var(--dcl-transparencies-black-60);
+    --button-color: var(--dcl-icon-default);
+    --button-hover: color-mix(in srgb, var(--dcl-neutrals-black) 80%, transparent);
+    --button-pressed: color-mix(in srgb, var(--dcl-neutrals-black) 80%, transparent);
+  }
+  .root[data-icon-only='true'][data-square][data-variant='transparentLight'] {
+    --button-background: transparent;
+    --button-color: var(--dcl-icon-default);
+    --button-hover: var(--dcl-transparencies-white-10);
+    --button-pressed: var(--dcl-transparencies-white-10);
+  }
+  /* Figma's button, primary at md, as a square: the primary fill, hover and press over a 20px icon. */
+  .root[data-icon-only='true'][data-square='md'][data-variant='primary'] {
+    --button-background: var(--dcl-primary-primary);
+    --button-hover: var(--dcl-primary-primary-light-1);
+    --button-pressed: var(--dcl-primary-primary-dark-2);
+    --button-color: var(--dcl-neutrals-white);
+    --button-square-icon: 20px;
+  }
+  .root[data-icon-only='true'][data-square]:is(:focus-visible, [data-force-state='focus']) {
+    outline: 2px solid var(--dcl-neutrals-white);
+    outline-offset: 2px;
+  }
+  .root[data-icon-only='true'][data-square][aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+  .root[data-icon-only='true'][data-square] .label {
+    width: var(--button-square-icon);
+    height: var(--button-square-icon);
+  }
+  .root[data-icon-only='true'][data-square] .label > svg {
+    flex: none;
+    width: 100%;
+    height: 100%;
+  }
+  .root[data-icon-only='true'][data-icon-size='14'] {
+    --button-icon-size: 14px;
+  }
+  .root[data-icon-only='true'][data-icon-size='16'] {
+    --button-icon-size: 16px;
+  }
+  .root[data-icon-only='true'][data-icon-size='20'] {
+    --button-icon-size: 20px;
+  }
+  .root[data-icon-only='true'][data-icon-size='24'] {
+    --button-icon-size: 24px;
+  }
+  .root[data-icon-only='true'][data-icon-size] .label svg {
+    width: var(--button-icon-size);
+    height: var(--button-icon-size);
+  }
   .content {
     display: inline-flex;
     align-items: center;
@@ -219,6 +416,17 @@
     flex: 1 1 auto;
     min-inline-size: 0;
     text-align: start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .content[data-content-layout='center'] {
+    display: flex;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+  .content[data-content-layout='center'] .label {
+    flex: 0 1 auto;
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -283,6 +491,8 @@
     letter-spacing: 0.04em;
     border-radius: var(--dcl-radius-full);
     text-transform: uppercase;
+    /* A link draws as the button does. */
+    text-decoration: none;
     white-space: nowrap;
     color: var(--dcl-neutrals-snow);
     transition:
@@ -340,6 +550,14 @@
     font-weight: 600;
     letter-spacing: 0;
   }
+  /* the square beside a card's action (a card's link out): the same height, one glyph */
+  :where(.hud)[data-size='cardIcon'] {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: var(--dcl-radius-md);
+  }
   :where(.hud)[data-size='cardSm'] {
     width: 100%;
     height: 32px;
@@ -387,6 +605,17 @@
   }
   :where(.hud)[data-size='dialog']:is(:disabled, [data-disabled]) {
     opacity: 0.4;
+  }
+  /* Its see-through black is the design's secondary-dark, black at 60%, and turns black under the pointer and while
+     pressed. */
+  :where(.hud)[data-size='dialog'][data-variant='dark'] {
+    background: var(--dcl-transparencies-black-60);
+  }
+  :where(.hud)[data-size='dialog'][data-variant='dark']:is(:hover, :active):not(
+      :disabled,
+      [data-disabled]
+    ) {
+    background: var(--dcl-neutrals-black);
   }
 
   /* a page's CTA beside a field (the Shop's CLAIM NAME): 52px, semibold caps, 24px each side */
@@ -600,9 +829,15 @@
     background: #fab6b6;
   }
   :where(.hud)[data-variant='navigateExit'] {
-    border: 2px solid #ff0000;
-    background: var(--dcl-neutrals-white);
-    color: #ff0000;
+    border: 2px solid #e00000;
+    background: var(--dcl-neutrals-snow);
+    color: #e00000;
+  }
+  :where(.hud)[data-variant='navigateExit']:hover:not(:disabled) {
+    background: #ffd7d7;
+  }
+  :where(.hud)[data-variant='navigateExit']:active:not(:disabled) {
+    background: #fab6b6;
   }
 
   /* bare: sized by the caller's class. Not dimmed when disabled: the caller shows that state. */
@@ -720,6 +955,10 @@
   pointer-events: none;
 }
 
+:where(.hudControl)[data-size='xs'] {
+  width: 20px;
+  height: 20px;
+}
 :where(.hudControl)[data-size='sm'] {
   width: 26px;
   height: 26px;
@@ -740,6 +979,10 @@
 
 :where(.hudControl)[data-shape='square'] {
   border-radius: var(--dcl-radius-sm);
+}
+/* the smallest square (a clear or remove mark inside a row) takes the smallest corner */
+:where(.hudControl)[data-shape='square'][data-size='xs'] {
+  border-radius: var(--dcl-radius-xs);
 }
 :where(.hudControl)[data-shape='circle'] {
   border-radius: var(--dcl-radius-full);

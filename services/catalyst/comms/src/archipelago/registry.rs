@@ -1,4 +1,5 @@
-use parking_lot::Mutex;
+use dashmap::DashMap;
+use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -189,8 +190,13 @@ impl PeerLink {
 /// same lower-cased forms.
 #[derive(Default)]
 pub struct PeersRegistry {
-    peers: Mutex<HashMap<String, Vec<PeerLink>>>,
-    v4_peers: Mutex<HashMap<String, Vec<V4Peer>>>,
+    // Mutations share this lock. Whole-registry scans and absence checks
+    // take it exclusively so membership cannot change between shards.
+    // Single-wallet reads only take their shard. Lock order when combined:
+    // admissions, membership, peer shard, legacy rooms.
+    membership: RwLock<()>,
+    peers: DashMap<String, Vec<PeerLink>>,
+    v4_peers: DashMap<String, Vec<V4Peer>>,
     next_id: AtomicU64,
     admissions: Mutex<AdmissionState>,
     legacy_rooms: Mutex<LegacyRoomState>,
@@ -326,8 +332,8 @@ impl PeersRegistry {
         budget: Arc<OutputBudget>,
     ) -> (PeerLink, SocketEvents, Option<PeerLink>) {
         let (link, rx) = self.new_link(session, budget);
-        let mut peers = self.peers.lock();
-        let sessions = peers.entry(address.to_string()).or_default();
+        let _membership = self.membership.read();
+        let mut sessions = self.peers.entry(address.to_string()).or_default();
         let previous = sessions
             .iter()
             .position(|held| held.session == session)
@@ -376,8 +382,8 @@ impl PeersRegistry {
     ) -> (PeerLink, SocketEvents) {
         let registry_session = v4_registry_session(session, connection_id);
         let (link, rx) = self.new_link(&registry_session, Arc::default());
-        let mut peers = self.v4_peers.lock();
-        let sessions = peers.entry(address.to_string()).or_default();
+        let _membership = self.membership.read();
+        let mut sessions = self.v4_peers.entry(address.to_string()).or_default();
         // Registration can arrive after a newer authority claim completed. Only the highest
         // observed authenticated realm epoch for this wallet remains eligible for re-announcing;
         // demoted links stay alive for their independent non-realm lanes.
@@ -416,21 +422,16 @@ impl PeersRegistry {
 
     /// Removes a session's socket, but only while the registry still points at this exact one.
     /// After a same-session reconnect the previous socket closes later, and without the identity
-    /// check its close would evict the live socket from the feed and from the ban sweep.
+    /// check its close would evict the live socket from the feed and from ban checks.
     pub fn on_peer_disconnected(&self, address: &str, session: &str, id: u64) {
-        let mut peers = self.peers.lock();
-        let Some(sessions) = peers.get_mut(address) else {
-            return;
-        };
-        sessions.retain(|held| !(held.session == session && held.id == id));
-        {
+        let _membership = self.membership.read();
+        self.peers.remove_if_mut(address, |_, sessions| {
+            sessions.retain(|held| !(held.session == session && held.id == id));
             let mut rooms = self.legacy_rooms.lock();
             rooms.samples.remove(&id);
             rooms.bindings.remove(&id);
-        }
-        if sessions.is_empty() {
-            peers.remove(address);
-        }
+            sessions.is_empty()
+        });
     }
 
     pub(crate) fn offer_legacy_position(
@@ -445,11 +446,10 @@ impl PeersRegistry {
         {
             return false;
         }
-        let peers = self.peers.lock();
-        if !peers
-            .get(address)
-            .is_some_and(|sessions| sessions.iter().any(|p| p.id == link.id && !p.is_closed()))
-        {
+        let Some(sessions) = self.peers.get(address) else {
+            return false;
+        };
+        if !sessions.iter().any(|p| p.id == link.id && !p.is_closed()) {
             return false;
         }
         self.legacy_rooms.lock().samples.insert(
@@ -464,11 +464,14 @@ impl PeersRegistry {
     }
 
     pub(crate) fn legacy_candidates(&self) -> Vec<LegacyCandidate> {
-        let peers = self.peers.lock();
+        let _membership = self.membership.write();
+        // Take the shard guards before legacy_rooms, just as a single
+        // position update does. Both passes use these same guards.
+        let peers: Vec<_> = self.peers.iter().collect();
         let mut rooms = self.legacy_rooms.lock();
         let live: std::collections::HashSet<u64> = peers
-            .values()
-            .flatten()
+            .iter()
+            .flat_map(|sessions| sessions.iter())
             .filter(|p| !p.is_closed())
             .map(|p| p.id)
             .collect();
@@ -477,11 +480,11 @@ impl PeersRegistry {
             .retain(|id, sample| live.contains(id) && sample.updated.elapsed() < LEGACY_SAMPLE_TTL);
         let candidates: Vec<_> = peers
             .iter()
-            .filter_map(|(address, sessions)| {
+            .filter_map(|sessions| {
                 let link = freshest_live_link(sessions, &rooms)?;
                 let sample = rooms.samples.get(&link.id)?;
                 Some(LegacyCandidate {
-                    address: address.clone(),
+                    address: sessions.key().clone(),
                     link: link.clone(),
                     realm: sample.realm.clone(),
                     position: sample.position,
@@ -489,11 +492,13 @@ impl PeersRegistry {
                 })
             })
             .collect();
-        rooms.candidates.retain(|address, (id, _)| {
-            candidates
-                .iter()
-                .any(|c| &c.address == address && c.link.id == *id)
-        });
+        let candidate_ids: HashMap<&str, u64> = candidates
+            .iter()
+            .map(|c| (c.address.as_str(), c.link.id))
+            .collect();
+        rooms
+            .candidates
+            .retain(|address, (id, _)| candidate_ids.get(address.as_str()).copied() == Some(*id));
         candidates
     }
 
@@ -501,11 +506,11 @@ impl PeersRegistry {
         if epoch == 0 || epoch > i64::MAX as u64 {
             return false;
         }
-        let peers = self.peers.lock();
+        let Some(sessions) = self.peers.get(&candidate.address) else {
+            return false;
+        };
         let mut rooms = self.legacy_rooms.lock();
-        let selected = peers
-            .get(&candidate.address)
-            .and_then(|sessions| freshest_live_link(sessions, &rooms));
+        let selected = freshest_live_link(&sessions, &rooms);
         if !selected.is_some_and(|p| p.id == candidate.link.id) {
             return false;
         }
@@ -522,12 +527,12 @@ impl PeersRegistry {
         link_id: u64,
         epoch: u64,
     ) -> bool {
-        let peers = self.peers.lock();
+        let Some(sessions) = self.peers.get(address) else {
+            return false;
+        };
         let rooms = self.legacy_rooms.lock();
         rooms.candidates.get(address) == Some(&(link_id, epoch))
-            && peers
-                .get(address)
-                .and_then(|sessions| freshest_live_link(sessions, &rooms))
+            && freshest_live_link(&sessions, &rooms)
                 .is_some_and(|p| p.id == link_id && p.session == session)
     }
 
@@ -550,13 +555,11 @@ impl PeersRegistry {
         fence: crate::gatekeeper::admission::cluster::fence::TokenFence,
         stamp: crate::gatekeeper::admission::cluster::fence::PulseAdmissionStamp,
     ) -> Option<ControlPositionPermit> {
-        let peers = self.peers.lock();
+        let sessions = self.peers.get(address)?;
         if stamp.wallet != address
             || stamp.session != link.session
             || fence.owner_session != link.session
-            || !peers
-                .get(address)
-                .is_some_and(|sessions| sessions.iter().any(|p| p.id == link.id && !p.is_closed()))
+            || !sessions.iter().any(|p| p.id == link.id && !p.is_closed())
         {
             return None;
         }
@@ -585,19 +588,15 @@ impl PeersRegistry {
     }
 
     pub fn on_v4_peer_disconnected(&self, address: &str, id: u64) {
-        let mut peers = self.v4_peers.lock();
-        let Some(sessions) = peers.get_mut(address) else {
-            return;
-        };
-        sessions.retain(|held| held.link.id != id);
-        if sessions.is_empty() {
-            peers.remove(address);
-        }
+        let _membership = self.membership.read();
+        self.v4_peers.remove_if_mut(address, |_, sessions| {
+            sessions.retain(|held| held.link.id != id);
+            sessions.is_empty()
+        });
     }
 
     pub fn peer_link(&self, address: &str, session: &str) -> Option<PeerLink> {
         self.peers
-            .lock()
             .get(address)?
             .iter()
             .find(|held| held.session == session)
@@ -605,71 +604,73 @@ impl PeersRegistry {
     }
 
     pub fn has_peer(&self, address: &str) -> bool {
-        self.peers.lock().contains_key(address)
+        self.peers.contains_key(address)
     }
 
     pub fn has_any_peer(&self, address: &str) -> bool {
-        self.has_peer(address) || self.v4_peers.lock().contains_key(address)
+        self.has_peer(address) || self.v4_peers.contains_key(address)
     }
 
     pub fn peer_count(&self) -> usize {
-        self.peers.lock().values().map(Vec::len).sum()
+        let _membership = self.membership.write();
+        self.peers.iter().map(|peers| peers.len()).sum()
     }
 
     pub fn authenticated_count(&self) -> usize {
-        self.peer_count() + self.v4_peers.lock().values().map(Vec::len).sum::<usize>()
+        let _membership = self.membership.write();
+        self.peers.iter().map(|peers| peers.len()).sum::<usize>()
+            + self.v4_peers.iter().map(|peers| peers.len()).sum::<usize>()
     }
 
     pub fn sessions_of(&self, address: &str) -> Vec<PeerLink> {
-        self.peers.lock().get(address).cloned().unwrap_or_default()
+        self.peers
+            .get(address)
+            .map(|peers| peers.value().clone())
+            .unwrap_or_default()
     }
 
     /// Every (address, session) this replica currently holds.
     pub fn snapshot(&self) -> Vec<(String, String)> {
-        let peers = self.peers.lock();
-        let mut out = Vec::with_capacity(peers.len());
-        for (address, sessions) in peers.iter() {
-            for link in sessions {
-                out.push((address.clone(), link.session.clone()));
+        let _membership = self.membership.write();
+        let mut out = Vec::with_capacity(self.peers.len());
+        for sessions in self.peers.iter() {
+            for link in sessions.iter() {
+                out.push((sessions.key().clone(), link.session.clone()));
             }
         }
         out
     }
 
     pub(crate) fn reconciliation_snapshot(&self, unassigned_only: bool) -> Vec<ReconciliationPeer> {
-        let mut snapshot: Vec<_> = self
-            .peers
-            .lock()
-            .iter()
-            .flat_map(|(address, sessions)| {
-                sessions
-                    .iter()
-                    .filter(|link| {
-                        !link.is_closed() && (!unassigned_only || link.needs_assignment())
-                    })
-                    .map(|link| ReconciliationPeer {
-                        address: address.clone(),
+        let _membership = self.membership.write();
+        let mut snapshot = Vec::new();
+        for sessions in self.peers.iter() {
+            for link in sessions.iter() {
+                if !link.is_closed() && (!unassigned_only || link.needs_assignment()) {
+                    snapshot.push(ReconciliationPeer {
+                        address: sessions.key().clone(),
                         session: link.session.clone(),
                         id: link.id,
                         connection_id: None,
-                    })
-            })
-            .collect();
-        snapshot.extend(self.v4_peers.lock().iter().flat_map(|(address, peers)| {
-            peers
-                .iter()
-                .filter(|peer| {
-                    peer.realm_owner
-                        && !peer.link.is_closed()
-                        && (!unassigned_only || peer.link.needs_assignment())
-                })
-                .map(|peer| ReconciliationPeer {
-                    address: address.clone(),
-                    session: peer.raw_session.clone(),
-                    id: peer.link.id,
-                    connection_id: Some(peer.connection_id.clone()),
-                })
-        }));
+                    });
+                }
+            }
+        }
+        for peers in self.v4_peers.iter() {
+            for peer in peers.iter() {
+                if peer.realm_owner
+                    && !peer.link.is_closed()
+                    && (!unassigned_only || peer.link.needs_assignment())
+                {
+                    snapshot.push(ReconciliationPeer {
+                        address: peers.key().clone(),
+                        session: peer.raw_session.clone(),
+                        id: peer.link.id,
+                        connection_id: Some(peer.connection_id.clone()),
+                    });
+                }
+            }
+        }
         snapshot
     }
 
@@ -680,19 +681,15 @@ impl PeersRegistry {
             None => self
                 .peer_link(&target.address, &target.session)
                 .is_some_and(|peer| peer.id == target.id && !peer.is_closed()),
-            Some(connection_id) => self
-                .v4_peers
-                .lock()
-                .get(&target.address)
-                .is_some_and(|peers| {
-                    peers.iter().any(|peer| {
-                        peer.realm_owner
-                            && peer.raw_session == target.session
-                            && peer.connection_id == connection_id
-                            && peer.link.id == target.id
-                            && !peer.link.is_closed()
-                    })
-                }),
+            Some(connection_id) => self.v4_peers.get(&target.address).is_some_and(|peers| {
+                peers.iter().any(|peer| {
+                    peer.realm_owner
+                        && peer.raw_session == target.session
+                        && peer.connection_id == connection_id
+                        && peer.link.id == target.id
+                        && !peer.link.is_closed()
+                })
+            }),
         }
     }
 
@@ -703,8 +700,8 @@ impl PeersRegistry {
         epoch: u64,
         close: bool,
     ) -> Option<ControlPositionPermit> {
-        let peers = self.v4_peers.lock();
-        let peer = peers.get(address)?.iter().find(|peer| {
+        let peers = self.v4_peers.get(address)?;
+        let peer = peers.iter().find(|peer| {
             (if close {
                 peer.control_position_authorized
             } else {
@@ -736,34 +733,34 @@ impl PeersRegistry {
         apply: impl FnOnce(),
     ) -> bool {
         if permit.binding.is_some() {
-            let peers = self.peers.lock();
-            let rooms = self.legacy_rooms.lock();
-            let Some(link) = peers.get(&permit.address).and_then(|sessions| {
-                sessions
-                    .iter()
-                    .find(|peer| peer.id == permit.link_id && peer.session == permit.session)
-            }) else {
+            let Some(sessions) = self.peers.get(&permit.address) else {
                 return false;
             };
+            let Some(link) = sessions
+                .iter()
+                .find(|peer| peer.id == permit.link_id && peer.session == permit.session)
+            else {
+                return false;
+            };
+            let rooms = self.legacy_rooms.lock();
             let current = !permit.close && rooms.bindings.get(&permit.link_id) == Some(permit)
                 && permit.binding.as_ref().is_some_and(|(_, stamp)| stamp.selected_origin != crate::gatekeeper::admission::cluster::fence::SelectedRoomOrigin::LegacyIntentV2
                     || (rooms.candidates.get(&permit.address) == Some(&(permit.link_id, stamp.selected_identity))
-                        && peers.get(&permit.address).and_then(|sessions| freshest_live_link(sessions, &rooms)).is_some_and(|p| p.id == permit.link_id)));
+                        && freshest_live_link(&sessions, &rooms).is_some_and(|p| p.id == permit.link_id)));
             return current && link.while_open(apply);
         }
-        let held = self.v4_peers.lock();
         !permit.close
-            && held
-                .get(&permit.address)
-                .and_then(|peers| {
-                    peers.iter().find(|peer| {
+            && self.v4_peers.get(&permit.address).is_some_and(|peers| {
+                peers
+                    .iter()
+                    .find(|peer| {
                         peer.realm_owner
                             && peer.raw_session == permit.session
                             && peer.connection_epoch == permit.epoch
                             && peer.link.id == permit.link_id
                     })
-                })
-                .is_some_and(|peer| peer.link.while_open(apply))
+                    .is_some_and(|peer| peer.link.while_open(apply))
+            })
     }
     pub(crate) fn with_session_link(
         &self,
@@ -771,18 +768,16 @@ impl PeersRegistry {
         link: &PeerLink,
         apply: impl FnOnce(),
     ) -> bool {
-        let held = self.peers.lock();
-        let current = held.get(address).is_some_and(|peers| {
+        self.peers.get(address).is_some_and(|peers| {
             peers
                 .iter()
                 .any(|peer| peer.id == link.id && !peer.is_closed())
-        });
-        current && link.while_open(apply)
+                && link.while_open(apply)
+        })
     }
     pub(crate) fn while_wallet_absent(&self, address: &str, apply: impl FnOnce()) {
-        let legacy = self.peers.lock();
-        let fenced = self.v4_peers.lock();
-        if !legacy.contains_key(address) && !fenced.contains_key(address) {
+        let _membership = self.membership.write();
+        if !self.has_any_peer(address) {
             apply();
         }
     }
@@ -792,27 +787,29 @@ impl PeersRegistry {
             None => self
                 .peer_link(&target.address, &target.session)
                 .is_some_and(|peer| peer.id == target.id && peer.needs_assignment()),
-            Some(connection_id) => self
-                .v4_peers
-                .lock()
-                .get(&target.address)
-                .is_some_and(|peers| {
-                    peers.iter().any(|peer| {
-                        peer.realm_owner
-                            && peer.raw_session == target.session
-                            && peer.connection_id == connection_id
-                            && peer.link.id == target.id
-                            && peer.link.needs_assignment()
-                    })
-                }),
+            Some(connection_id) => self.v4_peers.get(&target.address).is_some_and(|peers| {
+                peers.iter().any(|peer| {
+                    peer.realm_owner
+                        && peer.raw_session == target.session
+                        && peer.connection_id == connection_id
+                        && peer.link.id == target.id
+                        && peer.link.needs_assignment()
+                })
+            }),
         }
     }
 
-    /// Every wallet that holds a socket on this replica, on either listener. The ban sweep
-    /// re-checks each one: a v4 socket that has sent no position is in no other list.
+    /// Every wallet that holds a socket on this replica, on either listener. Ban checks
+    /// use this registry because a v4 socket that has sent no position is in no other list.
     pub fn wallets(&self) -> Vec<String> {
-        let mut wallets: Vec<String> = self.peers.lock().keys().cloned().collect();
-        wallets.extend(self.v4_peers.lock().keys().cloned());
+        let mut wallets: Vec<String> = {
+            let _membership = self.membership.write();
+            self.peers
+                .iter()
+                .map(|sessions| sessions.key().clone())
+                .chain(self.v4_peers.iter().map(|sessions| sessions.key().clone()))
+                .collect()
+        };
         wallets.sort_unstable();
         wallets.dedup();
         wallets
@@ -826,14 +823,12 @@ impl PeersRegistry {
             .into_iter()
             .filter(|link| link.send(SocketEvent::Kicked))
             .count();
-        let v4 = self
-            .v4_peers
-            .lock()
-            .get(address)
-            .into_iter()
-            .flatten()
-            .filter(|peer| peer.link.send(SocketEvent::Kicked))
-            .count();
+        let v4 = self.v4_peers.get(address).map_or(0, |peers| {
+            peers
+                .iter()
+                .filter(|peer| peer.link.send(SocketEvent::Kicked))
+                .count()
+        });
         legacy + v4
     }
 }
@@ -939,6 +934,48 @@ mod tests {
         );
         registry.on_peer_disconnected("0xa", "0xs1", second.id);
         assert!(!registry.has_peer("0xa"));
+    }
+
+    #[test]
+    fn dispatch_holds_the_peer_through_the_callback_but_allows_other_readers() {
+        let registry = PeersRegistry::new();
+        let (link, _events, _) = registry.on_peer_connected("wallet", "session");
+        let (_v4, _v4_events) = registry.on_v4_peer_connected_with_realm_epoch(
+            "wallet",
+            "session",
+            "connection",
+            true,
+            7,
+        );
+        let permit = registry
+            .control_position_permit("wallet", "session", 7, false)
+            .unwrap();
+
+        assert!(registry.with_session_link("wallet", &link, || {
+            assert!(registry.peers.try_get("wallet").is_present());
+            assert!(registry.peers.try_get_mut("wallet").is_locked());
+        }));
+        assert!(registry.with_control_position_permit(&permit, || {
+            assert!(registry.v4_peers.try_get("wallet").is_present());
+            assert!(registry.v4_peers.try_get_mut("wallet").is_locked());
+        }));
+    }
+
+    #[test]
+    fn cleanup_excludes_reconnects_and_waits_for_both_listeners_to_be_empty() {
+        let registry = PeersRegistry::new();
+        let (legacy, _events, _) = registry.on_peer_connected("wallet", "session");
+        let (v4, _v4_events) = registry.on_v4_peer_connected("wallet", "session", "connection");
+        registry.on_peer_disconnected("wallet", "session", legacy.id);
+        registry.while_wallet_absent("wallet", || panic!("v4 is still present"));
+        registry.on_v4_peer_disconnected("wallet", v4.id);
+        let mut cleaned = false;
+        registry.while_wallet_absent("wallet", || {
+            assert!(registry.membership.try_read().is_none());
+            cleaned = true;
+        });
+        assert!(cleaned);
+        assert!(registry.membership.try_read().is_some());
     }
 
     #[test]

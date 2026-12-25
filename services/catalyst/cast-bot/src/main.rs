@@ -11,6 +11,8 @@
 //! (movement, chat) never reaches the node. Events queue at most
 //! [`OUT_QUEUE`] lines; a data packet that finds the queue full is dropped.
 
+mod media;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -122,10 +124,18 @@ async fn read_line<R: AsyncBufReadExt + Unpin>(reader: &mut R) -> anyhow::Result
     }
 }
 
-/// The slide track and the frame it repeats.
+/// The legacy screen share stays subscribed throughout playback. Keep its
+/// original slide, but repeat the current clip frame while a clip is active.
+#[derive(Default)]
+struct Pictures {
+    slide: Option<VideoFrame<I420Buffer>>,
+    clip: Option<VideoFrame<I420Buffer>>,
+}
+
+#[derive(Clone)]
 struct Video {
     source: NativeVideoSource,
-    frame: Arc<Mutex<Option<VideoFrame<I420Buffer>>>>,
+    pictures: Arc<Mutex<Pictures>>,
 }
 
 fn to_i420(rgba: &[u8], width: u32, height: u32) -> anyhow::Result<I420Buffer> {
@@ -159,12 +169,12 @@ fn now_us() -> i64 {
 }
 
 fn capture(video: &Video) {
-    if let Some(frame) = video
-        .frame
+    let mut pictures = video
+        .pictures
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_mut()
-    {
+        .unwrap_or_else(PoisonError::into_inner);
+    let Pictures { slide, clip } = &mut *pictures;
+    if let Some(frame) = clip.as_mut().or(slide.as_mut()) {
         frame.timestamp_us = now_us();
         video.source.capture_frame(frame);
     }
@@ -192,12 +202,9 @@ async fn publish_video(room: &Room, width: u32, height: u32) -> anyhow::Result<V
         .context("publish failed")?;
     let video = Video {
         source,
-        frame: Arc::new(Mutex::new(None)),
+        pictures: Default::default(),
     };
-    let heartbeat = Video {
-        source: video.source.clone(),
-        frame: video.frame.clone(),
-    };
+    let heartbeat = video.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(HEARTBEAT);
         loop {
@@ -319,23 +326,49 @@ fn connect_failure(e: &RoomError) -> &'static str {
     }
 }
 
-/// `set_metadata`, sent once more when its answer timed out. The SDK
-/// listens for the answer only once the request went out
-/// (`LocalParticipant::set_metadata`), so an answer LiveKit sends back at once
-/// can be lost and the call times out after 5 s although the update applied.
-async fn set_metadata(room: &Room, metadata: String) -> RoomResult<()> {
+/// LiveKit can echo the new participant metadata before the SDK installs
+/// its response listener. Check the server's echo while waiting for the ACK
+/// so a lost ACK doesn't hold up the next slide for the SDK's entire 5 s.
+/// Dropping the inline request also drops the SDK's PendingResponseGuard.
+async fn metadata_ack(
+    request: impl Future<Output = RoomResult<()>>,
+    applied: impl Fn() -> bool,
+) -> RoomResult<()> {
+    tokio::pin!(request);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut request => return result,
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                if applied() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+async fn set_metadata(room: &Room, metadata: String) -> anyhow::Result<()> {
     use livekit::rtc_engine::EngineError;
     let local = room.local_participant();
-    match local.set_metadata(metadata.clone()).await {
-        Err(RoomError::Engine(EngineError::Signal(e))) => {
-            if local.metadata() == metadata {
-                return Ok(());
+    let applied = || local.metadata() == metadata;
+    let attempt = || metadata_ack(local.set_metadata(metadata.clone()), applied);
+    // Keep both attempts together below the node's 10 s command deadline.
+    tokio::time::timeout(Duration::from_secs(9), async {
+        match attempt().await {
+            Err(RoomError::Engine(EngineError::Signal(e))) => {
+                if applied() {
+                    return Ok(());
+                }
+                eprintln!("cast-bot: metadata update not answered ({e}), sending it again");
+                attempt().await
             }
-            eprintln!("cast-bot: metadata update not answered ({e}), sending it again");
-            local.set_metadata(metadata).await
+            done => done,
         }
-        done => done,
-    }
+    })
+    .await
+    .context("metadata update timed out")??;
+    Ok(())
 }
 
 async fn run(out: Out) -> anyhow::Result<()> {
@@ -371,6 +404,7 @@ async fn run(out: Out) -> anyhow::Result<()> {
     let room = Arc::new(room);
     out.send(json!({
         "type": "ready",
+        "roomSid": room.sid().await.to_string(),
         "roomMetadata": room.metadata(),
         "participantCount": participant_count(&room),
     }))
@@ -378,6 +412,7 @@ async fn run(out: Out) -> anyhow::Result<()> {
     let mut lost = forward_events(room.clone(), events, out.clone());
 
     let mut video: Option<Video> = None;
+    let mut media = media::Media::default();
     loop {
         let read = tokio::select! {
             read = read_line(&mut stdin) => read,
@@ -405,6 +440,9 @@ async fn run(out: Out) -> anyhow::Result<()> {
         let result: anyhow::Result<()> = async {
             match command.kind.as_str() {
                 "publishVideo" => {
+                    if video.is_some() {
+                        return Err(anyhow!("presentation video already published"));
+                    }
                     let (w, h) = (command.width.unwrap_or(0), command.height.unwrap_or(0));
                     video = Some(publish_video(&room, w, h).await?);
                     Ok(())
@@ -417,13 +455,16 @@ async fn run(out: Out) -> anyhow::Result<()> {
                         command.width.unwrap_or(0),
                         command.height.unwrap_or(0),
                     )?;
-                    *video.frame.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(VideoFrame {
-                            rotation: VideoRotation::VideoRotation0,
-                            timestamp_us: now_us(),
-                            frame_metadata: None,
-                            buffer,
-                        });
+                    video
+                        .pictures
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .slide = Some(VideoFrame {
+                        rotation: VideoRotation::VideoRotation0,
+                        timestamp_us: now_us(),
+                        frame_metadata: None,
+                        buffer,
+                    });
                     capture(video);
                     Ok(())
                 }
@@ -442,6 +483,28 @@ async fn run(out: Out) -> anyhow::Result<()> {
                     set_metadata(&room, command.metadata.unwrap_or_default()).await?;
                     Ok(())
                 }
+                "mediaBegin" => media.begin().await,
+                "mediaChunk" => {
+                    media
+                        .append(&BASE64.decode(command.data.unwrap_or_default())?)
+                        .await
+                }
+                "mediaPlay" => {
+                    media
+                        .play(
+                            &room,
+                            video.clone().context("no slide track")?,
+                            out.clone(),
+                            id.context("missing media id")?,
+                        )
+                        .await
+                }
+                "mediaPause" => media.pause(true),
+                "mediaResume" => media.pause(false),
+                "mediaStop" => {
+                    media.stop().await;
+                    Ok(())
+                }
                 "shutdown" => Ok(()),
                 other => Err(anyhow!("unknown command {other}")),
             }
@@ -449,6 +512,7 @@ async fn run(out: Out) -> anyhow::Result<()> {
         .await;
         let shutdown = command.kind == "shutdown";
         if shutdown {
+            media.stop().await;
             let _ = room.close().await;
         }
         match result {
@@ -462,6 +526,7 @@ async fn run(out: Out) -> anyhow::Result<()> {
             break;
         }
     }
+    media.stop().await;
     let _ = room.close().await;
     Ok(())
 }
@@ -484,6 +549,35 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn metadata_echo_releases_a_lost_ack_waiter() {
+        let (sender, receiver) = oneshot::channel::<()>();
+        let request = async move {
+            let _ = receiver.await;
+            Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(1), metadata_ack(request, || true))
+            .await
+            .expect("server echo should release the command")
+            .expect("metadata applied");
+        assert!(sender.is_closed());
+    }
+
+    #[tokio::test]
+    async fn metadata_requires_an_ack_or_matching_echo() {
+        let waiting = metadata_ack(std::future::pending(), || false);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), waiting)
+                .await
+                .is_err()
+        );
+        let failed = std::future::ready(Err(RoomError::AlreadyClosed));
+        assert!(matches!(
+            metadata_ack(failed, || true).await,
+            Err(RoomError::AlreadyClosed)
+        ));
+    }
 
     #[test]
     fn only_presenters_commands_cross() {

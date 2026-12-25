@@ -37,20 +37,52 @@ fn warn_retired_metrics_settings() {
     }
 }
 
-pub(super) fn install_metrics(raw: &str) -> anyhow::Result<()> {
+#[derive(Default)]
+pub(super) struct ServeSamples {
+    pub(super) comms: std::sync::OnceLock<comms::metrics::ServeSample>,
+    pub(super) social: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+pub(super) fn install_metrics(
+    raw: &str,
+    sync: Arc<crate::content::SyncStatus>,
+) -> anyhow::Result<Arc<ServeSamples>> {
     warn_retired_metrics_settings();
     let bind = comms::metrics::serve_metrics_bind(raw)?;
     let registry = registry()?;
-    registry.listen(dcl_metrics::PrometheusBuilder::new(), bind)?;
+    let samples = Arc::new(ServeSamples::default());
+    let reader = samples.clone();
+    registry.listen_with_scrape_hook(
+        dcl_metrics::PrometheusBuilder::new(),
+        bind,
+        axum::Router::new().route("/health", axum::routing::any(|| async { "OK" })),
+        move || {
+            let sync = sync.clone();
+            let reader = reader.clone();
+            async move {
+                if let Some(report) = reader.social.get() {
+                    report();
+                }
+                if let Some(sample) = reader.comms.get() {
+                    tokio::join!(sync.refresh(), sample.refresh());
+                } else {
+                    sync.refresh().await;
+                }
+            }
+        },
+    )?;
     register_metrics();
     tracing::info!(%bind, "serve /metrics listening");
-    Ok(())
+    Ok(samples)
 }
 
 fn registry() -> anyhow::Result<dcl_metrics::Registry> {
     dcl_metrics::Registry::new(&[
-        crate::builder::handlers::collections::FAMILIES,
         jobs::FAMILIES,
+        crate::abgen::FAMILIES,
+        crate::presence::collector::FAMILIES,
+        crate::shared::fleet_limit::FAMILIES,
+        crate::shared::rpc::drpc::server::FAMILIES,
         crate::storage::FAMILIES,
         crate::worlds::core::metrics::FAMILIES,
         crate::social::rpc::FAMILIES,
@@ -61,17 +93,28 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::content::sync::metrics::FAMILIES,
         comms::archipelago::metrics::FAMILIES,
         crate::chain_index::portal::FAMILIES,
+        crate::chain_index::rpc::FAMILIES,
         crate::explore::api::auth_api::FAMILIES,
         crate::explore::api::map::FAMILIES,
+        crate::explore::api::map::TILE_FAMILIES,
         crate::explore::api::registry::FAMILIES,
         crate::explore::api::auth_api::SOCKET_FAMILIES,
         crate::shop::market::profiles::FAMILIES,
+        crate::shop::market::search::FAMILIES,
         crate::shop::market::lambdas_metrics::FAMILIES,
         crate::shop::market::notice_cursor::FAMILIES,
         crate::shop::credits::metrics::FAMILIES,
+        crate::shop::evm::metrics::FAMILIES,
+        crate::shop::coupons::sync::FAMILIES,
         crate::shop::market::bids::FAMILIES,
+        crate::shop::market::activity::FAMILIES,
         crate::shop::market::orders::FAMILIES,
+        crate::shop::market::catalog::FAMILIES,
+        crate::shop::market::sale_fold::FAMILIES,
         crate::shop::market::nft_reads::FAMILIES,
+        crate::db::read_scope::FAMILIES,
+        crate::shop::market::land_listing::FAMILIES,
+        crate::shop::market::item_offer::READ_FAMILIES,
         crate::chain_index::graph::FAMILIES,
     ])
 }
@@ -99,11 +142,32 @@ pub(crate) fn shutdown_signal() -> impl std::future::Future<Output = ()> {
     }
 }
 
+// Axum polls this alongside the listener. A slow catalog cannot delay readiness or shutdown.
+async fn wait_for_shutdown(
+    shutdown: impl Future<Output = ()>,
+    check: impl Future<Output = Result<Vec<String>, sqlx::Error>>,
+) {
+    tokio::pin!(shutdown);
+    tokio::select! {
+        biased;
+        _ = &mut shutdown => return,
+        result = tokio::time::timeout(Duration::from_secs(5), check) => match result {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "badge catalog check failed"),
+            Err(_) => tracing::warn!("badge catalog check timed out"),
+        }
+    }
+    shutdown.await;
+}
+
 pub(super) async fn run_http(
     addr: String,
+    delay: Duration,
     app: axum::Router,
     connector_lifecycle: comms::archipelago::AppState,
+    connector_job: Option<tokio_util::sync::CancellationToken>,
     jobs: &Arc<jobs::Jobs>,
+    catalog: crate::social::badges::SharedState,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -124,9 +188,31 @@ pub(super) async fn run_http(
         >(app),
     )
     .with_graceful_shutdown(async move {
-        shutdown.await;
+        wait_for_shutdown(shutdown, catalog.badges.warn_ahead_of_code()).await;
+        // Withdraw from discovery while continuing to serve requests from
+        // gateways whose membership has not converged yet.
+        connector_lifecycle
+            .started
+            .store(false, std::sync::atomic::Ordering::Release);
+        if !delay.is_zero() {
+            if let Some(job) = connector_job {
+                // Prevent any new term, even if a lease attempt is in flight.
+                // The role job drains sockets and stops its subscriber before
+                // releasing the lease. Other jobs keep serving HTTP traffic.
+                connector_lifecycle.restart.cancel();
+                job.cancel();
+            }
+            tracing::info!(?delay, "readiness withdrawn; waiting for traffic to move");
+            tokio::time::sleep(delay).await;
+        }
         comms::archipelago::shutdown(&connector_lifecycle).await;
-        let aborted = shutdown_jobs.shutdown(JOBS_SHUTDOWN_TIMEOUT).await;
+        let (aborted, credits) = tokio::join!(
+            shutdown_jobs.shutdown(JOBS_SHUTDOWN_TIMEOUT),
+            tokio::time::timeout(JOBS_SHUTDOWN_TIMEOUT, connector_lifecycle.logins.shutdown()),
+        );
+        if credits.is_err() {
+            tracing::warn!("login credits exceeded the shutdown budget");
+        }
         if !aborted.is_empty() {
             tracing::warn!(?aborted, "jobs aborted at shutdown");
         }
@@ -138,6 +224,49 @@ pub(super) async fn run_http(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(start_paused = true)]
+    async fn catalog_timeout_cancels_the_read_and_keeps_serving() {
+        let (signal, stopped) = tokio::sync::oneshot::channel();
+        let (guard, dropped) = tokio::sync::oneshot::channel::<()>();
+        let wait = tokio::spawn(super::wait_for_shutdown(
+            async { stopped.await.unwrap() },
+            async move {
+                let _guard = guard;
+                std::future::pending().await
+            },
+        ));
+        assert!(dropped.await.is_err());
+        assert!(!wait.is_finished());
+        signal.send(()).unwrap();
+        wait.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_preempts_the_catalog_read() {
+        let start = tokio::time::Instant::now();
+        super::wait_for_shutdown(async {}, std::future::pending()).await;
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn catalog_result_never_triggers_shutdown() {
+        for result in [Ok(vec!["unknown".to_owned()]), Err(sqlx::Error::PoolClosed)] {
+            let (signal, stopped) = tokio::sync::oneshot::channel();
+            let (done, checked) = tokio::sync::oneshot::channel();
+            let wait = tokio::spawn(super::wait_for_shutdown(
+                async { stopped.await.unwrap() },
+                async move {
+                    done.send(()).unwrap();
+                    result
+                },
+            ));
+            checked.await.unwrap();
+            assert!(!wait.is_finished());
+            signal.send(()).unwrap();
+            wait.await.unwrap();
+        }
+    }
+
     #[test]
     fn all_serve_metric_declarations_can_share_one_recorder() {
         super::registry().unwrap();
@@ -195,6 +324,26 @@ mod tests {
             expected.push("+Inf".to_string());
             assert_eq!(le, expected, "{name}");
         }
+    }
+
+    /// The skipped-pass counter of the presence collector is declared on the serve registry.
+    #[test]
+    fn serve_declares_the_presence_skipped_pass_counter() {
+        let recorder = super::registry()
+            .unwrap()
+            .build_recorder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        crate::presence::collector::SKIPPED_PASSES
+            .handle(["view_unavailable"])
+            .increment(1);
+        let rendered = recorder.handle().render();
+        assert!(
+            rendered.contains(
+                "# HELP presence_passes_skipped_total Presence collector passes that recorded nothing, by reason."
+            ) && rendered.contains("presence_passes_skipped_total{reason=\"view_unavailable\"} 1"),
+            "{rendered}"
+        );
     }
 
     /// The serve registry exports every sync histogram with its declared buckets, and each sync

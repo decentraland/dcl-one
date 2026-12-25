@@ -63,6 +63,21 @@ describe("the group state machine", () => {
     expect(resumed.groups[0]!.status).toBe("confirmed");
   });
 
+  it("keeps the payment a group signed from its hand-off until it ends", () => {
+    const payment = { to: "0x1", data: "0xda", nonce: "7", fromBlock: "100", firstSentAt: 1, unansweredAt: 1 };
+    let state = checkout();
+    const key = state.groups[1]!.keyId;
+    state = run(state, key, [{ type: "authorize" }]);
+    expect(canTransition(state.groups[1]!, { type: "signed", payment }), "nothing was handed off yet").toBe(false);
+    const sent = run(state, key, [{ type: "submit" }, { type: "signed", payment }]);
+    expect(sent.groups[1]).toMatchObject({ status: "submitted", payment });
+    expect(run(sent, key, [{ type: "signed", payment: null }]).groups[1]!.payment).toBeUndefined();
+    expect(run(sent, key, [{ type: "confirmed", txHash: "0x1" }]).groups[1]!.payment).toBeUndefined();
+    expect(run(sent, key, [{ type: "failed", failure: { kind: "rejected", message: "never sent" } }]).groups[1]!.payment).toBeUndefined();
+    const hashed = run(sent, key, [{ type: "hash", txHash: "0xd4" }]);
+    expect(canTransition(hashed.groups[1]!, { type: "signed", payment: null }), "it has its transaction to follow").toBe(false);
+  });
+
   it("a handed-off transaction is never failed on a guess", () => {
     let state = checkout();
     const key = state.groups[0]!.keyId;

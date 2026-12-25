@@ -3,13 +3,11 @@ use std::{
     time::Duration,
 };
 
-use crate::{default_color_grading, scatter_bloom, BLOOM_SCATTER};
+use crate::CameraLook;
 use anyhow::anyhow;
 use bevy::log::{error, warn};
 use bevy::{
-    core_pipeline::tonemapping::{DebandDither, Tonemapping},
-    ecs::bundle::Bundle,
-    pbr::ShadowFilteringMethod,
+    core_pipeline::tonemapping::DebandDither, ecs::bundle::Bundle, pbr::ShadowFilteringMethod,
 };
 
 use futures_util::{
@@ -85,6 +83,11 @@ impl WebSocketSplitSink {
 
         self.sink.send(message).await.map_err(|e| anyhow!(e))
     }
+
+    /// Does nothing: a browser sends no pings for a page and shows it no pongs.
+    pub async fn ping(&mut self) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
 }
 
 pub struct WebSocketSplitStream {
@@ -118,6 +121,11 @@ where
     )
     .await?;
     Ok(WebSocket { _meta, stream })
+}
+
+/// None: a browser shows no page the answer that refused a socket.
+pub fn refusal_headers(_error: &anyhow::Error) -> Option<&tungstenite::http::HeaderMap> {
+    None
 }
 
 pub trait ReqwestBuilderExt {
@@ -250,13 +258,17 @@ pub fn system_language() -> Option<String> {
         .and_then(|scope| scope.navigator().language())
 }
 
+/// A camera's components for the explorer's look: [`CameraLook`], and the components it sets
+/// with its values, for cameras that nothing composes.
 pub fn default_camera_components() -> impl Bundle {
+    let look = CameraLook::default();
     (
-        Tonemapping::AcesFitted,
+        look.tonemapping,
         DebandDither::Enabled,
-        default_color_grading(),
-        scatter_bloom(BLOOM_SCATTER),
+        look.grading.clone(),
+        look.bloom.clone().unwrap_or_default(),
         ShadowFilteringMethod::Gaussian,
+        look,
     )
 }
 
@@ -292,13 +304,15 @@ pub async fn save_scene_composite(
 
 // Persist a file into the scene's project folder (File System Access API) at `rel_path` relative to
 // the project root — the same handle/folder-match as the composite save, so imported assets land
-// alongside main.composite with no extra prompt after the first save.
+// alongside main.composite with no extra prompt after the first save. A path that would leave the
+// project folder (`crate::check_scene_path`) is refused before the folder is asked for.
 pub async fn write_scene_file(
     _scene_hash: &str,
     rel_path: &str,
     bytes: &[u8],
     scene_target: &str,
 ) -> Result<(), String> {
+    crate::check_scene_path(rel_path).map_err(|why| format!("refused: {why}"))?;
     web_save::save_scene_file(scene_target, rel_path, bytes)
         .await
         .map(|_| ())

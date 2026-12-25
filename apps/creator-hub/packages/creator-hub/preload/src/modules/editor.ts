@@ -5,14 +5,16 @@ import {
   BEVY_REALM_BUILD_EVENT,
   BEVY_REALM_SUPERVISION_EVENT,
   PROJECT_ASSETS_CHANGED_EVENT,
+  PROJECT_SCENE_SAVED_EVENT,
   type BevyRealmBuildEvent,
   type BevyRealmSupervisionEvent,
   type ProjectAssetsChangedEvent,
+  type ProjectSceneSavedEvent,
 } from '/shared/types/ipc';
 import type { MobileDebugSessionInfo } from '/shared/types/ipc';
 
 import { invoke } from '../services/ipc';
-import type { PreviewOptions } from '/shared/types/settings';
+import type { PreviewStartOptions } from '/shared/types/settings';
 
 export type { MobileDebugSessionInfo };
 
@@ -103,6 +105,18 @@ export function onProjectAssetsChanged(
   };
 }
 
+/**
+ * Subscribe to the editor's scene saves landing on disk in a watched project. Events for
+ * every watched project arrive; filter by `path`.
+ */
+export function onProjectSceneSaved(callback: (event: ProjectSceneSavedEvent) => void): () => void {
+  const handler = (_event: IpcRendererEvent, event: ProjectSceneSavedEvent) => callback(event);
+  ipcRenderer.on(PROJECT_SCENE_SAVED_EVENT, handler);
+  return () => {
+    ipcRenderer.removeListener(PROJECT_SCENE_SAVED_EVENT, handler);
+  };
+}
+
 const activeDebuggers = new Map<string, () => void>();
 
 export async function attachSceneDebugger(
@@ -139,7 +153,7 @@ export async function runScene({
   mobile,
 }: {
   path: string;
-  opts: PreviewOptions;
+  opts: PreviewStartOptions;
   mobile?: boolean;
 }) {
   const port = await invoke('cli.start', path, opts, mobile);

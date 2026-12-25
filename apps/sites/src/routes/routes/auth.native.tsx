@@ -4,6 +4,11 @@ import { openSignIn } from "@/features/components/auth/signin-store";
 import { useAuth } from "@/data/lib/auth/context";
 import { isDevHost } from "@/data/lib/auth/dev-host";
 import { buildEphemeralMessage } from "@/data/lib/auth/identity";
+import {
+  nativeConfirmationCode,
+  parseNativeRequest,
+  type NativeRequest,
+} from "@/data/lib/auth/native-request";
 import { isDesktopShell, RELAY_PATH } from "@/data/lib/auth/native-shell";
 import { getThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { makeInAppSigner } from "@/data/lib/auth/thirdweb/signer";
@@ -16,27 +21,23 @@ export function meta(_args: Route.MetaArgs) {
   return [{ title: "Authorize desktop app \u{2014} Decentraland" }];
 }
 
-const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
-const MAX_EXPIRATION_MS = 31 * 24 * 60 * 60 * 1000;
-
-type Params = { id: string; ephemeral: string; expiration: string };
+type Params = NativeRequest;
 
 function readParams(search: string): Params | null {
   const p = new URLSearchParams(search);
-  const id = p.get("id") ?? "";
-  const ephemeral = p.get("ephemeral") ?? "";
-  const expiration = p.get("expiration") ?? "";
-  if (!/^[0-9a-fA-F-]{30,80}$/.test(id)) return null;
-  if (!ADDR_RE.test(ephemeral)) return null;
-  const exp = Date.parse(expiration);
-  if (
-    !Number.isFinite(exp) ||
-    exp <= Date.now() ||
-    exp > Date.now() + MAX_EXPIRATION_MS
-  ) {
-    return null;
-  }
-  return { id, ephemeral, expiration };
+  return parseNativeRequest({
+    id: p.get("id"),
+    ephemeral: p.get("ephemeral"),
+    expiration: p.get("expiration"),
+    reader: p.get("reader"),
+  });
+}
+
+// An app released before the confirmation code sends a complete link without `reader`. Starting again from that app
+// builds the same link, so the page says to update instead.
+function fromOutdatedApp(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !p.get("reader") && Boolean(p.get("id") && p.get("ephemeral") && p.get("expiration"));
 }
 
 async function signWithBrowserSession(
@@ -93,11 +94,25 @@ const button: CSSProperties = {
   padding: "10px 22px",
   borderRadius: 8,
   border: "none",
-  background: "var(--brand-cta)",
+  background: "var(--dcl-primary-primary-dark-2)",
   color: "#fff",
   fontSize: 15,
   fontWeight: 600,
   cursor: "pointer",
+};
+const codeInput: CSSProperties = {
+  display: "block",
+  width: 160,
+  margin: "8px auto 16px",
+  padding: "8px 10px",
+  borderRadius: 8,
+  border: "1px solid #4a4556",
+  background: "#12101a",
+  color: "#fcfcfc",
+  fontFamily: "monospace",
+  fontSize: 22,
+  letterSpacing: 4,
+  textAlign: "center",
 };
 const subtle: CSSProperties = { color: "#a09ba8", fontSize: 14, lineHeight: 1.5 };
 
@@ -109,9 +124,12 @@ export default function AuthNativeRoute() {
   const [step, setStep] = useState<Step>("consent");
   const [error, setError] = useState<string | null>(null);
   const [inShell, setInShell] = useState(false);
+  const [typedCode, setTypedCode] = useState("");
+  const [outdatedApp, setOutdatedApp] = useState(false);
 
   useEffect(() => {
     setParams(readParams(window.location.search));
+    setOutdatedApp(fromOutdatedApp(window.location.search));
     setInShell(isDesktopShell());
   }, []);
 
@@ -120,8 +138,16 @@ export default function AuthNativeRoute() {
     [auth.address],
   );
 
+  // The app that started this request shows these digits; nothing is signed until the person has copied them here.
+  const typedDigits = typedCode.replace(/\D/g, "");
+  const codeMatches = useMemo(
+    () => params != null && typedDigits === nativeConfirmationCode(params),
+    [params, typedDigits],
+  );
+  const codeIsWrong = typedDigits.length >= 6 && !codeMatches;
+
   async function onApprove() {
-    if (!params || !auth.address || step === "signing") return;
+    if (!params || !auth.address || step === "signing" || !codeMatches) return;
     setStep("signing");
     setError(null);
     try {
@@ -139,6 +165,7 @@ export default function AuthNativeRoute() {
           signature,
           ephemeral: params.ephemeral.toLowerCase(),
           expiration: params.expiration,
+          reader: params.reader,
         }),
       });
       if (!res.ok) throw new Error(`relay rejected the approval (${res.status})`);
@@ -150,6 +177,19 @@ export default function AuthNativeRoute() {
   }
 
   if (params === undefined) return null;
+
+  if (params === null && outdatedApp) {
+    return (
+      <div style={card}>
+        <h2>Update the app</h2>
+        <p style={subtle}>
+          This sign-in link comes from an app version that is no longer supported, so starting
+          again from it will not work. Update the app or the scene CLI to its latest version, then
+          start the sign-in from there.
+        </p>
+      </div>
+    );
+  }
 
   if (params === null) {
     return (
@@ -203,22 +243,51 @@ export default function AuthNativeRoute() {
   return (
     <div style={card}>
       <h2>Authorize the desktop Creator Hub</h2>
-      <p style={subtle}>The desktop app on this machine wants to sign in as</p>
+      <p style={subtle}>An app that shows a 6-digit code wants to sign in as</p>
       <span style={chip}>{shortAddr}</span>
       <p style={subtle}>
-        It gets its own session key, valid until{" "}
-        {new Date(params.expiration).toLocaleString()}. Your wallet key never
+        It gets the session key <span style={{ fontFamily: "monospace" }}>{shortAddress(params.ephemeral)}</span>,
+        which can act as your account until{" "}
+        <strong>{new Date(params.expiration).toLocaleString()}</strong>. Your wallet key never
         leaves this browser.
         {hasWallet() && !getThirdwebSession()
           ? " Your wallet will ask for one signature."
           : ""}
       </p>
+      <label style={subtle} htmlFor="native-auth-code">
+        Enter the code the app shows
+      </label>
+      <input
+        id="native-auth-code"
+        style={codeInput}
+        inputMode="numeric"
+        autoComplete="off"
+        maxLength={7}
+        placeholder="000 000"
+        value={typedCode}
+        onChange={(event) => setTypedCode(event.target.value)}
+        aria-describedby="native-auth-code-note"
+      />
+      <p style={subtle} id="native-auth-code-note">
+        Only continue if you started this sign-in yourself, in an app open on this device. Never
+        enter a code someone sent you.
+      </p>
+      {codeIsWrong && (
+        <p style={{ ...subtle, color: "#ff5c77" }} role="alert">
+          That code does not match this request. Check the code the app shows now: starting the
+          sign-in again in the app changes it, and this tab then belongs to the earlier request.
+        </p>
+      )}
       {error && (
         <p style={{ ...subtle, color: "#ff5c77" }} role="alert">
           {error}
         </p>
       )}
-      <button style={button} onClick={onApprove} disabled={step === "signing"}>
+      <button
+        style={codeMatches ? button : { ...button, opacity: 0.5, cursor: "not-allowed" }}
+        onClick={onApprove}
+        disabled={step === "signing" || !codeMatches}
+      >
         {step === "signing" ? "Waiting for signature\u{2026}" : "Authorize"}
       </button>
     </div>

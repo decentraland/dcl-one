@@ -15,7 +15,7 @@
     },
     "creator_fund_banner": {
       "title": "Creator Fund: Gana en Decentraland",
-      "description": "Atrae jugadores, haz que sigan jugando y cobra.",
+      "description": "Atrae jugadores, haz que sigan jugando y cobra en USDC.",
       "cta": "Más información",
       "close": "Cerrar"
     },
@@ -56,10 +56,15 @@
       }
     },
     "realm_server_restarting": "El servidor multijugador se detuvo inesperadamente. Se está reiniciando, lo que recarga el editor.",
+    "bevy_unsupported_sdk": "El SDK de esta escena es anterior a 7.24, así que se abre con el renderizador Babylon. Actualiza sus dependencias para editarla con Bevy.",
     "realm_server_unavailable": "El servidor multijugador no puede ejecutarse en este equipo, así que la escena funciona sin él.",
     "realm_restarted": "La escena se detuvo inesperadamente y se recargó. Es posible que los cambios de los últimos segundos no se hayan guardado.",
     "realm_restart_failed": "No se pudo reiniciar la escena. Se intentará de nuevo.",
     "header": {
+      "save_status": {
+        "saving": "Guardando...",
+        "saved": "Todos los cambios guardados"
+      },
       "actions": {
         "code": "Código",
         "optimize": "Optimizar",
@@ -112,9 +117,22 @@
       "detached_dock": "Traerlo de vuelta aquí",
       "new_chat": "Nueva conversación",
       "placeholder": "Preguntar al Asistente",
+      "quick_actions": {
+        "title": "Acciones rápidas",
+        "turn_on": "Activa el asistente de IA en Configuración → IA para planificar tu juego o escribir publicaciones para redes sociales.",
+        "plan_game": {
+          "label": "Planificar juego",
+          "prompt": "Ayúdame a planificar mi juego y a escribir su documento de diseño (GDD). No construyas nada todavía. Pregúntame la información que falte, una pregunta a la vez.\n- La idea, con mis propias palabras:\n- Qué hace el jugador la mayor parte del tiempo:\n- Objetivo, y cómo se gana o se pierde:\n- En solitario o con otros:\n- La sensación que busco:\n- Para quién es:\n- Juegos parecidos:"
+        },
+        "social_posts": {
+          "label": "Promocionar juego",
+          "prompt": "Crea publicaciones para redes sociales sobre mi escena usando la skill promote-scene. Escribe primero las publicaciones y pregúntame antes de crear imágenes o video.\n- Para quién es, y dónde pasa el tiempo en internet:\n- Juegos o películas a los que se parece (indica si las publicaciones pueden nombrarlos):\n- ¿Ya publicada o próximamente? (fecha):\n- ¿Evento para promocionar? (día y hora, UTC):\n- Mantener en secreto (final, giro, solución):"
+        }
+      },
       "send": "Enviar",
       "stop": "Detener",
       "thinking": "Pensando…",
+      "open_file_failed": "No se pudo abrir este archivo. Puede que no esté en la escena.",
       "empty": "¡Hola! Estoy aquí para ayudarte. Haz preguntas sobre tu escena, pide ayuda con el scripting o dime qué te gustaría construir o cambiar. Puedo inspeccionar tu escena y escribir el código necesario para dar vida a tus ideas.",
       "billing_title": "Sobre el uso de la IA",
       "billing": "El Asistente IA consume tokens de tu cuenta conectada. Vigila el uso de tu cuenta.",
@@ -284,7 +302,7 @@
     },
     "results": "{count} {count, plural, one {escena} other {escenas}}",
     "parcel_count": "{parcels} {parcels, plural, one {parcela} other {parcelas}}",
-    "saving": "Guardando...",
+    "loading": "Cargando...",
     "badges": {
       "published": "Publicado"
     }
@@ -602,6 +620,7 @@
             "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReducí la cantidad o el tamaño de los assets e intentá de nuevo.",
             "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
+            "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en la sección Gestionar.",
             "unknown": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_creator_wallet": "El creador debe ser una dirección de billetera Ethereum válida."
           },
@@ -655,7 +674,7 @@
       "current": "Actual"
     },
     "app_settings": {
-      "title": "Preferencias de la aplicación",
+      "title": "Configuración",
       "tabs": {
         "scenes": {
           "label": "ESCENAS"
@@ -716,16 +735,30 @@
         },
         "renderer": {
           "label": "Motor de renderizado",
-          "babylon": "Babylon (predeterminado)",
-          "bevy": "Bevy (experimental)",
-          "toggle": "Activar el renderizador Bevy"
+          "toggle": "Usar el renderizador Bevy",
+          "help": "Bevy es el renderizador del Explorer de Decentraland, así que el editor muestra tu escena como la verán los jugadores. Desactívalo para usar el renderizador Babylon. Las escenas abiertas se recargan al cambiarlo."
         },
         "experimental": {
           "label": "Funciones experimentales"
         },
+        "dcl_one_env": {
+          "toggle": "Usar dcl.dev",
+          "help": "Ejecuta Creator Hub contra dcl.dev en lugar de producción: el inicio de sesión, tus NAMEs, la publicación en LAND y Worlds, y Jump in usan dcl.dev. Se aplica al reiniciar. Una opción --env al iniciar tiene prioridad.",
+          "restart_pending": "Reinicia Creator Hub para aplicar este cambio.",
+          "restart": "Reiniciar ahora",
+          "argument_in_use": "Una opción --env al iniciar fija el entorno de esta sesión, así que este interruptor se aplica cuando Creator Hub se inicie sin ella."
+        },
         "dev_asset_catalog": {
           "toggle": "Usar CDN de activos de desarrollo",
           "help": "Carga los smart items desde el CDN de desarrollo en lugar del de producción, para probar activos subidos desde un pull request antes de publicarlos. Reinicia el editor y vuelve a agregar los items después de cambiar esto. Solo en compilaciones de desarrollo."
+        },
+        "experimental_terrain": {
+          "toggle": "Herramienta de terreno",
+          "help": "Agrega un botón Terreno a la barra del editor de escenas para esculpir el suelo de tu escena. El terreno se guarda como modelos comunes, así que se ve en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
+        },
+        "dcl_dev_play": {
+          "toggle": "Usar dcl.dev/play para la vista previa web",
+          "help": "Abre la vista previa Web (Bevy) en dcl.dev/play en lugar de la versión anterior de decentraland.org. Se aplica la próxima vez que presiones Jugar. Si el navegador pide acceder a las aplicaciones de tu dispositivo, permítelo para que la escena pueda cargar. Solo en compilaciones de desarrollo."
         },
         "ai_assistant": {
           "label": "Activar el Asistente IA",
@@ -817,8 +850,9 @@
         "applying": "Aplicando actualizaciones.",
         "dont_close": "Por favor no cierres la aplicación.",
         "auto_restart": "Creator Hub se reiniciará automáticamente después de la actualización.",
-        "downloading": "Descargando... {progress}%",
+        "downloading_title": "Descargando actualizaciones",
         "install": "Instalar ahora",
+        "installing": "Instalando…",
         "update": "Actualizar ahora",
         "check": "Buscar actualizaciones",
         "checking": "Buscando actualizaciones...",
@@ -933,6 +967,12 @@
       "updating_sdk_skills": "Instalando las últimas habilidades de IA...",
       "sdk_skills_updated": "Las habilidades de IA están al día",
       "sdk_skills_update_failed": "No se pudieron instalar las habilidades de IA",
+      "updating_smart_items": "Actualizando los smart items...",
+      "smart_items_updated": "{count, plural, one {Se actualizó # smart item} other {Se actualizaron # smart items}}",
+      "smart_items_partly_updated": "{count, plural, one {Se actualizó # smart item} other {Se actualizaron # smart items}} y {failed, plural, one {# no se pudo descargar. Sigue en su versión anterior} other {# no se pudieron descargar. Siguen en su versión anterior}}.",
+      "smart_items_up_to_date": "Los smart items de esta escena ya están actualizados.",
+      "smart_items_update_failed": "No se pudieron actualizar los smart items. Nada cambió en tu escena.",
+      "smart_items_half_updated": "La actualización de los smart items falló a la mitad y algunos de sus archivos pueden haber cambiado. Usa Deshacer, o borra esos items y agrégalos de nuevo.",
       "installing_dependencies": "Instalando dependencias...",
       "installing_dependencies_failed": "Error al instalar dependencias",
       "invalid_scenes_folder": "Carpeta de escenas inválida. Por favor, ingresa una carpeta de escenas válida en la configuración de la aplicación antes de crear una escena.",
@@ -980,6 +1020,12 @@
     },
     "new_dependency_version": {
       "title": "Se detectó una nueva versión de dependencias",
+      "actions": {
+        "update": "Actualizar"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, one {# smart item de esta escena está desactualizado} other {# smart items de esta escena están desactualizados}}.",
       "actions": {
         "update": "Actualizar"
       }
@@ -1812,7 +1858,8 @@
       }
     },
     "terms": {
-      "updated_line": "Última actualización: {date} · Versión {version}",
+      "title": "Términos del Creator Fund",
+      "updated_line": "Última actualización: {date}",
       "region": "Términos del programa",
       "hint": "Desplázate hasta el final para revisar los términos completos.",
       "accept_checkbox": "He leído y acepto los Términos del Programa Creator Fund",
@@ -1894,12 +1941,10 @@
       },
       "filter": {
         "cycle": "Ciclo",
-        "all_cycles": "Todos los ciclos",
         "current_cycle": "Ciclo actual"
       },
       "leaderboard": {
         "sentence": "Los 20 lugares con los pagos más altos de este ciclo",
-        "sentence_all": "Los 20 lugares con mayores pagos en todos los ciclos",
         "rank": "Puesto",
         "place": "Lugar",
         "earned": "Ganado",
@@ -1955,13 +2000,15 @@
         },
         "metrics": {
           "new_players": "Nuevos jugadores atribuibles",
-          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en los últimos 30 días.",
+          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en lo que va del ciclo.",
+          "new_players_info_closed": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar durante este ciclo.",
           "new_players_info_label": "Acerca de los nuevos jugadores atribuibles",
           "d3_retention": "Retención D3",
           "d3_retention_info_label": "Acerca de la retención D3",
-          "playtime": "Tiempo de juego total",
-          "playtime_info": "Tiempo total que los jugadores pasaron en tu lugar en los últimos 30 días.",
-          "playtime_info_label": "Acerca del tiempo de juego total",
+          "playtime": "Tiempo de juego activo",
+          "playtime_info": "Tiempo que los jugadores pasaron en tu lugar en lo que va del ciclo, sin contar el tiempo AFK.",
+          "playtime_info_closed": "Tiempo que los jugadores pasaron en tu lugar durante este ciclo, sin contar el tiempo AFK.",
+          "playtime_info_label": "Acerca del tiempo de juego activo",
           "minutes": "{value} {minutes, plural, one {minuto} other {minutos}}",
           "no_data": "Sin datos"
         },
@@ -2006,19 +2053,24 @@
           "label": "Pagos",
           "cycle": "Ciclo",
           "status": "Estado",
-          "paid_places": "Lugares pagados",
+          "places": "Lugares",
           "amount": "Monto",
           "transaction": "Transacción",
-          "pending": "Pendiente",
           "paid": "Pagado",
+          "processing": "Procesando",
+          "not_eligible": "No elegible",
+          "not_eligible_tooltip": "No hubo suficiente actividad en el ciclo para ser elegible para recompensas.",
+          "included": "Incluida en la recompensa",
+          "included_tooltip": "Un World recibe una sola recompensa. La actividad de esta escena se sumó a ella.",
           "usdc": "{amount} USDC",
-          "view_transaction": "Ver la transacción en Etherscan"
+          "view_transaction": "Ver la transacción",
+          "cycle_error": "No se pudo cargar este ciclo."
         },
         "locked": "La configuración de la billetera de pagos se habilita el 25 de noviembre",
         "empty": {
           "title": "¡Tu camino de recompensas empieza aquí!",
-          "first_payout": "Tu primer pago llegará cuando termine el ciclo {cycle}.",
-          "body": "¡Sigue construyendo, reúne a los jugadores y crea experiencias a las que quieran volver!"
+          "first_payout": "Tu primer pago se hará cuando termine tu primer ciclo elegible.",
+          "processing": "Los pagos se están procesando y se pagarán antes del {date}."
         },
         "add": {
           "title": "Agregar billetera de pagos",

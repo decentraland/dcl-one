@@ -33,6 +33,51 @@ export interface PhotoModeState {
   unavailable?: Record<string, string>
 }
 
+export type LogSeverity = 'trace' | 'debug' | 'info' | 'warn' | 'error'
+
+/** A read of `/scene_logs`: the header's fields and the lines after it (a continuation line stays
+ *  its own entry, indented). */
+export interface SceneLogPage {
+  latestSeq: number
+  dropped: number
+  omitted: number
+  source: 'scene' | 'scene+client'
+  lines: string[]
+}
+
+/** Splits a `/scene_logs` reply into its header and lines; throws on a header that does not
+ *  read as the format's. */
+export function parseSceneLogs(reply: string): SceneLogPage {
+  const [header = '', ...lines] = reply.split('\n')
+  const field = (name: string): string | undefined => new RegExp(`(?:^| )${name}=(\\S+)`).exec(header)?.[1]
+  const unexpected = (): Error => new Error(`unexpected /scene_logs header: ${header}`)
+  const count = (name: string, fallback?: string): number => {
+    const value = field(name) ?? fallback
+    if (value === undefined || !/^\d+$/.test(value)) throw unexpected()
+    return Number(value)
+  }
+  const source = field('source')
+  if (source !== 'scene' && source !== 'scene+client') throw unexpected()
+  return {
+    latestSeq: count('latestSeq'),
+    dropped: count('dropped'),
+    omitted: count('omitted', '0'),
+    source,
+    lines
+  }
+}
+
+/** What `/photo_mode` with a pose flag reports once the photo camera is placed: the state, with
+ *  `placed` (Decentraland world coordinates, where `position` is the engine's). `settled` is false,
+ *  with a `warning`, when photo mode did not open within `timeoutSeconds`, or a later request
+ *  closed it first. */
+export interface PhotoPoseState extends PhotoModeState {
+  placed: [number, number, number] | null
+  settled: boolean
+  settleMs: number
+  warning?: string
+}
+
 export interface WorldState {
   inWorld: boolean
   arrivals: number
@@ -40,6 +85,10 @@ export interface WorldState {
   address: string | null
   guest: boolean
   realm: string
+  /** The realm's own name: the catalyst's (`artemis`) in Genesis City, the world's in a world, whose
+   *  `realm` stays the catalyst's URL. Null before the realm's about has loaded, or when it names
+   *  none (the engine's `Option<String>`). */
+  realmName: string | null
   realmConnected: boolean
   worldHeld: boolean
   outOfWorld: boolean | null
@@ -73,6 +122,10 @@ export interface SettleReport {
   settled: boolean
   /** what holds a blocked scene (`frozen`, `gltfs loading`, ...) */
   blocked?: string[]
+  /** on a scene that has stopped (failed, broken or frozen): whether the lifecycle loads it again
+   *  later, as a new instance, because its download failed for a reason that may pass. Absent on
+   *  a client that predates it */
+  loadsAgain?: boolean
   warning?: string
 }
 
@@ -116,6 +169,9 @@ export interface SceneStateReport {
   crdt: number
   javascript: number
   failed: number
+  /** the failed scenes whose failure may pass, which the lifecycle loads again if they are still
+   *  required when their wait is over. Absent on a client that predates it */
+  retrying?: number
   running: number
   blocked: number
   broken: number
@@ -124,7 +180,18 @@ export interface SceneStateReport {
   texturePreloads: number
   /** `--wait` commands still waiting for a scene to settle */
   settleWaits: number
+  /** The latest arrival (`WorldState.arrivals`) whose nine parcels around the player have been
+   *  ready, and the milliseconds since they were; `null` before one. Absent on a client that
+   *  predates it. */
+  firstRing?: { arrival: number; sinceReadyMs: number } | null
 }
+
+/** A scene input action `/click_entity --button` presses: the SDK's `InputAction` name in
+ *  lowercase without `IA_` (`IA_ANY` is bound to no input). `left` and `right` are the strafe
+ *  actions, not mouse buttons as in `clickAt`. */
+export type SceneAction =
+  | 'pointer' | 'primary' | 'secondary' | 'forward' | 'backward' | 'right' | 'left' | 'jump' | 'walk'
+  | 'action_3' | 'action_4' | 'action_5' | 'action_6' | 'modifier'
 
 /**
  * What `/hover_entity` and `/click_entity` report. A hit on an avatar or on another scene's
@@ -147,9 +214,10 @@ export interface RaycastStats {
   uncappedSpentMs: number
 }
 
-/** A `/media_state` player row; the retry fields are the web backend's. */
+/** A `/media_state` player row; the retry fields are the web backend's. An `engine video` is one the
+ *  engine plays for itself (an NFT frame's), under its own cap and never reported to its scene. */
 export interface MediaPlayerRow {
-  type: 'video' | 'audio'
+  type: 'video' | 'engine video' | 'audio'
   entity: string
   scene: string | null
   source: string
@@ -162,10 +230,25 @@ export interface MediaPlayerRow {
   lastError?: string | null
 }
 
-/** `/media_state`: the loaded media players. */
+/** A `/media_state` clip row: a scene `AudioSource`, what the scene asks (`requested`), whether its
+ *  play has started (`playing`), where its clip's load is and the last `AudioEvent` state the scene
+ *  was sent (`MS_READY`, ...). */
+export interface MediaClipRow {
+  entity: string
+  scene: string | null
+  clip: string
+  requested: boolean
+  playing: boolean
+  loop: boolean
+  loadState: 'Loading' | 'Loaded' | 'Failed' | null
+  lastEvent: string | null
+}
+
+/** `/media_state`: the loaded media players and scene audio clips. */
 export interface MediaState {
   backend: string
   players: MediaPlayerRow[]
+  clips: MediaClipRow[]
 }
 
 /** One emitter, stream or video `/media_state --audio` lists. */
@@ -397,7 +480,7 @@ export interface CommunityState {
 }
 
 export type RoomState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'failed'
-  | 'paused' | 'denied' | 'invalid' | 'identity_conflict' | 'credentials_required'
+  | 'paused' | 'denied' | 'invalid' | 'identity_conflict' | 'credentials_required' | 'not_connected'
 
 export interface VoiceState {
   mic: { available: boolean; enabled: boolean; sceneBlocked: boolean }
@@ -424,6 +507,8 @@ export interface ConnectivityState {
   probing: boolean
   everConnected: boolean
   suppressed: boolean
+  /** Another sign-in of the account ended the session (shown under `alfa-stop-on-duplicate-identity`). */
+  sessionEnded: boolean
   rooms: { scope: string; state: RoomState; retryAt: number | null }[]
 }
 
@@ -507,10 +592,56 @@ export interface ClickAtReply {
   input?: 'trusted' | 'synthetic'
 }
 
+/** Where `/drag_at` pressed and released, in pixels and normalized, over how many frames, and on
+ *  what window. The web page adds how (`input`). A drag over the world can also turn the camera
+ *  (the left-drag camera); the reply does not say whether it did. */
+export interface DragAtReply {
+  from: { x: number; y: number }
+  to: { x: number; y: number }
+  normalized: { from: { x: number; y: number }; to: { x: number; y: number } }
+  frames: number
+  button: MouseButton
+  screen: Screen
+  input?: 'trusted' | 'synthetic'
+}
+
 export interface Position {
   x: number
   y: number
   z: number
+}
+
+type Point = [number, number, number]
+
+/** A photo camera pose: at least one of `position`, `lookAt` and `fov`, since `timeoutSeconds`
+ *  alone bounds nothing and the engine refuses it. */
+export type PhotoCameraPose = ({ position: Point } | { lookAt: Point } | { fov: number }) & {
+  position?: Point
+  lookAt?: Point
+  fov?: number
+  timeoutSeconds?: number
+}
+
+/** What `/move_player_to --wait` reports once the player has landed and been still for 0.25 s, or
+ *  once `timeoutSeconds` ran out (`settled: false` and a `warning` naming what it waited for: the
+ *  move, the landing or the stillness). `position` is Decentraland world coordinates. `settled`
+ *  says the player is still, not that the scene there is ready, which `/teleport --wait` waits for. */
+export interface MoveReport {
+  position: [number, number, number] | null
+  parcel: [number, number] | null
+  settled: boolean
+  settleMs: number
+  warning?: string
+}
+
+/** The player camera's zoom level, as `/camera_mode` sets it. */
+export type CameraLevel = 'first_person' | 'third_person' | 'drone'
+
+/** What `/camera_mode` reports: the level before and after, and whether it changed. */
+export interface CameraModeChange {
+  before: CameraLevel
+  after: CameraLevel
+  changed: boolean
 }
 
 export interface LiveScene {
@@ -554,6 +685,14 @@ export interface Portable {
 }
 
 const PORTABLE_STATES: readonly PortableState[] = ['loading', 'running', 'failed', 'blocked', 'stopped']
+
+/** What `/changerealm` takes to go back to the realm `state` was read in: a World by its name (its
+ *  `realm` stays the catalyst's URL, so that URL would land in Genesis City), any other realm by
+ *  its URL. */
+export function realmTarget(state: Pick<WorldState, 'realm' | 'realmName'>): string {
+  const name = state.realmName ?? ''
+  return name.toLowerCase().endsWith('.eth') ? name : state.realm
+}
 
 /** `/live_scenes`: `<title> [<hash>, portable, smart wearable, broken]` per line, the flags
  *  optional, or `no scenes loaded`. */
@@ -875,6 +1014,20 @@ export class Explorer {
     return this.json<PhotoModeState>(state ? `/photo_mode ${state}` : '/photo_mode')
   }
 
+  /** Places the photo camera (opening photo mode when it is closed): `position` and `lookAt` are
+   *  Decentraland world coordinates, `position` within 50 m of the player, `fov` vertical degrees
+   *  (10 to 120). Resolves once it is there, or after `timeoutSeconds` (5 by default) with
+   *  `settled: false`. A pose photo mode cannot take rejects with `{"refused", "cause"}` as the
+   *  error's output. */
+  placePhotoCamera(pose: PhotoCameraPose): Promise<PhotoPoseState> {
+    let line = '/photo_mode'
+    if (pose.position) line += ` --position ${pose.position.join(' ')}`
+    if (pose.lookAt) line += ` --look-at ${pose.lookAt.join(' ')}`
+    if (pose.fov !== undefined) line += ` --fov ${pose.fov}`
+    if (pose.timeoutSeconds !== undefined) line += ` --timeout-seconds ${pose.timeoutSeconds}`
+    return this.json<PhotoPoseState>(line)
+  }
+
   waitPhotoMode(active: boolean, timeoutMs = 5000): Promise<PhotoModeState> {
     return until(() => this.photoMode(), (state) => state.active === active, {
       timeoutMs,
@@ -960,13 +1113,50 @@ export class Explorer {
     return this.#waitArrival(before, options.timeoutMs ?? DEFAULT_ARRIVAL_TIMEOUT_MS, `the arrival in ${realm}`)
   }
 
+  /** Back in the realm `before` was read in, a World included (`realmTarget`), and the arrival
+   *  waited for; nothing when the player is still there (the same `realm` and `realmName`). */
+  async returnToRealm(before: Pick<WorldState, 'realm' | 'realmName'>, options: { timeoutMs?: number } = {}): Promise<WorldState | undefined> {
+    const now = await this.worldState()
+    if (now.realm === before.realm && now.realmName === before.realmName) return undefined
+    return this.changeRealm(realmTarget(before), options)
+  }
+
   #waitArrival(before: number, timeoutMs: number, what: string): Promise<WorldState> {
     return until(() => this.worldState(), (state) => state.arrivals > before && state.inWorld, { timeoutMs, what })
   }
 
-  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m). */
-  async walkTo(x: number, y: number, z: number, timeoutS = 20): Promise<void> {
-    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}`)
+  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m).
+   *  A scene's `InputModifier` that disables movement fails the walk, unless
+   *  `ignoreInputModifiers`: this walk then goes as though none were set. The engine takes that
+   *  option in preview only and fails the walk elsewhere. */
+  async walkTo(x: number, y: number, z: number, timeoutS = 20, options: { ignoreInputModifiers?: boolean } = {}): Promise<void> {
+    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}${options.ignoreInputModifiers ? ' --ignore-input-modifiers' : ''}`)
+  }
+
+  /** Move straight to a world position (Decentraland coordinates) as a scene's `movePlayerTo`
+   *  does: `cameraTarget` turns the camera along the line from the new position (the feet) to a
+   *  point and `avatarTarget` turns the avatar to face one (the camera target without it). Resolves once the player has landed and is still, or after
+   *  `timeoutSeconds` (10 by default) with `settled: false`. The engine has `/move_player_to` in
+   *  preview only. */
+  moveTo(
+    x: number,
+    y: number,
+    z: number,
+    options: { cameraTarget?: [number, number, number]; avatarTarget?: [number, number, number]; timeoutSeconds?: number } = {}
+  ): Promise<MoveReport> {
+    let line = `/move_player_to ${x} ${y} ${z}`
+    if (options.cameraTarget) line += ` --camera-target ${options.cameraTarget.join(' ')}`
+    if (options.avatarTarget) line += ` --avatar-target ${options.avatarTarget.join(' ')}`
+    line += ' --wait'
+    if (options.timeoutSeconds !== undefined) line += ` --timeout-seconds ${options.timeoutSeconds}`
+    return this.json<MoveReport>(line)
+  }
+
+  /** Sets the player's zoom level, as zooming does; the camera then blends to it. Rejects with
+   *  `{"refused", "cause"}` as the error's output while photo mode (`cause.holder` `photo_mode`)
+   *  or a scene (`cause.holder` `scene`) holds the camera. */
+  setCameraMode(level: CameraLevel): Promise<CameraModeChange> {
+    return this.json<CameraModeChange>(`/camera_mode ${level}`)
   }
 
   /** `/player_position`, parsed: DCL axes, so the parcel is `floor(x / 16), floor(z / 16)`. */
@@ -1274,10 +1464,37 @@ export class Explorer {
   }
 
   /** A click at window pixels (as `/entity_screen_position` and `/hud_read` report them), or, with
-   *  `normalized`, at 0 to 1 of the window from the top left. */
+   *  `normalized`, at 0 to 1 of the window from the top left. Rejects with `{"refused", "cause"}`
+   *  as the error's output while a drag holds the mouse (`cause.holder` `drag_at`) and, on the
+   *  web, while another click or a HUD `click` or `fill` is still running (`click_at`,
+   *  `hud_click`, `hud_fill`): send one mouse command at a time. */
   async clickAt(x: number, y: number, button: MouseButton = 'left', options: { normalized?: boolean } = {}): Promise<ClickAtReply> {
     const flags = `${button === 'left' ? '' : ` --button ${button}`}${options.normalized ? ' --normalized' : ''}`
     return this.json<ClickAtReply>(`/click_at ${x} ${y}${flags}`)
+  }
+
+  /** A drag: press at (x1, y1), move to (x2, y2) over `frames` frames (20 by default) and
+   *  release there, in window pixels or, with `normalized`, 0 to 1 of the window, both inside it.
+   *  The release is always played once the press has been. The drag holds the mouse until it
+   *  resolves: `dragAt`, `clickAt` and the HUD's `click` and `fill` reject meanwhile with
+   *  `{"refused", "cause"}` as the error's output (`cause.holder` `drag_at`), and natively so do
+   *  `hoverEntity` and `clickEntity`, which refuse a drag in turn while they run or hold a press
+   *  (`cause.holder` `hover_entity`, `click_entity` or `click_entity --event down`). A drag is
+   *  refused as well while a `clickAt` or the HUD's `click` or `fill` is still running on the
+   *  web, or the HUD's `click` or `fill` has not resolved natively (`cause.holder` `click_at`,
+   *  `hud_click` or `hud_fill`). */
+  async dragAt(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    options: { button?: MouseButton; normalized?: boolean; frames?: number } = {}
+  ): Promise<DragAtReply> {
+    let line = `/drag_at ${x1} ${y1} ${x2} ${y2}`
+    if (options.button && options.button !== 'left') line += ` --button ${options.button}`
+    if (options.normalized) line += ' --normalized'
+    if (options.frames !== undefined) line += ` --frames ${options.frames}`
+    return this.json<DragAtReply>(line)
   }
 
   // --- scenes -------------------------------------------------------------------------------
@@ -1362,7 +1579,7 @@ export class Explorer {
 
   clickEntity(
     entity: string | number,
-    options: { bounds?: boolean; button?: 'pointer' | 'primary' | 'secondary'; event?: 'click' | 'down' | 'up'; timeoutFrames?: number } = {}
+    options: { bounds?: boolean; button?: SceneAction; event?: 'click' | 'down' | 'up'; timeoutFrames?: number } = {}
   ): Promise<PointerReport> {
     let line = `/click_entity ${entity}`
     if (options.bounds) line += ' --bounds'
@@ -1398,10 +1615,19 @@ export class Explorer {
     return this.json<MediaRetryDelay>(ms === undefined ? '/media_retry_delay' : `/media_retry_delay ${ms}`)
   }
 
-  /** The target scene's last log lines, oldest first; a leading "(+N older entries not retained)" line is kept. */
+  /** The target scene's last log lines, oldest first, without the header (`<seq> [<time>] [scene] <severity> <text>`). */
   async sceneLogs(count = 20): Promise<string[]> {
-    const reply = await this.run(`/scene_logs ${count}`)
-    return reply === '(no logs)' ? [] : reply.split('\n')
+    return (await this.sceneLogRead({ count })).lines
+  }
+
+  /** A read of the scene's log lines (`/scene_logs`): pass the last read's `latestSeq` as `since`
+   *  for only newer lines; `client` adds the engine's warnings and errors; `severity` is the
+   *  least shown. `dropped` is the most lines after the cursor that were evicted before this read or, of the
+   *  client's on the web, logged while the ring was held; it does not count what a scene wrote
+   *  before a `/reload`. */
+  async sceneLogRead(options: { count?: number; since?: number; severity?: LogSeverity; client?: boolean } = {}): Promise<SceneLogPage> {
+    const flags = `${options.count === undefined ? '' : ` ${options.count}`}${options.since === undefined ? '' : ` --since ${options.since}`}${options.severity ? ` --severity ${options.severity}` : ''}${options.client ? ' --client' : ''}`
+    return parseSceneLogs(await this.run(`/scene_logs${flags}`))
   }
 
   async close(): Promise<void> {
@@ -1461,7 +1687,8 @@ export class Hud {
   }
 
   /** A real click on the control's centre, once a click would land there (`actionable`). Fails
-   *  on a synthetic (DOM-event) click unless the explorer allows it. */
+   *  on a synthetic (DOM-event) click unless the explorer allows it, and while a drag holds the
+   *  mouse (`Explorer.dragAt`). */
   async click(selector: Selector): Promise<HudInput> {
     await this.waitActionable(selector)
     const result = await this.#explorer.json<HudInput>(`/hud_click ${selectorArg(selector)}`)
@@ -1471,7 +1698,8 @@ export class Hud {
 
   /** Replace a field's text, once a click would land on it; the reply holds the field as the
    *  typing left it. A real fill leaves the field focused: it returns once the engine has handed
-   *  the field the keyboard, so the next key is the field's. */
+   *  the field the keyboard, so the next key is the field's. Fails while a drag holds the mouse
+   *  (`Explorer.dragAt`). */
   async fill(selector: Selector, text: string): Promise<HudInput> {
     await this.waitActionable(selector)
     const result = await this.#explorer.json<HudInput>(`/hud_fill ${JSON.stringify({ ...toSelectorObject(selector), text })}`)

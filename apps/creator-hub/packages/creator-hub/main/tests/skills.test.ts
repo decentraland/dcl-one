@@ -40,6 +40,7 @@ function setup() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
@@ -75,6 +76,72 @@ describe('linkSkillsIntoProject', () => {
     expect(
       fs.readFileSync(path.join(project, '.claude', 'skills', 'skill-a', 'SKILL.md'), 'utf8'),
     ).toBe('# a');
+  });
+
+  it('leaves links that already point at the cache in place', () => {
+    // Replacing them would make the scene's bundler see every skill file appear again,
+    // rebuild, and reload the scene in the editor.
+    const { cache, project } = setup();
+    linkSkillsIntoProject(project, cache, noop);
+    const unlink = vi.spyOn(fs, 'unlinkSync');
+    const symlink = vi.spyOn(fs, 'symlinkSync');
+
+    linkSkillsIntoProject(project, cache, noop);
+
+    expect(unlink).not.toHaveBeenCalled();
+    expect(symlink).not.toHaveBeenCalled();
+  });
+
+  it('leaves per-skill links that already point at the cache in place', () => {
+    const { cache, project } = setup();
+    fs.mkdirSync(path.join(project, '.claude', 'skills', 'my-skill'), { recursive: true });
+    linkSkillsIntoProject(project, cache, noop);
+    const unlink = vi.spyOn(fs, 'unlinkSync');
+    const symlink = vi.spyOn(fs, 'symlinkSync');
+
+    linkSkillsIntoProject(project, cache, noop);
+
+    expect(unlink).not.toHaveBeenCalled();
+    expect(symlink).not.toHaveBeenCalled();
+  });
+
+  it('restores a removed gitignore entry for a link that already points at the cache', () => {
+    const { cache, project } = setup();
+    linkSkillsIntoProject(project, cache, noop);
+    for (const agentDir of ['.claude', '.agents']) {
+      fs.rmSync(path.join(project, agentDir, '.gitignore'));
+    }
+
+    linkSkillsIntoProject(project, cache, noop);
+
+    for (const agentDir of ['.claude', '.agents']) {
+      const gitignore = fs.readFileSync(path.join(project, agentDir, '.gitignore'), 'utf8');
+      expect(gitignore.split('\n')).toContain('skills');
+    }
+  });
+
+  it('restores a removed gitignore entry for per-skill links that already point at the cache', () => {
+    const { cache, project } = setup();
+    const skills = path.join(project, '.claude', 'skills');
+    fs.mkdirSync(path.join(skills, 'my-skill'), { recursive: true });
+    linkSkillsIntoProject(project, cache, noop);
+    fs.writeFileSync(path.join(skills, '.gitignore'), 'skill-a\n');
+
+    linkSkillsIntoProject(project, cache, noop);
+
+    expect(fs.readFileSync(path.join(skills, '.gitignore'), 'utf8').split('\n')).toEqual(
+      expect.arrayContaining(['skill-a', 'skill-b']),
+    );
+  });
+
+  it('repoints one of its links that points elsewhere in the cache', () => {
+    const { cache, project } = setup();
+    fs.mkdirSync(path.join(project, '.claude'), { recursive: true });
+    fs.symlinkSync(path.join(cache, 'skill-a'), path.join(project, '.claude', 'skills'), 'dir');
+
+    linkSkillsIntoProject(project, cache, noop);
+
+    expect(fs.realpathSync(path.join(project, '.claude', 'skills'))).toBe(fs.realpathSync(cache));
   });
 
   it('merges into a user-owned real skills dir without touching their skills', () => {

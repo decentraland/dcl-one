@@ -23,6 +23,7 @@ use super::types::{
 use crate::identity::Address;
 use crate::notifications::admin::RequireAdmin;
 use crate::notifications::errors::ApiError;
+use crate::shared::query_params::parse_int_js;
 
 type AppState = Arc<super::State>;
 
@@ -71,34 +72,20 @@ pub async fn get_badge(
     })
 }
 
-/// JavaScript `parseInt` of a decimal: leading whitespace, an optional
-/// sign, then the longest run of digits; `None` when there are none.
-fn parse_int(raw: &str) -> Option<i64> {
-    let s = raw.trim_start();
-    let (negative, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let end = digits
-        .bytes()
-        .position(|b| !b.is_ascii_digit())
-        .unwrap_or(digits.len());
-    let value: i64 = digits[..end].parse().ok()?;
-    Some(if negative { -value } else { value })
-}
-
 /// `@dcl/http-commons` `getPaginationParams` after the preview handler's
 /// default: an absent or empty limit is 5, an unusable one (not a number,
 /// not positive, above 100) is 100; an unusable offset is 0.
 pub fn preview_page(limit: Option<&str>, offset: Option<&str>) -> (i64, i64) {
     let limit = match limit.filter(|l| !l.is_empty()) {
         None => 5,
-        Some(raw) => parse_int(raw)
+        Some(raw) => parse_int_js(raw)
             .filter(|l| (1..=100).contains(l))
             .unwrap_or(100),
     };
-    let offset = offset.and_then(parse_int).filter(|o| *o >= 0).unwrap_or(0);
+    let offset = offset
+        .and_then(parse_int_js)
+        .filter(|o| *o >= 0)
+        .unwrap_or(0);
     (limit, offset)
 }
 
@@ -274,19 +261,23 @@ pub async fn patch_badge(
 }
 
 pub async fn get_asset(State(state): State<AppState>, Path(path): Path<String>) -> Response {
-    assets::serve(state.settings.assets_dir.as_ref(), &path).await
+    match &state.art {
+        Some(art) => art.serve(&path).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// `PUT /assets/{path}`: one PNG of the catalog's art, the raw file as the
 /// body, at a path the badge or one of its tiers names (upstream's textures
-/// CLI uploaded the same layout to its CDN bucket). 204 once stored.
+/// CLI uploaded the same layout to its CDN bucket). 204 once stored and
+/// synced; 503 while the art directory is missing.
 pub async fn put_asset(
     admin: RequireAdmin,
     State(state): State<AppState>,
     Path(raw_path): Path<String>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let Some(dir) = state.settings.assets_dir.as_ref() else {
+    let Some(art) = state.art.as_ref() else {
         return Err(ApiError::service_unavailable(
             "BADGES_ASSETS_DIR is not configured",
         ));
@@ -301,9 +292,18 @@ pub async fn put_asset(
     if !state.badges.is_catalog_asset(badge_id, path).await? {
         return Err(ApiError::not_found(format!("No catalog asset at {path}")));
     }
-    if let Err(error) = assets::store(dir, path, &body).await {
-        tracing::error!(path, %error, "badge asset not stored");
-        return Err(ApiError::internal("asset not stored"));
+    match art.publish(path, &body).await {
+        Ok(()) => {}
+        Err(error @ assets::PublishError::RootUnavailable(_)) => {
+            tracing::error!(path, %error, "badge asset not stored");
+            return Err(ApiError::service_unavailable(
+                "BADGES_ASSETS_DIR is not available",
+            ));
+        }
+        Err(error) => {
+            tracing::error!(path, %error, "badge asset not stored");
+            return Err(ApiError::internal("asset not stored"));
+        }
     }
     tracing::info!(
         path,
@@ -349,6 +349,8 @@ mod normalize_address_tests {
         assert_eq!(preview_page(Some("101"), Some("x")), (100, 0));
         assert_eq!(preview_page(Some("x"), None), (100, 0));
         assert_eq!(preview_page(Some("100"), None), (100, 0));
+        let past_i64 = Some("99999999999999999999");
+        assert_eq!(preview_page(past_i64, past_i64), (100, i64::MAX));
     }
 
     #[test]

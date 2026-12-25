@@ -2,6 +2,7 @@
 //! every replica independently derives Pulse connectivity and never republishes it.
 
 mod queue;
+pub use queue::RingClaim;
 pub(crate) use queue::{OverflowPolicy, StreamKind};
 
 use crate::rpc::proto::v2::{
@@ -65,6 +66,8 @@ pub enum SocialEvent {
     TopologyFriendConnectivity(FriendConnectivityUpdate, u64),
     Block(BlockUpdate),
     PrivateVoice(PrivateVoiceChatUpdate),
+    /// A recovered request awaiting the writer's pending-call check for this subscription.
+    PendingPrivateRing(PrivateVoiceChatUpdate, Arc<RingClaim>),
     CommunityVoice(CommunityVoiceChatUpdate),
     CommunityMember(CommunityMemberConnectivityUpdate),
     TopologyCommunityMember(CommunityMemberConnectivityUpdate, u64),
@@ -74,14 +77,29 @@ pub enum SocialEvent {
     CommunityMemberStatus(CommunityMemberConnectivityUpdate),
 }
 
+fn has_live(queues: &parking_lot::Mutex<Vec<std::sync::Weak<queue::Queue>>>) -> bool {
+    queues.lock().iter().any(|queue| queue.strong_count() > 0)
+}
+
 #[derive(Clone, Default)]
 pub struct PubSub {
     channels: Arc<DashMap<String, broadcast::Sender<Arc<SocialEvent>>>>,
     streams: Arc<queue::Registry>,
+    generators: Arc<std::sync::atomic::AtomicUsize>,
+    ring_budget: Arc<std::sync::OnceLock<tokio::sync::Semaphore>>,
+    private_streams: Arc<parking_lot::Mutex<queue::PrivateStreams>>,
     outbound: Arc<std::sync::OnceLock<tokio::sync::mpsc::Sender<super::fanout::Event>>>,
 }
 
 impl PubSub {
+    pub(super) fn enable_ring_recovery(&self, pool_size: u32) {
+        self.ring_budget
+            .get_or_init(|| tokio::sync::Semaphore::new((pool_size / 2).clamp(1, 4) as usize));
+    }
+    pub(super) fn ring_budget(&self) -> Option<&tokio::sync::Semaphore> {
+        self.ring_budget.get()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -114,23 +132,27 @@ impl PubSub {
         }
     }
 
-    pub(crate) async fn forward_mutation(&self, event: super::fanout::Event) {
+    /// Whether the event was queued for the other replicas. The bus delivers
+    /// it at most once, so that is not a delivery.
+    pub(crate) async fn forward_mutation(&self, event: super::fanout::Event) -> bool {
         let Some(outbound) = self.outbound.get() else {
-            return;
+            return false;
         };
         if !event.fits_queue() {
             dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "oversized_outbound")
                 .increment(1);
-            return;
+            return false;
         }
-        if !matches!(
+        let queued = matches!(
             tokio::time::timeout(std::time::Duration::from_secs(5), outbound.send(event)).await,
             Ok(Ok(()))
-        ) {
+        );
+        if !queued {
             tracing::warn!("social mutation publish queue admission failed");
             dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "outbound_queue")
                 .increment(1);
         }
+        queued
     }
 
     pub(crate) fn attach_outbound(
@@ -186,7 +208,7 @@ impl PubSub {
         {
             Ok(event_id) => {
                 self.forward_mutation(super::fanout::Event::Reference { event_id })
-                    .await
+                    .await;
             }
             Err(error) => {
                 tracing::warn!(%error, "social event overflow storage failed");
@@ -218,6 +240,22 @@ impl PubSub {
         }
     }
 
+    /// Whether a stream of this replica takes the events of `address`, in lower case.
+    pub fn is_subscribed(&self, address: &str) -> bool {
+        self.channels
+            .get(address)
+            .is_some_and(|channel| channel.receiver_count() > 0)
+            || self
+                .streams
+                .get(address)
+                .is_some_and(|queues| has_live(&queues))
+    }
+
+    pub fn has_subscribers(&self) -> bool {
+        self.channels.iter().any(|c| c.value().receiver_count() > 0)
+            || self.streams.iter().any(|queues| has_live(queues.value()))
+    }
+
     pub fn subscribed_addresses(&self) -> Vec<String> {
         let mut addresses: std::collections::HashSet<_> = self
             .channels
@@ -228,13 +266,7 @@ impl PubSub {
         addresses.extend(
             self.streams
                 .iter()
-                .filter(|entry| {
-                    entry
-                        .value()
-                        .lock()
-                        .iter()
-                        .any(|queue| queue.strong_count() > 0)
-                })
+                .filter(|entry| has_live(entry.value()))
                 .map(|entry| entry.key().clone()),
         );
         addresses.into_iter().collect()

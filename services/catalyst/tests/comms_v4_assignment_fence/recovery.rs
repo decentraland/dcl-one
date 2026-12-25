@@ -1,4 +1,9 @@
 // from: catalyrst/crates/catalyrst-comms/tests/v4_assignment_fence/recovery.rs
+#![allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures and measurements use small values"
+)]
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -7,7 +12,7 @@ use catalyst::comms::gatekeeper::admission::cluster::fence::TokenFence;
 use catalyst::comms::gatekeeper::admission::cluster::peer_state::ClusterPeerState;
 use catalyst::comms::gatekeeper::admission::cluster::sockets::{IslandDelivery, IslandSockets};
 use catalyst::comms::gatekeeper::admission::cluster::subscriber::{
-    ClusterGateway, ClusterSubscriber, GatewayError, IslandOccupant,
+    ClusterGateway, ClusterSubscriber, GatewayError, IslandOccupant, OccupantError,
 };
 use catalyst::comms::gatekeeper::bus::{InProcessBus, RequestError};
 use catalyst::comms::gatekeeper::livekit::Removal;
@@ -17,6 +22,9 @@ use prost::Message;
 use tokio::sync::Notify;
 
 use super::{AUDIENCE, Fixture, WALLET, row_state, seed_realm};
+
+#[path = "handoff.rs"]
+mod handoff;
 
 const SESSION: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const STALE_SESSION: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -28,6 +36,7 @@ struct RecordingGateway {
     occupant: Mutex<Option<IslandOccupant>>,
     mint_pause: Mutex<Option<Arc<Notify>>>,
     mint_entered: Notify,
+    failing_mints: std::sync::atomic::AtomicUsize,
     multiple_wallets: bool,
 }
 
@@ -74,6 +83,11 @@ impl ClusterGateway for RecordingGateway {
         if let Some(pause) = pause {
             pause.notified().await;
         }
+        let failing = &self.failing_mints;
+        if failing.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            failing.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(GatewayError::Unknown);
+        }
         Ok(format!("livekit:wss://example.invalid/{room}"))
     }
 
@@ -90,7 +104,7 @@ impl ClusterGateway for RecordingGateway {
         Ok(true)
     }
 
-    async fn island_occupant(&self, _: &str, _: &str) -> Result<IslandOccupant, GatewayError> {
+    async fn island_occupant(&self, _: &str, _: &str) -> Result<IslandOccupant, OccupantError> {
         Ok(self
             .occupant
             .lock()
@@ -868,6 +882,27 @@ impl RetirementHarness {
             negative_entered: Notify::new(),
             negative_release: Notify::new(),
         });
+        Self::over(bus, source, identity, lookup_available, pool, limit)
+    }
+    /// A coordinator of its own over this one's broker and Pulse authority.
+    fn peer(&self, pool: sqlx::PgPool, limit: usize) -> Self {
+        Self::over(
+            self.bus.clone(),
+            self.source.clone(),
+            catalyst::comms::pulse::snapshot::IdentityBoard::new(2),
+            self.lookup_available.clone(),
+            pool,
+            limit,
+        )
+    }
+    fn over(
+        bus: Arc<RetirementBus>,
+        source: Arc<catalyst::comms::pulse::cluster::feed::CurrentAssignments>,
+        identity: catalyst::comms::pulse::snapshot::IdentityBoard,
+        lookup_available: Arc<std::sync::atomic::AtomicBool>,
+        pool: sqlx::PgPool,
+        limit: usize,
+    ) -> Self {
         let config = ClusterConfig {
             nats_url: Some("nats://127.0.0.1:4222".into()),
             control_v4_audience: Some(AUDIENCE.into()),
@@ -944,20 +979,25 @@ impl RetirementHarness {
         );
         self.source.lookup(wallet, session).unwrap()
     }
+    fn change(
+        snapshot: &PeerClusterSnapshot,
+    ) -> catalyst::comms::protocol::pulse::decentraland::pulse::PeerClusterChange {
+        catalyst::comms::protocol::pulse::decentraland::pulse::PeerClusterChange {
+            session: snapshot.session.clone(),
+            source_incarnation: snapshot.source_incarnation.clone(),
+            assignment_version: snapshot.assignment_version,
+            cluster_id: snapshot.cluster_id.clone(),
+            realm: snapshot.realm.clone(),
+            token_not_before: snapshot.token_not_before,
+            ..Default::default()
+        }
+    }
     async fn hint(&self, snapshot: &PeerClusterSnapshot) {
         use catalyst::comms::gatekeeper::bus::NatsBus;
         use catalyst::comms::protocol::bus::cluster::ClusterChange;
         let change = ClusterChange {
             wallet: snapshot.wallet.clone(),
-            change: catalyst::comms::protocol::pulse::decentraland::pulse::PeerClusterChange {
-                session: snapshot.session.clone(),
-                source_incarnation: snapshot.source_incarnation.clone(),
-                assignment_version: snapshot.assignment_version,
-                cluster_id: snapshot.cluster_id.clone(),
-                realm: snapshot.realm.clone(),
-                token_not_before: snapshot.token_not_before,
-                ..Default::default()
-            },
+            change: Self::change(snapshot),
         };
         self.bus.publish(&change.subject(), change.encode()).await;
     }
@@ -988,6 +1028,86 @@ impl RetirementHarness {
         self.jobs.shutdown(std::time::Duration::from_secs(2)).await;
         drop(self.runtime);
     }
+}
+
+/// Reconciliation alone assigns a player that discovery seeded, as discovery announces nobody. A
+/// mint that fails after the row was renewed is retried soon, not at the row's next renewal.
+#[tokio::test]
+async fn a_seeded_player_whose_mint_failed_is_assigned_within_seconds() {
+    use catalyst::comms::gatekeeper::admission::cluster::fence::AssignmentFence;
+    let fixture = Fixture::new()
+        .await
+        .expect("required disposable PostgreSQL");
+    let mut harness = RetirementHarness::new(fixture.pool.clone(), 2);
+    harness
+        .gateway
+        .failing_mints
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let selected = harness.select(WALLET, SESSION, true);
+    harness
+        .fence
+        .observe_selected_hint(WALLET, &RetirementHarness::change(&selected));
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while harness.gateway.fences.lock().unwrap().len() < 2
+            || row_state(&fixture.pool).await.2.is_none()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("reconciliation retries the assignment");
+    harness.shutdown().await;
+    fixture.finish().await;
+}
+
+/// Between renewals a reconnect may have to mint again. The player is due until that assignment is
+/// written, and not due once it is, or once the stored one is found current.
+#[tokio::test]
+async fn a_recovery_between_renewals_leaves_the_player_due_until_it_finishes() {
+    use catalyst::comms::gatekeeper::admission::cluster::fence::AssignmentFence;
+    let fixture = Fixture::new()
+        .await
+        .expect("required disposable PostgreSQL");
+    let harness = RecoveryHarness::new(&fixture, SESSION).await;
+    let source = harness.source.lock().unwrap().clone();
+    harness
+        .fence
+        .observe_selected_hint(WALLET, &RetirementHarness::change(&source));
+    let connect = async |occupant: IslandOccupant| {
+        *harness.gateway.occupant.lock().unwrap() = Some(occupant);
+        harness.connect(SESSION);
+        harness.settle().await;
+        let fences = harness.gateway.fences.lock().unwrap().len();
+        let due = harness.fence.selected_reconciliation_batch(8, 8).await;
+        (fences, due)
+    };
+    let current = || IslandOccupant::Session(SESSION.into());
+    assert_eq!(connect(current()).await, (1, vec![]), "first assignment");
+    assert_eq!(connect(current()).await, (1, vec![]), "still current");
+
+    // Another session holds the room under an expired token: the assignment is minted again.
+    let expire = async || {
+        let lease = harness.claim().await;
+        let mut document = super::assignment(&fixture.pool, "island-current", None).await;
+        document.pulse_admission = serde_json::from_value(
+            row_state(&fixture.pool).await.2.unwrap()["pulseAdmission"].clone(),
+        )
+        .unwrap();
+        document.token_expires_at_unix = Some(1);
+        lease.commit(document).await.unwrap();
+    };
+    expire().await;
+    let failing = &harness.gateway.failing_mints;
+    failing.store(1, std::sync::atomic::Ordering::SeqCst);
+    let due = vec![(WALLET.to_string(), SESSION.to_string())];
+    let stale = || IslandOccupant::Session(STALE_SESSION.into());
+    assert_eq!(connect(stale()).await, (2, due), "the mint failed");
+    // A listed player is not listed again for 5 s, whatever its state.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(connect(stale()).await, (3, vec![]), "assigned again");
+    harness.subscriber.stop().await;
+    drop(harness);
+    fixture.finish().await;
 }
 
 #[tokio::test]

@@ -20,10 +20,13 @@ vi.mock("@/data/lib/catalyst/marketplace/profile-collectibles", async (original)
 }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => auth.state }));
 
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
+
 import type { ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { PROFILE_COLLECTIBLES_PAGE, profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileShell } from "./ProfileShell";
 import { ProfileCreationsScreen } from "./ProfileCreationsScreen";
 
 const A = "0x09bc69a986e1b37fb01ef36124f4c2e14fa0ab6b";
@@ -53,17 +56,16 @@ function profile(over: Partial<ProfileVM> = {}): ProfileVM {
   return { ...emptyProfile(A), name: "Billyjuice", nameColor: "#ff8362", ...over };
 }
 
-function show(vm: ProfileVM = profile(), { own = false } = {}) {
+function show(vm: ProfileVM = profile(), { own = false, locale }: { own?: boolean; locale?: SitesLocale } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileCreationsScreen profile={vm} own={own} tabs={tabs} onTab={vi.fn()} /> }],
+    [{ path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="creations" onTab={vi.fn()}>
+      <ProfileCreationsScreen profile={vm} own={own} />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}/creations`] },
   );
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const app = <QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>;
+  render(locale ? <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>{app}</SitesLocaleContext.Provider> : app);
   return { client, router };
 }
 
@@ -91,6 +93,10 @@ describe("ProfileCreationsScreen", () => {
       show();
       link = await screen.findByRole("link", { name: "Hat 0" });
       hat = card("Hat 0");
+    });
+
+    it("should use the Creations layout", () => {
+      expect(link.closest("[data-creations]")).not.toBeNull();
     });
 
     it("should link each card to its Shop item", () => {
@@ -155,6 +161,29 @@ describe("ProfileCreationsScreen", () => {
     });
 
     it("should offer the Shop page instead", () => {
+      expect(within(hat).getByRole("link", { name: "View in Shop: Hat 0" }).getAttribute("href")).toBe("/shop/item/0xabc/0");
+    });
+  });
+
+  describe("when an item is off its primary sale and its resales are unknown", () => {
+    let hat: HTMLElement;
+
+    beforeEach(async () => {
+      net.fetchProfileCreations.mockResolvedValue(page([creation(0, { payment: { kind: "resalesUnknown" } })]));
+      show();
+      hat = await screen.findByRole("link", { name: "Hat 0" }).then(() => card("Hat 0"));
+    });
+
+    it("should make no claim about whether it is for sale", () => {
+      expect(within(hat).queryByText("Not for sale")).toBeNull();
+      expect(hat.textContent).not.toMatch(/Price:|MANA|credits/);
+    });
+
+    it("should not offer Buy", () => {
+      expect(within(hat).queryByRole("link", { name: "Buy Hat 0" })).toBeNull();
+    });
+
+    it("should offer the Shop page, where its resales are", () => {
       expect(within(hat).getByRole("link", { name: "View in Shop: Hat 0" }).getAttribute("href")).toBe("/shop/item/0xabc/0");
     });
   });
@@ -546,6 +575,20 @@ describe("ProfileCreationsScreen", () => {
     it("should stop at the catalogue's total", () => {
       expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     });
+  });
+
+  it("announces the next page and its failure in Spanish", async () => {
+    const first = Array.from({ length: PROFILE_COLLECTIBLES_PAGE }, (_, n) => creation(n));
+    let fail!: (error: Error) => void;
+    net.fetchProfileCreations
+      .mockResolvedValueOnce(page(first, first.length + 1))
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    show(profile(), { locale: "es" });
+    await user.click(await screen.findByRole("button", { name: "Cargar más" }));
+    expect(await screen.findByText("Cargando más creaciones")).toBeTruthy();
+    fail(new Error("503"));
+    expect(await screen.findByText("No se pudieron cargar más creaciones.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reintentar" })).toBeTruthy();
   });
 
   describe("when Load more is clicked and the next page is loading", () => {

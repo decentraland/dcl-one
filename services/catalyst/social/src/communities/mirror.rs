@@ -26,9 +26,8 @@
 //!
 //! What the pass copies: name, description, owner, privacy and active; the
 //! upstream `membersCount` and the source land in the provenance row
-//! (`social.community_mirror`); the thumbnail is the upstream CDN's
-//! `/social/communities/{id}/raw-thumbnail.png` once a HEAD finds it. A
-//! community the upstream stopped listing (deleted, made private) is
+//! (`social.community_mirror`). A community the upstream stopped listing
+//! (deleted, made private) is
 //! deactivated (`active = false`, reversible: a later listing reactivates
 //! it) after it was missed for the grace window, never deleted. Its local
 //! members stay, inert while it is inactive (every member read requires an
@@ -45,7 +44,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -54,7 +53,7 @@ use super::http::err_json;
 use crate::Address;
 use crate::explore::MirrorSource;
 use crate::http::{Outbound, read_body_capped};
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::{Fence, FenceError, check_fence};
 
 /// Upstream clamps `limit` to 100.
 pub const PAGE: i64 = 100;
@@ -63,8 +62,6 @@ const MAX_CONSECUTIVE_PAGE_FAILURES: u32 = 3;
 /// upstream, not growth.
 const MAX_OFFSET: i64 = 50_000;
 const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
-/// Thumbnails probed per pass (only rows without a found one).
-const THUMBNAIL_PROBES: i64 = 500;
 /// The sweep refuses when its candidates exceed max(this, 20% of the active
 /// mirrored rows): a truncated but well-formed listing must not deactivate
 /// the catalogue.
@@ -74,9 +71,6 @@ const SWEEP_FUSE_MIN_CANDIDATES: i64 = 10;
 #[derive(Debug, Clone)]
 pub struct MirrorConfig {
     pub source: MirrorSource,
-    /// The base the upstream serves thumbnails under
-    /// (`{base}/social/communities/{id}/raw-thumbnail.png`).
-    pub thumbnail_base: MirrorSource,
     pub interval: Duration,
 }
 
@@ -100,6 +94,7 @@ pub struct PassOutcome {
     /// Rows whose id names a local (non-mirrored) community; left alone.
     pub local_conflicts: usize,
     pub failed_pages: usize,
+    /// Retained in the operator command JSON. The mirror no longer probes thumbnails.
     pub thumbnails_found: usize,
     pub deactivated: u64,
     /// The communities the sweep deactivated, for the worlds that list them.
@@ -158,11 +153,6 @@ pub fn extract(row: &Value) -> Option<UpstreamCommunity> {
     })
 }
 
-/// The upstream thumbnail URL of a community.
-pub fn upstream_thumbnail(base: &MirrorSource, id: Uuid) -> String {
-    super::thumbnail_url(base.base(), &id.to_string())
-}
-
 /// Communities copied in: inserted new, or updated only where the row is
 /// already mirrored (a local community with the same id is left as is and
 /// gets no provenance row). `updated_at` moves only when a copied field
@@ -207,6 +197,15 @@ pub async fn upsert_page(
     rows: &[UpstreamCommunity],
     now: NaiveDateTime,
 ) -> sqlx::Result<u64> {
+    upsert_page_on(&mut *pool.acquire().await?, source, rows, now).await
+}
+
+async fn upsert_page_on(
+    conn: &mut PgConnection,
+    source: &str,
+    rows: &[UpstreamCommunity],
+    now: NaiveDateTime,
+) -> sqlx::Result<u64> {
     let mut by_id: HashMap<Uuid, usize> = HashMap::new();
     let mut unique: Vec<&UpstreamCommunity> = Vec::with_capacity(rows.len());
     for r in rows {
@@ -241,7 +240,7 @@ pub async fn upsert_page(
         .bind(unique.iter().map(|r| r.members_count).collect::<Vec<_>>())
         .bind(now)
         .bind(source)
-        .execute(pool)
+        .execute(conn)
         .await?;
     Ok(res.rows_affected())
 }
@@ -253,15 +252,34 @@ struct PassStart {
     resumed: bool,
 }
 
-async fn begin_pass(pool: &PgPool, source: &str, now: NaiveDateTime) -> sqlx::Result<PassStart> {
+async fn commit(mut tx: Transaction<'_, Postgres>, fence: Option<&Fence>) -> Result<()> {
+    check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+fn lease_was_replaced(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<FenceError>()
+        .is_some_and(FenceError::is_fenced)
+}
+
+async fn begin_pass(
+    pool: &PgPool,
+    source: &str,
+    now: NaiveDateTime,
+    fence: Option<&Fence>,
+) -> Result<PassStart> {
+    let mut tx = pool.begin().await?;
     let row: Option<(Option<NaiveDateTime>, Option<i64>, i64)> = sqlx::query_as(
         "SELECT pass_started_at, next_offset, pass_rows \
          FROM social.community_mirror_state WHERE source_url = $1",
     )
     .bind(source)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     if let Some((Some(started_at), Some(offset), rows)) = row {
+        commit(tx, fence).await?;
         return Ok(PassStart {
             started_at,
             offset,
@@ -279,8 +297,9 @@ async fn begin_pass(pool: &PgPool, source: &str, now: NaiveDateTime) -> sqlx::Re
     )
     .bind(source)
     .bind(now)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    commit(tx, fence).await?;
     Ok(PassStart {
         started_at: now,
         offset: 0,
@@ -289,7 +308,12 @@ async fn begin_pass(pool: &PgPool, source: &str, now: NaiveDateTime) -> sqlx::Re
     })
 }
 
-async fn advance(pool: &PgPool, source: &str, next_offset: i64, rows: i64) -> sqlx::Result<()> {
+async fn advance(
+    conn: &mut PgConnection,
+    source: &str,
+    next_offset: i64,
+    rows: i64,
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE social.community_mirror_state \
          SET next_offset = $2, pass_rows = $3, updated_at = $4 WHERE source_url = $1",
@@ -298,24 +322,50 @@ async fn advance(pool: &PgPool, source: &str, next_offset: i64, rows: i64) -> sq
     .bind(next_offset)
     .bind(rows)
     .bind(Utc::now().naive_utc())
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
 
-async fn record_error(pool: &PgPool, source: &str, error: &str) {
-    let _ = sqlx::query(
-        "UPDATE social.community_mirror_state SET last_error = $2, updated_at = $3 \
-         WHERE source_url = $1",
+async fn record_page_error(
+    pool: &PgPool,
+    source: &str,
+    error: &str,
+    next_offset: Option<i64>,
+    fence: Option<&Fence>,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE social.community_mirror_state SET last_error = $2, updated_at = $3, \
+         next_offset = COALESCE($4, next_offset) WHERE source_url = $1",
     )
     .bind(source)
     .bind(error)
     .bind(Utc::now().naive_utc())
-    .execute(pool)
-    .await;
+    .bind(next_offset)
+    .execute(&mut *tx)
+    .await?;
+    commit(tx, fence).await
 }
 
-async fn finish_pass(pool: &PgPool, source: &str, out: &PassOutcome) -> sqlx::Result<()> {
+async fn finish_pass(
+    pool: &PgPool,
+    source: &str,
+    out: &mut PassOutcome,
+    cutoff: Option<NaiveDateTime>,
+    fence: Option<&Fence>,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    if let Some(cutoff) = cutoff {
+        match sweep_unlisted_on(&mut tx, cutoff).await? {
+            SweepOutcome::Deactivated(ids) => {
+                out.deactivated = ids.len() as u64;
+                out.deactivated_ids = ids;
+            }
+            SweepOutcome::Refused { .. } => out.sweep_refused = true,
+        }
+    }
+
     let error = (!out.complete).then(|| {
         let mut reason = format!(
             "{} failed pages{}",
@@ -339,12 +389,12 @@ async fn finish_pass(pool: &PgPool, source: &str, out: &PassOutcome) -> sqlx::Re
     .bind(source)
     .bind(Utc::now().naive_utc())
     .bind(out.complete)
-    .bind(out.upserted as i64)
-    .bind(out.deactivated as i64)
+    .bind(crate::casts::len_i64(out.upserted))
+    .bind(crate::casts::count_i64(out.deactivated))
     .bind(error)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    commit(tx, fence).await
 }
 
 async fn fetch_page(client: &Outbound, url: &str) -> Result<(Vec<Value>, Option<i64>)> {
@@ -372,15 +422,26 @@ pub async fn run_pass(
     grace: Duration,
     cancel: &CancellationToken,
 ) -> Result<PassOutcome> {
+    run_pass_fenced(client, pool, cfg, grace, cancel, None).await
+}
+
+async fn run_pass_fenced(
+    client: &Outbound,
+    pool: &PgPool,
+    cfg: &MirrorConfig,
+    grace: Duration,
+    cancel: &CancellationToken,
+    fence: Option<&Fence>,
+) -> Result<PassOutcome> {
     let base = cfg.source.base();
-    let start = begin_pass(pool, base, Utc::now().naive_utc()).await?;
+    let start = begin_pass(pool, base, Utc::now().naive_utc(), fence).await?;
     let mut out = PassOutcome {
         // The cursor does not record the pages skipped before the
         // interruption, so a resumed pass never counts as complete.
         complete: !start.resumed,
         fetched_all: true,
         resumed_from: start.resumed.then_some(start.offset),
-        upserted: start.rows as usize,
+        upserted: crate::casts::page(start.rows),
         ..Default::default()
     };
     let mut offset = start.offset;
@@ -412,15 +473,17 @@ pub async fn run_pass(
         match fetched {
             Ok((rows, total)) => {
                 failures = 0;
-                let listed = rows.len() as i64;
+                let listed = crate::casts::len_i64(rows.len());
                 let parsed: Vec<UpstreamCommunity> = rows.iter().filter_map(extract).collect();
                 out.skipped_rows += rows.len() - parsed.len();
-                let landed = upsert_page(pool, base, &parsed, Utc::now().naive_utc()).await?;
+                let mut tx = pool.begin().await?;
+                let landed = upsert_page_on(&mut tx, base, &parsed, Utc::now().naive_utc()).await?;
                 let unique = parsed.iter().map(|r| r.id).collect::<HashSet<_>>().len();
-                out.local_conflicts += unique.saturating_sub(landed as usize);
-                out.upserted += landed as usize;
+                out.local_conflicts += unique.saturating_sub(crate::casts::to_usize(landed));
+                out.upserted += crate::casts::to_usize(landed);
                 offset += PAGE;
-                advance(pool, base, offset, out.upserted as i64).await?;
+                advance(&mut tx, base, offset, crate::casts::len_i64(out.upserted)).await?;
+                commit(tx, fence).await?;
                 if listed < PAGE || total.is_some_and(|t| offset >= t) {
                     break;
                 }
@@ -431,90 +494,27 @@ pub async fn run_pass(
                 out.complete = false;
                 failures += 1;
                 tracing::warn!(error = %e, url = %url, "community mirror: page fetch failed");
-                record_error(pool, base, &format!("{e:#}")).await;
-                if failures >= MAX_CONSECUTIVE_PAGE_FAILURES {
-                    break;
+                let next = (failures < MAX_CONSECUTIVE_PAGE_FAILURES).then_some(offset + PAGE);
+                if let Err(err) =
+                    record_page_error(pool, base, &format!("{e:#}"), next, fence).await
+                {
+                    if next.is_some() || lease_was_replaced(&err) {
+                        return Err(err);
+                    }
+                    tracing::warn!(error = %err, "community mirror: final page diagnostic write failed");
                 }
-                offset += PAGE;
-                advance(pool, base, offset, out.upserted as i64).await?;
+                let Some(next) = next else { break };
+                offset = next;
             }
         }
     }
 
-    out.thumbnails_found = probe_thumbnails(client, pool, &cfg.thumbnail_base, cancel).await;
-
-    if out.complete && out.upserted > 0 {
+    let cutoff = (out.complete && out.upserted > 0).then(|| {
         let grace = chrono::Duration::from_std(grace).unwrap_or(chrono::Duration::hours(2));
-        let cutoff = start.started_at - grace;
-        match sweep_unlisted(pool, cutoff).await? {
-            SweepOutcome::Deactivated(ids) => {
-                out.deactivated = ids.len() as u64;
-                out.deactivated_ids = ids;
-            }
-            SweepOutcome::Refused { .. } => out.sweep_refused = true,
-        }
-    }
-    finish_pass(pool, base, &out).await?;
+        start.started_at - grace
+    });
+    finish_pass(pool, base, &mut out, cutoff, fence).await?;
     Ok(out)
-}
-
-/// HEADs the upstream thumbnail of the mirrored rows that have none yet;
-/// a 2xx image answer stores its URL. Anything else leaves the row for the
-/// next pass (the read path answers no thumbnail meanwhile).
-async fn probe_thumbnails(
-    client: &Outbound,
-    pool: &PgPool,
-    base: &MirrorSource,
-    cancel: &CancellationToken,
-) -> usize {
-    let ids: Vec<Uuid> = match sqlx::query_scalar(
-        "SELECT community_id FROM social.community_mirror WHERE thumbnail_url IS NULL \
-         ORDER BY community_id LIMIT $1",
-    )
-    .bind(THUMBNAIL_PROBES)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(ids) => ids,
-        Err(e) => {
-            tracing::warn!(error = %e, "community mirror: thumbnail candidates query failed");
-            return 0;
-        }
-    };
-    let mut found = 0;
-    for id in ids {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let url = upstream_thumbnail(base, id);
-        let is_image = match client.request(Method::HEAD, &url).send().await {
-            Ok(resp) => {
-                resp.status().is_success()
-                    && resp
-                        .headers()
-                        .get(axum::http::header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .is_some_and(|ct| ct.starts_with("image/"))
-            }
-            Err(e) => {
-                tracing::debug!(error = %e, url = %url, "community mirror: thumbnail probe failed");
-                false
-            }
-        };
-        if is_image
-            && sqlx::query(
-                "UPDATE social.community_mirror SET thumbnail_url = $2 WHERE community_id = $1",
-            )
-            .bind(id)
-            .bind(&url)
-            .execute(pool)
-            .await
-            .is_ok()
-        {
-            found += 1;
-        }
-    }
-    found
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -527,13 +527,20 @@ pub enum SweepOutcome {
 /// keeping their local members, behind the volume fuse. Local communities
 /// are never candidates.
 pub async fn sweep_unlisted(pool: &PgPool, cutoff: NaiveDateTime) -> sqlx::Result<SweepOutcome> {
+    sweep_unlisted_on(&mut *pool.acquire().await?, cutoff).await
+}
+
+async fn sweep_unlisted_on(
+    conn: &mut PgConnection,
+    cutoff: NaiveDateTime,
+) -> sqlx::Result<SweepOutcome> {
     let (candidates, mirrored): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE m.fetched_at < $1), count(*) \
          FROM social.community_mirror m JOIN social.communities c ON c.id = m.community_id \
          WHERE c.active AND c.origin = 'upstream'",
     )
     .bind(cutoff)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     let threshold = SWEEP_FUSE_MIN_CANDIDATES.max(mirrored / 5);
     if candidates > threshold {
@@ -556,7 +563,7 @@ pub async fn sweep_unlisted(pool: &PgPool, cutoff: NaiveDateTime) -> sqlx::Resul
     )
     .bind(cutoff)
     .bind(Utc::now().naive_utc())
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(SweepOutcome::Deactivated(deactivated))
 }
@@ -640,52 +647,12 @@ pub async fn refuse_mirrored_writes(
     }
 }
 
-/// Attaches the periodic, leased mirror job (`COMMUNITIES_MIRROR_UPSTREAM`):
-/// the first pass right away (jittered), then every interval, backing off
-/// to an hour after a failed pass.
-/// A deactivated community closes the worlds listing it (`state`'s hook).
-pub fn spawn_job(state: SharedState, client: Outbound, cfg: MirrorConfig, jobs: &Jobs) {
-    let pool = state.pool.clone();
-    tracing::info!(
-        upstream = cfg.source.base(),
-        interval_secs = cfg.interval.as_secs(),
-        "communities: mirroring from upstream"
-    );
-    let periodic = PeriodicCfg::every(cfg.interval)
-        .with_jitter(Duration::from_secs(30))
-        .with_error_backoff(Duration::from_secs(3600));
-    jobs.spawn_periodic_leased("communities-mirror", periodic, move |ctx| {
-        let (client, pool, cfg, state) = (client.clone(), pool.clone(), cfg.clone(), state.clone());
-        async move {
-            let grace = cfg.interval.saturating_mul(2);
-            let out = run_pass(&client, &pool, &cfg, grace, &ctx.cancel).await?;
-            for id in &out.deactivated_ids {
-                state.community_closed_to_worlds(crate::shared::identity::CommunityId::from_uuid(
-                    *id,
-                ));
-            }
-            ctx.progress(format!(
-                "upserted {} deactivated {} failed_pages {} complete {}",
-                out.upserted, out.deactivated, out.failed_pages, out.complete
-            ));
-            tracing::info!(?out, "communities mirrored from upstream");
-            if pass_failed(&out) {
-                anyhow::bail!(
-                    "communities pass incomplete: {} failed pages",
-                    out.failed_pages
-                );
-            }
-            Ok(())
-        }
-    });
-}
-
-/// A pass the periodic job reports as an error: it skipped a page or stopped
-/// at the offset ceiling. A resumed pass that fetched every page it asked for
-/// is incomplete only for want of proof, and a cancelled one was stopped.
-fn pass_failed(out: &PassOutcome) -> bool {
-    !out.fetched_all && !out.cancelled
-}
-
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests;

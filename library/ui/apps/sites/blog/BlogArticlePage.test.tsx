@@ -2,7 +2,7 @@ import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BlogArticlePage, type BlogArticlePageProps } from './BlogArticlePage'
-import { BlogNotFound, BlogUnavailable } from './BlogNotFound'
+import { BlogNotFound, BlogPreviewRefused, BlogUnavailable } from './BlogNotFound'
 import { article, image } from './fixtures.test-utils'
 
 const categories = [{ slug: 'platform', title: 'Platform' }]
@@ -260,6 +260,41 @@ describe('BlogArticlePage', () => {
       const avatar = container.querySelector('img[src="https://images.example/j.png"]')
       expect(avatar).toHaveAttribute('alt', '')
     })
+
+    it('should show it at 56px without a ring, on the brand gradient', () => {
+      const avatar = container.querySelector('img[src="https://images.example/j.png"]')!
+      const pic = avatar.closest('[data-size]')!
+      expect(pic).toHaveAttribute('data-size', '56')
+      expect(pic).toHaveAttribute('data-ring', 'none')
+      expect(pic).toHaveAttribute('data-fallback', 'gradient')
+    })
+  })
+
+  describe('when the CMS has no picture of the author', () => {
+    beforeEach(() => {
+      ;({ container } = renderArticle({
+        post: article({ author: { slug: 'j', name: 'Jane Doe', image: '' } })
+      }))
+    })
+
+    it("should show the author's initials on the gradient, hidden from assistive tech", () => {
+      const disc = container.querySelector('[data-fallback="gradient"]')!
+      expect(disc.querySelector('img')).toBeNull()
+      expect(disc).toHaveTextContent('JD')
+      expect(within(disc as HTMLElement).queryByRole('img')).toBeNull()
+    })
+  })
+
+  describe('when the post category is shown', () => {
+    it('should draw it as the large brand pill', () => {
+      renderArticle()
+      const pill = screen
+        .getAllByText('Platform')
+        .map((el) => el.closest('[data-variant="category"]'))
+        .find(Boolean)!
+      expect(pill).toHaveAttribute('data-size', 'lg')
+      expect(pill).toHaveAttribute('data-tone', 'violet')
+    })
   })
 
   describe('when the post has a picture', () => {
@@ -346,6 +381,72 @@ describe('BlogUnavailable', () => {
 
     it('should not give any detail of why', () => {
       expect(container.textContent).not.toMatch(/https?:|cms/i)
+    })
+  })
+})
+
+describe('BlogArticlePage as a draft preview', () => {
+  describe('when a draft is previewed', () => {
+    beforeEach(() => {
+      render(<BlogArticlePage preview post={article()} categories={categories} />)
+    })
+
+    it('should say it is an unpublished post', () => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Preview ModeYou are viewing an unpublished post from Contentful'
+      )
+    })
+
+    it('should still render the post title', () => {
+      expect(screen.getByRole('heading', { level: 1, name: 'A post' })).toBeInTheDocument()
+    })
+
+    it('should offer no share links, as a draft has no public URL', () => {
+      expect(screen.queryByRole('link', { name: /Share on/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Copy link' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('when the post is published', () => {
+    beforeEach(() => {
+      renderArticle()
+    })
+
+    it('should show no preview banner', () => {
+      expect(screen.queryByText('Preview Mode')).not.toBeInTheDocument()
+    })
+  })
+})
+
+describe('BlogPreviewRefused', () => {
+  describe('when the preview link is malformed', () => {
+    beforeEach(() => {
+      render(<BlogPreviewRefused reason="invalid-link" />)
+    })
+
+    it('should name the parameters the link needs', () => {
+      expect(
+        screen.getByRole('heading', { level: 1, name: 'Check your preview link' })
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(/missing or invalid.*contentful_id, contentful_env, token/i)
+      ).toBeInTheDocument()
+    })
+  })
+
+  describe('when the preview token is refused', () => {
+    beforeEach(() => {
+      render(<BlogPreviewRefused reason="denied" />)
+    })
+
+    it('should ask to check the preview link', () => {
+      expect(
+        screen.getByRole('heading', { level: 1, name: 'This preview link is not valid' })
+      ).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Back to the Blog' })).toHaveAttribute(
+        'href',
+        '/blog'
+      )
     })
   })
 })

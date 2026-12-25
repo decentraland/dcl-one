@@ -17,6 +17,13 @@ export class WalletError extends Error {
   }
 }
 
+/** The in-app wallet can't sign because its sign-in is gone, or is no longer the one asked for: signing in again is the way on. */
+export class WalletSignInEndedError extends WalletError {
+  constructor(message: string) {
+    super(message, 4100);
+  }
+}
+
 export function hasWallet(): boolean {
   if (hostProvider) return hostProvider() !== null;
   if (typeof window === "undefined") return false;
@@ -166,8 +173,9 @@ export async function personalSign(
 export async function signTypedData(
   typedData: unknown,
   address: string,
+  signingProvider: Eip1193Provider = provider(),
 ): Promise<string> {
-  const sig = (await provider().request({
+  const sig = (await signingProvider.request({
     method: "eth_signTypedData_v4",
     params: [address, JSON.stringify(typedData)],
   })) as string;

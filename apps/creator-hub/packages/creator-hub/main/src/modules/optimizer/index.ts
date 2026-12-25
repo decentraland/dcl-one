@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import log from 'electron-log/main';
 
 import {
@@ -7,6 +10,8 @@ import {
   type OptimizeResult,
   type OptimizeToolsInfo,
   type OptimizeWorkerJob,
+  type OptimizeWorkerMessage,
+  type TextureResizeRequest,
 } from '/shared/types/optimizer';
 
 import { MAIN_WINDOW_ID } from '../../mainWindow';
@@ -14,8 +19,9 @@ import { StreamError, run as runBin } from '../bin';
 import { ensureWorkerPackage } from '../downloaded-tools';
 import { resolveNodeRuntime } from '../node-runtime';
 import { getWindow } from '../window';
-import { readManifest, revertFromManifest } from './backup';
+import { loadManifest, revertFromManifest } from './backup';
 import { createWorkerOutputReader } from './protocol';
+import { assertResizeRequest } from './resize-request';
 import { scan } from './scan';
 import { getToolsDir, getToolsInfo, installTools as installToolchain } from './tools';
 
@@ -84,7 +90,13 @@ function describeExit(exitError: Error, stderr: Buffer): string {
   return `${exitError.message}\n${tail}`;
 }
 
-async function runWorker(projectPath: string, options: OptimizeOptions): Promise<OptimizeResult> {
+// Runs one job in the worker and hands back the message that carries its outcome (`pick`).
+async function runJob<T>(
+  job: OptimizeWorkerJob,
+  pick: (message: OptimizeWorkerMessage) => T | undefined,
+  onProgress?: (progress: Omit<OptimizeProgress, 'path'>) => void,
+  timeoutMs?: number,
+): Promise<T> {
   const info = await getToolsInfo();
   if (info.status !== 'ready') throw new Error('The optimizer tools are not installed yet.');
   await ensureWorkerPackage({
@@ -102,7 +114,6 @@ async function runWorker(projectPath: string, options: OptimizeOptions): Promise
     throw new Error('Could not find the Node runtime the optimizer needs to run.');
   }
 
-  const job: OptimizeWorkerJob = { command: 'run', projectPath, options };
   const toolsDir = getToolsDir();
   const child = runBin(WORKER_PKG, WORKER_BIN, {
     workspace: toolsDir,
@@ -119,7 +130,7 @@ async function runWorker(projectPath: string, options: OptimizeOptions): Promise
   const live = createWorkerOutputReader({
     onLog: line => log.info(`[Optimizer] ${line}`),
     onMessage: message => {
-      if (message.type === 'progress') emitProgress(projectPath, message.progress);
+      if (message.type === 'progress') onProgress?.(message.progress);
     },
   });
   child.process.stdout?.on('data', (chunk: Buffer) => live.push(chunk));
@@ -127,20 +138,30 @@ async function runWorker(projectPath: string, options: OptimizeOptions): Promise
   let stdout: Buffer;
   let stderr: Buffer = Buffer.alloc(0);
   let exitError: Error | null = null;
+  let timedOut = false;
+  const timer = timeoutMs
+    ? setTimeout(() => {
+        timedOut = true;
+        void child.kill();
+      }, timeoutMs)
+    : undefined;
   try {
     stdout = await child.wait();
   } catch (error) {
     stdout = error instanceof StreamError ? error.stdout : Buffer.alloc(0);
     stderr = error instanceof StreamError ? error.stderr : Buffer.alloc(0);
     exitError = error instanceof Error ? error : new Error(String(error));
+  } finally {
+    clearTimeout(timer);
   }
+  if (timedOut) throw new Error('The optimizer worker took too long and was stopped.');
 
-  let result: OptimizeResult | null = null;
+  let result: T | undefined;
   let failure: string | null = null;
   const outcome = createWorkerOutputReader({
     onMessage: message => {
-      if (message.type === 'result') result = message.result;
-      else if (message.type === 'error') failure = message.message;
+      if (message.type === 'error') failure = message.message;
+      else result = pick(message) ?? result;
     },
   });
   outcome.push(stdout);
@@ -149,13 +170,68 @@ async function runWorker(projectPath: string, options: OptimizeOptions): Promise
   // The worker's own error line says more than "exited with code 1", so it wins.
   if (failure) throw new Error(failure);
   if (exitError) throw new Error(describeExit(exitError, stderr));
-  if (!result) throw new Error('The optimizer worker exited without a result.');
+  if (result === undefined) throw new Error('The optimizer worker exited without a result.');
   return result;
+}
+
+function runWorker(projectPath: string, options: OptimizeOptions): Promise<OptimizeResult> {
+  return runJob(
+    { command: 'run', projectPath, options },
+    message => (message.type === 'result' ? message.result : undefined),
+    progress => emitProgress(projectPath, progress),
+  );
+}
+
+// A resize has no progress to show and the import dialog stays open until it answers, so a worker
+// that hangs is stopped. An optimization is not: it reports its progress and can be long.
+const RESIZE_TIMEOUT_MS = 3 * 60_000;
+
+async function ensureTools(): Promise<void> {
+  if ((await getToolsInfo()).status === 'ready') return;
+  await installToolchain(message => log.info(`[Optimizer] ${message}`));
+}
+
+/**
+ * Resizes textures for the import dialog with the optimizer's toolchain, which is downloaded
+ * first when it is not there yet. The textures go through a folder of their own, so this needs no
+ * project and can run beside an optimization.
+ */
+export async function resizeTextures(textures: TextureResizeRequest[]): Promise<Uint8Array[]> {
+  assertResizeRequest(textures);
+  if (textures.length === 0) return [];
+  await ensureTools();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'creator-hub-textures-'));
+  try {
+    const files = textures.map((_, index) => `texture-${index}`);
+    await Promise.all(
+      textures.map(({ data }, index) => fs.writeFile(path.join(dir, files[index]), data)),
+    );
+    await runJob(
+      {
+        command: 'resize',
+        dir,
+        textures: textures.map(({ width, height, alpha }, index) => ({
+          file: files[index],
+          width,
+          height,
+          alpha,
+        })),
+      },
+      message => (message.type === 'resized' ? message.count : undefined),
+      undefined,
+      RESIZE_TIMEOUT_MS,
+    );
+    return await Promise.all(
+      files.map(async file => new Uint8Array(await fs.readFile(path.join(dir, `${file}.resized`)))),
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 export function revert(projectPath: string): Promise<{ restored: number }> {
   return exclusive('revert', async () => {
-    const manifest = await readManifest(projectPath);
+    const manifest = await loadManifest(projectPath);
     if (!manifest) return { restored: 0 };
     const restored = await revertFromManifest(projectPath, manifest);
     return { restored };

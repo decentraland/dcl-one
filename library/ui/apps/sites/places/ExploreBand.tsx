@@ -1,10 +1,10 @@
 import { forwardRef, useState, type ReactNode, type SVGProps } from 'react'
 import { Button } from '../../../components/Button/Button'
-import { CloseButton } from '../../../components/CloseButton/CloseButton'
-import { WebSelect } from '../../../components/InputField/InputFieldWebControls'
-import { InputWebCreatorTools } from '../../../components/InputWebCreatorTools/InputWebCreatorTools'
+import { Dropdown } from '../../../components/Dropdown/Dropdown'
+import type { PlaceCardData, PlaceCardHandlers } from './cards/types'
+import { Modal } from '../../../components/Modal/Modal'
+import { PlacesSearch } from './PlacesSearch'
 import { GeneralClose } from '../../../foundations/icons'
-import { Dialog } from './Dialog'
 import styles from './ExploreBand.module.css'
 
 type ExploreSection = 'all' | 'favourites' | 'my'
@@ -15,17 +15,22 @@ type ExploreBandLabels = {
   sectionsGroup: string
   search: string
   searchPlaceholder: string
+  clearSearch: string
   category: string
   filters: string
   closeFilters: string
   removeFilter: (category: string) => string
 }
 
-type ExploreBandProps = {
+export type ExploreBandProps = {
   section: ExploreSection
   onSection: (section: ExploreSection) => void
   search: string
   onSearch: (value: string) => void
+  suggestions?: {
+    places: readonly PlaceCardData[]
+    onOpen: NonNullable<PlaceCardHandlers['onOpen']>
+  }
   category: string
   categories: readonly CategoryOption[]
   onCategory: (value: string) => void
@@ -133,19 +138,7 @@ function TuneGlyph(props: SVGProps<SVGSVGElement>) {
   )
 }
 
-/* The reference's magnifier, inline so it measures as it does. */
-function SearchGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-      <path
-        d="M10.5781 4C14.2111 4.00002 17.1562 6.94512 17.1562 10.5781C17.1562 11.8863 16.7734 13.1049 16.115 14.1293C16.0912 14.1662 16.1018 14.2102 16.1328 14.2412L19.6084 17.7178C20.1304 18.2399 20.1305 19.0863 19.6084 19.6084C19.0862 20.1305 18.2399 20.1304 17.7178 19.6084L14.2412 16.1328C14.2102 16.1018 14.1662 16.0912 14.1293 16.115C13.1049 16.7734 11.8863 17.1562 10.5781 17.1562C6.94517 17.1562 4.00002 14.211 4 10.5781C4 6.94515 6.94515 4 10.5781 4ZM10.5781 6.28027C8.20458 6.28027 6.28028 8.20452 6.28027 10.5781C6.28027 12.9517 8.20451 14.876 10.5781 14.876C12.9516 14.8759 14.876 12.9517 14.876 10.5781C14.876 8.2046 12.9516 6.2803 10.5781 6.28027Z"
-        fill="currentColor"
-      />
-    </svg>
-  )
-}
-
-/** The shared native select, in a box of the toolbar's width so its frame does not fill the row. */
+/** The shared dark Dropdown, in a box of the toolbar's width so its frame does not fill the row. */
 function CategorySelect({
   value,
   options,
@@ -161,17 +154,14 @@ function CategorySelect({
 }) {
   return (
     <div className={`${styles.selectBox} ${className ?? ''}`}>
-      <WebSelect
-        aria-label={label}
+      <Dropdown
+        variant="dark"
+        label={label}
+        labelHidden
+        options={options}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </WebSelect>
+        onChange={onChange}
+      />
     </div>
   )
 }
@@ -186,6 +176,7 @@ const ExploreBand = forwardRef<HTMLDivElement, ExploreBandProps>(function Explor
     onSection,
     search,
     onSearch,
+    suggestions,
     category,
     categories,
     onCategory,
@@ -222,16 +213,11 @@ const ExploreBand = forwardRef<HTMLDivElement, ExploreBandProps>(function Explor
           </div>
           {filtering ? (
             <div className={styles.controls}>
-              <InputWebCreatorTools
-                className={styles.search}
-                type="search"
-                label={labels.search}
-                labelHidden
-                autoComplete="off"
-                placeholder={labels.searchPlaceholder}
-                value={search}
-                onChange={(event) => onSearch(event.target.value)}
-                leadingIcon={<SearchGlyph />}
+              <PlacesSearch
+                search={search}
+                onSearch={onSearch}
+                labels={labels}
+                suggestions={suggestions}
               />
               <CategorySelect
                 className={styles.desktopOnly}
@@ -270,15 +256,12 @@ const ExploreBand = forwardRef<HTMLDivElement, ExploreBandProps>(function Explor
         {children}
       </div>
       {filtersOpen && filtering ? (
-        <Dialog label={labels.filters} placement="drawer" onClose={() => setFiltersOpen(false)}>
-          <div className={styles.drawerHeader}>
-            <h2 className={styles.drawerTitle}>{labels.filters}</h2>
-            <CloseButton
-              variant="plain"
-              aria-label={labels.closeFilters}
-              onClick={() => setFiltersOpen(false)}
-            />
-          </div>
+        <Modal
+          layout="drawer"
+          title={labels.filters}
+          closeLabel={labels.closeFilters}
+          onClose={() => setFiltersOpen(false)}
+        >
           <div className={styles.drawerSection}>
             <span className={styles.drawerLabel} aria-hidden="true">
               {labels.category}
@@ -290,11 +273,11 @@ const ExploreBand = forwardRef<HTMLDivElement, ExploreBandProps>(function Explor
               onChange={onCategory}
             />
           </div>
-        </Dialog>
+        </Modal>
       ) : null}
     </div>
   )
 })
 
 export { ExploreBand }
-export type { CategoryOption, ExploreBandLabels, ExploreBandProps, ExploreSection }
+export type { CategoryOption, ExploreBandLabels, ExploreSection }

@@ -9,7 +9,8 @@ import {
   fetchCurations,
   fetchItemCurations,
   pushCollectionCuration,
-  updateCollectionCuration
+  updateCollectionCuration,
+  updateItemCuration
 } from './curation'
 import { ValidationLimitError } from './review'
 
@@ -155,6 +156,23 @@ describe('review requests under the automated review', () => {
       body: JSON.stringify({
         curation: { status: 'rejected', rejectionReasons: ['clipping'], rejectionMessage: 'Clips through the torso' }
       })
+    })
+  })
+})
+
+describe('when a committee member approves a linked item', () => {
+  const approved = async () => {
+    signedFetchMock.mockResolvedValue(
+      okResponse({ id: 'k1', item_id: 'i1', status: 'approved', content_hash: 'c'.repeat(64) })
+    )
+    await updateItemCuration(ADDRESS, 'i1', 'approved', 'c'.repeat(64))
+    return signedFetchMock.mock.calls[0][3] as RequestInit
+  }
+
+  it('should send the content hash it approves with the status to the node that served the page', async () => {
+    expect(await approved()).toMatchObject({
+      method: 'PATCH',
+      body: JSON.stringify({ curation: { status: 'approved', contentHash: 'c'.repeat(64) } })
     })
   })
 })

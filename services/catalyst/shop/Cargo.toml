@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 dcl-http = { workspace = true, features = ["db"] }
 dcl-auth.workspace = true
+catalyst-db = { path = "../db" }
 catalyst-fed = { path = "../fed" }
 catalyst-jobs = { path = "../jobs" }
 catalyst-shared = { path = "../shared" }
@@ -31,6 +32,7 @@ thiserror.workspace = true
 futures.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+http-body-util.workspace = true
 uuid.workspace = true
 tokio-util.workspace = true
 parking_lot.workspace = true
@@ -54,6 +56,10 @@ alloy-consensus.workspace = true
 alloy-eips.workspace = true
 alloy-signer.workspace = true
 alloy-signer-local.workspace = true
+base64.workspace = true
+ring = "0.17.14"
+openssl = "0.10.81"
+x509-parser = { version = "0.18.1", features = ["verify"] }
 ts-rs = { workspace = true, optional = true }
 
 [features]
@@ -61,6 +67,7 @@ ts = ["dep:ts-rs", "catalyst-shared/ts", "catalyst-config/ts", "catalyst-storage
 test-support = ["catalyst-fed/test-support", "catalyst-shared/test-support", "catalyst-config/test-support", "catalyst-storage/test-support", "catalyst-price/test-support", "catalyst-chain-index/test-support", "catalyst-land-authz/test-support", "catalyst-content/test-support"]
 
 [dev-dependencies]
+catalyst-jobs = { path = "../jobs", features = ["test-support"] }
 catalyst-shared = { path = "../shared", features = ["test-support"] }
 catalyst-config = { path = "../config", features = ["test-support"] }
 catalyst-storage = { path = "../storage", features = ["test-support"] }
@@ -68,13 +75,13 @@ catalyst-price = { path = "../price", features = ["test-support"] }
 catalyst-chain-index = { path = "../chain-index", features = ["test-support"] }
 catalyst-land-authz = { path = "../land-authz", features = ["test-support"] }
 catalyst-content = { path = "../content", features = ["test-support"] }
-catalyst-comms = { path = "../comms" }
 catalyst-db = { path = "../db", features = ["test-support"] }
 catalyst-fed = { path = "../fed", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tracing-subscriber.workspace = true
 alloy = { version = "2", default-features = false, features = ["std", "signer-local"] }
+rcgen = "0.14.10"
 
 [lints]
 workspace = true

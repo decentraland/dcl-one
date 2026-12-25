@@ -83,7 +83,12 @@ pub struct BidFilters {
 pub struct Bid {
     pub id: String,
     pub bidder: String,
+    /// In wei: of MANA, or of dollars when `price_in_usd`.
     pub price: String,
+    /// Set on a stored bid priced in dollars (a new one is refused).
+    #[serde(rename = "priceInUsd", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub price_in_usd: Option<bool>,
     #[serde(rename = "createdAt")]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_at: i64,
@@ -202,10 +207,14 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<BidFilters, InvalidPa
 }
 
 /// Mirror bids with their status at `$1` (now); the received asset is the
-/// nft or item bid on, the sent erc20 the price.
+/// nft or item bid on, the sent erc20 the price. A bid is read only as the
+/// shape its creation requires (`listings::validate_structure`): those two
+/// assets and no other, priced in MANA (`MANA_PRICE`, which also reads a
+/// stored bid in USD-pegged MANA, a price a bid posted to this node can't
+/// have). Only a read by bidder keeps such a bid ([`trades_rows`]).
 const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_contract_address, t.signer AS bidder, \
         (EXTRACT(EPOCH FROM t.created_at) * 1000)::bigint AS created_at, (EXTRACT(EPOCH FROM t.expires_at) * 1000)::bigint AS expires_at, \
-        upper(t.network) AS network, t.chain_id::bigint AS chain_id, sent_erc20.amount::text AS price, recv_erc721.token_id, \
+        upper(t.network) AS network, t.chain_id::bigint AS chain_id, sent_erc20.amount::text AS price, sent.asset_type = 2 AS price_in_usd, recv_erc721.token_id, \
         COALESCE(recv_item.item_id, div(TOKEN_NUM, SHIFT::numeric)::text) AS item_id, \
         recv.contract_address, COALESCE(recv.extra, '') AS fingerprint, \
         (recv_erc721.token_id IS NOT NULL AND NOT LAND_CONTRACT) AS uses_nft_owner, \
@@ -228,7 +237,9 @@ const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_cont
       AND n.token_id = TOKEN_NUM \
  LEFT JOIN land_authz.token_right tr ON recv_erc721.token_id IS NOT NULL AND LAND_CONTRACT AND tr.token_address = recv.contract_address AND tr.token_id = TOKEN_NUM \
  WHERE t.type = 'bid' AND t.expires_at > $1 AND COUNTED AND SERVED_CHAIN AND CHAIN_CURRENT \
-   AND (recv_erc721.asset_id IS NULL OR TOKEN_NUM IS NOT NULL) AND (recv_item.asset_id IS NULL OR ITEM_NUM IS NOT NULL)";
+   AND (recv_erc721.asset_id IS NULL OR TOKEN_NUM IS NOT NULL) AND (recv_item.asset_id IS NULL OR ITEM_NUM IS NOT NULL) \
+   AND MANA_PRICE \
+   AND NOT EXISTS (SELECT 1 FROM shop.trade_assets other WHERE other.trade_id = t.id AND other.id NOT IN (sent.id, recv.id))";
 
 /// The bids leg's `(id, status)` over every mirrored bid, for the index tests.
 #[cfg(test)]
@@ -253,6 +264,10 @@ fn trades_bids_scope(extra: &str) -> String {
                 crate::land_authz::LAND_SEPOLIA.land_registry,
                 crate::land_authz::LAND_SEPOLIA.estate_registry,
             ),
+        )
+        .replace(
+            "MANA_PRICE",
+            &super::listings::mana_price_sql("sent", "t.chain_id"),
         )
         .replace("COUNTED", &super::trades::counted_sql("t.", "$2"))
         .replace("SERVED_CHAIN", &super::catalog::served_chain_sql("t"))
@@ -300,6 +315,9 @@ pub(super) async fn trades_rows(
     if let Some(v) = &f.bidder {
         let p = next(&mut binds, v.to_lowercase());
         extra.push_str(&format!(" AND lower(b.bidder) = {p}"));
+    } else {
+        // This Shop accepts no bid priced in dollars, so only its bidder reads it, to cancel it.
+        extra.push_str(" AND NOT b.price_in_usd");
     }
     if let Some(v) = &f.contract_address {
         let p = next(&mut binds, v.to_lowercase());
@@ -373,6 +391,7 @@ pub(super) async fn trades_rows(
             {
                 return Err(nft_unavailable(
                     net,
+                    Source::NftIndex,
                     &format!(
                         "the {} bids in this read need an up-to-date nft ownership publication on chain {chain}",
                         net.db_name()
@@ -414,6 +433,7 @@ pub(super) async fn trades_rows(
                 id: r.get("id"),
                 bidder: r.get("bidder"),
                 price: r.get("price"),
+                price_in_usd: r.get::<bool, _>("price_in_usd").then_some(true),
                 created_at,
                 updated_at: created_at,
                 fingerprint: r.get("fingerprint"),
@@ -439,7 +459,7 @@ pub(super) async fn trades_rows(
 const BID_FIELDS: &str = "id bidAddress nftAddress tokenId bidder seller price status blockchainId blockNumber expiresAt createdAt updatedAt";
 
 fn legacy_where(f: &BidFilters, now_ms: i64) -> Value {
-    let mut w = json!({ "and": readers::graph_unexpired("expiresAt", now_ms) });
+    let mut w = json!({});
     if let Some(v) = &f.bidder {
         w["bidder"] = json!(v.to_lowercase());
     }
@@ -455,7 +475,7 @@ fn legacy_where(f: &BidFilters, now_ms: i64) -> Value {
     if let Some(v) = &f.status {
         w["status"] = json!(v);
     }
-    w
+    readers::graph_unexpired(w, "expiresAt", now_ms)
 }
 
 fn legacy_order(sort_by: Option<BidSortBy>) -> (&'static str, &'static str) {
@@ -480,6 +500,7 @@ fn bid_from_graph(b: &Value, network: Network, chain_id: ChainId) -> Bid {
         id: readers::str_of(b, "id"),
         bidder: readers::str_of(b, "bidder"),
         price: readers::str_of(b, "price"),
+        price_in_usd: None,
         created_at: ms("createdAt"),
         updated_at: ms("updatedAt"),
         fingerprint: readers::str_of(b, "fingerprint"),
@@ -566,7 +587,11 @@ async fn graph_leg(
         let wire = Network::from(network);
         // A walking node reads its bids from the book; this leg labels the
         // network's own chain.
-        rows.extend(got.iter().map(|b| bid_from_graph(b, wire, wire.chain_id())));
+        rows.extend(
+            got.iter()
+                .map(|b| bid_from_graph(b, wire, wire.chain_id()))
+                .filter(|bid| readers::unexpired_at(bid.expires_at, now_ms)),
+        );
     }
     Ok((rows, total))
 }
@@ -603,9 +628,9 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     NFT_UNAVAILABLE_READS.descriptor,
 ];
 
-fn nft_unavailable(net: ChainNet, why: &str) -> Response {
+fn nft_unavailable(net: ChainNet, source: Source, why: &str) -> Response {
     NFT_UNAVAILABLE_READS.handle([net.db_name()]).increment(1);
-    owned_items::not_ready(why)
+    unavailable(source, why)
 }
 
 /// What a network's bid sellers are read against on a [`bids_snapshot`].
@@ -792,16 +817,17 @@ pub(super) async fn bids_snapshot(
         let nft = chain_walk::cursor_with_rows_publication(&mut tx, INDEXER_NFT, net, &["nft"])
             .await
             .map_err(read_error)?;
-        let Some((nft, nft_rows_published)) =
-            nft.filter(|(c, _)| chain_walk::fresh_fold_on(c, chain, now).is_some())
-        else {
-            return Err(nft_unavailable(
-                net,
-                &format!(
-                    "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
-                    net.db_name()
-                ),
-            ));
+        let (nft, nft_rows_published) = match nft {
+            Some((c, published)) if chain_walk::fresh_fold_on(&c, chain, now).is_some() => {
+                (c, published)
+            }
+            other => {
+                let (source, why) =
+                    owned_items::unpublished(&mut tx, net, other.as_ref().map(|(c, _)| c))
+                        .await
+                        .map_err(read_error)?;
+                return Err(nft_unavailable(net, source, &why));
+            }
         };
         super::catalogue::require_collections_on(&mut tx, state, net, now)
             .await
@@ -1085,6 +1111,7 @@ impl Unresolved {
         match self {
             Self::Nft(net) => nft_unavailable(
                 net,
+                Source::NftIndex,
                 &format!(
                     "the {} nft index has not reached the block or the history of a bid in this read: its seller is not known yet",
                     net.db_name()
@@ -1195,6 +1222,7 @@ async fn book_rows(
                 id: r.get("id"),
                 bidder: r.get("bidder"),
                 price: r.get("price"),
+                price_in_usd: None,
                 created_at: seconds_to_ms(r.get("created_at")),
                 updated_at: seconds_to_ms(r.get("updated_at")),
                 fingerprint: r.get("fingerprint"),
@@ -1342,6 +1370,7 @@ mod tests {
             id: "7f7b021a-9207-4868-9543-722fbc674787".to_string(),
             bidder: "0x57d1721f6223eb434e20f5b4a88e494008ea0542".to_string(),
             price: "200000000000000000000".to_string(),
+            price_in_usd: None,
             created_at: 1_782_326_697_937,
             updated_at: 1_782_326_697_937,
             fingerprint: "".to_string(),
@@ -1368,6 +1397,7 @@ mod tests {
             id: "legacy-1".to_string(),
             bidder: "0xabc".to_string(),
             price: "1".to_string(),
+            price_in_usd: None,
             created_at: 1,
             updated_at: 2,
             fingerprint: "0xf".to_string(),
@@ -1516,14 +1546,16 @@ mod tests {
             f.network_db_filter,
             Some(vec!["MATIC".to_string(), "POLYGON".to_string()])
         );
-        let w = legacy_where(&f, 7);
-        assert_eq!(w["bidder"], "0xb");
+        let w = legacy_where(&f, 30_007);
         assert_eq!(
-            w["and"],
-            json!([{ "or": [
-                { "expiresAt_gt": "0", "expiresAt_lt": "100000000000" },
-                { "expiresAt_gt": "7", "expiresAt_gte": "100000000000" },
-            ] }])
+            w,
+            json!({ "and": [
+                { "bidder": "0xb" },
+                { "or": [
+                    { "expiresAt_gt": "30", "expiresAt_lt": "100000000000" },
+                    { "expiresAt_gt": "30000", "expiresAt_gte": "100000000000" },
+                ] },
+            ] })
         );
         assert_eq!(legacy_order(f.sort_by), ("price", "desc"));
         let mut rows = vec![minimal_bid(), full_bid()];

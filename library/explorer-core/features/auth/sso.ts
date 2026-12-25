@@ -6,6 +6,10 @@
 // the identity directly, with no polling and no auth-server request. For a fresh login we
 // redirect the browser to `/auth/login?redirectTo=<here>`; the auth site signs in and
 // redirects back, by which point the identity is already in localStorage.
+//
+// An origin that serves the HUD without the auth site (a build on the package CDN) has no
+// `/auth/login` to leave for, and the auth site's identity is another origin's: there the web
+// shell signs in with the browser wallet itself (shell/walletLogin.ts) and keeps the identity in memory until the page closes or reloads.
 
 import { attributionParams, sessionId } from '../../lib/analytics'
 import { inShell, postToShell, shellRequest } from '../../lib/shell'
@@ -45,7 +49,6 @@ const GUEST_IDENTITY_KEY = 'dcl-guest-identity'
 // Set when the guest signs out, as unity-explorer's guest session stops being active: the guest is
 // kept but not signed in again on its own, and PLAY AS GUEST brings it back (resumeGuestLogin).
 const GUEST_SIGNED_OUT_KEY = 'dcl-guest-signed-out'
-
 /** A stored sign-in with this long or less to run is not started with: it could expire while the player
  *  is in-world, where its signed requests would start failing. */
 export const RELOGIN_MARGIN_MS = 24 * 60 * 60 * 1000
@@ -111,6 +114,26 @@ export function getStoredLogin(): StoredLogin | null {
     if (!best || expirationMs(login.identity) > expirationMs(best.identity)) best = login
   }
   return best
+}
+
+/**
+ * The stored sign-in of exactly `address`: its `single-sign-on-*` entry, or the guest's while it hasn't signed out, or
+ * null. What signs as that account, whichever other sign-in this browser holds or expires later (getStoredLogin picks
+ * the freshest of them all). One about to expire counts as none, as getStoredLogin treats it; it is not removed here.
+ */
+export function getStoredLoginFor(address: string): StoredLogin | null {
+  const owner = address.toLowerCase()
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (!key || !key.startsWith(SSO_PREFIX + '0x') || key.slice(SSO_PREFIX.length).toLowerCase() !== owner) continue
+    const login = (() => {
+      const identity = readIdentity(key.slice(SSO_PREFIX.length))
+      return identity ? { address: key.slice(SSO_PREFIX.length), identity } : null
+    })()
+    if (login && !loginExpiresSoon(login)) return login
+  }
+  const guest = localStorage.getItem(GUEST_SIGNED_OUT_KEY) == null ? getStoredGuestLogin() : null
+  return guest != null && guest.address === owner && !loginExpiresSoon(guest) ? guest : null
 }
 
 export function loginExpiresSoon(login: StoredLogin, now: number = Date.now()): boolean {
@@ -196,12 +219,23 @@ export function isLoginMethod(value: unknown): value is LoginMethod {
   return typeof value === 'string' && (LOGIN_METHODS as readonly string[]).includes(value)
 }
 
+function inviteReferrer(url: string): string | null {
+  try {
+    const referrer = new URL(url, location.href).searchParams.get('referrer')
+    return referrer != null && /^0x[a-fA-F0-9]{40}$/.test(referrer) ? referrer.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
 // Same-origin auth site. Redirecting here keeps us on decentraland.org/.zone/.today so the
 // identity it writes lands in this origin's localStorage.
 export function authLoginUrl(redirectTo: string = location.href, attribution = attributionParams(), loginMethod?: LoginMethod): string {
   const campaign = attribution.map(([name, value]) => `&${name}=${encodeURIComponent(value)}`).join('')
   const method = loginMethod != null ? `&loginMethod=${loginMethod}` : ''
-  return `/auth/login?redirectTo=${encodeURIComponent(redirectTo)}${method}${campaign}`
+  const referrer = inviteReferrer(redirectTo)
+  const invite = referrer != null ? `&referrer=${referrer}` : ''
+  return `/auth/login?redirectTo=${encodeURIComponent(redirectTo)}${method}${invite}${campaign}`
 }
 
 /** `url` marked as the auth site's return, so the page it lands on knows the sign-in just happened

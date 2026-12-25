@@ -12,6 +12,8 @@ import {
   Button,
   ShopCard,
   ShopCardPrice,
+  ShopCardSkeleton,
+  Skeleton,
   Spinner,
   Tabs,
   TabsBar,
@@ -41,12 +43,13 @@ import {
   BackpackSkins,
   BackpackTiara,
   BackpackUpperBody,
-  GeneralName,
-  GeneralRightArrow,
-  GeneralSmartItem
+  GeneralSmartItem,
+  MenusMention
 } from '../../../foundations/icons'
+import { TextArrow } from '../../../components/TextArrow/TextArrow'
 
 import styles from './collectibles.module.css'
+import { profileCopy, useProfileCopy, type CollectiblesCopy } from './profile-copy'
 
 export type CollectibleLinkProps = {
   to: string
@@ -71,17 +74,18 @@ export function LoadMore({
   failed: boolean
   onRequest: () => void
 }) {
+  const { collectibles: copy, tryAgain } = useProfileCopy()
   return (
     <>
       <span role="status">
         {fetching ? (
-          <span className={styles.visuallyHidden}>{`Loading more ${noun}`}</span>
+          <span className={styles.visuallyHidden}>{copy.loadingMore(noun)}</span>
         ) : failed ? (
-          `More ${noun} could not be loaded.`
+          copy.moreFailed(noun)
         ) : null}
       </span>
       <Button variant="secondary" size="md" loading={fetching} onClick={onRequest}>
-        {failed ? 'Try again' : 'Load more'}
+        {failed ? tryAgain : copy.loadMore}
       </Button>
     </>
   )
@@ -197,7 +201,17 @@ export function useCategoryTabs<T extends string | null>(
 }
 
 export type CollectiblesState =
-  | { kind: 'loading'; label: string }
+  /**
+   * `cards` draws that many card skeletons in the grid while loading; without it, a spinner. With skeletons the
+   * line of the count is held too, unless the list will show none (`showCount: false`, as the list's own).
+   */
+  | {
+      kind: 'loading'
+      label: string
+      cards?: number
+      showCount?: boolean
+      layout?: 'grid' | 'rows' | 'photos'
+    }
   /** A read failed: say so, with the way to try again. Never shown as an empty list. */
   | { kind: 'error'; message: string; action?: ReactNode }
   /** Nothing to list: an empty message, announced by its title, or a one-line note. */
@@ -219,6 +233,8 @@ export type CollectiblesState =
     }
 
 type CollectiblesPanelProps = {
+  /** Caps the creation grid at six columns and puts View all below the filters on phones. */
+  creations?: boolean
   /** The category tabs; shown above every state. */
   filters?: ReactNode
   /** Beside the filters, e.g. a "View all" link. */
@@ -249,6 +265,7 @@ function panelTabIndex(
 
 /** A profile's Creations, Assets or Photos tab body: the filters, then loading, an error, an empty state or the list. */
 export function CollectiblesPanel({
+  creations,
   filters,
   aside,
   panel,
@@ -257,10 +274,12 @@ export function CollectiblesPanel({
 }: CollectiblesPanelProps) {
   const list = state.kind === 'list' ? state : null
   const countShown = list !== null && list.showCount !== false
+  // While skeletons stand for a list that will show its count, the count's line is held for it.
+  const countHeld = state.kind === 'loading' && Boolean(state.cards) && state.showCount !== false
   const more = state.kind === 'list' || state.kind === 'empty-note' ? state.more : undefined
 
   return (
-    <div className={styles.root}>
+    <div className={styles.root} data-creations={creations || undefined}>
       {filters || aside ? (
         <div className={styles.header}>
           {filters}
@@ -274,10 +293,15 @@ export function CollectiblesPanel({
         tabIndex={panelTabIndex(state, panel !== undefined, panelRef !== undefined)}
       >
         {/* One live region, always mounted, so a screen reader hears how loading ended. */}
-        <p className={countShown ? styles.count : styles.status} role="status">
+        <p className={countShown || countHeld ? styles.count : styles.status} role="status">
           {state.kind === 'loading' ? (
             <>
-              <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
+              {countHeld ? (
+                // The line the count takes once loaded, so the grid does not move when it arrives.
+                <span aria-hidden="true">{'\u00a0'}</span>
+              ) : state.cards ? null : (
+                <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
+              )}
               <span className={styles.visuallyHidden}>{state.label}</span>
             </>
           ) : state.kind === 'error' ? (
@@ -300,7 +324,22 @@ export function CollectiblesPanel({
             {state.action}
           </div>
         ) : null}
-        {state.kind === 'empty' ? state.children : null}
+        {state.kind === 'loading' && state.cards ? (
+          <ul className={styles[state.layout ?? 'grid']} aria-hidden="true">
+            {Array.from({ length: state.cards }, (_, index) => (
+              <li key={index} className={styles.skeletonCell}>
+                {state.layout === 'photos' ? (
+                  <Skeleton className={styles.photoSkeleton} data-testid="profile-photo-skeleton" />
+                ) : state.layout === 'rows' ? (
+                  <Skeleton className={styles.rowSkeleton} data-testid="profile-row-skeleton" />
+                ) : (
+                  <ShopCardSkeleton variant="catalogue" data-testid="profile-item-skeleton" />
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {state.kind === 'empty' ? <div className={styles.empty}>{state.children}</div> : null}
         {list ? (
           <ul ref={list.listRef} className={styles[list.layout ?? 'grid']}>
             {list.children}
@@ -327,25 +366,22 @@ export function ViewAllLink({
   label: string
   linkComponent: ComponentType<CollectibleLinkProps>
 }) {
-  return (
-    <Link to={href} className={styles.viewAll}>
-      {label}
-      <GeneralRightArrow size={16} aria-hidden="true" />
-    </Link>
-  )
+  return <TextArrow as={Link} to={href} label={label} viewport="responsive" />
 }
 
 /** A NAME as a row: the NAME tile, the name and its `.dcl.eth` suffix, and its actions. */
 export function NameRow({ name, actions }: { name: string; actions?: ReactNode }) {
   return (
     <div className={styles.name}>
-      <span className={styles.nameTile} aria-hidden="true">
-        <GeneralName size={26} />
-      </span>
-      <p className={styles.nameLabel}>
-        {name}
-        <span className={styles.nameSuffix}>.dcl.eth</span>
-      </p>
+      <div className={styles.nameInfo}>
+        <span className={styles.nameTile} aria-hidden="true">
+          <MenusMention size={24} />
+        </span>
+        <p className={styles.nameLabel}>
+          {name}
+          <span className={styles.nameSuffix}>.dcl.eth</span>
+        </p>
+      </div>
       {actions ? <div className={styles.nameActions}>{actions}</div> : null}
     </div>
   )
@@ -390,38 +426,51 @@ function Badge({ icon: Icon, label }: { icon: IconComponent; label: string }) {
   )
 }
 
-/** A wearable's slot glyph for the card's corner, named for assistive technology; none for a slot without one. */
-export function categoryGlyph(category: string | undefined): ReactNode | undefined {
-  const slot = category ? CATEGORY_ICON[category] : undefined
-  return slot && category ? <Badge icon={slot} label={categoryLabel(category)} /> : undefined
+/**
+ * A wearable's slot glyph for the card's corner, named for assistive technology; none for a slot without one.
+ * `copy` names it (English by default); a slot it does not list keeps its derived English name.
+ */
+export function categoryGlyph(
+  category: string | undefined,
+  copy: Pick<CollectiblesCopy, 'categories'> = profileCopy.en.collectibles
+): ReactNode | undefined {
+  if (!category || !Object.hasOwn(CATEGORY_ICON, category)) return undefined
+  const slot = CATEGORY_ICON[category]
+  return slot ? (
+    <Badge icon={slot} label={copy.categories[category] ?? categoryLabel(category)} />
+  ) : undefined
 }
 
 /**
  * A wearable's body shape and smart badges, each named for assistive technology (`BaseMale` and
  * `BaseFemale` together are unisex); none without either.
  */
-export function collectibleBadges({
-  bodyShapes,
-  isSmart
-}: {
-  bodyShapes: readonly string[]
-  isSmart: boolean
-}): ReactNode | undefined {
+export function collectibleBadges(
+  {
+    bodyShapes,
+    isSmart
+  }: {
+    bodyShapes: readonly string[]
+    isSmart: boolean
+  },
+  copy: Pick<CollectiblesCopy, 'unisex' | 'forMale' | 'forFemale' | 'smartWearable'> = profileCopy
+    .en.collectibles
+): ReactNode | undefined {
   const male = bodyShapes.some((shape) => shape.toLowerCase().includes('basemale'))
   const female = bodyShapes.some((shape) => shape.toLowerCase().includes('basefemale'))
   const body =
     male && female
-      ? { icon: BackpackGenderUnisex, label: 'Unisex' }
+      ? { icon: BackpackGenderUnisex, label: copy.unisex }
       : male
-        ? { icon: BackpackGenderMale, label: 'For male' }
+        ? { icon: BackpackGenderMale, label: copy.forMale }
         : female
-          ? { icon: BackpackGenderFemale, label: 'For female' }
+          ? { icon: BackpackGenderFemale, label: copy.forFemale }
           : null
   if (!body && !isSmart) return undefined
   return (
     <>
       {body ? <Badge icon={body.icon} label={body.label} /> : null}
-      {isSmart ? <Badge icon={GeneralSmartItem} label="Smart wearable" /> : null}
+      {isSmart ? <Badge icon={GeneralSmartItem} label={copy.smartWearable} /> : null}
     </>
   )
 }
@@ -436,11 +485,14 @@ type CreationCardItem = {
     | { kind: 'credits'; credits: string }
     | { kind: 'mana'; mana: string }
     | { kind: 'creditsUnavailable' | 'none' }
+    /** Off its primary sale, with its resales unknown: no price and no claim about whether it is for sale. */
+    | { kind: 'resalesUnknown' }
   traits: { category?: string; bodyShapes: readonly string[]; isSmart: boolean }
 }
 
-function creationPrice(item: CreationCardItem) {
+function creationPrice(item: CreationCardItem, copy: CollectiblesCopy) {
   const payment = item.payment
+  if (payment.kind === 'resalesUnknown') return undefined
   if (payment.kind === 'credits') return <ShopCardPrice kind="credits" amount={payment.credits} />
   if (payment.kind === 'mana')
     return <ShopCardPrice kind="mana" amount={payment.mana} network={item.network} />
@@ -448,14 +500,31 @@ function creationPrice(item: CreationCardItem) {
   return (
     <ShopCardPrice
       kind="none"
-      label={payment.kind === 'creditsUnavailable' ? 'Credits price unavailable' : 'Not for sale'}
+      label={payment.kind === 'creditsUnavailable' ? copy.creditsUnavailable : copy.notForSale}
     />
+  )
+}
+
+export function ViewItemAction({
+  href,
+  onNavigate,
+  name
+}: {
+  href: string
+  onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void
+  name: string
+}) {
+  const copy = useProfileCopy()
+  return (
+    <Button href={href} onClick={onNavigate} size="md" aria-label={copy.viewItem(name)}>
+      {copy.view}
+    </Button>
   )
 }
 
 /**
  * A catalogue item as the public ShopCard: its price by the Shop's rule and, unless `actions` is
- * off, Buy when it is for sale or View in Shop when it is not.
+ * off, Buy when it is for sale, or View in Shop when it is not or its resales are unknown.
  */
 export function CreationCard({
   item,
@@ -467,28 +536,32 @@ export function CreationCard({
 }: {
   item: CreationCardItem
   creator?: ShopCardCreator
-  actions?: boolean
+  actions?: boolean | 'view'
   href: string
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void
   linkComponent: ComponentType<ShopCardLinkProps>
 }) {
+  const copy = useProfileCopy().collectibles
   return (
     <ShopCard
       name={item.name}
       image={item.thumbnail}
       rarity={item.rarity}
       creator={creator}
-      price={creationPrice(item)}
-      categoryIcon={categoryGlyph(item.traits.category)}
-      badges={collectibleBadges(item.traits)}
+      price={creationPrice(item, copy)}
+      categoryIcon={categoryGlyph(item.traits.category, copy)}
+      badges={collectibleBadges(item.traits, copy)}
       href={href}
       linkComponent={linkComponent}
       variant="catalogue"
       headingLevel={3}
       actions={
-        !actions ? undefined : item.payment.kind !== 'none' ? (
-          <Button href={href} onClick={onNavigate} size="md" aria-label={`Buy ${item.name}`}>
-            Buy
+        actions === 'view' ? (
+          <ViewItemAction href={href} onNavigate={onNavigate} name={item.name} />
+        ) : !actions ? undefined : item.payment.kind !== 'none' &&
+          item.payment.kind !== 'resalesUnknown' ? (
+          <Button href={href} onClick={onNavigate} size="md" aria-label={copy.buyItem(item.name)}>
+            {copy.buy}
           </Button>
         ) : (
           <Button
@@ -496,9 +569,9 @@ export function CreationCard({
             onClick={onNavigate}
             variant="secondary"
             size="md"
-            aria-label={`View in Shop: ${item.name}`}
+            aria-label={copy.viewInShopItem(item.name)}
           >
-            View in Shop
+            {copy.viewInShop}
           </Button>
         )
       }

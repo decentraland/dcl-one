@@ -1,11 +1,18 @@
 #![forbid(unsafe_code)]
 
 pub mod agent_commands;
+mod bounds;
 pub mod explorer_ui;
 mod home;
+mod hud_streams;
 mod item_purchase;
 mod map_pins;
 pub mod portables;
+#[cfg(not(target_arch = "wasm32"))]
+mod scene_credits;
+pub mod scene_storage;
+#[cfg(not(target_arch = "wasm32"))]
+mod signed_service;
 pub mod smart_wearables;
 pub mod teleport;
 pub mod world_access;
@@ -26,16 +33,18 @@ use bevy_console::{ConsoleCommand, ConsoleResponder, PrintConsoleLine};
 use bevy_dui::{DuiEntityCommandsExt, DuiProps, DuiRegistry};
 use collectibles::wearables::WearableUrn;
 use common::{
+    feature_flags::{FeatureFlags, FlagsSource},
     profile::SerializedProfile,
     rpc::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
         RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
     },
+    runtime_analytics::LoadingEvent,
     sets::SceneSets,
     structs::{
-        server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, PermissionType,
-        PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser,
-        ReturnedToWorld, SceneMeta, StartupScenes, ZOrder,
+        server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, Landing,
+        PermissionType, PlayerAddress, PlayerBounds, PlayerTeleported, PreviewCommand, PreviewMode,
+        PrimaryCamera, PrimaryUser, SceneMeta, StartupScene, StartupScenes, ZOrder,
     },
     util::{AsH160, TaskCompat, TaskExt, UrlLoopbackExt},
 };
@@ -51,11 +60,11 @@ use comms::{
 use console::DoAddConsoleCommand;
 use copypwasmta::{ClipboardContext, ClipboardProvider};
 use dcl_component::proto_components::kernel::comms::rfc4;
-use explorer_ui::{open_explorer_ui, recent_user_gesture, track_explorer_ui, ExplorerUiState};
+use explorer_ui::recent_user_gesture;
 use http::Uri;
 use ipfs::{
-    ipfs_path::{IpfsPath, IpfsType},
-    ChangeRealmEvent, EntityDefinition, IpfsAssetServer, IpfsIo, RealmInitialLocation, ServerAbout,
+    ipfs_path::IpfsPath, ChangeRealmEvent, EntityDefinition, IpfsAssetServer, IpfsIo,
+    RealmInitialLocation, ServerAbout,
 };
 use nft::asset_source::Nft;
 use portables::StopPortable;
@@ -68,7 +77,10 @@ use scene_runner::{
     permissions::Permission,
     realm_base_url_and_name,
     renderer_context::RendererSceneContext,
-    update_world::gltf_container::{GltfDefinition, GltfProcessed},
+    update_world::{
+        gltf_container::{GltfDefinition, GltfProcessed},
+        material::texture_image_settings,
+    },
     ContainingScene, OutOfWorld, SceneEntity,
 };
 use serde::Serialize;
@@ -76,15 +88,28 @@ use serde_json::{json, Value};
 use system_bridge::SystemApi;
 use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
-use user_input::avatar_movement::{ActivePlayerComponent, AvatarMovement, AvatarMovementInfo};
+use user_input::avatar_movement::{
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, PlacedByScene, MAX_SCENE_SPEED,
+};
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
 
 pub struct RestrictedActionsPlugin;
 
 impl Plugin for RestrictedActionsPlugin {
     fn build(&self, app: &mut App) {
+        // In the pass that received them, not after the loop: natively the loop ends in the
+        // sleep to the frame deadline. The publish is registered here too, chained after the
+        // send, so a scene's messages leave in that pass; comms also runs it in `Update` for
+        // messages queued outside the loop.
+        app.world_mut()
+            .resource_mut::<scene_runner::SceneLoopSchedule>()
+            .add_systems(
+                (send_scene_messages, comms::publish_outgoing_messages)
+                    .chain()
+                    .in_set(common::sets::SceneLoopSets::Lifecycle),
+            );
         app.add_event::<RpcCallEvent>();
-        app.add_event::<ReturnedToWorld>();
+        app.add_event::<LoadingEvent>();
         app.add_systems(
             Update,
             (
@@ -107,7 +132,6 @@ impl Plugin for RestrictedActionsPlugin {
                     event_player_disconnected,
                     event_player_moved_scene,
                     event_scene_ready,
-                    send_scene_messages,
                     teleport::landing_systems(),
                     announce_returned_to_world.after(handle_out_of_world),
                     open_nft_dialog,
@@ -122,16 +146,15 @@ impl Plugin for RestrictedActionsPlugin {
                     handle_sign_request,
                     handle_entity_definition,
                     handle_read_file,
-                    open_explorer_ui,
-                    track_explorer_ui.after(open_explorer_ui),
                 ),
             )
                 .in_set(SceneSets::RestrictedActions),
         );
+        app.add_plugins(bounds::BoundsPlugin);
+        app.add_plugins(SceneCreditsPlugin);
+        app.add_plugins(scene_storage::SceneStoragePlugin);
         app.init_resource::<PendingPortableCommands>();
-        app.init_resource::<ExplorerUiState>();
-        // headless has no InputManagerPlugin; open_explorer_ui still needs the (empty) streams
-        app.init_resource::<input_manager::SystemActionStreams>();
+        app.add_plugins(explorer_ui::ExplorerUiPlugin);
         app.add_plugins(teleport::diagnostics::TeleportDiagnosticsPlugin);
         app.add_console_command::<SpawnPortableCommand, _>(spawn_portable_command);
         app.add_console_command::<KillPortableCommand, _>(kill_portable_command);
@@ -145,15 +168,28 @@ impl Plugin for RestrictedActionsPlugin {
     }
 }
 
+/// Horizontal travel, in metres, below which a timed move keeps the avatar's facing.
+const MIN_FACED_TRAVEL: f32 = 1e-3;
+
 /// The kind of active player move, each with its own completion and cancellation semantics.
 enum PlayerMoveKind {
     /// Physics-suppressed linear interpolation from `from` to `target` over `duration` seconds.
-    Interpolate { from: Vec3, duration: f32 },
+    /// The avatar faces its travel for the move and turns to `arrival_rotation` when it arrives.
+    /// `velocity` is what the move reports while it runs: its travel over its duration, each of
+    /// the horizontal and the vertical part at most `MAX_SCENE_SPEED`.
+    Interpolate {
+        from: Vec3,
+        duration: f32,
+        velocity: Vec3,
+        arrival_rotation: Option<Quat>,
+    },
     /// Movement-scene-driven walk to `target`; the engine broadcasts the target each frame and
     /// waits for the movement scene to confirm completion via `AvatarMovement::walk_success`.
     Walk {
         stop_threshold: f32,
         timeout: Option<f32>,
+        /// the movement scene is sent no input modifier while the walk runs (engine walks only)
+        ignore_input_modifiers: bool,
     },
 }
 
@@ -182,8 +218,15 @@ pub enum PendingPlayerMove {
         target: Vec3,
         stop_threshold: f32,
         timeout: Option<f32>,
+        ignore_input_modifiers: bool,
         response: RpcResultSender<bool>,
     },
+}
+
+/// Whether a walk goes as though no scene input modifier were set: only when the engine asks.
+/// A scene's request never does, whatever it carries.
+fn walk_ignores_input_modifiers(origin: &RpcOrigin, asked: bool) -> bool {
+    asked && origin.scene().is_none()
 }
 
 impl PendingPlayerMove {
@@ -204,22 +247,65 @@ impl PendingPlayerMove {
     }
 }
 
+/// A timed move ends, however it does: it gives avatar physics back and takes away the velocity
+/// it wrote, so nothing reads the move's speed at the place the avatar stopped.
+fn release_timed_move(
+    dynamics: &mut AvatarDynamicState,
+    movement_control: &mut EngineMovementControl,
+) {
+    movement_control
+        .suppress_avatar_physics
+        .remove("player_move");
+    dynamics.velocity = Vec3::ZERO;
+}
+
+/// Whether a reload holds the player where they stand ([`Landing::Stay`]): a move is applied at once
+/// and a walk is refused until they land.
+fn held_by_reload(out_of_world: Option<&OutOfWorld>) -> bool {
+    out_of_world.is_some_and(|out_of_world| matches!(out_of_world.landing, Landing::Stay(_)))
+}
+
 fn cancel_active_move(
     commands: &mut Commands,
     entity: Entity,
     active: &ActivePlayerMove,
+    dynamics: &mut AvatarDynamicState,
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
 ) {
     active.response.send(false);
     if matches!(active.kind, PlayerMoveKind::Interpolate { .. }) {
-        movement_control
-            .suppress_avatar_physics
-            .remove("player_move");
+        release_timed_move(dynamics, movement_control);
+        // the move left the player wherever it had got to
+        commands.entity(entity).try_insert(PlacedByScene);
     }
     movement_info.0.walk_target = None;
     movement_info.0.walk_threshold = None;
     commands.entity(entity).remove::<ActivePlayerMove>();
+}
+
+/// The world point a scene's move or walk asks for: its target, in the scene's own coordinates,
+/// over the scene's base parcel, and never under the ground.
+fn scene_move_target(pending: &PendingPlayerMove, base: IVec2) -> Vec3 {
+    let base_offset = (base * IVec2::new(1, -1)).as_vec2().extend(0.0).xzy() * PARCEL_SIZE;
+    let raw_target = match pending {
+        PendingPlayerMove::Move { target, .. } | PendingPlayerMove::Walk { target, .. } => *target,
+    };
+    let target = raw_target + base_offset;
+    target.with_y(target.y.max(0.0))
+}
+
+/// Whether a run held to its parcels (`--bounds`) lets a move or walk end at `target`, so a scene
+/// larger than them cannot move the player off them: a parcel lookup. The walls stand outside them,
+/// so a move that ends on one touches none, and a walk to a part of an estate walled off from the
+/// player's stalls at the wall, as any walk into a wall does. A timed move needs no more: while it
+/// runs it writes only held positions (`bounded_step`), so wherever it ends or is cut short the
+/// player is on the set. No move goes outside the walls' height: under their bottom, or above
+/// `PlayerBounds::MOVE_CEILING`, from where a falling body could clear them (nor to a height that is
+/// not a number).
+fn bounds_allow(bounds: &PlayerBounds, target: Vec3) -> bool {
+    (PlayerBounds::WALL_BOTTOM..=PlayerBounds::MOVE_CEILING).contains(&target.y)
+        && bounds.holds_point(target)
 }
 
 pub fn handle_player_move_requests(
@@ -232,6 +318,7 @@ pub fn handle_player_move_requests(
             &mut Transform,
             &mut AvatarDynamicState,
             Option<&ActivePlayerMove>,
+            Option<&mut OutOfWorld>,
         ),
         With<PrimaryUser>,
     >,
@@ -241,12 +328,13 @@ pub fn handle_player_move_requests(
     mut movement_info: ResMut<AvatarMovementInfo>,
     mut teleport_events: EventWriter<PlayerTeleported>,
     time: Res<Time>,
+    bounds: Option<Res<PlayerBounds>>,
 ) {
     // Engine dispatch clock, matching RendererSceneContext::last_sent. Constant
     // within a frame, so a same-frame scene dispatch compares equal (and is treated
     // as stale by the strict `>` acceptance test in apply_movement).
     let now = time.elapsed_secs_f64();
-    let Ok((player_entity, _, _, _)) = player.single() else {
+    let Ok((player_entity, ..)) = player.single() else {
         return;
     };
 
@@ -270,12 +358,17 @@ pub fn handle_player_move_requests(
                 to,
                 stop_threshold,
                 timeout,
+                ignore_input_modifiers,
                 response,
             } => PendingPlayerMove::Walk {
                 origin: ev.origin.clone(),
                 target: *to,
                 stop_threshold: *stop_threshold,
                 timeout: *timeout,
+                ignore_input_modifiers: walk_ignores_input_modifiers(
+                    &ev.origin,
+                    *ignore_input_modifiers,
+                ),
                 response: response.clone(),
             },
             _ => continue,
@@ -283,12 +376,23 @@ pub fn handle_player_move_requests(
 
         match pending.scene() {
             None => {
-                // Console-sourced: target is already in world space, bypass all checks.
+                // Console-sourced: target is already in world space, bypass all checks but a
+                // run's bounds (`--bounds`), which hold the player whoever moves it
                 let raw_target = match &pending {
                     PendingPlayerMove::Move { target, .. }
                     | PendingPlayerMove::Walk { target, .. } => *target,
                 };
                 let world_target = raw_target.with_y(raw_target.y.max(0.0));
+                if let Some(bounds) = bounds.as_deref() {
+                    if !bounds_allow(bounds, world_target) {
+                        warn!(
+                            "player move request from the engine: {}",
+                            PlayerBounds::HELD
+                        );
+                        pending.send_fail();
+                        continue;
+                    }
+                }
                 apply_player_move(
                     &mut commands,
                     player_entity,
@@ -310,6 +414,23 @@ pub fn handle_player_move_requests(
                     pending.send_fail();
                     continue;
                 }
+                // a move off the bounds is refused before the player is asked to allow it, as a
+                // teleport or a realm change is: the only bounds check on this path, so a scene
+                // that can't be found is refused too. Its target and the bounds can't change while
+                // the prompt is open
+                if let Some(bounds) = bounds.as_deref() {
+                    let held = scenes.get(scene_ent).is_ok_and(|scene| {
+                        bounds_allow(bounds, scene_move_target(&pending, scene.base))
+                    });
+                    if !held {
+                        warn!(
+                            "player move request from {scene_ent:?}: {}",
+                            PlayerBounds::HELD
+                        );
+                        pending.send_fail();
+                        continue;
+                    }
+                }
                 perms.check(PermissionType::MovePlayer, scene_ent, pending, None, false);
             }
         }
@@ -324,17 +445,9 @@ pub fn handle_player_move_requests(
             continue;
         };
 
-        let base_offset =
-            (scene.base * IVec2::new(1, -1)).as_vec2().extend(0.0).xzy() * PARCEL_SIZE;
-
         // Compute world-space target and validate bounds before doing anything else.
         // An invalid request must not cancel the currently active move.
-        let raw_target = match &pending {
-            PendingPlayerMove::Move { target, .. } | PendingPlayerMove::Walk { target, .. } => {
-                *target
-            }
-        };
-        let world_target = (raw_target + base_offset).with_y((raw_target + base_offset).y.max(0.0));
+        let world_target = scene_move_target(&pending, scene.base);
 
         if !containing_scene
             .get_position(world_target)
@@ -374,6 +487,7 @@ fn apply_player_move(
             &mut Transform,
             &mut AvatarDynamicState,
             Option<&ActivePlayerMove>,
+            Option<&mut OutOfWorld>,
         ),
         With<PrimaryUser>,
     >,
@@ -386,15 +500,29 @@ fn apply_player_move(
         clippy::unwrap_used,
         reason = "PrimaryUser is a mandatory singleton; a missing player is an engine bug"
     )]
-    let (_, mut player_transform, mut dynamics, maybe_active) = player.single_mut().unwrap();
+    let (_, mut player_transform, mut dynamics, maybe_active, maybe_out_of_world) =
+        player.single_mut().unwrap();
+    let held = held_by_reload(maybe_out_of_world.as_deref());
+    let pending = match pending {
+        PendingPlayerMove::Walk { response, .. } if held => {
+            response.send(false);
+            return;
+        }
+        pending => pending,
+    };
     if let Some(active) = maybe_active {
         cancel_active_move(
             commands,
             player_entity,
             active,
+            &mut dynamics,
             movement_control,
             movement_info,
         );
+    }
+
+    if let Some(mut out_of_world) = maybe_out_of_world.filter(|_| held) {
+        out_of_world.landing = Landing::Stay(world_target);
     }
 
     match pending {
@@ -406,6 +534,12 @@ fn apply_player_move(
             camera_rotation,
             origin,
         } => {
+            let duration = duration.filter(|_| !held);
+            // The facing the request asks for: applied at once by a teleport, on arrival by a
+            // timed move.
+            let requested_rotation =
+                looking_at.map(|looking_at| common::rpc::avatar_facing_toward(target, looking_at));
+
             if let Some(d) = duration {
                 let d = d.max(f32::EPSILON);
                 let from = player_transform.translation;
@@ -413,15 +547,44 @@ fn apply_player_move(
                 movement_control
                     .suppress_avatar_physics
                     .insert("player_move");
+                // A move with no horizontal travel has no direction to face.
+                let travel = (world_target - from) * Vec3::new(1.0, 0.0, 1.0);
+                if travel.length_squared() > MIN_FACED_TRAVEL * MIN_FACED_TRAVEL {
+                    player_transform.look_to(travel, Vec3::Y);
+                }
+                // A move faster than a scene's own velocity may move the player still arrives on
+                // time, and reports that cap. The speed is capped before it scales the direction,
+                // so the shortest duration cannot overflow it.
+                let rise = ((world_target.y - from.y) / d).clamp(-MAX_SCENE_SPEED, MAX_SCENE_SPEED);
+                let velocity = travel.normalize_or_zero()
+                    * (travel.length() / d).min(MAX_SCENE_SPEED)
+                    + Vec3::Y * rise;
+                // `update_player_move` reports the move's own velocity from its first step.
+                dynamics.velocity = Vec3::ZERO;
                 commands.entity(player_entity).try_insert(ActivePlayerMove {
                     target: world_target,
                     elapsed: 0.0,
                     response: response.unwrap(),
-                    kind: PlayerMoveKind::Interpolate { from, duration: d },
+                    kind: PlayerMoveKind::Interpolate {
+                        from,
+                        duration: d,
+                        velocity,
+                        arrival_rotation: requested_rotation,
+                    },
                 });
+                // A timed move turns the camera at once and the avatar on arrival. From the move's
+                // own origin: a scene's is checked again in `move_camera`.
+                if let Some(camera_rotation) = camera_rotation {
+                    commands.send_event(RpcCallEvent {
+                        origin,
+                        call: RpcCall::MoveCamera {
+                            facing: camera_rotation,
+                        },
+                    });
+                }
             } else {
                 player_transform.translation = world_target;
-                movement_control.deliberate_penetration = true;
+                commands.entity(player_entity).try_insert(PlacedByScene);
                 debug!("player teleported to {world_target}");
                 // Instant reposition → announce as a Pulse teleport so peers snap rather than lerp.
                 teleport_events.write(PlayerTeleported {
@@ -430,40 +593,25 @@ fn apply_player_move(
                 if let Some(r) = response {
                     r.send(true);
                 }
-            }
 
-            if let Some(looking_at) = looking_at {
-                let rotation = Transform::IDENTITY
-                    .looking_at((looking_at - target) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
-                    .rotation;
-                dynamics.velocity =
-                    rotation * player_transform.rotation.inverse() * dynamics.velocity;
-                player_transform.rotation = rotation;
-                // Hold this imposed facing against the scene-driven orientation pipeline:
-                // ignore any AvatarMovement initiated up to now, giving the controller
-                // scene time to read the new transform and echo the facing back. Without
-                // this, the next apply_movement re-applies the scene's stale orientation
-                // and the avatar snaps back (e.g. a keeper placed facing the kicker).
-                movement_control.accept_movement_after = now;
-            }
-
-            if let Some(camera_rotation) = camera_rotation {
-                if origin.scene().is_some() {
-                    commands.send_event(RpcCallEvent {
-                        origin,
-                        call: RpcCall::MoveCamera {
-                            facing: camera_rotation,
-                        },
-                    });
-                } else {
-                    warn!("MoveTo action without scene had camera_rotation");
-                }
+                // the facing, the camera and the hold of the placement, from the move's own origin
+                common::rpc::impose_facing(
+                    commands,
+                    movement_control,
+                    &mut player_transform,
+                    Some(&mut *dynamics),
+                    origin,
+                    requested_rotation,
+                    camera_rotation,
+                    now,
+                );
             }
         }
 
         PendingPlayerMove::Walk {
             stop_threshold,
             timeout,
+            ignore_input_modifiers,
             response,
             ..
         } => {
@@ -475,6 +623,7 @@ fn apply_player_move(
                 kind: PlayerMoveKind::Walk {
                     stop_threshold,
                     timeout,
+                    ignore_input_modifiers,
                 },
             });
         }
@@ -485,8 +634,9 @@ fn apply_player_move(
 /// their final in-world position by `handle_out_of_world`. Announce it so comms sends a Pulse
 /// teleport and peers snap to the new position rather than interpolating across the jump. This is the
 /// single funnel for every `OutOfWorld`-based reposition (`teleport_player` / `/goto`, the `/teleport`
-/// console command, and scene-change spawns); durationless `move_player_to` (which never goes
-/// `OutOfWorld`) announces itself directly in `apply_player_move`.
+/// console command, scene-change spawns, and reloads of the player's scene: `/reload`,
+/// `/clear_store`, the editor's and the preview server's hot-reload); durationless
+/// `move_player_to` announces itself directly in `apply_player_move`.
 fn announce_returned_to_world(
     mut returned: RemovedComponents<OutOfWorld>,
     players: Query<&Transform, With<PrimaryUser>>,
@@ -501,31 +651,68 @@ fn announce_returned_to_world(
     }
 }
 
+/// Where a timed move from `from` to `target` puts the player at `t` in a run held to its parcels
+/// (`--bounds`), or None to leave the player where it is. The move's target was checked
+/// (`bounds_allow`); each position it writes is held too, whatever the f32 rounding: interpolated so
+/// an axis that doesn't change stays exact, ending on the target itself, and a position off the set
+/// is not written (the player waits on the last held one), so a move cut short at any tick leaves
+/// the player on the set.
+fn bounded_step(bounds: &PlayerBounds, from: Vec3, target: Vec3, t: f32) -> Option<Vec3> {
+    let at = if t >= 1.0 {
+        target
+    } else {
+        from + (target - from) * t
+    };
+    bounds.holds_point(at).then_some(at)
+}
+
 pub fn update_player_move(
     mut commands: Commands,
     mut player: Query<
         (
             Entity,
             &mut Transform,
+            &mut AvatarDynamicState,
             &mut ActivePlayerMove,
             Ref<ActivePlayerComponent<AvatarMovement>>,
+            Option<&OutOfWorld>,
         ),
         With<PrimaryUser>,
     >,
     time: Res<Time>,
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
+    bounds: Option<Res<PlayerBounds>>,
 ) {
-    let Ok((entity, mut transform, mut active, movement)) = player.single_mut() else {
+    let Ok((entity, mut transform, mut dynamics, mut active, movement, out_of_world)) =
+        player.single_mut()
+    else {
         movement_info.0.walk_target = None;
         movement_info.0.walk_threshold = None;
         return;
     };
 
+    if held_by_reload(out_of_world) {
+        cancel_active_move(
+            &mut commands,
+            entity,
+            &active,
+            &mut dynamics,
+            &mut movement_control,
+            &mut movement_info,
+        );
+        return;
+    }
+
     active.elapsed += time.delta_secs();
 
     match &active.kind {
-        PlayerMoveKind::Interpolate { from, duration } => {
+        PlayerMoveKind::Interpolate {
+            from,
+            duration,
+            velocity,
+            arrival_rotation,
+        } => {
             // Cancel if the scene movement controller asserts a new non-zero x/z velocity or jump.
             // Skip the first tick (elapsed just became > 0) to avoid cancelling immediately.
             if active.elapsed > time.delta_secs() && movement.is_changed() {
@@ -533,31 +720,68 @@ pub fn update_player_move(
                 if v.x != 0.0 || v.z != 0.0 || v.y.abs() > 2.0 {
                     debug!("player interpolation cancelled by scene movement controller: {v}");
                     active.response.send(false);
-                    movement_control
-                        .suppress_avatar_physics
-                        .remove("player_move");
-                    commands.entity(entity).remove::<ActivePlayerMove>();
+                    release_timed_move(&mut dynamics, &mut movement_control);
+                    // the move left the player wherever it had got to
+                    commands
+                        .entity(entity)
+                        .try_insert(PlacedByScene)
+                        .remove::<ActivePlayerMove>();
                     return;
                 }
             }
 
             let t = (active.elapsed / duration).min(1.0);
-            transform.translation = from.lerp(active.target, t);
+            match bounds.as_deref() {
+                None => transform.translation = from.lerp(active.target, t),
+                Some(bounds) => match bounded_step(bounds, *from, active.target, t) {
+                    Some(at) => transform.translation = at,
+                    // the target itself can't be written: the move fails where the player
+                    // stands, rather than report an arrival it never made. A guard: a target
+                    // that passed `bounds_allow` is always written
+                    None if t >= 1.0 => {
+                        active.response.send(false);
+                        release_timed_move(&mut dynamics, &mut movement_control);
+                        commands
+                            .entity(entity)
+                            .try_insert(PlacedByScene)
+                            .remove::<ActivePlayerMove>();
+                        return;
+                    }
+                    None => {}
+                },
+            }
 
             if t >= 1.0 {
                 debug!("player interpolation complete");
                 active.response.send(true);
-                movement_control
-                    .suppress_avatar_physics
-                    .remove("player_move");
-                movement_control.deliberate_penetration = true;
-                commands.entity(entity).remove::<ActivePlayerMove>();
+                release_timed_move(&mut dynamics, &mut movement_control);
+                if let Some(rotation) = arrival_rotation {
+                    transform.rotation = *rotation;
+                }
+                // Hold the facing the move leaves against the controller's ticks sent before
+                // now, as a teleport's facing is held: one of them may predate the move.
+                movement_control.accept_movement_after = time.elapsed_secs_f64();
+                commands
+                    .entity(entity)
+                    .try_insert(PlacedByScene)
+                    .remove::<ActivePlayerMove>();
+            } else {
+                // The suppression leaves the avatar's velocity to this move: its horizontal
+                // travel, which is what other clients are sent. A rise is no jump, so it adds
+                // nothing there.
+                dynamics.velocity = *velocity * Vec3::new(1.0, 0.0, 1.0);
+                // The controller scene is told the velocity applied, the rise included, with no
+                // requested velocity beside it: it animates the move and publishes none of it.
+                movement_info.0.actual_velocity = Some(
+                    dcl_component::proto_components::common::Vector3::world_vec_from_vec3(velocity),
+                );
             }
         }
 
         PlayerMoveKind::Walk {
             stop_threshold,
             timeout,
+            ignore_input_modifiers,
         } => {
             // Broadcast walk_target in world space each frame so the movement scene can drive the player.
             // AvatarMovementInfo is sent to all scenes (which have different origins), so world space
@@ -568,6 +792,10 @@ pub fn update_player_move(
                 ),
             );
             movement_info.0.walk_threshold = Some(*stop_threshold);
+            // the broadcast that sends the target sends no input modifier with it
+            if *ignore_input_modifiers {
+                movement_control.ignore_input_modifier = true;
+            }
 
             // The movement scene signals completion via walk_success on AvatarMovement.
             if movement.is_changed() {
@@ -606,30 +834,32 @@ pub fn update_player_move(
     }
 }
 
+/// Turns the player camera as a `MoveCamera` asks: from a scene the player stands in, or from the
+/// engine (the console's `/move_player_to --camera-target`).
 pub fn move_camera(
     mut events: EventReader<RpcCallEvent>,
     mut camera: Query<&mut PrimaryCamera>,
     player: Query<(&Transform, Entity), With<PrimaryUser>>,
     containing_scene: ContainingScene,
 ) {
-    for (root, facing) in events.read().filter_map(|ev| match (&ev.origin, &ev.call) {
-        (RpcOrigin::Scene { entity: scene, .. }, RpcCall::MoveCamera { facing }) => {
-            Some((scene, facing))
-        }
+    for (origin, facing) in events.read().filter_map(|ev| match &ev.call {
+        RpcCall::MoveCamera { facing } => Some((&ev.origin, facing)),
         _ => None,
     }) {
-        if !player
-            .single()
-            .ok()
-            .is_some_and(|(_, e)| containing_scene.get(e).contains(root))
-        {
-            warn!("invalid camera move request from non-containing scene");
-            warn!("request from {root:?}");
-            warn!(
-                "containing scenes {:?}",
-                player.single().map(|(_, p)| containing_scene.get(p))
-            );
-            return;
+        if let Some(root) = origin.scene() {
+            if !player
+                .single()
+                .ok()
+                .is_some_and(|(_, e)| containing_scene.get(e).contains(&root))
+            {
+                warn!("invalid camera move request from non-containing scene");
+                warn!("request from {root:?}");
+                warn!(
+                    "containing scenes {:?}",
+                    player.single().map(|(_, p)| containing_scene.get(p))
+                );
+                continue;
+            }
         }
 
         let (yaw, pitch, roll) = facing.to_euler(EulerRot::YXZ);
@@ -654,6 +884,7 @@ fn change_realm(
     mut perms: Permission<ChangeRealmAction>,
     mut target: ResMut<RealmInitialLocation>,
     super_user: Query<(), With<SuperUserScene>>,
+    bounds: Option<Res<PlayerBounds>>,
 ) {
     for (scene, to, message, response) in
         events.read().filter_map(|ev| match (&ev.origin, &ev.call) {
@@ -668,6 +899,12 @@ fn change_realm(
             _ => None,
         })
     {
+        // a run held to its parcels (`--bounds`) stays in its realm, whoever asks (the HUD's bridge
+        // scene too); the realm change itself refuses any other origin (ipfs)
+        if bounds.is_some() {
+            response.send(Err(PlayerBounds::HELD.to_owned()));
+            continue;
+        }
         perms.check(
             PermissionType::ChangeRealm,
             *scene,
@@ -701,7 +938,7 @@ fn change_realm(
 
 fn external_url(
     mut events: EventReader<RpcCallEvent>,
-    mut perms: Permission<(RpcResultSender<Result<(), String>>, String)>,
+    mut perms: Permission<(RpcResultSender<Result<(), String>>, url::Url)>,
     _js: common::util::JsThread,
 ) {
     for (scene, url, response) in events.read().filter_map(|ev| match (&ev.origin, &ev.call) {
@@ -710,11 +947,20 @@ fn external_url(
         }
         _ => None,
     }) {
+        let url = match web_url(url) {
+            Ok(url) => url,
+            Err(error) => {
+                warn!("openExternalUrl refused: {error}");
+                response.send(Err(error));
+                continue;
+            }
+        };
+        let shown = url.to_string();
         perms.check(
             PermissionType::OpenUrl,
             *scene,
-            (response.clone(), url.clone()),
-            Some(url.clone()),
+            (response.clone(), url),
+            Some(shown),
             false,
         );
     }
@@ -786,9 +1032,11 @@ fn lookup_local_realm(
     let about = std::fs::read(realm_dir.join("about")).map_err(|e| e.to_string())?;
     let about = serde_json::from_slice::<ServerAbout>(&about).map_err(|e| e.to_string())?;
 
-    let urn = about
-        .configurations
-        .and_then(|config| config.scenes_urn.and_then(|scenes| scenes.first().cloned()))
+    let config = about.configurations.unwrap_or_default();
+    let realm_name = config.realm_name;
+    let urn = config
+        .scenes_urn
+        .and_then(|scenes| scenes.first().cloned())
         .ok_or("no scenesUrn in local about")?;
     let hacked_urn = urn.replace('?', "?=&").replace("?=&=&", "?=&");
     let ipfs_path = IpfsPath::new_from_urn::<EntityDefinition>(&hacked_urn)
@@ -802,15 +1050,18 @@ fn lookup_local_realm(
     let content_dir = realm_dir.parent().ok_or("realm dir has no parent")?;
     // registered roots bound what file:// urls may read (IpfsIo rejects the rest)
     ipfs.add_allowed_file_root(content_dir.to_path_buf());
-    let content_root = content_dir.to_string_lossy().replace('\\', "/");
-    // windows canonicalize returns a verbatim path (`\\?\C:\...`); the prefix is
-    // meaningless inside the url and the recombined read path is rejected (os error 123)
-    let content_root = content_root.trim_start_matches("//?/");
-    let file_urn = format!("urn:decentraland:entity:{hash}?=&baseUrl=file://{content_root}/");
+    // percent-encoded, so the reader's `to_file_path` gives back a folder whose name holds `%`,
+    // `?` or `#`
+    let base_url = url::Url::from_directory_path(content_dir)
+        .map_err(|()| format!("{}: not a local directory", content_dir.display()))?;
+    let file_urn = format!("urn:decentraland:entity:{hash}?=&baseUrl={base_url}");
 
     Ok((
         hash,
-        PortableSource::new(file_urn, parent_scene, None, super_user),
+        PortableSource {
+            realm_name,
+            ..PortableSource::new(file_urn, parent_scene, None, super_user)
+        },
     ))
 }
 
@@ -839,6 +1090,7 @@ pub async fn lookup_portable(
         return Err("No configurations on server/about".to_owned());
     };
 
+    let realm_name = config.realm_name;
     let mut first_scene = config.scenes_urn.and_then(|scenes| scenes.first().cloned());
 
     if first_scene.is_none() {
@@ -870,7 +1122,10 @@ pub async fn lookup_portable(
     let (hash, pid) = resolve_portable_urn(&urn, &url)?;
     Ok((
         hash,
-        PortableSource::new(pid, parent_scene, None, super_user),
+        PortableSource {
+            realm_name,
+            ..PortableSource::new(pid, parent_scene, None, super_user)
+        },
     ))
 }
 
@@ -1419,6 +1674,37 @@ fn get_user_data(
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+use scene_credits::SceneCreditsPlugin;
+
+/// `~system/SceneCredits` on the web build, which never hosts an authoritative server and so never
+/// pays Credits.
+#[cfg(target_arch = "wasm32")]
+struct SceneCreditsPlugin;
+
+#[cfg(target_arch = "wasm32")]
+impl Plugin for SceneCreditsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            refuse_grant_credits.in_set(SceneSets::RestrictedActions),
+        );
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn refuse_grant_credits(mut events: EventReader<RpcCallEvent>) {
+    for ev in events.read() {
+        if let RpcCall::GrantCredits(request) = &ev.call {
+            request
+                .response
+                .send(common::rpc::GrantCreditsAnswer::refused(
+                    common::rpc::GrantCreditsError::NotAvailable,
+                ));
+        }
+    }
+}
+
 /// Resolves the crdt context (player-presence view) a scene reads. On the client every
 /// scene resolves to the shared context, so every player is visible to every scene; on a
 /// multi-tenant server each scene resolves to its own room's context. An unresolvable
@@ -1436,6 +1722,20 @@ impl ScenePresence<'_, '_> {
             .map(|ctx| self.contexts.for_scene_hash(&ctx.hash))
             .unwrap_or_else(|_| self.contexts.shared())
     }
+
+    /// The foreign players `scene` sees as connected: those in the crdt context it reads. An
+    /// engine request (console) has no scene and reads the shared context. `getConnectedPlayers`
+    /// lists them, and `grantCredits` reports only them as connected.
+    fn connected<'a>(
+        &self,
+        scene: Option<Entity>,
+        players: impl IntoIterator<Item = &'a ForeignPlayer>,
+    ) -> impl Iterator<Item = &'a ForeignPlayer> {
+        let context = scene.map_or_else(|| self.contexts.shared(), |scene| self.context_of(scene));
+        players
+            .into_iter()
+            .filter(move |player| player.context == context)
+    }
 }
 
 fn get_connected_players(
@@ -1448,14 +1748,8 @@ fn get_connected_players(
         RpcCall::GetConnectedPlayers { response } => Some((ev.origin.scene(), response)),
         _ => None,
     }) {
-        // an engine request (console) has no scene: it resolves to the shared context
-        let scene_context = scene.map_or_else(
-            || presence.contexts.shared(),
-            |scene| presence.context_of(scene),
-        );
-        let others = others
-            .iter()
-            .filter(|f| f.context == scene_context)
+        let others = presence
+            .connected(scene, &others)
             .map(|f| format!("{:#x}", f.address));
         // a headless server has no real local player — don't report its fake player as
         // a connected peer (it would appear as a ghost to every scene)
@@ -1892,7 +2186,7 @@ fn show_nft_dialog(
                     .collect();
             }
 
-            let link = nft.permalink.clone();
+            let link = nft.permalink.as_deref().and_then(|link| web_url(link).ok());
 
             commands
                 .spawn(ZOrder::NftDialog.default())
@@ -2036,14 +2330,24 @@ extern "C" {
     fn page_open_external_url(url: &str);
 }
 
-fn open_url(url: &str) -> Result<(), String> {
+/// The web page a scene or a service names, for [`open_url`]. The OS opens files, network shares
+/// and other apps as readily, so only http(s) is let through.
+fn web_url(url: &str) -> Result<url::Url, String> {
+    url::Url::parse(url)
+        .ok()
+        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        .ok_or_else(|| format!("not an http(s) url: {url:?}"))
+}
+
+/// Opens a [`web_url`] in the player's browser.
+fn open_url(url: &url::Url) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        opener::open(std::path::Path::new(url)).map_err(|e| e.to_string())
+        opener::open(std::path::Path::new(url.as_str())).map_err(|e| e.to_string())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        page_open_external_url(url);
+        page_open_external_url(url.as_str());
         Ok(())
     }
 }
@@ -2118,7 +2422,10 @@ pub fn handle_texture_size(
             response.send(Err("Scene not found".to_owned()));
             continue;
         };
-        let h_image = ipfas.load_content_file::<Image>(src, scene_hash).unwrap();
+        // as a material with the default texture settings loads it, to share that image
+        let h_image = ipfas
+            .load_image_variant(src, scene_hash, texture_image_settings(None, None, true))
+            .unwrap();
         pending.push((h_image, response.clone()));
     }
 
@@ -2323,18 +2630,6 @@ struct SignedFetchMeta {
     hash_payload: Option<String>,
 }
 
-fn delegated_signed_fetch_meta(
-    meta: String,
-    body_hash: Option<String>,
-) -> Result<String, serde_json::Error> {
-    let Some(hash) = body_hash else {
-        return Ok(meta);
-    };
-    let mut value: serde_json::Value = serde_json::from_str(&meta)?;
-    value["hashPayload"] = hash.into();
-    Ok(value.to_string())
-}
-
 fn validate_signed_fetch(
     uri: &str,
     body_hash: Option<&str>,
@@ -2393,17 +2688,52 @@ fn signed_fetch_is_guest(server: bool, profile: Option<&UserProfile>) -> Result<
         .ok_or_else(|| "no player identity!".to_owned())
 }
 
+/// Who waits for a signature: a scene's signing request or the system scene's.
+enum SignatureReply {
+    Scene(RpcResultSender<Result<common::rpc::SignReply, String>>),
+    System(RpcResultSender<Result<Vec<(String, String)>, String>>),
+}
+
+impl SignatureReply {
+    fn send(&self, result: Result<Vec<(String, String)>, String>) {
+        match self {
+            SignatureReply::Scene(sender) => {
+                sender.send(result.map(common::rpc::SignReply::Headers))
+            }
+            SignatureReply::System(sender) => sender.send(result),
+        }
+    }
+}
+
+/// A scene's request to sign: its method, URI, body hash and who waits for the headers. One
+/// `scene_storage` sends itself (`scene_storage::diverts`) is not one.
+fn signature_request(
+    call: &RpcCall,
+    server: bool,
+) -> Option<(&String, &String, &Option<String>, SignatureReply)> {
+    match call {
+        RpcCall::SignRequest(request) if !scene_storage::diverts(request, server) => Some((
+            &request.method,
+            &request.uri,
+            &request.body_hash,
+            SignatureReply::Scene(request.response.clone()),
+        )),
+        _ => None,
+    }
+}
+
 fn handle_sign_request(
     mut events: EventReader<RpcCallEvent>,
     mut system_events: EventReader<SystemApi>,
     mut tasks: Local<
         Vec<(
-            RpcResultSender<Result<Vec<(String, String)>, String>>,
+            SignatureReply,
             Task<Result<Vec<(String, String)>, anyhow::Error>>,
         )>,
     >,
     wallet: Res<Wallet>,
-    // present only in the headless server binary; None everywhere else
+    // present only in the headless server binary, whose signed fetches to the hardcoded storage
+    // hosts `scene_storage` sends; never used to sign here
     delegations: Option<Res<wallet::delegation::StorageDelegations>>,
     realm: Res<CurrentRealm>,
     scene_realms: Res<comms::global_crdt::SceneRealms>,
@@ -2413,18 +2743,11 @@ fn handle_sign_request(
     ipfs: IpfsAssetServer,
 ) {
     for ev in events.read() {
-        // the requesting scene's hash: the engine builds the signed metadata from it, and it
-        // selects a per-scene storage delegation in server mode
-        if let (
-            RpcOrigin::Scene { hash: scene, .. },
-            RpcCall::SignRequest(common::rpc::SignRequest {
-                method,
-                uri,
-                body_hash,
-                response,
-            }),
-        ) = (&ev.origin, &ev.call)
-        {
+        // the requesting scene's hash: the engine builds the signed metadata from it
+        if let (RpcOrigin::Scene { hash: scene, .. }, Some((method, uri, body_hash, response))) = (
+            &ev.origin,
+            signature_request(&ev.call, scene_storage::serves(delegations.as_deref())),
+        ) {
             let (uri, hash_payload) =
                 match validate_signed_fetch(uri, body_hash.as_deref(), preview_mode.is_preview) {
                     Ok(inputs) => inputs,
@@ -2433,35 +2756,6 @@ fn handle_sign_request(
                         continue;
                     }
                 };
-
-            // world-storage requests from a delegated scene are signed with the
-            // delegation's ephemeral key + scope header instead of the engine wallet
-            if let Some(delegation) = delegations
-                .as_ref()
-                .filter(|_| wallet::delegation::is_storage_request(&uri))
-                .and_then(|d| d.get(scene))
-                .filter(|d| {
-                    !d.is_expired(
-                        web_time::SystemTime::now()
-                            .duration_since(web_time::UNIX_EPOCH)
-                            .unwrap()
-                            .as_millis() as i64,
-                    )
-                })
-            {
-                let method = method.clone();
-                let meta = delegation.meta.clone();
-                let scope_header = delegation.scope_header.clone();
-                let ephemeral = delegation.wallet.clone();
-                let task = IoTaskPool::get().spawn_compat(async move {
-                    let meta = delegated_signed_fetch_meta(meta, hash_payload)?;
-                    let mut headers = sign_request(&method, &uri, &ephemeral, meta).await?;
-                    headers.push(("x-authoritative-scope".to_owned(), scope_header));
-                    Ok(headers)
-                });
-                tasks.push((response.clone(), task));
-                continue;
-            }
 
             let is_guest = match signed_fetch_is_guest(server_mode(), profile.profile.as_ref()) {
                 Ok(is_guest) => is_guest,
@@ -2513,7 +2807,7 @@ fn handle_sign_request(
 
                 sign_request(&method, &uri, &wallet, serde_json::to_string(&meta)?).await
             });
-            tasks.push((response.clone(), task));
+            tasks.push((response, task));
         }
     }
 
@@ -2532,7 +2826,7 @@ fn handle_sign_request(
             let task = IoTaskPool::get().spawn_compat(async move {
                 wallet::sign_service_request(&method, &uri, &wallet, meta).await
             });
-            tasks.push((response.clone(), task));
+            tasks.push((SignatureReply::System(response.clone()), task));
         }
     }
 
@@ -2546,31 +2840,6 @@ fn handle_sign_request(
     })
 }
 
-/// True when a readFile target parses as an absolute URL of ANY scheme — the form
-/// `IpfsType::url_target` can treat as a directly-fetchable URL rather than a scene
-/// content file. Used to block that fallthrough on the authoritative server.
-///
-/// `Url::parse` succeeds only for absolute URLs (a relative content path yields
-/// `RelativeUrlWithoutBase`), and it applies WHATWG normalisation, so it catches shapes a
-/// raw `://` scan missed: leading whitespace (` http://169.254.169.254`) and the slash-less
-/// `http:169.254.169.254` (normalised to `http://169.254.169.254/`).
-fn filename_looks_like_url(filename: &str) -> bool {
-    url::Url::parse(filename.trim()).is_ok()
-}
-
-/// True when a readFile target is an absolute URL on a local realm's own origin. On web that
-/// origin is the page's, where the editor keeps every previewed project's unpublished files, and
-/// any scene there (a portable, a smart wearable) is told the realm's url.
-fn reads_local_realm_origin(filename: &str, realm: &CurrentRealm) -> bool {
-    // as the loader will see it: `/https://..` becomes a url there
-    let filename = ipfs::ipfs_path::content_file_path(filename);
-    realm.is_local()
-        && url::Url::parse(filename.trim())
-            .ok()
-            .zip(url::Url::parse(&realm.about_url).ok())
-            .is_some_and(|(target, realm)| target.origin() == realm.origin())
-}
-
 fn handle_read_file(
     mut events: EventReader<RpcCallEvent>,
     mut tasks: Local<
@@ -2580,7 +2849,6 @@ fn handle_read_file(
         )>,
     >,
     ipfs: IpfsAssetServer,
-    realm: Res<CurrentRealm>,
 ) {
     for ev in events.read() {
         if let (
@@ -2590,39 +2858,17 @@ fn handle_read_file(
             RpcCall::ReadFile { filename, response },
         ) = (&ev.origin, &ev.call)
         {
-            // SSRF guard — SERVER MODE ONLY. readFile must serve only the scene's own
-            // content files. When a filename is missing from the content map,
-            // IpfsType::url_target falls through to fetching it as a raw URL with an
-            // unguarded, redirect-following client, so a scene could
-            // readFile("http://169.254.169.254/…") and read cloud metadata / loopback /
-            // RFC1918 on the shared task. Refuse any scheme://-shaped filename on the
-            // authoritative server; desktop and web keep their existing behaviour (own
-            // machine / browser sandbox).
-            if server_mode() && filename_looks_like_url(filename) {
-                response.send(Err(format!(
-                    "readFile: absolute URLs are not permitted on the authoritative server ({filename})"
-                )));
-                continue;
-            }
-            if reads_local_realm_origin(filename, &realm) {
-                response.send(Err(format!(
-                    "readFile: the local realm's origin is not readable by url ({filename})"
-                )));
-                continue;
-            }
-            let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-                scene_hash.to_string(),
-                filename.to_owned(),
-            ));
-            let ipfs_pathbuf = PathBuf::from(&ipfs_path);
+            // `scene_file` refuses a url, on every platform: `fetch` is the way for a scene to read
+            // one, with the permission and the address check
+            let scene_hash = scene_hash.clone();
+            let filename = filename.to_owned();
             let ipfs = ipfs.ipfs().clone();
 
             let future = async move {
-                let mut reader = ipfs.read(&ipfs_pathbuf).await.map_err(|e| anyhow!(e))?;
+                let (path, hash) = ipfs.scene_file(&scene_hash, &filename).await?;
+                let mut reader = ipfs.read(&path).await.map_err(|e| anyhow!(e))?;
                 let mut content = Vec::default();
                 reader.read_to_end(&mut content).await?;
-
-                let hash = ipfs.ipfs_hash(&ipfs_path).await.unwrap_or_default();
 
                 Ok(ReadFileResponse { content, hash })
             };
@@ -2683,10 +2929,75 @@ fn handle_entity_definition(
     })
 }
 
+/// The flag that lists the global portable experiences (the quests' among them) to run at startup.
+const GLOBAL_PORTABLES_FLAG: &str = "alfa-global-portable-experiences";
+/// The flag's variant whose csv payload lists them: its first row, world names.
+const GLOBAL_PORTABLES_VARIANT: &str = "csv-variant";
+
+/// The worlds the global portables flag lists, when it is on: its csv payload's first row. Only
+/// world names (`name.dcl.eth`, `name.eth`) are kept, so the flag can't point a startup scene at
+/// a url.
+fn flagged_portables(flags: &FeatureFlags) -> Vec<String> {
+    if !flags.is_on(GLOBAL_PORTABLES_FLAG) {
+        return Vec::new();
+    }
+    flags
+        .payload(GLOBAL_PORTABLES_FLAG, GLOBAL_PORTABLES_VARIANT)
+        .filter(|payload| payload.kind == "csv")
+        .map(|payload| portable_names(&payload.value))
+        .unwrap_or_default()
+}
+
+/// The world names in a csv payload's first row; anything else (a url, an empty cell) is dropped.
+fn portable_names(csv: &str) -> Vec<String> {
+    csv.lines()
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .map(|name| name.trim().to_lowercase())
+        .filter(|name| world_access::is_world_name(name))
+        .collect()
+}
+
+/// Once the session's flags settle, adds the worlds the global portables flag lists to the startup
+/// scenes. Only a session that names no portables of its own runs it, outside the editor, a
+/// preview, tests and the autopilot (`src/lib.rs`).
+pub fn add_flagged_portables(
+    flags: Res<FeatureFlags>,
+    mut startup_scenes: ResMut<StartupScenes>,
+    mut done: Local<bool>,
+) {
+    if *done || flags.source() == FlagsSource::Pending {
+        return;
+    }
+    *done = true;
+    for source in flagged_portables(&flags) {
+        if startup_scenes
+            .scenes
+            .iter()
+            .any(|scene| scene.source == source)
+        {
+            continue;
+        }
+        info!("adding the flagged global portable {source}");
+        startup_scenes.scenes.push(StartupScene {
+            source,
+            super_user: false,
+            preview: false,
+            hot_reload: None,
+            hash: None,
+            failed: false,
+            flagged: true,
+        });
+    }
+}
+
 pub fn process_startup_scenes(
     mut startup_scenes: ResMut<StartupScenes>,
     mut tasks: Local<Vec<(usize, Task<Result<(String, PortableSource), String>>)>>,
-    mut done: Local<bool>,
+    // how many of the scenes have been asked for: scenes added later (the flagged global
+    // portables) are asked for once the earlier ones answer
+    mut started: Local<usize>,
     mut portables: ResMut<PortableScenes>,
     ipfas: IpfsAssetServer,
     mut channel: Local<
@@ -2699,7 +3010,7 @@ pub fn process_startup_scenes(
 ) {
     if let Some(command) = channel.as_mut().and_then(|(_, rx)| rx.try_recv().ok()) {
         writer.write(command);
-        *done = false;
+        *started = 0;
         for scene in &mut startup_scenes.scenes {
             scene.hash = None;
             scene.failed = false;
@@ -2707,12 +3018,12 @@ pub fn process_startup_scenes(
         return;
     }
 
-    if *done || startup_scenes.scenes.is_empty() {
+    if *started >= startup_scenes.scenes.len() && tasks.is_empty() {
         return;
     }
 
     if tasks.is_empty() {
-        for (ix, scene) in startup_scenes.scenes.iter().enumerate() {
+        for (ix, scene) in startup_scenes.scenes.iter().enumerate().skip(*started) {
             tasks.push((
                 ix,
                 IoTaskPool::get().spawn_compat(lookup_ens(
@@ -2723,6 +3034,7 @@ pub fn process_startup_scenes(
                 )),
             ));
         }
+        *started = startup_scenes.scenes.len();
     }
 
     tasks.retain_mut(|(ix, t)| match t.complete() {
@@ -2758,10 +3070,6 @@ pub fn process_startup_scenes(
         }
         None => true,
     });
-
-    if tasks.is_empty() {
-        *done = true;
-    }
 }
 
 #[cfg(test)]
@@ -3187,6 +3495,59 @@ mod scene_message_tests {
 mod portable_urn_tests {
     use super::resolve_portable_urn;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_local_realm_carries_its_name_to_the_portable() {
+        let export = std::env::temp_dir().join(format!(
+            "dcl-local-realm-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let lookup = |realm: &str, configurations: serde_json::Value| {
+            let dir = export.join(realm);
+            std::fs::create_dir_all(&dir).unwrap();
+            let about = serde_json::json!({ "configurations": configurations });
+            std::fs::write(dir.join("about"), about.to_string()).unwrap();
+            let ipfs = ipfs::IpfsIo::new(
+                false,
+                Box::new(bevy::asset::io::memory::MemoryAssetReader {
+                    root: Default::default(),
+                }),
+                None,
+                Default::default(),
+                1,
+                tokio::sync::mpsc::unbounded_channel().0,
+            );
+            super::lookup_local_realm(None, dir.to_str().unwrap(), true, &ipfs).unwrap()
+        };
+        let scenes = ["urn:decentraland:entity:bafkreiexample?=&baseUrl=../"];
+
+        let (hash, named) = lookup(
+            "BevyExplorerUI",
+            serde_json::json!({ "scenesUrn": scenes, "realmName": "BevyExplorerUI" }),
+        );
+        assert_eq!(hash, "bafkreiexample");
+        assert_eq!(named.realm_name.as_deref(), Some("BevyExplorerUI"));
+        assert!(named.super_user);
+
+        let (_, unnamed) = lookup("unnamed", serde_json::json!({ "scenesUrn": scenes }));
+        assert_eq!(unnamed.realm_name, None);
+
+        let (_, escaped) = lookup(
+            "export 100%41 #2/Realm",
+            serde_json::json!({ "scenesUrn": scenes }),
+        );
+        let base_url = escaped.pid.split_once("baseUrl=").unwrap().1;
+        // canonicalized on both sides: windows canonical paths carry a verbatim prefix the url drops
+        let read_back = url::Url::parse(base_url).unwrap().to_file_path().unwrap();
+        assert_eq!(
+            read_back.canonicalize().unwrap(),
+            export.join("export 100%41 #2").canonicalize().unwrap()
+        );
+
+        std::fs::remove_dir_all(&export).unwrap();
+    }
+
     #[test]
     fn relative_content_urls_follow_the_served_realm_at_any_gateway_path() {
         for realm in [
@@ -3237,76 +3598,118 @@ mod portable_urn_tests {
     }
 }
 
-#[cfg(test)]
-mod readfile_url_guard_tests {
-    use super::{filename_looks_like_url, reads_local_realm_origin};
-    use common::structs::CurrentRealm;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod read_file_tests {
+    use super::*;
+    use crate::scene_storage::tests::{http_reply, listener};
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use ipfs::{ContentMap, EndpointConfig, IpfsResource};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
-    #[test]
-    fn a_local_realms_own_origin_is_not_readable_by_url() {
-        let mut realm = CurrentRealm {
-            about_url: "https://play.example/bevy-web/preview/my-scene/about".to_owned(),
-            ..Default::default()
-        };
-        realm.config.local_scene_parcels = Some(vec!["0,0".to_owned()]);
-        for own in [
-            "https://play.example/bevy-web/preview/my-scene/content/contents/b64-x",
-            "https://play.example/bevy-web/preview/other/scene.json",
-            " https://play.example/bevy-web/editor-scene/bafkrei/about",
-            // content paths the loader turns into these urls
-            "/https://play.example/bevy-web/preview/my-scene/scene.json",
-            "\\https://play.example/bevy-web/preview/my-scene/scene.json",
-        ] {
-            assert!(reads_local_realm_origin(own, &realm), "{own}");
-        }
-        for other in ["https://api.example/data.json", "models/scene.glb"] {
-            assert!(!reads_local_realm_origin(other, &realm), "{other}");
-        }
-        realm.config.local_scene_parcels = None;
-        assert!(!reads_local_realm_origin(
-            "https://play.example/x.json",
-            &realm
-        ));
+    /// An app that answers readFile for `scene`, whose content on `server` is `file`.
+    fn app(server: &str, scene: &str, file: &str) -> App {
+        let ipfs = IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        ipfs.set_realm_about(ServerAbout {
+            content: Some(EndpointConfig {
+                healthy: true,
+                public_url: server.to_owned(),
+            }),
+            ..default()
+        });
+        ipfs.add_collection(
+            scene.to_owned(),
+            ContentMap::new_single(file.to_owned(), "config".to_owned()),
+            None,
+            None,
+        );
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(IpfsResource {
+                inner: Arc::new(ipfs),
+            })
+            .add_event::<RpcCallEvent>()
+            .add_systems(Update, handle_read_file);
+        app
     }
 
+    fn read_file(app: &mut App, scene: &str, filename: &str) -> Result<ReadFileResponse, String> {
+        let (response, mut answer) = RpcResultSender::channel();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Scene {
+                entity: Entity::PLACEHOLDER,
+                hash: scene.into(),
+            },
+            call: RpcCall::ReadFile {
+                filename: filename.to_owned(),
+                response,
+            },
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.update();
+            if let Ok(answer) = answer.try_recv() {
+                return answer;
+            }
+            assert!(Instant::now() < deadline, "{filename}: no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // the refused addresses are on the server the scene's own file then comes from, so a request
+    // for one would show in what the server was asked
     #[test]
-    fn absolute_urls_of_any_scheme_are_url_shaped() {
-        for s in [
-            "http://169.254.169.254/latest/meta-data/",
-            "https://evil.example/x",
-            "ws://127.0.0.1:9000",
-            "file:///etc/passwd",
-            "ipfs+http://host/x",
+    fn a_scene_reads_its_own_file_and_requests_nothing_else() {
+        let (server, asked) = listener(http_reply("200 OK", "", "served"));
+        let mut app = app(&server, "scene", "data/config.json");
+        for name in [
+            format!("{server}/private"),
+            format!("/{server}/private"),
+            format!(" {server}/private"),
+            "data/missing.json".to_owned(),
         ] {
             assert!(
-                filename_looks_like_url(s),
-                "{s} must be refused on a server"
+                read_file(&mut app, "scene", &name).is_err(),
+                "{name} was read"
             );
         }
-    }
-
-    #[test]
-    fn the_shapes_a_substring_scan_missed_are_caught() {
-        assert!(filename_looks_like_url(" http://169.254.169.254"));
-        assert!(filename_looks_like_url("http:169.254.169.254"));
-        assert!(filename_looks_like_url("\thttps://evil.example\n"));
-    }
-
-    #[test]
-    fn ordinary_scene_content_paths_are_not_url_shaped() {
-        for s in [
-            "models/scene.glb",
-            "a/b://c",
-            "://nohost",
-            "plain.txt",
-            "./nested/thing.json",
-            "",
+        assert!(asked.lock().unwrap().is_empty());
+        // the asset path drops an empty or `.` segment before the file name, and a trailing `/`
+        for name in [
+            "data/Config.json",
+            "data//Config.json",
+            "data/./Config.json",
+            "data/Config.json/",
         ] {
-            assert!(
-                !filename_looks_like_url(s),
-                "{s} is scene content and must still be readable"
-            );
+            let file = read_file(&mut app, "scene", name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(file.content, b"served", "{name}");
+            assert_eq!(file.hash, "config", "{name}");
         }
+        for request in asked.lock().unwrap().iter() {
+            assert_eq!(request.line, "GET /contents/config HTTP/1.1");
+        }
+    }
+
+    // the content server names the scene: here the id's tail and a mapped file name join into an
+    // address
+    #[test]
+    fn a_scene_id_cannot_turn_a_mapped_file_into_a_request() {
+        let (server, asked) = listener(http_reply("200 OK", "", "served"));
+        let file = format!("{}/private", server.strip_prefix("http://").unwrap());
+        let mut app = app(&server, "scene/http:", &file);
+        assert!(read_file(&mut app, "scene/http:", &file).is_err());
+        assert!(asked.lock().unwrap().is_empty());
     }
 }
 
@@ -3372,6 +3775,49 @@ mod signed_fetch_identity_tests {
 #[cfg(test)]
 mod signed_fetch_body_tests {
     use super::*;
+
+    #[test]
+    fn a_servers_signed_fetch_to_a_hardcoded_storage_host_is_sent_not_signed() {
+        let storage = "https://storage.decentraland.org/values/k";
+        let request = |uri: &str, takes_performed: bool| {
+            RpcCall::SignRequest(common::rpc::SignRequest {
+                method: "GET".into(),
+                uri: uri.into(),
+                body_hash: None,
+                body: None,
+                content_type: None,
+                takes_performed,
+                response: RpcResultSender::channel().0,
+            })
+        };
+        let signed_fetch = |uri: &str| request(uri, true);
+        let get_headers = |uri: &str| request(uri, false);
+        assert!(signature_request(&signed_fetch(storage), true).is_none());
+        // a client's, and any other host's, are signed as before
+        assert!(signature_request(&signed_fetch(storage), false).is_some());
+        assert!(signature_request(&signed_fetch("https://api.example/values/k"), true).is_some());
+        // getHeaders is signed, never sent
+        assert!(signature_request(&get_headers(storage), true).is_some());
+        assert!(scene_storage::storage_request(&get_headers(storage), true).is_none());
+        // every request is taken by exactly one of the signing and the sending systems
+        for uri in [
+            storage,
+            "https://STORAGE.decentraland.zone/env",
+            "https://storage.decentraland.org:8443/values/k",
+            "https://api.example/values/k",
+        ] {
+            for server in [true, false] {
+                for takes_performed in [true, false] {
+                    let call = request(uri, takes_performed);
+                    let signed = signature_request(&call, server).is_some();
+                    let sent = scene_storage::storage_request(&call, server).is_some();
+                    assert!(signed != sent, "{uri} server={server} {takes_performed}");
+                    // only a signed fetch is ever sent
+                    assert!(takes_performed || signed, "{uri} server={server}");
+                }
+            }
+        }
+    }
     #[test]
     fn malformed_scene_body_hash_is_rejected() {
         for hash in [
@@ -3404,25 +3850,6 @@ mod signed_fetch_body_tests {
         }
     }
 
-    #[test]
-    fn delegation_claims_are_preserved_when_body_is_bound() {
-        let original = r#"{"signer":"dcl:authoritative-server","sceneId":"Mixed","parcel":"1,2"}"#;
-        let digest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
-        let (_, hash_payload) =
-            validate_signed_fetch("https://storage.decentraland.org", Some(digest), false).unwrap();
-        assert_eq!(
-            delegated_signed_fetch_meta(original.to_owned(), None).unwrap(),
-            original
-        );
-        let meta: serde_json::Value = serde_json::from_str(
-            &delegated_signed_fetch_meta(original.to_owned(), hash_payload).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(meta["sceneId"], "Mixed");
-        assert_eq!(meta["signer"], "dcl:authoritative-server");
-        assert_eq!(meta["parcel"], "1,2");
-        assert_eq!(meta["hashPayload"], digest);
-    }
     #[test]
     fn normalizes_fetch_url_before_signing() {
         let (uri, _) = validate_signed_fetch(
@@ -3472,5 +3899,694 @@ mod signed_fetch_body_tests {
         assert_eq!(signed_fetch_tld("decentraland.zone"), "zone");
         assert_eq!(signed_fetch_tld("decentraland.today"), "today");
         assert_eq!(signed_fetch_tld("custom.example"), "org");
+    }
+}
+
+#[cfg(test)]
+mod player_move_tests {
+    use std::{f32::consts::FRAC_PI_2, time::Duration};
+
+    use bevy::platform::collections::HashSet;
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
+    use common::structs::{AppConfig, PermissionUsed, PermissionValue, PrimaryPlayerRes};
+    use common::structs::{StartupScene, StartupScenes};
+    use dcl_component::transform_and_parent::DclTranslation;
+    use dcl_types::SceneId;
+    use scene_runner::{
+        initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
+        permissions::PermissionManager,
+    };
+    use user_input::avatar_movement::FromConfig;
+
+    use super::*;
+
+    mod timed;
+
+    /// The length of a frame, in seconds.
+    const FRAME: f32 = 0.02;
+
+    /// The move, its steps and the camera turn it asks for, in the plugin's order, with a player
+    /// at the origin and its camera. Frames last [`FRAME`]; the first has no elapsed time.
+    fn app() -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                FRAME,
+            )))
+            .add_event::<RpcCallEvent>()
+            .add_event::<PlayerTeleported>()
+            .add_event::<PermissionUsed>()
+            .init_resource::<AppConfig>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PermissionManager>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<EngineMovementControl>()
+            .init_resource::<AvatarMovementInfo>()
+            .add_systems(
+                Update,
+                (
+                    handle_player_move_requests,
+                    update_player_move.after(handle_player_move_requests),
+                    move_camera.after(handle_player_move_requests),
+                ),
+            );
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                Transform::default(),
+                GlobalTransform::default(),
+                AvatarDynamicState::default(),
+                ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
+            ))
+            .id();
+        app.insert_resource(PrimaryPlayerRes(player));
+        let camera = app.world_mut().spawn(PrimaryCamera::default()).id();
+        (app, player, camera)
+    }
+
+    /// A camera turn from a scene the player is not in.
+    fn turn_from_elsewhere(app: &mut App) {
+        let elsewhere = app.world_mut().spawn_empty().id();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Scene {
+                entity: elsewhere,
+                hash: "elsewhere".into(),
+            },
+            call: RpcCall::MoveCamera {
+                facing: Quat::from_rotation_y(1.0),
+            },
+        });
+    }
+
+    fn walk(ignore_input_modifiers: bool) -> RpcCall {
+        let (response, _) = RpcResultSender::<bool>::channel();
+        RpcCall::WalkPlayer {
+            to: Vec3::new(8.0, 0.0, -8.0),
+            stop_threshold: 0.5,
+            timeout: None,
+            ignore_input_modifiers,
+            response,
+        }
+    }
+
+    #[test]
+    fn only_an_engine_walk_ignores_the_input_modifier() {
+        assert!(walk_ignores_input_modifiers(&RpcOrigin::Engine, true));
+        assert!(!walk_ignores_input_modifiers(&RpcOrigin::Engine, false));
+        let scene = RpcOrigin::Scene {
+            entity: Entity::PLACEHOLDER,
+            hash: "scene".into(),
+        };
+        assert!(!walk_ignores_input_modifiers(&scene, true));
+        assert!(!walk_ignores_input_modifiers(&scene, false));
+    }
+
+    #[test]
+    fn an_engine_walk_that_ignores_input_modifiers_says_so_each_frame_it_runs() {
+        for ignore in [true, false] {
+            let (mut app, _, _) = app();
+            app.world_mut()
+                .send_event(RpcCallEvent::engine(walk(ignore)));
+            for frame in 0..3 {
+                app.update();
+                let info = app.world().resource::<AvatarMovementInfo>();
+                assert!(info.0.walk_target.is_some(), "frame {frame}");
+                let control = app.world().resource::<EngineMovementControl>();
+                assert_eq!(control.ignore_input_modifier, ignore, "frame {frame}");
+                // the broadcast clears it; this app has none, so the test does
+                app.world_mut()
+                    .resource_mut::<EngineMovementControl>()
+                    .ignore_input_modifier = false;
+            }
+        }
+    }
+
+    #[test]
+    fn the_engine_moves_the_player_and_turns_its_camera_as_a_scene_does() {
+        let (mut app, player, camera) = app();
+        // a scene the player is not in may not turn the camera; the engine's turn still lands
+        turn_from_elsewhere(&mut app);
+        let (response, mut moved) = RpcResultSender::<bool>::channel();
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::move_player(
+                [8.0, 0.0, 8.0],
+                Some([18.0, 0.0, 8.0]),
+                Some([8.0, 0.0, 18.0]),
+                None,
+                Some(response),
+            )));
+        app.update();
+
+        assert_eq!(moved.poll_once(), Ok(Some(true)));
+        let transform = app.world().get::<Transform>(player).unwrap();
+        assert_eq!(transform.translation, Vec3::new(8.0, 0.0, -8.0));
+        // the avatar faces its own target, north
+        let facing = transform.forward().as_vec3();
+        assert!(facing.distance(Vec3::NEG_Z) < 1e-5, "{facing}");
+        // the camera looks east, level
+        let primary = app.world().get::<PrimaryCamera>(camera).unwrap();
+        assert!((primary.yaw + FRAC_PI_2).abs() < 1e-5, "{}", primary.yaw);
+        assert!(primary.pitch.abs() < 1e-5, "{}", primary.pitch);
+
+        // alone in its frame, the refused turn leaves the camera as it is
+        turn_from_elsewhere(&mut app);
+        app.update();
+        let primary = app.world().get::<PrimaryCamera>(camera).unwrap();
+        assert!((primary.yaw + FRAC_PI_2).abs() < 1e-5, "{}", primary.yaw);
+        assert!(primary.pitch.abs() < 1e-5, "{}", primary.pitch);
+    }
+
+    /// [`app`] with a system scene on parcels 0,0 to 2,0 (based on 0,0), the player standing on
+    /// 0,0's middle, and a run held to `bounds`. Returns the app, the player and the scene.
+    fn held_scene(bounds: &[IVec2]) -> (App, Entity, Entity) {
+        let (mut app, player, _camera) = app();
+        let parcels = [IVec2::ZERO, IVec2::X, IVec2::new(2, 0)];
+        let context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            "scene".to_owned(),
+            String::new(),
+            false,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            HashSet::from_iter(parcels),
+            vec![],
+            Default::default(),
+            vec![],
+            Entity::PLACEHOLDER,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        let scene = app.world_mut().spawn(context).id();
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(IVec2::splat(-1), IVec2::new(3, 1));
+        for parcel in parcels {
+            pointers.insert(
+                parcel,
+                PointerResult::Exists {
+                    hash: "scene".to_owned(),
+                    urn: None,
+                },
+            );
+        }
+        app.insert_resource(pointers);
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("scene".to_owned(), scene);
+        // a system scene's moves need no permission
+        app.insert_resource(StartupScenes {
+            scenes: vec![StartupScene {
+                source: String::new(),
+                super_user: true,
+                preview: false,
+                hot_reload: None,
+                hash: Some("scene".to_owned()),
+                failed: false,
+                flagged: false,
+            }],
+        });
+        app.insert_resource(PlayerBounds::new(bounds.to_vec()));
+        let middle = Vec3::new(8.0, 0.0, -8.0);
+        *app.world_mut().get_mut::<Transform>(player).unwrap() =
+            Transform::from_translation(middle);
+        *app.world_mut().get_mut::<GlobalTransform>(player).unwrap() =
+            GlobalTransform::from_translation(middle);
+        app.update();
+        (app, player, scene)
+    }
+
+    /// The scene's request, in its own coordinates, and the frame that handles it.
+    fn scene_request(app: &mut App, scene: Entity, call: RpcCall) {
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Scene {
+                entity: scene,
+                hash: "scene".into(),
+            },
+            call,
+        });
+        app.update();
+    }
+
+    fn scene_move(
+        app: &mut App,
+        scene: Entity,
+        to: [f32; 3],
+        duration: Option<f32>,
+    ) -> Option<bool> {
+        let (response, mut answer) = RpcResultSender::<bool>::channel();
+        scene_request(
+            app,
+            scene,
+            RpcCall::move_player(to, None, None, duration, Some(response)),
+        );
+        answer.poll_once().unwrap()
+    }
+
+    fn scene_walk(app: &mut App, scene: Entity, to: [f32; 3]) -> Option<bool> {
+        let (response, mut answer) = RpcResultSender::<bool>::channel();
+        scene_request(
+            app,
+            scene,
+            RpcCall::WalkPlayer {
+                to: DclTranslation(to).to_bevy_translation(),
+                stop_threshold: 1.0,
+                timeout: None,
+                ignore_input_modifiers: false,
+                response,
+            },
+        );
+        answer.poll_once().unwrap()
+    }
+
+    #[test]
+    fn a_scene_larger_than_the_bounds_cannot_move_the_player_off_them() {
+        // held to 0,0 and 2,0: the scene's 1,0 lies between them
+        let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        let start = Vec3::new(8.0, 0.0, -8.0);
+        let position = |app: &App| app.world().get::<Transform>(player).unwrap().translation;
+
+        // onto 1,0, at once or over time
+        assert_eq!(
+            scene_move(&mut app, scene, [24.0, 0.0, 8.0], None),
+            Some(false)
+        );
+        assert_eq!(
+            scene_move(&mut app, scene, [24.0, 0.0, 8.0], Some(1.0)),
+            Some(false)
+        );
+        // just past 0,0's south edge, at once or walking: off the set, whatever the scene covers
+        assert_eq!(
+            scene_move(&mut app, scene, [8.0, 0.0, -0.2], None),
+            Some(false)
+        );
+        assert_eq!(scene_walk(&mut app, scene, [8.0, 0.0, -0.2]), Some(false));
+        // walking to 1,0
+        assert_eq!(scene_walk(&mut app, scene, [24.0, 0.0, 8.0]), Some(false));
+        assert_eq!(position(&app), start);
+        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+
+        // right by the south edge, on 0,0: the walls stand outside it, so a move there goes
+        assert_eq!(
+            scene_move(&mut app, scene, [8.0, 0.0, 0.2], None),
+            Some(true)
+        );
+        *app.world_mut().get_mut::<Transform>(player).unwrap() = Transform::from_translation(start);
+        *app.world_mut().get_mut::<GlobalTransform>(player).unwrap() =
+            GlobalTransform::from_translation(start);
+
+        // walking within 0,0 heads off, and a move at once to 2,0 lands there
+        assert_eq!(scene_walk(&mut app, scene, [4.0, 0.0, 4.0]), None);
+        assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+        assert_eq!(
+            scene_move(&mut app, scene, [40.0, 0.0, 8.0], None),
+            Some(true)
+        );
+        assert_eq!(position(&app), Vec3::new(40.0, 0.0, -8.0));
+    }
+
+    #[test]
+    fn a_bounded_timed_move_writes_only_held_positions_at_every_tick() {
+        // only parcel 3,0 held, a move along its west edge: the weighted f32 lerp puts x at 47.999996
+        // at 2/60, on 2,0; the bounded step keeps the unchanged x exact, and holds every tick
+        let bounds = PlayerBounds::new(vec![IVec2::new(3, 0)]);
+        let (from, target) = (Vec3::new(48.0, 0.0, -4.0), Vec3::new(48.0, 0.0, -12.0));
+        assert!(!bounds.holds_point(from.lerp(target, 2.0 / 60.0)));
+        for k in 0..=60 {
+            let at = bounded_step(&bounds, from, target, k as f32 / 60.0).expect("held");
+            assert_eq!(at.x, 48.0, "{k}/60");
+            assert!(bounds.holds_point(at), "{k}/60: {at}");
+        }
+        assert_eq!(bounded_step(&bounds, from, target, 1.0), Some(target));
+        // a position off the set is not written: the player waits on the last held one
+        let off = Vec3::new(40.0, 0.0, -8.0);
+        assert_eq!(bounded_step(&bounds, from, off, 1.0), None);
+    }
+
+    /// An engine-origin (console) timed move of one second to `to` in world space, run to its answer.
+    fn engine_timed_move(app: &mut App, to: Vec3) -> Option<bool> {
+        let (response, mut answer) = RpcResultSender::<bool>::channel();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Engine,
+            call: RpcCall::MovePlayer {
+                to,
+                looking_at: None,
+                camera_rotation: None,
+                duration: Some(1.0),
+                response: Some(response),
+            },
+        });
+        for _ in 0..(2.0 / FRAME) as usize {
+            app.update();
+            if let Some(result) = answer.poll_once().unwrap() {
+                return Some(result);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_bounded_engine_timed_move_answers_as_the_player_ends() {
+        // only 0,0 held: a console move off it is refused before it starts, the player unmoved
+        let (mut app, player, _scene) = held_scene(&[IVec2::ZERO]);
+        let position = |app: &App| app.world().get::<Transform>(player).unwrap().translation;
+        assert_eq!(
+            engine_timed_move(&mut app, Vec3::new(24.0, 0.0, -8.0)),
+            Some(false)
+        );
+        assert_eq!(position(&app), Vec3::new(8.0, 0.0, -8.0));
+        // one to its west edge arrives, and says so
+        let edge = Vec3::new(0.0, 0.0, -8.0);
+        assert_eq!(engine_timed_move(&mut app, edge), Some(true));
+        assert_eq!(position(&app), edge);
+    }
+
+    #[test]
+    fn a_bounded_timed_move_whose_target_cant_be_written_fails_where_the_player_stands() {
+        // a move already under way toward a target off the set (as one started before the bounds
+        // could judge it): it stops on the last held position and answers false
+        let (mut app, player, _scene) = held_scene(&[IVec2::ZERO]);
+        let (response, mut answer) = RpcResultSender::<bool>::channel();
+        let from = Vec3::new(8.0, 0.0, -8.0);
+        app.world_mut().entity_mut(player).insert(ActivePlayerMove {
+            target: Vec3::new(24.0, 0.0, -8.0),
+            elapsed: 0.0,
+            response,
+            kind: PlayerMoveKind::Interpolate {
+                from,
+                duration: 1.0,
+                velocity: Vec3::new(16.0, 0.0, 0.0),
+                arrival_rotation: None,
+            },
+        });
+        let mut result = None;
+        for _ in 0..(2.0 / FRAME) as usize {
+            app.update();
+            if let Some(r) = answer.poll_once().unwrap() {
+                result = Some(r);
+                break;
+            }
+        }
+        assert_eq!(result, Some(false));
+        let at = app.world().get::<Transform>(player).unwrap().translation;
+        assert!(PlayerBounds::new(vec![IVec2::ZERO]).holds_point(at), "{at}");
+        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+    }
+
+    #[test]
+    fn a_bounded_move_or_walk_needs_only_its_target_parcel() {
+        // held to 0,0 and 2,0, walled apart. A timed move to 2,0 goes: while it runs it writes only
+        // held positions (`bounded_step`), so it ends on the set as a teleport to a held parcel does
+        let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        assert_ne!(
+            scene_move(&mut app, scene, [40.0, 0.0, 8.0], Some(1.0)),
+            Some(false)
+        );
+        assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+        // a timed move to 1,0, off the set, is refused
+        let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        assert_eq!(
+            scene_move(&mut app, scene, [24.0, 0.0, 8.0], Some(1.0)),
+            Some(false)
+        );
+        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+        // a walk to 2,0 heads off and stalls at the wall, as any walk into a wall does
+        let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        assert_eq!(scene_walk(&mut app, scene, [40.0, 0.0, 8.0]), None);
+        assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+    }
+
+    #[test]
+    fn a_bounded_move_outside_the_walls_height_is_refused() {
+        // over the set, but high enough that a falling body would clear the walls and steer off it
+        for duration in [None, Some(1.0)] {
+            let (mut app, player, scene) = held_scene(&[IVec2::ZERO]);
+            assert_eq!(
+                scene_move(&mut app, scene, [8.0, 20_000.0, 8.0], duration),
+                Some(false),
+                "{duration:?}"
+            );
+            assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+            // high, and still under the walls' top: allowed
+            assert_ne!(
+                scene_move(
+                    &mut app,
+                    scene,
+                    [8.0, PlayerBounds::MOVE_CEILING, 8.0],
+                    duration
+                ),
+                Some(false),
+                "{duration:?}"
+            );
+            // a scene's height under the ground, or none at all, is the ground: still over the set
+            let (mut app, _player, scene) = held_scene(&[IVec2::ZERO]);
+            assert_ne!(
+                scene_move(&mut app, scene, [8.0, f32::NEG_INFINITY, 8.0], duration),
+                Some(false),
+                "{duration:?}"
+            );
+        }
+        // whoever asks, a move is held to the walls' height: none under their bottom, above the
+        // ceiling, or to a height that is not a number, on any kind of move
+        let bounds = PlayerBounds::new(vec![IVec2::ZERO]);
+        let at = Vec3::new(8.0, 0.0, -8.0);
+        for y in [
+            f32::NEG_INFINITY,
+            PlayerBounds::WALL_BOTTOM - 0.01,
+            PlayerBounds::MOVE_CEILING + 0.01,
+            f32::INFINITY,
+            f32::NAN,
+        ] {
+            assert!(!bounds_allow(&bounds, at.with_y(y)), "{y}");
+        }
+        for y in [PlayerBounds::WALL_BOTTOM, 0.0, PlayerBounds::MOVE_CEILING] {
+            assert!(bounds_allow(&bounds, at.with_y(y)), "{y}");
+        }
+    }
+
+    #[test]
+    fn a_move_off_the_bounds_is_refused_before_the_player_is_asked_to_allow_it() {
+        let (mut app, _player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        // a scene, not a system one, whose moves the player is asked about
+        app.insert_resource(StartupScenes { scenes: vec![] });
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .default_permissions
+            .insert(PermissionType::MovePlayer, PermissionValue::Ask);
+        let asked = |app: &App| app.world().resource::<PermissionManager>().pending.len();
+
+        // onto 1,0: refused at once, and nothing is asked
+        assert_eq!(
+            scene_move(&mut app, scene, [24.0, 0.0, 8.0], None),
+            Some(false)
+        );
+        assert_eq!(scene_walk(&mut app, scene, [24.0, 0.0, 8.0]), Some(false));
+        assert_eq!(asked(&app), 0);
+
+        // within 0,0: the player is asked
+        assert_eq!(scene_move(&mut app, scene, [4.0, 0.0, 4.0], None), None);
+        assert_eq!(asked(&app), 1);
+    }
+
+    #[test]
+    fn a_move_while_a_reload_holds_the_player_is_where_they_land() {
+        let (mut app, player, _) = app();
+        app.world_mut().entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(Vec3::new(3.0, 5.0, -3.0)),
+        });
+
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::move_player(
+                [8.0, 0.0, 8.0],
+                None,
+                None,
+                None,
+                None,
+            )));
+        app.update();
+
+        let moved_to = app.world().get::<Transform>(player).unwrap().translation;
+        let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
+        assert_eq!(landing, &Landing::Stay(moved_to));
+    }
+
+    #[test]
+    fn a_timed_move_while_a_reload_holds_the_player_takes_them_there_at_once() {
+        let (mut app, player, _) = app();
+        app.world_mut().entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(Vec3::new(3.0, 5.0, -3.0)),
+        });
+        let (response, mut moved) = RpcResultSender::<bool>::channel();
+
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::move_player(
+                [8.0, 0.0, 8.0],
+                None,
+                None,
+                Some(2.0),
+                Some(response),
+            )));
+        app.update();
+
+        let target = Vec3::new(8.0, 0.0, -8.0);
+        assert_eq!(moved.poll_once(), Ok(Some(true)));
+        assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            target
+        );
+        let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
+        assert_eq!(landing, &Landing::Stay(target));
+        assert!(!app
+            .world()
+            .resource::<EngineMovementControl>()
+            .suppress_avatar_physics
+            .contains("player_move"));
+    }
+
+    #[test]
+    fn a_walk_while_a_reload_holds_the_player_is_refused() {
+        let (mut app, player, _) = app();
+        let held = Vec3::new(3.0, 5.0, -3.0);
+        app.world_mut().entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(held),
+        });
+        let (response, mut walked) = RpcResultSender::<bool>::channel();
+
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::WalkPlayer {
+                to: Vec3::new(8.0, 0.0, -8.0),
+                stop_threshold: 0.5,
+                timeout: None,
+                ignore_input_modifiers: false,
+                response,
+            }));
+        app.update();
+
+        assert_eq!(walked.poll_once(), Ok(Some(false)));
+        assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
+        let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
+        assert_eq!(landing, &Landing::Stay(held));
+    }
+
+    /// A reload starts holding the player where they stand, as `hold_in_place` does.
+    fn hold(app: &mut App, player: Entity) -> Vec3 {
+        let stood = app.world().get::<Transform>(player).unwrap().translation;
+        app.world_mut().entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(stood),
+        });
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .suppress_avatar_physics
+            .insert(EngineMovementControl::RELOAD_HOLD);
+        stood
+    }
+
+    #[test]
+    fn a_timed_move_under_way_when_a_reload_holds_the_player_stops_where_they_stood() {
+        let (mut app, player, _) = app();
+        let (response, mut moved) = RpcResultSender::<bool>::channel();
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::move_player(
+                [8.0, 0.0, 8.0],
+                None,
+                None,
+                Some(2.0),
+                Some(response),
+            )));
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let stood = hold(&mut app, player);
+        assert_ne!(stood, Vec3::ZERO);
+        app.update();
+        app.update();
+
+        assert_eq!(moved.poll_once(), Ok(Some(false)));
+        assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            stood
+        );
+        let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
+        assert_eq!(landing, &Landing::Stay(stood));
+        let suppressed = &app
+            .world()
+            .resource::<EngineMovementControl>()
+            .suppress_avatar_physics;
+        assert!(!suppressed.contains("player_move"));
+        assert!(suppressed.contains(EngineMovementControl::RELOAD_HOLD));
+    }
+
+    #[test]
+    fn a_walk_under_way_when_a_reload_holds_the_player_is_refused() {
+        let (mut app, player, _) = app();
+        let (response, mut walked) = RpcResultSender::<bool>::channel();
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::WalkPlayer {
+                to: Vec3::new(8.0, 0.0, -8.0),
+                stop_threshold: 0.5,
+                timeout: None,
+                ignore_input_modifiers: false,
+                response,
+            }));
+        app.update();
+        assert!(app
+            .world()
+            .resource::<AvatarMovementInfo>()
+            .0
+            .walk_target
+            .is_some());
+
+        hold(&mut app, player);
+        app.update();
+
+        assert_eq!(walked.poll_once(), Ok(Some(false)));
+        assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
+        assert!(app
+            .world()
+            .resource::<AvatarMovementInfo>()
+            .0
+            .walk_target
+            .is_none());
+    }
+}
+
+#[cfg(test)]
+mod flagged_portables_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_world_names_of_the_first_row() {
+        assert_eq!(portable_names("globalpx.dcl.eth"), ["globalpx.dcl.eth"]);
+        assert_eq!(
+            portable_names(" GlobalPX.dcl.eth , other.eth\nnext-row.dcl.eth"),
+            ["globalpx.dcl.eth", "other.eth"]
+        );
+    }
+
+    #[test]
+    fn drops_urls_and_empty_cells() {
+        assert!(portable_names("https://example.com/world.dcl.eth,,  ,x..eth,plain").is_empty());
+    }
+
+    #[test]
+    fn lists_nothing_while_the_flag_is_off() {
+        let mut app = App::new();
+        app.insert_resource(common::structs::AppConfig::default())
+            .add_plugins(common::feature_flags::FeatureFlagsPlugin {
+                overrides: Some("-*".to_owned()),
+            });
+        app.update();
+        let flags = app.world().resource::<FeatureFlags>();
+        assert_ne!(flags.source(), FlagsSource::Pending);
+        assert!(flagged_portables(flags).is_empty());
     }
 }

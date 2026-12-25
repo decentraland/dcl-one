@@ -15,9 +15,9 @@ import bannerGlowWide from '../assets/names/banner-glow-wide.svg'
 import bannerGlowThin from '../assets/names/banner-glow-thin.svg'
 import bannerGlowTop from '../assets/names/banner-glow-top.svg'
 import bannerArt from '@hud/assets/backpack/outfits-name-banner.webp'
-import { pressedWith, type PressedWith } from './pressedWith'
+import externalIcon from '../assets/external.svg'
 import styles from './ShopNames.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, MaskIcon, pressedWith, type PressedWith } from '@dcl/one-ui'
 
 /** What a World is, which the banner's "World" opens in the browser. */
 const WORLDS_DOCS_URL = 'https://docs.decentraland.org/creator/worlds/about/'
@@ -43,8 +43,6 @@ export interface ShopNamesProps {
   clean: (raw: string) => string
   /** The most the field holds: one past the limit, so typing past it shows it. */
   maxLength: number
-  /** The field's focus, for the nametag's caret. */
-  onFocusChange?: (focused: boolean) => void
   /** The fewest letters a NAME has. */
   minLength: number
   /** The limit the counter counts to. */
@@ -58,6 +56,8 @@ export interface ShopNamesProps {
   /** A taken NAME's offer to its owner, on the Marketplace. Absent while its rollout is off: no MAKE OFFER. */
   onMakeOffer?: () => void
   onRetry: () => void
+  /** In the lobby's modal, narrower and shorter than the page: the frames fit the content's width and the column scrolls. */
+  fit?: boolean
 }
 
 export function ShopNames(props: ShopNamesProps): React.JSX.Element {
@@ -65,7 +65,7 @@ export function ShopNames(props: ShopNamesProps): React.JSX.Element {
   const offersResale = resale != null
   const tab: ShopNamesTab = offersResale ? props.tab : 'unique'
   return (
-    <div className={styles.names}>
+    <div className={props.fit ? `${styles.names} ${styles.fit}` : styles.names}>
       <div className={styles.chips} role="group" aria-label="NAMEs">
         <Chip variant="dark" label="Unique name" icon={<MaskIcon src={uniqueIcon} size={26} />} selected={tab === 'unique'} onClick={() => onTab('unique')} />
         {offersResale ? (
@@ -84,7 +84,7 @@ export function ShopNames(props: ShopNamesProps): React.JSX.Element {
   )
 }
 
-function UniqueName({ value, onChange, clean, maxLength, onFocusChange, minLength, limit, suffix, status, price, onClaim, onMakeOffer, onRetry }: ShopNamesProps): React.JSX.Element {
+function UniqueName({ value, onChange, clean, maxLength, minLength, limit, suffix, status, price, onClaim, onMakeOffer, onRetry }: ShopNamesProps): React.JSX.Element {
   const invalid = status === 'tooLong' || status === 'taken' || status === 'banned'
   // An edit is cleaned on each side of the caret and capped where it was made, as a maxLength field caps it:
   // a paste loses its punctuation, not its letters, and typing into a full field takes nothing and leaves
@@ -126,8 +126,6 @@ function UniqueName({ value, onChange, clean, maxLength, onFocusChange, minLengt
                 aria-invalid={invalid || undefined}
                 aria-describedby="shop-names-feedback"
                 onChange={(e) => edit(e.currentTarget)}
-                onFocus={() => onFocusChange?.(true)}
-                onBlur={() => onFocusChange?.(false)}
               />
               {suffix != null && (
                 <span className={styles.suffix} aria-hidden="true">
@@ -175,7 +173,7 @@ function Feedback({
       <>
         {count}
         <img src={warningIcon} alt="" width={15} height={15} />
-        Character Limit Reached
+        Character limit reached
       </>
     ) : status === 'taken' ? (
       <>
@@ -183,21 +181,22 @@ function Feedback({
         {onMakeOffer ? (
           <span>
             {/* Broken where the design breaks it. */}
-            This NAME Is Taken. Choose Another NAME Or Make
+            This NAME is taken. Choose another NAME or make
             <br />
-            An Offer To The Owner.{' '}
-            <button type="button" className={styles.makeOffer} onClick={onMakeOffer}>
+            an offer to the owner.{' '}
+            <button type="button" className={styles.makeOffer} data-external onClick={onMakeOffer}>
               MAKE OFFER
+              <MaskIcon src={externalIcon} size={14} />
             </button>
           </span>
         ) : (
-          <span>This NAME Is Taken. Choose Another NAME.</span>
+          <span>This NAME is taken. Choose another NAME.</span>
         )}
       </>
     ) : status === 'banned' ? (
       <>
         <img src={warningIcon} alt="" width={15} height={15} />
-        This NAME Is Not Available.
+        This NAME is not available.
       </>
     ) : status === 'error' ? (
       <>

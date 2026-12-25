@@ -24,7 +24,7 @@ describe('world domain', () => {
     const h = renderSession()
     await enterAsGuest(h)
     act(() => h.session().map.teleport(5, -3))
-    expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', x: 5, y: -3 })
+    expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', x: 5, y: -3, travelId: -1 })
   })
 
   // A place picked from a listing is a Genesis City parcel. From outside Genesis the realm travels
@@ -35,7 +35,7 @@ describe('world domain', () => {
     await enterAsGuest(h)
     act(() => h.driver.emit({ kind: 'realmInfo', realm: 'main', satelliteView: GENESIS_SATELLITE_VIEW }))
     act(() => h.session().map.teleportToPlace(5, -3))
-    expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', x: 5, y: -3 })
+    expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', x: 5, y: -3, travelId: -1 })
     act(() => h.driver.emit({ kind: 'realmInfo', realm: 'boedo.dcl.eth', satelliteView: null }))
     act(() => h.session().map.teleportToPlace(5, -3))
     expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', realm: DEFAULT_REALM, x: 5, y: -3, travelId: 2 })
@@ -68,5 +68,14 @@ describe('world domain', () => {
     expect(h.session().mic.enabled).toBe(true)
     h.driver.emit({ kind: 'mic', enabled: true, available: true })
     expect(h.session().mic).toMatchObject({ enabled: true, available: true })
+  })
+
+  it('the mic stream says whether the mic key holds the mic open', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit({ kind: 'mic', enabled: true, available: true, keyHeld: true })
+    expect(h.session().mic.keyHeld).toBe(true)
+    h.driver.emit({ kind: 'mic', enabled: true, available: true })
+    expect(h.session().mic.keyHeld).toBe(false)
   })
 })

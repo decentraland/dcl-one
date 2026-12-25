@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 
 use bevy::{
     asset::{weak_handle, RenderAssetUsages},
-    pbr::{ExtendedMaterial, MaterialExtension},
+    pbr::{ExtendedMaterial, MaterialExtension, NotShadowCaster},
     platform::collections::{hash_map::Entry, HashMap},
     prelude::*,
     render::{
@@ -24,8 +24,16 @@ use common::{
 use highlight::HighlightPlugin;
 
 pub mod highlight;
+pub mod lod;
 
 pub type SceneMaterial = ExtendedMaterial<SceneBound>;
+
+// Bits 8..23 hold a fade slot or inline threshold. Bit 30 selects its coarse side.
+const LOD_FADE_SHIFT: u32 = 8;
+const LOD_FADE_MASK: u32 = 0xffff << LOD_FADE_SHIFT;
+const LOD_COARSE: u32 = 1 << 30;
+#[cfg(not(feature = "webgl2"))]
+const LOD_NOISE: Handle<ShaderStorageBuffer> = weak_handle!("44de4ab1-21d0-4a3b-8820-2484bec100d6");
 
 pub const SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG: u32 = 0x01000000;
 pub const SCENE_MATERIAL_NO_DITHERING_MESH_TAG: u32 = 0x02000000;
@@ -147,6 +155,36 @@ impl SceneMaterialExt for SceneMaterial {
     }
 }
 
+/// The scene material a glTF mesh is drawn with: a copy of the glTF's own material, bound by
+/// `bound`. Scene models and emote props both go through here, so both drop anisotropy and the
+/// occlusion texture the same way.
+pub fn gltf_scene_material(base: &StandardMaterial, bound: SceneBound) -> SceneMaterial {
+    let mut base = base.clone();
+    // materials with anisotropy were causing issues
+    // see https://github.com/decentraland/bevy-explorer/issues/424
+    base.anisotropy_strength = 0.;
+    // a glTF occlusion texture does not darken the ambient light:
+    // scene materials take it at full strength (see decisions.md)
+    base.occlusion_texture = None;
+    ExtendedMaterial {
+        base,
+        extension: bound,
+    }
+}
+
+/// Draws a glTF mesh with `material`, made by `gltf_scene_material`: an unlit one casts no
+/// shadow.
+pub fn insert_gltf_scene_material(
+    mesh: &mut EntityCommands,
+    material: Handle<SceneMaterial>,
+    materials: &Assets<SceneMaterial>,
+) {
+    if materials.get(&material).is_some_and(|mat| mat.base.unlit) {
+        mesh.try_insert(NotShadowCaster);
+    }
+    mesh.try_insert(MeshMaterial3d(material));
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct SceneBoundKey {
     inverted_scale: bool,
@@ -171,6 +209,9 @@ pub struct SceneBound {
     #[texture(102)]
     #[sampler(103)]
     pub alpha_texture: Option<Handle<Image>>,
+    #[cfg(not(feature = "webgl2"))]
+    #[storage(104, read_only, visibility(fragment))]
+    lod_noise: Handle<ShaderStorageBuffer>,
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
@@ -185,6 +226,8 @@ impl SceneBound {
             },
             cells: bounds.cells.clone(),
             alpha_texture: None,
+            #[cfg(not(feature = "webgl2"))]
+            lod_noise: LOD_NOISE,
             inverted_scale: false,
         }
     }
@@ -237,7 +280,7 @@ pub const SCENE_ALPHA_TEXTURE: u32 = 16;
 /// scenes with a larger bounding box fall back to the bounding box itself
 const MAX_SCENE_CELLS: u64 = 1 << 20;
 /// empty cell table for unbounded and full-rect scenes, which never read it
-pub const EMPTY_SCENE_CELLS: Handle<ShaderStorageBuffer> =
+const EMPTY_SCENE_CELLS: Handle<ShaderStorageBuffer> =
     weak_handle!("7f375a13-2034-4519-b4e9-c570a0fb345b");
 
 /// a scene's bounds in the form the scene-bound shaders read (see scene_bounds.wgsl). built once
@@ -533,7 +576,7 @@ impl MaterialExtension for SceneBound {
     fn specialize(
         _: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
-        _: &bevy::render::mesh::MeshVertexBufferLayoutRef,
+        layout: &bevy::render::mesh::MeshVertexBufferLayoutRef,
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         let data = key.bind_group_data;
@@ -553,6 +596,7 @@ impl MaterialExtension for SceneBound {
             ));
             fragment.shader_defs.extend(avatar_style_shader_defs());
             fragment.shader_defs.extend(reveal_shader_defs());
+            fragment.shader_defs.extend(lod::shader_defs());
             // the material has no cell table (`webgl2`), so scene_bounds.wgsl leaves it out too
             if cfg!(feature = "webgl2") {
                 fragment.shader_defs.push("NO_SCENE_CELLS".into());
@@ -560,6 +604,16 @@ impl MaterialExtension for SceneBound {
 
             if data.inverted_scale {
                 fragment.shader_defs.push("INVERTED_SCALE".into());
+            }
+
+            // a texture on the second UV set of a mesh without one reads the first, as bevy's
+            // main pass does; bevy's prepass alpha test and our normal map read would otherwise
+            // read the missing set
+            if !layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
+                fragment.shader_defs.retain(|def| {
+                    !matches!(def, ShaderDefVal::Bool(name, _)
+                        if name.starts_with("STANDARD_MATERIAL_") && name.ends_with("_UV_B"))
+                });
             }
         }
         Ok(())
@@ -582,6 +636,7 @@ impl Plugin for SceneBoundPlugin {
         app.add_plugins((
             MaterialExtPlugin::<SceneMaterial>::default(),
             HighlightPlugin,
+            lod::LodPlugin,
         ));
 
         app.init_resource::<InvertedMaterials>();
@@ -598,11 +653,32 @@ impl Plugin for SceneBoundPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        // not present when running without rendering
-        if let Some(mut buffers) = app
-            .world_mut()
-            .get_resource_mut::<Assets<ShaderStorageBuffer>>()
-        {
+        Self::init_buffers(app.world_mut());
+    }
+}
+
+impl SceneBoundPlugin {
+    /// Also used by isolated render tests that install just the material plugin.
+    pub fn init_buffers(world: &mut World) {
+        if let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderStorageBuffer>>() {
+            // Four ranks per word keep the fragment stage within WebGPU's texture budget.
+            // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
+            // https://github.com/Calinou/free-blue-noise-textures
+            #[cfg(not(feature = "webgl2"))]
+            {
+                const TILE: &[u8; 4096] = include_bytes!("lod_noise.r8");
+                let mut buffer = ShaderStorageBuffer::new(TILE, RenderAssetUsages::RENDER_WORLD);
+                // Append a threshold per active transition. One write updates
+                // all draws without rebuilding the material or its bind group.
+                buffer
+                    .data
+                    .as_mut()
+                    .unwrap()
+                    .resize(TILE.len() + lod::fades::SLOT_COUNT * 4, 0);
+                buffer.buffer_description.usage |=
+                    bevy::render::render_resource::BufferUsages::COPY_DST;
+                buffers.insert(LOD_NOISE.id(), buffer);
+            }
             // header + one (unused) cell word: a runtime-sized array binding can't be empty
             buffers.insert(
                 EMPTY_SCENE_CELLS.id(),
@@ -750,6 +826,43 @@ mod test {
         SCENE_MATERIAL_REVEAL_MESH_TAG_MASK,
     };
 
+    #[test]
+    fn scene_and_standard_materials_share_prepass_view_preparation() {
+        use bevy::{
+            app::{App, SubApp},
+            pbr::{PrepassPipeline, PrepassPipelinePlugin, PrepassViewBindGroup},
+            prelude::{Assets, Shader, StandardMaterial},
+            render::{render_resource::SpecializedMeshPipelines, Render, RenderApp},
+        };
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Shader>>();
+        app.insert_sub_app(RenderApp, SubApp::new());
+        app.add_plugins((
+            PrepassPipelinePlugin::<StandardMaterial>::default(),
+            PrepassPipelinePlugin::<crate::SceneMaterial>::default(),
+        ));
+
+        // The two material pipelines specialize independently, but only one
+        // system should prepare the shared view bindings in the render world.
+        let render = app.sub_app(RenderApp);
+        let world = render.world();
+        assert!(world.contains_resource::<PrepassViewBindGroup>());
+        assert!(world
+            .contains_resource::<SpecializedMeshPipelines<PrepassPipeline<StandardMaterial>>>());
+        assert!(world
+            .contains_resource::<SpecializedMeshPipelines<PrepassPipeline<crate::SceneMaterial>>>(
+            ));
+        let prepare_count = render
+            .get_schedule(Render)
+            .unwrap()
+            .graph()
+            .systems()
+            .filter(|(_, system, _)| system.name().contains("prepare_prepass_view_bind_group"))
+            .count();
+        assert_eq!(prepare_count, 1);
+    }
+
     /// the reveal height a shader reads back from a tag (reveal_discard in
     /// bound_material_effect.wgsl)
     fn decode(tag: u32) -> Option<f32> {
@@ -883,10 +996,7 @@ mod test {
         use bevy::{
             asset::RenderAssetUsages,
             prelude::*,
-            render::{
-                render_resource::{Extent3d, TextureDimension, TextureFormat},
-                storage::ShaderStorageBuffer,
-            },
+            render::render_resource::{Extent3d, TextureDimension, TextureFormat},
         };
         use boimp::{
             bake::ImposterBakeMaterialPlugin, ImposterBakeBundle, ImposterBakeCamera,
@@ -895,7 +1005,7 @@ mod test {
         use common::sync::MutexExt;
         use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app};
 
-        use crate::{BoundRegion, SceneBound, SceneBounds, SceneMaterial, EMPTY_SCENE_CELLS};
+        use crate::{BoundRegion, SceneBound, SceneBounds, SceneMaterial};
 
         const TILE: u32 = 64;
 
@@ -909,11 +1019,7 @@ mod test {
         app.cleanup();
 
         let world = app.world_mut();
-        // the unbounded scene's cell table, as SceneBoundPlugin inserts it
-        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-            EMPTY_SCENE_CELLS.id(),
-            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-        );
+        crate::SceneBoundPlugin::init_buffers(world);
 
         let mut images = world.resource_mut::<Assets<Image>>();
         let mut texel = |rgba: [u8; 4]| {
@@ -1270,13 +1376,12 @@ mod test {
                     CachedPipelineState, Extent3d, PipelineCache, PipelineDescriptor,
                     TextureDimension, TextureFormat,
                 },
-                storage::ShaderStorageBuffer,
                 RenderApp,
             },
         };
         use pipeline_test::{compile_pipelines, headless_app, render_target};
 
-        use crate::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
+        use crate::{SceneBound, SceneMaterial};
 
         let mut app = headless_app();
         app.add_plugins(MaterialPlugin::<SceneMaterial>::default());
@@ -1285,11 +1390,7 @@ mod test {
 
         let target = render_target(&mut app);
         let world = app.world_mut();
-        // the unbounded scene's cell table, as SceneBoundPlugin inserts it
-        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-            EMPTY_SCENE_CELLS.id(),
-            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-        );
+        crate::SceneBoundPlugin::init_buffers(world);
 
         let normal_map = world.resource_mut::<Assets<Image>>().add(Image::new_fill(
             Extent3d::default(),
@@ -1352,5 +1453,181 @@ mod test {
             compiled,
             "no bound_material.wgsl pipeline compiled with a normal map and prepass normals"
         );
+    }
+
+    /// A blended material's emission is scaled by its alpha once, by the blend, for a glTF
+    /// material and an SDK one alike: a black quad of alpha 0.1 with an emissive of 0.2 in blue
+    /// (1.0 after the shader's x5) draws 0.1 in blue over black. Needs a GPU, so `#[ignore]`d:
+    ///
+    /// ```text
+    /// cargo test -p scene_material blended_emission_takes_the_alpha_once -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn blended_emission_takes_the_alpha_once() {
+        use std::sync::{Arc, Mutex};
+
+        use bevy::{
+            asset::RenderAssetUsages,
+            core_pipeline::tonemapping::{DebandDither, Tonemapping},
+            prelude::*,
+            render::{
+                camera::RenderTarget,
+                gpu_readback::{Readback, ReadbackComplete},
+                render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+            },
+        };
+        use pipeline_test::{assert_web_binding_budget, compile_pipelines, headless_app};
+
+        use crate::{SceneBound, SceneMaterial};
+
+        let mut app = headless_app();
+        app.add_plugins(MaterialPlugin::<SceneMaterial>::default());
+        app.insert_resource(AmbientLight {
+            brightness: 0.0,
+            ..default()
+        });
+        app.finish();
+        app.cleanup();
+
+        let w = 256u32;
+        let mut target = Image::new_fill(
+            Extent3d {
+                width: w,
+                height: w,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0; 8],
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::all(),
+        );
+        target.texture_descriptor.usage |=
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
+        let world = app.world_mut();
+        let target = world.resource_mut::<Assets<Image>>().add(target);
+        crate::SceneBoundPlugin::init_buffers(world);
+
+        let quad = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Rectangle::new(0.2, 0.2));
+        // a glTF's scene material (gltf_scene_material) and an SDK PBR one (MaterialDefinition)
+        for (x, extension) in [
+            (-0.2, SceneBound::new_unbounded()),
+            (0.2, SceneBound::new_unbounded().with_plain_emissive()),
+        ] {
+            let material = world
+                .resource_mut::<Assets<SceneMaterial>>()
+                .add(SceneMaterial {
+                    base: StandardMaterial {
+                        base_color: Color::linear_rgba(0.0, 0.0, 0.0, 0.1),
+                        emissive: LinearRgba::rgb(0.0, 0.0, 0.2),
+                        alpha_mode: AlphaMode::Blend,
+                        reflectance: 0.0,
+                        ..default()
+                    },
+                    extension,
+                });
+            world.spawn((
+                Mesh3d(quad.clone()),
+                MeshMaterial3d(material),
+                Transform::from_xyz(x, 0.0, 0.0),
+            ));
+        }
+        world.spawn((
+            Camera3d::default(),
+            Camera {
+                hdr: true,
+                target: RenderTarget::Image(target.clone().into()),
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
+                ..default()
+            },
+            Msaa::Off,
+            Tonemapping::None,
+            DebandDither::Disabled,
+            Transform::from_xyz(0.0, 0.0, 1.5).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+
+        compile_pipelines(&mut app);
+        assert_web_binding_budget::<SceneMaterial>(&app);
+        for _ in 0..5 {
+            app.update();
+        }
+        let data: Arc<Mutex<Option<Vec<u8>>>> = default();
+        let sink = data.clone();
+        app.world_mut().spawn(Readback::texture(target)).observe(
+            move |trigger: Trigger<ReadbackComplete>| {
+                *sink.lock().unwrap() = Some(trigger.event().0.clone());
+            },
+        );
+        for _ in 0..20 {
+            app.update();
+            if data.lock().unwrap().is_some() {
+                break;
+            }
+        }
+        let bytes = data.lock().unwrap().clone().expect("no readback");
+        let blue = |x: u32| {
+            let i = ((w / 2 * w + x) * 8 + 4) as usize;
+            half::f16::from_le_bytes([bytes[i], bytes[i + 1]]).to_f32()
+        };
+        // the quads' centres stand 0.2 m either side of the view's, 1.5 m from the camera; the
+        // default vertical field of view is 45 degrees
+        let off = (0.2 / 1.5 / std::f32::consts::FRAC_PI_8.tan() * (w / 2) as f32) as u32;
+        let (gltf, sdk) = (blue(w / 2 - off), blue(w / 2 + off));
+        println!("glTF {gltf}, SDK {sdk}");
+        for (name, value) in [("glTF", gltf), ("SDK", sdk)] {
+            assert!(
+                (value - 0.1).abs() < 0.005,
+                "the {name} material's emission is {value}, not 0.1"
+            );
+        }
+    }
+
+    /// a glTF mesh's scene material, for a scene model and an emote prop alike: the glTF's own
+    /// material without anisotropy or occlusion texture, bound as asked; an unlit one casts no
+    /// shadow
+    #[test]
+    fn a_gltf_material_drops_anisotropy_and_occlusion_and_an_unlit_one_casts_no_shadow() {
+        use bevy::{
+            pbr::NotShadowCaster,
+            prelude::{Assets, Color, Entity, Handle, MeshMaterial3d, StandardMaterial, World},
+        };
+
+        use crate::{
+            gltf_scene_material, insert_gltf_scene_material, SceneBound, SceneMaterial,
+            SCENE_DITHER_CAPSULE,
+        };
+
+        let gltf_material = |unlit| StandardMaterial {
+            base_color: Color::srgb(0.0, 0.5, 1.0),
+            anisotropy_strength: 0.75,
+            occlusion_texture: Some(Handle::default()),
+            unlit,
+            ..Default::default()
+        };
+        let mut world = World::new();
+        let mut materials = Assets::<SceneMaterial>::default();
+        let mut draw = |unlit| -> Entity {
+            let material = gltf_scene_material(
+                &gltf_material(unlit),
+                SceneBound::new_unbounded().with_capsule_dither(),
+            );
+            assert_eq!(material.base.base_color, Color::srgb(0.0, 0.5, 1.0));
+            assert_eq!(material.base.anisotropy_strength, 0.0);
+            assert!(material.base.occlusion_texture.is_none());
+            assert_eq!(material.base.unlit, unlit);
+            assert_ne!(material.extension.data.flags & SCENE_DITHER_CAPSULE, 0);
+            let handle = materials.add(material);
+            let mesh = world.spawn_empty().id();
+            insert_gltf_scene_material(&mut world.commands().entity(mesh), handle, &materials);
+            world.flush();
+            assert!(world.get::<MeshMaterial3d<SceneMaterial>>(mesh).is_some());
+            mesh
+        };
+        let (lit, unlit) = (draw(false), draw(true));
+
+        assert!(world.get::<NotShadowCaster>(lit).is_none());
+        assert!(world.get::<NotShadowCaster>(unlit).is_some());
     }
 }

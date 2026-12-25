@@ -1,6 +1,6 @@
 use super::SettingCategory;
 use bevy::{ecs::system::lifetimeless::SResMut, prelude::*};
-use common::structs::{AppConfig, ParcelGrassConfig, ParcelGrassSetting};
+use common::structs::{AppConfig, ConfigField, ParcelGrassConfig, ParcelGrassSetting};
 
 use super::{AppSetting, EnumAppSetting};
 
@@ -33,12 +33,12 @@ impl AppSetting for ParcelGrassSetting {
 
     fn description(&self) -> String {
         format!(
-            "Controls the density of the grass on empty parcels.\n\n{}",
+            "Controls how densely grass, flowers and reeds grow on empty parcels.\n\n{}",
             match self {
-                ParcelGrassSetting::Off => "Off: No grass.",
-                ParcelGrassSetting::Low => "Low: Sparse grass.",
-                ParcelGrassSetting::Mid => "Mid: Average density grass.",
-                ParcelGrassSetting::High => "High: Dense grass.",
+                ParcelGrassSetting::Off => "Off: No grass, flowers or reeds.",
+                ParcelGrassSetting::Low => "Low: Sparse grass, flowers and reeds.",
+                ParcelGrassSetting::Mid => "Mid: Average density grass, flowers and reeds.",
+                ParcelGrassSetting::High => "High: Dense grass, flowers and reeds.",
             }
         )
     }
@@ -49,6 +49,11 @@ impl AppSetting for ParcelGrassSetting {
 
     fn load(config: &AppConfig) -> Self {
         config.parcel_grass_setting
+    }
+
+    /// Rests while the host sets the grass for this run.
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.is_overridden(ConfigField::Grass)
     }
 
     fn apply(

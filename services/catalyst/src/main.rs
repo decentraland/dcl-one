@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
-use catalyst::config::Config;
-use catalyst::{builder, comms, content, db, explore, http, ops, storage};
+use catalyst::config::{Config, FleetTopology, StorageConfig};
+use catalyst::{comms, content, db, explore, http, ops, storage};
 use catalyst_config::posture;
 
 #[cfg(not(target_env = "msvc"))]
@@ -25,19 +25,33 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Sign authorized LAND scene deployments in a separate process.
+    Linker(Box<catalyst::linker::Options>),
     /// Verify the schema, attach the workers and serve HTTP.
     Serve(Box<Config>),
     /// Run chain indexes and marketplace mirrors with a private metrics listener.
     Index(Box<Config>),
+    /// Draw profile pictures: claim the profile image jobs and run the avatar
+    /// renderer over them, with a private metrics listener. Deployed beside
+    /// `serve`, on its database and blob store (AGENTS.md, "Ownership").
+    ProfileImages(Box<Config>),
+    /// Queue the pictures of every active profile that has no profile image
+    /// job, for a node that held profiles before the jobs existed. A profile
+    /// that has a job keeps it, so the command can be stopped and run again.
+    ProfileImagesBackfill {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        /// Only profiles signed at or after this UTC time, e.g. 2026-11-01T00:00:00.
+        #[arg(long)]
+        since: Option<chrono::NaiveDateTime>,
+        /// Profiles queued per statement.
+        #[arg(long, default_value_t = 500)]
+        page: i64,
+    },
     /// Administrative schema operations.
     Schema {
         #[command(subcommand)]
         command: SchemaCommand,
-    },
-    /// Builder operator commands (the old `catalyrst-builder catalog|seed`).
-    Builder {
-        #[command(subcommand)]
-        command: BuilderCommand,
     },
     /// Content server operator commands.
     Content {
@@ -50,7 +64,8 @@ enum Command {
         command: StorageCommand,
     },
     /// Imposter store operator commands (the old `catalyrst-bvimposters
-    /// seed|quarantine`), on the store at `BVIMPOSTERS_STORE_ROOT`.
+    /// seed|quarantine`), on the store at `BVIMPOSTERS_STORE_ROOT`; with
+    /// `IMPOSTERS_DIR` the seed publishes there and the quarantine refuses.
     Bvimposters {
         #[command(subcommand)]
         command: BvimpostersCommand,
@@ -114,6 +129,44 @@ enum PostureCommand {
 
 #[derive(Subcommand)]
 enum ShopCommand {
+    /// Build the Account on-sale rows (the first build turns capture on) and
+    /// print the build's epoch. Reads keep using the exact reader until it is
+    /// activated.
+    AccountListingsBuild {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+    },
+    /// Serve Account on-sale pages from the rows of a finished build, and lift
+    /// a rollback's hold.
+    AccountListingsActivate {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[arg(long)]
+        epoch: i64,
+    },
+    /// Switch Account reads back to the exact reader and keep them there: the
+    /// index job keeps the rows built but serves them again only after
+    /// `account-listings-activate`. Capture continues.
+    AccountListingsRollback {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+    },
+    /// Stop capture and serving: the capture triggers and the commit phase do
+    /// nothing from the next commit on. Set ACCOUNT_LISTINGS=off on the index
+    /// role too, or its next pass builds again. Turning it on again takes a
+    /// build, which clears the rows.
+    AccountListingsStop {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+    },
+    /// Drop Account rows and offers expired before `now - margin`; reads at an
+    /// older clock use the exact reader.
+    AccountListingsPrune {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[arg(long, default_value_t = 3600)]
+        margin_secs: i64,
+    },
     /// Move a chain notification producer's cursor (`shop.notification_cursor`)
     /// back, with its replay floor, so its next passes announce every sale,
     /// royalty, rental or transfer after that point again (runbook:
@@ -148,13 +201,34 @@ enum ShopCommand {
         /// cursor (`logs_after`); write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// The chain pair the node serves, which names the chains the walks
+        /// read when neither chain id is set.
+        #[arg(long, env = "ETH_NETWORK", default_value = "mainnet")]
+        eth_network: String,
         /// The chain the node's trade-events walk reads on each network, as
         /// it configures it: `--since` counts a trade_events history only
-        /// when it was proven on that chain.
-        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", default_value_t = 1)]
-        marketplace_index_chain_id_ethereum: i64,
-        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC", default_value_t = 137)]
-        marketplace_index_chain_id_matic: i64,
+        /// when it was proven on that chain. Unset, the pair `--eth-network`
+        /// names, as the server resolves it.
+        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM")]
+        marketplace_index_chain_id_ethereum: Option<i64>,
+        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC")]
+        marketplace_index_chain_id_matic: Option<i64>,
+        /// Who ran it, recorded as the `ops.admin_audit` actor: the
+        /// operator's name, `$USER` when not given, `cli` when neither is set.
+        #[arg(long, env = "USER", hide_env_values = true)]
+        actor: Option<String>,
+    },
+    /// Replace the trades mirror's status counts (`GET /v1/trades-mirror`,
+    /// the rows of `shop.trades_count_deltas`) with an exact count of
+    /// `shop.trades`: the repair when they drifted (a counting trigger
+    /// dropped and recreated, a load with the triggers disabled). One
+    /// statement deletes the rows and counts the trades from one snapshot,
+    /// so a trade committed during it keeps its own row; writers are not
+    /// blocked, and the fold waits for it. Prints what it replaced and what
+    /// it wrote as JSON and records them in `ops.admin_audit` as `--actor`.
+    RecountTrades {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
         /// Who ran it, recorded as the `ops.admin_audit` actor: the
         /// operator's name, `$USER` when not given, `cli` when neither is set.
         #[arg(long, env = "USER", hide_env_values = true)]
@@ -259,6 +333,21 @@ enum ExploreCommand {
     },
 }
 
+/// The same store layout and fleet policy used by the server.
+#[derive(clap::Args)]
+struct OperatorStorage {
+    #[command(flatten)]
+    storage: StorageConfig,
+    #[command(flatten)]
+    fleet: FleetTopology,
+}
+
+impl OperatorStorage {
+    async fn open(&self) -> anyhow::Result<storage::Storage> {
+        catalyst::settings::open_storage(&self.storage, self.fleet).await
+    }
+}
+
 #[derive(Subcommand)]
 enum CameraReelCommand {
     /// Copy camera-reel-service's photos into `camera_reel.images`
@@ -284,12 +373,8 @@ enum CameraReelCommand {
         /// camera-reel-service's public bucket (its `BUCKET_URL`).
         #[arg(long, env = "CAMERA_REEL_SOURCE_BUCKET_URL", hide_env_values = true)]
         bucket_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: OperatorStorage,
         /// Source rows per page.
         #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(i64).range(1..=10_000))]
         batch: i64,
@@ -308,28 +393,18 @@ enum CameraReelCommand {
 
 #[derive(Subcommand)]
 enum CommunitiesCommand {
-    /// One pass of the upstream communities mirror (the `communities-mirror`
-    /// job of `COMMUNITIES_MIRROR_UPSTREAM`, on demand): pages the upstream
-    /// public listing into `social.communities` as read-only mirrored rows
-    /// (no local roles; writes on them answer 403), resuming an interrupted
+    /// Import one snapshot of the public listing into `social.communities`.
+    /// Only an explicit invocation runs this command. Join and
+    /// leave are local; other writes answer 409. It resumes an interrupted
     /// pass, and prints the outcome as JSON. A complete pass deactivates the
     /// mirrored communities not listed for `--grace-secs`. Not behind
     /// SOCIAL_WRITES_ENABLED: a mirror is not local authority.
     Mirror {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "COMMUNITIES_UPSTREAM_URL",
-            default_value = "https://social-api.decentraland.org"
-        )]
+        /// Social API base URL for the public listing. The mirror posture supplies a default.
+        #[arg(long, env = "COMMUNITIES_UPSTREAM_URL")]
         upstream_url: String,
-        #[arg(
-            long,
-            env = "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-            default_value = "https://assets-cdn.decentraland.org"
-        )]
-        thumbnail_url: String,
         #[arg(long, default_value_t = 7200)]
         grace_secs: u64,
     },
@@ -356,37 +431,6 @@ enum SecretsCommand {
 }
 
 #[derive(Subcommand)]
-enum BuilderCommand {
-    /// Walk an `@dcl/asset-packs` tree, store every asset file in the blob
-    /// store and upsert the one `builder.asset_catalog` row `/v1/assetPacks`
-    /// serves (503 with this command's hint until it runs). Given the npm
-    /// package's `catalog.json` instead, upsert the row from it and store
-    /// nothing: the files are pulled from the builder bucket on first read.
-    Catalog {
-        packs_dir: String,
-        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-        database_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
-    },
-    /// Pull the named asset-pack files from a bucket into the blob store.
-    Seed {
-        base_url: String,
-        hashes: Vec<String>,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
-    },
-}
-
-#[derive(Subcommand)]
 enum ContentCommand {
     /// Record the avatar renders active profiles name in
     /// `metadata.avatars[].avatar.snapshots` but not in `content[]`
@@ -400,12 +444,8 @@ enum ContentCommand {
     RepairProfileSnapshots {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: Box<OperatorStorage>,
         /// The peers asked for a missing render (comma-separated).
         #[arg(long, env = "SYNC_SOURCE")]
         sync_source: String,
@@ -468,14 +508,26 @@ enum StorageCommand {
         allow_empty_reference_set: bool,
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: OperatorStorage,
         #[arg(long, env = "GLOBAL_SCENES_URN")]
         global_scenes_urn: Option<String>,
+    },
+    /// Moves legacy player-report evidence from the content tree to the restricted tree
+    /// `STORAGE_REPORT_EVIDENCE_DIR` binds (`comms::gatekeeper::reports::migrate_legacy_evidence`):
+    /// copies and verifies each file, then switches its slots; reports what it would move unless
+    /// `--apply`. One run walks every candidate once. The old public copies stay until
+    /// `storage gc` retires the ones nothing else names. Bind the tree on every writer first.
+    MigrateReportEvidence {
+        #[arg(long)]
+        apply: bool,
+        /// Distinct evidence files per page.
+        #[arg(long, default_value_t = 500)]
+        limit: i64,
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[command(flatten)]
+        storage: OperatorStorage,
     },
 }
 
@@ -491,6 +543,35 @@ enum BvimpostersCommand {
             default_value = "/var/lib/catalyst/bvimposters"
         )]
         store_root: String,
+        /// Import into the durable publications (`IMPOSTERS_DIR`) instead of
+        /// the store; needs `--realm`.
+        #[arg(long, env = "IMPOSTERS_DIR")]
+        imposters_dir: Option<std::path::PathBuf>,
+        /// The realm the cache was rendered for: its name in the realm table
+        /// or one of its spellings (such as
+        /// `https://realm-provider.decentraland.org/main`). The archives are
+        /// published under the realm's name; a realm the table does not have
+        /// is refused. The cache layout names none, so a publication import
+        /// refuses to guess it.
+        #[arg(long)]
+        realm: Option<String>,
+        /// The realm table, as `serve` reads it: run the import with the
+        /// node's environment.
+        #[arg(long, env = "BVIMPOSTERS_REALMS", default_value = "", value_parser = catalyst_config::parse_imposter_realms)]
+        realms: catalyst_config::ImposterRealms,
+        /// Its about URL is a spelling of the realm `main`, as for `serve`.
+        #[arg(long, env = "PUBLIC_URL")]
+        public_url: Option<String>,
+        /// With an upstream, `BVIMPOSTERS_UPSTREAM_REALM` is a spelling of
+        /// the realm `main`, as for `serve`.
+        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_URL")]
+        upstream_url: Option<String>,
+        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_REALM")]
+        upstream_realm: Option<String>,
+        /// The node's database, whose publication ledger records every
+        /// imported archive; needed with `IMPOSTERS_DIR`.
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: Option<String>,
     },
     /// Move every stored zip the list names (`{level}/{x},{y}.{crc}[.zip]`
     /// per line) out of the store; the list defaults to
@@ -505,6 +586,10 @@ enum BvimpostersCommand {
         store_root: String,
         #[arg(long, env = "BVIMPOSTERS_QUARANTINE_LIST")]
         default_list: Option<String>,
+        /// The command works on the local store alone and refuses when the
+        /// node serves publications.
+        #[arg(long, env = "IMPOSTERS_DIR")]
+        imposters_dir: Option<std::path::PathBuf>,
     },
 }
 
@@ -549,6 +634,10 @@ enum SchemaCommand {
     Status {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
+        /// When the layout is current, also run serve's read-only startup
+        /// checks for writable sessions, collation and required data conversions.
+        #[arg(long, conflicts_with = "exit_code_file")]
+        for_serve: bool,
         /// Write the exit code to this file and exit 0 instead, for a
         /// container without a shell whose next step reads the verdict.
         #[arg(long)]
@@ -573,6 +662,22 @@ enum SchemaCommand {
     /// to apply to a database created before them:
     /// `catalyst schema functions | psql "$ADMIN_DSN"`.
     Functions,
+}
+
+/// `catalyst storage gc`: one collection under the fleet-wide run lock `POST /gc` takes, or
+/// an error while another run holds it.
+async fn storage_gc(
+    pool: &sqlx::PgPool,
+    storage: &storage::Storage,
+    globals: &[String],
+    options: storage::gc::GcOptions,
+) -> anyhow::Result<storage::gc::GcReport> {
+    let Some(run_lock) = storage::gc::try_lock_run(pool).await? else {
+        anyhow::bail!("another storage gc run is in progress; try again once it ends");
+    };
+    let report = storage::gc::collect(pool, storage, globals, options).await?;
+    run_lock.commit().await?;
+    Ok(report)
 }
 
 /// A one-connection pool over a bootstrapped database, for an operator command.
@@ -602,6 +707,14 @@ fn schema_layout() -> String {
 }
 
 fn main() -> anyhow::Result<()> {
+    // A renderer consumes only its private pipe. It must install limits
+    // before reading the deck, loading server settings or starting V8.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--cast-render")
+    {
+        return catalyst::comms::cast_presenter::render_once().map_err(Into::into);
+    }
     // The posture writes the environment clap reads, so it expands first.
     // SAFETY: no other thread has started yet.
     #[allow(unsafe_code, reason = "the posture writes the process environment")]
@@ -623,19 +736,19 @@ fn main() -> anyhow::Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("CLI parser thread panicked"))?;
     let (mut cli, matches) = parsed.unwrap_or_else(|error| error.exit());
+    let env = |key: &str| std::env::var(key).ok();
+    if let Command::Serve(config) | Command::Index(config) | Command::ProfileImages(config) =
+        &mut cli.command
+    {
+        config.check_subcommand_args(&matches, &env)?;
+    }
     match &mut cli.command {
         Command::Serve(config) => {
-            if let Some(arguments) = matches.subcommand_matches("serve") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            serve_preflight(config, &|key: &str| std::env::var(key).ok())?;
+            serve_preflight(config, &env)?;
             catalyst::worlds::scene_state::jsruntime::ensure_v8_initialized();
         }
-        Command::Index(config) => {
-            if let Some(arguments) = matches.subcommand_matches("index") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            check_posture(config)?;
+        Command::Index(config) | Command::ProfileImages(config) => {
+            posture::check(config, &env)?;
         }
         _ => {}
     }
@@ -646,17 +759,23 @@ fn main() -> anyhow::Result<()> {
         .block_on(run(cli))
 }
 
-/// The refusals of [`posture::check`] against this process's environment.
-fn check_posture(config: &Config) -> anyhow::Result<()> {
-    posture::check(config, &|key: &str| std::env::var(key).ok())
-}
-
-/// `serve`'s config refusals: the shared posture checks, then the DCL NAME
-/// reader that world writes need (`index` takes no world writes).
+/// Checks Serve's configuration before initializing V8 or starting the runtime:
+/// the retired download settings, the shared posture checks, the DCL NAME
+/// reader that world writes need, the score API a mirror's user writes need
+/// (`index` takes neither write), then the messaging configuration.
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
+    posture::refuse_satellite_mirror(env)?;
+    posture::refuse_manifest_copy(env)?;
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
-    Ok(())
+    posture::unscored_votes(config)?;
+    // Before anything starts; the relay checks it again when it is built (`refuse_an_open_trial_relay`).
+    catalyst::shop::credits::trial::refuse_all_buyers_without_relay(
+        config.shop.credits_trial_mode,
+        config.shop.credits_trial_all_buyers,
+        config.shop.credits_trial_relay_all_wallets,
+    )?;
+    config.validate_serve_messaging()
 }
 
 #[allow(
@@ -665,8 +784,20 @@ fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()>
 )]
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Command::Linker(options) => catalyst::linker::run(*options).await,
         Command::Serve(config) => catalyst::serve::serve(*config).await,
         Command::Index(config) => catalyst::index::run(*config).await,
+        Command::ProfileImages(config) => catalyst::profile_images::run(*config).await,
+        Command::ProfileImagesBackfill {
+            database_url,
+            since,
+            page,
+        } => {
+            let pool = operator_pool(&database_url).await?;
+            let profiles = catalyst::profile_images::backfill(&pool, since, page).await?;
+            println!("{}", serde_json::json!({ "profiles": profiles }));
+            Ok(())
+        }
         Command::Schema {
             command: SchemaCommand::Apply { database_url },
         } => {
@@ -714,7 +845,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if let Some(version) = done.released {
                 println!("schema migrate: released the database to version {version}");
             }
-            if done.is_empty() {
+            if done.is_empty() && done.invalid_kept.is_empty() {
                 println!("schema migrate: the database has every object of this binary's schema");
             } else {
                 if !done.steps.is_empty() {
@@ -729,6 +860,32 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         println!("  {o}");
                     }
                 }
+                if !done.views.is_empty() {
+                    println!("schema migrate: replaced {} view(s):", done.views.len());
+                    for o in &done.views {
+                        println!("  {o}");
+                    }
+                }
+                if !done.built_concurrently.is_empty() {
+                    println!(
+                        "schema migrate: built {} index(es) concurrently:",
+                        done.built_concurrently.len()
+                    );
+                    for o in &done.built_concurrently {
+                        println!("  {o}");
+                    }
+                }
+                if !done.invalid_kept.is_empty() {
+                    println!(
+                        "schema migrate: left {} invalid index(es) as they are (a concurrent build by hand that \
+                         failed or still runs); drop each with DROP INDEX CONCURRENTLY once no build of it runs, \
+                         and the next run creates it:",
+                        done.invalid_kept.len()
+                    );
+                    for o in &done.invalid_kept {
+                        println!("  {o}");
+                    }
+                }
             }
             Ok(())
         }
@@ -736,6 +893,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             command:
                 SchemaCommand::Status {
                     database_url,
+                    for_serve,
                     exit_code_file,
                 },
         } => {
@@ -750,6 +908,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             .context("connecting to DATABASE_URL")?;
             let status =
                 catalyst::schema_migrate::status(&pool, db::SCHEMA_SQL, db::MIGRATIONS_SQL).await?;
+            if for_serve && status.exit_code() == 0 {
+                catalyst::serve::check_database(&pool).await?;
+            }
             for line in status.lines() {
                 println!("schema status: {line}");
             }
@@ -788,34 +949,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 comms::gatekeeper::admission::functions::social_functions_sql(true)
             );
             Ok(())
-        }
-        Command::Builder {
-            command:
-                BuilderCommand::Catalog {
-                    packs_dir,
-                    database_url,
-                    storage_root_folder,
-                },
-        } => {
-            tracing_subscriber::fmt().with_target(false).init();
-            let pool = db::connect_pool(
-                &database_url,
-                &db::PoolSettings {
-                    max_connections: 2,
-                    ..Default::default()
-                },
-            )
-            .await
-            .context("connecting to DATABASE_URL")?;
-            db::bootstrap(&pool).await?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
-            if Path::new(&packs_dir).is_file() {
-                builder::catalog::import(&pool, &packs_dir).await
-            } else {
-                builder::catalog::build(&pool, &storage, &packs_dir).await
-            }
         }
         Command::Pulse => catalyst::pulse_generation::run_from_env().await,
         Command::Explore {
@@ -922,6 +1055,71 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Shop {
+            command: ShopCommand::AccountListingsBuild { database_url },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let epoch = catalyst::shop::market::account_listing::build(&pool).await?;
+            println!("{epoch}");
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::AccountListingsActivate {
+                    database_url,
+                    epoch,
+                },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            catalyst::shop::market::account_listing::activate(&pool, epoch).await?;
+            Ok(())
+        }
+        Command::Shop {
+            command: ShopCommand::AccountListingsRollback { database_url },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            catalyst::shop::market::account_listing::rollback(&pool).await?;
+            Ok(())
+        }
+        Command::Shop {
+            command: ShopCommand::AccountListingsStop { database_url },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let stopped = catalyst::shop::market::account_listing::stop(&pool).await?;
+            println!(
+                "{}",
+                if stopped {
+                    "stopped"
+                } else {
+                    "already stopped"
+                }
+            );
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::AccountListingsPrune {
+                    database_url,
+                    margin_secs,
+                },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let before =
+                chrono::Utc::now().naive_utc() - chrono::Duration::seconds(margin_secs.max(0));
+            let pruned = catalyst::shop::market::account_listing::prune(&pool, before).await?;
+            println!("{pruned}");
+            Ok(())
+        }
+        Command::Shop {
             command:
                 ShopCommand::NoticeRewind {
                     database_url,
@@ -929,6 +1127,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     from_block,
                     since,
                     dry_run,
+                    eth_network,
                     marketplace_index_chain_id_ethereum,
                     marketplace_index_chain_id_matic,
                     actor,
@@ -958,11 +1157,39 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .unwrap_or("cli");
-            let trade_chains = (
+            let trade_chains = catalyst_config::config::index_chain_ids(
+                &eth_network,
                 marketplace_index_chain_id_ethereum,
                 marketplace_index_chain_id_matic,
             );
             let out = rewind(&pool, &producer, from, trade_chains, actor, dry_run).await?;
+            println!("{}", serde_json::to_string(&out)?);
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::RecountTrades {
+                    database_url,
+                    actor,
+                },
+        } => {
+            tracing_subscriber::fmt().with_target(false).init();
+            let pool = db::connect_pool(
+                &database_url,
+                &db::PoolSettings {
+                    max_connections: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .context("connecting to DATABASE_URL")?;
+            db::bootstrap(&pool).await?;
+            let actor = actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .unwrap_or("cli");
+            let out = catalyst::shop::market::trades_count::recount(&pool, actor).await?;
             println!("{}", serde_json::to_string(&out)?);
             Ok(())
         }
@@ -1079,7 +1306,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 CommunitiesCommand::Mirror {
                     database_url,
                     upstream_url,
-                    thumbnail_url,
                     grace_secs,
                 },
         } => {
@@ -1088,8 +1314,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let cfg = mirror::MirrorConfig {
                 source: explore::MirrorSource::checked(&upstream_url, &[])
                     .context("COMMUNITIES_UPSTREAM_URL")?,
-                thumbnail_base: explore::MirrorSource::checked(&thumbnail_url, &[])
-                    .context("COMMUNITIES_MIRROR_THUMBNAIL_URL")?,
                 interval: std::time::Duration::from_secs(grace_secs),
             };
             let pool = db::connect_pool(
@@ -1131,7 +1355,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     database_url,
                     source_database_url,
                     bucket_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     batch,
                     concurrency,
                     dry_run,
@@ -1145,11 +1369,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .ok()
                 .filter(|u| matches!(u.scheme(), "http" | "https") && !u.cannot_be_a_base())
                 .context("CAMERA_REEL_SOURCE_BUCKET_URL is not an http(s) URL")?;
+            let max_connections = u32::from(concurrency.min(16)) + 2;
             let concurrency = usize::from(concurrency);
             let target = db::connect_pool(
                 &database_url,
                 &db::PoolSettings {
-                    max_connections: concurrency.min(16) as u32 + 2,
+                    max_connections,
                     ..Default::default()
                 },
             )
@@ -1165,9 +1390,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to CAMERA_REEL_SOURCE_DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = storage_settings.open().await?;
             let client = http::Outbound::new(
                 http::HttpClientCfg::default().with_total_timeout(import::FETCH_TIMEOUT),
             )
@@ -1235,7 +1458,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             command:
                 ContentCommand::RepairProfileSnapshots {
                     database_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     sync_source,
                     batch,
                 },
@@ -1253,9 +1476,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = storage_settings.open().await?;
             let report =
                 content::profile_snapshots::repair(&pool, &storage, &client, &servers, batch)
                     .await?;
@@ -1269,7 +1490,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     min_age_secs,
                     allow_empty_reference_set,
                     database_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     global_scenes_urn,
                 },
         } => {
@@ -1277,15 +1498,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let pool = db::connect_pool(
                 &database_url,
                 &db::PoolSettings {
-                    max_connections: 2,
+                    // One holds the run lock for the whole collection.
+                    max_connections: 3,
                     ..Default::default()
                 },
             )
             .await
             .context("connecting to DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = storage_settings.open().await?;
             let globals: Vec<String> = global_scenes_urn
                 .map(|r| r.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default();
@@ -1295,7 +1515,25 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     .max(storage::gc::MIN_ORPHAN_AGE),
                 allow_empty_reference_set,
             };
-            let report = storage::gc::collect(&pool, &storage, &globals, options).await?;
+            let report = storage_gc(&pool, &storage, &globals, options).await?;
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(())
+        }
+        Command::Storage {
+            command:
+                StorageCommand::MigrateReportEvidence {
+                    apply,
+                    limit,
+                    database_url,
+                    storage: storage_settings,
+                },
+        } => {
+            let pool = operator_pool(&database_url).await?;
+            let storage = storage_settings.open().await?;
+            let report = comms::gatekeeper::reports::migrate_all_legacy_evidence(
+                &pool, &storage, limit, !apply,
+            )
+            .await?;
             println!("{}", serde_json::to_string(&report)?);
             Ok(())
         }
@@ -1304,9 +1542,67 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 BvimpostersCommand::Seed {
                     realm_cache_dir,
                     store_root,
+                    imposters_dir,
+                    realm,
+                    realms,
+                    public_url,
+                    upstream_url,
+                    upstream_realm,
+                    database_url,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
+            if let Some(imposters_dir) = imposters_dir {
+                let realm = realm
+                    .filter(|r| !r.trim().is_empty())
+                    .context("importing into IMPOSTERS_DIR needs --realm: the cache names none")?;
+                let set = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+                // The upstream's realm counts only with an upstream, as for `serve`.
+                let upstream_realm = set(upstream_url).map(|_| {
+                    set(upstream_realm)
+                        .unwrap_or_else(|| explore::imposters::DEFAULT_UPSTREAM_REALM.to_string())
+                });
+                let table = explore::imposters::key::Realms::build(
+                    &realms.0,
+                    set(public_url).as_deref(),
+                    upstream_realm.as_deref(),
+                )
+                .context("BVIMPOSTERS_REALMS")?;
+                anyhow::ensure!(
+                    table.resolve(&realm).is_some(),
+                    "--realm {realm:?} is no realm of the table (BVIMPOSTERS_REALMS, PUBLIC_URL, \
+                     BVIMPOSTERS_UPSTREAM_REALM): name one or a spelling of one"
+                );
+                let database_url = database_url
+                    .as_deref()
+                    .filter(|url| !url.trim().is_empty())
+                    .context("importing into IMPOSTERS_DIR needs DATABASE_URL: the publication ledger records each archive")?;
+                let pool = db::connect_pool(
+                    database_url,
+                    &db::PoolSettings {
+                        max_connections: 1,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .context("connecting to DATABASE_URL")?;
+                let published = explore::publication::PublishedStore::open(
+                    imposters_dir,
+                    explore::publication::IMPOSTERS,
+                    std::sync::Arc::new(explore::publication::PgLedger::new(pool)),
+                )?;
+                let source = Path::new(&realm_cache_dir).to_path_buf();
+                let counts = tokio::task::spawn_blocking(move || {
+                    explore::imposters::seed::seed_published(&published, &table, &realm, &source)
+                })
+                .await
+                .context("imposter import task")??;
+                println!(
+                    "imported {} skipped {} crc0 {} incomplete {}",
+                    counts.imported, counts.skipped, counts.crc0, counts.incomplete
+                );
+                return Ok(());
+            }
             let store =
                 explore::filecache::FileCache::new(Path::new(&store_root).to_path_buf(), u64::MAX);
             store
@@ -1325,9 +1621,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     list,
                     store_root,
                     default_list,
+                    imposters_dir,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
+            anyhow::ensure!(
+                imposters_dir.is_none(),
+                "bvimposters quarantine works on the local store, which a node with IMPOSTERS_DIR does not have"
+            );
             let store =
                 explore::filecache::FileCache::new(Path::new(&store_root).to_path_buf(), u64::MAX);
             store
@@ -1349,24 +1650,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 counts.absent,
                 counts.errors
             );
-            Ok(())
-        }
-        Command::Builder {
-            command:
-                BuilderCommand::Seed {
-                    base_url,
-                    hashes,
-                    storage_root_folder,
-                },
-        } => {
-            tracing_subscriber::fmt().with_target(false).init();
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
-            let http = http::Outbound::new(http::HttpClientCfg::default())
-                .context("building the HTTP client")?;
-            let stored = builder::catalog::seed(&storage, &http, &base_url, &hashes).await?;
-            println!("seed: {stored} of {} files stored", hashes.len());
             Ok(())
         }
     }

@@ -6,11 +6,12 @@
 //! `delivery.rs` drains. The time is always a bind parameter.
 
 use crate::shared::now_utc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -19,11 +20,27 @@ use super::errors::ApiError;
 use super::seen::SeenDebounce;
 use super::types::{NotificationItem, Subscription, normalize_details};
 use crate::identity::Address;
+use crate::rpc::profiles::Profiles;
+use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
 use crate::shared::notifications::UPSERT_TAIL;
 pub(crate) use crate::shared::notifications::details_flag;
 pub(super) use crate::shared::notifications::{DELIVERY_ROWS_SQL, insert_event_notifications};
+
+const EMAIL_TAKEN: &str =
+    "Email already registered to another account. Please use a different email to proceed";
+
+/// A pool write commits before the best-effort wake. Transactions must
+/// signal after their outer commit, never from a savepoint.
+pub async fn insert_and_notify(pool: &PgPool, batch: &[NewNotification]) -> sqlx::Result<u64> {
+    let (count, pending) = crate::shared::notifications::queue_notifications(pool, batch).await?;
+    if pending {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
+    Ok(count)
+}
+
 pub use crate::shared::notifications::{
-    NewNotification, insert_keyed_notification, insert_notifications,
+    NewNotification, insert_keyed_notification, insert_notifications_without_wake,
 };
 
 pub fn ms_to_naive(ms: i64) -> Option<NaiveDateTime> {
@@ -163,7 +180,63 @@ type ListRow = (
 #[derive(Debug)]
 pub enum SetEmailOutcome {
     NoEmailSent,
-    SendConfirmation { source: EmailSource, code: String },
+    SendConfirmation {
+        source: EmailSource,
+        code: String,
+        /// The name of the wallet's profile.
+        user_name: Option<String>,
+        spent: SpentConfirmation,
+    },
+}
+
+/// What one confirmation mail took from its budgets. Dropping it keeps the mail counted.
+#[must_use = "refund it when the mail was not sent"]
+#[derive(Debug, Default)]
+pub struct SpentConfirmation(Vec<FleetReceipt<'static>>);
+
+impl SpentConfirmation {
+    pub async fn refund(self, pool: &PgPool) {
+        for receipt in self.0 {
+            receipt.refund(pool).await;
+        }
+    }
+}
+
+/// The confirmation mails a wallet may ask for, and an email address may be sent; the address
+/// is kept as its hash. Each is one budget for the node.
+static CONFIRMATIONS_OF_WALLET: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.email_confirmations_wallet", 5, HOUR));
+static CONFIRMATIONS_TO_EMAIL: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.email_confirmations_email", 3, HOUR));
+static CONFIRMATIONS_TO_EMAIL_DAILY: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.email_confirmations_email_daily", 10, 24 * HOUR));
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// Spends one confirmation mail of `wallet` to `email` (lower-cased), or nothing.
+async fn spend_confirmation(
+    pool: &PgPool,
+    wallet: &Address,
+    email: &str,
+) -> Result<SpentConfirmation, ApiError> {
+    let email = hex::encode(Sha256::digest(email));
+    let mut spent = SpentConfirmation::default();
+    for (limiter, key) in [
+        (&CONFIRMATIONS_OF_WALLET, wallet.as_str()),
+        (&CONFIRMATIONS_TO_EMAIL, &email),
+        (&CONFIRMATIONS_TO_EMAIL_DAILY, &email),
+    ] {
+        match limiter.reserve(pool, key, 1).await {
+            Ok(receipt) => spent.0.push(receipt),
+            Err(_) => {
+                spent.refund(pool).await;
+                return Err(ApiError::http(
+                    429,
+                    "Too many confirmation emails. Please try again later",
+                ));
+            }
+        }
+    }
+    Ok(spent)
 }
 
 #[derive(Clone)]
@@ -337,14 +410,17 @@ impl NotificationsStore {
                 "#,
                 tail = *UPSERT_TAIL
             );
-            let inserted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            let (inserted, pending): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(kind)
                 .bind(metadata)
                 .bind(broadcast_key)
                 .bind(now)
                 .fetch_one(&self.pool)
                 .await?;
-            return Ok(inserted as u64);
+            if pending {
+                crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+            }
+            return Ok(crate::casts::nonneg_u64(inserted));
         };
         if list.is_empty() {
             return Ok(0);
@@ -369,7 +445,7 @@ impl NotificationsStore {
             "#,
             tail = *UPSERT_TAIL
         );
-        let inserted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        let (inserted, pending): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(&ids)
             .bind(&targets)
             .bind(kind)
@@ -378,7 +454,10 @@ impl NotificationsStore {
             .bind(now)
             .fetch_one(&self.pool)
             .await?;
-        Ok(inserted as u64)
+        if pending {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
+        Ok(crate::casts::nonneg_u64(inserted))
     }
 
     pub async fn mark_read(&self, address: &Address, ids: &[Uuid]) -> Result<u64, ApiError> {
@@ -404,7 +483,7 @@ impl NotificationsStore {
         .bind(now_utc())
         .fetch_one(&self.pool)
         .await?;
-        Ok(updated as u64)
+        Ok(crate::casts::nonneg_u64(updated))
     }
 
     /// The subscription row (the defaults without one) and, read on its own,
@@ -544,9 +623,7 @@ impl NotificationsStore {
         .await?;
 
         if taken_by_other {
-            return Err(ApiError::bad_request(
-                "Email already registered to another account. Please use a different email to proceed",
-            ));
+            return Err(ApiError::bad_request(EMAIL_TAKEN));
         }
         if current_email.as_deref() == Some(email) {
             sqlx::query("DELETE FROM social.unconfirmed_emails WHERE address = $1")
@@ -559,9 +636,15 @@ impl NotificationsStore {
             return Err(ApiError::bad_request(super::email::INVALID_EMAIL));
         }
 
+        // Before the budgets are spent: a request that ends during the read counts no mail.
+        let user_name = Profiles::new(Some(self.pool.clone()))
+            .get_profile(address.as_str())
+            .await
+            .map(|profile| profile.name);
+        let spent = spend_confirmation(&self.pool, address, &email_lc).await?;
         let source = EmailSource::from_credits_workflow(is_credits_workflow);
         let code = make_code();
-        sqlx::query(
+        let written = sqlx::query(
             r#"
             WITH pending AS (
                 INSERT INTO social.unconfirmed_emails (address, email, code, source, created_at)
@@ -586,9 +669,18 @@ impl NotificationsStore {
         .bind(is_credits_workflow)
         .bind(now)
         .execute(&self.pool)
-        .await?;
+        .await;
+        if let Err(error) = written {
+            spent.refund(&self.pool).await;
+            return Err(error.into());
+        }
 
-        Ok(SetEmailOutcome::SendConfirmation { source, code })
+        Ok(SetEmailOutcome::SendConfirmation {
+            source,
+            code,
+            user_name,
+            spent,
+        })
     }
 
     /// The pending `(email, code)` of `address`.
@@ -604,13 +696,41 @@ impl NotificationsStore {
         )
     }
 
-    /// Promotes the pending email when the code matches, in one statement;
-    /// a wrong code consumes nothing.
+    /// Promotes the pending email when the code matches; a wrong code, or an
+    /// address another wallet confirmed first, consumes nothing.
     pub async fn confirm_email(
         &self,
         address: &Address,
         code: &str,
     ) -> Result<Option<EmailSource>, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let pending: Option<String> = sqlx::query_scalar(
+            "SELECT lower(email) FROM social.unconfirmed_emails WHERE address = $1 AND code = $2",
+        )
+        .bind(address)
+        .bind(code)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(email) = pending else {
+            return Ok(None);
+        };
+        // Two wallets can wait on one address; their confirmations take turns.
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('social.subscription_email:' || $1, 0))",
+        )
+        .bind(&email)
+        .execute(&mut *tx)
+        .await?;
+        let taken_by_other: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM social.subscriptions WHERE lower(email) = $1 AND address <> $2)",
+        )
+        .bind(&email)
+        .bind(address)
+        .fetch_one(&mut *tx)
+        .await?;
+        if taken_by_other {
+            return Err(ApiError::bad_request(EMAIL_TAKEN));
+        }
         let row: Option<(String,)> = sqlx::query_as(
             r#"
             WITH claimed AS (
@@ -630,8 +750,9 @@ impl NotificationsStore {
         .bind(address)
         .bind(code)
         .bind(now_utc())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(row.map(|(source,)| EmailSource::parse(&source)))
     }
 
@@ -784,14 +905,26 @@ pub(crate) mod test_support {
         occurred_ms: i64,
         read: bool,
     ) -> Uuid {
+        seed_notification_with_metadata(pool, address, occurred_ms, read, serde_json::json!({}))
+            .await
+    }
+
+    pub async fn seed_notification_with_metadata(
+        pool: &PgPool,
+        address: &Address,
+        occurred_ms: i64,
+        read: bool,
+        metadata: Json,
+    ) -> Uuid {
         let id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO social.notifications (id, address, type, occurred_at, read, read_at) VALUES ($1, $2, 'bid_received', $3, $4, CASE WHEN $4 THEN $3 END)",
+            "INSERT INTO social.notifications (id, address, type, occurred_at, read, read_at, metadata) VALUES ($1, $2, 'bid_received', $3, $4, CASE WHEN $4 THEN $3 END, $5)",
         )
         .bind(id)
         .bind(address)
         .bind(ms_to_naive(occurred_ms).unwrap())
         .bind(read)
+        .bind(metadata)
         .execute(pool)
         .await
         .unwrap();
@@ -822,6 +955,58 @@ pub(crate) mod test_support {
 mod pg_tests {
     use super::test_support::*;
     use super::*;
+
+    #[tokio::test]
+    async fn delivery_hint_follows_only_committed_new_pending_rows() {
+        let Some(pool) = private_pool("delivery_hint").await else {
+            return;
+        };
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+        let a = fresh_address();
+        sqlx::query(
+            "INSERT INTO social.subscriptions (address,email) VALUES ($1,'test@example.org')",
+        )
+        .bind(&a)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let batch = [
+            NewNotification::now(a.clone(), "bid_received", serde_json::json!({})),
+            NewNotification::now(a.clone(), "item_sold", serde_json::json!({})),
+        ];
+        let mut tx = pool.begin().await.unwrap();
+        insert_notifications_without_wake(&mut *tx, &batch)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        insert_and_notify(
+            &pool,
+            &[NewNotification::now(
+                a,
+                "land_transfer_received",
+                serde_json::json!({}),
+            )],
+        )
+        .await
+        .unwrap();
+        insert_and_notify(&pool, &batch).await.unwrap();
+        insert_and_notify(&pool, &batch).await.unwrap();
+        // A final, separate notification gives a deterministic end marker.
+        sqlx::query("SELECT pg_notify('catalyst_jobs', 'done')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for expected in [crate::shared::notifications::wake::DELIVERY, "done"] {
+            let message = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(message.payload(), expected);
+        }
+    }
 
     #[tokio::test]
     async fn list_and_touch_records_the_fetch_once_per_window() {
@@ -929,6 +1114,47 @@ mod pg_tests {
         assert!(read && read_at.is_some());
     }
 
+    /// Two wallets can wait on the same address; the first to confirm keeps it.
+    #[tokio::test]
+    async fn an_address_is_confirmed_by_one_wallet_only() {
+        let Some(c) = store().await else { return };
+        let pool = c.pool().clone();
+        let email = format!("{}@Example.com", uuid::Uuid::new_v4().simple());
+        let wallets: Vec<_> = (0..4).map(|_| fresh_address()).collect();
+        for (n, wallet) in wallets.iter().enumerate() {
+            let email = if n % 2 == 0 {
+                email.clone()
+            } else {
+                email.to_lowercase()
+            };
+            sqlx::query("INSERT INTO social.unconfirmed_emails (address, email, code, source) VALUES ($1, $2, 'right-code', 'credits')")
+                .bind(wallet)
+                .bind(email)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let answers = futures::future::join_all(
+            wallets
+                .iter()
+                .map(|wallet| c.confirm_email(wallet, "right-code")),
+        )
+        .await;
+        let (kept, refused): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
+        assert_eq!((kept.len(), refused.len()), (1, 3));
+        for refusal in refused {
+            assert_eq!(refusal.unwrap_err().wire().0, 400);
+        }
+        let confirmed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.subscriptions WHERE lower(email) = lower($1)",
+        )
+        .bind(&email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(confirmed, 1);
+    }
+
     #[tokio::test]
     async fn confirm_email_promotes_and_clears_in_one_statement() {
         let Some(c) = store().await else { return };
@@ -974,13 +1200,67 @@ mod pg_tests {
     }
 
     #[tokio::test]
+    async fn confirmation_mails_are_limited_per_wallet_and_per_address() {
+        let Some(c) = store().await else { return };
+        let sent = |outcome: Result<SetEmailOutcome, ApiError>| match outcome {
+            Ok(SetEmailOutcome::SendConfirmation { .. }) => 204,
+            Ok(SetEmailOutcome::NoEmailSent) => panic!("no mail"),
+            Err(error) => error.wire().0,
+        };
+        let email = || format!("Foo-{}@Example.com", Uuid::new_v4().simple());
+
+        let wallet = fresh_address();
+        for _ in 0..5 {
+            assert_eq!(
+                sent(c.set_email(&wallet, &email(), false, false).await),
+                204
+            );
+        }
+        let refused = email();
+        assert_eq!(
+            sent(c.set_email(&wallet, &refused, false, false).await),
+            429
+        );
+        assert_ne!(
+            c.find_unconfirmed_email(&wallet).await.unwrap().unwrap().0,
+            refused,
+            "a refused set-email writes nothing"
+        );
+        assert!(
+            matches!(
+                c.set_email(&wallet, "", false, false).await.unwrap(),
+                SetEmailOutcome::NoEmailSent
+            ),
+            "clearing sends no mail"
+        );
+
+        let shared = email();
+        for spelled in [shared.clone(), shared.to_lowercase(), shared.to_uppercase()] {
+            assert_eq!(
+                sent(c.set_email(&fresh_address(), &spelled, false, false).await),
+                204
+            );
+        }
+        let wallet = fresh_address();
+        assert_eq!(sent(c.set_email(&wallet, &shared, false, false).await), 429);
+        assert_eq!(c.find_unconfirmed_email(&wallet).await.unwrap(), None);
+        for _ in 0..5 {
+            assert_eq!(
+                sent(c.set_email(&wallet, &email(), false, false).await),
+                204,
+                "the refused call left the wallet's budget as it was"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn set_email_flow_keeps_its_outcomes() {
         let Some(c) = store().await else { return };
         let pool = c.pool().clone();
         let (a, b) = (fresh_address(), fresh_address());
         let unique = format!("Foo-{}@Example.com", Uuid::new_v4().simple());
 
-        let SetEmailOutcome::SendConfirmation { source, code } =
+        let SetEmailOutcome::SendConfirmation { source, code, .. } =
             c.set_email(&a, &unique, true, false).await.unwrap()
         else {
             panic!("a new email must send a confirmation")
@@ -1250,7 +1530,7 @@ mod pg_tests {
         sqlx::query("UPDATE social.subscriptions SET details='{\"ignore_all_in_app\":true}' WHERE address=$1").bind(&address).execute(c.pool()).await.unwrap();
         let legacy =
             NewNotification::now(address.clone(), "friend_first_wear", serde_json::json!({}));
-        insert_notifications(c.pool(), std::slice::from_ref(&legacy))
+        insert_notifications_without_wake(c.pool(), std::slice::from_ref(&legacy))
             .await
             .unwrap();
         let legacy_flags: (bool, bool) =
@@ -1297,9 +1577,16 @@ mod pg_tests {
             .into_iter()
             .map(|a| NewNotification::now(a.clone(), "bid_received", serde_json::json!({})))
             .collect();
-        assert_eq!(insert_notifications(&pool, &batch).await.unwrap(), 4);
         assert_eq!(
-            insert_notifications(&pool, &batch).await.unwrap(),
+            insert_notifications_without_wake(&pool, &batch)
+                .await
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            insert_notifications_without_wake(&pool, &batch)
+                .await
+                .unwrap(),
             0,
             "the id is the idempotency key"
         );
@@ -1335,7 +1622,7 @@ mod pg_tests {
             NewNotification::now(a.clone(), "bid_received", serde_json::json!({ "v": 1 }));
         first.occurred_at = ms_to_naive(1_700_000_000_000).unwrap();
         assert_eq!(
-            insert_notifications(&pool, std::slice::from_ref(&first))
+            insert_notifications_without_wake(&pool, std::slice::from_ref(&first))
                 .await
                 .unwrap(),
             1
@@ -1362,7 +1649,9 @@ mod pg_tests {
         stale.metadata = serde_json::json!({ "v": 0 });
         // A repeated id inside one batch keeps the last.
         assert_eq!(
-            insert_notifications(&pool, &[stale, again]).await.unwrap(),
+            insert_notifications_without_wake(&pool, &[stale, again])
+                .await
+                .unwrap(),
             0
         );
         let row: (serde_json::Value, i64, bool) = sqlx::query_as(
@@ -1381,7 +1670,9 @@ mod pg_tests {
         let mut other_type = first.clone();
         other_type.kind = "bid_accepted".into();
         other_type.metadata = serde_json::json!({ "v": 3 });
-        insert_notifications(&pool, &[other_type]).await.unwrap();
+        insert_notifications_without_wake(&pool, &[other_type])
+            .await
+            .unwrap();
         let kept: serde_json::Value =
             sqlx::query_scalar("SELECT metadata FROM social.notifications WHERE id = $1")
                 .bind(first.id)

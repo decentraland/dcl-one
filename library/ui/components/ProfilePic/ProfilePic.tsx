@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, HTMLAttributes } from 'react'
+import { BLOCKIE_CELLS, blockiePath } from './blockie'
 import { ConnectionStatus, type ConnectionStatusValue } from './ConnectionStatus'
 import styles from './ProfilePic.module.css'
+import { textToneOn } from './nameColor'
 
-export type ProfilePicSize = 76 | 72 | 60 | 48 | 40 | 32 | 28 | 24 | 20
+export type ProfilePicSize = 76 | 72 | 60 | 56 | 48 | 40 | 32 | 28 | 24 | 20
 
 type Common = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
   /** The member's name: the picture's text alternative, and the source of the fallback initial. */
@@ -28,6 +30,23 @@ type DefaultLook = {
   /** The connection dot is shown from 32px up. */
   status?: ConnectionStatusValue
   statusLabel?: string
+  /** The white 60% ring around the picture (default). Without it the picture fills the whole size. */
+  ring?: boolean
+  /** `lazy` defers the picture until it nears the viewport and decodes it off the main thread. Eager by default. */
+  loading?: 'lazy' | 'eager'
+  /**
+   * Not in Figma: `gradient` puts the brand gradient behind the picture in place of the name colour (`nameColor` is
+   * not drawn), and the name's initials (up to two) on it from 48px up; below 48px the disc stays blank, for a picture
+   * shown beside the name. `blockie` fills the circle with the member's blockie, the identicon decentraland-ui drew for
+   * an address without a face: the same pattern and colours for the same `seed`, whatever its letter case. `initial`
+   * (default) is the name's first letter on the name colour.
+   */
+  fallback?: 'initial' | 'gradient' | 'blockie'
+  /**
+   * The blockie's seed: the member's wallet address. Only the `blockie` fallback reads it; without one, or a blank one,
+   * that fallback shows the initial, so a caller may pass an address it doesn't always have.
+   */
+  seed?: string
 }
 
 /**
@@ -44,6 +63,9 @@ type HudLook = {
   framed?: boolean
   /** The status dot's corner: bottom right (default), or a smaller dot at the top right. */
   dotPosition?: 'bottom' | 'top'
+  /** The HUD draws only the initial: no other fallback, and no seed reaches its element. */
+  fallback?: never
+  seed?: never
 }
 
 export type ProfilePicProps = Common & (DefaultLook | HudLook)
@@ -51,6 +73,23 @@ export type ProfilePicProps = Common & (DefaultLook | HudLook)
 function initialOf(name: string): string {
   for (const character of name.trim()) return character.toUpperCase()
   return '?'
+}
+
+const graphemes =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : undefined
+
+/** A word's first user-perceived character: a flag or an accented letter stays whole. */
+function firstCharacter(word: string): string {
+  if (graphemes) for (const { segment } of graphemes.segment(word)) return segment
+  return Array.from(word)[0] ?? ''
+}
+
+/** The first characters of the name's first two words, upper case; `?` for a blank name. */
+function initialsOf(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean).slice(0, 2)
+  return words.length ? words.map((word) => firstCharacter(word).toUpperCase()).join('') : '?'
 }
 
 /** The HUD's initial: the first letter or digit, past a leading `@` or `#`. */
@@ -108,7 +147,8 @@ function HudProfilePic({
 
 /**
  * A member's round face picture. The picture is an `img` whose `alt` is the member's name (or
- * `alt`); in the default appearance the fallback, the name's initial, carries the same text alternative.
+ * `alt`); in the default appearance the fallback, the name's initial or the member's blockie, carries the same text
+ * alternative.
  * The `hud` initial is plain text, as the Explorer HUD drew it.
  */
 export function ProfilePic({ appearance = 'default', ...props }: ProfilePicProps) {
@@ -125,6 +165,10 @@ function DefaultProfilePic({
   compactOnMobile = false,
   status,
   statusLabel,
+  ring = true,
+  fallback = 'initial',
+  seed,
+  loading,
   nameColor,
   onPictureLoad,
   onPictureError,
@@ -140,12 +184,20 @@ function DefaultProfilePic({
     if (src && element?.complete && element.naturalWidth === 0) setFailed(src)
   }, [src])
   const shown = src !== undefined && src !== '' && failed !== src
+  // The blockie shows when it is the fallback, its seed is not blank and no picture is shown. A seed can have no
+  // foreground cell: its blockie is the background alone.
+  const blockieSeed = fallback === 'blockie' && seed?.trim() ? seed : undefined
+  const blockie = blockieSeed !== undefined && !shown ? blockiePath(blockieSeed) : null
+  const showsBlockie = blockie !== null
   return (
     <span
       {...rest}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-size={size}
       data-compact-on-mobile={compactOnMobile || undefined}
+      data-ring={ring ? undefined : 'none'}
+      data-fallback={showsBlockie ? 'blockie' : fallback === 'gradient' ? 'gradient' : undefined}
+      data-initial-tone={nameColor && textToneOn(nameColor) === 'dark' ? 'dark' : undefined}
       style={nameColor ? ({ ...style, '--profile-pic-name-color': nameColor } as CSSProperties) : style}
     >
       <span className={styles.picture}>
@@ -156,6 +208,8 @@ function DefaultProfilePic({
             src={src}
             alt={alt}
             draggable={false}
+            loading={loading}
+            decoding={loading === 'lazy' ? 'async' : undefined}
             onLoad={onPictureLoad}
             onError={() => {
               setFailed(src)
@@ -164,10 +218,26 @@ function DefaultProfilePic({
           />
         ) : (
           <span
-            className={styles.initial}
-            {...(alt ? { role: 'img', 'aria-label': alt } : { 'aria-hidden': true })}
+            className={showsBlockie ? styles.blockie : styles.initial}
+            {...(alt.trim() ? { role: 'img', 'aria-label': alt } : { 'aria-hidden': true })}
           >
-            {initialOf(name)}
+            {blockie !== null ? (
+              <svg
+                viewBox={`0 0 ${BLOCKIE_CELLS} ${BLOCKIE_CELLS}`}
+                shapeRendering="crispEdges"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <rect className={styles.blockieBack} width={BLOCKIE_CELLS} height={BLOCKIE_CELLS} />
+                <path className={styles.blockieCells} d={blockie} />
+              </svg>
+            ) : fallback === 'gradient' ? (
+              size >= 48 ? (
+                initialsOf(name)
+              ) : null
+            ) : (
+              initialOf(name)
+            )}
           </span>
         )}
       </span>

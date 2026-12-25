@@ -4,11 +4,13 @@ import { RPC_INVALID_PARAMS, RPC_METHOD_NOT_SUPPORTED } from "./auth-request-par
 import {
   isRequestExpired,
   parseRecoverResponse,
+  parseRelayView,
   recoverAuthRequest,
   type LoadResult,
   type RecoverResponse,
   type RecoveryDeps,
 } from "./auth-request-recovery";
+import { ContractLookupUnavailable, RefusedDecentralandCall } from "./auth-request-route";
 
 const ID = "123e4567-e89b-42d3-a456-426614174000";
 const SENDER = "0x1234567890abcdef1234567890abcdef12345678";
@@ -62,6 +64,7 @@ function deps(
     requiresValidation: vi.fn(async () => false),
     connectedAddress: vi.fn(async () => null),
     postOutcome: vi.fn(async () => ({ ok: true })),
+    route: vi.fn(async () => ({ kind: "wallet" as const })),
     ...overrides,
   } as RecoveryDeps & { postOutcome: ReturnType<typeof vi.fn> };
 }
@@ -248,5 +251,125 @@ describe("parseRecoverResponse", () => {
     for (const [label, value] of refused) {
       expect(parseRecoverResponse(value), label).toBeNull();
     }
+  });
+});
+
+describe("a request whose call the node's relay holds", () => {
+  const HASH = `0x${"cd".repeat(32)}`;
+
+  it("reads the node's relay, and reads one it can't make out as unknown, never as none", () => {
+    expect(parseRelayView(undefined)).toBeUndefined();
+    expect(parseRelayView(null)).toBeUndefined();
+    expect(parseRelayView({ state: "in_flight" })).toEqual({ state: "in_flight" });
+    expect(parseRelayView({ state: "sent", txHash: HASH })).toEqual({ state: "sent", txHash: HASH });
+    expect(parseRelayView({ state: "unknown" })).toEqual({ state: "unknown" });
+    for (const odd of [{ state: "sent" }, { state: "sent", txHash: "0x12" }, { state: "queued" }, "sent", 7]) {
+      expect(parseRelayView(odd), JSON.stringify(odd)).toEqual({ state: "unknown" });
+    }
+    const body = { expiration: FUTURE, code: 42, method: "eth_sendTransaction", params: [], relay: { state: "in_flight" } };
+    expect(parseRecoverResponse(body)?.relay).toEqual({ state: "in_flight" });
+    expect(parseRecoverResponse({ ...body, relay: undefined })).not.toHaveProperty("relay");
+  });
+
+  it("is shown from a request the app already read, when the node still shows its call", async () => {
+    const read = deps({ kind: "fulfilled", relay: { state: "sent", txHash: HASH } });
+    expect(await recoverAuthRequest(ID, read)).toEqual({ kind: "relayed", relay: { state: "sent", txHash: HASH }, sender: "" });
+    expect(read.postOutcome).not.toHaveBeenCalled();
+    expect(await recoverAuthRequest(ID, deps({ kind: "fulfilled" }))).toEqual({ kind: "fulfilled" });
+  });
+
+  it("is shown instead of offered: nothing is validated, routed or reported, even past its expiry", async () => {
+    for (const expiration of [FUTURE, PAST]) {
+      const relayed = request({
+        method: "eth_sendTransaction",
+        params: [{ from: SENDER, to: "0x00000000000000000000000000000000000000aa", data: "0x" }],
+        expiration,
+        relay: { state: "sent", txHash: HASH },
+      });
+      const d = deps({ kind: "ok", request: relayed });
+      expect(await recoverAuthRequest(ID, d)).toEqual({
+        kind: "relayed",
+        relay: { state: "sent", txHash: HASH },
+        sender: SENDER,
+      });
+      expect(d.route).not.toHaveBeenCalled();
+      expect(d.postOutcome).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("recoverAuthRequest, for a transaction", () => {
+  const TRANSACTION = request({
+    method: "eth_sendTransaction",
+    params: [{ to: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", data: "0xa9059cbb" }],
+  });
+
+  it("decides where the transaction goes once, and hands the route to the review", async () => {
+    const route = { kind: "wallet" as const };
+    const d = deps({ kind: "ok", request: TRANSACTION }, { route: vi.fn(async () => route) });
+    expect(await recoverAuthRequest(ID, d)).toMatchObject({ kind: "ready", route });
+    expect(d.route).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes nothing for a signature", async () => {
+    const d = deps({ kind: "ok", request: request({}) });
+    expect(await recoverAuthRequest(ID, d)).toMatchObject({ kind: "ready", route: null });
+    expect(d.route).not.toHaveBeenCalled();
+  });
+
+  it("refuses a malformed call to a Decentraland contract, and tells the app", async () => {
+    const refused = new RefusedDecentralandCall(
+      "unrelayed_call",
+      'The "eth_sendTransaction" request calls approve on the Decentraland MANA contract, which this page doesn\'t send',
+    );
+    const d = deps(
+      { kind: "ok", request: TRANSACTION },
+      { route: vi.fn(async () => Promise.reject(refused)) },
+    );
+    expect(await recoverAuthRequest(ID, d)).toEqual({
+      kind: "rejected",
+      rejection: { code: RPC_INVALID_PARAMS, kind: "unrelayed_call", message: refused.message },
+      reported: true,
+    });
+    expect(d.postOutcome).toHaveBeenCalledWith(ID, {
+      sender: SENDER,
+      error: { code: RPC_INVALID_PARAMS, message: refused.message },
+    });
+  });
+
+  it("answers nothing when the contract couldn't be checked, so the page can look again", async () => {
+    const d = deps(
+      { kind: "ok", request: TRANSACTION },
+      { route: vi.fn(async () => Promise.reject(new ContractLookupUnavailable("0xabc"))) },
+    );
+    expect(await recoverAuthRequest(ID, d)).toEqual({ kind: "lookup_unavailable" });
+    expect(d.postOutcome).not.toHaveBeenCalled();
+  });
+});
+
+describe("recoverAuthRequest, for a signature aimed at a contract the page signs for", () => {
+  const TYPED = request({ method: "eth_signTypedData_v4", params: [SENDER, PERMIT] });
+
+  it("refuses one the check refuses, and tells the app", async () => {
+    const refused = new RefusedDecentralandCall("wrong_chain", "for another chain");
+    const d = deps(
+      { kind: "ok", request: TYPED },
+      {
+        checkSignature: vi.fn(() => {
+          throw refused;
+        }),
+      },
+    );
+    expect(await recoverAuthRequest(ID, d)).toEqual({ kind: "rejected", rejection: refused.rejection, reported: true });
+    expect(d.postOutcome).toHaveBeenCalledWith(ID, { sender: SENDER, error: { code: RPC_INVALID_PARAMS, message: "for another chain" } });
+  });
+
+  it("checks typed data only, and passes what it accepts", async () => {
+    const checkSignature = vi.fn();
+    expect(await recoverAuthRequest(ID, deps({ kind: "ok", request: TYPED }, { checkSignature }))).toMatchObject({ kind: "ready" });
+    expect(checkSignature).toHaveBeenCalledWith("eth_signTypedData_v4", [SENDER, PERMIT]);
+    checkSignature.mockClear();
+    await recoverAuthRequest(ID, deps({ kind: "ok", request: request({}) }, { checkSignature }));
+    expect(checkSignature).not.toHaveBeenCalled();
   });
 });

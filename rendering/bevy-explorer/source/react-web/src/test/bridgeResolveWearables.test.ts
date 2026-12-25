@@ -1,13 +1,19 @@
+import type { Ctx } from '../../bridge-scene/src/bridge'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+const catalystBase = vi.fn(async () => 'https://catalyst.example')
 const getJson = vi.fn<(url: string) => Promise<unknown>>()
 vi.mock('../../bridge-scene/src/http', () => ({
-  catalystBase: async () => 'https://catalyst.example',
+  catalystBase: () => catalystBase(),
   getJson: (url: string) => getJson(url)
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
-vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
-vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
+let userId = 'first'
+vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId }) }))
+vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({
+  currentLook: () => ({ bodyShape: '', wearables: ['urn:hat'], forceRender: [] }),
+  editLook: () => {}
+}))
 
 const def = (id: string, name: string) => ({ id, name, rarity: 'epic', data: { category: 'hat' } })
 const answer = (...defs: unknown[]) => ({ wearables: defs })
@@ -18,6 +24,40 @@ async function load() {
   vi.resetModules()
   return await import('../../bridge-scene/src/domains/wearables')
 }
+
+describe('equipped look replies', () => {
+  it('reports only the current lookup failure when a newer look supersedes a pending one', async () => {
+    const { sendEquipped } = await load()
+    const ctx: Ctx = { send: vi.fn(), on: vi.fn(), push: vi.fn() }
+    catalystBase.mockRejectedValueOnce(new Error('old lookup')).mockRejectedValueOnce(new Error('new lookup'))
+    const old = sendEquipped(ctx)
+    const current = sendEquipped(ctx)
+    await expect(old).resolves.toBeUndefined()
+    await expect(current).rejects.toThrow('new lookup')
+    expect(ctx.send).not.toHaveBeenCalled()
+  })
+
+  it.each(['sign-out', 'account change', 'retry'])('drops a slow look after %s', async (change) => {
+    const { sendEquipped } = await load()
+    const { identity } = await import('../../bridge-scene/src/identity')
+    const ctx: Ctx = { send: vi.fn(), on: vi.fn(), push: vi.fn() }
+    userId = 'first'
+    let finish!: (result: unknown) => void
+    getJson.mockReset().mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    const first = sendEquipped(ctx)
+    await vi.waitFor(() => expect(getJson).toHaveBeenCalledOnce())
+    if (change === 'sign-out') identity.logout()
+    else if (change === 'account change') userId = 'second'
+    else {
+      getJson.mockResolvedValueOnce(answer(def('urn:hat', 'New hat')))
+      await sendEquipped(ctx)
+      expect(ctx.send).toHaveBeenCalledWith(expect.objectContaining({ equipped: [expect.objectContaining({ name: 'New hat' })] }))
+    }
+    finish(answer(def('urn:hat', 'Old hat')))
+    await first
+    expect(ctx.send).toHaveBeenCalledTimes(change === 'retry' ? 1 : 0)
+  })
+})
 
 describe('resolveWearables when the lambdas request fails', () => {
   beforeEach(() => {
@@ -90,5 +130,48 @@ describe('fetchWearablesPage', () => {
     getJson.mockResolvedValueOnce({ elements: [element('urn:a', { description })], totalAmount: 1 })
     const page = await fetchWearablesPage('0xabc', { page: 0, pageSize: 16 })
     expect(page.items[0].description).toBeUndefined()
+  })
+
+  describe('when a base wearable carries its English name in i18n', () => {
+    it('should name the item by it, not by its id', async () => {
+      const { fetchWearablesPage } = await load()
+      const i18n = [{ code: 'es', text: 'Suéter de Lana Holgado' }, { code: 'en', text: 'Baggy Pullover' }]
+      getJson.mockResolvedValueOnce({ elements: [{ ...element('urn:a', { i18n }), name: 'baggy_pullover' }], totalAmount: 1 })
+      const page = await fetchWearablesPage('0xabc', { page: 0, pageSize: 16 })
+      expect(page.items[0].name).toBe('Baggy Pullover')
+    })
+  })
+
+  describe('when an item has no English i18n entry', () => {
+    it('should keep its name', async () => {
+      const { fetchWearablesPage } = await load()
+      const i18n = [{ code: 'es', text: 'Sombrero' }, { code: 'en', text: 42 }]
+      getJson.mockResolvedValueOnce({ elements: [{ ...element('urn:a', { i18n }), name: 'Hat' }], totalAmount: 1 })
+      const page = await fetchWearablesPage('0xabc', { page: 0, pageSize: 16 })
+      expect(page.items[0].name).toBe('Hat')
+    })
+  })
+})
+
+describe('resolveWearables', () => {
+  beforeEach(() => {
+    getJson.mockReset()
+  })
+
+  it('says which body shapes each item fits, and nothing when its definition does not', async () => {
+    const { resolveWearables } = await load()
+    const fits = { ...def('urn:a', 'Hat'), data: { category: 'hat', representations: [{ bodyShapes: ['urn:male'] }] } }
+    getJson.mockResolvedValueOnce(answer(fits, def('urn:b', 'Cap')))
+    const list = await resolveWearables(['urn:a', 'urn:b'])
+    expect(list.map((w) => w.bodyShapes)).toEqual([['urn:male'], undefined])
+  })
+
+  describe('when a base wearable carries its English name in i18n', () => {
+    it('should name the item by it, not by its id', async () => {
+      const { resolveWearables } = await load()
+      getJson.mockResolvedValueOnce(answer({ ...def('urn:a', 'baggy_pullover'), i18n: [{ code: 'en', text: 'Baggy Pullover' }] }))
+      const list = await resolveWearables(['urn:a'])
+      expect(list.map((w) => w.name)).toEqual(['Baggy Pullover'])
+    })
   })
 })

@@ -42,11 +42,23 @@ A difference not listed here is a gap, not a decision.
   keeps existing blocks. An answered allowance is reused for 60 seconds and
   a failed lookup for 15 seconds. At most 8 publish and `/limits` lookups
   run at once, and one that waits over 5 seconds for a slot answers 503;
-  the stats route has 2 slots of its own and, when they are busy, reports
-  the per-scene caps instead of waiting. The 12-hourly quota pass evaluates
-  both the stored owner and the live holder of each DCL NAME world.
+  the two public wallet reads share 2 separate slots. Concurrent requests
+  for the same wallet share one lookup and its result, even when the other
+  slot is busy. When both slots serve other wallets and the requested wallet
+  is uncached, wallet stats reports the per-scene caps. The 12-hourly quota
+  pass evaluates both the stored owner and the live holder of each DCL
+  NAME world.
   A publish credits back only the replaced scenes of a world charged to
   the same owner.
+- **Creator Hub storage breakdown.** In the dcl-one environment, Creator Hub
+  sends `POST /worlds-content-server/account-holdings/{wallet}`. The read
+  works with Worlds writes disabled. The `data` object contains `owner`,
+  `ownedNames`, `ownedLands` (including estate parcels), `ownedMana` across
+  both chains and `spaceAllowance` in MiB. It reuses the quota snapshot and
+  computes the allowance from integer wei before rounding the display balance.
+  An invalid address returns 400. A missing source, failed read or full public
+  lookup pool without a cached result returns 503. The storage breakdown
+  does not control [Places visibility](places.md#world-visibility).
 - **Allowance monitoring.** Before enabling production Worlds writes,
   verify that every serving node has effective `ETH_RPC_URL` and
   `RPC_ENDPOINT_POLYGON` values for the intended chains. Mirror nodes and
@@ -54,6 +66,11 @@ A difference not listed here is a gap, not a decision.
   node's `SERVE_METRICS_BIND` endpoint in production. The
   `worlds_allowance_read_failures_total` counter increments once per
   terminal chain lookup failure.
+- **Access-log monitoring.** World joins and leaves feed a best-effort, in-memory
+  queue on each serving node. The counter `worlds_access_log_rows_dropped_total`
+  counts a rejected enqueue under `reason="queue_closed"` and each discarded row
+  of a failed database batch under `reason="insert_error"`. Abrupt process
+  termination can lose queued rows before the node reports them.
 - **Legacy content keys.** The worlds `/contents/{key}` route also accepts a
   64-hex sha256 key and serves the blob whose raw-leaf CIDv1 has that
   digest, which covers files of one chunk (256 KiB) or less. The mirror and
@@ -132,8 +149,9 @@ A difference not listed here is a gap, not a decision.
   through and refuses a community fault with 401.
 - **Wallet deny list.** The mints read `DENY_LIST_URL` (or upstream's name
   `DENYLIST_JSON_URL`); `NODE_POSTURE=mirror` defaults it to
-  `https://config.decentraland.org/denylist.json`. Unset, nobody is
-  deny-listed; upstream requires it.
+  `https://config.decentraland.org/denylist.json`. The operator's own
+  entries win over it and also apply with the URL unset; upstream requires
+  the URL and has no such entries.
 - **Token claims.** The LiveKit token's `nbf` is the mint time minus the
   allowed clock skew (upstream `0`), and it carries the participant
   attribute `dcl.worldAuthorization`, the re-admission proof other
@@ -163,7 +181,17 @@ A difference not listed here is a gap, not a decision.
   the signed realm host is the realm URL (`<host>/world/<name>.dcl.eth`, the
   web Explorer) or `worlds-content-server.<domain>` alone, with or without
   a scheme and a trailing `/` (the Unity client); this node's `REALM_NAME`
-  signed there keeps its shared reading.
+  signed there keeps its shared reading. On a node whose `PUBLIC_URL` names
+  a host that is not loopback, a scene's request for scene admins, bans,
+  screens, stream access (`DELETE /scene-stream-access` included), Cast
+  stream links and presenters answers 400 when its signed realm host is not
+  one the node serves: the `PUBLIC_URL` host or a subdomain of it, a
+  loopback address, or, when the API is given the gateway's settings, the
+  `GATEWAY_DOMAIN` host or a subdomain of it, or one of
+  `GATEWAY_HOST_ALIASES` alone. A gateway whose domain or host aliases
+  differ from the `PUBLIC_URL` host needs those two settings on the API
+  too. A request that signs no realm host is read as before, and so is
+  every request on a node whose `PUBLIC_URL` is unset or not a URL.
 - **Owner admission.** The owner is the name authority's current holder,
   memoized for 30 seconds per DCL NAME (60 seconds per ENS name; upstream
   one minute). It is asked only when the world's access setting refuses,
@@ -182,37 +210,55 @@ A difference not listed here is a gap, not a decision.
   to the stored owner. The owner-gated permission edits answer the same
   503 (upstream: 500). Publishes of one world are serialized, so a publish
   by a new holder always sees the owner it replaces.
-- **Capacity check fails closed.** When the live occupancy of a world cannot
-  be recovered, the comms mint answers 503 instead of counting zero
-  participants and admitting the user.
-- **Presence from LiveKit.** `/live-data` and
-  `/wallet/{wallet}/connected-world` read the occupancy recovered from
-  LiveKit every 30 seconds. A webhook can bring the next observation on
-  its receiving replica forward to about 5 seconds. Both endpoints answer
-  503 with `Retry-After` before the first complete observation and after
-  90 seconds without one. A fresh observation can report zero occupants
-  or a 404 for a disconnected wallet. `/live-data` sets `lastUpdated` to
-  the latest complete observation and reports lobby counts in world-name
-  order and excludes the `authoritative-server` participant.
-  Connected-world includes scene rooms and ENS worlds. It reports the latest
-  world the wallet joined and picks the first normalized name in alphabetical
-  order for a tie. The public projection accepts legacy scene room names
-  when they match exactly one current catalogue entry. Admission and social
-  presence continue to use canonical room names.
+- **Capacity check fails closed.** World player token mints, including
+  `/get-scene-adapter` for a World scene, reserve capacity across replicas.
+  The lobby and the combined scene rooms have separate budgets. Full scope,
+  unavailable occupancy and reservation store failures return 503. A wallet
+  or request source at its pending-grant quota gets 429. Either response
+  includes `Retry-After: 1`. See the
+  [World capacity decision](../../../docs/adr/2026-12-03-world-player-capacity.md).
+- **World scene retries.** Bevy Explorer treats both 429 and 503 as transient
+  during room admission. It waits for the longer of its own backoff and the
+  server retry interval. Unity Explorer retries room connection failures on
+  its five-second loop. Both clients return a failed password preflight to
+  the prompt for a manual retry.
+  [Bevy room recovery](../../../rendering/bevy-explorer/source/crates/comms/src/room_connection.rs) ·
+  [Unity room recovery](https://github.com/decentraland/unity-explorer/blob/4c85b8603e969aad463b5779db73272242c17505/Explorer/Assets/DCL/Multiplayer/Connections/Rooms/Connective/ConnectiveRoom.cs#L181-L206).
+- **Presence from Pulse.** `/live-data`, `/wallet/{wallet}/connected-world`
+  and the comms block of `/worlds/status` read the World realms of the
+  population view (`comms::population`): a World's players are the
+  wallets with a native Pulse session whose realm is that World. A wallet
+  counts once, matched without case; Cast, bots, `authoritative-server`
+  and voice-only participants are not members. `/live-data` sets
+  `lastUpdated` to the time Pulse took the members and lists Worlds in name
+  order. `connected-world` answers 404 for a wallet that is not in a World.
+  When the view is unavailable (nothing applied for more than 30 seconds, or
+  Pulse has not yet taken its first member pass), the count is unknown, never zero: `/live-data` and `connected-world`
+  keep their upstream shapes and answer 503 with `Retry-After`, and
+  the `/worlds/status` comms block reports `rooms` and `users` as `null`.
+  World admission and capacity still read LiveKit occupancy and SQL
+  grants.
 - **Scene room names.** A scene room is `w1:<base36 byte length of the world
   key>:<world key><scene id>`, with the scene id's case preserved. The
   prefix is fixed; there is no `SCENE_ROOM_PREFIX` or `COMMS_ROOM_PREFIX`
   setting. The world lobby room keeps `world-<name>`.
-- **Room events.** Participant joins and leaves are published on the NATS
-  subject `comms.room_events.v1`; every `serve` applies World joins and leaves to
-  social online status, which treats being inside a World as online. No
-  `peer.<id>.world.join|leave` subjects are published.
+- **Room events.** The verified webhook publishes canonical scene, World scene
+  and World lobby joins and leaves on `comms.room_events.v1` at most once
+  per retained webhook receipt.
+  Serving replicas invalidate cached LiveKit occupancy. Pulse supplies social
+  online status. The multiplayer controller recovers current occupancy through
+  [signed scene room reads](comms/gatekeeper-scene-rooms.md). Enabled presence
+  badge and Credits receivers store durable facts in process. The Worlds access
+  log is best effort. No `peer.<id>.world.join|leave` subjects are published.
 - **LiveKit webhook.** `POST /livekit-webhook` (also under
   `/worlds-content-server` and `/comms-gatekeeper`) is the gatekeeper's one
   webhook: a missing or bad signature answers 401, an event it cannot read
   (not JSON, no `id` or `createdAt`, missing participant fields) 400, and
-  every accepted event 200 with an empty body. Upstream answers 400 without
-  `Authorization`, 500 on a bad signature and echoes the body.
+  a completed event 200 with an empty body. Failed required work keeps the
+  webhook retryable. It can return 500 if a database checkpoint fails or 503
+  if a required badge or Credits receiver cannot store its fact.
+  Upstream answers 400 without `Authorization`, 500 on a bad signature and
+  echoes the body.
 - **Offline comms when the SFU is down.** `/about` advertises
   `fixed-adapter:offline:offline` while LiveKit has no credentials or the
   realm's SFU liveness probe fails, instead of always advertising the
@@ -262,7 +308,7 @@ A difference not listed here is a gap, not a decision.
   transfer and publishing it, and while the index is behind, owner writes
   and admission answer 503); elsewhere from `MARKETPLACE_SUBGRAPH_URL`
   (upstream's marketplace subgraph), which has no default and only the
-  `mirror` posture sets. Without either a DCL NAME world has no owner for writes: publishes,
+  `mirror` posture sets, off mainnet. Without either a DCL NAME world has no owner for writes: publishes,
   the owner-gated permission, settings, undeploy and storage routes, and
   the owner's scene-admin rights (admins, bans, stream key, Cast) are
   refused (upstream reads the stored owner first, which keeps naming a
@@ -282,9 +328,36 @@ A difference not listed here is a gap, not a decision.
 - **Owner reconcile.** `worlds.owner` is rewritten from the name authority
   every `WORLDS_OWNER_RECONCILE_INTERVAL_SECS` (default 12 hours, as
   upstream) for worlds with a locally published scene, ENS worlds
-  included. A previous holder the world's access setting no longer admits
+  included. A pass that leaves most ENS or most DCL NAMEs unresolved runs again within
+  ten minutes. A previous holder the world's access setting no longer admits
   is removed from the world's live rooms, as it is when a new holder's
   publish replaces the stored owner.
+- **Grants end with the owner.** Deployment, streaming and access grants,
+  and an allow-list's communities, belong to the owner that `worlds.owner`
+  named when they were written (upstream keeps them through a NAME
+  transfer). Once the name authority names another holder they no longer
+  apply, and they are deleted when the new holder is recorded: by its
+  publish, its first permission edit, the owner reconcile, or the mirror's
+  access copy. The access type, a shared secret and an NFT setting are
+  kept. `GET /world/{name}/permissions`, the two parcel routes under it
+  (`…/address/{address}/parcels`, then 404, and `POST …/parcels`) and
+  `GET /wallet/contribute` leave the previous owner's grants out from the
+  transfer on. While the authority cannot name the holder,
+  `GET /world/{name}/permissions` answers 503, and a parcel route does when
+  it has a matching grant. `/wallet/contribute` grants nothing, so it never
+  answers 503 for an unknown holder: that world stays in the list. It reads
+  the last published holder, so a transfer the index has walked and not
+  published yet still lists the world. The previous owner's deployment and
+  streaming grantees are no longer scene admins of the world's rooms or kept
+  from the new holder's scene bans. A mirror pass asks the authority for the
+  holder of a mirrored world that stores an owner, so the source's
+  allow-list is copied under the holder it names. While the authority
+  cannot answer, a
+  deployment or streaming grant on a world with a stored owner is not
+  applied, and the stored owner's allow-list still admits, so admission
+  stays available during a reader outage at the cost of a list that may
+  trail a NAME transfer. Grants on a row without a stored owner are kept
+  and belong to the first owner recorded.
 - **Unowned names.** Bare names, and ENS names while `ALLOW_ENS_DOMAINS`
   is off, have no owner, so in comms nobody gets the owner's implicit
   scene-admin and streaming rights over them (explicit grants still
@@ -306,16 +379,30 @@ A difference not listed here is a gap, not a decision.
   right after the scene schema. Upstream refuses such a name at the
   permission check. `<address>.dcl.eth` is that address's personal world,
   which the address may publish without holding a NAME.
-- **Authority faults on writes fail closed.** When the name authority
-  cannot answer, a publish answers 403 `Not authorized: could not verify
-  deployment permissions (deploy denied)` and the world undeploy its
-  authority status (503 for a store fault). A grantee publish whose NAME
-  has no owner answers 400 `Cannot deploy scene "<id>" to world "<name>":
-  owner address could not be resolved.`, and a storage allowance that
-  cannot be read answers 503 `Deployment failed: the storage allowance
-  could not be determined right now`. Upstream answers 500 for these (400
+- **Authority faults on writes fail closed.** While the names index
+  cannot establish a NAME's holder (not current, a fold holds its
+  publication, or a transient database fault cut its read short), a
+  publish answers 503 with `source: nft-index` and `Retry-After`. For any
+  other fault, an ambiguous label included, it
+  answers 403 `Not authorized: could not verify deployment permissions
+  (deploy denied)`. A scoped grantee's owner lookup answers alike, and so
+  do the storage allowance's NAME reads (the owner a resumed partial batch
+  resolves there, and the NAMEs the owner holds). The
+  holder is checked again in the write's transaction, under the names
+  publication it holds: a fold withdrawn since validation is the 503, and
+  a holder replaced since then is the owner's 400 or a grantee's 409. The
+  world undeploy keeps its authority status (503 for a store fault). A
+  grantee publish whose NAME has no owner answers 400 `Cannot deploy scene
+  "<id>" to world "<name>": owner address could not be resolved.`, and a
+  storage allowance that cannot be read answers 503 `Deployment failed:
+  the storage allowance could not be determined right now`. Upstream answers 500 for these (400
   `Could not determine owner for world <name>` while sizing). A deploy 500
   is `{"error": "Internal Server Error"}`.
+- **A store that cannot answer is not a missing file.** A publish, or a
+  partial upload's first batch, that cannot read the stored files or their
+  moderation answers 503 with `Retry-After: 5`. The 400 that names missing
+  files, and the 202's `missing` list, name only files the store answered
+  for.
 - **Publish auth chains.** A contract-wallet (EIP-1654) chain is verified
   over `ETH_RPC_URL` when it is set, and answers 503 `The auth chain could
   not be verified right now: …` when the RPC cannot answer; upstream
@@ -353,9 +440,14 @@ A difference not listed here is a gap, not a decision.
   /64), not `cf-connecting-ip`. Deploys and settings uploads share one
   per-source budget (`MAX_CONCURRENT_UPLOADS_PER_SOURCE`,
   `MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`, the latter defaulting to one
-  maximum-size upload).
+  maximum-size upload). Each process applies its share of both among
+  `FLEET_API_PROCESSES`, the bytes never below one maximum-size upload, so
+  the default byte budget is not divided.
 - **Per-world limits** come from `MAX_PARCELS`, `MAX_FILE_COUNT` and the
-  `worlds.world_limit_overrides` table; there is no `WHITELIST_URL`. Only a
+  `worlds.world_limit_overrides` table; there is no `WHITELIST_URL`.
+  `MAX_PARCELS` defaults to 90,000 parcels per scene. Explicit settings and
+  per-world parcel overrides can set a smaller allowance; coordinate bounds,
+  upload limits and storage allowances still apply. Only a
   row with a size takes the world out of its owner's storage allowance; a
   row that sets parcels alone leaves the allowance in force. As upstream, an
   ENS world's size cap is `ENS_MAX_SIZE` whatever its override row says.

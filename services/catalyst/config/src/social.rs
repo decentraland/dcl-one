@@ -26,6 +26,25 @@ fn cast_presenter_public_url(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').into())
 }
 
+fn drive_video_origin(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" | "*" => Ok("*".into()),
+        value => {
+            let origin = cast_presenter_public_url(value)?;
+            if origin
+                == url::Url::parse(value)
+                    .map_err(|e| e.to_string())?
+                    .origin()
+                    .ascii_serialization()
+            {
+                Ok(origin)
+            } else {
+                Err("expected an origin without a path".into())
+            }
+        }
+    }
+}
+
 // @well-known-components/env-config-provider getNumber uses parseFloat,
 // including numeric prefixes and Infinity, and rejects NaN.
 fn source_number(raw: &str) -> Result<f64, String> {
@@ -82,7 +101,13 @@ fn source_number(raw: &str) -> Result<f64, String> {
 fn source_idle_timeout(raw: &str) -> Result<u64, String> {
     let number = source_number(raw)?;
     let seconds = if number.is_finite() {
-        number.trunc().rem_euclid(65536.0) as u64
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "rem_euclid keeps it in [0, 65536)"
+        )]
+        let seconds = number.trunc().rem_euclid(65536.0) as u64;
+        seconds
     } else {
         0
     };
@@ -120,7 +145,7 @@ fn source_body_limit(raw: &str) -> Result<usize, String> {
             "Invalid HTTP_MAX_REQUEST_BODY_BYTES: expected an integer number of bytes between 1 and 16777216, got {display}"
         ));
     }
-    Ok(value as usize)
+    Ok(catalyst_shared::casts::f64_to_usize(value))
 }
 
 /// Upstream's presence badge defaults (the badges processor's environment),
@@ -156,15 +181,12 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_GLOBAL_MODERATORS", default_value = "")]
     pub communities_global_moderators: String,
 
-    /// Feature service base; `dapps.json` is fetched with SERVICE_BASE_URL as Referer.
+    /// Feature service base for the shared `dapps.json` publication.
     #[arg(long, env = "FF_URL", default_value = "")]
     pub social_feature_flags_url: String,
 
-    #[arg(
-        long,
-        env = "SERVICE_BASE_URL",
-        default_value = "https://social-service-ea.decentraland.zone"
-    )]
+    /// Optional Social flag audience. With FF_URL, this must match the shared site origin.
+    #[arg(long, env = "SERVICE_BASE_URL", default_value = "")]
     pub social_service_base_url: String,
 
     #[arg(
@@ -235,9 +257,9 @@ pub struct SocialConfig {
     #[arg(long, env = "RESTRICTED_NAMES", default_value = "")]
     pub restricted_names: String,
 
-    /// Base of community thumbnail URLs (old CDN_URL); default PUBLIC_URL. Emitted URLs carry
-    /// `?v=<hash>` and are long-cached: a caching CDN here must key on the `v` parameter only
-    /// and strip other query parameters.
+    /// Base of community thumbnail URLs. Blank or unset uses `<PUBLIC_URL>/social-api`.
+    /// Emitted URLs carry `?v=<hash>` and are long-cached. A caching CDN must
+    /// key on the `v` parameter only and strip other query parameters.
     #[arg(long, env = "COMMUNITIES_CDN_URL")]
     pub communities_cdn_url: Option<String>,
 
@@ -246,19 +268,13 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_PLACES_OWNERSHIP_CHECK", default_value_t = true, action = clap::ArgAction::Set)]
     pub communities_places_ownership_check: bool,
 
-    /// Mirror the public community listing from `COMMUNITIES_UPSTREAM_URL`
-    /// (`social::communities::mirror`): read-only copies, no local roles.
+    /// Legacy option. Scheduled community imports are disabled.
     #[arg(long, env = "COMMUNITIES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub communities_mirror_upstream: bool,
 
     /// The social API the listing mirrors from (the mirror posture's).
     #[arg(long, env = "COMMUNITIES_UPSTREAM_URL", default_value = "")]
     pub communities_upstream_url: String,
-
-    /// The base the upstream serves community thumbnails under (the mirror
-    /// posture's).
-    #[arg(long, env = "COMMUNITIES_MIRROR_THUMBNAIL_URL", default_value = "")]
-    pub communities_mirror_thumbnail_url: String,
 
     #[arg(long, env = "COMMUNITIES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub communities_mirror_interval_secs: u64,
@@ -371,11 +387,12 @@ pub struct SocialConfig {
     #[arg(long, env = "WS_IDLE_TIMEOUT_IN_SECONDS", default_value_t = 300, value_parser = source_idle_timeout, allow_hyphen_values = true)]
     pub ws_idle_timeout_in_seconds: u64,
 
-    /// A private call not accepted within this many ms expires.
+    /// Lifetime of an unanswered private call in milliseconds. Zero expires it immediately.
     #[arg(
         long,
         env = "PRIVATE_VOICE_CHAT_EXPIRATION_TIME",
-        default_value_t = 60_000
+        default_value_t = 60_000,
+        value_parser = clap::value_parser!(i64).range(0..)
     )]
     pub private_voice_chat_expiration_ms: i64,
 
@@ -475,6 +492,10 @@ pub struct SocialConfig {
     /// LiveKit API base when it differs from the host.
     #[arg(long, env = "LIVEKIT_API_HOST")]
     pub livekit_api_host: Option<String>,
+    /// Required for serve with Social writes enabled and configured LiveKit credentials.
+    /// Verify the server uses the live PSRPC participant reader, then set its HTTP API URL.
+    #[arg(long, env = "LIVEKIT_LIVE_PARTICIPANTS_API_URL")]
+    pub livekit_live_participants_api_url: Option<String>,
 
     /// Client-facing LiveKit signaling URL when it differs from the host.
     #[arg(long, env = "LIVEKIT_WS_URL")]
@@ -492,10 +513,27 @@ pub struct SocialConfig {
     #[arg(long, env = "LIVEKIT_ALLOW_DEV_CREDS", default_value_t = false, action = clap::ArgAction::Set)]
     pub livekit_allow_dev_creds: bool,
 
+    /// Executable used to forward public Cast media into separate audience rooms.
+    #[arg(long, env = "CAST_RELAY_BIN")]
+    pub cast_relay_bin: Option<String>,
+
+    /// Maximum number of simultaneous Cast media relays on this node.
+    #[arg(long, env = "CAST_MAX_RELAYS", default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
+    pub cast_max_relays: u32,
+
     /// The `cast-bot` binary each Cast presentation runs (services/catalyst/cast-bot);
     /// unset answers 503 on `/cast-presenter-service/presentations`.
     #[arg(long, env = "CAST_BOT_BIN")]
     pub cast_bot_bin: Option<std::path::PathBuf>,
+
+    /// Comma-separated public Drive IDs accessible outside active Cast playback
+    /// (or DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE).
+    #[arg(long, env = "DRIVE_VIDEO_ALLOWED_FILE_IDS", hide_env_values = true)]
+    pub drive_video_allowed_file_ids: Option<String>,
+
+    /// Browser origin for Drive playback. Unset uses the presenter's credential-free wildcard.
+    #[arg(long, env = "DRIVE_VIDEO_CORS_ORIGIN", value_parser = drive_video_origin)]
+    pub drive_video_cors_origin: Option<String>,
 
     /// Cast presentations running at once on this node; 0 is unlimited.
     #[arg(long, env = "MAX_CONCURRENT_PRESENTATIONS", default_value_t = 10)]
@@ -615,6 +653,10 @@ pub struct SocialConfig {
     #[arg(long, env = "SENDGRID_API_KEY", hide_env_values = true)]
     pub sendgrid_api_key: Option<String>,
 
+    /// Optional key only for Account confirmation. Without it the shared key applies.
+    #[arg(long, env = "SENDGRID_ACCOUNT_API_KEY", hide_env_values = true)]
+    pub sendgrid_account_api_key: Option<String>,
+
     /// SendGrid's API origin; `/v3/mail/send` is appended. Empty means no SendGrid.
     #[arg(
         long,
@@ -695,7 +737,7 @@ pub struct SocialConfig {
     #[arg(long, env = "TURNSTILE_SECRET_KEY", hide_env_values = true)]
     pub turnstile_secret_key: Option<String>,
 
-    /// The disposable email domain list set-email and confirm-email refuse, fetched hourly; empty
+    /// The disposable email domain list set-email and confirm-email refuse, refreshed on demand after an hour; empty
     /// (the default outside the mirror posture) fetches none.
     #[arg(long, env = "DISPOSABLE_EMAIL_DOMAINS_URL", default_value = "")]
     pub disposable_email_domains_url: String,
@@ -724,12 +766,8 @@ pub struct SocialConfig {
     #[arg(long, env = "FIRST_WEAR_IMAGE_BASE")]
     pub first_wear_image_base: Option<String>,
 
-    /// Base of the notification icons (upstream `CDN_URL`), e.g. `<base>/credits/notification-icon.png`.
-    #[arg(
-        long,
-        env = "NOTIFICATIONS_CDN_URL",
-        default_value = "https://assets-cdn.decentraland.org"
-    )]
+    /// Referral and streaming icons. Empty uses PUBLIC_URL/notifications/assets.
+    #[arg(long, env = "NOTIFICATIONS_CDN_URL", default_value = "")]
     pub notifications_cdn_url: String,
 
     /// Tick of the notification outbox worker.
@@ -747,8 +785,9 @@ pub struct SocialConfig {
         default_value_t = 0
     )]
     pub notifications_broadcast_horizon_days: u64,
-    /// Pending notification emails idle this long end skipped as expired (default 7 days;
+    /// Notification emails still pending this long after their notice end skipped as expired (default 7 days;
     /// `0` never expires while SIGNING_KEY is set, other values below an hour are raised to an hour).
+    /// Event reminders end after 30 minutes whatever this says.
     #[arg(
         long,
         env = "NOTIFICATION_DELIVERY_MAX_AGE_SECS",
@@ -761,17 +800,14 @@ pub struct SocialConfig {
     #[arg(long, env = "CATALYRST_BADGES_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_badges_admin_token: Option<String>,
 
-    /// The base every badge asset path resolves against: upstream's CDN, so
-    /// the URLs are upstream's. `<node>/badges/assets` serves BADGES_ASSETS_DIR.
-    #[arg(
-        long,
-        env = "BADGES_PUBLIC_ASSET_BASE_URL",
-        default_value = "https://assets-cdn.decentraland.org"
-    )]
-    pub badges_public_asset_base_url: String,
+    /// The base every badge asset path resolves against; default PUBLIC_URL/badges/assets
+    /// while BADGES_ASSETS_DIR is set, else upstream's CDN (`Config::badges_asset_base_url`).
+    #[arg(long, env = "BADGES_PUBLIC_ASSET_BASE_URL")]
+    pub badges_public_asset_base_url: Option<String>,
 
     /// Badge art mirrored from upstream's CDN (`<badge>[/<tier>]/{2d,3d}/...`)
-    /// or uploaded by the admin `PUT`, served at /badges/assets; a shared
+    /// or uploaded by the admin `PUT`, served at /badges/assets and, unless
+    /// BADGES_PUBLIC_ASSET_BASE_URL is set, linked from there; a shared
     /// volume when several processes serve the badges routes.
     #[arg(long, env = "BADGES_ASSETS_DIR")]
     pub badges_assets_dir: Option<String>,
@@ -873,7 +909,7 @@ pub struct SocialConfig {
     #[arg(long, env = "TRANSLATE_REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     pub translate_request_timeout_secs: u64,
 
-    /// Prune translation_cache rows older than this many days; 0 keeps them.
+    /// Refresh and prune by days since the last successful translation. Zero disables both.
     #[arg(long, env = "TRANSLATE_CACHE_TTL_DAYS", default_value_t = 0)]
     pub translate_cache_ttl_days: u64,
 
@@ -894,6 +930,8 @@ pub struct SocialConfig {
     )]
     pub profile_images_cache_dir: String,
 
+    /// How long a copy of the upstream service's picture is served; 0 = never
+    /// expires. A picture the node's worker drew does not age.
     #[arg(
         long,
         env = "PROFILE_IMAGES_CACHE_TTL_SECONDS",
@@ -906,9 +944,12 @@ pub struct SocialConfig {
     pub profile_images_cache_max_bytes: u64,
 
     /// Upstream profile-images service, the explicit last resort; must be a public http(s) host.
+    /// With it set, the `profile-images` worker draws only the profiles no SYNC_SOURCE peer holds.
     #[arg(long, env = "PROFILE_IMAGES_ORIGIN_URL", default_value = "")]
     pub profile_images_origin_url: String,
 
+    /// A `catalyst profile-images` worker serves this database: `serve` then
+    /// queues a job for a picture nobody stored and waits for it.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub profile_images_render_enabled: bool,
 
@@ -960,12 +1001,19 @@ pub struct SocialConfig {
     )]
     pub profile_images_render_timeout_seconds: u64,
 
+    /// The most avatars one renderer run draws. A `catalyst profile-images`
+    /// worker runs one renderer at a time; more capacity is more workers.
+    #[arg(long, env = "PROFILE_IMAGES_RENDER_BATCH", default_value_t = 8)]
+    pub profile_images_render_batch: u64,
+
+    /// How many consecutive jobs a Bevy process can draw with a batch of one.
+    /// Zero and one start a fresh process for every job. Values above eight use eight.
     #[arg(
         long,
-        env = "PROFILE_IMAGES_RENDER_MAX_CONCURRENT",
+        env = "PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS",
         default_value_t = 1
     )]
-    pub profile_images_render_max_concurrent: u64,
+    pub profile_images_render_jobs_per_process: u64,
 
     /// Empty = `<cache dir>/.render-tmp`.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_WORKDIR", default_value = "")]
@@ -1003,7 +1051,7 @@ pub struct SocialConfig {
 }
 
 /// The Pulse room authority (`comms::gatekeeper`).
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct RoomAuthorityConfig {
     // comms::gatekeeper: the Pulse room authority (the application relay's
     // admission check, POST /internal/pulse/room-authority/v1).
@@ -1135,17 +1183,34 @@ fn first_set<'a>(primary: &'a Option<String>, alias: &'a Option<String>) -> Opti
         .find(|v| !v.is_empty())
 }
 
-impl std::fmt::Debug for SocialConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SocialConfig").finish_non_exhaustive()
-    }
-}
-
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
 
     const BASE: [(&str, &str); 1] = [("DATABASE_URL", "postgres:///catalyst")];
+
+    #[test]
+    fn drive_cors_uses_a_single_origin_or_wildcard() {
+        for (value, origin) in [
+            ("", "*"),
+            ("*", "*"),
+            ("https://Cast.example.org:443/", "https://cast.example.org"),
+            ("http://localhost:5173", "http://localhost:5173"),
+        ] {
+            assert_eq!(super::drive_video_origin(value).as_deref(), Ok(origin));
+        }
+        for value in [
+            "https://cast.example.org/path",
+            "http://example.org",
+            "https://user@example.org",
+        ] {
+            assert!(super::drive_video_origin(value).is_err());
+        }
+    }
 
     #[test]
     fn the_cast_presenter_public_url_is_secure_and_plain() {
@@ -1173,6 +1238,21 @@ mod tests {
             let set = social(&[("CAST_PRESENTER_PUBLIC_URL", blank)]).unwrap();
             assert_eq!(Config::non_empty(&set.cast_presenter_public_url), None);
         }
+    }
+
+    #[test]
+    fn cast_relay_capacity_is_bounded_per_node() {
+        let defaults = social(&[]).unwrap();
+        assert_eq!(defaults.cast_max_relays, 8);
+        assert!(defaults.cast_relay_bin.is_none());
+        let custom = social(&[
+            ("CAST_MAX_RELAYS", "3"),
+            ("CAST_RELAY_BIN", "/bin/cast-relay"),
+        ])
+        .unwrap();
+        assert_eq!(custom.cast_max_relays, 3);
+        assert_eq!(custom.cast_relay_bin.as_deref(), Some("/bin/cast-relay"));
+        assert!(social(&[("CAST_MAX_RELAYS", "0")]).is_err());
     }
 
     #[test]
@@ -1211,6 +1291,17 @@ mod tests {
 
     fn social(pairs: &[(&str, &str)]) -> Result<super::SocialConfig, clap::Error> {
         Config::parse_env_for_tests(BASE.iter().chain(pairs).copied()).map(|c| c.social)
+    }
+
+    #[test]
+    fn private_call_lifetime_accepts_only_nonnegative_milliseconds() {
+        let parse = |value| {
+            social(&[("PRIVATE_VOICE_CHAT_EXPIRATION_TIME", value)])
+                .map(|config| config.private_voice_chat_expiration_ms)
+        };
+        assert_eq!(parse("0").unwrap(), 0);
+        assert_eq!(parse("120000").unwrap(), 120_000);
+        assert!(parse("-1").is_err());
     }
 
     #[test]

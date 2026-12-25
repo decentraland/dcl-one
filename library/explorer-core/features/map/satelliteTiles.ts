@@ -1,17 +1,15 @@
-// The full-screen map's deep-zoom satellite imagery: which detail tiles the view needs, their
-// loading through the engine, and the decoded images kept for drawing. A plain store, read with
-// useSyncExternalStore, so a tile arriving re-renders only the layer that draws them.
-//
-// The view says where it looks and how sharp it must be (`setView`). The store plans the tiles
-// (atlas.ts), asks for the missing ones nearest the view's centre first with a few requests in
-// flight, and publishes what can be drawn: each wanted tile once loaded, otherwise the nearest
-// coarser tile already loaded, so a zoom never shows a gap.
+// Both HUD maps draw available detail over the base atlas. A tile is published only after the
+// browser decodes its versioned JPEG, so its nearest loaded ancestor can cover it while loading.
 
+import { classicSatelliteMap, serviceUrl } from '@hud-host'
 import {
+  baseChunkPrefix,
   DETAIL_BASE_LEVEL,
+  growRect,
+  levelFor,
   parseSatelliteManifest,
   planDetail,
-  satelliteManifestUrl,
+  rectContains,
   satelliteTilePath,
   tileKey,
   tileParent,
@@ -27,170 +25,269 @@ export interface DetailView {
   pxPerParcel: number
 }
 
-/** A decoded tile ready to draw. */
+/** The view a map last reported, for the layer that draws its detail tiles: null until it reports one. */
+export interface DetailViewSource {
+  subscribe: (listener: () => void) => () => void
+  getSnapshot: () => DetailView | null
+}
+
+/** Share of a view's own size its reported rect reaches past it on each side. */
+const DETAIL_MARGIN = 0.25
+
+/**
+ * The view a map reports for `exact`, the parcels it shows now: null while the last report still
+ * covers them at the same detail level, else `exact` grown by `DETAIL_MARGIN`, so a short pan or
+ * walk asks for no new tiles.
+ */
+export function nextDetailView(reported: DetailView | null, exact: ParcelRect, pxPerParcel: number): DetailView | null {
+  if (reported != null && rectContains(reported.rect, exact) && levelFor(pxPerParcel) === levelFor(reported.pxPerParcel)) return null
+  return { rect: growRect(exact, DETAIL_MARGIN), pxPerParcel }
+}
+
 export interface DetailTile {
   key: string
   level: number
   url: string
-  /** Parcel-space rect it covers. */
   rect: ParcelRect
 }
 
-export interface SatelliteDetailOptions {
-  /** One tile as base64 JPEG bytes, or null when it cannot be had. */
-  fetchTile: (path: string) => Promise<string | null>
-  /** The manifest, or null when the source has no detail tiles; rejects on a network failure. */
-  loadManifest?: () => Promise<SatelliteManifest | null>
-  /** Tiles requested at once. */
-  maxInFlight?: number
-  /** Decoded tiles kept. */
+type ClassicTileReader = (path: string) => Promise<string | null>
+
+interface SatelliteDetailOptions {
+  base: string
+  /** The classic source needs its engine reader. A host without one keeps the base chunks. */
+  classicReader?: ClassicTileReader | null
+  /** Loads and decodes an image. An aborted `signal` cancels its request: the view needs the tile no more. */
+  decodeTile?: (url: string, signal: AbortSignal) => Promise<void>
+  loadManifest?: (url: string) => Promise<SatelliteManifest | null>
   capacity?: number
-  /** Wait before a failed tile or manifest is asked for again, ms. */
-  retryMs?: number
-  now?: () => number
-  /** Makes an object URL from a tile's bytes and resolves once it can be drawn. */
-  createImage?: (bytes: Blob) => Promise<string>
-  revokeUrl?: (url: string) => void
 }
 
 const MAX_IN_FLIGHT = 4
 const CAPACITY = 128
 const RETRY_MS = 30_000
-/** Failures in a row, with no tile ever loaded, after which the store stops asking. */
-const GIVE_UP_AFTER = 8
+const MAX_RETRY_MS = 5 * 60_000
+// The deployment advertises a one-minute cache lifetime for the unversioned manifest.
+const MANIFEST_REFRESH_MS = 60_000
+// How long the base chunks wait for the manifest before they draw the community's.
+const BASE_DEADLINE_MS = 3_000
 
-export function base64ToBlob(data: string, type = 'image/jpeg'): Blob {
-  const binary = atob(data)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return new Blob([bytes], { type })
+async function decodeTile(url: string, signal: AbortSignal): Promise<void> {
+  const img = new Image()
+  img.src = url
+  // Taking the source off cancels the request, but Chrome then never settles the decode: the abort ends the wait.
+  const stopped = new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => {
+      img.removeAttribute('src')
+      reject(signal.reason)
+    }, { once: true })
+  })
+  await Promise.race([img.decode(), stopped])
 }
 
-async function createDecodedUrl(bytes: Blob): Promise<string> {
-  const url = URL.createObjectURL(bytes)
-  try {
-    const img = new Image()
-    img.src = url
-    // decoded before it is published, so a tile that replaces a coarser one never flashes empty
-    if (typeof img.decode === 'function') await img.decode()
-    else
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve()
-        img.onerror = () => reject(new Error('tile did not decode'))
-      })
-    return url
-  } catch (e) {
-    URL.revokeObjectURL(url)
-    throw e
+async function loadManifest(url: string): Promise<SatelliteManifest | null> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+  if (!response.ok) {
+    await response.body?.cancel()
+    if (response.status === 404) return null
+    throw new Error(`satellite map manifest ${response.status}`)
   }
+  const manifest = parseSatelliteManifest(await response.json())
+  if (manifest == null) throw new Error('invalid satellite map manifest')
+  return manifest
 }
 
-let manifestRequest: Promise<SatelliteManifest | null> | null = null
+// The minimap and full map can open at different times on the same deployment.
+const manifestReads = new Map<string, { until: number; read: Promise<SatelliteManifest | null> }>()
 
-/** The manifest, fetched once per session. A missing manifest (404) means no detail tiles; a
- *  network failure rejects and is asked for again next time. */
-export function loadSatelliteManifest(): Promise<SatelliteManifest | null> {
-  manifestRequest ??= fetch(satelliteManifestUrl())
-    .then(async (res) => {
-      if (res.status === 404) return null
-      if (!res.ok) throw new Error(`manifest ${res.status}`)
-      return parseSatelliteManifest(await res.json())
-    })
-    .catch((e: unknown) => {
-      manifestRequest = null
-      throw e
-    })
-  return manifestRequest
-}
-
-/** Forgets the session's manifest; for tests. */
-export function resetSatelliteManifest(): void {
-  manifestRequest = null
+function sharedManifest(url: string): Promise<SatelliteManifest | null> {
+  const cached = manifestReads.get(url)
+  if (cached && Date.now() < cached.until) return cached.read
+  const read = loadManifest(url)
+  const entry = { until: Infinity, read }
+  manifestReads.set(url, entry)
+  void read.then((manifest) => {
+    if (manifest == null) manifestReads.delete(url)
+    else entry.until = Date.now() + MANIFEST_REFRESH_MS
+  }, () => manifestReads.delete(url))
+  return read
 }
 
 interface Loaded {
   tile: TileId
   url: string
+  src: string
 }
 
-export class SatelliteDetail {
-  private readonly fetchTile: SatelliteDetailOptions['fetchTile']
-  private readonly loadManifest: () => Promise<SatelliteManifest | null>
-  private readonly maxInFlight: number
-  private readonly capacity: number
-  private readonly retryMs: number
-  private readonly now: () => number
-  private readonly createImage: (bytes: Blob) => Promise<string>
-  private readonly revokeUrl: (url: string) => void
+interface Loading {
+  tile: TileId
+  /** Aborted once the view needs the tile no more. */
+  stop: AbortController
+  /** Waiting for the engine, which cannot drop a read. */
+  reading: boolean
+}
 
-  private manifest: SatelliteManifest | null | undefined
-  private manifestLoading = false
-  private manifestFailedAt = -Infinity
-  /** Decoded tiles, least recently drawn first. */
-  private readonly cache = new Map<string, Loaded>()
-  private readonly inFlight = new Set<string>()
-  private readonly failedAt = new Map<string, number>()
-  private failures = 0
-  private everLoaded = false
-  private view: DetailView | null = null
-  private wanted: TileId[] = []
-  private pending: TileId[] = []
-  private snapshot: readonly DetailTile[] = []
-  private snapshotKey = ''
-  private disposed = false
-  /** The one pending retry after a failure, so a still view recovers without moving. */
-  private retryTimer: ReturnType<typeof setTimeout> | null = null
+/** Choose once from the selected deployment. A missing JPEG never triggers a request to another tile service. */
+export function satelliteDetailForHost(reader?: ClassicTileReader): SatelliteDetail {
+  return classicSatelliteMap
+    ? new SatelliteDetail({ base: `${serviceUrl('abgenCdn')}/SatelliteMaps`, classicReader: reader ?? null, loadManifest: sharedManifest })
+    : new SatelliteDetail({ base: serviceUrl('satelliteMaps'), loadManifest: sharedManifest })
+}
+
+/** Where the base chunks are drawn from. Not `ready` until the deployment's manifest has said, so no chunk loads from the wrong place. */
+export interface BaseChunkSource {
+  ready: boolean
+  /** `baseChunkPrefix`: the tile source's own set, or null for the community chunks (a deployment that has none, or no answer). */
+  prefix: string | null
+}
+
+/**
+ * The base chunks' source: the deployment's own tile source when its manifest names a set of them, else the chunks the
+ * map has always drawn. A classic host keeps those; so does a tile source that is down, which an answer from the
+ * community's host still beats a map with no base layer. Reads the manifest the detail tiles share, once its first
+ * subscriber is in, and again for a subscriber that comes after the refresh deadline: the answer it holds stays in
+ * place meanwhile, and a changed set reaches the listeners without the layer going blank.
+ *
+ * The first answer is waited for, so no chunk loads from the wrong place, but only for `deadlineMs`: a manifest that
+ * hangs stops holding the layer back, which then draws the community's chunks, and its answer, when it comes, still
+ * lands.
+ */
+export class BaseChunks {
+  private snapshot: BaseChunkSource
+  private started = false
+  private reading = false
+  private refreshAt = 0
   private readonly listeners = new Set<() => void>()
 
-  constructor(options: SatelliteDetailOptions) {
-    this.fetchTile = options.fetchTile
-    this.loadManifest = options.loadManifest ?? loadSatelliteManifest
-    this.maxInFlight = options.maxInFlight ?? MAX_IN_FLIGHT
-    this.capacity = options.capacity ?? CAPACITY
-    this.retryMs = options.retryMs ?? RETRY_MS
-    this.now = options.now ?? Date.now
-    this.createImage = options.createImage ?? createDecodedUrl
-    this.revokeUrl = options.revokeUrl ?? ((url) => URL.revokeObjectURL(url))
+  constructor(
+    /** The tile source, or null where there is none to read (a classic host). */
+    private readonly tiles: string | null,
+    private readonly readManifest: (url: string) => Promise<SatelliteManifest | null> = sharedManifest,
+    private readonly deadlineMs = BASE_DEADLINE_MS
+  ) {
+    this.snapshot = { ready: tiles === null, prefix: null }
   }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
+    if (this.tiles !== null && !this.reading && (!this.started || Date.now() >= this.refreshAt)) {
+      this.started = true
+      void this.read(this.tiles)
+    }
     return () => {
       this.listeners.delete(listener)
     }
   }
 
+  getSnapshot = (): BaseChunkSource => this.snapshot
+
+  private async read(tiles: string): Promise<void> {
+    this.reading = true
+    const deadline = this.snapshot.ready ? undefined : setTimeout(() => this.settle(null), this.deadlineMs)
+    try {
+      this.settle(baseChunkPrefix(await this.readManifest(`${tiles}/manifest.json`), tiles))
+    } catch {
+      // the community's chunks stand in, or the set already held stays
+      if (!this.snapshot.ready) this.settle(null)
+    } finally {
+      clearTimeout(deadline)
+      this.reading = false
+      this.refreshAt = Date.now() + MANIFEST_REFRESH_MS
+    }
+  }
+
+  private settle(prefix: string | null): void {
+    if (this.snapshot.ready && this.snapshot.prefix === prefix) return
+    this.snapshot = { ready: true, prefix }
+    for (const listener of this.listeners) listener()
+  }
+}
+
+const hostChunks = new Map<string, BaseChunks>()
+
+/** Choose once from the selected deployment, as `satelliteDetailForHost` does. One per tile source, so a map that mounts again finds the answer held. */
+export function baseChunksForHost(): BaseChunks {
+  const tiles = classicSatelliteMap ? null : serviceUrl('satelliteMaps')
+  const key = tiles ?? ''
+  let chunks = hostChunks.get(key)
+  if (chunks === undefined) {
+    chunks = new BaseChunks(tiles)
+    hostChunks.set(key, chunks)
+  }
+  return chunks
+}
+
+function jpegObjectUrl(base64: string): string {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
+  return URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
+}
+
+function withAncestors(tiles: readonly TileId[]): Set<string> {
+  const keys = new Set<string>()
+  for (const tile of tiles) {
+    for (let t = tile; t.level >= DETAIL_BASE_LEVEL && !keys.has(tileKey(t)); t = tileParent(t)) keys.add(tileKey(t))
+  }
+  return keys
+}
+
+export class SatelliteDetail {
+  private readonly base: string
+  private readonly classicReader: ClassicTileReader | null | undefined
+  private readonly decode: (url: string, signal: AbortSignal) => Promise<void>
+  private readonly readManifest: (url: string) => Promise<SatelliteManifest | null>
+  private readonly capacity: number
+  private manifest: SatelliteManifest | null = null
+  private manifestLoading = false
+  private nextManifestAt = 0
+  private manifestRetryMs = RETRY_MS
+  /** One decoded capture per coordinate, least recently drawn first. */
+  private readonly cache = new Map<string, Loaded>()
+  /** Immutable URLs distinguish overlapping requests for different captures of one tile. */
+  private readonly inFlight = new Map<string, Loading>()
+  private readonly retries = new Map<string, { at: number; delay: number }>()
+  private wanted: TileId[] = []
+  /** Keys of the wanted tiles and of the coarser tiles that can cover them while they load. */
+  private needed: ReadonlySet<string> = new Set()
+  private snapshot: readonly DetailTile[] = []
+  private timer: ReturnType<typeof setTimeout> | null = null
+  private readonly listeners = new Set<() => void>()
+
+  constructor(options: SatelliteDetailOptions) {
+    this.base = options.base
+    this.classicReader = options.classicReader
+    this.decode = options.decodeTile ?? decodeTile
+    this.readManifest = options.loadManifest ?? loadManifest
+    this.capacity = options.capacity ?? CAPACITY
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
   getSnapshot = (): readonly DetailTile[] => this.snapshot
 
-  /** Where the map looks now, or null when it needs no detail (another realm, another style). */
+  private readonly visibilityChanged = () => this.refresh()
+
+  /** A hidden or unmounted view stops manifest polling and tile retries. */
   setView(view: DetailView | null): void {
-    if (this.disposed) return
-    this.view = view
+    const active = this.wanted.length > 0
+    this.wanted = view == null || this.classicReader === null ? [] : this.plan(view)
+    this.needed = withAncestors(this.wanted)
+    if (typeof document !== 'undefined' && active !== (this.wanted.length > 0)) {
+      if (active) document.removeEventListener('visibilitychange', this.visibilityChanged)
+      else document.addEventListener('visibilitychange', this.visibilityChanged)
+    }
+    if (view == null) {
+      for (const tile of this.cache.values()) this.release(tile.src)
+      this.cache.clear()
+    }
     this.refresh()
   }
 
-  /** Revokes every tile and stops; replies still in flight are discarded. */
-  dispose(): void {
-    this.disposed = true
-    this.clearRetry()
-    for (const { url } of this.cache.values()) this.revokeUrl(url)
-    this.cache.clear()
-    this.listeners.clear()
-    this.pending = []
-  }
-
-  private refresh(): void {
-    const view = this.view
-    this.wanted = view == null || this.gaveUp() ? [] : this.plan(view)
-    if (this.wanted.length > 0) this.ensureManifest()
-    const manifest = this.manifest
-    const usable = manifest == null ? [] : this.wanted.filter((t) => satelliteTilePath(manifest, t) != null)
-    this.pending = usable.filter((t) => !this.cache.has(tileKey(t)) && !this.inFlight.has(tileKey(t)) && !this.recentlyFailed(tileKey(t)))
-    this.publish(usable)
-    this.pump()
-  }
-
-  /** The wanted tiles, the ones nearest the view's centre first. */
+  /** Request the tiles nearest the centre first. */
   private plan(view: DetailView): TileId[] {
     const { tiles } = planDetail(view.rect, view.pxPerParcel)
     const cx = (view.rect.xMin + view.rect.xMax) / 2
@@ -202,129 +299,147 @@ export class SatelliteDetail {
     return tiles.map((t) => ({ t, d: distance(t) })).sort((a, b) => a.d - b.d).map(({ t }) => t)
   }
 
-  /** Failures in a row, manifest and tiles alike, with no tile ever loaded: the source is out of reach. */
-  private gaveUp(): boolean {
-    return this.failures >= GIVE_UP_AFTER && !this.everLoaded
+  private url(tile: TileId): string | null {
+    const path = this.manifest && satelliteTilePath(this.manifest, tile, this.classicReader ? 'ktx2' : 'jpg')
+    return path == null ? null : `${this.base}/${path}`
   }
 
-  private clearRetry(): void {
-    if (this.retryTimer !== null) clearTimeout(this.retryTimer)
-    this.retryTimer = null
+  private needs(tile: TileId, url: string): boolean {
+    return this.needed.has(tileKey(tile)) && this.url(tile) === url
   }
 
-  /** After a failure, look again once the wait is over: a failed tile or manifest is asked for
-   *  again only by a refresh, and a view that stays still makes none. */
-  private failed(): void {
-    this.failures++
-    this.clearRetry()
-    if (this.gaveUp()) return
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null
-      if (!this.disposed) this.refresh()
-    }, this.retryMs)
-  }
-
-  private recentlyFailed(key: string): boolean {
-    const at = this.failedAt.get(key)
-    return at !== undefined && this.now() - at < this.retryMs
-  }
-
-  private ensureManifest(): void {
-    if (this.manifest !== undefined || this.manifestLoading || this.now() - this.manifestFailedAt < this.retryMs) return
-    this.manifestLoading = true
-    void this.loadManifest().then(
-      (manifest) => {
-        this.manifestLoading = false
-        if (this.disposed) return
-        this.manifest = manifest
-        this.refresh()
-      },
-      () => {
-        this.manifestLoading = false
-        if (this.disposed) return
-        this.manifestFailedAt = this.now()
-        this.failed()
-      }
-    )
-  }
-
-  private pump(): void {
-    while (!this.disposed && this.inFlight.size < this.maxInFlight && this.pending.length > 0) {
-      const tile = this.pending.shift() as TileId
-      this.load(tile)
+  /** Drops the loads the view needs no more, so its own tiles do not wait for their places. */
+  private dropStale(): void {
+    for (const [url, loading] of this.inFlight) {
+      // An engine read keeps its place until it answers, so no more than MAX_IN_FLIGHT ever run.
+      if (loading.reading || this.needs(loading.tile, url)) continue
+      this.inFlight.delete(url)
+      loading.stop.abort()
     }
   }
 
-  private load(tile: TileId): void {
-    const manifest = this.manifest
-    const path = manifest == null ? null : satelliteTilePath(manifest, tile)
-    if (path == null) return
-    const key = tileKey(tile)
-    this.inFlight.add(key)
-    void this.fetchTile(path)
-      .then(async (data) => {
-        if (data == null) throw new Error('no tile')
-        const url = await this.createImage(base64ToBlob(data))
-        if (this.disposed) {
-          this.revokeUrl(url)
-          return
-        }
-        this.inFlight.delete(key)
-        this.failures = 0
-        this.everLoaded = true
-        this.failedAt.delete(key)
-        this.cache.set(key, { tile, url })
-        this.evict()
-      })
-      .catch(() => {
-        this.inFlight.delete(key)
-        if (this.disposed) return
-        this.failedAt.set(key, this.now())
-        this.failed()
-      })
-      .finally(() => {
-        if (!this.disposed) this.refresh()
-      })
+  private refresh(): void {
+    if (this.timer !== null) clearTimeout(this.timer)
+    this.timer = null
+    this.dropStale()
+    if (this.wanted.length && typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    const now = Date.now()
+    if (this.retries.size) {
+      const wanted = new Set(this.wanted.map((tile) => this.url(tile)))
+      for (const url of this.retries.keys()) if (!wanted.has(url)) this.retries.delete(url)
+    }
+    if (this.wanted.length && !this.manifestLoading && this.nextManifestAt <= now) void this.refreshManifest()
+    let wakeAt = this.manifestLoading ? Infinity : this.nextManifestAt
+    const visible: TileId[] = []
+    for (const tile of this.wanted) {
+      const url = this.url(tile)
+      if (url == null) continue
+      visible.push(tile)
+      const retry = this.retries.get(url)
+      if (retry && retry.at > now) wakeAt = Math.min(wakeAt, retry.at)
+      else if (this.inFlight.size < MAX_IN_FLIGHT && !this.inFlight.has(url) && this.cache.get(tileKey(tile))?.url !== url) {
+        void this.load(tile, url)
+      }
+    }
+    this.publish(visible)
+    if (this.wanted.length && Number.isFinite(wakeAt)) {
+      this.timer = setTimeout(() => this.refresh(), Math.max(0, wakeAt - now))
+    }
   }
 
-  /** Drops the least recently drawn tiles beyond capacity, never one the view wants. */
+  private async refreshManifest(): Promise<void> {
+    this.manifestLoading = true
+    const url = `${this.base}/manifest.json`
+    let available = false
+    try {
+      const manifest = await this.readManifest(url)
+      available = manifest != null
+      if (manifest != null) this.manifest = manifest
+    } catch {
+      // Keep drawing the last known capture while a refresh is unavailable.
+    } finally {
+      const sharedUntil = this.readManifest === sharedManifest ? manifestReads.get(url)?.until : undefined
+      const refreshAt = this.classicReader ? Infinity : sharedUntil ?? Date.now() + MANIFEST_REFRESH_MS
+      this.nextManifestAt = available ? refreshAt : Date.now() + this.manifestRetryMs
+      this.manifestRetryMs = available ? RETRY_MS : Math.min(MAX_RETRY_MS, this.manifestRetryMs * 2)
+      this.manifestLoading = false
+      this.refresh()
+    }
+  }
+
+  private async load(tile: TileId, url: string): Promise<void> {
+    const loading: Loading = { tile, stop: new AbortController(), reading: this.classicReader != null }
+    const { signal } = loading.stop
+    this.inFlight.set(url, loading)
+    let src = url
+    try {
+      if (this.classicReader) {
+        const bytes = await this.classicReader(url.slice(this.base.length + 1))
+        loading.reading = false
+        if (!this.needs(tile, url)) return
+        if (bytes == null) throw new Error('satellite tile unavailable')
+        src = jpegObjectUrl(bytes)
+      }
+      await this.decode(src, signal)
+      if (signal.aborted) return
+      this.retries.delete(url)
+      const key = tileKey(tile)
+      const previous = this.cache.get(key)
+      this.cache.set(key, { tile, url, src })
+      if (previous) this.release(previous.src)
+      src = '' // The cache owns the image now.
+      this.evict()
+    } catch {
+      if (this.needs(tile, url) && !signal.aborted) {
+        const previous = this.retries.get(url)
+        const delay = previous ? Math.min(MAX_RETRY_MS, previous.delay * 2) : RETRY_MS
+        this.retries.set(url, { at: Date.now() + delay, delay })
+      }
+    } finally {
+      this.release(src)
+      // A dropped load has already given its place away, perhaps to a new load of the same tile.
+      if (this.inFlight.get(url) === loading) {
+        this.inFlight.delete(url)
+        this.refresh()
+      }
+    }
+  }
+
+  private release(src: string): void {
+    if (src.startsWith('blob:')) URL.revokeObjectURL(src)
+  }
+
   private evict(): void {
     if (this.cache.size <= this.capacity) return
     const keep = new Set(this.wanted.map(tileKey))
-    for (const [key, { url }] of this.cache) {
+    for (const [key, tile] of this.cache) {
       if (this.cache.size <= this.capacity) break
       if (keep.has(key)) continue
-      this.revokeUrl(url)
       this.cache.delete(key)
+      this.release(tile.src)
     }
   }
 
-  /** Each wanted tile once loaded, else its nearest loaded ancestor above the base level, coarse
-   *  before fine so the finer tiles draw on top. */
-  private publish(usable: readonly TileId[]): void {
+  /** A previous capture or coarser tile stays visible while its replacement loads. */
+  private publish(visible: readonly TileId[]): void {
     const chosen = new Map<string, Loaded>()
-    for (const tile of usable) {
-      let t: TileId = tile
-      for (;;) {
-        const hit = this.cache.get(tileKey(t))
+    for (const tile of visible) {
+      for (let t = tile; t.level >= DETAIL_BASE_LEVEL; t = tileParent(t)) {
+        const key = tileKey(t)
+        const hit = this.cache.get(key)
         if (hit != null) {
-          chosen.set(tileKey(t), hit)
+          chosen.set(key, hit)
           break
         }
-        if (t.level <= DETAIL_BASE_LEVEL + 1) break
-        t = tileParent(t)
       }
     }
     const list = [...chosen.entries()].sort(([, a], [, b]) => a.tile.level - b.tile.level)
-    const key = list.map(([k]) => k).join('|')
-    // drawn tiles move to the back of the eviction order
-    for (const [k, loaded] of list) {
-      this.cache.delete(k)
-      this.cache.set(k, loaded)
+    for (const [key, loaded] of list) {
+      this.cache.delete(key)
+      this.cache.set(key, loaded)
     }
-    if (key === this.snapshotKey) return
-    this.snapshotKey = key
-    this.snapshot = list.map(([k, { tile, url }]) => ({ key: k, level: tile.level, url, rect: tileRect(tile) }))
-    for (const listener of [...this.listeners]) listener()
+    if (this.snapshot.length === list.length && list.every(([, loaded], i) => loaded.src === this.snapshot[i].url)) return
+    this.snapshot = list.map(([key, { tile, src }]) => ({ key, level: tile.level, url: src, rect: tileRect(tile) }))
+    for (const listener of this.listeners) listener()
   }
 }

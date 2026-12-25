@@ -5,6 +5,8 @@
 //! a search on the routes that use it. The index window is 100,000 rows.
 //! A live legacy order takes precedence over the owner's open v3 listing.
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
@@ -14,15 +16,15 @@ use serde_json::{Value, json};
 use super::orders::{Order, order_from_graph};
 use super::readers::{self, GraphPage, Ttl, seconds_to_ms};
 use super::wire::{
-    ApiError, ChainId, Network, NftCategory, Params, body_shapes_for_genders,
-    emote_play_mode_clause, fix_urn,
+    ApiError, ChainId, InvalidParameterError, Network, NftCategory, Params,
+    body_shapes_for_genders, emote_play_mode_clause, fix_urn,
 };
 use super::{MarketplaceState, SharedState};
 
 pub const MAX_ORDER_TIMESTAMP: i64 = 253_378_408_747_000;
 pub const DEFAULT_FIRST: i64 = 100;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NftFilters {
     pub first: Option<i64>,
     pub skip: Option<i64>,
@@ -63,6 +65,9 @@ pub struct NftFilters {
     pub ids: Vec<String>,
     /// LAND held by the venue for this owner, resolved on the catalogue snapshot.
     pub(crate) unclaimed_land: Vec<String>,
+    /// The served Account listing epoch on this response's snapshot
+    /// (`account_listing::mode`).
+    pub(crate) account_generation: Option<i64>,
     pub include_social_emotes: Option<bool>,
 }
 
@@ -95,6 +100,7 @@ impl NftErrors {
     pub const INVALID_SEARCH_BY_TENANT_AND_OWNER: &'static str =
         "Owner or tenant can be set, but not both.";
     pub const INVALID_TOKEN_ID: &'static str = "Invalid token id, token ids must be numbers";
+    pub const INVALID_ITEM_ID: &'static str = "Invalid item id, item ids must be numbers";
     pub const MISSING_CONTRACT_ADDRESS: &'static str =
         "NFTs can't be queried by token id if no contract address is provided";
 }
@@ -265,6 +271,9 @@ fn parse_optional_bool(p: &Params, key: &str) -> Option<bool> {
     }
 }
 
+/// The most different `rentalDays` a page takes; the LAND pages offer seven.
+const MAX_RENTAL_DAYS_VALUES: usize = 50;
+
 pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError> {
     let p = Params::new(pairs);
     let category = p
@@ -291,11 +300,18 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError>
             None,
         )
         .and_then(|s| NftSortBy::parse_str(&s));
-    let rental_days: Vec<i64> = p
+    let rental_days: BTreeSet<i64> = p
         .get_list("rentalDays", &[])
         .into_iter()
-        .filter_map(|d| d.parse::<i64>().ok())
+        .filter_map(|d| d.parse::<i64>().ok().filter(|days| *days > 0))
         .collect();
+    if rental_days.len() > MAX_RENTAL_DAYS_VALUES {
+        return Err(InvalidParameterError::new(
+            "rentalDays",
+            format!("{} days (max {MAX_RENTAL_DAYS_VALUES})", rental_days.len()),
+        )
+        .into());
+    }
     Ok(NftFilters {
         first: p.get_integer("first"),
         skip: p.get_integer("skip"),
@@ -334,9 +350,10 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError>
         emote_has_geometry: p.get_boolean("emoteHasGeometry"),
         emote_has_sound: p.get_boolean("emoteHasSound"),
         emote_outcome_type: p.get_string("emoteOutcomeType", None),
-        rental_days,
+        rental_days: rental_days.into_iter().collect(),
         ids: p.get_list("id", &[]),
         unclaimed_land: Vec::new(),
+        account_generation: None,
         include_social_emotes: Some(
             p.get_string("includeSocialEmotes", None).as_deref() != Some("false"),
         ),
@@ -459,19 +476,19 @@ fn graph_where(f: &NftFilters) -> Value {
         w["id_in"] = json!(f.ids);
     }
     if let Some(mn) = f.min_distance_to_plaza {
-        w["searchDistanceToPlaza_gte"] = json!(super::casts::saturating_i64(mn));
+        w["searchDistanceToPlaza_gte"] = json!(super::casts::f64_to_i64(mn));
     }
     if let Some(mx) = f.max_distance_to_plaza {
-        w["searchDistanceToPlaza_lte"] = json!(super::casts::saturating_i64(mx));
+        w["searchDistanceToPlaza_lte"] = json!(super::casts::f64_to_i64(mx));
     }
     if f.adjacent_to_road {
         w["searchAdjacentToRoad"] = json!(true);
     }
     if let Some(mn) = f.min_estate_size {
-        w["searchEstateSize_gte"] = json!(super::casts::saturating_i64(mn));
+        w["searchEstateSize_gte"] = json!(super::casts::f64_to_i64(mn));
     }
     if let Some(mx) = f.max_estate_size {
-        w["searchEstateSize_lte"] = json!(super::casts::saturating_i64(mx));
+        w["searchEstateSize_lte"] = json!(super::casts::f64_to_i64(mx));
     }
     if f.emote_has_sound {
         w["searchEmoteHasSound"] = json!(true);
@@ -532,24 +549,27 @@ fn capitalize(s: &str) -> String {
     }
 }
 
-fn parcels_of(v: Option<&Value>) -> Vec<EstateParcel> {
-    v.and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                // A parcel outside the `integer` range is not a parcel.
-                .filter_map(|p| {
-                    let (x, y) = (readers::int_of(p, "x"), readers::int_of(p, "y"));
-                    match (i32::try_from(x), i32::try_from(y)) {
-                        (Ok(x), Ok(y)) => Some(EstateParcel { x, y }),
-                        _ => {
-                            tracing::warn!(x, y, "/v1/nfts: dropped an out-of-range estate parcel");
-                            None
-                        }
-                    }
-                })
-                .collect()
+fn parcels_of(v: Option<&Value>, contract: &str, token_id: &str) -> Vec<EstateParcel> {
+    let all = v.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    // A parcel with a missing, unparseable or out-of-range coordinate is not a parcel.
+    let parcels: Vec<EstateParcel> = all
+        .iter()
+        .filter_map(|p| {
+            let x = i32::try_from(readers::opt_int_of(p, "x")?).ok()?;
+            let y = i32::try_from(readers::opt_int_of(p, "y")?).ok()?;
+            Some(EstateParcel { x, y })
         })
-        .unwrap_or_default()
+        .collect();
+    let dropped = all.len() - parcels.len();
+    if dropped > 0 {
+        tracing::warn!(
+            contract,
+            token_id,
+            dropped,
+            "/v1/nfts: dropped estate parcels without valid coordinates"
+        );
+    }
+    parcels
 }
 
 /// A subgraph nft row as the wire result, with its live legacy order.
@@ -617,7 +637,7 @@ pub fn nft_from_graph(n: &Value, network: Network, now_ms: i64) -> NftResult {
                     .unwrap_or(0),
                 description: readers::at(n, "estate/data/description")
                     .and_then(|v| v.as_str().map(str::to_string)),
-                parcels: parcels_of(readers::at(n, "estate/parcels")),
+                parcels: parcels_of(readers::at(n, "estate/parcels"), &contract, &token_id),
             },
         },
         _ => NftData::Emote {
@@ -695,7 +715,8 @@ pub fn nft_from_graph(n: &Value, network: Network, now_ms: i64) -> NftResult {
 
 /// The old component's rental legs around the page: `isOnRent` over a LAND
 /// category (or `isLand`) narrows it to the assets of the newest listings
-/// in `rentalStatus`, and its parcels and estates carry their listing. A
+/// in `rentalStatus` (of a `tenant`, those it rents now; with `rentalDays`,
+/// those it can be rented for), and its parcels and estates carry their listing. A
 /// walker reads the listings on its catalogue snapshot. The compatibility reader
 /// logs a failed rental read and serves the page without listings.
 pub async fn list_nfts(
@@ -703,6 +724,7 @@ pub async fn list_nfts(
     f: &NftFilters,
 ) -> Result<(Vec<NftResult>, i64), Response> {
     validate(f)?;
+    let started = std::time::Instant::now();
     let now = chrono::Utc::now();
     let chain_id = state.settings.market.indexes.chain_id_ethereum;
     let network_filters;
@@ -753,16 +775,56 @@ pub async fn list_nfts(
         let conn = super::nft_reads::land_page_snapshot(state, f, sources, now).await?;
         snapshot = Some((conn, sources));
     }
+    let strict_land = snapshot.is_some();
+    let (first, skip) = index_page(f);
+    let account = super::nft_reads::account_on_sale_page(f, first, skip, state.land_network())
+        && state.settings.catalogue() == super::nft_index::Catalogue::Mainnet;
+    if account && snapshot.is_none() {
+        snapshot = Some(super::nft_reads::indexed_sources(state, f, now).await?);
+    }
+    let mut generation = None;
+    let mut _fallback = None;
+    if account && let Some((conn, _)) = snapshot.as_mut() {
+        use super::account_listing::{Fallback, Mode, mode};
+        match mode(conn, now)
+            .await
+            .map_err(super::readers::index_read_error)?
+        {
+            Mode::Serving(active) => generation = Some(active),
+            Mode::Exact(reason) => {
+                let page = if f.owner.is_some() {
+                    "account"
+                } else {
+                    "listed"
+                };
+                _fallback = Some(Fallback(reason, page, started));
+            }
+        }
+    }
     let owner_filters;
+    let listed_filters;
     let mut f = f;
-    if let Some((conn, _)) = snapshot.as_mut()
-        && let Some(owner) = &f.owner
+    if f.owner.is_none() && generation.is_some() {
+        // Every seller's on-sale page, from the projection.
+        listed_filters = NftFilters {
+            account_generation: generation,
+            ..f.clone()
+        };
+        f = &listed_filters;
+    } else if let Some(owner) = &f.owner
+        && (strict_land || generation.is_some())
     {
-        let super::nft_reads::ReadConn::Land(land) = conn else {
-            return Err(super::nft_reads::land_unavailable());
+        let unclaimed_land = if strict_land {
+            let Some((super::nft_reads::ReadConn::Land(land), _)) = snapshot.as_mut() else {
+                return Err(super::nft_reads::land_unavailable());
+            };
+            super::rentals::unclaimed_land(land, owner).await?
+        } else {
+            Vec::new()
         };
         owner_filters = NftFilters {
-            unclaimed_land: super::rentals::unclaimed_land(land, owner).await?,
+            unclaimed_land,
+            account_generation: generation,
             ..f.clone()
         };
         f = &owner_filters;
@@ -776,11 +838,25 @@ pub async fn list_nfts(
     let mut prefetched = None;
     let narrowed;
     if wants_rentals {
+        let rented_now = match &f.tenant {
+            Some(tenant) if statuses.iter().any(|s| s == "executed") => {
+                let conn = snapshot.as_mut().map(|(conn, _)| conn);
+                rented_now(state, conn, chain_id, tenant, now).await?
+            }
+            _ => Vec::new(),
+        };
+        let narrowing = super::rentals::Narrowing {
+            tenant: f.tenant.as_deref(),
+            rented_now: &rented_now,
+            days: &f.rental_days,
+        };
         let listings = match snapshot.as_mut() {
-            Some((conn, _)) => super::rentals::newest_listings(&mut **conn, chain_id, &statuses)
-                .await
-                .map_err(super::readers::index_read_error)?,
-            None => super::rentals::newest_listings(&state.pool, chain_id, &statuses)
+            Some((conn, _)) => {
+                super::rentals::newest_listings(&mut **conn, chain_id, &statuses, &narrowing)
+                    .await
+                    .map_err(super::readers::index_read_error)?
+            }
+            None => super::rentals::newest_listings(&state.pool, chain_id, &statuses, &narrowing)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(error = %e, "/v1/nfts: the rentals read failed");
@@ -797,7 +873,6 @@ pub async fn list_nfts(
         f = &narrowed;
         prefetched = Some(listings);
     }
-    let strict_land = snapshot.is_some();
     let (mut data, total, mut snapshot) = match snapshot {
         Some((mut conn, sources)) => {
             let (first, skip) = index_page(f);
@@ -850,6 +925,16 @@ pub async fn list_nfts(
                     if !super::nft_reads::needs_orders(f) {
                         super::trades::ready_on(state, conn, now).await?;
                     }
+                    if generation.is_some() {
+                        return super::account_listing::trade_orders(
+                            conn,
+                            now.naive_utc(),
+                            super::trades::mirrored_since(&state.settings, now.naive_utc()),
+                            &unlisted,
+                        )
+                        .await
+                        .map_err(super::readers::index_read_error);
+                    }
                     super::orders::open_trade_orders_on(state, conn, &unlisted, now.naive_utc())
                         .await
                         .map_err(super::readers::index_read_error)
@@ -898,14 +983,18 @@ pub async fn list_nfts(
         Some(listings) => listings,
         None => match snapshot.as_mut() {
             Some(conn) => {
-                match super::rentals::listings_of_nfts(
-                    &mut **conn,
-                    chain_id,
-                    &rental_assets,
-                    &statuses,
-                )
-                .await
-                {
+                let result = if generation.is_some() {
+                    super::rentals::account_open_listings(conn, chain_id, &rental_assets).await
+                } else {
+                    super::rentals::listings_of_nfts(
+                        &mut **conn,
+                        chain_id,
+                        &rental_assets,
+                        &statuses,
+                    )
+                    .await
+                };
+                match result {
                     Ok(listings) => listings,
                     Err(e) if strict_land => return Err(super::readers::index_read_error(e)),
                     Err(e) => {
@@ -935,6 +1024,30 @@ pub async fn list_nfts(
     Ok((data, total))
 }
 
+/// The LAND and estates `tenant` rents now, on the page's snapshot when it
+/// has one; the unavailable envelope while the rentals index is not published.
+async fn rented_now(
+    state: &MarketplaceState,
+    conn: Option<&mut super::nft_reads::ReadConn>,
+    chain_id: i64,
+    tenant: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<String>, Response> {
+    use crate::rentals::{active::tenant_nft_ids, index::RentalsChain};
+    let ids = match (RentalsChain::from_id(chain_id), conn) {
+        (None, _) => Ok(None),
+        (Some(chain), Some(conn)) => tenant_nft_ids(&mut **conn, chain, tenant, now).await,
+        (Some(chain), None) => tenant_nft_ids(&state.pool, chain, tenant, now).await,
+    };
+    ids.map_err(super::readers::index_read_error)?
+        .ok_or_else(|| {
+            super::unavailable(
+                super::Source::RentalsIndex,
+                "The rentals index is not ready",
+            )
+        })
+}
+
 fn validate(f: &NftFilters) -> Result<(), Response> {
     if f.owner.is_some() && f.tenant.is_some() {
         return Err(
@@ -947,6 +1060,15 @@ fn validate(f: &NftFilters) -> Result<(), Response> {
         }
         if f.contract_addresses.is_empty() {
             return Err(ApiError::bad_request(NftErrors::MISSING_CONTRACT_ADDRESS).into_response());
+        }
+    }
+    // Plain (`7`), or behind its contract (`0x…-7`).
+    if let Some(id) = &f.item_id {
+        let number = id
+            .rsplit_once('-')
+            .map_or(id.as_str(), |(_, number)| number);
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ApiError::bad_request(NftErrors::INVALID_ITEM_ID).into_response());
         }
     }
     Ok(())
@@ -977,7 +1099,7 @@ fn merge_key(v: &Value, order_by: &str) -> (u128, String) {
     }
 }
 
-fn index_page(f: &NftFilters) -> (i64, i64) {
+pub(super) fn index_page(f: &NftFilters) -> (i64, i64) {
     (
         f.first
             .unwrap_or(DEFAULT_FIRST)
@@ -1003,12 +1125,13 @@ async fn list_page(
     // whatever its sort, as its deep pages do: the graph's `soldAt` counts
     // other sales. The admission is checked on the snapshot that supplies
     // the rows; a check that cannot run is the page's error.
+    let mut not_admitted = None;
     if super::owned_items::walks_here(state) && names_only(state, f) {
+        use super::nft_reads::NamesPage;
         let (first, skip) = index_page(f);
-        if let Some((data, total, conn)) =
-            super::nft_reads::names_page_if_admitted(state, f, first, skip, now).await?
-        {
-            return Ok((data, total, Some(conn)));
+        match super::nft_reads::names_page_if_admitted(state, f, first, skip, now).await? {
+            NamesPage::Served(data, total, conn) => return Ok((data, total, Some(conn))),
+            NamesPage::NotAdmitted(why) => not_admitted = Some(why),
         }
     }
     let reader_page = readers::reader_page(f.first, f.skip, DEFAULT_FIRST);
@@ -1034,7 +1157,10 @@ async fn list_page(
             "the published NFT index serves order sorts",
         ));
     };
-    let url = readers::require_marketplace(state)?;
+    // A NAME page the index did not admit names the index source it waits
+    // for where no marketplace graph can read it instead.
+    let url =
+        readers::require_marketplace(state).map_err(|missing| not_admitted.unwrap_or(missing))?;
     let page = GraphPage {
         entity: "nfts",
         filter_type: "NFT_filter",
@@ -1108,6 +1234,24 @@ pub async fn get_nfts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estate_parcels_without_valid_coordinates_are_dropped() {
+        let parcels = json!([
+            {"x": "-150", "y": 150},
+            {"x": 2_147_483_648_i64, "y": 0},
+            {"x": 0, "y": "-2147483649"},
+            {"x": "abc", "y": 1},
+            {"y": 2},
+            {"x": 3, "y": "4"}
+        ]);
+        let kept: Vec<(i32, i32)> = parcels_of(Some(&parcels), "0xestate", "7")
+            .into_iter()
+            .map(|p| (p.x, p.y))
+            .collect();
+        assert_eq!(kept, [(-150, 150), (3, 4)]);
+        assert!(parcels_of(None, "0xestate", "7").is_empty());
+    }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter()
@@ -1289,10 +1433,28 @@ mod tests {
         assert!(expired.order.is_none() && expired.nft.active_order_id.is_none());
     }
 
+    #[test]
+    fn an_item_id_that_is_not_a_number_is_a_bad_request() {
+        let check = |id: &str| validate(&parse_filters(&pairs(&[("itemId", id)])).unwrap());
+        for good in ["7", "007", "0xab-7", "0xab-1-7"] {
+            assert!(check(good).is_ok(), "{good}");
+        }
+        for bad in ["", "abc", "0xab-", "0xab-x", "1e3", " 7"] {
+            let Err(resp) = check(bad) else {
+                panic!("{bad:?} is refused")
+            };
+            assert_eq!(
+                resp.status(),
+                axum::http::StatusCode::BAD_REQUEST,
+                "{bad:?}"
+            );
+        }
+    }
+
     /// The rental filters no longer answer a deferred envelope: `isOnRent`
     /// over LAND with no listing in the statuses is the old empty page, and
-    /// `tenant`/`rentalDays` pass through to the reader as the old builder
-    /// let them (here without the nft index: the index's own envelope). A
+    /// `tenant`/`rentalDays` without a rented LAND page are left out, as
+    /// upstream (here without the nft index: the index's own envelope). A
     /// database of its own, so no other test's published index reaches it.
     #[tokio::test]
     async fn the_rental_filters_are_served() {

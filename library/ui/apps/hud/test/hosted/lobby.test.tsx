@@ -12,15 +12,32 @@ import type { QueryStatus } from '../../features/events/eventsStore'
 import { eventAt } from './eventFixtures'
 import { fetchCrowd, fetchLandingPlace, fetchRecents, fetchWhereabouts, type FriendWhere, type LobbyPlace } from '@explorer-core/features/lobby/lobbyApi'
 import { checkRealm } from '@explorer-core/lib/realmCheck'
+import { clearPlacesCache } from '@explorer-core/features/places/placesApi'
 import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
 import * as analytics from '@explorer-core/lib/analytics'
 import { receiveProfile, resetProfileStore, setProfileRequester } from '../../features/session/profileStore'
 import { SessionProvider } from '../../features/session/SessionContext'
 import type { EngineSession } from '../../features/session/useEngineSession'
-import { fakeSession } from '../harness'
+import { fakeSession, renderSettled } from '../harness'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { openCommunityModal } from '../../features/communities/CommunityModal'
-import { profilePictureStyle } from '../../features/lobby/LobbyCards'
+import { ConnectedFriends, FriendCard } from '../../features/lobby/LobbyCards'
+import cardStyles from '../../features/lobby/LobbyCards.module.css'
+import { openPassport } from '../../features/profile/Passport'
+import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
+
+// Where the Shop pill goes is whereShopOpens' to decide (its own test covers the host and `?mock=1`): here it answers as told.
+vi.mock('../../features/shop/whereShopOpens', () => ({
+  shopInWorld: vi.fn(() => false),
+  openWebShop: vi.fn(),
+  useShopLinks: vi.fn(() => ({ inWorld: false, home: vi.fn(), names: vi.fn(), item: vi.fn() }))
+}))
+
+// The passport is its own page: here only where the profile menu opens it is looked at.
+vi.mock('../../features/profile/Passport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../features/profile/Passport')>()
+  return { ...actual, openPassport: vi.fn(actual.openPassport) }
+})
 
 vi.mock('../../features/communities/CommunityModal', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../features/communities/CommunityModal')>()),
@@ -78,6 +95,44 @@ function lobbyRead(session: ReturnType<typeof fakeSession>, events: EventData[],
 }
 
 describe('lobby controls', () => {
+  it('opens the whole Shop from its pill where this HUD runs it, else the web Shop, as whereShopOpens decides', async () => {
+    const session = fakeSession()
+    vi.mocked(shopInWorld).mockReturnValue(false)
+    const web = await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    expect(openWebShop).toHaveBeenCalledOnce()
+    expect(session.shop.toggle).not.toHaveBeenCalled()
+    web.unmount()
+    vi.mocked(shopInWorld).mockReturnValue(true)
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    expect(session.shop.toggle).toHaveBeenCalledExactlyOnceWith('lobby')
+    expect(openWebShop).toHaveBeenCalledOnce()
+  })
+
+  it('stays under the Shop\'s modal, with a hole where the engine draws the Shop\'s avatar once drawn', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 1600, 850))
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1920)
+    const session = fakeSession()
+    session.shop.open = true
+    const view = (): React.JSX.Element => (
+      <SessionProvider value={session}>
+        <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
+        <BackpackModal label="Shop" onClose={session.shop.toggle}>
+          <div />
+        </BackpackModal>
+      </SessionProvider>
+    )
+    const { rerender } = await renderSettled(view())
+    const page = screen.getByRole('button', { name: 'Customize' }).parentElement!
+    expect(screen.getByRole('dialog', { name: 'Shop' })).toBeInTheDocument()
+    expect(page.style.clipPath).toBe('')
+    session.avatarPreviewRect = { x: 90, y: 130, width: 600, height: 800 }
+    session.avatarPreviewReady = true
+    rerender(view())
+    expect(page.style.clipPath).toMatch(/^polygon\(evenodd,/)
+  })
+
   it('disables Customize until the player is ready', async () => {
     const session = { ...fakeSession(), playerReady: false }
     const { rerender } = render(lobby(session))
@@ -91,14 +146,14 @@ describe('lobby controls', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Jump In' })).toBeInTheDocument())
   })
 
-  it("jumps to a live world event only when its server is a world's name", () => {
+  it("jumps to a live world event only when its server is a world's name", async () => {
     const session = fakeSession()
     const now = new Date()
     lobbyRead(session, [
       eventAt('good', now, { name: 'Good Fest', x: 0, y: 0, world: true, live: true, server: 'fest.dcl.eth' }),
       eventAt('bad', now, { name: 'Bad Fest', x: 0, y: 0, world: true, live: true, server: 'https://realm.example/about' })
     ])
-    render(lobby(session))
+    await renderSettled(lobby(session))
     expect(screen.queryByRole('button', { name: 'Jump in to Bad Fest' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Jump in to Good Fest' }))
     expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'world', realm: 'fest.dcl.eth' })
@@ -155,11 +210,38 @@ describe('lobby controls', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Plaza' }))
     expect(track).toHaveBeenCalledWith('place_card_clicked', expect.objectContaining({ place_id: 'p', from_section: 'recent', source: 'lobby' }))
     const detail = within(screen.getByRole('dialog', { name: 'Plaza' }))
-    expect(detail.getByRole('tooltip')).toHaveTextContent('Sunset Set')
+    fireEvent.mouseEnter(detail.getByLabelText('Live: Sunset Set'))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Sunset Set')
     fireEvent.click(detail.getByRole('button', { name: 'Jump in to Plaza' }))
     expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 3, y: 4 })
     expect(track).toHaveBeenCalledWith('place_jumped_in', expect.objectContaining({ place_id: 'p', from_section: 'recent' }))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('distinguishes the compact Places Recent pill from the lobby recent rail', async () => {
+    const track = vi.spyOn(analytics, 'track')
+    const place = {
+      id: 'public', title: 'Public Plaza', description: '', image: 'https://example.invalid/plaza.png',
+      positions: ['3,4'], base_position: '3,4', owner: null, contact_name: 'Creator'
+    }
+    const session = { ...fakeSession(), phase: 'lobby' as const }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ ok: true, total: 1, data: [place] })))
+    clearPlacesCache()
+    try {
+      render(lobbyWithPopups(session))
+      fireEvent.click(screen.getByRole('button', { name: 'Places' }))
+      const browser = within(await screen.findByRole('dialog', { name: 'Places' }))
+      fireEvent.click(within(browser.getByRole('group', { name: 'Places sections' })).getByRole('button', { name: 'Recent' }))
+      fireEvent.click(await browser.findByRole('button', { name: 'Public Plaza' }))
+      const detail = within(await screen.findByRole('dialog', { name: 'Public Plaza' }))
+      fireEvent.click(detail.getByRole('button', { name: 'Jump in to Public Plaza' }))
+
+      const origin = { place_id: 'public', source: 'lobby', from_section: 'places_recent', is_startup: true }
+      expect(track).toHaveBeenCalledWith('place_card_clicked', expect.objectContaining(origin))
+      expect(track).toHaveBeenCalledWith('place_jumped_in', expect.objectContaining(origin))
+    } finally {
+      clearPlacesCache()
+    }
   })
 
   it('keeps the detail open and reports no jump when the pick is refused (a sign-in finishing)', async () => {
@@ -175,14 +257,14 @@ describe('lobby controls', () => {
     expect(screen.getByRole('dialog', { name: 'Plaza' })).toBeInTheDocument()
   })
 
-  it('keeps the engine stage under the Backpack: the stand-in shows only until the stage is drawn', () => {
+  it('keeps the engine stage under the Backpack: the stand-in shows only until the stage is drawn', async () => {
     const session = fakeSession()
     const view = (): React.JSX.Element => (
       <SessionProvider value={session}>
         <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
       </SessionProvider>
     )
-    const { container, rerender } = render(view())
+    const { container, rerender } = await renderSettled(view())
     const standIn = (): Element => container.querySelector(`.${lobbyStyles.standIn}`)!
     expect(standIn()).not.toHaveClass(lobbyStyles.standInHidden)
     session.lobbyStageReady = true
@@ -211,7 +293,7 @@ describe('lobby controls', () => {
       </SessionProvider>
     )
     try {
-      const { rerender } = render(view())
+      const { rerender } = await renderSettled(view())
       session.avatarPreviewRect = { x: 90, y: 130, width: 600, height: 800 }
       rerender(view())
       const frame = screen.getByRole('dialog', { name: 'Backpack' })
@@ -348,6 +430,22 @@ describe('lobby widgets', () => {
     await waitFor(() => expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 4, y: 5 }))
   })
 
+  it('reports the lobby jump without a parcel when only a friend’s World is known', async () => {
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [{ address: '0xf1', name: 'Mojito', status: 'online' }]
+    vi.mocked(fetchWhereabouts).mockResolvedValue(new Map([['0xf1', { kind: 'world', world: 'mojito.dcl.eth', parcel: null }]]))
+    const from = analytics.pending().length
+    render(lobby(session))
+    fireEvent.click(await screen.findByRole('button', { name: 'Join Mojito' }))
+
+    await waitFor(() => expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'world', realm: 'mojito.dcl.eth' }))
+    const jumps = analytics.pending().slice(from).filter((event) => event.event === 'jump_to_friend_clicked')
+    expect(jumps.map((event) => event.properties)).toEqual([
+      { source: 'lobby', is_startup: true, receiver_id: '0xf1', session_id: analytics.sessionId() }
+    ])
+  })
+
   it('lists live and upcoming events and marks one interested', async () => {
     const session = fakeSession()
     const soon = new Date(Date.now() + 40 * 60_000)
@@ -355,7 +453,7 @@ describe('lobby widgets', () => {
       eventAt('l', soon, { name: 'Live Party', x: 1, y: 2, live: true, connected_addresses: ['0xa'] }),
       eventAt('u', soon, { name: 'Tower Smash', x: 3, y: 4 })
     ])
-    render(lobby(session))
+    await renderSettled(lobby(session))
     expect(screen.getByText('Live Party')).toBeInTheDocument()
     expect(screen.getByText('Tower Smash')).toBeInTheDocument()
     expect(screen.getByText('In 40 min')).toBeInTheDocument()
@@ -365,37 +463,37 @@ describe('lobby widgets', () => {
     expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 1, y: 2 })
   })
 
-  it("opens an event's detail from its card and jumps from there through the lobby's pick", () => {
+  it("opens an event's detail from its card and jumps from there through the lobby's pick", async () => {
     const track = vi.spyOn(analytics, 'track')
     const session = fakeSession()
     lobbyRead(session, [eventAt('l', new Date(), { name: 'Live Party', x: 1, y: 2, live: true })])
-    render(lobbyWithPopups(session))
+    await renderSettled(lobbyWithPopups(session))
     fireEvent.click(screen.getByRole('button', { name: 'Open Live Party' }))
     expect(track).toHaveBeenCalledWith('event_card_clicked', expect.objectContaining({ event_id: 'l', source: 'lobby', from_section: 'live_events' }))
     const detail = screen.getByRole('dialog', { name: 'Live Party' })
-    fireEvent.click(within(detail).getByRole('button', { name: /^Jump in to/ }))
+    fireEvent.click(within(detail).getAllByRole('button', { name: /jump in/i }).at(-1)!)
     expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 1, y: 2 })
     expect(track).toHaveBeenCalledWith('event_jumped_in', expect.objectContaining({ event_id: 'l', source: 'lobby' }))
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it("keeps an event's detail open and reports no jump when the pick is refused", () => {
+  it("keeps an event's detail open and reports no jump when the pick is refused", async () => {
     const track = vi.spyOn(analytics, 'track')
     const session = fakeSession()
     vi.mocked(session.pickDestination).mockReturnValue(false)
     lobbyRead(session, [eventAt('l', new Date(), { name: 'Live Party', x: 1, y: 2, live: true })])
-    render(lobbyWithPopups(session))
+    await renderSettled(lobbyWithPopups(session))
     fireEvent.click(screen.getByRole('button', { name: 'Open Live Party' }))
-    fireEvent.click(within(screen.getByRole('dialog', { name: 'Live Party' })).getByRole('button', { name: /^Jump in to/ }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Live Party' })).getAllByRole('button', { name: /jump in/i }).at(-1)!)
     expect(session.pickDestination).toHaveBeenCalledOnce()
     expect(track).not.toHaveBeenCalledWith('event_jumped_in', expect.anything())
     expect(screen.getByRole('dialog', { name: 'Live Party' })).toBeInTheDocument()
   })
 
-  it("closes an event's share menu on Cancel and leaves the lobby up", () => {
+  it("closes an event's share menu on Cancel and leaves the lobby up", async () => {
     const session = fakeSession()
     lobbyRead(session, [eventAt('u', new Date(Date.now() + 3_600_000), { name: 'Tower Smash', x: 3, y: 4 })])
-    render(lobby(session))
+    await renderSettled(lobby(session))
     fireEvent.click(screen.getByRole('button', { name: 'Share' }))
     expect(screen.getByRole('menuitem', { name: 'Copy link' })).toBeInTheDocument()
     act(() => {
@@ -405,33 +503,33 @@ describe('lobby widgets', () => {
     expect(dispatchCancelLayer()).toBe(false)
   })
 
-  it("keeps an upcoming event's detail open when its world cannot be reached", () => {
+  it("keeps an upcoming event's detail open when its world cannot be reached", async () => {
     const session = fakeSession()
     lobbyRead(session, [eventAt('u', new Date(Date.now() + 3_600_000), { name: 'Bad Fest', world: true, server: 'https://realm.example/about' })])
-    render(lobbyWithPopups(session))
+    await renderSettled(lobbyWithPopups(session))
     fireEvent.click(screen.getByRole('button', { name: 'Open Bad Fest' }))
-    fireEvent.click(within(screen.getByRole('dialog', { name: 'Bad Fest' })).getByRole('button', { name: /^Jump in to/ }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Bad Fest' })).getAllByRole('button', { name: /jump in/i }).at(-1)!)
     expect(session.pickDestination).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog', { name: 'Bad Fest' })).toBeInTheDocument()
   })
 
-  it('clears the live events when the read fails and keeps the upcoming ones', () => {
+  it('clears the live events when the read fails and keeps the upcoming ones', async () => {
     const session = fakeSession()
     lobbyRead(
       session,
       [eventAt('l', new Date(), { name: 'Live Party', live: true }), eventAt('u', new Date(Date.now() + 3_600_000), { name: 'Tower Smash' })],
       'failed'
     )
-    render(lobby(session))
+    await renderSettled(lobby(session))
     expect(screen.queryByText('Live Party')).not.toBeInTheDocument()
     expect(screen.getByText('Tower Smash')).toBeInTheDocument()
   })
 
-  it("opens Events in the lobby's section modal from VIEW ALL", () => {
+  it("opens Events in the lobby's section modal from VIEW ALL", async () => {
     const track = vi.spyOn(analytics, 'track')
     const session = fakeSession()
     lobbyRead(session, [eventAt('u', new Date(Date.now() + 3_600_000), { name: 'Tower Smash' })])
-    render(lobbyWithPopups(session))
+    await renderSettled(lobbyWithPopups(session))
     const upcoming = screen.getByRole('heading', { name: 'Upcoming Events' }).parentElement!
     fireEvent.click(within(upcoming).getByRole('button', { name: /view all/i }))
     expect(screen.getByRole('dialog', { name: 'Events' })).toBeInTheDocument()
@@ -440,30 +538,70 @@ describe('lobby widgets', () => {
     expect(track).toHaveBeenCalledWith('events_section_opened', expect.objectContaining({ source: 'lobby' }))
   })
 
-  it('opens one section at a time from the top bar, and closes it', () => {
+  it('opens one section at a time from the top bar, and closes it', async () => {
+    const track = vi.spyOn(analytics, 'track')
     const session = fakeSession()
-    render(lobbyWithPopups(session))
+    await renderSettled(lobbyWithPopups(session))
     const bar = within(screen.getByRole('navigation', { name: 'Lobby' }))
     fireEvent.click(bar.getByRole('button', { name: 'Map' }))
     expect(screen.getByRole('dialog', { name: 'Map' })).toBeInTheDocument()
     expect(session.map.toggle).not.toHaveBeenCalled()
     fireEvent.click(bar.getByRole('button', { name: 'Events' }))
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(track.mock.calls.filter(([name]) => name === 'events_section_opened')).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Close Map' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(bar.getByRole('button', { name: 'Events' }))
     expect(screen.getByRole('dialog', { name: 'Events' })).toBeInTheDocument()
+    expect(track.mock.calls.filter(([name]) => name === 'events_section_opened')).toHaveLength(1)
   })
 
-  it('hands over to the full page when it opens under the modal', () => {
+  it('hands over to the full page when it opens under the modal', async () => {
     const session = fakeSession()
-    const { rerender } = render(lobbyWithPopups(session))
+    const { rerender } = await renderSettled(lobbyWithPopups(session))
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Lobby' })).getByRole('button', { name: 'Events' }))
     expect(screen.getByRole('dialog', { name: 'Events' })).toBeInTheDocument()
     session.events.open = true
     rerender(lobbyWithPopups({ ...session }))
     expect(screen.queryByRole('dialog', { name: 'Events' })).toBeNull()
     expect(session.events.data.clear).not.toHaveBeenCalled()
+  })
+})
+
+describe('lobby VIEW ALL over a row short of cards', () => {
+  const place = (id: string): LobbyPlace => ({ id, title: `Place ${id}`, description: '', image: '', positions: ['3,4'], base_position: '3,4', owner: null })
+  const headerOf = (title: string): HTMLElement => screen.getByRole('heading', { name: title }).parentElement!
+  const withCommunities = (list: ReturnType<typeof fakeSession>['communities']['list']): ReturnType<typeof fakeSession> => {
+    setPref(PREF.lobbyLayout, JSON.stringify({ Version: 1, Entries: [{ Corner: 'BottomLeft', Widget: 'Communities7By2', X: 0, Y: 0 }] }))
+    const session = fakeSession()
+    session.communities.list = list
+    return session
+  }
+
+  it('ends the header over the last card when Jump Back In holds fewer places than its row', async () => {
+    vi.mocked(fetchRecents).mockResolvedValueOnce([place('a')])
+    render(lobby(fakeSession()))
+    await screen.findByRole('button', { name: 'Open Place a' })
+    const header = headerOf('Jump Back In')
+    expect(header.style.getPropertyValue('--header-cards')).toBe('1')
+    expect(within(header).getByRole('button', { name: /view all/i })).toBeInTheDocument()
+  })
+
+  it('leaves the header across the whole row when Jump Back In fills it', async () => {
+    vi.mocked(fetchRecents).mockResolvedValueOnce([place('a'), place('b'), place('c'), place('d')])
+    render(lobby(fakeSession()))
+    await screen.findByRole('button', { name: 'Open Place a' })
+    expect(headerOf('Jump Back In').style.getPropertyValue('--header-cards')).toBe('')
+  })
+
+  it('ends the header over the last card when My Communities lists fewer than its row', () => {
+    render(lobby(withCommunities([{ id: 'c1', name: 'Painters', description: '', membersCount: 9, role: 'member', ownerName: 'o' }])))
+    expect(headerOf('My Communities').style.getPropertyValue('--header-cards')).toBe('1')
+  })
+
+  it('leaves the header across the banner when My Communities is empty', () => {
+    render(lobby(withCommunities([])))
+    expect(headerOf('My Communities').style.getPropertyValue('--header-cards')).toBe('')
   })
 })
 
@@ -500,10 +638,10 @@ describe('lobby VIEW ALL of Communities and Gallery', () => {
     fireEvent.click(first)
   }
 
-  it("opens Communities compact in the lobby's section modal", () => {
+  it("opens Communities compact in the lobby's section modal", async () => {
     const track = vi.spyOn(analytics, 'track')
     const session = withWidgets()
-    render(lobbyWithPopups(session))
+    await renderSettled(lobbyWithPopups(session))
     viewAll('My Communities')
     const modal = screen.getByRole('dialog', { name: 'Communities' })
     expect(session.communities.toggle).not.toHaveBeenCalled()
@@ -758,7 +896,7 @@ describe('lobby go to', () => {
 
 describe('lobby layout editor', () => {
   it('drops the changes on Cancel (the key or a gamepad button) and stores them on Save', async () => {
-    render(lobby(fakeSession()))
+    await renderSettled(lobby(fakeSession()))
     expect(screen.getByRole('heading', { name: /welcome/i })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Customize lobby layout' }))
     const modal = screen.getByRole('dialog', { name: 'Customize Lobby' })
@@ -779,9 +917,9 @@ describe('lobby layout editor', () => {
     expect(getPref(PREF.lobbyLayout)).not.toContain('Landing4By3')
   })
 
-  it('lets a page opened over the editor close first on Cancel and keeps the draft', () => {
+  it('lets a page opened over the editor close first on Cancel and keeps the draft', async () => {
     const session = fakeSession()
-    const { rerender } = render(lobby(session))
+    const { rerender } = await renderSettled(lobby(session))
     fireEvent.click(screen.getByRole('button', { name: 'Customize lobby layout' }))
     fireEvent.click(screen.getByRole('button', { name: 'Remove Jump In Home' }))
     rerender(lobby({ ...session, lobbyData: { ...session.lobbyData, covered: true } }))
@@ -801,40 +939,41 @@ describe('lobby layout editor', () => {
     session.friends.list = [{ address: '0xf1', name: 'Mojito', status: 'online', claimed: true, nameColor: { r: 1, g: 0, b: 0 } }]
     render(lobby(session))
     const card = (await screen.findByRole('button', { name: "Mojito's profile" })).parentElement as HTMLElement
-    const picture = card.querySelector('[style*="background-image"]') as HTMLElement
-    expect(picture.style.backgroundColor).toBe('rgb(255, 0, 0)')
+    const picture = card.querySelector(`.${cardStyles.friendPictureLarge}`) as HTMLElement
+    expect(picture.style.background).toBe('rgb(255, 0, 0)')
+    expect(picture.style.borderColor).toBe('color-mix(in srgb, rgb(255, 0, 0) 80%, white)')
   })
 
   it('colours the pictures of the friends at a place the same way', () => {
-    const style = profilePictureStyle('rgb(1, 2, 3)', null)
-    expect(style.backgroundColor).toBe('rgb(1, 2, 3)')
-    expect(style.borderColor).toBe('color-mix(in srgb, rgb(1, 2, 3) 80%, white)')
-    expect(String(style.backgroundImage)).toMatch(/^url\(/)
+    const { container } = render(<ConnectedFriends friends={[{ address: '0xa', name: 'Ana', color: 'rgb(1, 2, 3)', picture: null }]} />)
+    const picture = container.querySelector(`.${cardStyles.friendPicture}`) as HTMLElement
+    expect(picture.style.background).toBe('rgb(1, 2, 3)')
+    expect(picture.style.borderColor).toBe('color-mix(in srgb, rgb(1, 2, 3) 80%, white)')
   })
 
-  it('opens a community from anywhere on its card', () => {
+  it('opens a community from anywhere on its card', async () => {
     setPref(PREF.lobbyLayout, JSON.stringify({ Version: 1, Entries: [{ Corner: 'TopRight', Widget: 'Communities4By2', X: 0, Y: 0 }] }))
     const session = fakeSession()
     session.communities.list = [{ id: 'c1', name: 'Builders', description: '', membersCount: 3, role: 'member', ownerName: 'o' }]
-    render(lobby(session))
+    await renderSettled(lobby(session))
     fireEvent.click(screen.getByRole('button', { name: 'Builders' }))
     expect(vi.mocked(openCommunityModal)).toHaveBeenCalledWith('c1', expect.any(Function))
     fireEvent.click(screen.getByRole('button', { name: 'View Builders' }))
     expect(vi.mocked(openCommunityModal)).toHaveBeenCalledTimes(2)
   })
 
-  it('lists ten communities at most', () => {
+  it('lists ten communities at most', async () => {
     setPref(PREF.lobbyLayout, JSON.stringify({ Version: 1, Entries: [{ Corner: 'BottomLeft', Widget: 'Communities7By2', X: 0, Y: 0 }] }))
     const session = fakeSession()
     session.communities.list = Array.from({ length: 12 }, (_, i) => ({ id: `c${i}`, name: `Club ${i}`, description: '', membersCount: 3, role: 'member' as const, ownerName: 'o' }))
-    render(lobby(session))
+    await renderSettled(lobby(session))
     const rail = screen.getByRole('group', { name: 'My Communities' })
     expect(within(rail).getAllByRole('button', { name: /^View Club / })).toHaveLength(10)
     expect(within(rail).getAllByRole('button', { name: /^Page / })).toHaveLength(4)
   })
 
-  it('lists only the widgets off the grids and places one on a click', () => {
-    render(lobby(fakeSession()))
+  it('lists only the widgets off the grids and places one on a click', async () => {
+    await renderSettled(lobby(fakeSession()))
     fireEvent.click(screen.getByRole('button', { name: 'Customize lobby layout' }))
     const modal = screen.getByRole('dialog', { name: 'Customize Lobby' })
     expect(within(modal).getByRole('button', { name: 'Add My Communities' })).toBeInTheDocument()
@@ -844,8 +983,8 @@ describe('lobby layout editor', () => {
     expect(screen.getByRole('button', { name: 'Remove Go to' })).toBeInTheDocument()
   })
 
-  it('takes a widget dragged back onto the modal off the grid', () => {
-    render(lobby(fakeSession()))
+  it('takes a widget dragged back onto the modal off the grid', async () => {
+    await renderSettled(lobby(fakeSession()))
     fireEvent.click(screen.getByRole('button', { name: 'Customize lobby layout' }))
     const modal = screen.getByRole('dialog', { name: 'Customize Lobby' })
     expect(within(modal).queryByRole('button', { name: 'Add Friends' })).not.toBeInTheDocument()
@@ -863,7 +1002,7 @@ describe('lobby layout editor', () => {
 
 describe('lobby profile menu and visit', () => {
   it('signs out from the menu once confirmed, and offers Exit', async () => {
-    const session = fakeSession()
+    const session: EngineSession = { ...fakeSession(), phase: 'lobby' }
     render(lobbyWithPopups(session))
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
     const menu = screen.getByRole('menu', { name: 'Profile menu' })
@@ -886,8 +1025,46 @@ describe('lobby profile menu and visit', () => {
     expect(session.logout).not.toHaveBeenCalled()
   })
 
-  it('closes the menu on Cancel (the key or a gamepad button) and leaves the lobby up', () => {
-    render(lobby(fakeSession()))
+  it('focuses Profile as it opens, and opens your own passport on its badges from Badges', async () => {
+    const session = fakeSession()
+    session.profile.data = { address: '0xme', name: 'Tester', hasClaimedName: true, isGuest: false }
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Profile' })).toHaveFocus()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Badges' }))
+    expect(vi.mocked(openPassport)).toHaveBeenCalledWith('0xme', 'badges')
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('leaves Badges out until the profile has loaded', async () => {
+    const session = fakeSession()
+    session.profile.data = null
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest/i, expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Profile' })).toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: 'Badges' })).toBeNull()
+  })
+
+  it('offers INVITE FRIENDS to a signed-in wallet and not to a guest', async () => {
+    const wallet = '0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92'
+    const session = fakeSession()
+    session.profile.data = { address: wallet, name: 'Tester', hasClaimedName: false, isGuest: false }
+    const { unmount } = await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Invite Friends' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Copy wallet address' })).toHaveTextContent('0x10e...a7a92')
+    unmount()
+    session.profile.data = { address: wallet, name: 'Tester', hasClaimedName: false, isGuest: true }
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    expect(within(screen.getByRole('menu', { name: 'Profile menu' })).queryByRole('menuitem', { name: 'Invite Friends' })).toBeNull()
+  })
+
+  it('closes the menu on Cancel (the key or a gamepad button) and leaves the lobby up', async () => {
+    await renderSettled(lobby(fakeSession()))
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
     expect(screen.getByRole('menu', { name: 'Profile menu' })).toBeInTheDocument()
     act(() => {
@@ -897,9 +1074,9 @@ describe('lobby profile menu and visit', () => {
     expect(dispatchCancelLayer()).toBe(false)
   })
 
-  it('opens Settings compact in the section modal, re-reading the settings, and closes it', () => {
+  it('opens Settings compact in the section modal, re-reading the settings, and closes it', async () => {
     const session = fakeSession()
-    render(lobbyWithPopups(session))
+    await renderSettled(lobbyWithPopups(session))
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
     fireEvent.click(within(screen.getByRole('menu', { name: 'Profile menu' })).getByRole('menuitem', { name: 'Settings' }))
     const dialog = screen.getByRole('dialog', { name: 'Settings' })
@@ -910,9 +1087,9 @@ describe('lobby profile menu and visit', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('hands compact Settings over to the full page when it opens under the modal', () => {
+  it('hands compact Settings over to the full page when it opens under the modal', async () => {
     const session = fakeSession()
-    const { rerender } = render(lobbyWithPopups(session))
+    const { rerender } = await renderSettled(lobbyWithPopups(session))
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
     fireEvent.click(within(screen.getByRole('menu', { name: 'Profile menu' })).getByRole('menuitem', { name: 'Settings' }))
     expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument()
@@ -921,13 +1098,13 @@ describe('lobby profile menu and visit', () => {
     expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
   })
 
-  it("fills the top bar's picture with the player's name colour", () => {
+  it("fills the top bar's picture with the player's name colour", async () => {
     const session = fakeSession()
     session.profile.data = { address: '0xme', name: 'Tester', hasClaimedName: true, nameColor: { r: 0, g: 1, b: 0 }, isGuest: false }
-    render(lobby(session))
+    await renderSettled(lobby(session))
     const button = screen.getByRole('button', { name: /tester/i, expanded: false })
-    const picture = button.querySelector('[style*="background-image"]') as HTMLElement
-    expect(picture.style.backgroundColor).toBe('rgb(0, 255, 0)')
+    const picture = button.querySelector(`.${lobbyStyles.profilePicture}`) as HTMLElement
+    expect(picture.style.background).toBe('rgb(0, 255, 0)')
   })
 
   it('reports the visit opened and closed, and idles the avatar while up', () => {
@@ -940,5 +1117,121 @@ describe('lobby profile menu and visit', () => {
     unmount()
     expect(track).toHaveBeenCalledWith('lobby_closed', expect.objectContaining({ source: 'lobby', is_startup: false }))
     expect(session.lobbyStage.set).toHaveBeenCalledWith({ idleEmotes: false })
+  })
+})
+
+// A picture that fails to load (a fresh profile's snapshot is published before the server renders it, #2054) shows
+// the initial on the name colour and is probed again, as the HUD's Avatar does everywhere else. The failure store is
+// module state shared by URL: each test uses its own URLs.
+describe('lobby profile pictures', () => {
+  class FakeImage {
+    static probes: FakeImage[] = []
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    set src(_: string) {
+      FakeImage.probes.push(this)
+    }
+  }
+  const pictureOf = (root: HTMLElement): HTMLImageElement | null => root.querySelector('img')
+
+  it("shows a friend's initial on their colour when the picture fails to load", async () => {
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [{ address: '0xf1', name: 'Mojito', status: 'online', claimed: true, nameColor: { r: 1, g: 0, b: 0 }, picture: 'https://faces/lobby-card.png' }]
+    render(lobby(session))
+    const card = (await screen.findByRole('button', { name: "Mojito's profile" })).parentElement as HTMLElement
+    const picture = card.querySelector(`.${cardStyles.friendPictureLarge}`) as HTMLElement
+    fireEvent.error(pictureOf(picture)!)
+    expect(pictureOf(picture)).toBeNull()
+    expect(picture).toHaveTextContent('M')
+    expect(picture.style.background).toBe('rgb(255, 0, 0)')
+  })
+
+  it('keeps the default thumbnail for a friend with no picture', () => {
+    const { container } = render(
+      <>
+        <FriendCard name="Ana" walletTag={null} verified={false} color="red" picture={null} presence="online" location="Lobby" joinable={false} onOpen={vi.fn()} onJoin={vi.fn()} />
+        <ConnectedFriends friends={[{ address: '0xb', name: 'Bo', color: 'blue', picture: '' }]} />
+      </>
+    )
+    const pictures = [...container.querySelectorAll(`.${cardStyles.friendPictureLarge}, .${cardStyles.friendPicture}`)]
+    expect(pictures).toHaveLength(2)
+    for (const picture of pictures) expect(pictureOf(picture as HTMLElement)?.getAttribute('src')).toMatch(/default-profile-thumbnail/)
+  })
+
+  it('shows a question mark when a friend has no name for an initial and the picture fails', () => {
+    const { container } = render(<ConnectedFriends friends={[{ address: '0xc', name: '', color: 'green', picture: 'https://faces/lobby-nameless.png' }]} />)
+    const picture = container.querySelector(`.${cardStyles.friendPicture}`) as HTMLElement
+    fireEvent.error(pictureOf(picture)!)
+    expect(picture).toHaveTextContent('?')
+  })
+
+  it("shows the player's initial in the top bar and keeps the button's name", async () => {
+    const session = fakeSession()
+    session.profile.data = { address: '0xme', name: 'Tester', picture: 'https://faces/lobby-me.png', hasClaimedName: true, nameColor: { r: 0, g: 1, b: 0 }, isGuest: false }
+    await renderSettled(lobby(session))
+    const button = screen.getByRole('button', { name: 'Tester', expanded: false })
+    const bar = button.querySelector(`.${lobbyStyles.profilePicture}`) as HTMLElement
+    fireEvent.error(pictureOf(bar)!)
+    expect(bar).toHaveTextContent('T')
+    expect(screen.getByRole('button', { name: 'Tester', expanded: false })).toBe(button)
+  })
+
+  it('puts the picture back once a retry loads it', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('Image', FakeImage)
+    try {
+      FakeImage.probes = []
+      const { container } = render(<ConnectedFriends friends={[{ address: '0xd', name: 'Di', color: 'red', picture: 'https://faces/lobby-retry.png' }]} />)
+      const picture = container.querySelector(`.${cardStyles.friendPicture}`) as HTMLElement
+      fireEvent.error(pictureOf(picture)!)
+      expect(picture).toHaveTextContent('D')
+      act(() => vi.advanceTimersByTime(60_000))
+      act(() => FakeImage.probes.shift()?.onload?.())
+      expect(pictureOf(picture)?.getAttribute('src')).toBe('https://faces/lobby-retry.png')
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+})
+
+// The bell's panel is one of the lobby's: what the lobby opens next takes its place, and it takes theirs.
+describe('lobby notifications', () => {
+  const withNotifications = (): ReturnType<typeof fakeSession> => {
+    const session = fakeSession()
+    session.notifications = { ...session.notifications, open: true }
+    return session
+  }
+
+  it('closes the notifications when the profile menu opens', async () => {
+    const session = withNotifications()
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
+    expect(screen.getByRole('menu', { name: 'Profile menu' })).toBeInTheDocument()
+    expect(session.notifications.close).toHaveBeenCalledOnce()
+  })
+
+  it("closes the notifications when an event's detail or share menu opens", async () => {
+    const session = withNotifications()
+    lobbyRead(session, [eventAt('u', new Date(Date.now() + 3_600_000), { name: 'Tower Smash', x: 3, y: 4 })])
+    await renderSettled(lobbyWithPopups(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }))
+    expect(session.notifications.close).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tower Smash' }))
+    expect(screen.getByRole('dialog', { name: 'Tower Smash' })).toBeInTheDocument()
+    expect(session.notifications.close).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the profile menu when the bell opens the notifications', async () => {
+    const session = fakeSession()
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
+    expect(screen.getByRole('menu', { name: 'Profile menu' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    expect(screen.queryByRole('menu', { name: 'Profile menu' })).toBeNull()
+    expect(session.notifications.toggle).toHaveBeenCalledOnce()
+    // only the menu's opening asked them to close
+    expect(session.notifications.close).toHaveBeenCalledOnce()
   })
 })

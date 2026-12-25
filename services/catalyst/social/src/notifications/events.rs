@@ -16,6 +16,7 @@ use super::store::{NewNotification, community_opt_out, insert_event_notification
 use crate::identity::Address;
 
 const PAGE: i64 = 100;
+const INTERVAL: Duration = Duration::from_secs(60);
 const CATCH_UP_SECONDS: i64 = 3600;
 const PASS_BUDGET: Duration = Duration::from_secs(5);
 const SCAN_BUDGET: Duration = Duration::from_secs(3);
@@ -124,10 +125,7 @@ async fn scan_kind(
     ahead: i32,
     now: NaiveDateTime,
 ) -> anyhow::Result<u64> {
-    let mut tx = timed_transaction(pool).await?;
-    sqlx::query("SET LOCAL statement_timeout = '2s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = timed_transaction(pool, Budget::Scan).await?;
     let rows: Vec<Occurrence> = sqlx::query_as(sqlx::AssertSqlSafe(SCAN_SQL.as_str()))
         .bind(kind)
         .bind(ahead)
@@ -136,6 +134,10 @@ async fn scan_kind(
         .bind(PAGE)
         .fetch_all(&mut *tx)
         .await?;
+    if rows.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
+    }
     let ids: Vec<Uuid> = rows
         .iter()
         .map(|row| occurrence_id(&row.event_id, row.starts_at, kind))
@@ -343,18 +345,30 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
     metadata
 }
 
+/// The statement timeout for each kind of notification transaction.
+pub(super) enum Budget {
+    Scan,
+    Delivery,
+}
+
 /// PostgreSQL cancels blocked or slow statements even if the Rust future is
-/// dropped. SET LOCAL is transaction-scoped and never leaks into pooled users.
+/// dropped. The final argument to `set_config` scopes both timeouts to this
+/// transaction so later pool users keep their own settings.
 pub(super) async fn timed_transaction(
     pool: &PgPool,
+    budget: Budget,
 ) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '500ms'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL lock_timeout = '100ms'")
-        .execute(&mut *tx)
-        .await?;
+    // Apply the final timeouts together, scoped to this transaction.
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', '100ms', true)",
+    )
+    .bind(match budget {
+        Budget::Scan => "2s",
+        Budget::Delivery => "500ms",
+    })
+    .execute(&mut *tx)
+    .await?;
     Ok(tx)
 }
 
@@ -370,7 +384,7 @@ async fn dispatch_page(
 ) -> anyhow::Result<Option<u64>> {
     // Commit fair rotation separately from delivery. If a later page times out
     // or rolls back, another intent gets the next turn instead of starvation.
-    let mut claim = timed_transaction(pool).await?;
+    let mut claim = timed_transaction(pool, Budget::Delivery).await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         "UPDATE social.event_notification_intents SET dispatch_at=timezone('UTC', clock_timestamp())
          WHERE id=(SELECT id FROM social.event_notification_intents WHERE processed_at IS NULL
@@ -378,7 +392,7 @@ async fn dispatch_page(
     ).fetch_optional(&mut *claim).await?;
     claim.commit().await?;
     let Some(id) = id else { return Ok(None) };
-    let mut tx = timed_transaction(pool).await?;
+    let mut tx = timed_transaction(pool, Budget::Delivery).await?;
     let intent: Option<Intent> = sqlx::query_as(
         "SELECT id,event_id,kind,event,local_event,occurrence_start,occurred_at,recipient_after
          FROM social.event_notification_intents WHERE id=$1 AND processed_at IS NULL FOR UPDATE SKIP LOCKED",
@@ -453,12 +467,12 @@ async fn dispatch_page(
         })
         .collect();
     let inserted = insert_event_notifications(&mut tx, &batch).await?;
-    let finished = recipients.len() < PAGE as usize;
-    if finished
+    let finished = recipients.len() < crate::casts::page(PAGE);
+    let upcoming = finished
         && suppression.is_none()
         && links.slack_notices
-        && intent.kind == "events_starts_soon"
-    {
+        && intent.kind == "events_starts_soon";
+    if upcoming {
         // `Event/cron.ts:66-76`: the Slack notice counts the occurrence's
         // attendees (`attendees.length`), queued with the last reminder page
         // so a crash before this commit repeats neither.
@@ -480,6 +494,12 @@ async fn dispatch_page(
         .bind(intent.id).bind(recipients.last().map(|row| row.address.as_str()).unwrap_or(&intent.recipient_after))
         .bind(finished).bind(checked_at).execute(&mut *tx).await?;
     tx.commit().await?;
+    if inserted > 0 {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
+    if upcoming {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     if let Some(reason) = suppression {
         tracing::warn!(intent_id=%intent.id,event_id=%intent.event_id,kind=%intent.kind,reason,suppressed_intents=1,"event notification intent suppressed");
     }
@@ -517,7 +537,7 @@ fn stale_occurrence(intent: &Intent, now: NaiveDateTime) -> bool {
 }
 
 async fn cleanup(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<()> {
-    let mut tx = timed_transaction(pool).await?;
+    let mut tx = timed_transaction(pool, Budget::Delivery).await?;
     // Pending work is never purged. Completed keys outlive the one-hour scan
     // window by 30 days, so cleanup cannot make an eligible occurrence new again.
     sqlx::query(
@@ -570,24 +590,40 @@ async fn within_scan_budget(
     }
 }
 
-/// Cleanup always receives a turn before scanning/dispatch. Independent scan
+/// Cleanup receives a turn before each scheduled scan. Independent scan
 /// budgets prevent one occurrence kind starving the other. Committed rotation
 /// survives a timed-out page. Non-timeout scan failures surface after dispatch;
 /// expected scan deferrals and maintenance failures are error-logged without
 /// delaying the normal delivery cadence.
 pub async fn run_once(pool: &PgPool, links: &Links, now: NaiveDateTime) -> anyhow::Result<u64> {
-    match tokio::time::timeout(CLEANUP_BUDGET, cleanup(pool, now)).await {
-        Ok(Err(error)) => {
-            tracing::error!(%error, "event intent cleanup deferred")
+    deliver(pool, links, now, true).await
+}
+
+// An approval or edit can make even a short occurrence immediately eligible.
+// Always check starts and reminders. Only the maintenance work can wait.
+async fn deliver(
+    pool: &PgPool,
+    links: &Links,
+    now: NaiveDateTime,
+    maintenance: bool,
+) -> anyhow::Result<u64> {
+    if maintenance {
+        match tokio::time::timeout(CLEANUP_BUDGET, cleanup(pool, now)).await {
+            Ok(Err(error)) => {
+                tracing::error!(%error, "event intent cleanup deferred")
+            }
+            Ok(Ok(())) => {}
+            Err(_) => tracing::error!("event intent cleanup exceeded budget"),
         }
-        Ok(Ok(())) => {}
-        Err(_) => tracing::error!("event intent cleanup exceeded budget"),
     }
     let (reminders, starts, ended) = tokio::join!(
         scan_with_budget(pool, "events_starts_soon", 3600, now),
         scan_with_budget(pool, "events_started", 0, now),
         within_scan_budget("events_ended", async {
-            super::event_ended::run_once(pool, now).await.map(|_| ())
+            if maintenance {
+                super::event_ended::run_once(pool, now).await?;
+            }
+            Ok(())
         }),
     );
     let deadline = tokio::time::Instant::now() + PASS_BUDGET;
@@ -610,19 +646,54 @@ pub async fn run_once(pool: &PgPool, links: &Links, now: NaiveDateTime) -> anyho
     Ok(emitted)
 }
 
+// Discard the hint on takeover, cancellation or failure. Wakes before the
+// deadline retain the same target even during a sustained stream of edits.
+fn maintenance_deadline(
+    cached: Option<(Option<u64>, tokio::time::Instant)>,
+    owner: Option<u64>,
+    now: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    cached.and_then(|(held, due)| (held == owner && due > now).then_some(due))
+}
+
+type Deadline = parking_lot::Mutex<Option<(Option<u64>, tokio::time::Instant)>>;
+
+async fn scheduled_pass(
+    deadline: &Deadline,
+    owner: Option<u64>,
+    run: impl AsyncFnOnce(bool) -> anyhow::Result<u64>,
+) -> anyhow::Result<(u64, Duration)> {
+    let started = tokio::time::Instant::now();
+    let pending = maintenance_deadline(deadline.lock().take(), owner, started);
+    let emitted = run(pending.is_none()).await?;
+    let due = pending.unwrap_or(started + INTERVAL);
+    *deadline.lock() = Some((owner, due));
+    Ok((
+        emitted,
+        due.saturating_duration_since(tokio::time::Instant::now()),
+    ))
+}
+
 pub fn spawn(pool: PgPool, links: Links, jobs: &crate::jobs::Jobs) {
-    jobs.spawn_periodic_leased(
+    let deadline = std::sync::Arc::new(parking_lot::Mutex::new(None));
+    jobs.register_delivery_with_delay(
         "event-notifications",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
+        crate::jobs::PeriodicCfg::every(INTERVAL)
+            .with_wake(crate::shared::notifications::wake::EVENTS)
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {
             let (pool, links) = (pool.clone(), links.clone());
+            let deadline = deadline.clone();
             async move {
-                let emitted = run_once(&pool, &links, Utc::now().naive_utc()).await?;
+                let owner = ctx.lease().map(|lease| lease.acquisition());
+                let (emitted, delay) = scheduled_pass(&deadline, owner, async |maintenance| {
+                    deliver(&pool, &links, Utc::now().naive_utc(), maintenance).await
+                })
+                .await?;
                 if emitted > 0 {
                     ctx.progress(format!("{emitted} event notices emitted"));
                 }
-                Ok(())
+                Ok(delay)
             }
         },
     );
@@ -679,6 +750,157 @@ mod tests {
     async fn count(pool: &PgPool, event: &str, kind: &str, address: &str) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM social.notifications WHERE metadata->>'eventId'=$1 AND type=$2 AND address=$3")
             .bind(event).bind(kind).bind(address).fetch_one(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn scan_and_delivery_timeouts_stay_local_to_each_transaction() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let settings =
+            "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')";
+        let baseline: (String, String) = sqlx::query_as(settings).fetch_one(&pool).await.unwrap();
+        for (budget, expected) in [(Budget::Scan, "2s"), (Budget::Delivery, "500ms")] {
+            let mut tx = timed_transaction(&pool, budget).await.unwrap();
+            let (statement, lock): (String, String) =
+                sqlx::query_as(settings).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(statement, expected);
+            assert_eq!(lock, "100ms");
+            tx.commit().await.unwrap();
+            let restored: (String, String) =
+                sqlx::query_as(settings).fetch_one(&pool).await.unwrap();
+            assert_eq!(restored, baseline);
+        }
+    }
+
+    #[test]
+    fn event_wakes_keep_the_deadline_only_for_the_same_owner() {
+        let start = tokio::time::Instant::now();
+        let due = start + INTERVAL;
+        assert_eq!(maintenance_deadline(None, Some(1), start), None);
+        for second in 1..60 {
+            let early = start + Duration::from_secs(second);
+            assert_eq!(
+                maintenance_deadline(Some((Some(1), due)), Some(1), early),
+                Some(due)
+            );
+        }
+        assert_eq!(
+            maintenance_deadline(Some((Some(1), due)), Some(2), start),
+            None
+        );
+        assert_eq!(
+            maintenance_deadline(Some((Some(1), due)), Some(1), due),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn burst_wakes_keep_the_deadline_and_failed_or_cancelled_passes_forget_it() {
+        let deadline = Deadline::default();
+        let run = async |maintenance: bool| Ok(u64::from(maintenance));
+        let owner = Some(1);
+        for second in 0..=60 {
+            let (maintenance, delay) = scheduled_pass(&deadline, owner, run).await.unwrap();
+            assert_eq!(maintenance, u64::from(second % 60 == 0));
+            assert_eq!(delay, Duration::from_secs(60 - second % 60));
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let failed = scheduled_pass(&deadline, owner, async |maintenance| {
+            assert!(!maintenance);
+            anyhow::bail!("failed delivery")
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(scheduled_pass(&deadline, owner, run).await.unwrap().0, 1);
+        let cancelled = scheduled_pass(&deadline, owner, async |maintenance| {
+            assert!(!maintenance);
+            std::future::pending().await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), cancelled)
+                .await
+                .is_err()
+        );
+        assert_eq!(scheduled_pass(&deadline, owner, run).await.unwrap().0, 1);
+        assert_eq!(scheduled_pass(&deadline, Some(2), run).await.unwrap().0, 1);
+    }
+
+    #[tokio::test]
+    async fn an_early_wake_drains_intents_and_defers_cleanup_and_ended_accounting() {
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        let now = Utc::now().naive_utc();
+        let links = test_links(CDN);
+        let event = Uuid::new_v4().to_string();
+        super::super::event_ended::run_once(&pool, now - Span::minutes(5))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
+            .bind(Uuid::new_v4()).bind(&event).bind(json!({"user":HOST,"name":"Round","rejection_reason":"Test"})).bind(now).execute(&pool).await.unwrap();
+        let old = Uuid::new_v4();
+        sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at,processed_at) VALUES($1,'old','event_approved','{}',false,$2,$2)")
+            .bind(old).bind(now - Span::days(31)).execute(&pool).await.unwrap();
+        let retained = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM social.event_notification_intents WHERE id=$1)",
+            )
+            .bind(old)
+            .fetch_one(&pool)
+        };
+        let end = now - Span::minutes(1);
+        let start = (end - Span::hours(2)).and_utc().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO explore.event (id,name,approved,origin,duration_ms,raw,finish_at)
+                     VALUES ('ended','Past event',true,'local',7200000,$1,$2)",
+        )
+        .bind(json!({"start_at": start}))
+        .bind(end)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let accounted = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM social.event_ended_occurrences WHERE event_id='ended')",
+            )
+            .fetch_one(&pool)
+        };
+        assert_eq!(deliver(&pool, &links, now, false).await.unwrap(), 1);
+        assert!(!accounted().await.unwrap());
+        assert!(retained().await.unwrap());
+        assert_eq!(run_once(&pool, &links, now).await.unwrap(), 0);
+        assert!(accounted().await.unwrap());
+        assert!(!retained().await.unwrap());
+        assert_eq!(count(&pool, &event, "event_rejected", HOST).await, 1);
+    }
+
+    #[tokio::test]
+    async fn empty_event_scans_do_not_submit_inserts_after_activation() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let now = Utc::now().naive_utc();
+        let ended = super::super::event_ended::run_once;
+        assert_eq!(ended(&pool, now).await.unwrap(), 0);
+        // Statement triggers catch even an INSERT from an empty UNNEST.
+        sqlx::raw_sql(
+            "CREATE FUNCTION social.reject_empty_scan() RETURNS trigger LANGUAGE plpgsql AS
+                $$ BEGIN RAISE EXCEPTION 'unexpected insert on %', TG_TABLE_NAME; END $$;
+             CREATE TRIGGER reject_empty BEFORE INSERT ON social.event_notification_intents
+                FOR EACH STATEMENT EXECUTE FUNCTION social.reject_empty_scan();
+             CREATE TRIGGER reject_empty BEFORE INSERT ON social.event_ended_occurrences
+                FOR EACH STATEMENT EXECUTE FUNCTION social.reject_empty_scan();
+             CREATE TRIGGER reject_empty BEFORE INSERT ON social.community_event_metrics
+                FOR EACH STATEMENT EXECUTE FUNCTION social.reject_empty_scan();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (kind, ahead) in [("events_starts_soon", 3600), ("events_started", 0)] {
+            assert_eq!(scan_kind(&pool, kind, ahead, now).await.unwrap(), 0);
+        }
+        assert_eq!(ended(&pool, now + Span::seconds(1)).await.unwrap(), 0);
     }
 
     #[tokio::test]
@@ -932,14 +1154,19 @@ mod tests {
             sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
                 .bind(Uuid::new_v4()).bind(&event).bind(json!({"user":HOST,"name":format!("Round {i}"),"rejection_reason":format!("Round {i}")})).bind(now+Span::seconds(i)).execute(&pool).await.unwrap();
         }
-        for _ in 0..3 {
-            let (a, b) = tokio::join!(
-                dispatch_page(&pool, &links, now),
-                dispatch_page(&pool, &links, now)
-            );
-            a.unwrap();
-            b.unwrap();
-        }
+        // Both workers contend for the same recipient. Use the bounded delivery
+        // passes so a deferred page gets another turn after the lock is released.
+        let (a, b) = tokio::join!(run_once(&pool, &links, now), run_once(&pool, &links, now));
+        a.unwrap();
+        b.unwrap();
+        let processed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.event_notification_intents WHERE event_id=$1 AND processed_at IS NOT NULL",
+        )
+        .bind(&event)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(processed, 4, "both workers must finish all four intents");
         assert_eq!(count(&pool, &event, "event_rejected", HOST).await, 1);
         sqlx::query("UPDATE social.subscriptions SET details='{\"ignore_all_in_app\":true}' WHERE address=$1").bind(HOST).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
@@ -1852,7 +2079,7 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap();
-        let mut tx = timed_transaction(pool).await.unwrap();
+        let mut tx = timed_transaction(pool, Budget::Delivery).await.unwrap();
         let error = sqlx::query("SELECT pg_sleep(2)")
             .execute(&mut *tx)
             .await
@@ -2137,22 +2364,52 @@ mod tests {
     }
 
     #[test]
-    fn queued_relative_defaults_use_the_asset_origin_and_keep_the_notice_link_origin() {
-        let payload = metadata(
-            &intent(
-                "event_approved",
-                json!({"name":"Legacy","image":catalyst_explore::events::posters::DEFAULT_EVENT_IMAGE}),
-            ),
-            &recipient(false, false),
-            &origins(
-                "https://web.example.org",
-                "https://assets.example.org/events/",
-            ),
+    fn queued_defaults_require_a_public_base_without_changing_notice_links() {
+        let private = origins(
+            "https://web.example.org",
+            "https://assets.example.org/events/",
         );
-        assert_eq!(
-            payload["image"],
-            "https://assets.example.org/events/assets/event-default.webp"
-        );
+        let public = Links {
+            public_base: Some("https://assets.example.org".into()),
+            ..private.clone()
+        };
+        for stored in [
+            catalyst_explore::events::posters::DEFAULT_EVENT_IMAGE,
+            "https://events.decentraland.org/images/event-default.jpg",
+            "https://decentraland.org/events/images/event-default.jpg",
+        ] {
+            let intent = intent("event_approved", json!({"name":"Legacy","image":stored}));
+            let recipient = recipient(false, false);
+            let visible = metadata(&intent, &recipient, &public);
+            assert_eq!(
+                visible["image"], "https://assets.example.org/events/assets/event-default.webp",
+                "{stored}"
+            );
+            let without_public_url = metadata(&intent, &recipient, &private);
+            assert_eq!(without_public_url["image"], "", "{stored}");
+            assert_eq!(without_public_url["link"], visible["link"]);
+
+            let render = |payload| {
+                crate::notifications::templates::render(
+                    &intent.kind,
+                    &recipient.address,
+                    payload,
+                    &crate::notifications::Settings::default().email,
+                )
+                .unwrap()
+                .unwrap()
+                .content
+            };
+            assert!(
+                render(&visible).contains(
+                    "src=\"https://assets.example.org/events/assets/event-default.webp\""
+                ),
+                "{stored}"
+            );
+            let html = render(&without_public_url);
+            assert!(!html.contains("<img"), "{stored}");
+            assert!(html.contains("Legacy"), "{stored}");
+        }
         for (stored, absolute) in [
             (
                 "/poster/a.webp",
@@ -2170,13 +2427,7 @@ mod tests {
             let payload = metadata(
                 &intent("event_approved", json!({"name":"Poster","image":stored})),
                 &recipient(false, false),
-                &Links {
-                    public_base: Some("https://assets.example.org".into()),
-                    ..origins(
-                        "https://web.example.org",
-                        "https://assets.example.org/events",
-                    )
-                },
+                &public,
             );
             assert_eq!(payload["image"], absolute, "{stored}");
         }
