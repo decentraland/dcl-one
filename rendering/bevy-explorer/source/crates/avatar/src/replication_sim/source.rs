@@ -216,7 +216,10 @@ pub enum Key {
 }
 
 /// The player moved in a straight line at one velocity over a stretch of a key script, seconds
-/// from its start, as the engine moves it for a scene: no key, no start-up and no easing.
+/// from its start, as the engine moves it for a scene: no key, no start-up and no easing. On a
+/// client's own clock the rig moves it at that velocity over whole frames, so each leg can start
+/// and end up to a frame's travel off, where the engine ends the move on its target by the time
+/// elapsed; the legs' misses add up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moved {
     pub from: f64,
@@ -240,6 +243,10 @@ const SCENE_TRANSITION: f32 = 0.2;
 /// How long the movement scene takes the pose out of standing once its animation turns non-idle,
 /// seconds (`START_BLEND_SECONDS` of `movement-scene/src/start-blend.ts`).
 const START_BLEND: f32 = 0.25;
+
+/// How far before its time a tap goes down, and before its end comes up, seconds: a microsecond, so
+/// an exact frame at the tap's time takes it however its time rounds.
+const TAP_MARGIN: f64 = 1e-6;
 
 /// The gait a key script's keys ask of the movement scene: none without a direction key, the
 /// run while `Run` is held, else the walk while it is toggled on, else the jog. Its four are the
@@ -1294,14 +1301,15 @@ impl Scenario {
     /// at the jog's clip.
     pub fn timed(name: &'static str, held: Vec<Held>, jumps: Vec<f64>, moves: Vec<Moved>) -> Self {
         let duration = held.last().map_or(0.0, |h| h.to);
-        // a tap covers whole frames, from the nearest to its start to the nearest to its end
-        let frame = |t: f64| (t / SOURCE_FRAME).round() as i64;
+        // a tap is down from its time on, as a held key is, so a frame of a client's own clock
+        // that comes before a press takes neither; the margin keeps an exact frame's time, a sum
+        // of frames, on the moment it stands for
         let taps: Vec<_> = jumps
             .into_iter()
-            .map(|at| frame(at)..frame(at + Self::tap()))
+            .map(|at| at - TAP_MARGIN..at + Self::tap() - TAP_MARGIN)
             .collect();
         let script = move |t| {
-            let tapped = taps.iter().any(|tap| tap.contains(&frame(t)));
+            let tapped = taps.iter().any(|tap| tap.contains(&t));
             if let Some(moved) = moves.iter().find(|m| (m.from..m.to).contains(&t)) {
                 return Input {
                     want: moved.vel,

@@ -580,6 +580,29 @@ mod tests {
         assert!((farthest.fold(0.0, f32::max) - 24.0).abs() < 0.02);
     }
 
+    /// A tap and a key pressed at the same moment take effect on the same frame of the client's
+    /// own clock, as the live driver sends them both before that frame: `turn-into-jump` turns
+    /// east as it jumps, in every run, and never leaves the ground still jogging north.
+    #[test]
+    fn a_turn_into_a_jump_turns_as_it_takes_off_on_every_clock() {
+        let source = scenario(link_cases::find("turn-into-jump").unwrap(), None, local())
+            .unwrap()
+            .0;
+        for seed in 1..=20 {
+            let clocked = crate::replication_sim::rig::on_live_clock(&source, seed).clocked;
+            let take_off = clocked
+                .windows(2)
+                .find(|pair| pair[0].grounded && !pair[1].grounded)
+                .map(|pair| &pair[1])
+                .expect("a take-off");
+            // the north key is up, so the scene has stopped that axis
+            assert!(
+                take_off.vel.z.abs() < 0.01 && take_off.vel.x > 0.0,
+                "seed {seed}: {take_off:?}"
+            );
+        }
+    }
+
     /// The rate of a spec run's observer, frames a second.
     const FPS: Frames = Frames::at(60.0);
 

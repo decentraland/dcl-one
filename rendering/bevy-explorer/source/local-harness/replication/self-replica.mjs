@@ -261,7 +261,7 @@ const sameRealm = (state, want) => {
  * any other row is refused. Without either option it does nothing, and a gate that shows stays up.
  */
 export async function answerLaunchGate(driver, o) {
-  const given = new Map([['pulseServer', o.pulse?.toLowerCase()], ['pulseCertificateHash', o.cert]].filter(([, value]) => value))
+  const given = new Map([['pulseServer', o.pulse && pageAuthority(o.pulse)], ['pulseCertificateHash', o.cert]].filter(([, value]) => value))
   if (!given.size) return
   // a page that trusts the values shows no gate and starts the engine
   let end

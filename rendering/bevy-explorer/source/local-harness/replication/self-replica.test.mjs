@@ -148,6 +148,9 @@ test('the launch gate is answered for the values of --pulse and --cert and no ot
   await assert.rejects(gateAnswers([server, cert, ['baseDomain', 'example.com']], ...flags), /refused.*baseDomain = example\.com/)
   await assert.rejects(gateAnswers([['pulseServer', 'example.com:1']], ...flags), /refused.*pulseServer = example\.com:1/)
   await assert.rejects(gateAnswers([], ...flags), /refused/)
+  // the page shows the server as it parsed it
+  assert.deepEqual(await gateAnswers([server, cert], '--pulse', '127.0.0.1:07743', '--cert', 'ab12'), through)
+  assert.deepEqual(await gateAnswers([['pulseServer', '[::1]:7743']], '--pulse', '[0:0:0:0:0:0:0:1]:7743'), through)
 })
 
 test('the replica is served at the tier of its case', async (t) => {
