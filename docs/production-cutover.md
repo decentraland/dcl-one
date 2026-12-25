@@ -260,10 +260,19 @@ pinned release. Create a private directory for the outputs, `$FREEZE_DIR` below.
     Then check `GET /writes` on every replica and through the gateway, and make one
     real write per service.
 
-**Until step 10, aborting is simple:** point DNS back, undo the read-only default
-of the source's database roles, restart its writers and keep the target closed.
-A writer restarted before that default is undone cannot write. **After step 10
-the target holds new user data.** Fix forward. Returning to the source then needs a reconciliation plan.
+**Until step 10, aborting is simple.** Keep the target closed and, on the source:
+
+1. Point DNS back.
+2. Undo the read-only default of its database roles. A writer restarted before
+   that cannot write.
+3. Restart everything that the freeze stopped: writers, queue consumers and their
+   login deliveries, callbacks, the badge processor, the events-notifier and
+   Credits checkout.
+4. Accept scene and profile deployments again on the peers.
+5. Make one real write per service before announcing that the service is back.
+
+**After step 10 the target holds new user data.** Fix forward. Returning to the
+source then needs a reconciliation plan.
 
 ### Who does what
 
