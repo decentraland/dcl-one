@@ -190,8 +190,8 @@ have one and m how many of the layer's runs do. A cell of m runs, pooled, falls 
 2.5 s √(1/m + 1/n) of the reference's P50 and 3 s √(1/m + 1/n) of its P95 on every case of three live
 references but one (bootstrapped for m = 5 and 20, at the 95th percentile), where a fraction of the
 value was tighter than a lossy link's spread and looser than a clean one's. When one reference run holds
-most of s (without it s is under half) and the verdict with it differs from the one without it, the
-metric is left undecided and names that run: a broken run and a link whose tail one run of a few
+most of s (without it s is under half) and the verdict with it differs from the one on the spread and
+the pooled value without it, the metric is left undecided and names that run: a broken run and a link whose tail one run of a few
 catches look alike there, and only more runs tell them apart.
 
 | Metric | Compared | Agrees when the difference is at most |
@@ -242,9 +242,10 @@ A run's case is its mark's label up to `#`, or without marks the file name up to
 name, but a trailing `_s<seed>`, must be the same in each recording of a case, so a self replica's
 scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. The check prints
 a line per case and metric and exits 1 when a metric disagrees or more of the layer's repeats or holds lack it, and 3
-when a case is not in the reference or has too few runs to decide any metric, when the reference lacks a
-value the layer has, when an input gave no window to measure or stopped early (under 80 % of the reference
-runs' length, 40 % on a pause), or when a case of the reference has no input
+when a case is not in the reference, is played otherwise than there or has too few runs to decide any
+metric, when one reference run holding most of the spread leaves position undecided, when the reference
+lacks a value the layer has or neither side has a lag, when an input gave no window to measure or stopped
+early (under 80 % of the reference runs' length, 40 % on a pause), or when a case of the reference has no input
 (`--subset` allows that). An input it cannot read exits 2, and so does a reference in
 another format: write that one again from its recordings. It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.

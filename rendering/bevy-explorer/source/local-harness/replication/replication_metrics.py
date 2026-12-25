@@ -95,7 +95,8 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  drawing pass the newest state more often, so it covaries with the jumps and Δv P99 of
                  lossy links; a run's own value is the covariate to compare layers by
 
-A hold is a hole (as `hole_pm`) of 0.75 s or more: the link delivered nothing while A ran on. When B records no
+A hold is a hole (as `hole_pm`) of 0.75 s or more, holes up to 0.25 s apart that B did not move between counting as
+one (a fresh frame inside a stall): the link delivered nothing while A ran on. When B records no
 delay, A is read at a first lag here, fitted as `lag_ms` over B's frames that are not drawn past the newest state (0
 when that fit ends on either end of the search). A hold runs from the hole's start until B, moving again, next stands
 for 0.2 s (it has caught up) or the next hold starts; the lag is fitted on the rest. What is read at the lag still
@@ -141,6 +142,7 @@ drew fewer frames a second and lists them.
      "values": {"lag_ms": 199, "lag_ms_med": 199, ...},      the cell (`cell`), null where it has no value, and
                                                              `share_with`, the share of repeats with one
      "spread": {"lag_ms": [197, 202], ...},                  smallest and largest of the runs' own values
+     "plays": ["reverse"],                                   what runs named `<case>__<what>_s<seed>` play
      "runs": [{"input": "<name>", "lag_ms": 199, ...}],      each run's own values
      "dropped": [{"input": "<name>", "b_fps": 57.1}]}}}      runs left out by --min-fps, or with a `why` in place
                                                              of `b_fps`, inputs that gave no window
@@ -180,6 +182,7 @@ SETTLE_WINDOW = 30.0   # in windows this long; a shorter one (a pause's repeat) 
 HITCH = 0.025          # an observer frame this long is a hitch, s (or 1.5 of its median frame time if longer)
 SLOW_FRAME = 0.020     # an observer frame longer than this counts in b_frames20, s
 LAG_STEPS = 54         # the lag is searched over 0 .. 0.9 s; a fit that ends on the last step is no measurement
+JOIN_GAP = 0.25        # holes of B this close, B not moving between them, are one, s
 HOLD = 0.75            # a hole of B this long is a hold: the lag is fitted outside it and its catch-up, s (longer
                        # than the holes of the lossy links, up to 0.7 s, so those keep all their motion)
 REST = 1.0             # a hold is over once A and B have both stood this long, s
@@ -682,13 +685,18 @@ def find_holds(A, B, i0, i1, t0, speed, speed_b, lag, gaps):
     next stands once it has moved again (the lag is fitted up to `start` and from `caught`); `rest`, where A and B
     have both stood for REST; the window's end for either that does not come. The next hold's start ends both."""
     n = len(speed)
-    out = []
+    holes = []  # (start, end, seconds): holes JOIN_GAP apart that B did not move between are one, a fresh frame in a stall
     for s, e, secs in hole_runs(A, B, i0, i1, lag, gaps):
         start, end = max(0, int((s - t0) / STEP)), min(n, math.ceil((e - t0) / STEP))
+        if holes and start - holes[-1][1] <= round(JOIN_GAP / STEP) and \
+                all(v < MOVING for v in speed_b[holes[-1][1]:start + 1]):
+            start, _, before = holes.pop()
+            secs += before
+        holes.append((start, end, secs))
+    out = []
+    for start, end, secs in holes:
         if secs < HOLD:
             continue
-        if out and all(v < MOVING for v in speed_b[out[-1]['end']:start + 1]):  # B never moved: the same hold
-            start = out.pop()['start']
         if out:  # B, never standing between two holds of one run, catches up from the first until the second
             out[-1]['caught'] = min(out[-1]['caught'], start)
             out[-1]['rest'] = min(out[-1]['rest'], start)
@@ -978,7 +986,7 @@ def pool(raws):
         return None
     out = {}
     for key in raws[0]:
-        if key == 'shares':  # one run's own, see `case_runs`
+        if key in ('shares', 'play'):  # one run's own, see `case_runs`
             continue
         if key in LISTS:
             out[key] = [v for r in raws for v in r[key]]
@@ -1101,12 +1109,14 @@ FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95
 OVERSHOOT = 20.0  # cm: a stop drawn this far past A's rest point is an overshoot episode
 
 
-def cell(raws, extra=None):
+def cell(raws, extra=None, names=None):
     """One case on one layer over its runs (each a `window_raw`): `n`, the runs; each of `FIELDS` pooled over
     every run's values and seconds, and as `<field>_med`, the median of the runs' own; `stop_over_share20`, the
     share of the runs with stops whose largest overshoot passes 20 cm; `b_frames20_runs`, each run's share of
     observer frames longer than 20 ms, the covariate of its jumps; `runs_with`, per field, how many runs have a
-    value of it; `share_with`, per field, the mean of the runs' `shares`. `extra` ({key: value}) adds what the
+    value of it; `share_with`, per field, the mean of the runs' `shares`; `sd`, per field, the standard deviation of
+the runs' own values; `lone`, per field of a `spread` rule, the run (of `names`) without which that is least, that
+deviation and the pooled value without it. `extra` ({key: value}) adds what the
     session measures outside the recordings, as the median of Pulse resyncs per run or a binary outcome's share."""
     raws = [r for r in raws if r]
     runs = [summarize(r) for r in raws]
@@ -1120,9 +1130,12 @@ def cell(raws, extra=None):
     out['b_frames20_runs'] = [r['b_frames20'] for r in runs]
     out['runs_with'] = {f: sum(1 for r in runs if r[f] == r[f]) for f in FIELDS}
     out['sd'] = {f: sd([r[f] for r in runs]) for f in FIELDS}
-    lone = {f: lone_run([r[f] for r in runs]) for f in FIELDS}
-    out['sd_lone'] = {f: x for f, (_, x) in lone.items()}
-    out['lone'] = {f: None if i is None else f'run {i + 1}' for f, (i, _) in lone.items()}
+    out['lone'] = {}
+    for f in sorted({field_of(r.metric) for r in AGREE if r.kind == 'spread'}):
+        i, alone = lone_run([r[f] for r in runs])
+        if i is not None:
+            out['lone'][f] = {'run': names[i] if names else f'run {i + 1}', 'sd': alone,
+                              'value': summarize(pool([r for j, r in enumerate(raws) if j != i]))[f]}
     if raws:
         own = [r.get('shares') or shares([r]) for r in raws]
         out['share_with'] = {f: sum(s[f] for s in own) / len(own) for f in FIELDS}
@@ -1164,7 +1177,8 @@ class Rule:
     zero   the same, except that a headed 0 asks for exactly 0
     spread |layer - headed| <= max(floor, frac * s * sqrt(1/m + 1/n)): s is the standard deviation of the reference
            runs' own values (`sd`), n how many of its runs have one and m how many of the layer's. Where leaving one
-           reference run out halves s (`sd_lone`, LONE) and that changes the verdict, it is left undecided
+           reference run out halves s (`lone`, LONE) and the verdict on its spread and pooled value without it
+           differs, it is left undecided
     lag    |layer - headed - the layer's constant shift| <= floor
     exact  layer == headed (a binary outcome or a share of them)
     diag   compared for the record only, never fails
@@ -1258,6 +1272,7 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
         if rule.only is not None and case not in rule.only:
             continue
         kind, floor, frac = rule.at(case, layer_name)
+        undecided = None
         lv, hv = layer.get(rule.metric, math.nan), headed.get(rule.metric, math.nan)
         r = {'layer': lv, 'headed': hv, 'ok': None, 'margin': math.nan, 'tol': math.nan, 'why': ''}
         out[rule.metric] = r
@@ -1280,16 +1295,16 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
             m, n = runs_with(layer, rule.metric), runs_with(headed, rule.metric)
             scale = frac * math.sqrt(1 / max(m, 1) + 1 / max(n, 1))
             tol = max(floor, scale * s)
-            alone = (headed.get('sd_lone') or {}).get(field_of(rule.metric))
-            if alone is not None and alone == alone and alone < LONE * s:
+            lone = (headed.get('lone') or {}).get(field_of(rule.metric)) or {}
+            alone, value = lone.get('sd'), lone.get('value')
+            if alone is not None and alone == alone and alone < LONE * s and value is not None and value == value:
                 # one run holds most of the reference's spread: a broken run, or a link whose tail one run of
-                # a few catches. Where that decides the verdict, it is left to more runs
+                # a few catches. Where the verdict without it, on its spread and its value, differs, more runs decide
                 without = max(floor, scale * alone)
-                if (abs(diff) <= tol + EPS) != (abs(diff) <= without + EPS):
-                    r['tol'], r['margin'] = tol, tol - abs(diff)
-                    r['why'] = (f"one reference run, {(headed.get('lone') or {}).get(field_of(rule.metric))}, holds "
-                                f"most of its spread: within {tol:.3g} with it, not within {without:.3g} without it")
-                    continue
+                if (abs(diff) <= tol + EPS) != (abs(lv - value) <= without + EPS):
+                    undecided = (f"one reference run, {lone.get('run')}, holds most of its spread: "
+                                 f"{lv:.3g} against {hv:.3g} within {tol:.3g} with it, against {value:.3g} within "
+                                 f"{without:.3g} without it, and the two verdicts differ")
         else:
             tol = max(floor, frac * abs(hv))
         r['tol'], r['margin'] = tol, tol - abs(diff)
@@ -1301,6 +1316,8 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
                         f"{1 - share_with(headed, rule.metric):.0%} of the reference's")
         elif min(runs_with(layer, rule.metric), runs_with(headed, rule.metric)) < rule.runs:
             r['why'] = f"n<{rule.runs}: would {'pass' if ok else 'fail'}"
+        elif undecided:
+            r['why'] = undecided
         else:
             r['ok'] = ok
     return out
@@ -1360,9 +1377,10 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=()):
         label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
         return (aliases or {}).get(label, label)
 
-    by, plays = {}, {}
+    by, plays, segments = {}, {}, {}
     for name, segment, raw in windows:
         by.setdefault(case_of(name, segment), {}).setdefault(name, []).append(raw)
+        segments.setdefault(name, set()).add(segment)
         if segment == 'all':  # a matrix's scenarios of one condition are no repeats of one case: only the seed may differ
             plays.setdefault(case_of(name, segment), set()).add(play_of(name))
     for case, played in sorted(plays.items()):
@@ -1378,7 +1396,7 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=()):
         runs.setdefault(case, [])
         dropped.setdefault(case, [])
         for name, raws in inputs.items():
-            raw = {**pool(raws), 'shares': shares(raws)}
+            raw = {**pool(raws), 'shares': shares(raws), 'play': play_of(name) if 'all' in segments[name] else None}
             fps = summarize(raw)['b_fps']
             if min_fps and not fps >= min_fps:
                 dropped[case].append({'input': input_name(name), 'b_fps': fps})
@@ -1397,18 +1415,20 @@ def make_reference(runs, dropped, sha):
     cases = {}
     for case, named in sorted(runs.items()):
         if not named:
+            print(f'{case}: no run left to write ({len(dropped.get(case) or [])} dropped)', file=sys.stderr)
             continue
         own = [summarize(raw) for _, raw in named]
         if all(m['lag_ms'] != m['lag_ms'] for m in own):
             raise SystemExit(f'{case}: no run has a lag, so nothing could be compared with it')
-        values = cell([raw for _, raw in named])
-        for k in ('runs_with', 'sd', 'sd_lone', 'lone'):  # `runs` tells them
+        values = cell([raw for _, raw in named], names=[name for name, _ in named])
+        for k in ('runs_with', 'sd'):  # `runs` tells them
             del values[k]
         spread = {}
         for f in FIELDS:
             v = [m[f] for m in own if m[f] == m[f]]
             spread[f] = [min(v), max(v)] if v else None
         cases[case] = {'n': values.pop('n'), 'values': values, 'spread': spread,
+                       'plays': sorted({raw['play'] for _, raw in named if raw.get('play') is not None}),
                        'runs': [{'input': name, **m} for (name, _), m in zip(named, own)], 'dropped': dropped[case]}
     return finite({'format': REFERENCE_FORMAT, 'sha': sha, 'cases': cases})
 
@@ -1421,16 +1441,9 @@ def read_reference(path):
     return {case: {'n': c['n'], **c['values'],
                    'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS},
                    'sd': {f: sd([r.get(f) for r in c['runs']]) for f in FIELDS},
-                   **lone_of(c['runs']), 'plays': {play_of(r['input']) for r in c['runs']}}
+                   'plays': set(c.get('plays') or ())}
             for case, c in ref['cases'].items()}
 
-
-def lone_of(runs):
-    """{'sd_lone': {field: the spread without the run that holds most of it}, 'lone': {field: that run's input}} of
-    a reference case's runs."""
-    lone = {f: lone_run([r.get(f) for r in runs]) for f in FIELDS}
-    return {'sd_lone': {f: x for f, (_, x) in lone.items()},
-            'lone': {f: None if i is None else runs[i].get('input') for f, (i, _) in lone.items()}}
 
 
 def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=False, runs=None):
@@ -1456,7 +1469,8 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 rows.append({'case': case, 'metric': None, 'ok': None, 'input': name, 'why': why})
                 unjudged = True
     for case, named in sorted((runs or {}).items()):
-        mine, theirs = {play_of(name) for name, _ in named}, (reference.get(case) or {}).get('plays') or set()
+        mine = {raw['play'] for _, raw in named if raw.get('play') is not None}
+        theirs = (reference.get(case) or {}).get('plays') or set()
         if mine and theirs and '' not in mine | theirs and mine != theirs:
             why = f"the layer plays {', '.join(sorted(mine))}, the reference {', '.join(sorted(theirs))}"
             rows.append({'case': case, 'metric': None, 'ok': None, 'why': why})
@@ -1526,7 +1540,8 @@ def main():
     except ValueError:
         ap.error(f'--lag-shift takes milliseconds or `fit`, not {a.lag_shift}')
     windows, lost = [], []
-    for name, samples in (x for i in a.inputs for x in load(i)):
+    inputs = [i for i in a.inputs if not (i.endswith('.gz') and i[:-3] in a.inputs)]  # one recording kept both ways
+    for name, samples in (x for i in inputs for x in load(i)):
         none = []
         windows += [(name, label, raw) for label, raw in measure_raw(samples, none)]
         lost += [(name, label) for label in none]
