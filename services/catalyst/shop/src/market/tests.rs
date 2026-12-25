@@ -1341,6 +1341,35 @@ async fn compact_profiles_agree_with_the_full_answer() {
     );
 }
 
+/// A stored profile past what one is read with answers as a profile this node does not hold.
+#[tokio::test]
+async fn a_profile_past_the_read_size_is_absent() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let avatars = vec![json!({ "name": "tester", "avatar": {} }); 21];
+    for (n, metadata) in [
+        json!({ "avatars": avatars }),
+        json!({ "avatars": avatars[..1], "text": "x".repeat(513 * 1024) }),
+        json!({ "avatars": avatars[..1], "items": vec![0; 70_000] }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = format!("0x{}{n:08x}", &t[..32]);
+        let entity_id = format!("bafylarge{n}{t}");
+        seed_profile(&state.pool, &address, &entity_id, metadata).await;
+        let ids = json!({ "ids": [address] });
+        let (status, body) = post_json(router(state.clone()), "/lambdas/profiles", ids).await;
+        assert_eq!((status, body), (StatusCode::OK, json!([])));
+        let route = format!("/lambdas/profiles/{address}");
+        let (status, _) = get_json(router(state.clone()), &route).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        unseed_profile(&state.pool, &address, &entity_id).await;
+    }
+}
+
 /// Above 50 ids the batch read serves the same compact answer, once per
 /// pointer whatever its case.
 #[tokio::test]

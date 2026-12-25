@@ -258,7 +258,7 @@ fn worn_wearables(metadata: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Appends the owner's confirmed third-party wearables to every avatar's
+/// Appends the owner's confirmed third-party wearables, each once, to every avatar's
 /// validated ones, without repeats (`profiles.ts`: `new Set(validated.concat(thirdParty))`).
 fn append_third_party(avatars: &mut [Value], third_party: &[String]) {
     for avatar in avatars.iter_mut() {
@@ -435,7 +435,8 @@ fn translate_body_shapes(metadata: &mut Value) {
 }
 
 /// The deployed metadata of a profile entity, links and snapshots fixed and
-/// its avatars carrying the pointer's identity; `None` without metadata.
+/// its avatars carrying the pointer's identity; `None` without metadata, as
+/// one past the size a stored profile is read with comes.
 fn prepare_profile(state: &MarketplaceState, entity: &Value) -> Option<(String, Value)> {
     let mut metadata = entity.get("metadata").filter(|m| !m.is_null())?.clone();
     let eid = entity.get("id").and_then(|v| v.as_str()).unwrap_or("");

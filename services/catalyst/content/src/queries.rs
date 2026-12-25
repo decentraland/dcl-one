@@ -10,9 +10,10 @@
 
 use crate::shared::casts::{ApproxF64, f64_to_i64, index_usize, len_i64};
 use bytes::Bytes;
-use serde_json::{Value, json};
-use sqlx::{AssertSqlSafe, PgPool};
+use serde_json::{Value, json, value::RawValue};
+use sqlx::{AssertSqlSafe, PgPool, types::Json};
 
+use super::entity_limits::{self, MAX_STORED_PROFILE_BYTES};
 use super::wire_types::{
     AuditInfo, ControllerDeployment, DeploymentContent, DeploymentsFilters,
     FailedDeploymentResponse, PointerChangeDelta, PointerChangesFilters, SnapshotMetadata,
@@ -96,8 +97,9 @@ pub fn non_denylisted(id: &str, denylist: &super::Denylist) -> bool {
     !id.is_empty() && !denylist.contains(id)
 }
 
+/// The metadata is read as its text, so that one row's JSON is built at a time.
 #[derive(Debug, sqlx::FromRow)]
-struct ActiveEntityRow<M = Value> {
+struct ActiveEntityRow<M = Json<Box<RawValue>>> {
     entity_id: String,
     entity_type: String,
     entity_pointers: Vec<String>,
@@ -170,9 +172,19 @@ pub(crate) fn js_millis(ms: f64) -> Value {
     }
 }
 
-fn row_to_doc(row: ActiveEntityRow) -> EntityDoc {
-    let metadata = unwrap_metadata(row.entity_metadata.as_ref());
-    serialize_row(row, metadata).expect("JSON values serialize")
+fn row_to_doc(row: ActiveEntityRow) -> Result<EntityDoc, sqlx::Error> {
+    let read = |json: &Json<Box<RawValue>>| match row.entity_type.as_str() {
+        "profile" => entity_limits::stored_profile_metadata(json.0.get()),
+        _ => serde_json::from_str(json.0.get()).map(Some),
+    };
+    let wrapped: Option<Value> = row
+        .entity_metadata
+        .as_ref()
+        .and_then(|json| read(json).transpose())
+        .transpose()
+        .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+    let metadata = wrapped.and_then(|mut m| m.get_mut("v").map(Value::take));
+    serialize_row(row, metadata)
 }
 
 fn serialize_row<M, S: serde::Serialize>(
@@ -213,10 +225,20 @@ enum MetadataProjection {
     TextThumbnail,
 }
 
+/// The metadata column: a profile's is null past [`MAX_STORED_PROFILE_BYTES`], so that the
+/// database does not send it.
+fn metadata_column() -> String {
+    format!(
+        "CASE WHEN dep.entity_type <> 'profile'
+               OR octet_length(dep.entity_metadata::text) <= {MAX_STORED_PROFILE_BYTES}
+              THEN dep.entity_metadata END AS entity_metadata"
+    )
+}
+
 fn active_entity_projection(mode: MetadataProjection) -> String {
     let metadata = match mode {
-        MetadataProjection::Json => "dep.entity_metadata",
-        _ => "dep.entity_metadata::text AS entity_metadata",
+        MetadataProjection::Json => metadata_column(),
+        _ => "dep.entity_metadata::text AS entity_metadata".to_string(),
     };
     let files = match mode {
         MetadataProjection::TextThumbnail => {
@@ -252,9 +274,9 @@ impl MaskedColumns {
             return active_entity_projection(MetadataProjection::Json);
         }
         let metadata = if self.metadata {
-            "dep.entity_metadata"
+            metadata_column()
         } else {
-            "NULL::json AS entity_metadata"
+            "NULL::json AS entity_metadata".to_string()
         };
         format!(
             r#"
@@ -274,11 +296,11 @@ async fn entity_docs_by_pointers(
     pointers: &[String],
     projection: &str,
 ) -> Result<Vec<EntityDoc>, sqlx::Error> {
-    Ok(entity_rows_by_pointers::<Value>(pool, pointers, projection)
+    entity_rows_by_pointers(pool, pointers, projection)
         .await?
         .into_iter()
         .map(row_to_doc)
-        .collect())
+        .collect()
 }
 
 async fn entity_rows_by_pointers<M>(
@@ -335,7 +357,7 @@ async fn entity_docs_by_ids(
     .bind(ids)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(row_to_doc).collect())
+    rows.into_iter().map(row_to_doc).collect()
 }
 
 pub async fn active_entity_docs_by_pointers(
@@ -563,7 +585,7 @@ pub async fn active_entity_docs_by_prefix(
     .await?;
     Ok(PrefixDocsResult {
         total,
-        entities: rows.into_iter().map(row_to_doc).collect(),
+        entities: rows.into_iter().map(row_to_doc).collect::<Result<_, _>>()?,
     })
 }
 
@@ -1379,11 +1401,12 @@ mod tests {
             entity_id: "bafy".into(),
             entity_type: "scene".into(),
             entity_pointers: vec!["0,0".into()],
-            entity_metadata: Some(json!({"v": {"k": 1}})),
+            entity_metadata: Some(serde_json::from_value(json!({"v": {"k": 1}})).unwrap()),
             entity_timestamp: 1_700_000_000_000.0,
             version: "v3".into(),
             content_json: json!([{"key": "a", "hash": "h"}]),
-        });
+        })
+        .unwrap();
         assert_eq!(doc.id, "bafy");
         assert_eq!(doc.pointers, vec!["0,0"]);
         assert_eq!(

@@ -31,9 +31,23 @@ fn limits(entity_type: EntityType) -> (usize, u64) {
     }
 }
 
-/// The largest metadata a stored profile is served with, twice a new
+/// The most avatars of a new profile: the clients write and read one.
+pub(crate) const MAX_AVATARS: usize = 10;
+
+/// The largest metadata a stored profile is read with, twice a new
 /// profile's file: a profile a peer took may be larger than this node takes.
 pub const MAX_STORED_PROFILE_BYTES: usize = 512 * 1024;
+
+/// A stored profile's metadata column as JSON; `None` past twice what a new profile takes.
+pub(crate) fn stored_profile_metadata(json: &str) -> Result<Option<Value>, serde_json::Error> {
+    let (_, max_parsed) = limits(EntityType::Profile);
+    if json.len() > MAX_STORED_PROFILE_BYTES || parsed_bytes(json.as_bytes())? > 2 * max_parsed {
+        return Ok(None);
+    }
+    let stored: Value = serde_json::from_str(json)?;
+    let avatars = stored.pointer("/v/avatars").and_then(Value::as_array);
+    Ok((avatars.map_or(0, Vec::len) <= 2 * MAX_AVATARS).then_some(stored))
+}
 
 /// The memory an entity file of `len` bytes holds while it is deployed: the
 /// file, and its JSON up to three times, as staged, as validated and as stored.
@@ -357,6 +371,25 @@ mod tests {
             expected
         );
         assert_eq!(kept(&positional), expected + 16, "and the version");
+    }
+
+    #[test]
+    fn a_stored_profile_is_read_up_to_twice_a_new_ones_limits() {
+        let read = |metadata: &Value| stored_profile_metadata(&metadata.to_string()).unwrap();
+        for small in [
+            json!({"v": "x".repeat(400 * 1024)}),
+            json!({"v": vec![0; 60_000]}),
+            json!({"v": {"avatars": vec![json!({}); 20]}}),
+        ] {
+            assert_eq!(read(&small), Some(small));
+        }
+        for large in [
+            json!({"v": "x".repeat(512 * 1024)}),
+            json!({"v": vec![0; 70_000]}),
+            json!({"v": {"avatars": vec![json!({}); 21]}}),
+        ] {
+            assert_eq!(read(&large), None);
+        }
     }
 
     #[test]

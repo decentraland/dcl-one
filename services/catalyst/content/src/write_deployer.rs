@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
@@ -1253,7 +1253,7 @@ impl WriteDeployer {
         let Some(pointer) = entity.pointers.first() else {
             return false;
         };
-        let row: Option<Option<Value>> = sqlx::query_scalar(
+        let row: Option<Option<sqlx::types::Json<Box<RawValue>>>> = sqlx::query_scalar(
             r#"
             SELECT d.entity_metadata
             FROM content.active_pointers ap
@@ -1267,7 +1267,9 @@ impl WriteDeployer {
         .await
         .ok()
         .flatten();
-        let stored = row.flatten();
+        let stored = row
+            .flatten()
+            .and_then(|json| entity_limits::stored_profile_metadata(json.0.get()).ok()?);
         metadata_unchanged(stored.as_ref(), entity.metadata.as_ref())
     }
 }

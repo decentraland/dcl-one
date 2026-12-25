@@ -61,7 +61,7 @@ fn masked_projection_reads_content_files_and_metadata_only_when_kept() {
     }
     .projection();
     assert!(sql.contains("content.content_files"), "{sql}");
-    assert!(sql.contains("dep.entity_metadata,"), "{sql}");
+    assert!(sql.contains("dep.entity_metadata END"), "{sql}");
 }
 
 pub(super) struct Seed {
@@ -298,6 +298,51 @@ async fn post_without_fields_is_unchanged_and_with_fields_equals_the_full_docume
         })
     );
 
+    unseed(&pool, tag).await;
+}
+
+/// A profile past the size a stored one is read with is served without its metadata; another type,
+/// and a profile within it, with all of it.
+#[tokio::test]
+async fn a_profile_past_the_read_size_comes_without_its_metadata() {
+    require_test_db!(Some(node) = TestNode::with_db("maskbig").await);
+    let pool = node.state.pool.clone();
+    let tag = "maskbig";
+    unseed(&pool, tag).await;
+    let text = |kib: usize| json!({"text": "x".repeat(kib * 1024)});
+    let mut ids = Vec::new();
+    for (n, entity_type, metadata) in [
+        (1, "profile", text(500)),
+        (2, "profile", text(513)),
+        (3, "profile", json!({"items": vec![0; 70_000]})),
+        (4, "wearable", text(513)),
+    ] {
+        let pointer = format!("maskbig-{n}");
+        ids.push(
+            seed(&pool, tag, n, entity_type, &[&pointer], metadata, &[])
+                .await
+                .id,
+        );
+    }
+    let pointers: Vec<String> = (1..=4).map(|n| format!("maskbig-{n}")).collect();
+    for body in [json!({ "pointers": pointers }), json!({ "ids": ids })] {
+        for query in ["", "?fields=metadata", "?fields=content,metadata"] {
+            let (status, _, bytes) =
+                post(&node, &format!("/content/entities/active{query}"), &body).await;
+            assert_eq!(status, StatusCode::OK);
+            let answer: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+            let with_metadata: HashSet<&str> = answer
+                .iter()
+                .filter(|e| e.get("metadata").is_some())
+                .map(|e| e["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(answer.len(), 4);
+            assert_eq!(
+                with_metadata,
+                HashSet::from([ids[0].as_str(), ids[3].as_str()])
+            );
+        }
+    }
     unseed(&pool, tag).await;
 }
 

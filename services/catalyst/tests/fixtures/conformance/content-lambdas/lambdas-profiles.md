@@ -65,6 +65,7 @@ dcl-one: `ids` must deserialize as `Option<Vec<String>>`. Every id is lowercased
 | step | upstream | dcl-one | verdict |
 |---|---|---|---|
 | entities without metadata | filtered out `profiles.ts:350` | `None`, skipped `profiles.rs:340` | MATCH |
+| stored metadata over 512 KiB, or 4 MiB once parsed, or with more than 20 avatars | served | skipped, as an entity without metadata (`content-reads.md` section 3) | DIVERGENT (intentional): twice what a new profile takes |
 | `timestamp` | always overwritten with `entity.timestamp` `profiles.ts:175` | the entity's `timestamp` `profiles.rs:470-479` | MATCH |
 | top-level shape | only `{ timestamp, avatars }`; every other metadata key is dropped `profiles.ts:276-279` | `{ timestamp, avatars }` `profiles.rs:470-479` | MATCH |
 | missing `avatars` | `metadata.avatars.flatMap` throws, caught; the whole batch answers `[]` `profiles.ts:157-158,381-389` | `avatars: []` `profiles.rs:473-477` | DIVERGENT (edge) |
