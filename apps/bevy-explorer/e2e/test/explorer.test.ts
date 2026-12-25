@@ -605,6 +605,30 @@ describe('Explorer', () => {
     ])
   })
 
+  test('dragAt composes the line and reads the reply', async () => {
+    const reply = JSON.stringify({
+      from: { x: 400, y: 450 },
+      to: { x: 1200, y: 450 },
+      normalized: { from: { x: 0.25, y: 0.5 }, to: { x: 0.75, y: 0.5 } },
+      frames: 20,
+      button: 'left',
+      screen: { width: 1600, height: 900, scale: 2 },
+      input: 'trusted'
+    })
+    const fake = new FakeConsole({ drag_at: reply })
+    const explorer = new Explorer(fake)
+    const dragged = await explorer.dragAt(0.25, 0.5, 0.75, 0.5, { normalized: true })
+    assert.deepEqual(dragged.normalized.to, { x: 0.75, y: 0.5 })
+    assert.equal(dragged.frames, 20)
+    await explorer.dragAt(10, 20, 30, 40, { button: 'right', frames: 5 })
+    await explorer.dragAt(10, 20, 30, 40, { button: 'left' })
+    assert.deepEqual(fake.lines, [
+      '/drag_at 0.25 0.5 0.75 0.5 --normalized',
+      '/drag_at 10 20 30 40 --button right --frames 5',
+      '/drag_at 10 20 30 40'
+    ])
+  })
+
   test('hoverEntity, clickEntity, raycast and scene log commands compose the lines', async () => {
     const report = JSON.stringify({ hit: null, entries: [], events: [], diagnosis: 'blocked by entity 9' })
     const fake = new FakeConsole({ hover_entity: report, click_entity: report, raycast_stats: JSON.stringify({ budgetMs: 1.67, ran: 1, deferred: 0, spentMs: 0.1, uncappedRan: 2, uncappedSpentMs: 0.2 }), raycast_budget: 'raycast budget: 0.00 ms (override)', scene_logs: 'latestSeq=7 dropped=0 source=scene\n5 [1.00] [scene] info a\n7 [2.00] [scene] info b' })
