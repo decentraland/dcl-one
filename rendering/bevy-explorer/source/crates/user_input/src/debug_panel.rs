@@ -85,6 +85,7 @@ impl Plugin for InputDebugPanelPlugin {
                     ("On the ground", "grounded"),
                     ("Height over the ground (m)", "groundHeight"),
                     ("Walk toggled on", "walkToggled"),
+                    ("Avatar hidden", "hidden"),
                     (
                         "Frames on a reused scene reply, of the last ones a scene moved the player (reused / frames)",
                         "reusedReplies",

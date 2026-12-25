@@ -782,8 +782,9 @@ Movement:
 
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
-  and its height over it, whether a tap of the walk key toggled walking on (`walkToggled`), and, of
-  the last 600 frames a scene's reply moved the player, how many applied a reply from an earlier
+  and its height over it, whether a tap of the walk key toggled walking on (`walkToggled`), whether
+  scenes are told the player's avatar is hidden (`hidden`), and, of the last 600 frames a scene's
+  reply moved the player, how many applied a reply from an earlier
   frame (`reusedReplies`: `[reused, frames]`) and the longest run of them (`longestReusedRun`)
   (the debug panel's Locomotion section). The run is how many frames late the slowest reply was. A
   late reply counts as reused on each frame it misses and not on the frame it arrives, so half the
