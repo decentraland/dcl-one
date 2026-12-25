@@ -64,10 +64,11 @@ const TEXT = {
 /**
  * While `busy`, the browser asks before the page is left, which would leave a purchase being sent unwatched. Each dialog
  * calls it, not its shell: Buy now keeps it through the approval step drawn in the shell's place, while the cart's page
- * stops drawing its dialog during an approval, so the cart holds only while it processes.
+ * stops drawing its dialog during an approval, so the cart holds only while it processes. It changes with the screen, before
+ * that is drawn: a purchase shown as running already asks, and one shown as over no longer does.
  */
 export function useLeaveHold(busy: boolean) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!busy) return;
     const hold = (e: BeforeUnloadEvent) => {
       e.preventDefault();
