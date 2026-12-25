@@ -19,7 +19,9 @@
 // has `playing=false` written back and does not play again. `looped clip` shows a clip whose `loop`
 // the scene turns off during its second pass: the pass plays to its end, about two seconds later,
 // and only then is the end reported and written back (`audio looped clip ended <ms> ms after
-// loop=false`). It is neither cut off there nor played once more from its start.
+// loop=false`). It is neither cut off there nor played once more from its start. While it plays,
+// its `/media_state` row carries what the engine plays (`timeSeconds`, `appliedVolume`), which no
+// component of the scene does; both are null again once it has ended.
 //
 // | Scenario                     | Session                      | Needs                                                           |
 // | audio events reach the scene | guest, on the loopback realm | the scene built; on the standalone, an audio output device      |
@@ -34,7 +36,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { after } from 'node:test'
-import { buildScene, readTarget, serveRealm, sleep, spec, until, type BuiltScene, type ScenarioOptions } from '../driver/index.ts'
+import { buildScene, readTarget, serveRealm, sleep, spec, until, type BuiltScene, type MediaClipRow, type ScenarioOptions } from '../driver/index.ts'
 import { SCENES_DIR } from '../driver/paths.ts'
 
 const scenario = spec(import.meta.url)
@@ -54,6 +56,10 @@ const LOOPED_CLIP_URL = 'assets/audio/tone_440_looped.mp3'
  * its start three seconds later.
  */
 const LOOP_END_MS = { min: 1_000, max: 2_800 }
+/** The looped clip's volume in the scene: the most the engine can send for it. */
+const LOOPED_CLIP_VOLUME = 0.6
+/** The 3 s tone's length with the padding its encoding adds. */
+const TONE_MAX_S = 3.2
 /** The states of a clip that loads, plays once and ends. */
 const PLAYED_ONCE = ['MS_LOADING', 'MS_PLAYING', 'MS_READY']
 /** The scene's boot and the clips' load, play (3 s, and about 6 s for the looped clip) and end, and the streams' first open. */
@@ -119,8 +125,14 @@ scenario(
     }
 
     const settled = (list: string[]) => list.includes('MS_ERROR') || list.includes('MS_PLAYING')
+    // The looped clip's row, each time the wait below finds its play started.
+    const sounding: MediaClipRow[] = []
     const logs = await until(
-      () => explorer.sceneLogs(200),
+      async () => {
+        const row = (await explorer.mediaState()).clips.find((clip) => clip.scene === SCENE_TITLE && clip.clip === LOOPED_CLIP_URL)
+        if (row?.playing) sounding.push(row)
+        return explorer.sceneLogs(200)
+      },
       (lines) => {
         const clipDone = (name: string) => {
           const clip = states(lines, name)
@@ -151,6 +163,17 @@ scenario(
       endedAfterMs >= LOOP_END_MS.min && endedAfterMs <= LOOP_END_MS.max,
       `the looped clip ended ${endedAfterMs} ms after its loop was turned off, not with the pass it was in (${LOOP_END_MS.min} to ${LOOP_END_MS.max} ms)`
     )
+
+    // What the engine played of it, which the scene's components do not carry: a position within
+    // the tone that moves, and a gain no louder than the clip's volume, as the player stands away
+    // from it.
+    t.diagnostic(`looped clip while it played: ${sounding.map((row) => `${row.timeSeconds}s at ${row.appliedVolume}`).join(', ')}`)
+    assert.ok(sounding.length >= 2, `/media_state showed the looped clip playing ${sounding.length} times in about six seconds of polls`)
+    for (const row of sounding) {
+      assert.ok(row.timeSeconds !== null && row.timeSeconds >= 0 && row.timeSeconds <= TONE_MAX_S, `the looped clip's play is at ${row.timeSeconds} s of a 3 s tone`)
+      assert.ok(row.appliedVolume !== null && row.appliedVolume > 0 && row.appliedVolume <= LOOPED_CLIP_VOLUME, `the looped clip plays at a gain of ${row.appliedVolume}, with a volume of ${LOOPED_CLIP_VOLUME}`)
+    }
+    assert.ok(new Set(sounding.map((row) => row.timeSeconds)).size > 1, 'the position of the looped clip did not move while it played')
 
     // The write-back: the clip's AudioSource reads playing=false, its other fields kept; the
     // missing clip's is as the scene wrote it.
@@ -188,6 +211,8 @@ scenario(
     const loopedRow = rows.find((clip) => clip.clip === LOOPED_CLIP_URL)
     assert.ok(loopedRow, `/media_state lists no clip ${LOOPED_CLIP_URL} for the scene`)
     assert.deepEqual([loopedRow.requested, loopedRow.playing, loopedRow.loadState, loopedRow.lastEvent], [false, false, 'Loaded', 'MS_READY'])
+    // No play is left to read of a clip that has ended.
+    for (const ended of [row, fadingRow, loopedRow]) assert.deepEqual([ended.timeSeconds, ended.appliedVolume], [null, null], `${ended.clip} still reads a play`)
 
     // The missing clip: its load fails, which the scene reads as an error; it never plays.
     const badClip = states(logs, 'bad clip')
@@ -196,6 +221,7 @@ scenario(
     const badRow = rows.find((clip) => clip.clip === MISSING_CLIP_URL)
     assert.ok(badRow, `/media_state lists no clip ${MISSING_CLIP_URL} for the scene`)
     assert.deepEqual([badRow.requested, badRow.playing, badRow.loadState, badRow.lastEvent], [true, false, 'Failed', 'MS_ERROR'])
+    assert.deepEqual([badRow.timeSeconds, badRow.appliedVolume], [null, null], 'a clip that never played reads a play')
 
     // The streams: the served tone plays with no error, the unreachable url fails; each state is
     // reported when it changes, never again while it holds. On the web a failed source reads

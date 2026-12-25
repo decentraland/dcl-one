@@ -756,7 +756,15 @@ State, in every build:
   each one's `entity`, `scene`, `clip`, what the scene asks (`requested`, `loop`), whether its
   play has started (`playing`: kira has an instance natively, the page a graph on the web; a
   queued play is not), its clip's `loadState` (`Loading`, `Loaded`, `Failed`) and the last
-  `AudioEvent` state the scene was sent (`lastEvent`, such as `MS_READY`).
+  `AudioEvent` state the scene was sent (`lastEvent`, such as `MS_READY`). Of a started play a
+  row also carries what no component of the scene does: `timeSeconds`, the seconds into the
+  clip (within the pass it is in when it loops), and `appliedVolume`, the gain the engine sends
+  for it before panning: the clip's volume times the scene volume setting and a spatial clip's
+  distance falloff, 0 while the player is outside the clip's scene. Both are null with no
+  started play; natively also for the frame in which a seek or the same component sent again
+  replaces the play. On the web `timeSeconds` is the engine's own count of the play, the one
+  that decides its end, not a reading of the page: it goes on while the page's audio is
+  suspended.
 - `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, the shadows, render scale and bloom it
   lowered, the last frame, CPU and GPU medians (`gpuMs`, null when no frame had a GPU time), the display's
   frame time, the seconds left of the warm-up,

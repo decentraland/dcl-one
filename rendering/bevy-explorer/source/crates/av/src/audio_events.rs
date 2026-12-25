@@ -18,8 +18,8 @@ use scene_runner::{
 
 use crate::{
     audio_source::{
-        clip_load, clip_rests, replays, ActiveClip, AudioSource, LastPropagatedAudioState, Playing,
-        ReportedFinish, RetryEmitter,
+        clip_load, clip_rests, replays, ActiveClip, AudioSource, EmitterPlayback,
+        LastPropagatedAudioState, Playing, ReportedFinish, RetryEmitter,
     },
     plugin::push_audio_event,
 };
@@ -257,6 +257,7 @@ pub(crate) fn forget_removed_audio_source(
         AudioEmitter,
         Playing,
         RetryEmitter,
+        EmitterPlayback,
     )>();
     let Ok((container, last)) = sources.get(ent) else {
         return;
@@ -835,6 +836,14 @@ mod tests {
     fn a_removed_audio_source_is_told_none_and_reported_from_the_start_when_added_again() {
         let mut h = harness(source(true, false), MediaState::MsPlaying, true);
         h.app.add_observer(forget_removed_audio_source);
+        // what a backend recorded of the play that is sounding
+        h.app
+            .world_mut()
+            .entity_mut(h.clip)
+            .insert(EmitterPlayback {
+                position: 1.5,
+                gain: 0.5,
+            });
         h.app.world_mut().entity_mut(h.clip).remove::<AudioSource>();
         h.update();
         let (events, written) = h.take();
@@ -847,6 +856,7 @@ mod tests {
         // nothing is left for a backend to keep sounding
         assert!(!clip.contains::<AudioEmitter>(), "the sound goes on");
         assert!(!clip.contains::<Playing>());
+        assert!(!clip.contains::<EmitterPlayback>(), "a play is still read");
 
         // added again, with the emitter its scene's write gives it: its play is asked for
         // anew, with no state left to compare with
