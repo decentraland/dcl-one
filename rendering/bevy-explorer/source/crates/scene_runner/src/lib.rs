@@ -78,6 +78,7 @@ use dcl_component::ComponentNameRegistry;
 
 pub mod asset_preload;
 pub mod automatic_testing;
+pub mod capture_assets;
 mod loop_pacing;
 pub mod visible_content_bytes;
 mod voice_block;

@@ -57,12 +57,6 @@ pub mod transform_and_parent;
 pub mod trigger_area;
 pub mod visibility;
 
-/// On a scene's root: a texture of one of its materials, or the glTF one of its meshes or
-/// materials comes from, failed to load, and the entity no longer shows it asked for one. It
-/// stays for as long as the scene does, also if the scene then asks for something else.
-#[derive(Component)]
-pub struct SceneAssetFailed;
-
 #[derive(Component, Default)]
 pub struct CrdtStateComponent<C, T> {
     pub state: C,

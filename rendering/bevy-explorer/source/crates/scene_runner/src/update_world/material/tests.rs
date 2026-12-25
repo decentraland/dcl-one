@@ -15,7 +15,6 @@ use dcl_component::proto_components::{
 use super::*;
 use crate::{
     scene_spawn_slice::{slice, tests::SIXTY_FPS},
-    update_world::mesh_collider::build_retry_tests::BoxGltfLoader,
     update_world::mesh_renderer::{
         tests::{
             a_box, charged, fit, marked, marker_written, preset_charges, record_charges,
@@ -624,39 +623,6 @@ fn until_the_face_waits(app: &mut App, address: &str) {
 }
 
 #[test]
-fn a_gltf_material_whose_gltf_does_not_load_marks_the_scene() {
-    let (mut app, root) = material_app();
-    app.register_asset_loader(BoxGltfLoader::default());
-    let gltf = Some(pb_material::GltfMaterial {
-        gltf_src: "model.glb".to_owned(),
-        name: "material".to_owned(),
-    });
-    let entity = app
-        .world_mut()
-        .spawn((
-            container(root),
-            PbMaterialComponent(PbMaterial {
-                material: None,
-                gltf,
-            }),
-        ))
-        .id();
-
-    app.update();
-    assert!(app.world().get::<RetryMaterial>(entity).is_some());
-    assert!(app.world().get::<SceneAssetFailed>(root).is_none());
-
-    let mut updates = 0;
-    while app.world().get::<RetryMaterial>(entity).is_some() {
-        updates += 1;
-        assert!(updates < 2_000, "the glTF never failed");
-        std::thread::sleep(Duration::from_millis(1));
-        app.update();
-    }
-    assert!(app.world().get::<SceneAssetFailed>(root).is_some());
-}
-
-#[test]
 fn a_face_image_that_fails_to_load_is_reported_and_the_material_made_without_it() {
     let (mut app, root) = material_app();
     let face = "https://cdn.example/entities/bafy/face.png";
@@ -665,10 +631,7 @@ fn a_face_image_that_fails_to_load_is_reported_and_the_material_made_without_it(
         .world_mut()
         .spawn((container(root), avatar_material(OWNER)))
         .id();
-    assert!(app.world().get::<SceneAssetFailed>(root).is_none());
     until_the_face_waits(&mut app, OWNER);
-    // the material no longer shows it had a texture, so the scene's root does
-    assert!(app.world().get::<SceneAssetFailed>(root).is_some());
 
     // so the material is made again as one of a profile without a face, which the end of
     // the wait makes stale

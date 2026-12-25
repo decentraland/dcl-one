@@ -60,7 +60,6 @@ impl Plugin for ImageProcessingPlugin {
         }
 
         app.init_resource::<ImgReprocessStats>();
-        app.init_resource::<UnrepairableGltfs>();
         app.init_resource::<DebugProcessingEnabled>();
         app.add_preview_console_command::<DebugProcessingCommand, _>(toggle_debug_processing);
     }
@@ -137,16 +136,6 @@ impl SharedEntries {
             self.written.insert(cache_path.to_owned());
         }
         self.in_flight.remove(cache_path).unwrap_or_default()
-    }
-}
-
-/// The glTFs that failed to load and that the processor could not repair: nothing reloads them.
-#[derive(Resource, Default)]
-pub struct UnrepairableGltfs(HashSet<AssetPath<'static>>);
-
-impl UnrepairableGltfs {
-    pub fn contains(&self, path: &AssetPath<'_>) -> bool {
-        self.0.contains(path)
     }
 }
 
@@ -461,7 +450,6 @@ fn pipe_events(
     mut events: EventReader<AssetForProcessing>,
     asset_server: Res<AssetServer>,
     mut stats: ResMut<ImgReprocessStats>,
-    mut unrepairable: ResMut<UnrepairableGltfs>,
     mut debug_info: ResMut<DebugInfo>,
     debug_enabled: Res<DebugProcessingEnabled>,
     gltfs: Res<Assets<Gltf>>,
@@ -507,9 +495,6 @@ fn pipe_events(
             } else {
                 stats.failed += 1;
                 drop_ktx2_result(req.ty, &req.base_path);
-                if matches!(req.ty, ProcessingAssetType::UnloadableGltf) {
-                    unrepairable.0.insert(req.base_path);
-                }
             }
         }
     }
@@ -686,49 +671,5 @@ async fn download_satellite_tile(client: &reqwest::Client, url: &str) -> Result<
             Some(None) => return Ok(body),
             None => return Err("satellite tile download stalled".to_owned()),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Only a glTF that never loaded is given up on: one whose textures weren't compressed is
-    /// drawn as it is.
-    #[test]
-    fn a_failed_repair_is_remembered() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<Gltf>()
-            .init_asset::<Image>()
-            .init_asset::<StandardMaterial>()
-            .add_event::<AssetForProcessing>()
-            .init_resource::<ImgReprocessStats>()
-            .init_resource::<UnrepairableGltfs>()
-            .init_resource::<DebugInfo>()
-            .init_resource::<DebugProcessingEnabled>()
-            .add_systems(Update, pipe_events);
-        let (req_sx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (resp_sx, resp_rx) = tokio::sync::mpsc::unbounded_channel();
-        app.insert_resource(Channels { req_sx, resp_rx });
-        for (path, ty) in [
-            ("draco.glb", ProcessingAssetType::UnloadableGltf),
-            ("textured.glb", ProcessingAssetType::Gltf),
-        ] {
-            app.world_mut().send_event(AssetForProcessing {
-                cache_path: path.to_owned(),
-                base_path: path.into(),
-                ty,
-            });
-        }
-        app.update();
-        while let Ok(ProcessorRequest::Asset(req)) = req_rx.try_recv() {
-            resp_sx.send(Err(req)).unwrap();
-        }
-        app.update();
-
-        let unrepairable = app.world().resource::<UnrepairableGltfs>();
-        assert!(unrepairable.contains(&"draco.glb".into()));
-        assert!(!unrepairable.contains(&"textured.glb".into()));
     }
 }

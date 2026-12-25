@@ -8,9 +8,10 @@ use std::{
 };
 
 use bevy::{
-    asset::LoadState,
+    asset::AssetPath,
     diagnostic::FrameCount,
     ecs::system::SystemParam,
+    gltf::Gltf,
     math::FloatOrd,
     platform::collections::HashMap,
     prelude::*,
@@ -25,11 +26,11 @@ use common::{
     structs::{AppConfig, CurrentRealm, DebugInfo, PrimaryUser, SceneImposterBake},
 };
 use dcl_imposter_tiles::scene_key;
-use image_processing::engine::UnrepairableGltfs;
-use ipfs::{cache_heal::names_repairable_extension, IpfsAssetServer};
+use ipfs::{cache_heal::names_repairable_extension, ipfs_path::IpfsPath, IpfsAssetServer};
 use scene_material::{BoundRegion, SceneBounds, SceneMaterial};
 
 use scene_runner::{
+    capture_assets::{AssetLoadFailures, AssetWait},
     initialize_scene::{
         CurrentImposterScene, LiveScenes, PointerResult, ScenePointers, PARCEL_SIZE,
     },
@@ -40,8 +41,7 @@ use scene_runner::{
             BaseMaterial, MeshMaterial3dLoading, PbMaterialComponent, PendingMaterial,
             RetryMaterial,
         },
-        mesh_renderer::{PendingPrimitive, RetryMeshDefinition},
-        SceneAssetFailed,
+        mesh_renderer::{MeshDefinition, PendingPrimitive, RetryMeshDefinition},
     },
 };
 use zip::{write::SimpleFileOptions, ZipWriter};
@@ -71,9 +71,13 @@ impl Plugin for DclImposterBakeScenePlugin {
         }
         app.init_resource::<ImposterBakeList>()
             .init_resource::<CurrentImposterImposter>()
+            .init_resource::<FailedFiles>()
             .add_systems(
                 Update,
                 (
+                    track_failed_files.run_if(|config: Res<AppConfig>| {
+                        config.scene_imposter_bake != SceneImposterBake::Off
+                    }),
                     make_scene_oven,
                     bake_scene_imposters,
                     bake_imposter_imposter,
@@ -124,11 +128,13 @@ fn make_scene_oven(
     mut scenes: Query<(&mut RendererSceneContext, &mut Transform)>,
     live_scenes: Res<LiveScenes>,
     tick: Res<FrameCount>,
-    mut start_tick: Local<Option<(String, u32)>>,
+    // (scene hash, whether it has loaded, the wait for that or then for its files)
+    mut wait: Local<(String, bool, AssetWait)>,
     // (scene hash, scene tick_number at which all textures were first observed loaded)
     mut settle_tick: Local<Option<(String, u32)>>,
     bake_list: Res<ImposterBakeList>,
     assets: SceneAssets,
+    failed: Res<FailedFiles>,
 ) {
     if !baking.is_empty() {
         return;
@@ -138,16 +144,18 @@ fn make_scene_oven(
         return;
     };
 
-    if start_tick
-        .as_ref()
-        .is_none_or(|(start_tick_hash, _)| hash != start_tick_hash)
-    {
-        *start_tick = Some((hash.clone(), tick.0));
+    // Nothing but the scene's own load starts the wait again: a file that never ends loading, or
+    // only seems to, must not hold the bake forever.
+    let scene = live_scenes.scenes.get(hash);
+    let loaded = scene.is_some_and(|entity| scenes.contains(*entity));
+    if wait.0 != *hash || wait.1 != loaded {
+        *wait = (hash.clone(), loaded, AssetWait::default());
     }
+    let timed_out = wait.2.is_over();
 
-    if let Some(entity) = live_scenes.scenes.get(hash) {
+    if let Some(entity) = scene {
         let Ok((mut context, mut transform)) = scenes.get_mut(*entity) else {
-            if tick.0 > start_tick.as_ref().unwrap().1 + 10000 {
+            if timed_out {
                 warn!("scene load failed, spawning dummy oven");
                 let Some(ImposterToBake::Scene(parcel, _)) = bake_list.0.last() else {
                     error!("bake list doesn't have a scene, scene entity is missing, but CurrentImposterScene is set?!");
@@ -171,42 +179,26 @@ fn make_scene_oven(
 
         transform.translation.y = -2000.0;
 
-        // While the network is still genuinely resolving an asset for this
-        // scene, never arm the `spawning_forever` escape hatch — otherwise a
-        // slow CDN response (or a large mesh) over ~30s of frames would
-        // cause us to bake without it. `Failed` assets *do* let the
-        // timeout arm — we don't want a permanently-broken asset to block
-        // the bake forever.
-        let any_pending_asset = assets.loading(*entity);
-
-        // Reset the timeout baseline on every frame anything is loading, so
-        // the 10000-frame countdown only begins once *no* asset is still
-        // resolving. Equivalent to "10k frames since the last completion".
-        if any_pending_asset {
-            *start_tick = Some((hash.clone(), tick.0));
-        }
-        let spawning_forever = tick.0 > start_tick.as_ref().unwrap().1 + 10000;
-
-        if context.tick_number < SCENE_BAKE_TICK && !context.broken() && !spawning_forever {
+        if context.tick_number < SCENE_BAKE_TICK && !context.broken() && !timed_out {
             return;
         }
 
         // wait for what is loading, whose meshes and materials aren't all in the world yet, and
         // for models that failed to load but may yet be repaired
-        if !spawning_forever && (any_pending_asset || assets.repairing(*entity)) {
+        if !timed_out && (assets.loading(*entity) || failed.any_repairable(hash)) {
             return;
         }
 
         // first frame textures are all loaded; record the scene tick and let the
         // scene tick a few more times so dynamic state can settle before capture
-        if !spawning_forever
+        if !timed_out
             && settle_tick
                 .as_ref()
                 .is_none_or(|(settle_hash, _)| hash != settle_hash)
         {
             *settle_tick = Some((hash.clone(), context.tick_number));
         }
-        if !spawning_forever {
+        if !timed_out {
             let ready_at = settle_tick.as_ref().unwrap().1;
             if context.tick_number < ready_at.saturating_add(SCENE_BAKE_SETTLE_TICKS) {
                 return;
@@ -214,7 +206,7 @@ fn make_scene_oven(
         }
 
         context.blocked.insert("imposter_baking");
-        if context.in_flight() && !spawning_forever {
+        if context.in_flight() && !timed_out {
             return;
         }
 
@@ -253,7 +245,7 @@ fn make_scene_oven(
             processed_parcels: Vec::new(),
             baked_scene: BakedScene {
                 crc: scene_key(hash),
-                degraded: context.broken() || spawning_forever || assets.any_failed(*entity),
+                degraded: context.broken() || timed_out || failed.any(hash),
                 ..Default::default()
             },
         });
@@ -267,6 +259,75 @@ type ModelState = (
     Option<&'static GltfHandle>,
     Has<GltfAssetFailed>,
 );
+
+/// A file that failed to load and has not loaded since.
+struct FailedFile {
+    /// The hash of the scene it is of.
+    scene: String,
+    /// `image_processing` may decode it and load it again.
+    repairable: bool,
+}
+
+/// The scenes' files that failed to load: a bake lacks them, so its scene is marked degraded, as
+/// the satellite capture marks a failed image or model.
+#[derive(Resource, Default)]
+struct FailedFiles(HashMap<AssetPath<'static>, FailedFile>);
+
+impl FailedFiles {
+    fn any(&self, scene: &str) -> bool {
+        self.0.values().any(|file| file.scene == scene)
+    }
+
+    fn any_repairable(&self, scene: &str) -> bool {
+        self.0
+            .values()
+            .any(|file| file.repairable && file.scene == scene)
+    }
+}
+
+fn track_failed_files(
+    mut failures: AssetLoadFailures,
+    mut images: EventReader<AssetEvent<Image>>,
+    mut gltfs: EventReader<AssetEvent<Gltf>>,
+    mut failed: ResMut<FailedFiles>,
+    current: Res<CurrentImposterScene>,
+    asset_server: Res<AssetServer>,
+) {
+    for failure in failures.read() {
+        let Ok(Some(path)) = IpfsPath::new_from_path(failure.path.path()) else {
+            continue;
+        };
+        // an image a scene names by url is not known by its scene: it is the one being baked's
+        let scene = match (path.scene_hash(), &current.0) {
+            (Some(scene), _) => scene.to_owned(),
+            (None, Some((PointerResult::Exists { hash, .. }, _))) => hash.clone(),
+            _ => continue,
+        };
+        let repairable = names_repairable_extension(&failure.error.to_string());
+        failed
+            .0
+            .insert(failure.path, FailedFile { scene, repairable });
+    }
+
+    if failed.0.is_empty() {
+        images.clear();
+        gltfs.clear();
+        return;
+    }
+    let images = images.read().filter_map(|event| match event {
+        AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(id.untyped()),
+        _ => None,
+    });
+    let gltfs = gltfs.read().filter_map(|event| match event {
+        AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(id.untyped()),
+        _ => None,
+    });
+    for id in images.chain(gltfs) {
+        if let Some(path) = asset_server.get_path(id) {
+            failed.0.remove(&path.into_owned());
+        }
+    }
+}
 
 /// The textures a bake waits for.
 fn textures(mat: &SceneMaterial) -> impl Iterator<Item = &Handle<Image>> {
@@ -297,7 +358,8 @@ struct SceneAssets<'w, 's> {
         (),
         Or<(
             With<PendingPrimitive>,
-            With<RetryMeshDefinition>,
+            // the marker outlives a `MeshRenderer` removed meanwhile
+            (With<RetryMeshDefinition>, With<MeshDefinition>),
             With<MeshMaterial3dLoading>,
         )>,
     >,
@@ -305,19 +367,23 @@ struct SceneAssets<'w, 's> {
         Query<'w, 's, MaterialWaiting, Or<(With<PendingMaterial>, With<RetryMaterial>)>>,
     mat_handles: Query<'w, 's, &'static MeshMaterial3d<SceneMaterial>>,
     materials: Res<'w, Assets<SceneMaterial>>,
-    failed: Query<'w, 's, (), With<SceneAssetFailed>>,
     asset_server: Res<'w, AssetServer>,
-    /// Absent in an app that repairs nothing.
-    unrepairable: Option<Res<'w, UnrepairableGltfs>>,
 }
 
 impl SceneAssets<'_, '_> {
     /// Whether an asset of `scene` is loading, or has loaded and is not all in the world yet: a
-    /// `GltfDefinition` is, until it has a `GltfProcessed`.
+    /// `GltfDefinition` is, until it has a `GltfProcessed`, and again once a failed one is
+    /// repaired.
     fn loading(&self, scene: Entity) -> bool {
         self.children.iter_descendants(scene).any(|child| {
             self.waiting.contains(child)
-                || matches!(self.models.get(child), Ok((true, None, ..)))
+                || match self.models.get(child) {
+                    Ok((true, None, ..)) => true,
+                    Ok((true, _, Some(handle), true)) => {
+                        !self.asset_server.load_state(handle.id()).is_failed()
+                    }
+                    _ => false,
+                }
                 // one waiting for its glTF, not for a video, which may never play here
                 || self.materials_waiting.get(child).is_ok_and(|(mat, base)| {
                     mat.0.gltf.as_ref().is_some_and(|gltf| {
@@ -325,47 +391,18 @@ impl SceneAssets<'_, '_> {
                     })
                 })
                 // `NotLoaded` is an image made here (a UI canvas, a video), not one to wait for
-                || self.any_texture(child, |state| matches!(state, LoadState::Loading))
+                || self.any_texture_loads(child)
         })
     }
 
-    /// Whether a model of `scene` failed to load but may yet: its geometry is being decoded, or
-    /// was and it is loading again (`image_processing`).
-    fn repairing(&self, scene: Entity) -> bool {
-        self.children.iter_descendants(scene).any(|child| {
-            let Ok((true, _, Some(handle), true)) = self.models.get(child) else {
-                return false;
-            };
-            match self.asset_server.load_state(handle.id()) {
-                LoadState::Failed(error) => {
-                    names_repairable_extension(&error.to_string())
-                        && !self.unrepairable.as_ref().is_some_and(|unrepairable| {
-                            self.asset_server
-                                .get_path(handle.id())
-                                .is_some_and(|path| unrepairable.contains(&path))
-                        })
-                }
-                _ => true,
-            }
-        })
-    }
-
-    /// Whether an asset of `scene` failed to load: the bake lacks it, so the scene is marked
-    /// degraded, as the satellite capture marks a failed image or model.
-    fn any_failed(&self, scene: Entity) -> bool {
-        self.failed.contains(scene)
-            || self.children.iter_descendants(scene).any(|child| {
-                matches!(self.models.get(child), Ok((true, .., true)))
-                    || self.any_texture(child, LoadState::is_failed)
-            })
-    }
-
-    fn any_texture(&self, entity: Entity, is: impl Fn(&LoadState) -> bool) -> bool {
+    fn any_texture_loads(&self, entity: Entity) -> bool {
         self.mat_handles
             .get(entity)
             .ok()
             .and_then(|h_mat| self.materials.get(h_mat.id()))
-            .is_some_and(|mat| textures(mat).any(|h| is(&self.asset_server.load_state(h.id()))))
+            .is_some_and(|mat| {
+                textures(mat).any(|h| self.asset_server.load_state(h.id()).is_loading())
+            })
     }
 }
 
@@ -1348,10 +1385,9 @@ fn output_progress(
 
 #[cfg(test)]
 mod test {
-    /// What a bake waits for and what marks its scene degraded. An image made here reads as not
-    /// loaded for good, so one beside a model that failed must not keep the bake from its limit.
+    /// What a bake waits for. An image made here reads as not loaded for good.
     #[test]
-    fn a_bake_waits_for_what_loads_and_marks_what_failed() {
+    fn a_bake_waits_for_what_loads() {
         use super::*;
         use bevy::ecs::system::RunSystemOnce;
         use dcl_component::proto_components::sdk::components::{
@@ -1387,55 +1423,156 @@ mod test {
             gltf: "a.glb".to_owned(),
             name: "m".to_owned(),
         };
+        let retry = || RetryMaterial(Vec::new());
 
-        let failed_model = world
-            .spawn((model(), GltfProcessed::default(), GltfAssetFailed))
-            .id();
-        let runtime_image = world.spawn(MeshMaterial3d(material)).id();
-        let empty_model = world.spawn((model(), GltfProcessed::default())).id();
-        let loading_model = world.spawn(model()).id();
-        let loading_mesh = world.spawn(RetryMeshDefinition).id();
-        let waiting_mesh = world.spawn(PendingPrimitive).id();
-        let loading_material = world.spawn((of_gltf(), RetryMaterial(Vec::new()))).id();
-        // its glTF loaded: what it waits for is a video
-        let video_material = world
-            .spawn((of_gltf(), base, RetryMaterial(Vec::new())))
-            .id();
-        let plain = world.spawn_empty().id();
-
-        for (name, children, marked, loading, failed) in [
+        for (name, child, loading) in [
             (
-                "a failed model beside an image made here",
-                vec![failed_model, runtime_image],
+                "an image made here",
+                world.spawn(MeshMaterial3d(material)).id(),
                 false,
+            ),
+            (
+                "a model in the world",
+                world.spawn((model(), GltfProcessed::default())).id(),
                 false,
+            ),
+            ("a loading model", world.spawn(model()).id(), true),
+            (
+                "a loading mesh",
+                world
+                    .spawn((MeshDefinition::Sphere, RetryMeshDefinition))
+                    .id(),
                 true,
             ),
-            ("an asset taken off", vec![plain], true, false, true),
-            ("an empty model", vec![empty_model], false, false, false),
-            ("a loading model", vec![loading_model], false, true, false),
-            ("a loading mesh", vec![loading_mesh], false, true, false),
-            ("a mesh in turn", vec![waiting_mesh], false, true, false),
+            (
+                "a mesh removed while loading",
+                world.spawn(RetryMeshDefinition).id(),
+                false,
+            ),
+            ("a mesh in turn", world.spawn(PendingPrimitive).id(), true),
             (
                 "a loading material",
-                vec![loading_material],
-                false,
+                world.spawn((of_gltf(), retry())).id(),
                 true,
+            ),
+            // its glTF loaded: what it waits for is a video
+            (
+                "a video",
+                world.spawn((of_gltf(), base, retry())).id(),
                 false,
             ),
-            ("a video", vec![video_material], false, false, false),
         ] {
-            let scene = world.spawn_empty().add_children(&children).id();
-            if marked {
-                world.entity_mut(scene).insert(SceneAssetFailed);
-            }
+            let scene = world.spawn_empty().add_child(child).id();
             let found = world
-                .run_system_once(move |assets: SceneAssets| {
-                    (assets.loading(scene), assets.any_failed(scene))
-                })
+                .run_system_once(move |assets: SceneAssets| assets.loading(scene))
                 .unwrap();
-            assert_eq!(found, (loading, failed), "{name}");
+            assert_eq!(found, loading, "{name}");
         }
+    }
+
+    /// A file that failed marks its own scene, whatever asked for it, until it loads after all.
+    #[test]
+    fn a_failed_file_marks_its_scene_until_it_loads() {
+        use super::*;
+        use bevy::asset::{
+            io::{
+                memory::{Dir, MemoryAssetReader},
+                AssetSource, AssetSourceId, Reader,
+            },
+            AssetLoader, LoadContext,
+        };
+        use ipfs::ipfs_path::IpfsType;
+
+        /// Refuses an empty file as the glTF loader does a Draco one.
+        struct Loader;
+        impl AssetLoader for Loader {
+            type Asset = Image;
+            type Settings = ();
+            type Error = std::io::Error;
+
+            async fn load(
+                &self,
+                reader: &mut dyn Reader,
+                _: &(),
+                _: &mut LoadContext<'_>,
+            ) -> Result<Image, Self::Error> {
+                let mut bytes = Vec::new();
+                reader.read_to_end(&mut bytes).await?;
+                if bytes.is_empty() {
+                    return Err(std::io::Error::other("KHR_draco_mesh_compression"));
+                }
+                Ok(Image::default())
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["png"]
+            }
+        }
+
+        let files = Dir::default();
+        let served = files.clone();
+        let mut app = App::new();
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSource::build().with_reader(move || {
+                Box::new(MemoryAssetReader {
+                    root: served.clone(),
+                })
+            }),
+        )
+        .add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_asset::<Gltf>()
+        .register_asset_loader(Loader)
+        .init_resource::<FailedFiles>()
+        .insert_resource(CurrentImposterScene(Some((
+            PointerResult::Exists {
+                hash: "baked".to_owned(),
+                urn: None,
+            },
+            false,
+        ))))
+        .add_systems(Update, track_failed_files);
+        let until = |app: &mut App, what: &str, done: &dyn Fn(&FailedFiles) -> bool| {
+            for _ in 0..2_000 {
+                app.update();
+                if done(app.world().resource::<FailedFiles>()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("{what}");
+        };
+
+        let file = |scene: &str, file: &str| {
+            PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+                scene.to_owned(),
+                file.to_owned(),
+            )))
+        };
+        let (draco, missing) = (file("other", "draco.png"), file("other", "missing.png"));
+        let url = PathBuf::from(&IpfsPath::new_from_url("https://a.test/b.png", "png"));
+        files.insert_asset(&draco, Vec::new());
+        let server = app.world().resource::<AssetServer>().clone();
+        let _held: [Handle<Image>; 2] = [server.load(draco.clone()), server.load(missing)];
+
+        until(&mut app, "neither failed", &|failed| failed.0.len() == 2);
+        let failed = app.world().resource::<FailedFiles>();
+        assert!(failed.any("other") && failed.any_repairable("other"));
+        assert!(!failed.any("baked"));
+
+        files.insert_asset(&draco, vec![1]);
+        server.reload(draco);
+        until(&mut app, "it was not repaired", &|failed| {
+            !failed.any_repairable("other")
+        });
+        assert!(app.world().resource::<FailedFiles>().any("other"));
+
+        // an image named by url is of the scene being baked
+        let _url: Handle<Image> = server.load(url);
+        until(&mut app, "the url did not fail", &|failed| {
+            failed.any("baked")
+        });
     }
 
     /// Forcing a camera that has its picture, and is only being read back, loses nothing.

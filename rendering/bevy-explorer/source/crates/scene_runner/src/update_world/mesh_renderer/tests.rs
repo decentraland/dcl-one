@@ -568,37 +568,6 @@ fn a_gltf_mesh_missing_from_its_gltf_warns_its_name() {
         *warnings.0.lock_ignore_poison(),
         [format!("mesh \"missing\" not found in gltf {MODEL}")]
     );
-    // no asset is missing: the scene never draws this one
-    assert!(app.world().get::<SceneAssetFailed>(root).is_none());
-}
-
-#[test]
-fn a_gltf_mesh_whose_gltf_does_not_load_marks_the_scene() {
-    let (mut app, root) = test_app();
-    app.register_asset_loader(BoxGltfLoader::default());
-    let scene_entity = scene_entity(&mut app, root);
-    let entity = app
-        .world_mut()
-        .spawn((
-            scene_entity,
-            MeshDefinition::Gltf {
-                src: MODEL.to_owned(),
-                name: "box".to_owned(),
-            },
-        ))
-        .id();
-
-    app.update();
-    assert!(app.world().get::<RetryMeshDefinition>(entity).is_some());
-    assert!(app.world().get::<SceneAssetFailed>(root).is_none());
-
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while app.world().get::<RetryMeshDefinition>(entity).is_some() {
-        assert!(Instant::now() < deadline, "the glTF never failed");
-        app.update();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(app.world().get::<SceneAssetFailed>(root).is_some());
 }
 
 #[test]

@@ -11,18 +11,6 @@ use ipfs::IpfsAssetServer;
 
 use crate::update_world::gltf_container::scene_gltf_loader_settings;
 
-/// The error of a mesh or material whose glTF did not load, as opposed to one its glTF lacks.
-#[derive(Debug)]
-pub struct GltfLoadFailed;
-
-impl std::fmt::Display for GltfLoadFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("failed to load gltf for mesh")
-    }
-}
-
-impl std::error::Error for GltfLoadFailed {}
-
 #[derive(SystemParam)]
 pub struct GltfResolver<'w, 's> {
     prev_pending_gltfs: Local<'s, HashMap<String, Handle<Gltf>>>,
@@ -45,7 +33,7 @@ impl GltfResolver<'_, '_> {
         match self.settled_gltf(gltf_src, scene_hash) {
             None => Ok(None),
             Some((h_gltf, true)) => Ok(Some(h_gltf)),
-            Some((_, false)) => Err(GltfLoadFailed.into()),
+            Some((_, false)) => Err(anyhow!("failed to load gltf for mesh")),
         }
     }
 
@@ -53,9 +41,7 @@ impl GltfResolver<'_, '_> {
     fn settled_gltf(&mut self, gltf_src: &str, scene_hash: &str) -> Option<(Handle<Gltf>, bool)> {
         let lookup = format!("{gltf_src}##{scene_hash}");
         let no_render_app = self.no_render_app.is_some();
-        // kept for the frame's other askers: asking for a file that failed loads it again
-        let pending = self.prev_pending_gltfs.get(&lookup).cloned();
-        let h_gltf = pending.unwrap_or_else(|| {
+        let h_gltf = self.prev_pending_gltfs.remove(&lookup).unwrap_or_else(|| {
             self.ipfas
                 .load_content_file_with_settings::<Gltf, GltfLoaderSettings>(
                     gltf_src,
@@ -139,7 +125,7 @@ impl GltfMeshResolver<'_, '_> {
                 None => Ok(None),
             }
         } else {
-            Err(GltfLoadFailed.into())
+            Err(anyhow!("failed to load gltf for mesh"))
         };
         (mesh, Some((h_gltf, loaded)))
     }

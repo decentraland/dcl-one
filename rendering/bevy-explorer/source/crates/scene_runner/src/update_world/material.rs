@@ -21,7 +21,7 @@ use comms::profile::{ProfileCache, ProfileManager};
 use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
 
 use crate::{
-    gltf_resolver::{GltfLoadFailed, GltfMaterialResolver},
+    gltf_resolver::GltfMaterialResolver,
     renderer_context::RendererSceneContext,
     scene_spawn_slice::{mark_waiting, InstantiationBudget},
     update_scene::pointer_results::ResolveCursor,
@@ -45,7 +45,7 @@ use super::{
     gltf_container::filterable_base_color,
     mesh_renderer::{update_mesh, PendingPrimitive},
     scene_ui::UiTextureOutput,
-    AddCrdtInterfaceExt, SceneAssetFailed,
+    AddCrdtInterfaceExt,
 };
 
 pub struct MaterialDefinitionPlugin;
@@ -785,11 +785,6 @@ pub fn update_materials(
                         ) {
                             Err(e) => {
                                 warn!("base not found: {e:?}");
-                                if e.is::<GltfLoadFailed>() {
-                                    if let Ok(mut root) = commands.get_entity(container.root) {
-                                        root.try_insert(SceneAssetFailed);
-                                    }
-                                }
                                 None
                             }
                             Ok(None) => {
@@ -1013,12 +1008,11 @@ fn update_loading_materials(
     mut q: Query<(
         Entity,
         &MeshMaterial3dLoading,
-        &ContainerEntity,
         Option<&mut AvatarMaterialSource>,
     )>,
     mut profiles: ProfileManager,
 ) {
-    for (entity, loading, container, mut avatars) in q.iter_mut() {
+    for (entity, loading, mut avatars) in q.iter_mut() {
         let h_mat = loading.0.id();
         let Some(mat) = mats.get(h_mat) else {
             continue;
@@ -1079,9 +1073,6 @@ fn update_loading_materials(
                         warn!("{:?} removing missing texture {:?}", h_mat, path);
                         report_failed_face(&mut profiles, avatars.as_deref(), path.as_ref());
                         *item = None;
-                        if let Ok(mut root) = commands.get_entity(container.root) {
-                            root.try_insert(SceneAssetFailed);
-                        }
                     }
                 }
                 // the alpha texture stays on the material, as it does on one with no avatar

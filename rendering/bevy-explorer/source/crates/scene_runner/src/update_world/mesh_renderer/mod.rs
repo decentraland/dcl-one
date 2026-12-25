@@ -16,7 +16,7 @@ use dcl_types::interface::ComponentPosition;
 use scene_material::{SceneBound, SceneMaterial};
 
 use crate::{
-    gltf_resolver::{GltfLoadFailed, GltfMeshResolver},
+    gltf_resolver::GltfMeshResolver,
     renderer_context::RendererSceneContext,
     scene_spawn_slice::{mark_waiting, InstantiationBudget},
     update_world::{
@@ -30,7 +30,7 @@ use crate::{
 
 use self::truncated_cone::TruncatedCone;
 
-use super::{AddCrdtInterfaceExt, SceneAssetFailed};
+use super::AddCrdtInterfaceExt;
 
 pub mod truncated_cone;
 pub struct MeshDefinitionPlugin;
@@ -291,8 +291,6 @@ pub(crate) fn update_mesh(
     asset_server: Res<AssetServer>,
     mut budget: InstantiationBudget,
 ) {
-    gltf_mesh_resolver.begin_frame();
-
     // removals first: a renderer removed and added again in one tick is attached below, and
     // keeps its place if it was waiting
     for ent in removed_primitives.read() {
@@ -346,11 +344,6 @@ pub(crate) fn update_mesh(
                         Ok(maybe_mesh) => maybe_mesh,
                         Err(e) => {
                             warn!("{e}");
-                            if e.is::<GltfLoadFailed>() {
-                                if let Ok(mut root) = commands.get_entity(scene_ent.root) {
-                                    root.try_insert(SceneAssetFailed);
-                                }
-                            }
                             commands.entity(ent).remove::<PendingPrimitive>();
                             continue;
                         }

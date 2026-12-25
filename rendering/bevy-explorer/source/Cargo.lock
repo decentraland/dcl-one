@@ -7696,7 +7696,6 @@ dependencies = [
  "dcl-imposter-tiles",
  "dcl_component",
  "futures-lite",
- "image_processing",
  "ipfs",
  "naga_oil",
  "pipeline_test",
