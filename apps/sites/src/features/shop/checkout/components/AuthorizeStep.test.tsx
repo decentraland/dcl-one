@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import AuthorizeStep from "./AuthorizeStep";
-import { AuthorizationKind, GrantNotRecordedError, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { AuthorizationKind, GrantCancelledError, GrantNotRecordedError, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import {
   AllowanceUnreadError,
   DirectGrantInFlightError,
@@ -17,6 +17,8 @@ import {
   type DirectGrantLeg,
 } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { RefusedBeforeWallet, TxRevertedError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { CHAIN } from "@shop/model/chain";
 
 // The step's percentage is the cap's own (`USD_PEGGED_ALLOWANCE_BUFFER_PCT`), whatever it is set to.
 vi.mock("@shop/checkout/lib/allowance", async (original) => ({ ...(await original<object>()), USD_PEGGED_ALLOWANCE_BUFFER_PCT: 3n }));
@@ -669,6 +671,21 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
     expect(screen.getByRole("alert").textContent).toBe(
       "The request was cancelled: your sign-in changed. The earlier approval was already cleared, so this contract can't move your MANA now. Nothing was bought.",
     );
+  });
+
+  it.each<[string, Error, string]>([
+    ["the wallet moved to another network", refusedBeforeWallet(new WrongNetworkError(CHAIN.POLYGON, CHAIN.ETHEREUM)), "Your wallet is on Polygon, but this runs on Ethereum. Switch networks in your wallet and try again."],
+    ["its purchase ended", new GrantCancelledError(), "The approval was cancelled, so nothing was sent."],
+  ])("says that the earlier approval was cleared when %s before the new one was sent", async (_what, error, text) => {
+    const { grant, next, fail } = walkedGrant();
+    render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
+    await click();
+    await fail(error);
+    expect(screen.getByRole("alert").textContent).toBe(text);
+    await click();
+    await next();
+    await fail(error);
+    expect(screen.getByRole("alert").textContent).toBe(`${text} The earlier approval was already cleared, so this contract can't move your MANA now. Nothing was bought.`);
   });
 
   it("keeps a clearing whose outcome isn't known apart from one that mined", async () => {

@@ -8,9 +8,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, GeneralExternalLink, Modal, ShopManaMark, Step } from "@dcl/one-ui";
 import { CHAIN, chainLabel } from "@shop/model/chain";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { contractAt } from "@dcl/one-ui/apps/shop/checkout/chain/contracts";
-import { RefusedBeforeWallet, TxPendingError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { TxPendingError, wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import {
   ExactGrantUnavailableError,
   GrantCancelledError,
@@ -31,7 +32,7 @@ import {
 } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import type { DirectApproval } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import { USD_PEGGED_ALLOWANCE_BUFFER_PCT } from "@shop/checkout/lib/allowance";
-import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
+import { friendlyError, isRejection, wrongNetworkText } from "@shop/checkout/lib/errors";
 import styles from "./AuthorizeStep.module.css";
 
 export type AuthorizeStepProps = {
@@ -157,12 +158,18 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
       }
       // The clearing's own fee didn't check out: the earlier allowance still stands and has to be cleared first.
       if (e instanceof NetworkFeeError && e.leg === "reset") learn({ ...known.current, state: "needed" });
+      // The page stopped it before the wallet got it (its guard, another network, a purchase that ended): its words, not the
+      // buyer's turn-down.
+      const stopped = isWrongNetworkError(e)
+        ? wrongNetworkText(e.current, e.required)
+        : wasRefusedBeforeWallet(e) || e instanceof GrantCancelledError
+          ? (e as Error).message
+          : null;
       setError(
-        // The page's own guard refused it before the wallet got it: its words, not the buyer's turn-down.
-        e instanceof RefusedBeforeWallet
+        stopped !== null
           ? known.current.state === "cleared"
-            ? `${e.message} The earlier approval was already cleared, so this contract can't move your MANA now. Nothing was bought.`
-            : e.message
+            ? `${stopped} The earlier approval was already cleared, so this contract can't move your MANA now. Nothing was bought.`
+            : stopped
           : isRejection(e) && known.current.state === "cleared"
           ? "You declined the new approval in your wallet. The earlier one was already cleared, so this contract can't move your MANA now. Nothing was bought."
           : isRejection(e)
@@ -180,7 +187,6 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
               ? "Your approval was sent and is still confirming. Try again in a moment: no second approval goes out until it lands."
               : e instanceof GrantNotRecordedError ||
                   e instanceof ExactGrantUnavailableError ||
-                  e instanceof GrantCancelledError ||
                   e instanceof GrantNotInEffectError ||
                   e instanceof GrantUncheckedError
                 ? e.message

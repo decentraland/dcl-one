@@ -23,7 +23,7 @@ function exposedAccount(value: unknown): string | null | undefined {
 }
 
 /** The wallet's event methods, or null for one that has none or throws when they are read. */
-function eventMethods(provider: Eip1193Provider): Required<Pick<Eip1193Provider, "on" | "removeListener">> | null {
+export function eventMethods(provider: Eip1193Provider): Required<Pick<Eip1193Provider, "on" | "removeListener">> | null {
   try {
     const { on, removeListener } = provider;
     return typeof on === "function" && typeof removeListener === "function" ? { on, removeListener } : null;

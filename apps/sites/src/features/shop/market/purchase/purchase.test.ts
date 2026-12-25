@@ -933,6 +933,15 @@ describe("bids are MANA only", () => {
     expect(isBidTrade(LEGACY_BID_ROW)).toBe(false);
   });
 
+  it("says that a bid ran out, not that it may have been accepted, when it does as the wallet says its account", async () => {
+    const wallet = fakeWallet();
+    restore = fakeChain({ contracts: legacyBidStub(LEGACY_BID_ROW) });
+    onTestFinished(() => void vi.restoreAllMocks());
+    const provider = readBeforeSend(wallet, 1, () => void vi.spyOn(Date, "now").mockReturnValue(LEGACY_BID_ROW.expiresAt + 1_000));
+    await expect(acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: TOKEN, wait: noWait })).rejects.toBeInstanceOf(OfferClosedError);
+    expect(wallet.sent).toEqual([]);
+  });
+
   it("only the bidder cancels", async () => {
     const wallet = fakeWallet();
     await expect(cancelBid({ review: reviewAttempt(), provider: wallet, bid: RECEIVED_BIDS[0]!, mode: "direct", wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
@@ -1218,6 +1227,24 @@ describe("buying a listed token is MANA only", () => {
   });
 });
 
+/** The wallet the Shop hands its pages, with `then` run as that reads its account before the `nth` transaction. */
+function readBeforeSend(wallet: FakeWallet, nth: number, then: () => void): Eip1193Provider {
+  let sends = 0;
+  let reading = false;
+  const guarded = accountWallet({
+    request: async (args) => {
+      if (reading && args.method === "eth_accounts") then();
+      return wallet.request(args);
+    },
+  } as Eip1193Provider, wallet.address);
+  return {
+    request: (args) => {
+      reading = args.method === "eth_sendTransaction" && ++sends === nth;
+      return guarded.request(args);
+    },
+  } as Eip1193Provider;
+}
+
 describe("a legacy on-chain order", () => {
   const LEGACY = LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address;
   const MANA_ETH = manaToken(CHAIN.ETHEREUM).address;
@@ -1255,6 +1282,17 @@ describe("a legacy on-chain order", () => {
     expect(err).toMatchObject({ approvalSent: true });
     const calls = wallet.sent.map((tx) => tx.to.toLowerCase());
     expect(calls).toEqual([MANA_ETH.toLowerCase()]);
+  });
+
+  it("says that its approval went out when it ends as the wallet says its account for the sale", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    restore = fakeChain({ contracts: { [MANA_ETH]: { abi: ERC20_ABI, answer: () => 0n } } });
+    const review = reviewAttempt();
+    const err = await executeLegacyOrder({ review, provider: readBeforeSend(wallet, 2, () => review.revoke()), account: wallet.address, order, wait: noWait }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ReviewEndedError);
+    expect(err).toMatchObject({ approvalSent: true });
+    expect(purchaseFailure(err, null)).toEqual({ kind: "error", message: expect.stringMatching(/^Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought\./) });
+    expect(wallet.sent.map((tx) => tx.to.toLowerCase())).toEqual([MANA_ETH.toLowerCase()]);
   });
 
   it("refuses an order naming any other contract before asking for an allowance", async () => {

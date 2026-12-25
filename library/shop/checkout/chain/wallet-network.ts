@@ -11,12 +11,22 @@ export type WalletRequests = { request(args: { method: string; params?: unknown[
 
 /**
  * A request the page itself refused before handing it to the wallet (a guard over the provider, such as /play's
- * walletGuard): it never reached the wallet. Only this class says so, by identity: a wallet's own error with the same name
- * or code proves nothing.
+ * walletGuard): it never reached the wallet. Only this class, or an error that guard marked (`refusedBeforeWallet`), says
+ * so, by identity: a wallet's own error with the same name or code proves nothing.
  */
 export class RefusedBeforeWallet extends Error {
   override name = "RefusedBeforeWallet";
 }
+
+const refused = new WeakSet<Error>();
+
+/** `error`, as such a guard throws it instead of asking the wallet: it stays the error it is for whoever expects that one. */
+export function refusedBeforeWallet<T extends Error>(error: T): T {
+  refused.add(error);
+  return error;
+}
+
+export const wasRefusedBeforeWallet = (e: unknown): boolean => e instanceof RefusedBeforeWallet || (e instanceof Error && refused.has(e));
 
 /** What a request to the wallet was confirmed for, and the network it was checked to be on, where that matters. */
 type AskedFor = { review: ReviewToken; chainId?: number };

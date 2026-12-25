@@ -16,6 +16,7 @@ import { createFakeChain, createFakeLocks, createFakeRelay, createFakeWallet, re
 import { encodeExecuteMetaTransaction, GaslessUnavailableError } from "../chain/metatx";
 import { NoSenderError } from "../chain/sender";
 import { RefusedBeforeWallet, TxRevertedError } from "../chain/wallet";
+import { refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import {
   AuthorizationKind,
   AuthorizationPendingError,
@@ -856,9 +857,11 @@ describe("an exact grant that may still land", () => {
       expect(sent()).toEqual([maxUint256]);
     });
 
-    it("without it, a signature the page refused before the wallet got it is never sent from the wallet instead", async () => {
+    it.each<[string, Error]>([
+      ["its own refusal", new RefusedBeforeWallet("Your wallet is on another account.")],
+      ["another error it marks as one", refusedBeforeWallet(new Error("Your wallet moved."))],
+    ])("without it, a signature the page refused before the wallet got it is never sent from the wallet instead: %s", async (_what, refusal) => {
       const { relay, wallet, ctx } = rail("ok");
-      const refusal = new RefusedBeforeWallet("Your wallet is on another account.");
       const original = wallet.request.bind(wallet);
       wallet.request = (async (args: { method: string; params?: unknown[] }) => (args.method === "eth_signTypedData_v4" ? Promise.reject(refusal) : original(args as never))) as typeof wallet.request;
       expect(await grant(ctx, { relayOnly: false })).toBe(refusal);

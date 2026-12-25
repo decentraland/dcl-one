@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { askingFor, isWrongNetworkError, RefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
+import { askingFor, refusedBeforeWallet, wasRefusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { friendlyError } from "@shop/checkout/lib/errors";
 import { landNetwork } from "@shop/land/contracts";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
-import { NO_REVIEW, reviewAttempt, type ReviewToken } from "@shop/model/review";
+import { NO_REVIEW, reviewAttempt, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { sendTransaction } from "@dcl/one-ui/apps/shop/land/evm";
 
 import type { Eip1193Provider } from "@/data/lib/auth/wallet";
@@ -127,8 +127,8 @@ describe("the browser wallet of the signed-in account", () => {
       const refused = accountWallet(wallet, A).request(askingFor(request, { review })).catch((e: unknown) => e);
       review.revoke();
       say();
-      expect(await refused).toBeInstanceOf(RefusedBeforeWallet);
-      expect(await refused).toMatchObject({ name: "ReviewEndedError" });
+      expect(await refused).toBeInstanceOf(ReviewEndedError);
+      expect(wasRefusedBeforeWallet(await refused)).toBe(true);
       expect(state.asked).toEqual([]);
     });
 
@@ -136,8 +136,8 @@ describe("the browser wallet of the signed-in account", () => {
       const { state, wallet, say } = slow("0x1");
       const refused = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 })).catch((e: unknown) => e);
       say();
-      expect(await refused).toBeInstanceOf(RefusedBeforeWallet);
-      expect(isWrongNetworkError(await refused)).toBe(true);
+      expect(await refused).toBeInstanceOf(WrongNetworkError);
+      expect(wasRefusedBeforeWallet(await refused)).toBe(true);
       expect(await refused).toMatchObject({ current: 1, required: 137 });
       expect(state.asked).toEqual([]);
     });
@@ -148,6 +148,130 @@ describe("the browser wallet of the signed-in account", () => {
       say();
       expect(await refused).toMatchObject({ name: "WalletUnreadError" });
       expect(state.asked).toEqual([]);
+    });
+
+    describe("and moves between its two answers", () => {
+      type Move = { accounts?: string[]; chain?: string };
+      /**
+       * A wallet on A and Polygon that makes one `move` once it has answered `first`, while its other answer is still to come,
+       * at its `nth` reading of both. `says`: it has events, and says that it moved; without, it moves in silence.
+       */
+      function moving(first: "eth_accounts" | "eth_chainId", move: Move | ((reading: number) => Move), { nth = 1, says = true, every = false } = {}) {
+        const state = { accounts: [A], chain: "0x89", readings: 0, asked: [] as object[] };
+        const heard = new Map<string, Set<(value: unknown) => void>>([["accountsChanged", new Set()], ["chainChanged", new Set()]]);
+        const say = (event: string, value: unknown) => heard.get(event)!.forEach((listener) => listener(value));
+        const answer = (method: string) => (method === "eth_accounts" ? [...state.accounts] : state.chain);
+        let moved = Promise.resolve();
+        const request: Eip1193Provider["request"] = async (args) => {
+          const { method } = args;
+          if (method !== "eth_accounts" && method !== "eth_chainId") {
+            state.asked.push(args);
+            return HASH;
+          }
+          if (method === "eth_accounts") {
+            state.readings++;
+            let done!: () => void;
+            moved = new Promise((resolve) => { done = resolve; });
+            const reading = state.readings;
+            setTimeout(() => {
+              if (every || reading === nth) {
+                const next = typeof move === "function" ? move(reading) : move;
+                if (next.accounts) state.accounts = next.accounts;
+                if (next.chain) state.chain = next.chain;
+                if (says && next.accounts) say("accountsChanged", next.accounts);
+                if (says && next.chain) say("chainChanged", next.chain);
+              }
+              done();
+            });
+          }
+          if (method === first) return answer(method);
+          await Promise.resolve();
+          await moved;
+          return answer(method);
+        };
+        const events = {
+          on: (event: string, listener: (value: unknown) => void) => void heard.get(event)!.add(listener),
+          removeListener: (event: string, listener: (value: unknown) => void) => void heard.get(event)!.delete(listener),
+        };
+        return { state, heard, wallet: { request, ...(says ? events : {}) } as Eip1193Provider };
+      }
+      const send = (wallet: Eip1193Provider) => accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 })).catch((e: unknown) => e);
+
+      it.each([["says so", true], ["doesn't say so", false]])("is asked nothing once it is on another network, when it %s", async (_what, says) => {
+        const { state, wallet } = moving("eth_chainId", { chain: "0x1" }, { says });
+        expect(await send(wallet)).toMatchObject({ name: "WrongNetworkError", current: 1, required: 137 });
+        expect(state.asked).toEqual([]);
+      });
+
+      it.each([["says so", true], ["doesn't say so", false]])("is asked nothing once it is on another account, when it %s", async (_what, says) => {
+        const { state, wallet } = moving("eth_accounts", { accounts: [B] }, { says });
+        expect(await send(wallet)).toBeInstanceOf(WalletAccountChangedError);
+        expect(state.asked).toEqual([]);
+      });
+
+      it.each<[string, "eth_accounts" | "eth_chainId", Move, string]>([
+        ["network", "eth_chainId", { chain: "0x1" }, "WrongNetworkError"],
+        ["account", "eth_accounts", { accounts: [B] }, "WalletAccountChangedError"],
+      ])("is asked nothing when it says that it is on another %s at the last reading", async (_what, first, move, name) => {
+        const { state, wallet } = moving(first, move, { nth: 2 });
+        expect(await send(wallet)).toMatchObject({ name });
+        expect(state.asked).toEqual([]);
+      });
+
+      it("is read again, and asked, once it is back", async () => {
+        const { state, wallet } = moving("eth_chainId", (reading) => (reading === 1 ? { chain: "0x1" } : { chain: "0x89" }), { every: true });
+        // It leaves at the first reading and is back at the second, where its network was read before it came back.
+        expect(await send(wallet)).toMatchObject({ name: "WrongNetworkError" });
+        expect(await send(wallet)).toBe(HASH);
+        expect(state.asked).toHaveLength(1);
+      });
+
+      it("is asked nothing while it keeps moving", async () => {
+        const { state, heard, wallet } = moving("eth_chainId", {}, { every: true });
+        const read = wallet.request;
+        // Another network said during every reading, though each answer is the right one.
+        wallet.request = async (args) => {
+          const answer = await read(args);
+          if (args.method === "eth_accounts") heard.get("chainChanged")!.forEach((listener) => listener("0x1"));
+          return answer;
+        };
+        expect(await send(wallet)).toMatchObject({ name: "WalletUnreadError" });
+        expect(state.asked).toEqual([]);
+        expect(state.readings).toBe(5);
+      });
+
+      it("is asked when what it says is where it already was, and is listened to only meanwhile", async () => {
+        const { state, heard, wallet } = moving("eth_chainId", { chain: "0x89", accounts: [A.toUpperCase().replace("0X", "0x")] }, { every: true });
+        expect(await send(wallet)).toBe(HASH);
+        expect(state.asked).toHaveLength(1);
+        expect(state.readings).toBe(2);
+        expect([...heard.values()].map((listeners) => listeners.size)).toEqual([0, 0]);
+      });
+
+      it("is asked as any other when it refuses a listener", async () => {
+        const { state, wallet } = moving("eth_chainId", {});
+        wallet.on = () => { throw new Error("revoked"); };
+        wallet.removeListener = () => { throw new Error("revoked"); };
+        expect(await send(wallet)).toBe(HASH);
+        expect(state.asked).toHaveLength(1);
+      });
+
+      it("is asked nothing for a signature when it says that it left the account as it answered", async () => {
+        const { state, wallet } = walletOn([A]);
+        const answer = wallet.request;
+        let listener: ((accounts: unknown) => void) | undefined;
+        Object.assign(wallet, { on: (event: string, l: (accounts: unknown) => void) => void (event === "accountsChanged" && (listener = l)), removeListener: () => {} });
+        wallet.request = async (args) => {
+          const answered = await answer(args);
+          if (args.method === "eth_accounts" && state.accounts !== undefined && (state.accounts as string[])[0] === A) {
+            state.accounts = [B];
+            listener?.([B]);
+          }
+          return answered;
+        };
+        await expect(accountWallet(wallet, A).request(askingFor(SIGNS(A), { review: reviewAttempt() }))).rejects.toBeInstanceOf(WalletAccountChangedError);
+        expect(state.asked).toEqual([]);
+      });
     });
 
     it("says first that it is on another account", async () => {
@@ -242,6 +366,12 @@ describe("each thing the web Shop asks a wallet", () => {
 });
 
 describe("what a page says of a request that never reached the wallet", () => {
+  it("is refused only when the page says so, not when the wallet's own error shares its name", () => {
+    expect(walletRefused(refusedBeforeWallet(new WrongNetworkError(1, 137)))).toBe(true);
+    expect(walletRefused(new WrongNetworkError(1, 137))).toBe(false);
+    expect(walletRefused(Object.assign(new Error("no"), { name: "RefusedBeforeWallet" }))).toBe(false);
+  });
+
   it.each([["on another account", [B], WALLET_ON_ANOTHER_ACCOUNT], ["locked", [], "Your wallet did not allow this request. Unlock it, reconnect this site and try again."]])("nothing went out: %s", async (_what, accounts, text) => {
     const { wallet } = walletOn(accounts);
     const refused = await guardStep(accountWallet(wallet, A), ({ provider }) => provider.request(SENDS(A))).catch((e: unknown) => e);
@@ -249,5 +379,18 @@ describe("what a page says of a request that never reached the wallet", () => {
     expect(walletRefused(refused)).toBe(true);
     expect(friendlyError(refused, "fallback")).toBe(text);
     expect((refused as Error).message).toBe(text);
+  });
+
+  it("nothing went out, whatever the step makes of the refusal, though a send the wallet got may have", async () => {
+    const review = reviewAttempt();
+    review.revoke();
+    const { wallet } = walletOn([A]);
+    const guarded = accountWallet(wallet, A);
+    const expired = new Error("The offer expired.");
+    const refused = (provider: Eip1193Provider) => provider.request(askingFor(SENDS(A), { review })).catch(() => Promise.reject(expired));
+    await expect(guardStep(guarded, ({ provider }) => refused(provider))).rejects.toBe(expired);
+    await expect(guardStep(guarded, async ({ provider }) => { await provider.request(SENDS(A)); return refused(provider); })).rejects.toBeInstanceOf(OutcomeUnknownError);
+    const lost = accountWallet({ request: async (args) => (args.method === "eth_accounts" ? [A] : Promise.reject(new Error("disconnected"))) } as Eip1193Provider, A);
+    await expect(guardStep(lost, async ({ provider }) => { await provider.request(SENDS(A)).catch(() => {}); return refused(provider); })).rejects.toBeInstanceOf(OutcomeUnknownError);
   });
 });

@@ -118,7 +118,7 @@ export function isPendingTxError(err: unknown): boolean {
   return err instanceof TxPendingError || (err as { name?: string } | null)?.name === "TxPendingError";
 }
 
-export { accountCodeKind, RefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
+export { accountCodeKind, RefusedBeforeWallet, wasRefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 
 /**
  * The buyer turned the request down in the wallet (EIP-1193 4001, or ethers' ACTION_REJECTED): the one answer to a

@@ -17,7 +17,7 @@ import { defaultSleep } from "../chain/rpc";
 import { assertSender, offRelayChain, relayRuns } from "../chain/sender";
 import { requireContracts } from "../chain/contracts";
 import { GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, provedNotSent, relayMetaTransaction, type MetaTxTarget, type SignedCall } from "../chain/metatx";
-import { isRevertedTxError, isWalletRefusal, RefusedBeforeWallet, revertedTxHash, sendAndConfirm, TxPendingError } from "../chain/wallet";
+import { isRevertedTxError, isWalletRefusal, revertedTxHash, sendAndConfirm, TxPendingError, wasRefusedBeforeWallet } from "../chain/wallet";
 import type { TxReceipt } from "../chain/rpc";
 import {
   AuthorizationKind,
@@ -503,7 +503,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
     // Handed to the wallet, the sale may have gone out though no hash came back (a wallet that disconnected after
     // broadcasting answers 4900): only the buyer's refusal, the page's own before the wallet got it, or a mined revert
     // proves its credit untouched.
-    if (handedOff && !isWalletRefusal(e) && !(e instanceof RefusedBeforeWallet) && !isRevertedTxError(e)) opts.onUnobservable?.();
+    if (handedOff && !isWalletRefusal(e) && !wasRefusedBeforeWallet(e) && !isRevertedTxError(e)) opts.onUnobservable?.();
     throw e;
   }
 }

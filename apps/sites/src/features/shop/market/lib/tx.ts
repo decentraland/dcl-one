@@ -8,7 +8,7 @@
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, type Abi } from "viem";
 
-import { RefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { RefusedBeforeWallet, wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
@@ -125,7 +125,7 @@ export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test
  */
 export function walletRefused(e: unknown): boolean {
   const code = (e as { code?: unknown } | null)?.code;
-  return e instanceof RefusedBeforeWallet || declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
+  return wasRefusedBeforeWallet(e) || declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
 }
 
 /**

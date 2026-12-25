@@ -36,6 +36,8 @@ import {
 } from "./rentals";
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { DAY_MS } from "@shop/land/rentalTerms";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { accountWallet } from "../market/lib/accountWallet";
 import { fakeChain } from "../market/testing";
 import { parcelResult } from "./fixtures";
 import { fakeWallet, pollCountedWait, rentableReads, stubClient } from "./testkit";
@@ -608,6 +610,35 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       const failed = await rent(wallet, () => clock);
       expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays." });
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+
+    it.each<[string, bigint, number, string]>([
+      ["the rental, once the approval landed", 0n, 2, "This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays."],
+      ["the rental, with MANA approved before", 10n ** 30n, 1, "This listing expired, so it can't be rented any more. The rental wasn't sent."],
+      ["the approval", 0n, 1, "This listing expired, so it can't be rented any more. Nothing was sent."],
+    ])("says so when it expires as the wallet says its account for %s", async (_what, held, nth, text) => {
+      let clock = 1_000;
+      let allowed = held;
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowed }, ...rentableReads(rental)], writes: [erc20Abi, rentalsAbi] });
+      const request = wallet.request.bind(wallet);
+      let sends = 0;
+      let reading = false;
+      const inner = {
+        request: async (args: Parameters<typeof request>[0]) => {
+          if (reading && args.method === "eth_accounts") clock = 3_000;
+          const answer = await request(args);
+          if (args.method === "eth_sendTransaction") allowed = 10n ** 30n;
+          return answer;
+        },
+      };
+      const guarded = accountWallet(inner as Eip1193Provider, TENANT);
+      wallet.request = (args) => {
+        reading = args.method === "eth_sendTransaction" && ++sends === nth;
+        return guarded.request(args);
+      };
+      const failed = await rent(wallet, () => clock);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text });
+      expect(wallet.sent.map((t) => t.fn)).toEqual(nth === 2 ? ["approve"] : []);
     });
 
     it("keeps the expiry inside the cleared-allowance error when it expires as the clearing confirms", async () => {

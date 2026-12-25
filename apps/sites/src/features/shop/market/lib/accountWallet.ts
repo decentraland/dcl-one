@@ -5,13 +5,13 @@
 // account, or asks it to sign in. An email account's in-app signer names its own account and needs none of this.
 
 import { RefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
-import { askedFor, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { askedFor, refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import { ReviewEndedError } from "@shop/model/review";
 import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 
-import { askingAccounts } from "@/data/lib/auth/wallet-account-switch";
+import { askingAccounts, eventMethods } from "@/data/lib/auth/wallet-account-switch";
 import { WalletAccountChangedError } from "./tx";
 
 /** The wallet didn't say which account it is on: it is locked, or doesn't answer. It was asked for nothing else. */
@@ -20,14 +20,6 @@ class WalletUnreadError extends RefusedBeforeWallet {
   readonly code = 4100;
   constructor() {
     super(ERROR_COPY.walletUnauthorized);
-  }
-}
-
-/** What it was asked for ended, or its network changed, while it said which account it is on: `why`, in that error's words. */
-class NotAskedError extends RefusedBeforeWallet {
-  constructor(why: Error) {
-    super(why.message);
-    Object.assign(this, why, { name: why.name });
   }
 }
 
@@ -45,11 +37,15 @@ function signerOf({ method, params }: { method: string; params?: unknown[] }): s
   return /sign|send/i.test(method) ? null : undefined;
 }
 
-async function currentAccount(wallet: Eip1193Provider): Promise<string> {
-  const accounts = await askingAccounts(wallet, () => bounded(wallet.request({ method: "eth_accounts" }), READ_TIMEOUT_MS)).catch(() => null);
+const firstOf = (accounts: unknown): string | null => {
   const first: unknown = Array.isArray(accounts) ? accounts[0] : null;
-  if (typeof first !== "string" || !first) throw new WalletUnreadError();
-  return first.toLowerCase();
+  return typeof first === "string" && first ? first.toLowerCase() : null;
+};
+
+async function currentAccount(wallet: Eip1193Provider): Promise<string> {
+  const account = firstOf(await askingAccounts(wallet, () => bounded(wallet.request({ method: "eth_accounts" }), READ_TIMEOUT_MS)).catch(() => null));
+  if (!account) throw new WalletUnreadError();
+  return account;
 }
 
 // One for each wallet, so a page that asks for it again keeps the one it has.
@@ -60,6 +56,31 @@ async function currentChain(wallet: Eip1193Provider): Promise<number> {
   if (!Number.isSafeInteger(chain)) throw new WalletUnreadError();
   return chain;
 }
+
+/**
+ * Whether `wallet` said that it left `account` or `chainId` (where that matters) since `moved` was last cleared, until
+ * `stop`. One that has no events, or refuses a listener, says nothing.
+ */
+function leaving(wallet: Eip1193Provider, account: string, chainId?: number): { moved: boolean; stop(): void } {
+  const events = eventMethods(wallet);
+  const said: [string, (value: unknown) => void][] = [
+    ["accountsChanged", (accounts) => { if (firstOf(accounts) !== account) state.moved = true; }],
+    ["chainChanged", (chain) => { if (chainId !== undefined && Number(chain) !== chainId) state.moved = true; }],
+  ];
+  const each = (method: "on" | "removeListener") => {
+    try {
+      for (const [event, listener] of said) events?.[method].call(wallet, event, listener);
+    } catch {
+      // An extension can refuse a listener, or revoke access to its provider while the page is open.
+    }
+  };
+  const state = { moved: false, stop: () => each("removeListener") };
+  each("on");
+  return state;
+}
+
+/** A wallet that keeps moving is asked nothing after this many readings. */
+const MOST_READINGS = 5;
 
 /** `wallet`, signing and sending only while it is on `account` and only as it. Any other request goes to it unchanged. */
 export function accountWallet(wallet: Eip1193Provider, account: string): Eip1193Provider {
@@ -74,12 +95,25 @@ export function accountWallet(wallet: Eip1193Provider, account: string): Eip1193
         return args.method === "eth_accounts" || args.method === "eth_requestAccounts" ? askingAccounts(wallet, ask) : ask();
       }
       const what = askedFor(args);
-      const [current, chain] = await Promise.all([currentAccount(wallet), what?.chainId === undefined ? undefined : currentChain(wallet)]);
-      if (current !== self || signer !== self) throw new WalletAccountChangedError();
-      // Whoever asks checked these before this wait, which a slow wallet makes long.
-      if (what?.chainId !== undefined && chain !== what.chainId) throw new NotAskedError(new WrongNetworkError(chain!, what.chainId));
-      if (what && !what.review.live()) throw new NotAskedError(new ReviewEndedError());
-      return wallet.request(args);
+      const left = leaving(wallet, self, what?.chainId);
+      try {
+        // Its account and its network are two answers, and the first can be old once the second comes. So both are read again
+        // when it says that it moved meanwhile, and once more in any case, for a wallet that moves without saying it.
+        for (let readings = 0, good = 0; good < (what?.chainId === undefined ? 1 : 2); readings++) {
+          if (readings === MOST_READINGS) throw new WalletUnreadError();
+          left.moved = false;
+          const [current, chain] = await Promise.all([currentAccount(wallet), what?.chainId === undefined ? undefined : currentChain(wallet)]);
+          if (left.moved) continue;
+          if (current !== self || signer !== self) throw new WalletAccountChangedError();
+          if (what?.chainId !== undefined && chain !== what.chainId) throw refusedBeforeWallet(new WrongNetworkError(chain!, what.chainId));
+          good++;
+        }
+        // Whoever asks checked it before this wait, which a slow wallet makes long.
+        if (what && !what.review.live()) throw refusedBeforeWallet(new ReviewEndedError());
+        return wallet.request(args);
+      } finally {
+        left.stop();
+      }
     },
     // Read when they are used: some wallets throw when these are read, and whoever listens expects that.
     get on() {

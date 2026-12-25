@@ -6,7 +6,7 @@
 // USD-pegged resale order keeps settling in MANA at a current quote. The refusal comes BEFORE the old
 // listing is cancelled, so a refused import never leaves an item unlisted.
 
-import { RefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { frozenCopy } from "@shop/market/lib/intentProvider";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
@@ -185,7 +185,7 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
       } catch (e) {
         // The wallet's own answer to this very request, or this page's before the wallet got it, with no signature out:
         // nothing was sent.
-        if (signatures === 0 && sends === 1 && (declined(e) || e instanceof RefusedBeforeWallet)) on("not-sent");
+        if (signatures === 0 && sends === 1 && (declined(e) || wasRefusedBeforeWallet(e))) on("not-sent");
         throw e;
       }
     }
