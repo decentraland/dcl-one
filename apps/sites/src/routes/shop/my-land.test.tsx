@@ -7,7 +7,7 @@ import { resetShopQueries } from "@shop/discovery/queryCache";
 import { landTokenId } from "@shop/land/contracts";
 import { DAY, estateResult, parcelResult, rentalListing, saleOrder } from "@/features/shop/land/fixtures";
 import { FIXTURE_NOW } from "@/features/shop/market/fixtures";
-import type { FakeRoute } from "@/features/shop/market/testing";
+import { fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 
 const TX = `0x${"7".repeat(64)}`;
@@ -82,14 +82,25 @@ describe("My items › LAND", () => {
     await waitFor(() => expect(m.router.state.location.search).toBe("?section=bids"));
   });
 
-  it("promises nothing to do on a LAND whose operator is another wallet", async () => {
+  describe("a LAND's operator, which the account may name as it rents", () => {
     const operated = (operator: string): FakeRoute => ({ ...running, reply: () => ({ body: { ok: true, data: { lessorRentals: [], tenantRentals: [{ id: `${TX}:3`, contractAddress: LAND, tokenId: landTokenId(12, -4), operator }] } } }) });
     const open = (operator: string) => mountShop({ path: "/shop/my-items?section=land&tab=rented", who: "web3", routes: [nfts([parcelResult()]), rentals([rented]), operated(operator), importable] });
-    open(`0x${"9".repeat(40)}`);
-    const card = within(await screen.findByTestId("rented-land"));
-    expect(card.getByRole("link", { name: "View transaction" })).toBeInTheDocument();
-    expect(card.queryByText(/Here is what you can do with it/)).toBeNull();
-    expect(card.queryByRole("link", { name: /Manage LAND/ })).toBeNull();
+
+    it("promises nothing to do on it when it is another wallet", async () => {
+      open(`0x${"9".repeat(40)}`);
+      const card = within(await screen.findByTestId("rented-land"));
+      expect(card.getByRole("link", { name: "View transaction" })).toBeInTheDocument();
+      expect(card.queryByText(/Here is what you can do with it/)).toBeNull();
+      expect(card.queryByRole("link", { name: /Manage LAND/ })).toBeNull();
+    });
+
+    it("says what to do with it when it is the account itself, however its address is written", async () => {
+      open(fakeWallet().address.replace(/[a-f]/g, (letter) => letter.toUpperCase()));
+      const card = within(await screen.findByTestId("rented-land"));
+      expect(card.getByRole("link", { name: "View transaction" })).toBeInTheDocument();
+      expect(card.getByText(/Here is what you can do with it/)).toBeInTheDocument();
+      expect(card.getByRole("link", { name: /Manage LAND/ })).toBeInTheDocument();
+    });
   });
 
   it("lands on Rented from the old Marketplace's section, and goes back to My LANDs", async () => {
