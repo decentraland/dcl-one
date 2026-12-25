@@ -54,7 +54,7 @@ function OwnedLand({ address }: { address: string }) {
   );
 }
 
-const card = (land: RentedLand): ShopRentedLand => ({
+const card = (land: RentedLand, tenant: string): ShopRentedLand => ({
   id: land.id,
   name: land.name,
   href: shopPath("tokenDetail", { contractAddress: land.contractAddress.toLowerCase(), tokenId: land.tokenId }),
@@ -64,6 +64,7 @@ const card = (land: RentedLand): ShopRentedLand => ({
   days: land.days,
   mana: land.manaWei === null ? undefined : manaText(land.manaWei),
   transactionHref: land.txHash ? txHref(land.chainId, land.txHash) : undefined,
+  operatedByOther: land.operator !== null && land.operator !== tenant.toLowerCase(),
 });
 
 function Rented({ address }: { address: string }) {
@@ -72,9 +73,12 @@ function Rented({ address }: { address: string }) {
     queryKey: ["my-rented-land", address],
     queryFn: ({ signal }) => fetchRentedLand(address, { client: shopClient(), signal, sleep: defaultSleep }),
   });
-  const cards = useMemo(() => query.data && { active: query.data.active.map(card), ended: query.data.ended.map(card) }, [query.data]);
-  if (query.isError) return <LoadFailure error={query.error} what="The LAND you rent" onRetry={() => void query.refetch()} />;
-  if (!cards) return <ShopInventorySkeleton label="Loading the LAND you rent…" />;
+  const cards = useMemo(() => {
+    const shown = (rows: RentedLand[]) => rows.map((land) => card(land, address));
+    return query.data && { active: shown(query.data.active), ended: shown(query.data.ended) };
+  }, [query.data, address]);
+  if (query.isError) return <LoadFailure error={query.error} what="The LAND you rented" onRetry={() => void query.refetch()} />;
+  if (!cards) return <ShopInventorySkeleton label="Loading the LAND you rented…" />;
   return <ShopRentedLands active={cards.active} ended={cards.ended} steps={STEPS} browse={browse} linkComponent={ChromeLink} />;
 }
 

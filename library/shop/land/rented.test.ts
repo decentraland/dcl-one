@@ -48,7 +48,7 @@ const parcel = (x: number, y: number, name = "Parcel") => ({
   nft: { id: `${LAND}-${landTokenId(x, y)}`, contractAddress: LAND, tokenId: landTokenId(x, y), name, image: `https://node.test/api/v1/parcels/${x}/${y}/map.png`, data: { parcel: { x: String(x), y: String(y), description: null, estate: null } } },
 });
 
-type Answers = { listings?: RentalListing[]; land?: unknown[]; running?: { id: string; contractAddress: string; tokenId: string }[] | "down"; landDown?: boolean };
+type Answers = { listings?: RentalListing[]; land?: unknown[]; running?: { id: string; contractAddress: string; tokenId: string; operator?: string }[] | "down"; landDown?: boolean };
 
 function node({ listings = [], land = [], running = [], landDown = false }: Answers) {
   const urls: URL[] = [];
@@ -144,6 +144,21 @@ describe("the LAND an account rents", () => {
     const { client, urls } = node({});
     expect(await fetchRentedLand(TENANT, { client, now: NOW })).toEqual({ active: [], ended: [] });
     expect(urls).toHaveLength(1);
+  });
+
+  it("says who operates each LAND it rents now", async () => {
+    const other = `0x${"Cd".repeat(20)}`;
+    const { client } = node({
+      listings: [listing({ id: "mine" }), listing({ id: "theirs", x: 2, y: 2, startedAt: NOW - 2 * DAY_MS }), listing({ id: "unsaid", x: 3, y: 3, startedAt: NOW - 3 * DAY_MS })],
+      land: [parcel(12, -4), parcel(2, 2), parcel(3, 3)],
+      running: [
+        { id: `${TX}:12`, contractAddress: LAND, tokenId: landTokenId(12, -4), operator: TENANT },
+        { id: `${TX}:13`, contractAddress: LAND, tokenId: landTokenId(2, 2), operator: other },
+        { id: `${TX}:14`, contractAddress: LAND, tokenId: landTokenId(3, 3) },
+      ],
+    });
+    const { active } = await fetchRentedLand(TENANT, { client, now: NOW });
+    expect(active.map((r) => r.operator)).toEqual([TENANT.toLowerCase(), other.toLowerCase(), null]);
   });
 
   it("keeps the rentals without their transaction when that read fails", async () => {

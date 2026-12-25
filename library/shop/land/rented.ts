@@ -27,6 +27,8 @@ export type RentedLand = {
   manaWei: bigint | null;
   /** The transaction that rented it (its latest extension); known only while the rental runs. */
   txHash: string | null;
+  /** Who can publish on it, lowercased: the tenant, or the wallet they named; known only while the rental runs. */
+  operator: string | null;
 };
 
 /** Ids per read of names and maps: a LAND's id is up to 121 characters of the URL. */
@@ -40,10 +42,12 @@ function costOf(rental: RentalListing, days: number): bigint | null {
   return period ? BigInt(period.pricePerDay) * BigInt(days) : null;
 }
 
+type Rental = Omit<RentedLand, "name" | "image" | "txHash" | "operator">;
+
 /** The rentals the listings add up to, an extension joined to the rental it extends. */
-export function rentalsOf(listings: readonly RentalListing[]): Omit<RentedLand, "name" | "image" | "txHash">[] {
-  const rentals: Omit<RentedLand, "name" | "image" | "txHash">[] = [];
-  const latest = new Map<string, (typeof rentals)[number]>();
+export function rentalsOf(listings: readonly RentalListing[]): Rental[] {
+  const rentals: Rental[] = [];
+  const latest = new Map<string, Rental>();
   const started = listings.filter((l) => l.startedAt && l.rentedDays).sort((a, b) => a.startedAt! - b.startedAt!);
   for (const listing of started) {
     const days = listing.rentedDays!;
@@ -71,14 +75,15 @@ export function rentalsOf(listings: readonly RentalListing[]): Omit<RentedLand, 
   return rentals;
 }
 
-type WalletRentals = { tenantRentals: { id: string; contractAddress: string; tokenId: string }[] };
+type WalletRentals = { tenantRentals: { id: string; contractAddress: string; tokenId: string; operator: string | null }[] };
+type Running = Pick<RentedLand, "txHash" | "operator">;
 
-/** The transaction of each LAND the account rents now, by LAND; empty when it can't be read: only its link is lost. */
-async function runningTransactions(tenant: string, chainId: number, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<Map<string, string>> {
+/** The transaction and the operator of each LAND the account rents now, by LAND; empty when they can't be read: the rentals show without them. */
+async function runningRentals(tenant: string, chainId: number, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<Map<string, Running>> {
   try {
     const { tenantRentals } = unwrapRentalResponse<WalletRentals>(await client.rentals.ofWallet<unknown>(tenant.toLowerCase(), { chainId }, { signal }));
     // The id is the transaction's hash and the log's place in it.
-    return new Map(tenantRentals.map((r) => [keyOf(r), r.id.split(":")[0]!]));
+    return new Map(tenantRentals.map((r) => [keyOf(r), { txHash: r.id.split(":")[0]!, operator: r.operator?.toLowerCase() ?? null }]));
   } catch (error) {
     if (signal?.aborted) throw error;
     return new Map();
@@ -109,8 +114,8 @@ export async function fetchRentedLand(
 
   const ids = [...new Set(rentals.map(keyOf))];
   const chunks = Array.from({ length: Math.ceil(ids.length / IDS_PER_READ) }, (_, i) => ids.slice(i * IDS_PER_READ, (i + 1) * IDS_PER_READ));
-  const [transactions, ...pages] = await Promise.all([
-    runningTransactions(tenant, rentals[0]!.chainId, { client, signal }),
+  const [running, ...pages] = await Promise.all([
+    runningRentals(tenant, rentals[0]!.chainId, { client, signal }),
     ...chunks.map((id) => client.market.nfts<NftsResponseBody>({ id, first: IDS_PER_READ }, { signal })),
   ]);
   const land = new Map(pages.flatMap((page) => page.data).map((result) => [keyOf(result.nft), result]));
@@ -122,7 +127,7 @@ export async function fetchRentedLand(
       ...rental,
       name: result ? nameOf(result) : searchText.get(key)!,
       image: result?.nft.image || null,
-      txHash: rental.endsAt > now ? (transactions.get(key) ?? null) : null,
+      ...((rental.endsAt > now && running.get(key)) || { txHash: null, operator: null }),
     };
   });
   return {

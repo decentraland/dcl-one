@@ -82,6 +82,16 @@ describe("My items › LAND", () => {
     await waitFor(() => expect(m.router.state.location.search).toBe("?section=bids"));
   });
 
+  it("promises nothing to do on a LAND whose operator is another wallet", async () => {
+    const operated = (operator: string): FakeRoute => ({ ...running, reply: () => ({ body: { ok: true, data: { lessorRentals: [], tenantRentals: [{ id: `${TX}:3`, contractAddress: LAND, tokenId: landTokenId(12, -4), operator }] } } }) });
+    const open = (operator: string) => mountShop({ path: "/shop/my-items?section=land&tab=rented", who: "web3", routes: [nfts([parcelResult()]), rentals([rented]), operated(operator), importable] });
+    open(`0x${"9".repeat(40)}`);
+    const card = within(await screen.findByTestId("rented-land"));
+    expect(card.getByRole("link", { name: "View transaction" })).toBeInTheDocument();
+    expect(card.queryByText(/Here is what you can do with it/)).toBeNull();
+    expect(card.queryByRole("link", { name: /Manage LAND/ })).toBeNull();
+  });
+
   it("lands on Rented from the old Marketplace's section, and goes back to My LANDs", async () => {
     const m = mountShop({ path: "/shop/my-items?section=on_rent", who: "web3", routes: [nfts([parcelResult()]), rentals([rented]), running, importable] });
     expect(await screen.findByTestId("rented-land")).toBeInTheDocument();
@@ -103,7 +113,7 @@ describe("My items › LAND", () => {
     const flaky: FakeRoute = { method: "GET", path: /^\/v1\/rentals-listings$/, reply: () => (down ? { status: 500, body: { ok: false, message: "boom" } } : { body: { ok: true, data: { results: [rented], total: 1 } } }) };
     mountShop({ path: "/shop/my-items?section=land&tab=rented", who: "web3", routes: [nfts([parcelResult()]), flaky, running, importable] });
     const retry = await screen.findByRole("button", { name: /try again|retry/i }, { timeout: 10_000 });
-    expect(screen.getByText("We could not load the LAND you rent.")).toBeInTheDocument();
+    expect(screen.getByText("We couldn't load the LAND you rented.")).toBeInTheDocument();
     down = false;
     fireEvent.click(retry);
     expect(await screen.findByTestId("rented-land")).toBeInTheDocument();

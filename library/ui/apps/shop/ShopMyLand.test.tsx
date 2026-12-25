@@ -114,6 +114,17 @@ describe('ShopRentedLands', () => {
     expect(past.queryByRole('link', { name: /Creator Hub/ })).toBeNull()
   })
 
+  it('should list the steps on the first LAND it can build on, and on none when others operate them all', () => {
+    const theirs = land({ id: 'theirs', name: 'Their Lot', operatedByOther: true })
+    const view = render(<ShopRentedLands active={[theirs, land()]} ended={[]} steps={STEPS} browse={BROWSE} />)
+    const [first, second] = screen.getAllByTestId('rented-land')
+    expect(within(first!).queryByRole('link', { name: /Creator Hub/ })).toBeNull()
+    expect(within(second!).getByRole('link', { name: /Creator Hub/ })).toBeTruthy()
+    view.rerender(<ShopRentedLands active={[theirs]} ended={[]} steps={STEPS} browse={BROWSE} />)
+    expect(screen.getByText('Rented until Dec 31, 2026 · 7 days · 14 MANA')).toBeTruthy()
+    expect(screen.queryByText(/Here is what you can do with it/)).toBeNull()
+  })
+
   it('should send an account that never rented to the LAND for rent', () => {
     render(<ShopRentedLands active={[]} ended={[]} steps={STEPS} browse={BROWSE} />)
     expect(screen.getByRole('heading', { name: 'You haven’t rented any LAND yet' })).toBeTruthy()

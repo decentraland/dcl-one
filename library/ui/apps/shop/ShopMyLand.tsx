@@ -154,6 +154,8 @@ export type ShopRentedLand = {
   mana?: string
   /** The rental's transaction on the network's explorer; left out while it isn't known. */
   transactionHref?: string
+  /** The account named another wallet as its operator, so it can't publish a scene on it itself. */
+  operatedByOther?: boolean
 }
 
 export type ShopRentedLandStep = { title: string; detail: string; href: string; external?: boolean }
@@ -257,12 +259,14 @@ export function ShopRentedLands({
         testId="rented-empty"
       />
     )
+  // The steps are the same for all: they show once, on the first LAND the account can build on.
+  const first = active.find((land) => !land.operatedByOther)
   return (
     <div className={styles.rentals}>
       {active.length > 0 ? (
         <ul className={styles.list} aria-label="Rented LAND">
-          {active.map((land, index) => (
-            <RentedLand key={land.id} land={land} steps={index === 0 ? steps : undefined} linkComponent={linkComponent} />
+          {active.map((land) => (
+            <RentedLand key={land.id} land={land} steps={land === first ? steps : undefined} linkComponent={linkComponent} />
           ))}
         </ul>
       ) : null}

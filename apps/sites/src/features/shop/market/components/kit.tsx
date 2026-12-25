@@ -171,7 +171,7 @@ export function LoadFailure({ error, what, onRetry }: { error: unknown; what: st
           Nothing is missing from your account; try again later.
         </p>
       ) : (
-        <p>We could not load {named}.</p>
+        <p>We couldn't load {named}.</p>
       )}
       {onRetry ? (
         <Button size="sm" variant="secondary" onClick={onRetry}>
