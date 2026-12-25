@@ -1120,6 +1120,7 @@ impl Db {
 
     /// The co-members of `address`, of them only those in `among` when given. The
     /// membership PK (community_id, member_address) is the stable two-column cursor.
+    /// `among` is hashed once: `= ANY` would prepare the list again for each community.
     pub async fn connectivity_members_page(
         &self,
         address: &str,
@@ -1127,7 +1128,10 @@ impl Db {
         among: Option<&[String]>,
     ) -> Result<Vec<(Uuid, String)>, DbError> {
         let (community, member) = after.unwrap_or((Uuid::nil(), String::new()));
-        let among_condition = among.map_or("", |_| "AND m.member_address = ANY($4)");
+        let among_condition = among.map_or(
+            "",
+            |_| "AND m.member_address IN (SELECT unnest($4::text[]))",
+        );
         let query = format!(
             "SELECT m.community_id, m.member_address FROM social.community_members m \
              JOIN social.communities c ON c.id = m.community_id AND c.active \
