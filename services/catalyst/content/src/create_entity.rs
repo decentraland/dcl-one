@@ -548,6 +548,16 @@ fn budget_exhausted() -> Response {
     )
 }
 
+/// The uploaded entity file, with what the route asks of it, so that it is
+/// parsed once ([`uploads_of`]); the deployer checks the same file in full.
+#[derive(Debug)]
+struct EntityFile {
+    bytes: Bytes,
+    /// Its `type`, for the unsynced copy's per-type gate.
+    entity_type: Option<String>,
+    refundable: bool,
+}
+
 /// The form's files as the deployer takes them, by field name: the entity
 /// file (the first part hashing to `entityId`) read onto the heap and
 /// returned beside them, every other part from its spool file. `memory`,
@@ -562,7 +572,7 @@ async fn uploads_of(
     fields: &BTreeMap<String, String>,
     parts: Vec<SpooledFile>,
     memory: &mut Reservation<'_>,
-) -> Result<(Vec<(String, Upload)>, Option<Bytes>), Response> {
+) -> Result<(Vec<(String, Upload)>, Option<EntityFile>), Response> {
     let entity_at = fields
         .get("entityId")
         .and_then(|id| parts.iter().position(|part| part.names(id)));
@@ -573,7 +583,7 @@ async fn uploads_of(
     if !memory.grow(super::upload_admission::MIN_UPLOAD_RESERVATION_BYTES) {
         return Err(budget_exhausted_after(received));
     }
-    let (mut file, mut within_limits) = (None, false);
+    let (mut file, mut entity_file) = (None, None);
     if let Some(at) = entity_at.filter(|at| parts[*at].len() <= MAX_ENTITY_FILE_BYTES) {
         let part = &parts[at];
         if !memory.grow(memory.bytes() + part.len() as u64) {
@@ -586,13 +596,14 @@ async fn uploads_of(
             spool_unavailable(&e)
         })?);
         if let Ok(parsed) = entity_limits::parsed_within_limits(&bytes) {
-            within_limits = true;
             if !memory.grow(memory.bytes() + entity_limits::deploy_heap(0, parsed)) {
                 return Err(budget_exhausted_after(received));
             }
-            let inspected = entity_limits::read_new_entity(&bytes)
-                .map(|parsed| {
-                    let hashes: HashSet<&str> = crate::validator::rules::inspected_hashes(&parsed)
+            let entity = entity_limits::read_counted_entity(&bytes, parsed).ok();
+            let inspected = entity
+                .as_ref()
+                .map(|entity| {
+                    let hashes: HashSet<&str> = crate::validator::rules::inspected_hashes(entity)
                         .into_iter()
                         .collect();
                     let names = |hash: &str| hashes.contains(hash);
@@ -609,6 +620,14 @@ async fn uploads_of(
             if !memory.grow(memory.bytes() + inspected) {
                 return Err(budget_exhausted_after(received));
             }
+            entity_file = Some(EntityFile {
+                bytes: bytes.clone(),
+                entity_type: match &entity {
+                    Some(entity) => Some(entity.entity_type.to_string()),
+                    None => type_of(&bytes),
+                },
+                refundable: entity.as_ref().is_some_and(is_refundable),
+            });
         }
         file = Some(bytes);
     }
@@ -620,17 +639,16 @@ async fn uploads_of(
             _ => (part.name.clone(), Upload::Spooled(part)),
         })
         .collect();
-    Ok((uploads, file.filter(|_| within_limits)))
+    Ok((uploads, entity_file))
 }
 
-/// The `type` of the uploaded entity file, for the unsynced copy's per-type
-/// gate; the deployer checks the same file in full.
-fn entity_type_of(entity: Option<&Bytes>) -> Option<String> {
+/// The `type` of an entity file that does not read as an [`Entity`].
+fn type_of(file: &[u8]) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Typed {
         r#type: String,
     }
-    serde_json::from_slice::<Typed>(entity?)
+    serde_json::from_slice::<Typed>(file)
         .ok()
         .map(|file| file.r#type)
 }
@@ -640,13 +658,9 @@ fn entity_type_of(entity: Option<&Bytes>) -> Option<String> {
 /// contracts (LAND, estates, the NAME registrar). A larger request, or a
 /// contract the entity names (a collection, a worn item's NFT), can drive the
 /// check past its deadline or into a non-revert failure.
-fn is_refundable(entity: Option<&Bytes>) -> bool {
-    entity
-        .and_then(|bytes| entity_limits::read_new_entity(bytes).ok())
-        .is_some_and(|entity| {
-            !asks_named_contracts(&entity)
-                && access_calls_of(&entity) <= crate::validator::onchain::CALLS_PER_BATCH
-        })
+fn is_refundable(entity: &Entity) -> bool {
+    !asks_named_contracts(entity)
+        && access_calls_of(entity) <= crate::validator::onchain::CALLS_PER_BATCH
 }
 
 /// Whether the access check calls contracts the entity names: a wearable's or
@@ -1132,7 +1146,7 @@ async fn deploy_regular(
     request: &Request<'_>,
     fields: BTreeMap<String, String>,
     uploads: Vec<Upload>,
-    entity: Option<Bytes>,
+    entity: Option<EntityFile>,
 ) -> AppResult<Answer> {
     let headers = request.headers;
     let request_started = request.started;
@@ -1141,7 +1155,8 @@ async fn deploy_regular(
         .ok_or_else(|| invalid(MISSING_ENTITY_ID_MESSAGE))?
         .clone();
     let auth_chain = auth_chain_of(&fields)?;
-    let failed = |failure: DeployFailure, refundable: bool| {
+    let refundable = entity.as_ref().is_some_and(|entity| entity.refundable);
+    let failed = |failure: DeployFailure| {
         crate::series::deployment_answered(match failure {
             DeployFailure::Rejected(..) => "validation_error",
             DeployFailure::Unavailable(_) | DeployFailure::Unverifiable(_) => "error",
@@ -1163,14 +1178,12 @@ async fn deploy_regular(
     // entity the same way.
     match deployer.deployed_timestamp(&entity_id).await {
         Ok(Some(creation_timestamp)) => {
+            let named = entity.as_ref().map(|entity| &entity.bytes);
             if let Err(failure) = deployer
-                .verify_replay(entity.as_ref(), &uploads, &entity_id, &auth_chain)
+                .verify_replay(named, &uploads, &entity_id, &auth_chain)
                 .await
             {
-                // Only a 503 is refundable; the check parses the entity file again.
-                let refundable = matches!(failure, DeployFailure::Unavailable(_))
-                    && is_refundable(entity.as_ref());
-                return Ok(failed(failure, refundable));
+                return Ok(failed(failure));
             }
             tracing::info!(entity_id = %entity_id, "POST /entities - Entity already deployed");
             crate::series::deployment_answered("success");
@@ -1183,7 +1196,7 @@ async fn deploy_regular(
     }
     state.sync.refresh().await;
     if !state.sync.takes_deploys() {
-        let Some(entity_type) = entity_type_of(entity.as_ref()) else {
+        let Some(entity_type) = entity.and_then(|entity| entity.entity_type) else {
             return Ok(Answer::Decided(deployment_failure_response(
                 DeployFailure::Rejected(
                     crate::write_deployer::RejectionKind::Validation,
@@ -1210,7 +1223,6 @@ async fn deploy_regular(
         "POST /entities - Deploying entity (multipart)"
     );
 
-    let refundable = is_refundable(entity.as_ref());
     let multipart_us = crate::shared::casts::micros(request_started.elapsed());
     let deploy_started = std::time::Instant::now();
     match deployer
@@ -1231,7 +1243,7 @@ async fn deploy_regular(
             );
             Ok(Answer::Decided(created_response(creation_timestamp)))
         }
-        Err(failure) => Ok(failed(failure, refundable)),
+        Err(failure) => Ok(failed(failure)),
     }
 }
 
@@ -1418,7 +1430,10 @@ mod tests {
         let (uploads, read) = uploads_of(&fields, parts.clone(), &mut memory)
             .await
             .unwrap();
-        assert_eq!(read.as_deref(), Some(&entity[..]));
+        let read = read.unwrap();
+        assert_eq!(read.bytes[..], entity[..]);
+        assert_eq!(read.entity_type.as_deref(), Some("wearable"));
+        assert!(!read.refundable);
         assert_eq!(memory.bytes(), most, "the model part is not charged");
         assert!(matches!(&uploads[0].1, Upload::Bytes(b) if b[..] == entity[..]));
         assert!(
@@ -1487,8 +1502,42 @@ mod tests {
             let budget = super::super::upload_admission::UploadBudget::new("memory", 1 << 30);
             let mut memory = budget.try_reserve(0).unwrap();
             let (uploads, entity) = uploads_of(&fields, vec![part], &mut memory).await.unwrap();
-            assert_eq!((uploads.len(), entity), (1, None));
+            assert_eq!((uploads.len(), entity.is_none()), (1, true));
             assert_eq!(memory.bytes(), reserved);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The type of a file that is no entity is known too; its charge is not given back.
+    #[tokio::test]
+    async fn the_entity_file_is_read_for_its_type_and_its_quota_charge() {
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-uploads-of-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fields = fields(&[("entityId", "bafyentity")]);
+        let of = |entity_type: &str| json!({"type": entity_type, "pointers": ["0,0"], "timestamp": 1, "content": []});
+        for (file, entity_type, refundable) in [
+            (of("scene"), Some("scene"), true),
+            (of("emote"), Some("emote"), false),
+            (of("other"), Some("other"), false),
+            (json!({"type": "scene"}), Some("scene"), false),
+            (json!({"type": 1}), None, false),
+        ] {
+            let bytes = serde_json::to_vec(&file).unwrap();
+            std::fs::write(dir.join("entity"), &bytes).unwrap();
+            let part = SpooledFile {
+                name: "bafyentity".to_string(),
+                hash: "bafyentity".to_string(),
+                hash_v0: None,
+                len: bytes.len(),
+                path: dir.join("entity"),
+            };
+            let budget = super::super::upload_admission::UploadBudget::new("memory", 1 << 30);
+            let mut memory = budget.try_reserve(0).unwrap();
+            let (_, entity) = uploads_of(&fields, vec![part], &mut memory).await.unwrap();
+            let entity = entity.unwrap();
+            assert_eq!(entity.entity_type.as_deref(), entity_type, "{file}");
+            assert_eq!(entity.refundable, refundable, "{file}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

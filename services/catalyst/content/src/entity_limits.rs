@@ -80,7 +80,11 @@ impl Unread {
 
 /// The entity of a new deployment's file, within the limits of its type.
 pub fn read_new_entity(bytes: &[u8]) -> Result<Entity, Unread> {
-    let parsed = parsed_within_limits(bytes)?;
+    read_counted_entity(bytes, parsed_within_limits(bytes)?)
+}
+
+/// [`read_new_entity`] of a file whose [`parsed_within_limits`] is `parsed`.
+pub(crate) fn read_counted_entity(bytes: &[u8], parsed: u64) -> Result<Entity, Unread> {
     let entity: Entity = serde_json::from_slice(bytes).map_err(Unread::Unparsable)?;
     let (max_bytes, max_parsed) = limits(entity.entity_type);
     if bytes.len() > max_bytes {
