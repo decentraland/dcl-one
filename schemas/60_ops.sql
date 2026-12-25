@@ -180,8 +180,7 @@ CREATE TABLE credits.ledger (
 -- The wallet's ledger page (/admin/credits/ledger?address= ORDER BY id DESC
 -- LIMIT/OFFSET) and the reconciler's per-wallet signed sums.
 CREATE INDEX ledger_address_id_idx ON credits.ledger (address, id DESC);
--- The refund window: SUM(spend) - SUM(refund) of one tx_ref for one wallet
--- (refund_in_tx clamps a refund to what that cause actually debited).
+-- The rows of one cause (tx_ref) for one wallet, which the TS import reads.
 CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref IS NOT NULL;
 
 -- Idempotent money writes: the three old tables (grant / spend / refund
@@ -189,8 +188,10 @@ CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref 
 -- for a key records its result inside the write's transaction, a replay
 -- returns that result without moving money -- so they are one relation
 -- keyed by (scope, key). `amount` is what was REQUESTED (the replay guard
--- compares against it), `applied` what actually moved (a clamped refund),
--- `available` the balance the original answer carried.
+-- compares against it), `applied` what actually moved (a clamped refund or
+-- operator revoke), `available` the balance the original answer carried,
+-- `uncovered` the signed credits a revoke left beyond that balance (NULL on
+-- every other scope).
 CREATE TABLE credits.idempotency (
     scope text NOT NULL,
     idempotency_key text NOT NULL,
@@ -201,8 +202,9 @@ CREATE TABLE credits.idempotency (
     tx_ref text,
     actor text,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    uncovered numeric,
     CONSTRAINT idempotency_pkey PRIMARY KEY (scope, idempotency_key),
-    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund'))
+    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund', 'revoke'))
 );
 
 -- Studios (credits-server's studios, its migration 1786700000000_studios;

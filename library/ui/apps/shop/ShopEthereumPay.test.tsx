@@ -467,7 +467,8 @@ describe('ShopEthereumSend', () => {
   it.each([
     ['sold', 'Someone else bought it first'],
     ['listing-ended', 'The listing is no longer available'],
-    ['name-taken', 'Someone else registered this NAME first']
+    ['name-taken', 'Someone else registered this NAME first'],
+    ['reported', 'This item was reported as stolen']
   ] as const)('should say why it was stopped before anything was sent when the check found it %s', (cause, lead) => {
     render(<ShopEthereumSend state={{ kind: 'failed', reason: 'rejected', cause, steps: [] }} onClose={noop} />)
     expect(screen.getByTestId('ethereum-send')).toHaveTextContent(`${lead}, so nothing was sent. Nothing was charged.`)
@@ -576,6 +577,22 @@ describe('ShopEthereumSend', () => {
   it('should show the item with no price on the purchase complete when the price is not known', () => {
     render(<ShopEthereumSend state={{ kind: 'complete', item: { name: 'Pixel Cap', kind: 'Wearable' }, steps: [{ step: 'buy', state: 'confirmed' }] }} onClose={noop} />)
     expect(screen.getByTestId('ethereum-complete-item').textContent).toBe('Pixel CapWearable')
+  })
+
+  it('should put Continue shopping over My items on a phone', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 767px)',
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    }))
+    try {
+      render(<ShopEthereumSend state={{ kind: 'complete', item: { name: 'Pixel Cap', kind: 'Wearable' }, steps: [{ step: 'buy', state: 'confirmed' }] }} onMyItems={noop} onClose={noop} />)
+      const dialog = screen.getByRole('dialog')
+      expect(dialog).toHaveAttribute('data-actions-layout', 'stack-on-phone')
+      expect(within(dialog).getAllByRole('button').map((button) => button.textContent).filter(Boolean)).toEqual(['Continue shopping', 'My items'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('should end on the purchase complete as the other purchases do: the item, what each step cost, My items and Continue shopping', () => {

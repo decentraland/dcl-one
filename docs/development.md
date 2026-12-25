@@ -250,7 +250,7 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    `Retry-After` in whole seconds, rounded up. IPv6 clients are grouped by /64. A client is a public socket
    peer, or the public `X-Real-IP` of a peer in `HTTP_TRUSTED_PROXY_CIDRS`. A request from an unlisted
    private or loopback peer, or one whose trusted proxy forwards no address or a private one, names no
-   client and is not burst-limited; the first request without a distinct public client address logs one
+   client and is not burst-limited; the first such request, on this or another limit per client, logs one
    warning naming `HTTP_TRUSTED_PROXY_CIDRS`. Windows start when the relay state is created; replicas have
    independent limits. This is separate from the atomic per-wallet daily quota. Exhausted authenticated
    wallets are refused before gas reads and simulation, with the reservation still enforcing the quota

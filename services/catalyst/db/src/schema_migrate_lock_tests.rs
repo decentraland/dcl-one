@@ -2302,10 +2302,13 @@ const MAIN_STEP_LOCKS: &str = r#"
 0143 explore_api.auth_requests ACCESS EXCLUSIVE
 0144 builder.collection_events constraint collection_events_type_check
 0144 builder.collection_events ACCESS EXCLUSIVE
-0145 ops.imposter_bakes ACCESS EXCLUSIVE
-0145 ops.imposter_bakes ACCESS EXCLUSIVE
-0145 ops.imposter_bakes constraint imposter_bakes_pkey
-0145 ops.imposter_bakes ACCESS EXCLUSIVE
-0145 ops.imposter_bakes constraint imposter_bakes_realm_check
-0145 ops.imposter_bakes ACCESS EXCLUSIVE
+0145 credits.idempotency ACCESS EXCLUSIVE
+0145 credits.idempotency constraint idempotency_scope_check
+0145 credits.idempotency ACCESS EXCLUSIVE
+0146 ops.imposter_bakes ACCESS EXCLUSIVE
+0146 ops.imposter_bakes ACCESS EXCLUSIVE
+0146 ops.imposter_bakes constraint imposter_bakes_pkey
+0146 ops.imposter_bakes ACCESS EXCLUSIVE
+0146 ops.imposter_bakes constraint imposter_bakes_realm_check
+0146 ops.imposter_bakes ACCESS EXCLUSIVE
 "#;

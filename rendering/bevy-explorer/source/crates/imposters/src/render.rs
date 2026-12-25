@@ -30,7 +30,7 @@ use scene_runner::{
         ScenePointers, PARCEL_SIZE,
     },
     renderer_context::RendererSceneContext,
-    scene_lod::{ImposterTiling, SceneLod, Tiling},
+    scene_lod::{ImposterTiling, SceneHandoff, SceneLod, Tiling},
 };
 
 use crate::{
@@ -261,7 +261,7 @@ pub fn spawn_imposters(
     ingredients: Res<BakingIngredients>,
     live_scenes: Res<LiveScenes>,
     scenes: Query<&RendererSceneContext, Without<SceneLoading>>,
-    lods: Query<&SceneLod>,
+    (lods, handoffs): (Query<&SceneLod>, Query<&SceneHandoff>),
     current_imposter_scene: Res<CurrentImposterScene>,
     current_scene_loading: Res<CurrentSceneLoading>,
     mut manager: ImposterSpecManager,
@@ -352,6 +352,7 @@ pub fn spawn_imposters(
                 .filter(|lod| lod.shown())
                 .flat_map(|lod| lod.parcels.iter().copied()),
         )
+        .chain(handoffs.iter().flat_map(|h| h.parcels.iter().copied()))
         .collect::<HashSet<_>>();
 
     // skip the full tile recompute when nothing that affects the result has changed.

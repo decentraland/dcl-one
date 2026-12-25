@@ -26,10 +26,12 @@ import { sameAddress } from "@shop/model/address";
 import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../../seller/lib/resaleAuthority";
+import { REPORTED_LINE } from "../../detail/reportedToken";
 import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading } from "../emailTrading";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
+import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
@@ -69,6 +71,9 @@ class EmailTradingOffError extends Error {
   override name = "EmailTradingOffError";
 }
 
+/** Another try may do. After the permission went through, it isn't said that nothing was sent. */
+const uncheckedText = (permissionGiven: boolean) => (permissionGiven ? "We couldn't check this offer. Try again in a moment." : "We couldn't check this offer, so nothing was sent. Try again in a moment.");
+
 /** The token isn't the account's any more. */
 class TokenMovedError extends Error {
   override name = "TokenMovedError";
@@ -88,6 +93,7 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
   if (error instanceof OfferClosedError) return gone("Offer no longer available", permissionGiven ? "The offer ended before it could be accepted." : "It expired or was withdrawn before you confirmed. Nothing was sent.");
   if (error instanceof BidderShortError) return gone("Offer can't be accepted", `The buyer can't pay this offer right now${permissionGiven ? ", so it wasn't accepted." : ". Nothing was sent."}`);
   if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", `It has conditions the Shop can't meet. ${unsent}`);
+  if (error instanceof ReportedTokenError) return gone("Offer can't be accepted", REPORTED_LINE);
   if (error instanceof OfferUnsupportedError) return gone("Offer can't be accepted", error.message);
   if (error instanceof OfferChangedError || error instanceof OfferMismatchError) return gone("This offer changed", "It isn't the offer you reviewed anymore, so it wasn't accepted.");
   const failed = (message: ReactNode, retry = true): Phase => ({ kind: "error", retry, message: <>{message}{stays}</> });
@@ -112,11 +118,11 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
     );
   // Signed in anew, or the page moved on, before the next step was handed over.
   if (error instanceof ReviewEndedError) return failed("Your sign-in changed before the offer was accepted, so it wasn't. Review it and try again.");
-  return failed(inAppFailureText(error, permissionGiven ? "We couldn't check this offer. Try again in a moment." : "We couldn't check this offer, so nothing was sent. Try again in a moment."));
+  return failed(inAppFailureText(error, uncheckedText(permissionGiven)));
 }
 
-/** How accepting it ended when it threw at `step`. */
-function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord): Phase {
+/** How accepting it ended when it threw at `step`. `permissionGiven`: the wallet gave the marketplace's permission in this attempt. */
+function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord, permissionGiven: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, relayed: error.relayed };
   if (error instanceof OfferClosedError)
@@ -128,6 +134,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
     };
   if (error instanceof OfferConditionsError) return { kind: "gone", title: "Offer can't be accepted", message: "It has conditions the Shop can't meet. No wallet request was sent." };
   if (error instanceof OfferMismatchError) return { kind: "gone", title: "This offer changed", message: error.message };
+  if (error instanceof ReportedTokenError) return { kind: "gone", title: "Offer can't be accepted", message: REPORTED_LINE };
   const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message });
   // It starts in a moment: a later try may find it in effect.
   if (error instanceof OfferNotYetEffectiveError) return failed("We couldn't check this offer, so nothing was sent. Try again in a moment.");
@@ -144,7 +151,8 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
         </>
       ),
     );
-  return failed(friendlyError(error, "We couldn't check this offer, so nothing was sent. Try again in a moment."));
+  if (error instanceof WalletAccountChangedError) return failed(WALLET_ON_ANOTHER_ACCOUNT);
+  return failed(friendlyError(error, uncheckedText(permissionGiven)));
 }
 
 /** The contract that takes the token: the marketplace a signed offer names, or the Bid contract of a legacy one. */
@@ -292,6 +300,8 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
     setPhase({ kind: "working", step: null, sent: false });
     try {
       const onStep = (next: AcceptStep) => {
+        // A browser wallet's acceptance follows a permission only once that one went through (`onPermission` says it for an email account).
+        if (!managed && step === "approve" && next === "accept") permissionGiven = true;
         step = next;
         setPhase({ kind: "working", step: next, sent: false });
       };
@@ -352,7 +362,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
       const stopped = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const end = resale !== null && stopped ? resaleEnded(resale) : null;
       const why = end === "off" ? new EmailTradingOffError() : end === "date" ? new OfferClosedError(permissionGiven) : end === "review" ? new ReviewEndedError() : error;
-      const ended = managed ? emailAcceptFailure(why, step, token, permissionGiven) : acceptFailure(error, step, bid, token);
+      const ended = managed ? emailAcceptFailure(why, step, token, permissionGiven) : acceptFailure(error, step, bid, token, permissionGiven);
       // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
       else hold.release();

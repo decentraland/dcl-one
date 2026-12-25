@@ -312,6 +312,22 @@ pub async fn create_rentals_listing(
         }
         Err(e) => return Err(ApiError::bad_request(e.to_string())),
     }
+    let token = crate::reported::Token::of_asset(
+        chain_id,
+        i64::from(crate::types::ASSET_TYPE_ERC721),
+        &body.contract_address,
+        Some(&body.token_id),
+    )
+    .ok_or_else(|| ApiError::bad_request("tokenId must be a number"))?;
+    match crate::reported::refuse(state.db.pool(), [token]).await {
+        Ok(()) => {}
+        Err(refusal @ crate::reported::Refusal::Reported) => {
+            return Err(ApiError::forbidden(refusal.to_string()));
+        }
+        Err(refusal @ crate::reported::Refusal::Unchecked) => {
+            return Ok(unavailable(Source::LandAuthzIndex, &refusal.to_string()));
+        }
+    }
     let (nft, rent_evidence) = match state
         .listing_asset(
             body.chain_id,

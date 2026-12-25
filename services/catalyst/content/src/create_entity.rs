@@ -788,56 +788,19 @@ pub async fn other_method(State(state): State<SharedState>) -> Response {
         .into_response()
 }
 
-/// The client the `POST /entities` limits count. Behind the gateway the
-/// socket peer is a proxy in `HTTP_TRUSTED_PROXY_CIDRS`, and its single
-/// `X-Real-IP` names the client (the proxy itself when missing); any other
-/// peer is counted by its own address, since the route is reachable without
-/// the gateway and a forwarding header from it is the client's own choice.
-/// Without a socket (in-process callers and tests) the forwarded address is
-/// read as before.
+/// The client the `POST /entities` limits count. A request always counts
+/// against someone: a private peer against its own address, and one behind a
+/// trusted proxy that names no client against the proxy. Without a socket
+/// (in-process callers and tests) the forwarded address is read.
 fn deploy_client(
     headers: &HeaderMap,
-    peer: Option<std::net::IpAddr>,
+    peer: Option<std::net::SocketAddr>,
     trusted_proxies: &[ipnet::IpNet],
 ) -> String {
-    use crate::shared::client_ip::{client_ip, is_trusted_proxy, single_real_ip};
-    let Some(peer) = peer.map(|p| p.to_canonical()) else {
-        return client_ip(headers);
-    };
-    if is_trusted_proxy(peer, trusted_proxies) {
-        single_real_ip(headers).unwrap_or(peer).to_string()
-    } else {
-        if looks_like_an_untrusted_proxy(headers, peer) {
-            warn_untrusted_proxy_once(peer);
-        }
-        peer.to_string()
-    }
-}
-
-/// An untrusted private or loopback peer that forwards `X-Real-IP`: most
-/// likely the gateway or another backend proxy missing from
-/// `HTTP_TRUSTED_PROXY_CIDRS`, so every deployer behind it shares its limits.
-/// A direct client on a public address, or a local one sending no header, is
-/// not one.
-fn looks_like_an_untrusted_proxy(headers: &HeaderMap, peer: std::net::IpAddr) -> bool {
-    use crate::shared::client_ip::{is_internal, single_real_ip};
-    // A header equal to the peer is the server's own pin, not a proxy's.
-    is_internal(peer)
-        && headers.contains_key("x-real-ip")
-        && single_real_ip(headers) != Some(peer.to_canonical())
-}
-
-/// Once per process: a node without the setting cannot tell its proxy from a
-/// client, so it says so instead of refusing to start.
-fn warn_untrusted_proxy_once(peer: std::net::IpAddr) {
-    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        tracing::warn!(
-            %peer,
-            "POST /entities: a private or loopback peer forwards X-Real-IP but is not in \
-             HTTP_TRUSTED_PROXY_CIDRS, so its clients share one deploy limit and daily quota; \
-             list the backend proxy networks there"
-        );
+    use crate::shared::client_ip::{client_ip, limit_source};
+    match limit_source(headers, peer, trusted_proxies) {
+        Some(source) => source.address().to_string(),
+        None => client_ip(headers),
     }
 }
 
@@ -857,7 +820,7 @@ pub async fn create_entity(
     };
     let client_ip = deploy_client(
         &headers,
-        connect.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip()),
+        connect.map(|axum::Extension(axum::extract::ConnectInfo(peer))| peer),
         &state.settings.trusted_proxy_cidrs,
     );
     // Upstream's burst limit: every request counts, none is given back.
@@ -1333,6 +1296,32 @@ async fn partial_batch(
 mod tests {
     use super::*;
 
+    /// Every request counts against someone: no peer leaves the limits.
+    #[test]
+    fn a_deploy_always_counts_against_an_address() {
+        let proxies = ["10.0.0.0/8".parse().unwrap()];
+        for (peer, real_ip, client) in [
+            (Some("198.51.100.4"), Some("203.0.113.9"), "198.51.100.4"),
+            (Some("10.0.0.5"), Some("203.0.113.9"), "203.0.113.9"),
+            (Some("10.0.0.5"), Some("172.17.0.3"), "172.17.0.3"),
+            (Some("10.0.0.5"), None, "10.0.0.5"),
+            (Some("172.18.0.2"), Some("203.0.113.9"), "172.18.0.2"),
+            (Some("::ffff:127.0.0.1"), None, "127.0.0.1"),
+            (None, Some("203.0.113.9"), "203.0.113.9"),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(ip) = real_ip {
+                headers.insert("x-real-ip", ip.parse().unwrap());
+            }
+            let peer = peer.map(|ip| std::net::SocketAddr::new(ip.parse().unwrap(), 1));
+            assert_eq!(
+                deploy_client(&headers, peer, &proxies),
+                client,
+                "{peer:?} {real_ip:?}"
+            );
+        }
+    }
+
     /// Startup counts each spool directory of an exited process it removes, and leaves the
     /// rest of the folder.
     #[tokio::test]
@@ -1486,41 +1475,6 @@ mod tests {
             f.insert(format!("authChain[{i}][signature]"), format!("0xs{i}"));
         }
         f
-    }
-
-    #[test]
-    fn a_private_peer_forwarding_x_real_ip_looks_like_an_untrusted_proxy() {
-        let mut forwarded = HeaderMap::new();
-        forwarded.insert("x-real-ip", header::HeaderValue::from_static("203.0.113.9"));
-        for peer in [
-            "10.1.2.3",
-            "172.18.0.4",
-            "192.168.1.2",
-            "127.0.0.1",
-            "100.64.0.1",
-            "169.254.1.1",
-            "::1",
-            "fd00::4",
-            "fe80::1",
-            "::ffff:172.18.0.4",
-        ] {
-            let peer = peer.parse().unwrap();
-            assert!(looks_like_an_untrusted_proxy(&forwarded, peer), "{peer}");
-            assert!(
-                !looks_like_an_untrusted_proxy(&HeaderMap::new(), peer),
-                "no header: {peer}"
-            );
-        }
-        for peer in ["198.51.100.7", "100.128.0.1", "2001:db8::1"] {
-            let peer = peer.parse().unwrap();
-            assert!(!looks_like_an_untrusted_proxy(&forwarded, peer), "{peer}");
-        }
-        let mut pinned = HeaderMap::new();
-        pinned.insert("x-real-ip", header::HeaderValue::from_static("172.18.0.4"));
-        assert!(
-            !looks_like_an_untrusted_proxy(&pinned, "172.18.0.4".parse().unwrap()),
-            "the server's own pin"
-        );
     }
 
     #[test]

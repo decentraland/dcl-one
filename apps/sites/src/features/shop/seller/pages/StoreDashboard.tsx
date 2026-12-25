@@ -54,6 +54,7 @@ import type { ColumnSort } from "@shop/market/tableSort";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { LoadFailure, useShopAccountKind, useShopProvider } from "../../market/components/kit";
 import { reportShopFailure } from "../../market/lib/failureReport";
+import { WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../../market/lib/tx";
 import { SellerDiscountModal } from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueModal } from "../components/IssueModal";
@@ -164,6 +165,7 @@ function EndConfirm({ sale, onKeep, onEnded }: { sale: CreatorSale; onKeep: () =
     <StoreEndConfirm
       onKeep={onKeep}
       onEnded={onEnded}
+      errorText={(error) => (error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : undefined)}
       onConfirm={async () => {
         if (!provider) throw new Error("Sign in with your wallet to end the discount.");
         try {

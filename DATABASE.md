@@ -970,6 +970,9 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.translate_requests` (source address) | 120 a minute | each `POST /translate` with a valid body |
 | `social.translate_source_chars` (source address) | 100,000 characters an hour | the texts of a `POST /translate` the cache lacks, before they go to the engine, each as its characters plus 100 (an empty text included); refunded when the node's spend is refused |
 | `social.translate_node_chars` (node) | 5,000,000 characters a day | same, after the address's spend |
+| `social.email_confirmations_wallet` (wallet) | 5 an hour | each `PUT /notifications/set-email` that sends a confirmation mail; refunded when the mail was not sent |
+| `social.email_confirmations_email` (SHA-256 of the lower-cased email) | 3 an hour | the same mail, after the wallet's spend; a refusal refunds the wallet, and an unsent mail refunds both |
+| `social.email_confirmations_email_daily` (same) | 10 a day | the same mail, after both; a refusal refunds both, and an unsent mail all three |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
 | `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
@@ -998,6 +1001,13 @@ takes a connection, reads only the process's own buckets. The owner and pair
 spends and their refunds run on the connection the claim checked out, before its
 transaction opens and after it ends, so a claim waits for no second connection;
 a claim whose statement failed releases the connection and refunds in a task.
+
+The two confirmation budgets of an email address count every wallet that names
+it, so a request can get 429 although its own wallet spent nothing. This is an
+accepted cost of limiting what one address receives. A mail counts as unsent
+when the provider refused it, answered an error or was never reached, or when
+its code could not be stored. One without an answer may have been delivered and
+stays counted.
 
 A deployment holds its pointers with `fleet_limit::hold`, after the process's own
 windows admitted them. One statement reads which of the entity's rows are still
@@ -1046,8 +1056,9 @@ importer does not read or write it.
 ## Blob handoff pins workload
 
 A blob route (`GET /contents/{hash}`, the worlds mount, the item thumbnail and
-image routes, the Builder's `/v1/storage/contents/{hash}`) serves a file of a
-tree the collector unlinks from. On the shared mount a delete by another pod
+image routes, the Builder's `/v1/storage/contents/{hash}`, `/convert` for a
+stored original of more than 2 MiB) serves a file of a tree the collector
+unlinks from. On the shared mount a delete by another pod
 fails the next read of a descriptor already open (`ESTALE`), so a file must
 stay stored until the transfer's last byte. `ops.blob_handoff_pins` keeps it
 (`storage/src/gc/handoff.rs`). Invariants: no unlink check misses a pin
@@ -1068,7 +1079,7 @@ database clock.
   served often costs one write per process per window, not one per request.
 - **A stream pin** covers a larger body the node streams itself (a ranged GET,
   a node without the gateway alias, a file too large to hand over, a Builder
-  file). Its row lives 5 minutes; a row with at least 4 minutes left is reused.
+  file, a `/convert` original). Its row lives 5 minutes; a row with at least 4 minutes left is reused.
   The file is opened again under the pin. One task per process renews the rows
   of the bodies still alive every 60 s, in one statement: an `UPDATE` joined
   to `unnest` of the keys, in key order, that extends only rows with more
@@ -2202,7 +2213,10 @@ admitted under advisory locks (deployer, world, node budget); the per-world
 count and byte sums read `pending_scenes (world_name, created_at)`. The blob
 collector keeps every file a pending row names, and a leased job reclaims
 expired uploads under the exclusive store lock, unlinking only files a
-batch of that upload wrote (`pending_scene_files.written`). Local content
+batch of that upload wrote (`pending_scene_files.written`), in further holds
+for up to a minute a run when one doesn't reach them all; a hold that leaves
+files clears `written` on those it settled, so the next starts from the rest.
+Local content
 deploys (`POST /entities` and partial publication) and world scene deploys
 take that lock's shared side in their write transaction and re-check every
 file they name, so an unlink batch never removes a file such a deployment
@@ -2234,8 +2248,10 @@ uploads' `content.pending_deployments` rows and unlinks the files they wrote
 (`pending_deployment_files.written`) that no reference names in one
 transaction under the exclusive lock; an upload whose files one hold did not
 all settle keeps its row and clears `written` on those it settled, so the next
-run starts from the rest. It reads the world scenes' content
-lists before taking the lock and, under it, only the rows written since; a
+hold starts from the rest. A run takes further holds for them for up to a
+minute and leaves what remains to the next run. It reads the world scenes'
+content lists before a batch's first hold and, under the lock of each hold,
+only the rows written since; a
 lock still busy after 30 s ends the run, and uploads that wrote no file go
 without it. An upload a newer deployment overtook is released the same way
 within its request, which takes the lock only if it is free and otherwise
@@ -3098,8 +3114,10 @@ one row is active: the newest.
 - The rule needs the newer row to exist when the drain resolves the older
   one. The history prune keeps a superseded row for
   `CONTENT_HISTORY_PRUNE_GRACE_HOURS` (24 h by default) after it was
-  superseded. The queue alerts when its oldest entry is 10 minutes old
-  (METRICS.md, "Deleter queue drain").
+  superseded, and on a parcel with no active scene the newest superseded one:
+  its row is the only sign that older scenes were replaced there. The queue
+  alerts when its oldest entry is 10 minutes old (METRICS.md, "Deleter queue
+  drain").
 
 What could break it:
 - No writer in this tree. The sync flush (`lock_deployment_pointers`) and the
@@ -7462,6 +7480,19 @@ The unique grant key serializes retries. A matching wallet and amount
 return the original result without another balance change, ledger entry
 or audit row. A different wallet or amount conflicts.
 
+An operator's revoke takes a key by the same rule, under its own scope
+(`revoke`) in `credits.idempotency`, so a revoke and a grant may share one.
+The key's row, the balance, the ledger entries and the `ops.admin_audit` row
+commit together, and a revoke that finds no wallet keeps no key. A revoke
+removes at most the balance: `applied` is what it removed. `uncovered`, in
+the answer, the `ops.admin_audit` row and the key's row, is what the wallet's live
+pledges (`credits.authorizations` rows `authorized` or `retired`) hold beyond
+the balance left, read in the statement that moves the balance under the
+wallet lock. The revoke does not block the wallet; an operator who sees
+`uncovered` above zero decides that. A replica older than the scope ignores
+the key, so do not repeat a revoke while such a replica still serves. Without
+a key each request is a revoke of its own.
+
 Keep historical purchases, their wallet balances, ledger entries, audit
 links and idempotency records, including records for payments in MANA.
 
@@ -8580,6 +8611,16 @@ handful of campaigns a year, one active at a time.
   primary key and serves the bytes immutable. Rows grow by the operator's
   uploads only (tens a season).
 
+A save, a delete and a replacement of a campaign's items or a tag's
+collections each add one `ops.admin_audit` row (domain `market`, actions
+`campaign.save`, `campaign.delete`, `campaign.items` and
+`campaign.collections`) in the write's own transaction. Its `detail` keeps
+what the write replaced under `previous`: the stored row (null for a new
+campaign), the items or the collections; a delete also keeps the campaign's
+`items`. The row of a save holds at most one stored campaign (under 64 KiB)
+and there are tens a season. The target is the campaign's id, or the tag for
+its collections.
+
 ## Shop broadcast control and pack admission
 
 The operator's broadcast admission control is one `shop.relayer_control` row,
@@ -8648,7 +8689,7 @@ A creator pays a standard collection's publication fee with credits through
 (`shop/src/credits/publication.rs`). The authorization is one row of
 `credits.authorizations` with one row of `credits.authorization_lines`, written
 by the reservation the purchase authorizations use (`authorize.rs`
-`reserve_group`): the wallet row locked, then one statement that reads the
+`reserve_credit_group`): the wallet row locked, then one statement that reads the
 request's key, the wallet's live pledges and their count and inserts only when
 the charge fits the balance and fewer than 10 credits are live, then the line,
 in the same transaction. A wallet authorizes a publication a few times in its
@@ -10737,7 +10778,11 @@ runs on mainnet.
 
 On Amoy the sales projection reads BidV2 and prices CollectionStore mints
 against Bought logs from the same store and transaction. Its venue check
-seeds missing Amoy fees on an upgraded database. Step
+seeds missing Amoy fees on an upgraded database. The collections index
+folds `search_is_store_minter` and the store's mints against the
+CollectionStore of the chain it walks. A testnet publication asks for a
+rebuild while a stored row is marked for that store otherwise than its
+minters say. Step
 `0071_shop_testnet_sale_and_trade_venues` withdraws
 the old Sepolia trade publication once. Its worker rebuilds from the V1
 deployment at block 6,770,056. V2 and V3 trade verdicts share the same
@@ -12613,10 +12658,13 @@ rows. It folds a collection again from its creation in four cases:
 - the walk rewound. A rewind clears `projected_through`, and the next
   publication rebuilds every row of the network in its transaction,
   replacing the rows it does not produce, the mirror's included;
-- on a testnet, a stored collection's URN is not of the walked chain (below).
+- on a testnet, a stored collection's URN is not of the walked chain (below),
+  or a stored row is marked for the store otherwise than its minters say.
   The publication rebuilds the network the same way, and readers see the
   standing rows until it commits. Each testnet publication checks this with
-  one scan of the network's collections; mainnet skips it.
+  one scan of the network's collections and one of its items; mainnet skips
+  it. Dates folded from another chain's store stay on a row whose minters no
+  longer list the store, until the next rebuild.
 
 A rewind also undoes the gate's reads taken past its point, so a read of a
 branch the chain left is read again on the new one:
@@ -12759,6 +12807,22 @@ builder (`market::items::build_items_query`).
   item order, compared by the value its credit price comes from: the
   USD-pegged amount, or the MANA amount at the read's rate. Ties go to the
   newest. The other readers keep the newest open order by id.
+- **The unit of a price:** an order asks in MANA wei or in USD wei
+  (`received_asset_type`). `/v1/items`, `/v2/catalog` and `/v1/prices`
+  compare orders in MANA, a USD-pegged one at the node's rate, for
+  `minPrice`, `maxPrice`, the price sorts and the histogram. `price` stays
+  the amount as signed, and `priceCurrency` names its unit.
+  - **`minPrice`, `minListingPrice` and `maxListingPrice` of a catalogue
+    row:** the cheapest and dearest offers by their value in MANA, each the
+    amount as signed. `minPriceCurrency`, `minListingPriceCurrency` and
+    `maxListingPriceCurrency` name their units and are absent with them.
+    Without a rate the amounts are compared as signed.
+  - **Without a rate:** a request that asks by price is a 503
+    `mana-price-poll`. Every other page is served.
+  - **`/v1/items` by price:** `minPrice`, `maxPrice` and `sortBy=cheapest`
+    take each item's newest order once, as the live winners below (one
+    contract's items read theirs one by one), and `cheapest` sorts by the
+    price shown, with unsold items last.
 - **The open item orders, read once:** some `/v3/catalog/items` pages need
   the open order of more items than they show. These are the price sorts,
   `isOnSale`, a price range in credits or in MANA, and the search relevance,
@@ -14379,6 +14443,27 @@ generation-backed tokens with `DELETE FROM social.voice_socket WHERE token
 IN (SELECT token FROM social.voice_socket_owner)` before leaving the fleet on old binaries. Leave the additive
 schema in place. Never clear live memberships to force cancellation.
 
+## Reported token check workload
+
+`shop::reported` refuses a new sale, offer or rental of a token reported as
+stolen. The tokens are a file of the crate, held in memory; an Estate is
+reported while it holds a reported parcel, which only the LAND index knows.
+
+- **Read:** one `EXISTS` over `land_authz.estate_land` by its primary key
+  (`land_token_id`, the 11 reported parcels) filtered by `estate_token_id`,
+  on the published snapshot (`ready_snapshot`), whose transaction ends with
+  the read. It runs only when a signed trade, a MANA quote, a rental
+  listing, a card purchase or `GET /v1/reported-tokens/…` (one per token
+  page) names an Ethereum Estate; any other token reads nothing. It writes nothing.
+- **Invariants:** an index that can't answer (a stale or missing
+  publication, another registry, a failed read) is unknown and refuses the
+  Estate with a 503, never a pass. A database without a LAND cursor (a node
+  that never ran the index) has no parcels to read: only the list applies.
+  One whose index ran and was then turned off keeps its cursor, so once that
+  publication goes stale it refuses every Ethereum Estate until the index
+  publishes again. A parcel that joined an Estate past the published block is
+  not seen until the next fold.
+
 ## Estate data documents workload
 
 `land_authz.estate_data_event` (`schemas/33_land_authz.sql`) holds the
@@ -14446,8 +14531,9 @@ builds it from its own indexes.
   (normally every 120 seconds). The separate `explorer-map-inputs` topic
   covers changed LAND listings, rental writes including individual listing
   refreshes, and Ethereum NFT, trade or rental passes that publish written
-  rows, rewind or rebuild. Polygon and empty marketplace renewals do not
-  emit this hint. The freshness deadline covers a write published on a
+  rows, rewind or rebuild. The rental passes are those of the served
+  Ethereum chain's index (`rentals` or `rentals_sepolia`). Polygon and empty
+  marketplace renewals do not emit this hint. The freshness deadline covers a write published on a
   later empty pass.
   Signals coalesce with a 5 s minimum gap. Steady marks are checked by the
   next one-minute `checked_at` deadline even after a dropped hint or a
@@ -14743,8 +14829,11 @@ builds it from its own indexes.
   names read costs a probe per such row, and a scan of the table when none
   is left (METRICS.md).
 - **Readiness:** the land-authz index published for the configured
-  registries; the grid's chain being Ethereum mainnet, the chain this grid reader covers; the nft index published on Ethereum and bound to chain 1
-  (`shop.chain_cursor`, `chain_walk::ready_sql`); and `shop.trades`
+  registries; the grid's chain being the Ethereum chain of the node's
+  catalogue pair (`MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM`, mainnet or Sepolia),
+  the one its nft index walks; the nft index published on Ethereum and bound
+  to that chain (`shop.chain_cursor`, `chain_walk::ready_sql_on`); and
+  `shop.trades`
   readable (a recent complete trades-mirror pass read in the snapshot, or
   local authority); and the trade-events index current on Ethereum, whose
   verdicts (`shop.trade_chain_state`) close a sold or cancelled trade, as in
@@ -14780,7 +14869,7 @@ builds it from its own indexes.
   `/v2/contracts/{address}/tokens/{id}`, the OpenSea resolver's LAND leg)
   that the HTTP caches do not answer needs the LAND's data document. It is
   read on one pooled connection and in one statement: the nft index's
-  publication on Ethereum and the LAND's `shop.land_data` row by primary
+  publication on the served Ethereum chain and the LAND's `shop.land_data` row by primary
   key. The trades sources do not gate it. Each process reuses an answer for
   60 s (8,192 tokens at most), runs at most 4 reads at once (a request waits
   2 s for a slot), and after a refused or failed read makes none for 5 s,
@@ -14869,9 +14958,9 @@ builds it from its own indexes.
   rewrites the row's stamp without a guard. An environment that still sets
   `EXPLORER_MAP_SOURCE_URL` or `EXPLORER_MAP_MIN_REFRESH_SECS` starts, as
   the binary and the posture checks read neither. A node without the
-  land-authz index, the nft index (`MARKETPLACE_NFT_INDEX_ENABLED`, mainnet
-  only) or a trades source never builds a grid, and its map routes answer
-  the envelope. The two position indexes need no step: the migrate object
+  land-authz index, the nft index (`MARKETPLACE_NFT_INDEX_ENABLED`, on the
+  same Ethereum chain as the LAND index) or a trades source never builds a
+  grid, and its map routes answer the envelope. The two position indexes need no step: the migrate object
   pass builds them with a plain `CREATE INDEX`, which holds nft fold writes
   to `shop.nft_order` and `shop.land_data` until the migration commits.
   On a live database, build
@@ -16166,12 +16255,18 @@ A newly eligible row can wait for the next pass. Only writers with a
 revoker compete for the sending lease. Writers register the settlement
 gauges and daily stale-order report separately in expiry dispatch.
 
-One bounded query checks all valid watch keys against the catalogue and
-last observation. The key stays (contract, item) with one catalogue row
+One bounded query reads the known watch keys with their last observation, and
+one catalogue read, the one behind `/v2/catalog?isOnSale=true&onlyMinting=true`,
+tells which of them their creator sells, from the store or through an open
+signed order. A catalogue that cannot answer fails the pass and records nothing.
+The key stays (contract, item) with one catalogue row
 per key, matching the existing waitlist identity. Only initial and changed
 observations update the watch row. The observed_at column records the last
-persisted observation. Candidates lock the watch key and re-read availability
-before changing it and enqueuing any transition in the same transaction.
+persisted observation. Candidates lock the watch key and change it only while it
+still holds the observation read before the catalogue; otherwise the next pass
+decides. A transition enqueues one alert for each pending request and its
+`item_published` inbox notice in the same transaction. The notice queues no email of
+Social's.
 
 The NAME buy and NAME transfer receipt workers read up to 100 unsettled rows
 per chain and pass, the credit-revocation worker 20 unfinished revocations
@@ -16633,6 +16728,13 @@ Each pair looks up its right by primary key. The same token number in
 another registry is a different asset. Membership probes stop at the
 requested size bounds. Only the selected page loads full token metadata
 and exact estate sizes. Other combinations use the general NFT reader.
+
+The listing lookup applies `tenant` and `rentalDays` before its limit of
+1,000. `rentalDays` probes `signatures.rental_periods` by listing. For
+`executed` listings a `tenant` also reads the wallet's current rentals from
+the published Rentals index, as `GET /v1/rentals/{address}` does, because a
+listing stays `executed` after its period ends. While that index has no
+current publication the page returns the `rentals-index` 503.
 
 An owner filter that includes LAND also reads the Rentals publication for its
 Ethereum chain. On Sepolia the raw history uses the `rentals_sepolia` cursor
@@ -18210,8 +18312,9 @@ identity or a bounded streamer set, and periodic complete projection/readback.
 state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts and the
 participant SID observed for a webhook grant. Its primary key identifies the
 room, SID and identity; the partial expression index serves case-insensitive
-command membership for enabled facts. SQL tombstones retain manual demotion
-against delayed effects. Only successful eligible promotions create grants;
+command membership for enabled facts. A manual demotion of a wallet ends its
+role in every spelling and leaves the tombstone under the lowercase one, which
+admissions use. SQL tombstones retain manual demotion against delayed effects. Only successful eligible promotions create grants;
 ordinary visitor/admin lookups create no disabled pending row.
 
 The per-room projection row holds the current observed SID, desired and applied

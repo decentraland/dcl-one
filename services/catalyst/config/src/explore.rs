@@ -119,8 +119,8 @@ pub struct ExploreConfig {
     )]
     pub places_base_url: String,
 
-    /// The Snapshot score API the favorite and like writes ask for the
-    /// signer's voting power (upstream's `fetchScore`, `Snapshot/utils.ts:90`);
+    /// The Snapshot score API the like writes ask for the signer's voting
+    /// power (upstream's `fetchScore`, `Snapshot/utils.ts:90`);
     /// a vote under 100 VP does not weigh in `like_rate`/`like_score`.
     /// Only a node with `DATA_WRITES_ENABLED` records local votes and asks
     /// this API; the mirror posture leaves those writes off by default.

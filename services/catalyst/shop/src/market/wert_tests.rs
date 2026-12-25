@@ -666,6 +666,70 @@ async fn it_refuses_as_upstream_before_calling_wert() {
     );
 }
 
+/// The legacy order of a reported parcel is not signed for a card payment;
+/// the same order of another parcel is.
+#[tokio::test]
+async fn a_reported_token_is_not_bought_by_card() {
+    use alloy_sol_types::SolCall as _;
+    let (url, fake) = fake_wert(StatusCode::OK, json!({ "sessionId": "session-example" })).await;
+    let app = app_with(Some(test_settings(&url)));
+    let reported = crate::reported::a_reported_parcel();
+    for (parcel, status) in [
+        (reported.as_str(), StatusCode::FORBIDDEN),
+        ("1", StatusCode::OK),
+    ] {
+        let call = crate::evm::abi::executeOrderCall {
+            nftAddress: crate::land_authz::LAND_MAINNET
+                .land_registry
+                .parse()
+                .unwrap(),
+            assetId: parcel.parse().unwrap(),
+            price: alloy_primitives::U256::from(5),
+        };
+        let mut sent = request_body(None);
+        sent["message"]["sc_input_data"] = json!(format!("0x{}", hex::encode(call.abi_encode())));
+        let headers = signed_headers("post", PATH, MARKETPLACE, true).await;
+        let (got, body) = post(app.clone(), PATH, headers, sent).await;
+        assert_eq!(got, status, "{parcel}: {body}");
+        if status == StatusCode::FORBIDDEN {
+            assert_eq!(body["message"], Refusal::Reported.to_string());
+            assert!(fake.seen.lock().unwrap().is_empty(), "Wert is not called");
+        }
+    }
+}
+
+/// Data the rule can't read is not signed.
+#[tokio::test]
+async fn a_call_that_does_not_decode_is_not_bought_by_card() {
+    use alloy_sol_types::SolCall as _;
+    let (url, fake) = fake_wert(StatusCode::OK, json!({ "sessionId": "session-example" })).await;
+    let app = app_with(Some(test_settings(&url)));
+    let order = crate::evm::abi::executeOrderCall {
+        nftAddress: crate::land_authz::LAND_MAINNET
+            .land_registry
+            .parse()
+            .unwrap(),
+        assetId: crate::reported::a_reported_parcel().parse().unwrap(),
+        price: alloy_primitives::U256::from(5),
+    }
+    .abi_encode();
+    for data in [
+        format!("0x{}", hex::encode(&order[..order.len() - 1])),
+        "0xnothex".to_string(),
+    ] {
+        let mut sent = request_body(None);
+        sent["message"]["sc_input_data"] = json!(data);
+        let headers = signed_headers("post", PATH, MARKETPLACE, true).await;
+        let (status, body) = post(app.clone(), PATH, headers, sent).await;
+        assert_eq!(
+            (status, body["message"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("Invalid message")),
+            "{data}"
+        );
+    }
+    assert!(fake.seen.lock().unwrap().is_empty(), "Wert is not called");
+}
+
 #[tokio::test]
 async fn a_session_wert_does_not_create_is_a_502_without_its_reply() {
     for (status, reply) in [

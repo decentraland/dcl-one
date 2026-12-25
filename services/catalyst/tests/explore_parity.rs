@@ -1146,15 +1146,19 @@ async fn reseed(
             // as the PATCH writes it, so the counter row holds the recounted score the
             // place answers and the lists must order on.
             "liked_qualified" => {
-                places_interactions::set_like(
+                let voted_at = places_interactions::set_like(pool, place_id, viewer, Some(true))
+                    .await
+                    .expect("qualified like")
+                    .expect("a new vote");
+                places_interactions::set_like_power(
                     pool,
                     place_id,
                     viewer,
-                    Some(true),
+                    voted_at,
                     MIN_USER_ACTIVITY,
                 )
                 .await
-                .expect("qualified like");
+                .expect("its voting power");
             }
             "settings_row" => {
                 sqlx::query(

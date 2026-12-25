@@ -57,6 +57,7 @@ import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { documentScrollbarClass } from "./lib/document-scrollbar";
+import { notePickedLocale } from "./lib/meta-locale";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
 import { HolidayDecorationsServerContext, holidayDecorationsOffIn } from "./shop/frames/holidayDecorations";
@@ -300,7 +301,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Links />
       </head>
       <body data-mobile-dialog-motion={mobileDialogMotion || undefined}>
-        <SitesLocaleContext.Provider value={{ locale, onSelect: setLocale }}>
+        <SitesLocaleContext.Provider
+          value={{
+            locale,
+            onSelect: (picked) => {
+              notePickedLocale(picked);
+              setLocale(picked);
+            },
+          }}
+        >
           <ThumbnailPublicBase.Provider value={data?.publicPageBase ?? ""}>
             <HolidayDecorationsServerContext.Provider value={!data?.holidayDecorationsOff}>{children}</HolidayDecorationsServerContext.Provider>
           </ThumbnailPublicBase.Provider>

@@ -1060,7 +1060,11 @@ async fn online_friends(ctx: &Context, me: &str) -> Vec<String> {
     let mut online = Vec::new();
     let mut after = String::new();
     loop {
-        let Ok(page) = ctx.db().connectivity_friends_page(me, &after, true).await else {
+        let Ok(page) = ctx
+            .db()
+            .connectivity_friends_page(me, &after, true, None)
+            .await
+        else {
             return online;
         };
         let snapshot = ctx.topology().snapshot();

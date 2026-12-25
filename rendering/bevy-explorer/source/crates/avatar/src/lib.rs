@@ -14,6 +14,7 @@ use bevy::{
     prelude::*,
     render::{
         mesh::{
+            morph::MeshMorphWeights,
             skinning::{SkinnedMesh, SkinnedMeshBounds, SkinnedMeshInverseBindposes},
             MeshAabb, MeshTag,
         },
@@ -135,7 +136,7 @@ use common::runtime_analytics::AvatarLoadStage;
 use common::{
     asset_cache::{clean_asset_cache, AssetCache},
     structs::{AppConfig, AttachPoints, Clips, EmoteCommand, EmoteMask, PrimaryUser},
-    util::{SceneSpawnerPlus, TryPushChildrenEx},
+    util::{drop_orphaned_morph_weights, SceneSpawnerPlus, TryPushChildrenEx},
 };
 #[cfg(feature = "explorer")]
 use common::{
@@ -1975,6 +1976,11 @@ fn bind_avatar_bones<'a>(
     }
 }
 
+/// A glTF primitive takes its name from the mesh, which may also use the bone prefix.
+fn is_avatar_bone(lowercase_name: &str, mesh: Option<&Mesh3d>) -> bool {
+    mesh.is_none() && lowercase_name.starts_with("avatar_")
+}
+
 // update materials and hide base parts
 fn process_avatar(
     mut commands: Commands,
@@ -1986,6 +1992,7 @@ fn process_avatar(
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&Mesh3d>,
         Option<&AnimationPlayer>,
+        Has<MeshMorphWeights>,
     )>,
     named_ents: Query<&Name>,
     mut skins: Query<&mut SkinnedMesh>,
@@ -2007,6 +2014,7 @@ fn process_avatar(
     mut graphs: ResMut<Assets<AnimationGraph>>,
     (
         name_and_parent,
+        children,
         local_transforms,
         previous_avatar,
         previous_animator,
@@ -2017,6 +2025,7 @@ fn process_avatar(
         mut failed_images,
     ): (
         Query<(&Name, &ChildOf)>,
+        Query<&Children>,
         Query<(&Transform, &ChildOf)>,
         Query<&PreviousAvatar>,
         Query<(), AvatarAnimatorFilter>,
@@ -2079,12 +2088,16 @@ fn process_avatar(
 
         // hide and colour the base model
         for scene_ent in scene_spawner.iter_instance_entities(loaded_avatar.body_instance) {
-            let Ok((mut vis, parent, maybe_h_mat, maybe_h_mesh, maybe_player)) =
+            let Ok((mut vis, parent, maybe_h_mat, maybe_h_mesh, maybe_player, has_weights)) =
                 instance_ents.get_mut(scene_ent)
             else {
                 continue;
             };
 
+            if has_weights {
+                let mesh = maybe_h_mesh.and_then(|handle| meshes.get(handle));
+                drop_orphaned_morph_weights(&mut commands, scene_ent, mesh);
+            }
             if maybe_player.is_some() {
                 commands.entity(scene_ent).remove::<AnimationPlayer>();
             }
@@ -2100,8 +2113,8 @@ fn process_avatar(
             }
 
             // record bone entities
-            if name.to_lowercase().starts_with("avatar_") {
-                target_armature_entities.insert(name.to_lowercase(), scene_ent);
+            if is_avatar_bone(&name, maybe_h_mesh) {
+                target_armature_entities.insert(name.clone(), scene_ent);
             }
 
             if let Some(h_mesh) = maybe_h_mesh {
@@ -2429,12 +2442,16 @@ fn process_avatar(
             let mut wearable_armature_to_despawn = HashSet::new();
 
             for scene_ent in scene_spawner.iter_instance_entities(*instance) {
-                let Ok((_, parent, maybe_h_mat, maybe_h_mesh, maybe_player)) =
+                let Ok((_, parent, maybe_h_mat, maybe_h_mesh, maybe_player, has_weights)) =
                     instance_ents.get_mut(scene_ent)
                 else {
                     continue;
                 };
 
+                if has_weights {
+                    let mesh = maybe_h_mesh.and_then(|handle| meshes.get(handle));
+                    drop_orphaned_morph_weights(&mut commands, scene_ent, mesh);
+                }
                 if maybe_player.is_some() {
                     commands.entity(scene_ent).remove::<AnimationPlayer>();
                 }
@@ -2450,8 +2467,8 @@ fn process_avatar(
                 let name = name.to_lowercase();
 
                 // record bone entities so we can remap them, and delete this instance
-                if name.to_lowercase().starts_with("avatar_") {
-                    if let Some(target) = target_armature_entities.get(&name.to_lowercase()) {
+                if is_avatar_bone(&name, maybe_h_mesh) {
+                    if let Some(target) = target_armature_entities.get(&name) {
                         armature_map.insert(scene_ent, target);
                     }
                     if parent_name == "armature" {
@@ -2584,9 +2601,22 @@ fn process_avatar(
                 }
             }
 
-            // despawn wearable's own armature
+            // A glTF node can share its primitive's name. After keeping the skin branches
+            // above, an unmatched root with a mesh child belongs with the other mesh nodes.
             for scene_ent in wearable_armature_to_despawn {
-                commands.entity(scene_ent).despawn();
+                if !armature_map.contains_key(&scene_ent)
+                    && children.get(scene_ent).is_ok_and(|children| {
+                        children.iter().any(|child| {
+                            matches!(instance_ents.get(child), Ok((_, _, _, Some(_), ..)))
+                        })
+                    })
+                {
+                    commands
+                        .entity(scene_ent)
+                        .try_insert(ChildOf(armature_node));
+                } else {
+                    commands.entity(scene_ent).despawn();
+                }
             }
         }
         commands

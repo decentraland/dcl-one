@@ -179,6 +179,39 @@ the GPU.
   is raised from below the world at its fifth tick, before its content counts as shown, so the
   two overlap from then until the stand-in goes. Imposters skip the parcels of a stand-in whose
   visuals show.
+- **Walking away.** A shown scene leaving live range inside the near start ring can
+  take several frames to rebuild as a stand-in. Keep the visible static scene
+  meshes at their last positions, sharing their mesh and material handles.
+  Skip skinned meshes, primitives with morph weights and whole subtrees
+  synced to players or scene proxies. The copy decomposes
+  each world transform into translation, rotation and scale. It can lose shear
+  from a rotated node under a non-uniformly scaled parent.
+  A scene wholly behind the camera gets no copy. Turning away releases
+  an existing copy when neither level has started drawing or loading visuals.
+  A load already in progress can finish behind the camera, so its copy stays
+  through a quick turn back. The original hierarchy, scripts and colliders
+  still unload together. Imposters skip
+  the covered parcels until the near models, a far mesh covering the whole scene
+  or returning live content takes over. A partial far mesh cannot replace the
+  retained scene, so it gives up its slot and waits for the missing parcels
+  before starting. This includes scenes extending past the scan window.
+  If their near models fail, imposters can resume and the far mesh can
+  start once the copy is gone. A finished instance without a drawable
+  mesh cannot take over. The draws use only the main camera layer. Texture camera layers
+  return to the pool with the live scene. A refusal, a changed deployment,
+  a realm change or leaving the near keep ring releases the draws. If
+  neither level can supply geometry, imposters may cover the parcels again.
+  Temporary roots use a separate allowance equal to the near count so they
+  cannot block the stand-ins they await. Each copy uses the stand-in placement
+  limit of 2,048, counting each mesh separately. An oversized scene gets no
+  copy because a partial copy would hide imposters on uncovered land.
+  Departures are ranked before copying. A lower near count uses the same
+  eviction order as departures and stand-ins, behind the camera
+  first and then farthest first within each group. A teleport skips new
+  copies while the loading screen covers the world, when partitions can
+  still describe the old location. An in-place reload keeps the world
+  visible and allows copies. The Scene stand-ins panel reports both the
+  number of waiting scenes and their retained mesh count.
 - **Collisions.** The colliders part's collider nodes become colliders on its root's
   `SceneColliderData` through the live collider systems as soon as each model is processed,
   whether or not anything is drawn: player movement, collision resolution and foot IK cast

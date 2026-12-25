@@ -312,6 +312,8 @@ export async function importListing(
     provider: Eip1193Provider;
     /** The seller's confirmation (`@shop/model/review`): read right before each wallet or relay action. */
     review: ReviewToken;
+    /** The account that confirmed it: a wallet on another one allows nothing and signs no listing. */
+    account?: string;
     cancelOld?: boolean;
     /** The old listing comes down through the relay only, never from the wallet: an email account's in-app signer pays no fee. */
     relayOnly?: boolean;
@@ -368,13 +370,14 @@ export async function importListing(
   }
   try {
     opts.onPhase?.({ step: "authorising" });
-    await ensureMinter({ provider: opts.provider, review: opts.review, contractAddress: item.contractAddress, chainId, wait: opts.wait });
+    await ensureMinter({ provider: opts.provider, review: opts.review, account: opts.account, contractAddress: item.contractAddress, chainId, wait: opts.wait });
     opts.onPhase?.({ step: "signing" });
     const now = (opts.now ?? Date.now)();
     const trade = await createPrimaryUsdPeggedListing(
       {
         provider: opts.provider,
         review: opts.review,
+        account: opts.account,
         item: { contractAddress: item.contractAddress, itemId: item.itemId, chainId },
         usdCents: priceCredits * CENTS_PER_CREDIT,
         uses: item.available,

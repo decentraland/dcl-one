@@ -8,6 +8,15 @@ import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], held: {} as { lessor: string | null; until: bigint; index: bigint; time: bigint }, nonces: ["0", "1", "4"], allowed: true, unread: false, owner: "" }));
+const report = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = { reported: false, listeners, set: (reported: boolean) => ((state.reported = reported), listeners.forEach((tell) => tell())) };
+  return state;
+});
+vi.mock("../detail/reportedToken", async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  return { ...(await original<object>()), useReportedToken: () => useSyncExternalStore((l) => (report.listeners.add(l), () => void report.listeners.delete(l)), () => report.reported) };
+});
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
 vi.mock("../market/ethereum/useEthereumPurchase", async (original) => ({
   ...(await original<object>()),
@@ -28,6 +37,7 @@ import { tradingAllowed } from "../market/ethereum/defaultSender";
 import { createOfferSigner } from "../market/ethereum/offerSigner";
 import { TEST_KEY } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
+import { REPORTED_LINE } from "../detail/reportedToken";
 import { estateResult, NET, parcelResult, rentalListing, sampleTiles, TENANT } from "./fixtures";
 import ManageAsset from "./ManageAsset";
 import { stubClient, type Answer } from "./testkit";
@@ -94,6 +104,7 @@ beforeEach(() => {
   restore = marketplaceOn();
 });
 afterEach(() => {
+  report.reported = false;
   vi.restoreAllMocks();
   restore();
   primeRemoteFlags(null);
@@ -101,6 +112,16 @@ afterEach(() => {
 });
 
 describe("when an email account puts its LAND up for rent", () => {
+  it("should sign nothing once the LAND reads as reported as stolen", async () => {
+    manage();
+    await fill();
+    await screen.findByTestId("shop-rent-out-confirm");
+    act(() => report.set(true));
+    expect(await screen.findByTestId("shop-rent-out-blocked")).toHaveTextContent(REPORTED_LINE);
+    expect(screen.queryByTestId("shop-rent-out-confirm")).toBeNull();
+    expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
+  });
+
   it("should sign and publish the listing reviewed, once, with nothing sent to the network", async () => {
     manage();
     await fill();

@@ -7,7 +7,7 @@ import { latestOffChainMarketplace, MARKETPLACE_ABI } from "@shop/market/lib/con
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 
-import { createManaListing, createUsdPeggedListing, signedBySigner, type Trade } from "../../market/lib/trades";
+import { createManaListing, createUsdPeggedListing, signedBySigner, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import type { SellerOrder } from "../../market/purchase/ownListing";
 import { fakeChain, fakeWallet } from "../../market/testing";
 import { matchListing } from "./emailResale";
@@ -21,14 +21,16 @@ vi.mock("../../market/lib/trades", async (original) => {
 const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
 const WEARABLES = `0x${"c0".repeat(20)}`;
 
+type ReceivedLeg = Trade["received"][number];
+
 /** A listing at 5 MANA, or at 5 dollars, signed on `chainId`, and the row of the account's list that names it. */
-async function listing(chainId: ChainId, contractAddress: string, fingerprint?: `0x${string}`, inDollars = false, paid: Partial<Trade["received"][number]> = {}) {
+async function listing(chainId: ChainId, contractAddress: string, fingerprint?: `0x${string}`, inDollars = false, paid: (price: ReceivedLeg) => ReceivedLeg = (price) => price) {
   const wallet = fakeWallet({ chainId });
   const expiresAt = Date.UTC(2099, 0, 15);
   const asked = { review: reviewAttempt(), provider: wallet, nft: { contractAddress, tokenId: "7", chainId }, expiresAtMs: expiresAt, fingerprint };
   const made = await (inDollars ? createUsdPeggedListing({ ...asked, usdCents: 500 }) : createManaListing({ ...asked, priceWei: 5n * 10n ** 18n }));
   const marketplaceAddress = latestOffChainMarketplace(chainId).address;
-  const trade = { ...made, received: [{ ...made.received[0]!, ...paid }], id: "t-1", contract: marketplaceAddress } as Parameters<typeof matchListing>[0];
+  const trade = { ...made, received: [paid(made.received[0]!)], id: "t-1", contract: marketplaceAddress } as Parameters<typeof matchListing>[0];
   const order = { id: "o-1", tradeId: "t-1", marketplaceAddress, contractAddress, tokenId: "7", chainId, owner: wallet.address, price: (5n * 10n ** 18n).toString(), expiresAt } as SellerOrder;
   return matchListing(trade, order, { contractAddress, tokenId: "7", chainId }, wallet.address);
 }
@@ -63,10 +65,10 @@ describe("when matching a listing an email account signed", () => {
     expect((await listing(chainId, contract, undefined, true))?.reviewed).toMatchObject({ priceWei: 5n * 10n ** 18n, usdPegged: true });
   });
 
-  it.each<[string, Partial<Trade["received"][number]>]>([
-    ["a token", { assetType: 3 } as never],
-    ["an item", { assetType: 4 } as never],
-    ["another currency than the chain's MANA", { contractAddress: WEARABLES }],
+  it.each<[string, (price: ReceivedLeg) => ReceivedLeg]>([
+    ["a token", ({ beneficiary }) => ({ assetType: TRADE_ASSET.ERC721, contractAddress: WEARABLES, tokenId: "8", extra: "0x", beneficiary })],
+    ["an item", ({ beneficiary }) => ({ assetType: TRADE_ASSET.COLLECTION_ITEM, contractAddress: WEARABLES, itemId: "3", extra: "0x", beneficiary })],
+    ["another currency than the chain's MANA", (price) => ({ ...price, contractAddress: WEARABLES })],
   ])("should take none paid with %s, even when its signature would do", async (_, paid) => {
     // The same terms for MANA are taken, so what is refused is the payment.
     expect(await listing(CHAIN.POLYGON, WEARABLES)).not.toBeNull();

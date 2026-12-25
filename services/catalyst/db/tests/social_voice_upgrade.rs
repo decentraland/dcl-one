@@ -931,7 +931,8 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0142_voice_room_generations",
             "0143_auth_outcome_receipts",
             "0144_builder_approval_history",
-            "0145_imposter_bake_archives",
+            "0145_credits_revoke_idempotency",
+            "0146_imposter_bake_archives",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

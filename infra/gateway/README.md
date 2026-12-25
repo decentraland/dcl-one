@@ -47,10 +47,15 @@ peer, the contract-wallet budget counts nothing, and `/auth-api` skips its
 per-network cap and keeps only its global cap. The API also reads
 `x-original-path` only from a trusted peer, so behind an unlisted gateway every
 signed request on a path the gateway rewrote is refused with 401. The API logs
-one warning when an untrusted private peer forwards `X-Real-IP`, one when it
-forwards `x-original-path`, and `/auth-api` one the first time it sees an
-untrusted private or loopback peer. Missing or malformed X-Real-IP from a trusted peer
-fails closed. This API-side setting is separate from
+one warning when an untrusted private peer forwards `X-Real-IP` and one when it
+forwards `x-original-path`. Sign-ins, deployments, place reports and the
+transaction relay share two more, for a request whose address names no one
+client: one for an unlisted private or loopback peer, one for a trusted proxy
+that sends no public `X-Real-IP`. Each process logs each of them once, so one
+line can stand for all four. When a trusted peer's `X-Real-IP` is missing or
+malformed, a referral is refused with 400, sign-ins, deployments and `/contents`
+count against the peer, and place reports and the relay skip their per-client
+limit. This API-side setting is separate from
 `GATEWAY_TRUSTED_PROXY_CIDRS`, which controls the gateway's upstream CDN trust.
 Verify the deployed trust chain and client bucket separation before cutover:
 without it every client behind the gateway shares one `/contents` budget
@@ -65,8 +70,8 @@ The transaction relay's per-client burst limit (`RATE_LIMIT_MAX_REQUESTS` per
 `RATE_LIMIT_WINDOW_MS`, 30 a minute by default) applies the same rule: only a
 public peer or a trusted proxy's public `X-Real-IP` names a client. Behind an
 unlisted private gateway, without a peer address, or when the trusted proxy
-forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
-the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
+forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies.
+The shared warning above names `HTTP_TRUSTED_PROXY_CIDRS`; a request without a peer address logs none.
 
 The relay groups IPv6 addresses by /64. Five /64s under one /48 can
 each use 30 requests in the same minute. A shared cap of 120 would
