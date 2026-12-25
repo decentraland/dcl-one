@@ -438,7 +438,12 @@ describe("AcceptOfferDialog", () => {
   it("should say that nothing was sent when the wallet can't be read, with its marketplace's permission already in place", async () => {
     const { wallet, locked } = await review();
     const answer = wallet.request.bind(wallet);
-    wallet.request = (request) => (request.method === "eth_accounts" ? Promise.reject(new Error("The wallet didn't answer.")) : answer(request));
+    // Its last read, right before it would be asked to send the acceptance.
+    let networkRead = false;
+    wallet.request = (request) => {
+      networkRead ||= request.method === "eth_chainId";
+      return networkRead && request.method === "eth_accounts" ? Promise.reject(new Error("The wallet didn't answer.")) : answer(request);
+    };
     await accept();
     expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. We couldn't check this offer, so nothing was sent. Try again in a moment.");
     expect([posts, wallet.sent.length, locked()]).toEqual([0, 0, false]);
