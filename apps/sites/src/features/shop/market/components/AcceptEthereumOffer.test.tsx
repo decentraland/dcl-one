@@ -324,7 +324,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     const { confirm } = await atMovedFee();
     fireEvent.click(confirm);
     s.wallet = { wallet: "later" };
-    await waitFor(() => expect(did.confirmFee).toHaveBeenCalledExactlyOnceWith(pressed));
+    await waitFor(() => expect(did.confirmFee).toHaveBeenCalledExactlyOnceWith(pressed, undefined));
   });
 
   it("should not ask for a permission's new fee once the switch goes off", async () => {
@@ -478,6 +478,19 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.states = { acceptOffer: { kind: "ended", cause: "offer-ended" } };
     s.views.acceptOffer = view({ review: null, send: { kind: "unconfirmed" } });
     open(await offer());
+    expect(await screen.findByRole("dialog", { name: "Not confirmed yet" })).toBeInTheDocument();
+  });
+
+  it("should follow one sent from this page once its offer can't be accepted any more", async () => {
+    const bid = await offer();
+    const { unmount } = open(bid);
+    await screen.findByTestId("shop-accept-confirm");
+    unmount();
+    // Its trade is gone from the node, and the acceptance is on its way.
+    setShopClient(fakeShop([], { signer: SELLER }).client);
+    s.sent = [{ outcome: undefined }];
+    s.views.acceptOffer = view({ review: null, send: { kind: "unconfirmed" } });
+    open(bid);
     expect(await screen.findByRole("dialog", { name: "Not confirmed yet" })).toBeInTheDocument();
   });
 

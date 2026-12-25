@@ -368,6 +368,19 @@ describe("an account's token sold to an offer on Ethereum", () => {
       expect(await allow.confirm()).toBe(true);
       expect(mined).toHaveLength(1);
     });
+
+    it.each<[string, () => EthereumPurchase]>([["sell", permission], ["rent", renting]])("should pay for no permission to %s once what it is for stops holding while the report is read", async (_, purchase) => {
+      now.allowed = false;
+      reported = false;
+      let holds = true;
+      setShopClient({ market: { reportedToken: async () => ((holds = false), { ok: true, data: { reported } }) } } as unknown as ShopClient);
+      const allow = store({ ...purchase(), token: { contractAddress: LAND, tokenId: "7" } } as EthereumPurchase);
+      await allow.refresh();
+      expect(await allow.confirmWith(null, undefined, undefined, () => holds)).toBe(false);
+      expect(holds).toBe(false);
+      expect(mined).toEqual([]);
+      expect(allow.snapshot()).toMatchObject({ mustStayOpen: false, busy: false, send: { kind: "failed", reason: "rejected" } });
+    });
   });
 
   it("should allow the marketplace once, and then sell for the offer, each its own send", async () => {

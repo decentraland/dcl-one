@@ -214,6 +214,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
       setReviewing(false);
       view.refresh();
     },
+    stopped: reported,
   });
   const wait = () => {
     if (!view.mustStayOpen) onClose();

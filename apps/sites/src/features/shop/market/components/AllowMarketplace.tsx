@@ -30,7 +30,7 @@ const OLDER_RENTALS: Record<string, string> = {
 /** What a token's card and its words read of it. */
 type Token = Parameters<typeof tokenName>[0] & Parameters<typeof TokenAsset>[0]["token"] & { category: string };
 
-export function AllowMarketplace({ token, reviewed, title, blocked = null, beforeAllow, onAllowed, onClose, env }: {
+export function AllowMarketplace({ token, reviewed, title, blocked = null, beforeAllow, holds, onAllowed, onClose, env }: {
   token: Token;
   /** The same object while it is the same permission. */
   reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission } | { name: "allowRentals"; args: RentalsPermission }; /** What it is asked for. */ token: { contractAddress: string; tokenId: string }; item: { name: string; kind: string } } };
@@ -40,6 +40,8 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
   blocked?: ReactNode;
   /** Read as it is pressed, and as a moved fee is confirmed: whether it is still needed. Nothing is sent otherwise. */
   beforeAllow?: () => Promise<boolean>;
+  /** Asked again right before the wallet signs: whether what it is for can still be made, by the clock. */
+  holds?: () => boolean;
   onAllowed: () => void;
   onClose: () => void;
   env?: EthereumPurchaseEnv;
@@ -47,7 +49,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
   const { account } = useShopWallet();
   const rents = reviewed.purchase.action.name === "allowRentals";
   const [checking, setChecking] = useState(false);
-  const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: rents ? "allow-rentals" : "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking });
+  const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: rents ? "allow-rentals" : "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking, stopped: blocked !== null });
   const updated = useFeeUpdated({ ready: ready && !blocked, busy: view.busy && !blocked, buying });
   // Given on an earlier opening, it may have been taken back since: it is read again, and only what that finds counts.
   const earlier = useRef(done);
@@ -74,7 +76,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
     const needed = beforeAllow ? await beforeAllow() : true;
     if (!here.current) return;
     setChecking(false);
-    if (needed && !stopped.current) void (send === "confirmWith" ? view.confirmWith(wallet, reviewed, updated.onUpdated) : view.confirmFeeWith(wallet));
+    if (needed && !stopped.current) void (send === "confirmWith" ? view.confirmWith(wallet, reviewed, updated.onUpdated, holds) : view.confirmFeeWith(wallet, holds));
   }
   // Waiting for its new fee it sent nothing, so what stops it takes its place there too; not of ETH being bought.
   if (screen && !(blocked && !buying && view.send?.kind === "fee-moved")) return screen;
