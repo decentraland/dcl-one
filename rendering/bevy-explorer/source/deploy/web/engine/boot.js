@@ -195,13 +195,14 @@ publish()
 
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
+    // told only once, so kept even while another crash is on screen
+    if (source === 'gpu') lostDevice ??= errMessage(err)
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (shown || window.__engineExited) return
     shown = true
     if (latch) floodLatched = true
     let msg = errMessage(err)
     let ranOut = null
-    if (source === 'gpu') lostDevice ??= msg
     if (lostDevice || source === 'runtime') {
       if (gpuRefused || MEMORY_ERROR.test(lostDevice || msg)) ranOut = 'The graphics card ran out of memory.'
     } else {

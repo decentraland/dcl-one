@@ -559,6 +559,20 @@ describe('a death from memory', () => {
     expect(host.mock.lastCall).toHaveLength(2)
   })
 
+  it.each([
+    ['is not claimed for', 'the WebGPU device was lost', null],
+    ["is the graphics card's after", 'WebGPU device lost (unknown): out of memory', 'The graphics card ran out of memory.']
+  ])('%s a GPU device lost while another crash was on screen: %s', (_, line, ranOut) => {
+    const host = stopsAfter(() => console.error('panicked at webgpu.rs:2214:63:\nRangeError: createBuffer failed (out of memory)'))
+    console.error(`[gpu fatal] ${line}`)
+    page.__rearmCrashWatchdog?.()
+    ticksUntil(() => host.mock.calls.length > 1)
+    expect(host).toHaveBeenCalledTimes(2)
+    const [message, , cause] = host.mock.lastCall ?? []
+    expect(cause).toBe(ranOut ? 'memory' : undefined)
+    if (ranOut) expect(message).toContain(ranOut)
+  })
+
   it("is the graphics card's again when the player dismissed the lost device that said so", () => {
     const host = stopsAfter(() => console.error('[gpu fatal] WebGPU device lost (unknown): out of memory'))
     page.__rearmCrashWatchdog?.()
