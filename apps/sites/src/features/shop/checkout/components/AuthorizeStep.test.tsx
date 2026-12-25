@@ -673,10 +673,10 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
     );
   });
 
-  it.each<[string, Error, string]>([
+  it.each<[string, Error, string, string?]>([
     ["the wallet moved to another network", refusedBeforeWallet(new WrongNetworkError(CHAIN.POLYGON, CHAIN.ETHEREUM)), "Your wallet is on Polygon, but this runs on Ethereum. Switch networks in your wallet and try again."],
-    ["its purchase ended", new GrantCancelledError(), "The approval was cancelled, so nothing was sent."],
-  ])("says that the earlier approval was cleared when %s before the new one was sent", async (_what, error, text) => {
+    ["its purchase ended", new GrantCancelledError(), "The approval was cancelled, so nothing was sent.", "The new approval was cancelled, so it wasn't sent."],
+  ])("says that the earlier approval was cleared when %s before the new one was sent", async (_what, error, text, once = text) => {
     const { grant, next, fail } = walkedGrant();
     render(<AuthorizeStep auth={ethereum} requiredWei={CAP} direct={{ usdPegged: false, replaces: EARLIER }} grant={grant} onAuthorized={() => {}} onCancel={() => {}} />);
     await click();
@@ -685,7 +685,7 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
     await click();
     await next();
     await fail(error);
-    expect(screen.getByRole("alert").textContent).toBe(`${text} The earlier approval was already cleared, so this contract can't move your MANA now. Nothing was bought.`);
+    expect(screen.getByRole("alert").textContent).toBe(`${once} The earlier approval was already cleared, so this contract can't move your MANA now. Nothing was bought.`);
   });
 
   it("keeps a clearing whose outcome isn't known apart from one that mined", async () => {

@@ -162,9 +162,14 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
       // buyer's turn-down.
       const stopped = isWrongNetworkError(e)
         ? wrongNetworkText(e.current, e.required)
-        : wasRefusedBeforeWallet(e) || e instanceof GrantCancelledError
-          ? (e as Error).message
-          : null;
+        : e instanceof GrantCancelledError
+          ? // Once the earlier approval was cleared, something was sent: its clearing.
+            known.current.state === "cleared"
+            ? "The new approval was cancelled, so it wasn't sent."
+            : e.message
+          : wasRefusedBeforeWallet(e)
+            ? (e as Error).message
+            : null;
       setError(
         stopped !== null
           ? known.current.state === "cleared"
