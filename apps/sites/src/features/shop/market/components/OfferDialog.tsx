@@ -5,7 +5,7 @@
 // buyer sets, then the MANA approval, the signature and the publication, then "Offer sent!". The page that opens it
 // owns the item; this owns the offer's reads and its write.
 
-import { CLEARING_FIRST } from "@shop/market/lib/allowance";
+import { AllowanceClearedError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
@@ -28,11 +28,11 @@ import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { useManaRate } from "../../credits/hooks";
 import ManaGuidance from "../../wallet/ManaGuidance";
 import { parseTypedMana, readManaBalance, typedManaProblem } from "../lib/mana";
-import { declined } from "../lib/tx";
+import { declined, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
 import { dateAfterToday, dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
-import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
+import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "./kit";
 import { useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
@@ -160,6 +160,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   // web3 wallet's gas.
   const relayed = isPolygon(chainId);
   const provider = useShopProvider({ managed: relayed });
+  const inApp = useSignsInApp();
   const signs = !!provider && (session.kind === "web3" || (relayed && session.kind === "web2"));
   const block = useWalletBlock("Placing a bid", { managed: relayed });
   const existing = useQuery({
@@ -242,7 +243,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         phases.push(phase);
         setSendingNow((now) => ({ ...now, phase }));
       };
-      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, fingerprint, onPhase }).catch(async (e: unknown) => {
+      const trade = await placeBid({ provider: bound, review, account: account ?? undefined, target, priceWei: amount, expiresAtMs, terms: shown, fingerprint, onPhase }).catch(async (e: unknown) => {
         // The amounts on screen are read again before the buyer is told they changed.
         if (e instanceof OfferTermsChangedError) await qc.fetchQuery({ ...termsRead, staleTime: 0 }).catch(() => {});
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
@@ -250,6 +251,10 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         if (declined(e) && approves !== null && phases.includes("approving") && phases.at(-1) === "signing") {
           throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`, { cause: e });
         }
+        // The bid isn't signed for another account. An approval may have gone out before, so it isn't said that nothing was sent.
+        if (e instanceof WalletAccountChangedError) throw new Error(inApp ? "Your sign-in changed before the offer was sent, so it wasn't. Try again." : WALLET_ON_ANOTHER_ACCOUNT, { cause: e });
+        // Moved right after an earlier approval was cleared: both are said, since no offer is covered until MANA is approved again.
+        if (e instanceof AllowanceClearedError && e.cause instanceof WalletAccountChangedError) throw new Error(`${e.message} ${WALLET_ON_ANOTHER_ACCOUNT}`, { cause: e });
         throw e;
       });
       // The offer is out: the lists read again on their own, and a slow one doesn't hold the dialog.

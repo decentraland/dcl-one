@@ -128,6 +128,7 @@ mod rates;
 mod read_route;
 pub mod readers;
 pub mod rentals;
+pub mod reported_tokens;
 pub mod royalty_notices;
 pub mod sale_fold;
 pub(crate) mod sale_history;
@@ -1435,6 +1436,10 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/accounts", get(accounts::get_accounts))
         .route("/v1/owners", get(owners::get_owners))
         .route("/v1/owners/top", get(owners::get_top_owners))
+        .route(
+            reported_tokens::PATH,
+            get(reported_tokens::get_reported_token),
+        )
         .route("/v1/catalog", get(catalog::get_catalog_v1))
         .route("/v2/catalog", get(catalog::get_catalog_v2))
         .route("/v3/catalog/shop", get(shop::get_shop_catalog))

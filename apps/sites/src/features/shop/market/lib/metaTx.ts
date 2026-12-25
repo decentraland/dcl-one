@@ -150,6 +150,8 @@ export async function sendMetaTransaction(opts: {
   const expected = opts.account?.toLowerCase();
   if (expected && from !== expected) throw new WalletAccountChangedError();
   const nonce = opts.nonce ?? (await read(readNonce(opts.contract, from)));
+  // The nonce's wait: the wallet may have moved while it was read.
+  if (expected && (await read(walletAccount(opts.provider))) !== expected) throw new WalletAccountChangedError();
   const typed = metaTransactionTypedData(opts.contract, opts.kind, from, nonce, opts.functionData);
   checkCooldown();
   const signature = await signTypedData(opts.provider, from, typed, opts.review);

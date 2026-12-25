@@ -58,7 +58,7 @@ impl UpstreamForwarder {
             .send()
             .await
             .map_err(|e| match e {
-                SendError::Refused(m) => {
+                SendError::Refused(m) | SendError::Unresolved(m) => {
                     ApiError::RelayerUnavailable(format!("The upstream transactions server could not be reached: {m}"))
                 }
                 SendError::Http(ref h) if h.is_connect() => {

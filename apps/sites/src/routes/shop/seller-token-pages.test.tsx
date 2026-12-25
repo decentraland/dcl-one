@@ -91,6 +91,13 @@ const book = (row?: ReturnType<typeof nftRow>): FakeRoute => ({
   reply: () => ({ body: { data: row?.order ? [{ ...row.order, marketplaceAddress: MARKET }] : [], total: row?.order ? 1 : 0 } }),
 });
 
+/** From here on the wallet answers as another account, though the page still shows the one signed in. */
+const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>) => {
+  const answer = wallet.request.bind(wallet);
+  wallet.request = (request) => (request.method === "eth_accounts" || request.method === "eth_requestAccounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+};
+const ANOTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
+
 describe("List a token for sale: a resale, MANA only", () => {
   const page = (tokenId: string) => `/shop/token/${BOOK.collection}/${tokenId}/sell`;
   // The token's page is under the dialog, with alerts and retries of its own.
@@ -1049,6 +1056,36 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect([wallet.signed.length, posted.length]).toEqual([0, 0]);
   });
 
+  it.each<[string, string]>([
+    ["a new listing", "105313"],
+    ["a change of price", "105312"],
+  ])("should say that the wallet is on another account, and list nothing, for %s", async (_what, tokenId) => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    mountShop({ path: page(tokenId), who: "web3", wallet, routes: tokenId === "105312" ? await repriced(wallet, [publish(posted)]) : [book(), boots(wallet), publish(posted)] });
+    await price("5");
+    wallet.signed.length = 0;
+    answersAsAnother(wallet);
+    await sell("5");
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${ANOTHER_ACCOUNT} Nothing was listed.`);
+    expect(dialog().getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
+  });
+
+  it("should sign no new price for another account once the earlier listing was removed", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+    await price("5");
+    wallet.signed.length = 0;
+    const answer = wallet.request.bind(wallet);
+    // The wallet moves once the relay has the cancellation.
+    wallet.request = (request) => (relayed.length > 0 && (request.method === "eth_accounts" || request.method === "eth_requestAccounts") ? Promise.resolve([BOOK.reseller]) : answer(request));
+    await sell("5");
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${ANOTHER_ACCOUNT} The earlier listing was removed.`);
+    expect([relayedCalls(), signatures(wallet), wallet.sent.length, posted.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0, 0]);
+  });
+
   it("a wallet that declines lists nothing, and can be asked again", async () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];
@@ -1187,6 +1224,18 @@ describe("Remove from sale", () => {
   // The token's page is under the dialog, with alerts and retries of its own.
   const dialog = () => within(screen.getByTestId("shop-remove"));
   const remove = async () => fireEvent.click(within(await screen.findByTestId("shop-remove-confirm")).getByRole("button", { name: "Remove listing" }));
+
+  it("should say that the wallet is on another account, and not that its owner said no", async () => {
+    const wallet = fakeWallet();
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: await listing(wallet) });
+    await screen.findByTestId("shop-remove-confirm");
+    wallet.signed.length = 0;
+    answersAsAnother(wallet);
+    await remove();
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${ANOTHER_ACCOUNT} Neon Jacket is still for sale.`);
+    expect(dialog().getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([0, 0, 0]);
+  });
 
   it.each(["503", "incomplete", "unknown market", "second read"])("can still remove the original signed listing when the book fails (%s)", async (which) => {
     const wallet = fakeWallet();

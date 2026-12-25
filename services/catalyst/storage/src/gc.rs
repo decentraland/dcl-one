@@ -1317,6 +1317,10 @@ pub const UNLINK_BATCH: usize = 200;
 /// lock about 2 s. Each hold re-checks at most twice what the one before settled.
 pub const UNLINK_HOLD: Duration = Duration::from_millis(250);
 
+/// The pause an expired-upload cleanup takes before a batch's next hold. Another taker of the
+/// exclusive side tries at least every [`EXCLUSIVE_RETRY_MAX`], so it finds the lock free once.
+pub const HOLD_GAP: Duration = Duration::from_millis(75);
+
 /// Whether the stored file `id` was last written at least `min_age` before
 /// `now`; `None` when it is not stored.
 async fn aged(

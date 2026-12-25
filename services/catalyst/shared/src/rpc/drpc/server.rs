@@ -1,5 +1,5 @@
 use super::{
-    messages_handlers::ServerMessagesHandler,
+    messages_handlers::{MAX_CALLS, ServerMessagesHandler},
     rpc_protocol::{
         CreatePort, CreatePortResponse, DestroyPort, ModuleProcedure, RemoteError,
         RemoteErrorResponse, Request, RequestModule, RequestModuleResponse, RpcMessageTypes,
@@ -10,10 +10,30 @@ use super::{
     service_module_definition::{ProcedureContext, ProcedureDefinition, ServiceModuleDefinition},
     transport::{Transport, TransportError, TransportMessage},
 };
+use dcl_metrics::{CounterFamily, Descriptor, Unit};
 use prost::{Message, alloc::vec::Vec};
-use std::{collections::HashMap, sync::Arc};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
+use tokio::sync::{
+    OwnedSemaphorePermit, Semaphore,
+    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+};
 use tracing::{debug, error};
+
+/// Ports one connection holds at once; a client uses one.
+const MAX_PORTS: usize = 8;
+/// Frames of one connection waiting for the server loop. Past them its transport is not read.
+const MAX_WAITING_FRAMES: usize = 32;
+
+const LIMIT_REFUSALS: CounterFamily<1> = CounterFamily::new(
+    "social_rpc_limit_refusals_total",
+    "Social RPC requests refused because their connection or account was at a limit, by limit.",
+    Some(Unit::Count),
+    &["limit"],
+);
+pub const FAMILIES: &[Descriptor] = &[LIMIT_REFUSALS.descriptor];
 
 /// Handler that runs each time that a port is created
 type PortHandlerFn<Context> = dyn Fn(&mut RpcServerPort<Context>) + Send + Sync + 'static;
@@ -43,6 +63,9 @@ pub enum ServerError {
     ProcedureNotFound(u32),
     /// A [`Transport::send`] failed; the send is worth retrying.
     UnexpectedErrorOnTransport,
+    /// The connection (for calls, the account) has as many of these as it may. The name goes
+    /// to the client and is the metric's label.
+    ConnectionLimit(&'static str),
 }
 
 impl RemoteErrorResponse for ServerError {
@@ -53,6 +76,7 @@ impl RemoteErrorResponse for ServerError {
             Self::ModuleNotFound(_) => 3,
             Self::ProcedureNotFound(_) => 4,
             Self::UnexpectedErrorOnTransport => 5,
+            Self::ConnectionLimit(_) => 6,
             Self::LoadModuleError => 0,
         }
     }
@@ -64,7 +88,8 @@ impl RemoteErrorResponse for ServerError {
             Self::LoadModuleError => "Error on loading a module".to_string(),
             Self::ModuleNotFound(module_name) => format!("Module wasn't found on the server, check the name: {module_name}"),
             Self::ProcedureNotFound(id) => format!("Procedure's ID: {id} wasn't found on the server"),
-            Self::UnexpectedErrorOnTransport => "Error on the transport while sending the original procedure response".to_string()
+            Self::UnexpectedErrorOnTransport => "Error on the transport while sending the original procedure response".to_string(),
+            Self::ConnectionLimit(what) => format!("Too many {what} at once"),
         }
     }
 }
@@ -91,7 +116,11 @@ enum ServerEvents<T: Transport + ?Sized> {
 }
 
 enum TransportNotification<T: Transport + ?Sized> {
-    NewMessage(TransportEvent<(Arc<T>, TransportID), TransportMessage>),
+    /// The permit is the frame's place among its connection's [`MAX_WAITING_FRAMES`].
+    NewMessage(
+        TransportEvent<(Arc<T>, TransportID), TransportMessage>,
+        OwnedSemaphorePermit,
+    ),
     MustAttachTransport(Arc<T>),
     CloseTransport(TransportID),
 }
@@ -138,6 +167,8 @@ pub struct RpcServer<Context, T: Transport + ?Sized> {
     on_transport_connected_handler: Option<Box<OnTransportConnected<T>>>,
     /// Each transport's own ports: a client addresses only the ones it created.
     ports: HashMap<TransportID, HashMap<PortID, RpcServerPort<Context>>>,
+    /// The places for each account's unary calls, held by its connections and running calls.
+    account_calls: HashMap<String, Weak<Semaphore>>,
     context: Arc<Context>,
     server_events_sender: ServerEventsSender<T>,
     /// An `Option` so it can be taken and moved into the background task.
@@ -154,6 +185,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             on_transport_connected_handler: None,
             on_transport_closes_handler: None,
             ports: HashMap::new(),
+            account_calls: HashMap::new(),
             context: Arc::new(ctx),
             next_transport_id: 1,
             next_port_id: 1,
@@ -202,8 +234,26 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         if let Some(handler) = &self.on_transport_connected_handler {
             handler(transport.clone(), id);
         }
-        self.transports
-            .insert(id, (transport, Arc::new(ServerMessagesHandler::new())));
+        let messages = match transport.account() {
+            Some(account) => ServerMessagesHandler::with_calls(self.calls_of(account)),
+            None => ServerMessagesHandler::new(),
+        };
+        self.transports.insert(id, (transport, Arc::new(messages)));
+    }
+
+    fn calls_of(&mut self, account: &str) -> Arc<Semaphore> {
+        if let Some(calls) = self.account_calls.get(account).and_then(Weak::upgrade) {
+            return calls;
+        }
+        // Accounts that left are dropped once they outnumber the connections.
+        if self.account_calls.len() > 2 * self.transports.len() {
+            self.account_calls
+                .retain(|_, calls| calls.strong_count() > 0);
+        }
+        let calls = Arc::new(Semaphore::new(MAX_CALLS));
+        self.account_calls
+            .insert(account.to_string(), Arc::downgrade(&calls));
+        calls
     }
 
     /// The server loop never awaits a send: one client whose socket stops admitting bytes
@@ -229,55 +279,60 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         loop {
             match transports_notification_receiver.recv().await {
                 Some(notification) => match notification {
-                    TransportNotification::NewMessage(((transport, transport_id), event)) => {
-                        match parse_header(&event) {
-                            Some((message_type, message_number)) => {
-                                match self.handle_message(
-                                    transport_id,
-                                    event,
-                                    message_type,
-                                    message_number,
-                                ) {
-                                    Ok(_) => debug!("> RpcServer > Transport message handled!"),
-                                    Err(server_error) => match server_error {
-                                        ServerResultError::External(server_external_error) => {
+                    TransportNotification::NewMessage(
+                        ((transport, transport_id), event),
+                        _place,
+                    ) => match parse_header(&event) {
+                        Some((message_type, message_number)) => {
+                            match self.handle_message(
+                                transport_id,
+                                event,
+                                message_type,
+                                message_number,
+                            ) {
+                                Ok(_) => debug!("> RpcServer > Transport message handled!"),
+                                Err(server_error) => match server_error {
+                                    ServerResultError::External(server_external_error) => {
+                                        if let ServerError::ConnectionLimit(limit) =
+                                            server_external_error
+                                        {
+                                            LIMIT_REFUSALS.handle([limit]).increment(1);
+                                            debug!(transport_id, limit, "RPC request refused");
+                                        } else {
                                             error!(
                                                 "> RpcServer > Server External Error {server_external_error:?}"
                                             );
-                                            crate::task::spawn(async move {
-                                                let mut remote_error: RemoteError =
-                                                    server_external_error.into();
-                                                fill_remote_error(
-                                                    &mut remote_error,
-                                                    message_number,
-                                                );
-                                                if transport
-                                                    .send(remote_error.encode_to_vec())
-                                                    .await
-                                                    .is_err()
-                                                {
-                                                    error!(
-                                                        "> RpcServer > Error on sending the a RemoteError to the client {remote_error:?}"
-                                                    )
-                                                }
-                                            });
                                         }
-                                        ServerResultError::Internal(server_internal_error) => {
-                                            error!(
-                                                "> RpcServer > Server Internal Error: {server_internal_error:?}"
-                                            )
-                                        }
-                                    },
-                                }
-                            }
-                            None => {
-                                error!(
-                                    "> RpcServer > A Invalid Header was sent by the client, message ignored"
-                                );
-                                continue;
+                                        crate::task::spawn(async move {
+                                            let mut remote_error: RemoteError =
+                                                server_external_error.into();
+                                            fill_remote_error(&mut remote_error, message_number);
+                                            if transport
+                                                .send(remote_error.encode_to_vec())
+                                                .await
+                                                .is_err()
+                                            {
+                                                error!(
+                                                    "> RpcServer > Error on sending the a RemoteError to the client {remote_error:?}"
+                                                )
+                                            }
+                                        });
+                                    }
+                                    ServerResultError::Internal(server_internal_error) => {
+                                        error!(
+                                            "> RpcServer > Server Internal Error: {server_internal_error:?}"
+                                        )
+                                    }
+                                },
                             }
                         }
-                    }
+                        None => {
+                            error!(
+                                "> RpcServer > A Invalid Header was sent by the client, message ignored"
+                            );
+                            continue;
+                        }
+                    },
                     TransportNotification::MustAttachTransport(transport) => {
                         self.new_transport_attached(transport);
                     }
@@ -320,14 +375,19 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                     ServerEvents::New(id, transport) => {
                         let tx_cloned = transports_notifier.clone();
                         crate::task::spawn(async move {
+                            let places = Arc::new(Semaphore::new(MAX_WAITING_FRAMES));
                             loop {
+                                // The loop never waits, so a place always comes free.
+                                let Ok(place) = places.clone().acquire_owned().await else {
+                                    break;
+                                };
                                 match transport.receive().await {
                                     Ok(event) => {
                                         if tx_cloned
-                                            .send(TransportNotification::NewMessage((
-                                                (transport.clone(), id),
-                                                event,
-                                            )))
+                                            .send(TransportNotification::NewMessage(
+                                                ((transport.clone(), id), event),
+                                                place,
+                                            ))
                                             .is_err()
                                         {
                                             error!(
@@ -421,7 +481,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             transport,
                             message_number,
                             procedure_handler(request.payload, procedure_ctx),
-                        );
+                        )?;
                     }
                     ProcedureDefinition::ServerStreams(procedure_handler) => messages
                         .process_server_streams_request(
@@ -429,7 +489,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             message_number,
                             request.port_id,
                             procedure_handler(request.payload, procedure_ctx),
-                        ),
+                        )?,
                     ProcedureDefinition::ClientStreams(procedure_handler) => messages
                         .process_client_streams_request(
                             transport,
@@ -437,7 +497,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             request.port_id,
                             request.client_stream,
                             move |input| procedure_handler(input, procedure_ctx),
-                        ),
+                        )?,
                     ProcedureDefinition::BiStreams(procedure_handler) => messages
                         .process_bidir_streams_request(
                             transport,
@@ -445,7 +505,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             request.port_id,
                             request.client_stream,
                             move |input| procedure_handler(input, procedure_ctx),
-                        ),
+                        )?,
                 }
 
                 Ok(())
@@ -513,6 +573,12 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         let port_id = self.next_port_id;
         let create_port = CreatePort::decode(payload.as_slice())
             .map_err(|_| ServerResultError::External(ServerError::ProtocolError))?;
+        let ports = self.ports.entry(transport_id).or_default();
+        if ports.len() >= MAX_PORTS {
+            return Err(ServerResultError::External(ServerError::ConnectionLimit(
+                "ports",
+            )));
+        }
         let port_name = create_port.port_name;
         let mut port = RpcServerPort::new(port_name.clone());
 
@@ -530,10 +596,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         // The client needs the port id before it can address the port, so replying after
         // registering it keeps the order the protocol needs.
         self.next_port_id += 1;
-        self.ports
-            .entry(transport_id)
-            .or_default()
-            .insert(port_id, port);
+        ports.insert(port_id, port);
         spawn_reply(transport, response.encode_to_vec());
 
         Ok(())
@@ -542,6 +605,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
     fn handle_destroy_port(
         &mut self,
         transport_id: TransportID,
+        messages: &ServerMessagesHandler,
         payload: Vec<u8>,
     ) -> ServerResult<()> {
         let destroy_port = DestroyPort::decode(payload.as_slice())
@@ -550,6 +614,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         if let Some(ports) = self.ports.get_mut(&transport_id) {
             ports.remove(&destroy_port.port_id);
         }
+        messages.end_port_streams(destroy_port.port_id);
         Ok(())
     }
 
@@ -577,7 +642,9 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             RpcMessageTypes::CreatePort => {
                 self.handle_create_port(transport, transport_id, message_number, payload)?
             }
-            RpcMessageTypes::DestroyPort => self.handle_destroy_port(transport_id, payload)?,
+            RpcMessageTypes::DestroyPort => {
+                self.handle_destroy_port(transport_id, &messages, payload)?
+            }
             RpcMessageTypes::StreamAck => messages
                 .streams_handler
                 .message_acknowledged_by_peer(message_number, payload),

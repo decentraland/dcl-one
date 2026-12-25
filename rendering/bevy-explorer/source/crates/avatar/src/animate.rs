@@ -24,7 +24,7 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
-        mesh::{skinning::SkinnedMesh, MeshTag},
+        mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, MeshTag},
         view::{DynamicSkinnedMeshBounds, RenderLayers},
     },
     scene::InstanceId,
@@ -48,7 +48,7 @@ use common::{
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
         EMOTE_TRANSITION_SECONDS, PRIMARY_AVATAR_LIGHT_LAYER, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
-    util::TryPushChildrenEx,
+    util::{drop_orphaned_morph_weights, TryPushChildrenEx},
 };
 #[cfg(feature = "explorer")]
 use comms::{broadcast, profile::CurrentUserProfile, BroadcastTarget, Transport};
@@ -1647,6 +1647,7 @@ struct PlayParams<'w, 's> {
             &'static Mesh3d,
             Option<&'static MeshMaterial3d<StandardMaterial>>,
             Has<SkinnedMesh>,
+            Has<MeshMorphWeights>,
         ),
     >,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -1873,7 +1874,7 @@ fn ensure_prop(
             .scene_spawner
             .iter_instance_entities(instance)
             .filter_map(|ent| params.prop_meshes.get(ent).ok())
-            .all(|(_, material, _)| {
+            .all(|(_, material, ..)| {
                 material.is_none_or(|material| params.std_materials.contains(material))
             });
         if !materials_loaded {
@@ -1946,7 +1947,10 @@ fn show_prop(
     // prop would break the batch
     for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
         // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-        if let Ok((mesh, material, skinned)) = params.prop_meshes.get(spawned_ent) {
+        if let Ok((mesh, material, skinned, has_weights)) = params.prop_meshes.get(spawned_ent) {
+            if has_weights {
+                drop_orphaned_morph_weights(commands, spawned_ent, params.meshes.get(mesh));
+            }
             let mesh_id = mesh.id();
             upload_cpu_mesh(&mut params.meshes, &mut params.images, mesh_id);
             let base = material.and_then(|material| params.std_materials.get(material));
@@ -4357,6 +4361,37 @@ mod prop_tests {
 
         let flame = named(&mut app, "Glider");
         assert!(app.world().get::<NotShadowCaster>(flame).is_some());
+    }
+
+    #[test]
+    fn an_emote_prop_keeps_morph_weights_only_with_targets() {
+        use bevy::render::mesh::{inherit_weights, morph::MorphWeights};
+
+        let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
+        crate::tests::add_morph_weights(&mut app, "Trim");
+        app.add_systems(PostUpdate, inherit_weights);
+        app.update();
+        app.update();
+
+        let glider = named(&mut app, "Glider");
+        let trim = named(&mut app, "Trim");
+        prop_material(&app, glider);
+        prop_material(&app, trim);
+        let check = |app: &App, weight| {
+            assert!(app.world().get::<MeshMorphWeights>(glider).is_none());
+            assert_eq!(
+                app.world().get::<MeshMorphWeights>(trim).unwrap().weights(),
+                &[weight]
+            );
+        };
+        check(&app, 0.5);
+
+        let parent = app.world().get::<ChildOf>(trim).unwrap().parent();
+        app.world_mut()
+            .entity_mut(parent)
+            .insert(MorphWeights::new(vec![1.0], None).unwrap());
+        app.update();
+        check(&app, 1.0);
     }
 
     #[test]

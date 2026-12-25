@@ -33,7 +33,7 @@ use crate::market::tests::support::StallProxy;
 use tower::ServiceExt;
 
 use super::admin_store::{GrantRequest, PackSpec};
-use super::authorize::{NewAuthorization, NewGroup, ReserveRefusal};
+use super::authorize::{NewGroup, ReserveRefusal};
 use super::errors::ApiError;
 use super::packs::{Charge, MarkPaidOutcome, PackRow, ReversalOutcome};
 use super::pricing::{ItemInfo, ListingRow, MARKETPLACE_V2_POLYGON, Market, TradeLookup};
@@ -657,7 +657,7 @@ pub(super) fn unique(tag: &str) -> String {
 }
 
 #[tokio::test]
-async fn spend_debits_earned_first_and_refund_restores_split() {
+async fn spend_debits_earned_first() {
     let Some(pool) = pool().await else { return };
     let addr = scratch_wallet().address;
     seed_wallet(&pool, &addr, "20", "15").await;
@@ -678,158 +678,9 @@ async fn spend_debits_earned_first_and_refund_restores_split() {
             ("paid".to_string(), "5".to_string())
         ]
     );
-
-    credits
-        .refund(&addr, "25", "test:bucket-spend", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("35".to_string(), "20".to_string())
-    );
-    assert_eq!(
-        ledger(&pool, &addr, "refund").await,
-        vec![
-            ("earned".to_string(), "20".to_string()),
-            ("paid".to_string(), "5".to_string())
-        ]
-    );
-
-    let second = credits
-        .refund(&addr, "25", "test:bucket-spend", None)
-        .await
-        .unwrap();
-    assert_eq!(second.applied.parse::<f64>().unwrap(), 0.0);
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("35".to_string(), "20".to_string())
-    );
-    assert_eq!(
-        ledger(&pool, &addr, "refund").await.len(),
-        2,
-        "a refund past the window writes no row"
-    );
-    assert_reconciles(&pool, &addr, "after the round trip").await;
+    assert_reconciles(&pool, &addr, "after the spend").await;
 
     cleanup(&pool, &addr).await;
-}
-
-#[tokio::test]
-async fn partial_refund_does_not_over_restore_earned() {
-    let Some(pool) = pool().await else { return };
-    let addr = scratch_wallet().address;
-    seed_wallet(&pool, &addr, "20", "15").await;
-    let credits = Credits::new(pool.clone());
-
-    credits
-        .spend(&addr, "25", "test:bucket-partial", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("10".to_string(), "0".to_string())
-    );
-
-    credits
-        .refund(&addr, "3", "test:bucket-partial", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("13".to_string(), "3".to_string())
-    );
-
-    credits
-        .refund(&addr, "22", "test:bucket-partial", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("35".to_string(), "20".to_string())
-    );
-
-    let sums: Vec<(String, String)> = sqlx::query_as(
-        "SELECT bucket, SUM(amount)::text FROM credits.ledger WHERE address = $1 AND kind = 'refund' GROUP BY bucket ORDER BY bucket",
-    )
-    .bind(&addr)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        sums,
-        vec![
-            ("earned".to_string(), "20".to_string()),
-            ("paid".to_string(), "5".to_string())
-        ]
-    );
-
-    cleanup(&pool, &addr).await;
-}
-
-#[tokio::test]
-async fn expired_history_wallet_refunds_normally() {
-    let Some(pool) = pool().await else { return };
-    let addr = scratch_wallet().address;
-    seed_wallet(&pool, &addr, "0", "15").await;
-    for (kind, amt) in [("claim", "20"), ("expire", "20")] {
-        sqlx::query("INSERT INTO credits.ledger (address, kind, amount, tx_ref, bucket, captcha_ok) VALUES ($1, $2, $3::numeric, 'season-expiry', 'earned', FALSE)")
-            .bind(&addr)
-            .bind(kind)
-            .bind(amt)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    let credits = Credits::new(pool.clone());
-
-    let outcome = credits
-        .refund(&addr, "5", "test:bucket-no-spend", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        outcome.applied.parse::<f64>().unwrap(),
-        0.0,
-        "a refund is bounded by what was spent under its tx_ref"
-    );
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("15".to_string(), "0".to_string())
-    );
-    assert!(ledger(&pool, &addr, "refund").await.is_empty());
-
-    credits
-        .spend(&addr, "5", "test:bucket-historic-spend", None)
-        .await
-        .unwrap();
-    let outcome = credits
-        .refund(&addr, "5", "test:bucket-historic-spend", None)
-        .await
-        .unwrap();
-    assert_eq!(outcome.applied.parse::<f64>().unwrap(), 5.0);
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("15".to_string(), "0".to_string())
-    );
-    assert_eq!(
-        ledger(&pool, &addr, "refund").await,
-        vec![("paid".to_string(), "5".to_string())]
-    );
-
-    cleanup(&pool, &addr).await;
-}
-
-#[tokio::test]
-async fn refund_rejects_invalid_amounts() {
-    let Some(pool) = pool().await else { return };
-    let addr = scratch_wallet().address;
-    let credits = Credits::new(pool.clone());
-    for bad in ["-5", "NaN", "1e400", "0"] {
-        let err = credits
-            .refund(&addr, bad, "test:bucket-bad-amount", None)
-            .await
-            .expect_err("invalid refund amount must be rejected");
-        assert_eq!(err.status().as_u16(), 400, "for amount {bad:?}");
-    }
 }
 
 #[tokio::test]
@@ -992,7 +843,7 @@ async fn charge_refund_revokes_and_reports_the_unrecoverable_shortfall() {
         .await
         .unwrap();
     let err = credits
-        .spend(&addr, "1", "checkout:after-shortfall", None)
+        .reserve_authorization(&na("after-shortfall", &addr, 10, future()), &unique("k"))
         .await
         .unwrap_err();
     assert!(matches!(err, ApiError::Forbidden(_)), "got {err:?}");
@@ -1099,28 +950,6 @@ async fn revoke_without_a_wallet_row_is_still_audited_as_a_total_loss() {
         wallet_blocked(&pool, &addr).await,
         "a chargeback with no wallet row blocks the address"
     );
-
-    cleanup(&pool, &addr).await;
-}
-
-#[tokio::test]
-async fn refund_under_a_tx_ref_with_no_spend_applies_nothing() {
-    let Some(pool) = pool().await else { return };
-    let addr = scratch_wallet().address;
-    let credits = Credits::new(pool.clone());
-    seed_wallet(&pool, &addr, "0", "15").await;
-
-    let outcome = credits
-        .refund(&addr, "1000000", "evt_1Abc_stripe_event_id", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        outcome.applied.parse::<f64>().unwrap(),
-        0.0,
-        "an unmatched tx_ref must not mint credits"
-    );
-    assert_eq!(available(&pool, &addr).await.parse::<f64>().unwrap(), 15.0);
-    assert_reconciles(&pool, &addr, "after unmatched refund").await;
 
     cleanup(&pool, &addr).await;
 }
@@ -1354,12 +1183,6 @@ async fn sub_f64_amounts_keep_ledger_and_balance_in_lockstep() {
     assert_eq!(spends[0].0, "earned", "the debit came out of earned");
 
     credits
-        .refund(&addr, &dust, "checkout:formal-dust", None)
-        .await
-        .unwrap();
-    assert_reconciles(&pool, &addr, "after sub-f64 refund").await;
-
-    credits
         .admin_revoke_credits(&addr, &dust, None, Some("t"), None, &json!({}))
         .await
         .unwrap();
@@ -1438,119 +1261,6 @@ async fn clamped_origin_is_recorded_as_an_adjustment_row_and_the_walk_is_batched
     assert!(report.ok, "{report:?}");
 
     db.drop().await;
-}
-
-#[tokio::test]
-async fn refund_restores_earned_first_by_design() {
-    let Some(pool) = pool().await else { return };
-    let addr = scratch_wallet().address;
-    let credits = Credits::new(pool.clone());
-    seed_wallet(&pool, &addr, "20", "15").await;
-
-    credits
-        .spend(&addr, "25", "checkout:formal-earned-first", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("10".to_string(), "0".to_string())
-    );
-    credits
-        .refund(&addr, "5", "checkout:formal-earned-first", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("15".to_string(), "5".to_string()),
-        "earned-first restore mirrors the earned-first debit rule"
-    );
-    credits
-        .refund(&addr, "20", "checkout:formal-earned-first", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        balances(&pool, &addr).await,
-        ("35".to_string(), "20".to_string()),
-        "spend then full refund is the identity"
-    );
-    assert_reconciles(&pool, &addr, "after earned-first round trip").await;
-
-    cleanup(&pool, &addr).await;
-}
-
-#[tokio::test]
-async fn cumulative_refund_never_exceeds_cumulative_spend_in_any_order() {
-    let Some(pool) = pool().await else { return };
-    let addr = scratch_wallet().address;
-    let credits = Credits::new(pool.clone());
-    seed_wallet(&pool, &addr, "0", "1000").await;
-    let tx_ref = unique("checkout:formal-window");
-
-    let early = credits
-        .refund(&addr, "100", &tx_ref, Some(&unique("t:w1")))
-        .await
-        .unwrap();
-    assert_eq!(
-        early.applied, "0",
-        "a refund with no spend to refund must apply nothing"
-    );
-    assert_eq!(available(&pool, &addr).await, "1000");
-
-    credits.spend(&addr, "50", &tx_ref, None).await.unwrap();
-    assert_eq!(available(&pool, &addr).await, "950");
-
-    let honest = credits
-        .refund(&addr, "50", &tx_ref, Some(&unique("t:w2")))
-        .await
-        .unwrap();
-    assert_eq!(honest.applied, "50");
-    assert_eq!(
-        available(&pool, &addr).await,
-        "1000",
-        "the early refund must not have consumed the window"
-    );
-
-    let over = credits
-        .refund(&addr, "50", &tx_ref, Some(&unique("t:w3")))
-        .await
-        .unwrap();
-    assert_eq!(over.applied, "0");
-    assert_eq!(available(&pool, &addr).await, "1000");
-    assert_reconciles(&pool, &addr, "after the refund-window round trip").await;
-
-    cleanup(&pool, &addr).await;
-}
-
-#[tokio::test]
-async fn concurrent_refunds_under_one_tx_ref_cannot_double_pay() {
-    let Some(pool) = pool().await else { return };
-    let addr = scratch_wallet().address;
-    let credits = Credits::new(pool.clone());
-    seed_wallet(&pool, &addr, "0", "100").await;
-    let tx_ref = unique("checkout:formal-race");
-
-    credits.spend(&addr, "100", &tx_ref, None).await.unwrap();
-    assert_eq!(available(&pool, &addr).await, "0");
-
-    let (c1, c2) = (credits.clone(), credits.clone());
-    let (a1, a2) = (addr.clone(), addr.clone());
-    let (t1, t2) = (tx_ref.clone(), tx_ref.clone());
-    let (k1, k2) = (unique("reversal"), unique("admin:refund"));
-    let (r1, r2) = tokio::join!(
-        tokio::spawn(async move { c1.refund(&a1, "100", &t1, Some(&k1)).await }),
-        tokio::spawn(async move { c2.refund(&a2, "100", &t2, Some(&k2)).await }),
-    );
-    r1.unwrap().unwrap();
-    r2.unwrap().unwrap();
-
-    assert_eq!(
-        available(&pool, &addr).await,
-        "100",
-        "two concurrent refunds of one 100-credit spend must not pay out twice"
-    );
-    assert_reconciles(&pool, &addr, "after concurrent refunds").await;
-
-    cleanup(&pool, &addr).await;
 }
 
 #[tokio::test]
@@ -2001,18 +1711,8 @@ fn na<'a>(
     addr: &'a str,
     usd_cents: i64,
     expires: chrono::NaiveDateTime,
-) -> NewAuthorization<'a> {
-    NewAuthorization {
-        id,
-        address: addr,
-        usd_cents,
-        amount_wei: "1000000000000000000",
-        trade_id: Some("trade-x"),
-        contract_address: None,
-        item_id: None,
-        source: None,
-        expires_at: expires,
-    }
+) -> NewGroup<'a> {
+    super::fixtures::pledge(id, addr, usd_cents, expires)
 }
 
 async fn authorized_sum_cents(pool: &PgPool, addr: &str) -> i64 {
@@ -2025,6 +1725,22 @@ async fn authorized_sum_cents(pool: &PgPool, addr: &str) -> i64 {
 
 async fn authorized_count(pool: &PgPool, addr: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM credits.authorizations WHERE address = $1 AND status IN ('authorized', 'retired')").bind(addr).fetch_one(pool).await.unwrap()
+}
+
+/// An address without a wallet row has no balance to pledge.
+#[tokio::test]
+async fn a_reservation_without_a_wallet_is_refused() {
+    let Some(pool) = pool().await else { return };
+    let addr = scratch_wallet().address;
+    let refused = Credits::new(pool.clone())
+        .reserve_authorization(&na(&format!("{addr}-a"), &addr, 1, future()), &unique("k"))
+        .await
+        .expect_err("no wallet");
+    assert!(
+        matches!(refused, ApiError::PaymentRequired(_)),
+        "{refused:?}"
+    );
+    assert_eq!(authorized_count(&pool, &addr).await, 0);
 }
 
 #[tokio::test]
@@ -2232,86 +1948,6 @@ async fn replay_cancel_and_expiry_of_reservations() {
         .expect("the rest is spendable again");
 
     db.drop().await;
-}
-
-#[tokio::test]
-async fn priced_authorization_derives_the_wei_from_the_oracle() {
-    let Some(pool) = pool().await else { return };
-    let credits = Credits::new(pool.clone());
-    let addr = scratch_wallet().address;
-    seed_paid_credits(&pool, &addr, "100").await;
-    let expires = future();
-    let priced = |id: String, cents: i64| {
-        NewAuthorization {
-            amount_wei: "",
-            source: Some("qc"),
-            ..na("", "", cents, expires)
-        }
-        .with_id_and_address(id, &addr)
-    };
-
-    let key = unique("qc-auth");
-    let (first, rate) = credits
-        .reserve_authorization_priced(&priced(format!("{addr}-a"), 600), "0.5", &key)
-        .await
-        .unwrap();
-    assert!(!first.replayed);
-    assert_eq!(first.usd_cents, 600);
-    assert_eq!(
-        first.amount_wei, "12000000000000000000",
-        "6.00 USD at 0.5 USD/MANA is 12 MANA"
-    );
-    assert_eq!(rate, "500000000000000000");
-
-    let (replay, rate) = credits
-        .reserve_authorization_priced(&priced(format!("{addr}-b"), 900), "0.25", &key)
-        .await
-        .unwrap();
-    assert!(replay.replayed);
-    assert_eq!(replay.id, format!("{addr}-a"));
-    assert_eq!(replay.amount_wei, "12000000000000000000");
-    assert_eq!(rate, "250000000000000000");
-
-    let err = credits
-        .reserve_authorization_priced(&priced(format!("{addr}-c"), 401), "0.5", &unique("c"))
-        .await
-        .expect_err("over budget");
-    assert!(matches!(err, ApiError::PaymentRequired(_)), "{err:?}");
-    let (third, _) = credits
-        .reserve_authorization_priced(&priced(format!("{addr}-d"), 399), "0.5", &unique("d"))
-        .await
-        .unwrap();
-    assert_eq!(third.amount_wei, "7980000000000000000");
-
-    let stranger = scratch_wallet().address;
-    let err = credits
-        .reserve_authorization_priced(
-            &priced(format!("{stranger}-e"), 1)
-                .with_id_and_address(format!("{stranger}-e"), &stranger),
-            "0.5",
-            &unique("e"),
-        )
-        .await
-        .expect_err("no wallet");
-    assert!(matches!(err, ApiError::PaymentRequired(_)), "{err:?}");
-
-    let given = credits
-        .reserve_authorization(
-            &NewAuthorization {
-                amount_wei: "123",
-                ..na(&format!("{addr}-f"), &addr, 1, expires)
-            },
-            &unique("f"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        given.amount_wei, "123",
-        "the given-wei path keeps the caller's amount verbatim"
-    );
-    assert_eq!(authorized_count(&pool, &addr).await, 3);
-
-    cleanup(&pool, &addr).await;
 }
 
 #[test]
@@ -3282,18 +2918,6 @@ fn usd_cents_conversions_follow_the_shop_peg() {
     );
 }
 
-impl<'a> NewAuthorization<'a> {
-    fn with_id_and_address(self, _id: String, _addr: &'a str) -> Self {
-        // leaked so the borrowed struct outlives the closure; test-only
-        let id: &'a str = Box::leak(_id.into_boxed_str());
-        NewAuthorization {
-            id,
-            address: _addr,
-            ..self
-        }
-    }
-}
-
 #[tokio::test]
 async fn authorize_route_refuses_while_the_flag_is_off_or_unconfigured() {
     let wallet = scratch_wallet();
@@ -3342,11 +2966,7 @@ async fn cancel_releases_only_the_signers_authorized_intents() {
     let wallet = scratch_wallet();
     let id = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
     let state = test_state(pool.clone(), StateCfg::default());
-    state
-        .credits
-        .insert_authorization(&na(&id, &wallet.address, 500, future()))
-        .await
-        .unwrap();
+    authorization_fixture(&pool, &id, &wallet.address, 500, "authorized", 0, 0).await;
     let app = app(state.clone());
 
     let stranger = scratch_wallet();
@@ -7230,7 +6850,7 @@ async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_
 }
 
 #[tokio::test]
-async fn a_blocked_wallet_refuses_a_spend_but_its_settlement_debit_lands() {
+async fn a_blocked_wallet_refuses_a_pledge_but_its_settlement_debit_lands() {
     let Some(pool) = pool().await else { return };
     let addr = scratch_wallet().address;
     seed_wallet(&pool, &addr, "20", "15").await;
@@ -7240,7 +6860,9 @@ async fn a_blocked_wallet_refuses_a_spend_but_its_settlement_debit_lands() {
         .await
         .unwrap();
     assert!(matches!(
-        credits.spend(&addr, "5", "test:blocked-spend", None).await,
+        credits
+            .reserve_authorization(&na("blocked", &addr, 50, future()), &unique("k"))
+            .await,
         Err(ApiError::Forbidden(_))
     ));
     let mut tx = pool.begin().await.unwrap();

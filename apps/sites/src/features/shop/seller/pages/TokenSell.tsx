@@ -57,7 +57,7 @@ import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listing
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
+import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../../market/lib/tx";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
@@ -200,7 +200,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
   if (isTxReverted(error)) return relaysOnly && stillUp ? unchanged("The network rejected the Marketplace's permission.", true) : failed("The network rejected it.");
-  if (!relaysOnly) return failed(friendlyError(error, "Try again in a moment."));
+  if (!relaysOnly) return failed(error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : friendlyError(error, "Try again in a moment."));
   const why = inAppFailureText(error, "Try again in a moment.");
   return stillUp ? unchanged(why, true) : failed(why);
 }
@@ -530,6 +530,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const trade = await createManaListing({
         provider: intentProvider(provider, confirmed, () => review.live()),
         review,
+        account,
         nft: { contractAddress: token.contractAddress, tokenId: token.tokenId, chainId },
         priceWei: amount,
         expiresAtMs,

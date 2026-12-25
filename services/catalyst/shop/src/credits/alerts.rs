@@ -1531,6 +1531,12 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_host_that_does_not_resolve_got_nothing() {
+        let error = crate::http::SendError::Unresolved("no answer".into());
+        assert!(before_send(&error));
+    }
+
+    #[test]
     fn the_feed_reads_like_the_shop_channel() {
         let pack = render(
             PACK_CREDITED,

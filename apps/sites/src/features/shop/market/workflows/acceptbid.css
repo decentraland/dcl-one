@@ -35,6 +35,9 @@
   text-decoration: none;
 }
 
+.shop-ta .shop-bids__notice {
+  margin-top: var(--dcl-space-16);
+}
 .shop-ta .shop-bids__table {
   display: flex;
   flex-direction: column;

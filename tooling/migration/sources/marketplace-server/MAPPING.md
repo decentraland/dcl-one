@@ -44,8 +44,8 @@ only creates a builder FDW table and a view over it (no owned rows).
   An unchanged invalid trade will be reported again. Review remaining mirrored
   copies separately before switching off the mirror.
 - **Asset normalization** follows the mirror: `extra` NULL/''/'0x' becomes '',
-  an empty beneficiary becomes NULL. A trade with no assets is skipped (the
-  mirror refuses those too).
+  an empty beneficiary becomes NULL, and so does that of a sent asset. A trade
+  with no assets is skipped (the mirror refuses those too).
 - **Timestamps.** `timestamptz(3)` is converted to UTC `timestamp(3)`.
 - **coupon_state** is chain-read state. It is imported as a seed because the
   node's `coupon-state-refresh` job re-reads live coupons only. A newer reading

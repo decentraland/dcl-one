@@ -50,6 +50,7 @@ export type ShopEthereumCompleteSteps =
  * claimed back.
  * For an offer the account accepts: it was taken, cancelled or ran out (`offer-ended`), or who made it can't pay it now
  * (`bidder-short`).
+ * For any sale: its token was reported as stolen (`reported`).
  */
 export type ShopEthereumRefusal =
   | 'sold'
@@ -67,6 +68,7 @@ export type ShopEthereumRefusal =
   | 'rented'
   | 'offer-ended'
   | 'bidder-short'
+  | 'reported'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -293,7 +295,8 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   bought: 'Someone already bought it',
   rented: 'Someone rented it',
   'offer-ended': 'This offer is no longer available',
-  'bidder-short': "The buyer can't pay this offer right now"
+  'bidder-short': "The buyer can't pay this offer right now",
+  reported: 'This item was reported as stolen'
 }
 
 const TURNED_DOWN_LEAD = {
