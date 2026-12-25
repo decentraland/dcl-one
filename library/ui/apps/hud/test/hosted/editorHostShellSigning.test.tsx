@@ -58,4 +58,19 @@ describe('editor host signing inside the web shell', () => {
     expect(JSON.parse(headers['x-identity-auth-chain-2'])).toEqual({ type: 'ECDSA_SIGNED_ENTITY', payload: message, signature: '0xsigned' })
     expect(read.mock.calls.filter(([key]) => String(key).startsWith('single-sign-on-'))).toEqual([])
   })
+
+  // a guest is a thirdweb account like an email sign-in, with its own stored identity
+  it('signs for a guest with its stored identity', async () => {
+    vi.mocked(shellRequest).mockReset().mockImplementation(async (method: string) => {
+      if (method === 'identity') return { address: OWNER, identity, guest: true }
+      if (method === 'sign') return '0xsigned'
+      throw new Error(`unexpected ${method}`)
+    })
+    session.profile.data = { address: OWNER, name: 'Guest', hasClaimedName: false, isGuest: true }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'))
+
+    await w.__dclEditorHost!.signedFetch('http://localhost:8787/projects/p1/manifest', { method: 'PUT', body: '{}' })
+
+    expect(vi.mocked(shellRequest).mock.calls.some(([method]) => method === 'sign')).toBe(true)
+  })
 })

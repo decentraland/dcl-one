@@ -226,7 +226,9 @@ describe('when the Overview, Places and Photos load', () => {
     )
     expect(container.querySelectorAll('ul[aria-hidden="true"] [aria-busy="true"]')).toHaveLength(5)
     expect(screen.getByRole('status').textContent).toBe('\u00a0Loading places')
-    expect(screen.getAllByRole('progressbar', { hidden: true, name: 'Loading' })).toHaveLength(5)
+    expect(
+      screen.getAllByRole('progressbar', { hidden: true, name: 'Loading places' })
+    ).toHaveLength(5)
   })
 
   it('draws photo frames, not item cards, for a loading gallery', () => {

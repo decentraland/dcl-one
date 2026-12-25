@@ -228,6 +228,7 @@ pub(crate) async fn run_once(
     links: &Links,
     now: NaiveDateTime,
 ) -> anyhow::Result<u64> {
+    let started = std::time::Instant::now();
     match tokio::time::timeout(Duration::from_secs(1), cleanup(pool, now)).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => tracing::warn!(%error, "moderation hook cleanup deferred"),
@@ -251,6 +252,8 @@ pub(crate) async fn run_once(
         .collect();
     let mut sent = 0;
     for _ in 0..10 {
+        // Slow posts can outlast a claim counted from the start of the pass.
+        let now = now + started.elapsed();
         let claim = Uuid::new_v4();
         let mut tx = pool.begin().await?;
         sqlx::query("SET LOCAL statement_timeout='2s'")
@@ -721,6 +724,72 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(pending, vec!["places"]);
+        server.abort();
+    }
+
+    /// A row claimed after a slow post is held for its own minute, so a worker
+    /// that takes the lease over does not post it again.
+    #[tokio::test]
+    async fn a_claim_lasts_a_minute_from_when_it_was_taken() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let held = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<f64>::new()));
+        let (seen, reads) = (held.clone(), pool.clone());
+        let app = axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move || {
+                let (seen, pool) = (seen.clone(), reads.clone());
+                async move {
+                    let left: f64 = sqlx::query_scalar(
+                        "SELECT extract(epoch FROM next_attempt_at - timezone('UTC', clock_timestamp()))::float8 \
+                         FROM explore.moderation_hooks WHERE claim IS NOT NULL",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    seen.lock().await.push(left);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/hook", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut tx = pool.begin().await.unwrap();
+        for subject in ["first", "second"] {
+            enqueue(
+                &mut tx,
+                Channel::Places,
+                subject,
+                "disabled",
+                &json!({}),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let endpoints = Endpoints {
+            places: Some(endpoint),
+            ..Endpoints::default()
+        };
+        let links = Links {
+            base: "https://example.org".into(),
+            asset_base: "https://example.org/events".into(),
+            public_base: None,
+        };
+        let client = crate::http::Outbound::for_tests();
+        let now = Utc::now().naive_utc();
+        assert_eq!(
+            run_once(&pool, &client, &endpoints, &links, now)
+                .await
+                .unwrap(),
+            2
+        );
+        let held = held.lock().await;
+        assert!(held.len() == 2 && held[0] - held[1] < 1.0, "{held:?}");
         server.abort();
     }
 

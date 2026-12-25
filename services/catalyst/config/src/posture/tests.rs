@@ -1022,60 +1022,35 @@ fn a_mirror_refuses_user_writes_without_a_score_api() {
     check(&parsed(&blank), &lookup(&env(&blank))).unwrap();
 }
 
-/// A named world manifest copy with the explorer mirrors off leaves the
-/// route unavailable, so it is warned about at startup; a stock mirror, a
-/// node with no copy named and one that runs the mirrors are not.
 #[test]
-fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
-    let db = ("DATABASE_URL", "postgres:///catalyst");
-    let url = (
-        "WORLD_MANIFEST_UPSTREAM_URL",
-        "https://manifest.example/WorldManifest.json",
-    );
-    let off = ("EXPLORER_MIRRORS_ENABLED", "false");
-    let on = ("EXPLORER_MIRRORS_ENABLED", "true");
-    let mirror = (ENV, "mirror");
-    let run = |pairs: &[(&str, &str)]| unmirrored_world_manifest(&parsed(pairs));
-
-    for pairs in [
-        &[db, url][..],
-        &[db, url, off][..],
-        &[db, mirror, url, off][..],
+fn world_manifest_copy_settings_are_absent_from_the_cli_and_every_posture() {
+    let names = Config::env_names_for_tests();
+    for (key, flag) in [
+        (
+            "WORLD_MANIFEST_UPSTREAM_URL",
+            "--world-manifest-upstream-url=https://manifest.example",
+        ),
+        (
+            "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
+            "--world-manifest-mirror-interval-secs=86400",
+        ),
     ] {
-        let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
-        assert!(
-            warning.contains("EXPLORER_MIRRORS_ENABLED") && warning.contains("503"),
-            "{warning}"
-        );
-    }
-    for pairs in [
-        &[db][..],
-        &[db, mirror][..],
-        &[db, mirror, off][..],
-        &[db, (ENV, "island")][..],
-        &[db, (ENV, "journey")][..],
-        &[db, url, on][..],
-        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " ")][..],
-        // The route reads a bare `/` as no copy and serves the computed manifest.
-        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", "/")][..],
-        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " / ")][..],
-    ] {
-        assert_eq!(run(pairs), None, "{pairs:?}");
+        assert!(!names.contains(key));
+        assert!(keys().all(|k| k != key));
+        let error = Config::parse_for_tests(&["x", "--database-url=postgres:///catalyst", flag])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 }
 
-/// Stock mirrors leave both catalogue followers off and name no copy source.
+/// Stock mirrors leave both catalogue followers off.
 #[test]
-fn the_mirror_posture_names_no_places_catalogue_or_manifest_source() {
+fn the_mirror_posture_names_no_places_catalogue_source() {
     let defaults = expanded(Posture::Mirror, &[]);
     for key in ["PLACES_MIRROR_UPSTREAM", "WORLDS_MIRROR_UPSTREAM"] {
         assert_eq!(defaults[key], "false", "{key}");
     }
-    for key in [
-        "PLACES_UPSTREAM_URL",
-        "WORLDS_UPSTREAM_URL",
-        "WORLD_MANIFEST_UPSTREAM_URL",
-    ] {
+    for key in ["PLACES_UPSTREAM_URL", "WORLDS_UPSTREAM_URL"] {
         assert!(defaults[key].is_empty(), "{key}");
     }
 }
@@ -1471,6 +1446,22 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
 }
 
 #[test]
+fn the_satellite_downloader_has_no_arguments_or_posture_defaults() {
+    let read = Config::env_names_for_tests();
+    assert!(read.iter().all(|key| !key.starts_with("SATELLITE_MIRROR_")));
+    assert!(keys().all(|key| !key.starts_with("SATELLITE_MIRROR_")));
+    for flag in [
+        "--satellite-mirror-upstream-url=https://renders.example.org",
+        "--satellite-mirror-interval-secs=60",
+        "--satellite-mirror-allow-private-upstream=true",
+    ] {
+        let error = Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst", flag])
+            .expect_err("retired downloader flag");
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+}
+
+#[test]
 fn satellite_maps_use_the_dcl_dev_prefix_in_mirror() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     let key = "SATELLITE_MAPS_UPSTREAM_URL";
@@ -1597,7 +1588,6 @@ fn only_the_mirror_row_names_decentraland() {
     let island = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "island")]);
     for c in [&bare, &island] {
         assert!(c.explore.places_upstream_url.is_empty());
-        assert!(c.explore.world_manifest_upstream_url.is_empty());
         assert!(c.social.communities_upstream_url.is_empty());
         assert!(c.social.lease_authorizations_url.is_empty());
         assert!(c.price.price_fallback_sources.is_empty());
@@ -1720,17 +1710,13 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
     );
     assert_eq!(c.map_urls().land_image_base, "http://127.0.0.1:5210/api");
 
-    // The site's own endpoints feed the trade list; a satellite mirror
-    // still advertises genesis.city (its pyramid is another scheme).
+    // The site's own endpoints feed the trade list. The satellite view
+    // advertises the Genesis City map independently of the local PNG pyramid.
     let mut c = parsed(&[
         ("DATABASE_URL", "postgres:///catalyst"),
         (ENV, "mirror"),
         ("ETH_RPC_URL", "https://eth.example.org/key"),
         ("RPC_ENDPOINT_POLYGON", "https://polygon.example.org/key"),
-        (
-            "SATELLITE_MIRROR_UPSTREAM_URL",
-            "https://renders.example.org/sat",
-        ),
         ("CONTENT_WRITES_ENABLED", "true"),
     ]);
     c.derive_trade_rpc_urls();
@@ -2118,6 +2104,67 @@ fn island_and_journey_refuse_a_worlds_federation_peer_file() {
     }
     assert_eq!(refusal(&[db, (ENV, "mirror"), peers]), None);
     assert_eq!(refusal(&[db, peers]), None);
+}
+
+#[test]
+fn isolated_postures_check_explicit_flags_under_their_environment_keys() {
+    let check_flags = |posture: &str, flag: &str| {
+        let (config, args) = Config::parse_with_matches_for_tests(&[
+            "catalyst",
+            "--database-url=postgres://db.example.org/catalyst",
+            "--public-url=https://node.example.org",
+            flag,
+        ])
+        .unwrap();
+        check_argv_hosts(&config, &args, &lookup(&env(&[(ENV, posture)])))
+    };
+    for posture in ["island", "journey"] {
+        for (flag, key) in [
+            (
+                "--explorer-registry-source-url",
+                "EXPLORER_REGISTRY_SOURCE_URL",
+            ),
+            (
+                "--explorer-registry-metadata-source-url",
+                "EXPLORER_REGISTRY_METADATA_SOURCE_URL",
+            ),
+            (
+                "--explorer-registry-denylist-source-url",
+                "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL",
+            ),
+            ("--explorer-lists-source-url", "EXPLORER_LISTS_SOURCE_URL"),
+        ] {
+            let error = check_flags(posture, &format!("{flag}=https://third.example.org/path"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("{key} names third.example.org")),
+                "{error}"
+            );
+            assert!(!error.contains("/path"), "{error}");
+            check_flags(posture, &format!("{flag}=http://localhost:5147")).unwrap();
+        }
+        assert!(check_flags(posture, "--livekit-host=third.example.org:7880").is_err());
+        // An unescaped `/` in the password leaves no URL to read a host from.
+        for flag in [
+            "--nats-url=nats://user:example/pass@third.example.org",
+            "--explorer-lists-source-url=https://user:example/pass@third.example.org",
+        ] {
+            let error = check_flags(posture, flag).unwrap_err().to_string();
+            assert!(error.contains("names a URL that does not parse"), "{error}");
+            assert!(!error.contains("example"), "{error}");
+        }
+        check_flags(posture, "--content-url=https://node.example.org/content").unwrap();
+        check_flags(posture, "--shop-email-assets-url=https://cdn.example.org").unwrap();
+        check_flags(posture, "--explorer-registry-denylist-source-url=").unwrap();
+    }
+    for posture in ["mirror", ""] {
+        check_flags(
+            posture,
+            "--explorer-lists-source-url=https://third.example.org",
+        )
+        .unwrap();
+    }
 }
 
 /// Every variable the configuration reads is held to loopback and the
