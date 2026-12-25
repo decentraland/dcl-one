@@ -67,26 +67,7 @@ def process(event):
 
 
 def summarize(events, ttl_ms):
-    groups = defaultdict(list)
-    seen = {}
-    for event in events:
-        identity = (event["scope"], process(event), event["seq"])
-        if identity in seen:
-            if event != seen[identity]:
-                raise ValueError("Conflicting sequence IDs. Check process labels and capture integrity.")
-            continue
-        if len(seen) >= 250_000:
-            raise ValueError("Split the capture into smaller intervals (max 250000 unique events)")
-        seen[identity] = event
-        groups[(event["scope"], event["network"])].append(event)
-    if not groups:
-        raise ValueError("No observations found")
-    # Sequence numbers span networks within a single observer lifetime.
-    # Ignore missing tails and prefixes since exports may be time slices.
-    sequences = defaultdict(list)
-    for scope, lifetime, seq in seen:
-        sequences[scope, lifetime].append(seq)
-    missing = {key: max(ids) - min(ids) + 1 - len(ids) for key, ids in sequences.items()}
+    groups, missing = capture_groups(events)
     reports = []
     for (scope, network), batch in sorted(groups.items()):
         stats = Counter(attempts=0, retries=0, failed_attempts=0, successful_first_attempts=0,
@@ -138,15 +119,100 @@ def summarize(events, ttl_ms):
     return reports
 
 
+def capture_groups(events):
+    groups = defaultdict(list)
+    seen = {}
+    for event in events:
+        identity = (event["scope"], process(event), event["seq"])
+        if identity in seen:
+            if event != seen[identity]:
+                raise ValueError("Conflicting sequence IDs. Check process labels and capture integrity.")
+            continue
+        if len(seen) >= 250_000:
+            raise ValueError("Split the capture into smaller intervals (max 250000 unique events)")
+        seen[identity] = event
+        groups[(event["scope"], event["network"])].append(event)
+    if not groups:
+        raise ValueError("No observations found")
+    # Sequence numbers span networks within a single observer lifetime.
+    # Ignore missing tails and prefixes since exports may be time slices.
+    sequences = defaultdict(list)
+    for scope, lifetime, seq in seen:
+        sequences[scope, lifetime].append(seq)
+    missing = {key: max(ids) - min(ids) + 1 - len(ids) for key, ids in sequences.items()}
+    return groups, missing
+
+
+def in_flight(events, wait_ms, skew_ms):
+    """Replay one active first attempt per exact key, with no retained results."""
+    if wait_ms < 0 or skew_ms < 0:
+        raise ValueError("Wait and relative clock skew must be nonnegative")
+    groups, missing = capture_groups(events)
+    reports = []
+    for (scope, network), batch in sorted(groups.items()):
+        stats = Counter(attempts=0, retries=0, failed_attempts=0, successful_first_attempts=0,
+                        leaders=0, same_replica=0, uncertain_timing=0, differing_log_counts=0,
+                        over_wait_limit=0, peer_candidates=0)
+        leaders = {}
+        labels = set()
+        for item in sorted(batch, key=lambda row: (row["at_ms"], process(row), row["seq"])):
+            if item["kind"] != "attempt":
+                continue
+            labels.add(item["replica"])
+            stats["attempts"] += 1
+            stats["retries"] += item["ordinal"] > 1
+            stats["failed_attempts"] += item["logs"] is None
+            if item["ordinal"] > 1 or item["logs"] is None:
+                continue
+            stats["successful_first_attempts"] += 1
+            key = (item["filter"], item["first"], item["last"])
+            start = item["at_ms"]
+            leader = leaders.get(key)
+            if leader is None or start >= leader["at_ms"] + leader["elapsed_ms"]:
+                leaders[key] = item
+                stats["leaders"] += 1
+                continue
+
+            # A follower never extends the original request's lifetime. Bound
+            # the difference of two truncated starts by one extra millisecond
+            # and the leader's truncated duration by one more on the high side.
+            age = start - leader["at_ms"]
+            remaining = leader["elapsed_ms"] - age
+            if item["replica"] == leader["replica"]:
+                stats["same_replica"] += 1
+            elif min(age, remaining) <= skew_ms + 1:
+                stats["uncertain_timing"] += 1
+            elif item["logs"] != leader["logs"]:
+                stats["differing_log_counts"] += 1
+            elif remaining + skew_ms + 2 > wait_ms:
+                stats["over_wait_limit"] += 1
+            else:
+                stats["peer_candidates"] += 1
+        gaps = sum(missing[scope, p] for p in {process(row) for row in batch})
+        reports.append(dict(scope=scope, network=network, wait_ms=wait_ms, clock_skew_ms=skew_ms,
+                            replica_labels=len(labels), process_sequence_gaps=gaps, **stats))
+    return reports
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", nargs="?", type=argparse.FileType("r"), default=sys.stdin)
-    parser.add_argument("--ttl-ms", type=int, default=5000)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ttl-ms", type=int, default=5000)
+    mode.add_argument("--wait-ms", type=int, help="Model in-flight sharing up to this wait in ms")
+    parser.add_argument("--clock-skew-ms", type=int, help="Maximum relative clock error between peers")
     args = parser.parse_args()
+    if (args.wait_ms is None) != (args.clock_skew_ms is None):
+        parser.error("Supply --wait-ms and --clock-skew-ms together")
     if args.ttl_ms < 0:
         parser.error("TTL must be nonnegative")
     try:
-        print(json.dumps(summarize(records(args.capture), args.ttl_ms), indent=2))
+        events = records(args.capture)
+        if args.wait_ms is None:
+            reports = summarize(events, args.ttl_ms)
+        else:
+            reports = in_flight(events, args.wait_ms, args.clock_skew_ms)
+        print(json.dumps(reports, indent=2))
     except ValueError as err:
         parser.error(str(err))
 
