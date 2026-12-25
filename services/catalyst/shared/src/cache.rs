@@ -13,6 +13,10 @@
 //! [`read_scope::cut_during`] (around the leader's fetch) and
 //! [`read_scope::count_shared_cut`] (each waiter's).
 //!
+//! A map keyed by what callers ask for also takes a bound in bytes
+//! ([`TtlMap::max_bytes`]): its entries are weighed as they are stored, and
+//! the expired and then the oldest make room for a new one.
+//!
 //! [`TtlCache`] is the simpler keyed memo behind a std mutex (no
 //! single-flight), recomputed at most once per TTL.
 //!
@@ -20,7 +24,7 @@
 //! is in flight share its output, and nothing outlives the read.
 
 use std::any::Any;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,17 +34,20 @@ use std::time::Duration;
 use catalyst_db::read_scope::{self, SharedCut};
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry as MapEntry;
+use serde_json::Value;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 struct Entry<V> {
     at: Instant,
+    /// The entry's [`Stored::seq`] under a byte bound.
+    seq: u64,
     value: V,
 }
 
 struct Slot<V> {
     cached: Option<Entry<V>>,
-    flight: Option<Arc<InFlight>>,
+    flight: Option<Arc<InFlight<V>>>,
 }
 
 impl<V> Slot<V> {
@@ -54,18 +61,22 @@ impl<V> Slot<V> {
 
 /// One leader's fetch of a key: its waiters park on `notify`, each
 /// subscribed under the slot's lock ([`Decision::Wait`]).
-struct InFlight {
+struct InFlight<V> {
     notify: Arc<Notify>,
+    /// A value too large for the map to keep, set before the flight leaves
+    /// its slot: its waiters take it here.
+    unkept: OnceLock<V>,
     /// A sharing leader's failure, set before the flight leaves its slot: a
     /// waiter that has seen its flight gone (under the slot's lock) and then
     /// reads this finds it.
     failure: OnceLock<Failure>,
 }
 
-impl InFlight {
+impl<V> InFlight<V> {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             notify: Arc::new(Notify::new()),
+            unkept: OnceLock::new(),
             failure: OnceLock::new(),
         })
     }
@@ -101,15 +112,65 @@ enum Decision<V> {
     /// the slot's lock: a leader clears the slot under that lock and only
     /// then wakes its waiters, so a waiter that decided to wait before the
     /// clear cannot miss the wake, however late it parks.
-    Wait(Arc<InFlight>, tokio::sync::futures::OwnedNotified),
-    Lead(Arc<InFlight>),
+    Wait(Arc<InFlight<V>>, tokio::sync::futures::OwnedNotified),
+    Lead(Arc<InFlight<V>>),
     /// The flight this caller waited on is no longer the slot's.
-    Ended(Arc<InFlight>),
+    Ended(Arc<InFlight<V>>),
     /// No value and no flight, and this caller cannot lead (it holds nothing).
     Start,
 }
 
 const WAIT_RECHECK: Duration = Duration::from_millis(250);
+
+/// A map's bound in bytes ([`TtlMap::max_bytes`]).
+struct ByteBound<K, V> {
+    max: usize,
+    weigh: fn(&K, &V) -> usize,
+    next: AtomicU64,
+    held: parking_lot::Mutex<Held<K>>,
+}
+
+/// What a map under a byte bound holds, oldest first: every entry lives as
+/// long as the others, so the first stored is the first to expire. Its lock is
+/// taken before a slot's, never after.
+struct Held<K> {
+    bytes: usize,
+    stored: VecDeque<Stored<K>>,
+}
+
+/// One stored entry. One that was replaced, or evicted by the entry count,
+/// stays counted until its turn.
+struct Stored<K> {
+    key: K,
+    seq: u64,
+    at: Instant,
+    bytes: usize,
+}
+
+/// An estimate of the heap a JSON tree holds, not the length of its text: the
+/// buffers of its strings and arrays, and the B-tree nodes of its objects,
+/// which have room for 11 members and hold about 6 once there are several.
+pub fn json_bytes(value: &Value) -> usize {
+    const NODE: usize = 11 * (size_of::<String>() + size_of::<Value>()) + 2 * size_of::<usize>();
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::String(text) => text.capacity(),
+        Value::Array(items) => {
+            items.capacity() * size_of::<Value>() + items.iter().map(json_bytes).sum::<usize>()
+        }
+        Value::Object(members) => {
+            let nodes = match members.len() {
+                0 => 0,
+                1..=11 => 1,
+                many => many.div_ceil(6),
+            };
+            let held = members
+                .iter()
+                .map(|(name, value)| name.capacity() + json_bytes(value));
+            nodes * NODE + held.sum::<usize>()
+        }
+    }
+}
 
 pub struct TtlMap<K, V>
 where
@@ -119,6 +180,7 @@ where
     map: DashMap<K, Slot<V>>,
     ttl: Duration,
     max_entries: Option<usize>,
+    max_bytes: Option<ByteBound<K, V>>,
     #[cfg(test)]
     eviction_passes: std::sync::atomic::AtomicUsize,
     /// Holds a waiter where it decides again after a wake, before it reads
@@ -142,7 +204,7 @@ where
 {
     cache: &'a TtlMap<K, V>,
     key: K,
-    flight: Arc<InFlight>,
+    flight: Arc<InFlight<V>>,
     finished: bool,
 }
 
@@ -164,6 +226,7 @@ where
             slot.flight = None;
         }
         self.flight.notify.notify_waiters();
+        self.cache.file(&self.key, None);
         self.cache.make_room(0);
     }
 }
@@ -178,6 +241,7 @@ where
             map: DashMap::new(),
             ttl,
             max_entries: None,
+            max_bytes: None,
             #[cfg(test)]
             eviction_passes: Default::default(),
             #[cfg(test)]
@@ -198,6 +262,38 @@ where
         }
     }
 
+    /// Also bounds the heap the entries hold to `max` bytes. `weigh` gives an
+    /// entry's, with its key counted twice (the map and its queue each keep
+    /// one); the map adds its own structs. Storing an entry drops the expired
+    /// ones, then the oldest while the sum is over `max`, taken from the front
+    /// of the queue with no scan. A value over `max` by itself answers every
+    /// caller that waited on it and is not kept. An expired entry is not there
+    /// for [`Self::get_stale`] or [`Self::get_within`], and a fetch that ends
+    /// without a value leaves nothing behind.
+    #[must_use]
+    pub fn max_bytes(self, max: usize, weigh: fn(&K, &V) -> usize) -> Self {
+        Self {
+            max_bytes: Some(ByteBound {
+                max,
+                weigh,
+                next: AtomicU64::new(0),
+                held: parking_lot::Mutex::new(Held {
+                    bytes: 0,
+                    stored: VecDeque::new(),
+                }),
+            }),
+            ..self
+        }
+    }
+
+    /// The bytes counted against [`Self::max_bytes`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bytes(&self) -> usize {
+        self.max_bytes
+            .as_ref()
+            .map_or(0, |bound| bound.held.lock().bytes)
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }
@@ -207,7 +303,13 @@ where
     }
 
     pub fn clear(&self) {
+        // Held over both, so an entry stored meanwhile is counted after.
+        let mut held = self.max_bytes.as_ref().map(|bound| bound.held.lock());
         self.map.clear();
+        if let Some(held) = &mut held {
+            held.bytes = 0;
+            held.stored.clear();
+        }
     }
 
     /// Drops `key`'s entry, as an eviction would (an expiry keeps the value for
@@ -235,11 +337,68 @@ where
         if !self.map.contains_key(&key) {
             self.make_room(1);
         }
-        let mut slot = self.map.entry(key).or_insert_with(Slot::empty);
-        slot.cached = Some(Entry {
-            at: Instant::now(),
-            value,
-        });
+        let (entry, stored) = self.entry(&key, value);
+        self.map
+            .entry(key.clone())
+            .or_insert_with(Slot::empty)
+            .cached = entry;
+        self.file(&key, stored);
+    }
+
+    /// `value` as an entry of `key`, and under a byte bound its record, weighed
+    /// before any lock is taken; neither when it is over the bound by itself.
+    fn entry(&self, key: &K, value: V) -> (Option<Entry<V>>, Option<Stored<K>>) {
+        let at = Instant::now();
+        let Some(bound) = &self.max_bytes else {
+            return (Some(Entry { at, seq: 0, value }), None);
+        };
+        let structs = size_of::<(K, Slot<V>)>() + size_of::<Stored<K>>();
+        let bytes = (bound.weigh)(key, &value) + structs;
+        if bytes > bound.max {
+            return (None, None);
+        }
+        let seq = bound.next.fetch_add(1, Ordering::Relaxed);
+        let stored = Stored {
+            key: key.clone(),
+            seq,
+            at,
+            bytes,
+        };
+        (Some(Entry { at, seq, value }), Some(stored))
+    }
+
+    /// Under a byte bound, counts the entry just stored under `key` and drops
+    /// the expired, then the oldest while over the bound; a key left with no
+    /// value and no fetch goes too. A key being fetched again loses its old
+    /// value and keeps its fetch.
+    fn file(&self, key: &K, stored: Option<Stored<K>>) {
+        let Some(bound) = &self.max_bytes else { return };
+        // Freed once the lock is released.
+        let mut dropped = Vec::new();
+        let empty = |slot: &Slot<V>| slot.cached.is_none() && slot.flight.is_none();
+        let mut held = bound.held.lock();
+        match stored {
+            Some(stored) => {
+                held.bytes += stored.bytes;
+                held.stored.push_back(stored);
+            }
+            None => {
+                self.map.remove_if(key, |_, slot| empty(slot));
+            }
+        }
+        while let Some(oldest) = held.stored.pop_front() {
+            if held.bytes <= bound.max && oldest.at.elapsed() < self.ttl {
+                held.stored.push_front(oldest);
+                break;
+            }
+            held.bytes -= oldest.bytes;
+            self.map.remove_if_mut(&oldest.key, |_, slot| {
+                if slot.cached.as_ref().is_some_and(|e| e.seq == oldest.seq) {
+                    dropped.push(slot.cached.take());
+                }
+                empty(slot)
+            });
+        }
     }
 
     /// Makes room for `incoming` new keys in a bounded map: once full, expired
@@ -397,7 +556,7 @@ where
         Fut: Future<Output = Result<V, E>>,
     {
         let mut fetch = Some(fetch);
-        let mut joined: Option<Arc<InFlight>> = None;
+        let mut joined: Option<Arc<InFlight<V>>> = None;
         loop {
             #[cfg(test)]
             if joined.is_some() {
@@ -449,7 +608,7 @@ where
         F: AsyncFnOnce(&mut G) -> Result<V, E>,
     {
         let sharing = Some(&sharing);
-        let mut joined: Option<Arc<InFlight>> = None;
+        let mut joined: Option<Arc<InFlight<V>>> = None;
         loop {
             #[cfg(test)]
             if joined.is_some() {
@@ -502,10 +661,22 @@ where
         &self,
         key: &K,
         current: impl Fn(&V) -> bool,
-        joined: Option<&Arc<InFlight>>,
+        joined: Option<&Arc<InFlight<V>>>,
         can_lead: bool,
     ) -> Decision<V> {
-        let mut entry = self.map.entry(key.clone()).or_insert_with(Slot::empty);
+        let ended = |joined: &Arc<InFlight<V>>| match joined.unkept.get() {
+            Some(value) if current(value) => Decision::Hit(value.clone()),
+            _ => Decision::Ended(joined.clone()),
+        };
+        let mut entry = match self.map.entry(key.clone()) {
+            MapEntry::Occupied(slot) => slot.into_ref(),
+            // Only a leader leaves a slot behind.
+            MapEntry::Vacant(slot) => match joined {
+                Some(joined) => return ended(joined),
+                None if !can_lead => return Decision::Start,
+                None => slot.insert(Slot::empty()),
+            },
+        };
         if let Some(cached) = entry.cached.as_ref()
             && cached.at.elapsed() < self.ttl
             && current(&cached.value)
@@ -518,7 +689,7 @@ where
                 .as_ref()
                 .is_some_and(|f| Arc::ptr_eq(f, joined))
         {
-            return Decision::Ended(joined.clone());
+            return ended(joined);
         }
         if let Some(flight) = entry.flight.as_ref() {
             Decision::Wait(flight.clone(), flight.notify.clone().notified_owned())
@@ -535,7 +706,7 @@ where
     /// flight is no longer the slot's: the leader's, when both share it.
     /// The cut that fetch met is then counted for the waiter's own read
     /// scope.
-    fn failure_of<E>(flight: &InFlight, sharing: Option<&Sharing<E>>) -> Option<E> {
+    fn failure_of<E>(flight: &InFlight<V>, sharing: Option<&Sharing<E>>) -> Option<E> {
         let sharing = sharing?;
         let failure = flight.failure.get()?;
         let error = (sharing.cloned)(&*failure.error);
@@ -567,7 +738,7 @@ where
     fn finish<E>(
         &self,
         key: &K,
-        flight: &Arc<InFlight>,
+        flight: &Arc<InFlight<V>>,
         result: &Result<V, E>,
         sharing: Option<&Sharing<E>>,
         cut: Option<SharedCut>,
@@ -581,21 +752,28 @@ where
         self.settle(key, flight, result);
     }
 
-    /// Files a leader's result: a value is cached, and either way the slot
-    /// is no longer in flight.
-    fn settle<E>(&self, key: &K, flight: &Arc<InFlight>, result: &Result<V, E>) {
-        // clear() may have removed this flight and installed a successor.
-        if let Some(mut slot) = self.map.get_mut(key)
-            && slot.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight))
-        {
-            if let Ok(value) = result {
-                slot.cached = Some(Entry {
-                    at: Instant::now(),
-                    value: value.clone(),
-                });
-            }
-            slot.flight = None;
+    /// Files a leader's result: a value is cached, unless it is over the byte
+    /// bound by itself, and either way the slot is no longer in flight.
+    fn settle<E>(&self, key: &K, flight: &Arc<InFlight<V>>, result: &Result<V, E>) {
+        let (entry, stored) = match result {
+            Ok(value) => self.entry(key, value.clone()),
+            Err(_) => (None, None),
+        };
+        if let (Ok(value), None) = (result, &entry) {
+            let _ = flight.unkept.set(value.clone());
         }
+        let stored = match self.map.get_mut(key) {
+            Some(mut slot) if slot.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight)) => {
+                if result.is_ok() {
+                    slot.cached = entry;
+                }
+                slot.flight = None;
+                stored
+            }
+            // clear() may have removed this flight and installed a successor.
+            _ => None,
+        };
+        self.file(key, stored);
         self.make_room(0);
     }
 
@@ -1481,6 +1659,162 @@ mod tests {
         );
         assert!(map.len() <= 10, "{}", map.len());
         assert_eq!(map.get_fresh(&9), Some(9), "recent entries are kept");
+    }
+
+    /// Room for 10 values of 1,000 bytes and what the map adds to each.
+    fn ten_kilobytes(ttl: Duration) -> TtlMap<u32, String> {
+        TtlMap::bounded(ttl, 1_000).max_bytes(11_800, |_, value| value.capacity())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_byte_bound_holds_by_dropping_the_oldest_with_no_scan() {
+        let map = ten_kilobytes(Duration::from_secs(60));
+        for k in 0..500 {
+            map.insert(k, "x".repeat(1_000));
+            assert!(map.bytes() <= 11_800, "{}", map.bytes());
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+        assert_eq!(map.len(), 10);
+        assert_eq!(map.get_fresh(&489), None);
+        for k in 490..500 {
+            assert!(map.get_fresh(&k).is_some(), "{k}");
+        }
+        assert_eq!(map.eviction_passes.load(Ordering::Relaxed), 0);
+
+        // A key stored again counts twice only until its first entry's turn.
+        for _ in 0..50 {
+            map.insert(7, "x".repeat(1_000));
+        }
+        assert_eq!((map.len(), map.get_fresh(&7).is_some()), (1, true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_under_a_byte_bound_drops_the_expired() {
+        let map = ten_kilobytes(Duration::from_secs(1));
+        map.insert(0, "old".into());
+        tokio::time::advance(Duration::from_millis(600)).await;
+        map.insert(1, "newer".into());
+        tokio::time::advance(Duration::from_millis(600)).await;
+        let one = map.bytes() / 2;
+        let stored = map.get_or_fetch(2, || async { Ok::<_, ()>("new".to_owned()) });
+        stored.await.unwrap();
+        assert_eq!((map.len(), map.get_stale(&0)), (2, None));
+        assert!(map.get_fresh(&1).is_some() && map.get_fresh(&2).is_some());
+        assert!(map.bytes().abs_diff(2 * one) < 10, "{}", map.bytes());
+
+        // The other maps keep an expired value for `get_stale`.
+        let kept: TtlMap<u32, u32> = TtlMap::bounded(Duration::from_secs(1), 10);
+        kept.insert(0, 0);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        kept.insert(1, 1);
+        assert_eq!((kept.len(), kept.get_stale(&0)), (2, Some(0)));
+    }
+
+    #[tokio::test]
+    async fn a_value_over_the_byte_bound_answers_its_waiters_and_is_not_kept() {
+        let map = ten_kilobytes(Duration::from_secs(60));
+        let (calls, release) = (AtomicUsize::new(0), Notify::new());
+        let fetch = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            release.notified().await;
+            Ok::<_, ()>("x".repeat(20_000))
+        };
+        let mut held: Vec<Option<()>> = vec![Some(()); 4];
+        let plain = futures::future::join_all((0..4).map(|_| map.get_or_fetch(1, fetch)));
+        let holding = futures::future::join_all(
+            held.iter_mut()
+                .map(|held| map.get_or_fetch_holding_shared(1, held, async |()| fetch().await)),
+        );
+        let mut all = std::pin::pin!(futures::future::join(plain, holding));
+        assert!(futures::poll!(&mut all).is_pending());
+        release.notify_one();
+        let (plain, holding) = tokio::time::timeout(Duration::from_secs(5), all)
+            .await
+            .expect("one fetch answers every caller");
+        assert!(plain.iter().all(|v| v.as_ref().unwrap().len() == 20_000));
+        assert!(
+            holding
+                .iter()
+                .all(|v| v.as_ref().unwrap().as_ref().unwrap().len() == 20_000)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!((map.len(), map.bytes()), (0, 0));
+
+        map.insert(1, "small".into());
+        map.insert(1, "x".repeat(20_000));
+        assert_eq!(map.get_fresh(&1), None, "nor is the value it replaces");
+    }
+
+    #[tokio::test]
+    async fn a_fetch_without_a_value_leaves_nothing_under_a_byte_bound() {
+        let map = Arc::new(ten_kilobytes(Duration::from_secs(60)));
+        let failures = (0..4).map(|_| {
+            map.get_or_fetch_shared(1, || async {
+                tokio::task::yield_now().await;
+                Err::<String, _>("down")
+            })
+        });
+        let answers = futures::future::join_all(failures).await;
+        assert_eq!(answers, vec![Err("down"); 4]);
+        assert!(map.is_empty());
+
+        let mut cancelled = Box::pin(map.get_or_fetch(2, std::future::pending::<Result<_, ()>>));
+        assert!(futures::poll!(&mut cancelled).is_pending());
+        assert_eq!(map.len(), 1);
+        drop(cancelled);
+        assert!(map.is_empty());
+    }
+
+    #[tokio::test]
+    async fn clearing_a_map_resets_its_bytes() {
+        let map = ten_kilobytes(Duration::from_secs(60));
+        for k in 0..10 {
+            map.insert(k, "x".repeat(1_000));
+        }
+        map.clear();
+        assert_eq!((map.len(), map.bytes()), (0, 0));
+        for k in 0..10 {
+            map.insert(k, "x".repeat(1_000));
+        }
+        assert_eq!(map.len(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_entry_dropped_while_it_is_fetched_again_keeps_the_fetch() {
+        let map = ten_kilobytes(Duration::from_secs(1));
+        map.insert(1, "old".into());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let release = Notify::new();
+        let fetch = || async {
+            release.notified().await;
+            Ok::<_, ()>("new".to_owned())
+        };
+        let mut leader = std::pin::pin!(map.get_or_fetch(1, fetch));
+        assert!(futures::poll!(&mut leader).is_pending());
+        map.insert(2, "other".into());
+        assert_eq!(map.get_stale(&1), None);
+        let mut waiter = std::pin::pin!(map.get_or_fetch(1, || async { Err::<String, _>(()) }));
+        assert!(futures::poll!(&mut waiter).is_pending());
+        release.notify_one();
+        assert_eq!(leader.await.as_deref(), Ok("new"));
+        assert_eq!(waiter.await.as_deref(), Ok("new"));
+    }
+
+    #[test]
+    fn a_json_weight_counts_nodes_arrays_and_strings() {
+        let rows = |n: usize| {
+            let row = serde_json::json!({ "id": 1 });
+            Value::Array(vec![row; n])
+        };
+        // Each row's object holds a whole node.
+        assert!(json_bytes(&rows(100)) > 100 * 11 * size_of::<Value>());
+        let twice = json_bytes(&rows(200));
+        assert!(twice.abs_diff(2 * json_bytes(&rows(100))) < 100);
+        assert_eq!(
+            json_bytes(&serde_json::json!([null, 1, true, {}])),
+            4 * size_of::<Value>()
+        );
+        assert_eq!(json_bytes(&Value::String("x".repeat(500))), 500);
     }
 
     /// A caller that waits on another's fetch drops what it holds first and
