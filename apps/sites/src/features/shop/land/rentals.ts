@@ -24,7 +24,7 @@ import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from 
 import { parseUnits, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { READ_TIMEOUT_MS } from "@web-core/bounded";
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { type ShopClient } from "@shop/api/shop";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
@@ -51,6 +51,7 @@ import type { TxLook } from "../market/components/useTxWatch";
 import { lookAt } from "../market/purchase/lookAtPurchase";
 import { ReportedTokenError, sellsReported } from "../market/lib/reported";
 import { readContract as readMarketContract } from "../market/lib/rpc";
+import { walletAccount, WalletAccountChangedError } from "../market/lib/tx";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -200,6 +201,8 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
   await requireChain(provider, asset.chainId);
   const reader = input.reader ?? walletReader(provider, asset.chainId);
   const nonces = await readRentalNonces(reader, asset, input.account);
+  // The listing is the account's that confirmed it: on another one the wallet is asked nothing.
+  if ((await bounded(walletAccount(provider), READ_TIMEOUT_MS)) !== input.account.toLowerCase()) throw new WalletAccountChangedError();
   const creation = await signRental({ provider, account: input.account, asset, periods, expiresAt: input.expiresAt, nonces, review: input.review });
   return postRental(creation, input);
 }

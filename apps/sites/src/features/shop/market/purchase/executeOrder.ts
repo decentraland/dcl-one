@@ -39,11 +39,13 @@ export function manaAllowanceFor(trade: Trade, quote: ManaWei | null, headroomPc
 }
 
 /**
- * The account a purchase starts on, read within the read bound. The approval and the sale are both bound to it: a
- * wallet that moves to another account between them sends no sale.
+ * `account`, the one that confirmed the purchase, once the wallet is on it (read within the read bound): on another one
+ * nothing is asked. The approval and the sale are both bound to it, so a wallet that moves between them sends no sale.
  */
-function buyerOf(provider: Eip1193Provider, wait: WaitOptions | undefined): Promise<string> {
-  return bounded(walletAccount(provider), wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
+async function buyerOf({ provider, account, wait }: { provider: Eip1193Provider; account: string; wait?: WaitOptions }): Promise<string> {
+  const buyer = await bounded(walletAccount(provider), wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
+  if (buyer !== account.toLowerCase()) throw new WalletAccountChangedError();
+  return buyer;
 }
 
 /** A sale stopped because the wallet left the buyer's account says whether this purchase's approval had gone out. */
@@ -59,6 +61,8 @@ function stoppedAfterApproval(e: unknown, approval: string | null): unknown {
 /** EXECUTE_ORDER for a signed trade listing: MANA allowance, then `accept([trade])`. */
 export async function buyTradeWithMana(opts: {
   provider: Eip1193Provider;
+  /** The account that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
+  account: string;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   trade: Trade;
@@ -74,7 +78,7 @@ export async function buyTradeWithMana(opts: {
   if (!marketplace) throw new Error("This listing names a contract that is not a marketplace.");
   // Before the allowance: the marketplace takes every leg the trade names, and only one MANA price was shown.
   if (!plainListing(opts.trade, opts.token)) throw new ListingMismatchError();
-  const buyer = await buyerOf(opts.provider, opts.wait);
+  const buyer = await buyerOf(opts);
   opts.onPhase?.("approving");
   const approval = await ensureManaAllowance({
     provider: opts.provider,
@@ -112,6 +116,8 @@ export async function buyTradeWithMana(opts: {
  */
 export async function executeLegacyOrder(opts: {
   provider: Eip1193Provider;
+  /** The account that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
+  account: string;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   order: Pick<Order, "contractAddress" | "tokenId" | "price" | "chainId" | "marketplaceAddress">;
@@ -127,7 +133,7 @@ export async function executeLegacyOrder(opts: {
   if (!legacy || (named && named !== legacy.address.toLowerCase()) || !opts.order.tokenId) throw new Error("This order cannot be executed from the Shop.");
   const venue = legacy.address;
   const price = BigInt(opts.order.price);
-  const buyer = await buyerOf(opts.provider, opts.wait);
+  const buyer = await buyerOf(opts);
   opts.onPhase?.("approving");
   const approval = await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId, spender: venue, amount: price, wait: opts.wait, owner: buyer, onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]) });
   opts.onPhase?.("confirming");

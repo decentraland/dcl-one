@@ -136,6 +136,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     try {
       const hash = await executeLegacyOrder({
         provider,
+        account: wallet.account,
         review: attempts.begin(),
         order: { contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),

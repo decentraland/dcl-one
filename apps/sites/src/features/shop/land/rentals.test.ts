@@ -234,6 +234,24 @@ describe("UPSERT_RENTAL: sign and post a listing", () => {
     expect(wallet.calls).not.toContain("wallet_switchEthereumChain");
   });
 
+  it("asks nothing of a wallet that is on another account than the one that confirmed the listing", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: nonceReads });
+    const client = stubClient({});
+    await expect(
+      upsertRental({ review: reviewAttempt(),
+        provider: wallet,
+        account: LESSOR,
+        asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" },
+        pricePerDay: "3",
+        periods: [PeriodOption.ONE_DAY],
+        expiresAt: Date.now() + DAY,
+        client,
+      }),
+    ).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    expect(wallet.signed).toEqual([]);
+    expect(client.requests).toEqual([]);
+  });
+
   it("surfaces the server's refusal", async () => {
     const wallet = fakeWallet({ account: LESSOR, chainId: 1, reads: nonceReads });
     const client = stubClient({
