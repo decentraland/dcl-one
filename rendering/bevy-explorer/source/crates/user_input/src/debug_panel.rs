@@ -1,9 +1,10 @@
-use bevy::{diagnostic::DiagnosticsStore, prelude::*};
+use bevy::{diagnostic::DiagnosticsStore, ecs::query::Has, prelude::*};
 use bevy_console::ConsoleCommand;
 use common::{
     dynamics::landed,
     structs::{
-        AvatarDynamicState, CameraOverride, CameraZoomLevel, PhotoMode, PrimaryCamera, PrimaryUser,
+        AvatarDynamicState, CameraOverride, CameraZoomLevel, OutOfWorld, PhotoMode,
+        PlayerModifiers, PrimaryCamera, PrimaryUser,
     },
 };
 use console::{
@@ -247,7 +248,8 @@ fn camera_state(
 }
 
 /// Read the active SDK movement settings, the last movement step, the player's height over the
-/// ground and whether a tap of the walk key toggled walking on.
+/// ground, whether a tap of the walk key toggled walking on and whether scenes are told the
+/// player's avatar is hidden.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/movement_state")]
 struct MovementState;
@@ -259,6 +261,7 @@ fn movement_state(
     step: Res<LastMovementStep>,
     walk: Res<WalkToggle>,
     diagnostics: Res<DiagnosticsStore>,
+    hidden: Query<(Has<OutOfWorld>, Option<&PlayerModifiers>), With<PrimaryUser>>,
 ) {
     let Some(Ok(_)) = cmd.take() else { return };
     let ground_height = player
@@ -294,11 +297,13 @@ fn movement_state(
         "grounded":ground_height.map(landed),
         "groundHeight":ground_height,
         "walkToggled":walk.toggled(),
+        "hidden":hidden.single().ok().map(|(out_of_world, modifiers)| crate::player_avatar_hidden(out_of_world, modifiers)),
         "reusedReplies":reused.map(|d| [d.values().filter(|v| **v > 0.0).count(), d.history_len()]),
         "longestReusedRun":reused.map(|d| longest_run(d.values().map(|v| *v > 0.0))),
         "unavailable":{
             "grounded":"No player movement state.",
             "groundHeight":"No player movement state.",
+            "hidden":"No player.",
             "walk":setting_reason, "jog":setting_reason, "run":setting_reason, "jump":setting_reason,
             "runJump":setting_reason, "doubleJump":setting_reason, "landing":setting_reason,
             "requested":"No active player movement controller.",
@@ -439,6 +444,41 @@ mod tests {
         keys.release(KeyCode::ControlLeft);
         assert_eq!(walk_toggled(&mut app), json!(true));
         assert_eq!(walk_toggled(&mut app), json!(true), "until the next tap");
+    }
+
+    #[test]
+    fn the_movement_state_tells_whether_the_players_avatar_is_hidden() {
+        let mut app = App::new();
+        app.add_event::<ConsoleCommandEntered>()
+            .add_event::<PrintConsoleLine>()
+            .init_resource::<LastMovementStep>()
+            .init_resource::<WalkToggle>()
+            .init_resource::<DiagnosticsStore>()
+            .add_systems(Update, movement_state);
+        let hidden = |app: &mut App| {
+            let (tx, rx) = mpsc::channel();
+            app.world_mut().send_event(ConsoleCommandEntered {
+                command_name: "/movement_state".into(),
+                args: vec![],
+                responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
+            });
+            app.update();
+            let reply = rx.try_recv().unwrap().unwrap();
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["hidden"].clone()
+        };
+        assert_eq!(hidden(&mut app), json!(null), "no player");
+
+        let player = app.world_mut().spawn(PrimaryUser::default()).id();
+        assert_eq!(hidden(&mut app), json!(false));
+        app.world_mut().entity_mut(player).insert(PlayerModifiers {
+            hide: true,
+            ..default()
+        });
+        assert_eq!(hidden(&mut app), json!(true), "an avatar modifier area");
+        app.world_mut()
+            .entity_mut(player)
+            .insert((PlayerModifiers::default(), OutOfWorld::default()));
+        assert_eq!(hidden(&mut app), json!(true), "out of the world");
     }
 
     /// Sends `/camera_mode <level>` and returns its reply.
