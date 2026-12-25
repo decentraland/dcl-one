@@ -742,6 +742,19 @@ class HoldTest(unittest.TestCase):
                 self.assertEqual((m['holds'], m['corr025_per_hold']), (1, 1.0))
                 self.assertAlmostEqual(m['freeze_s'], whole['freeze_s'], delta=0.02)
 
+    def test_a_fresh_frame_while_the_observer_runs_on_splits_no_hold_and_no_hole(self):
+        # B runs on 0.2 s past the last state, so it still moves when the fresh frame comes; the hole metrics see one
+        # hole too
+        for secs in (1.0, 2.0):
+            whole = self.measure(held(secs=secs, corr=True, end=15))
+            for at in (0.1, 0.2, 0.3, 0.4):
+                with self.subTest(secs=secs, at=at):
+                    m = self.measure([(k, t, a, {**b, 'extrap': b['extrap'] and k != int((3.2 + at) * FPS)})
+                                      for k, t, a, b in held(secs=secs, corr=True, end=15)])
+                    self.assertEqual(m['holds'], 1)
+                    for f in ('freeze_s', 'hole300_pm', 'hole_max_ms', 'corr025_per_hold'):
+                        self.assertAlmostEqual(m[f], whole[f], delta=0.02 if f == 'freeze_s' else 20, msg=f)
+
     def test_a_short_hole_is_no_hold(self):
         m = self.measure(held(secs=0.7))
         self.assertEqual(m['holds'], 0)
@@ -962,6 +975,18 @@ class ReferenceTest(unittest.TestCase):
         for seed in range(rm.MIN_RUNS):
             write_recording(directory / f'{case}__60fps_s{seed}.jsonl', held(**{'corr': True, 'end': 15, **kw}))
         return directory
+
+    def test_a_stop_too_near_the_recordings_end_is_undecided(self):
+        # A stops at 6 s; 2.0 s of standing after it leave its overshoot unread, which says so instead of failing
+        headed = self.pauses('headed-long')
+        run_cli([str(headed), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        code, rows = self.check(self.pauses('short-stand', end=8.0), options=('--subset',))
+        self.assertEqual(code, 3, rows)
+        for metric in ('stop_over_max_cm_med', 'stop_over_share20'):
+            self.assertIsNone(rows['pause-2.0', metric]['ok'])
+            self.assertRegex(rows['pause-2.0', metric]['why'], "^5 of the layer's stops too near the recording's end")
+        m = rm.measure(rm.from_recording(self.dir / 'short-stand/pause-2.0__60fps_s0.jsonl'))[0][1]
+        self.assertEqual((m['stops'], m['stops_cut']), (0, 1))
 
     def test_a_pause_is_judged_by_how_the_observer_freezes_and_catches_up(self):
         def verdicts(name, **kw):

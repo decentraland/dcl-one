@@ -75,8 +75,11 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
   stops, stop_over_max_cm   A's stops (from >= 2 m/s within 40 grid points to below 0.2 m/s for 0.4 s):
                  the farthest B draws A past the farthest point A itself reaches along its last direction
                  (up to 0.8 s after the stop, so that A sliding back counts as no overshoot), from 0.3 s
-                 before to 0.8 s after the stop at the lag; the largest over the stops
-  hole_pm, hole300_pm, hole_max_ms   runs of B's frames drawn past the newest state that start while A,
+                 before to 0.8 s after the stop at the lag; the largest over the stops. A stop the window ends
+                 less than 1 s after (a recording with under about 2.2 s of standing after it) counts in
+                 `stops_cut` instead; an overshoot missing for that reason is undecided, not a disagreement
+  hole_pm, hole300_pm, hole_max_ms   runs of B's frames drawn past the newest state (two of them at most 25 ms
+                 apart are one: a fresh frame inside a stall) that start while A,
                  B's median delay earlier (the lag when B records no delay), moves >= 1 m/s 0.05 s and
                  0.15 s in, cut where A slows below 1 m/s: >= 0.1 s and >= 0.3 s per minute of A's motion
                  (>= 1 m/s at the lag), and the longest
@@ -106,8 +109,8 @@ that span has none of them. A window's largest `rel_back_cm` and `rel_over_cm` c
 its holds:
 
   holds          the holds in the window
-  corr025_per_hold, tier_per_hold   the corrections of `corr025_pm` and the band changes of `tier_pm`, per hold: a hold
-                 sets them off once, however long the recording runs on after it
+  corr025_per_hold, tier_per_hold   the corrections of `corr025_pm` and the band changes of `tier_pm` in the windows
+                 with a hold, per hold: a hold sets them off once, however long the recording runs on after it
   freeze_s       B's longest stand (below 0.5 m/s) that begins in the hole and ends with B moving again; NaN when
                  one never ends
   rel_peak       B's largest speed once that stand ends (the release), m/s
@@ -182,7 +185,8 @@ SETTLE_WINDOW = 30.0   # in windows this long; a shorter one (a pause's repeat) 
 HITCH = 0.025          # an observer frame this long is a hitch, s (or 1.5 of its median frame time if longer)
 SLOW_FRAME = 0.020     # an observer frame longer than this counts in b_frames20, s
 LAG_STEPS = 54         # the lag is searched over 0 .. 0.9 s; a fit that ends on the last step is no measurement
-JOIN_GAP = 0.25        # holes of B this close, B not moving between them, are one, s
+JOIN_HOLE = 0.025      # holes of B this close are one hole: one fresh frame inside a stall, s
+JOIN_GAP = 0.25        # holes of B this close, B not moving between them, are one hold, s
 HOLD = 0.75            # a hole of B this long is a hold: the lag is fitted outside it and its catch-up, s (longer
                        # than the holes of the lossy links, up to 0.7 s, so those keep all their motion)
 REST = 1.0             # a hold is over once A and B have both stood this long, s
@@ -677,7 +681,13 @@ def hole_runs(A, B, i0, i1, lag, gaps):
         if start is not None and (not on or i == i1 - 1):
             close(bt[start], bt[min(i if not on else i + 1, len(bt) - 1)])
             start = None
-    return out
+    joined = []  # a fresh frame or two inside a hole leave it one hole
+    for h in out:
+        if joined and h[0] - joined[-1][1] <= JOIN_HOLE + 1e-9:
+            s0, _, before = joined.pop()
+            h = (s0, h[1], before + h[2])
+        joined.append(h)
+    return joined
 
 
 def find_holds(A, B, i0, i1, t0, speed, speed_b, lag, gaps):
@@ -761,12 +771,6 @@ def pause(hold, ax, az, bx, bz, va, speed, speed_b, vb):
     if arrived is not None:
         out['rel_late_s'] = (arrived - run[-1]) * STEP
     return out
-
-
-def window(A, B, t0, t1):
-    """The metrics of one window (see the docstring), None when it is too short or A barely moves."""
-    raw = window_raw(A, B, t0, t1)
-    return summarize(raw) if raw else None
 
 
 def window_raw(A, B, t0, t1):
@@ -916,13 +920,15 @@ def window_raw(A, B, t0, t1):
         else:
             back_cur = 0.0
 
-    overs, j = [], 30
-    while measured and j < n - 60:
+    overs, cut, j = [], 0, 30
+    while measured and j < n - 24:
         if speed[j - 1] >= 0.2 and speed[j] < 0.2 and all(s < 0.2 for s in speed[j:j + 24]):
             jj = j - 1
             while jj > 0 and speed[jj] < 2.0 and j - jj < 40:
                 jj -= 1
-            if speed[jj] >= 2.0 and va[jj] is not None:
+            if speed[jj] >= 2.0 and va[jj] is not None and j >= n - 60:
+                cut += 1  # a stop the window ends too soon after to read its overshoot
+            elif speed[jj] >= 2.0 and va[jj] is not None:
                 ux, uz = va[jj][0] / speed[jj], va[jj][1] / speed[jj]
                 # A's farthest point along that direction, from the start of the 0.1 s whose velocity is jj's,
                 # so that A's own slide back (down a slope) after the stop counts as no overshoot of B's
@@ -962,9 +968,11 @@ def window_raw(A, B, t0, t1):
         **{f'dvs_{p}': dv_parts[p] for p in PARTS},
         'steady_s': steady_s, 'hitch_s': hitch_s, 'back_n': back_n, 'run_s': run_s, 'back_max': back_max,
         'back_straight_n': back_straight_n, 'straight_s': straight_s, 'back_straight_max': back['straight'][1],
-        'back_stop_n': back['stop'][0], 'back_turn_n': back['turn'][0], 'overs': overs,
+        'back_stop_n': back['stop'][0], 'back_turn_n': back['turn'][0], 'overs': overs, 'stops_cut': cut,
         'holes': holes, 'a_run_s': a_run_s, 'ex_n': ex_n, 'mov_n': mov_n,
         'corr_n': corr_n if b_s else 0, 'b_s': b_s, 'corr_max': corr_max,
+        'hold_corr_n': corr_n if b_s and holds else 0,  # what a window without a hold corrects counts in no hold
+        'hold_tier_flips': sum(1 for m in range(1, len(tiers)) if tiers[m][1] != tiers[m - 1][1]) if holds else 0,
         'far_n': len(tiers), 'far_on': sum(1 for _, f in tiers if f == 1),
         'tier_flips': sum(1 for m in range(1, len(tiers)) if tiers[m][1] != tiers[m - 1][1]),
         'tier_s': drawn_s(tiers[0][0], tiers[-1][0]) if len(tiers) > 60 else 0.0,
@@ -1048,8 +1056,9 @@ def summarize(raw):
             (f'dv_p99_{p}', rounded(percentile(raw[f'dvs_{p}'], 99), 2)),
             (f'dv_{p}_s', at_lag(round(STEP * len(raw[f'dvs_{p}']), 1))))},
         'holds': len(raw['holds']),
-        'corr025_per_hold': rounded(raw['corr_n'] / len(raw['holds']), 2) if raw['holds'] and raw['b_s'] else math.nan,
-        'tier_per_hold': rounded(raw['tier_flips'] / len(raw['holds']), 2) if raw['holds'] and raw['tier_s'] else math.nan,
+        'corr025_per_hold': rounded(raw['hold_corr_n'] / len(raw['holds']), 2) if raw['holds'] and raw['b_s'] else math.nan,
+        'tier_per_hold': rounded(raw['hold_tier_flips'] / len(raw['holds']), 2) if raw['holds'] and raw['tier_s'] else math.nan,
+        'stops_cut': raw['stops_cut'],
         **{f: rounded((worst if f in PAUSE_WORST else median)([h[f] for h in raw['holds']]), digits)
            for f, digits in PAUSE.items()},
     }
@@ -1103,10 +1112,12 @@ def shares(raws):
 FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95_steady', 'dv_p99_steady',
           *(f for p in PARTS for f in (f'dv_p50_{p}', f'dv_p95_{p}', f'dv_p99_{p}', f'dv_{p}_s')),
           'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
-          'back_straight_max_cm', 'back_stop_n', 'back_turn_n', 'stops', 'stop_over_max_cm', 'hole_pm',
+          'back_straight_max_cm', 'back_stop_n', 'back_turn_n', 'stops', 'stops_cut', 'stop_over_max_cm', 'hole_pm',
           'hole300_pm', 'hole_max_ms', 'extrap_moving', 'corr025_pm', 'corr_max_m', 'far_share', 'tier_pm',
           'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'undrawn_share', 'window_s', 'holds', 'corr025_per_hold', 'tier_per_hold', *PAUSE]
 OVERSHOOT = 20.0  # cm: a stop drawn this far past A's rest point is an overshoot episode
+STOP_STAND = 2.2  # s of standing a recording needs after a stop to read its overshoot: 1 s in the window, the window's
+                  # 1 s edge, and the 0.1 s of a velocity and the stop's 0.1 s settling
 
 
 def cell(raws, extra=None, names=None):
@@ -1491,7 +1502,12 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 few = min(c['n'], reference[case]['n']) < rule.runs
                 v.update(ok=None if few else False, why=f'n<{rule.runs}: would fail' if few else
                          v['why'] if has[0] else 'missing in the layer')
-            elif (v['ok'] is None and v['why'] != 'diagnostic' and rule.metric not in SESSION
+                if not few and field_of(rule.metric) == 'stop_over_max_cm' and c.get('stops_cut'):
+                    v.update(ok=None, why=f"{c['stops_cut']} of the layer's stops too near the recording's end to read; "
+                                          f"a recording needs {STOP_STAND} s of standing after its last stop")
+                    unjudged = True
+            elif (v['ok'] is None and v['why'] != 'diagnostic' and rule.at(case, layer)[0] != 'diag'
+                  and rule.metric not in SESSION
                   and min(c['n'], reference[case]['n']) >= rule.runs and (any(has) or rule.metric == 'lag_ms_med')):
                 unjudged = True
                 if has == [True, False]:

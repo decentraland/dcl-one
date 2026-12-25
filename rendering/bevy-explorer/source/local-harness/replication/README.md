@@ -161,6 +161,10 @@ run count each, one ending where the next starts; a hold with time undrawn in it
 numbers. A hold sets its corrections and tier changes off once, so they are also counted per hold
 (`corr025_per_hold`, `tier_per_hold`), which no length of the recording changes.
 
+A stop's overshoot is read over 0.8 s after it, inside a window that ends 1 s before the recording:
+a recording needs about 2.2 s of standing after its last stop, or that stop counts in `stops_cut`
+and an overshoot missing for that reason is undecided rather than a disagreement.
+
 Time in which the observer rendered frames without drawing the player, to the end of its recording and from
 5 s after both record, is left out of every metric and reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
 without them, has no value (`null`) rather than 0.
@@ -366,7 +370,7 @@ To compare two builds live, run both arms alike, so that only the change differs
   native clients over ENet as well, as the desktop client ships too.
 - **At least five boots per arm, alternating.** Start a fresh pair of clients for each run,
   alternating the arms (main, PR, main, PR, …), and compare the arms' pooled cells
-  (`replication_metrics.py --cell`) by the thresholds under "Checks".
+  (`replication_metrics.py --cell`) by the `AGREE` thresholds in "The self replica" above.
 
 Not adopted, because the reference is a headed observer and samples use the frame's own clock:
 render-free clients as the reference, and the time the console returns a sample as its frame clock.
@@ -390,5 +394,5 @@ of Δv, and checks each threshold of `AGREE` at its edge.
 
 A live comparison of two builds decides only with at least five alternating boots per arm. The
 arms differ when their pooled cells differ by more than the reference's run-to-run spread, as the
-`AGREE` table under "Checks" sets it for Δv P99 steady, position P95 and the lag. A smaller
+`AGREE` table in "The self replica" sets it for Δv P99 steady, position P95 and the lag. A smaller
 difference is noise; Δv P50 and P95, which single episodes move less, stand beside it.
