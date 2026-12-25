@@ -220,6 +220,12 @@ describe('createInputFocusBridge', () => {
     expect(iframe.focused).toBe(1);
   });
 
+  it('should not refocus the iframe on a pointer-down while the engine has the focus', () => {
+    Object.assign(engineWindow, { document: { hasFocus: () => true } });
+    engineWindow.emit('pointerdown', {});
+    expect(iframe.focused).toBe(0);
+  });
+
   it('should detach all listeners on disconnect', () => {
     disconnect();
     expect(engineWindow.count('keydown')).toBe(0);

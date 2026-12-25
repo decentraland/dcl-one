@@ -843,33 +843,13 @@ fn id_key(v: &Value) -> String {
     v["id"].as_str().unwrap_or("").to_lowercase()
 }
 
-fn paginate(definitions: Vec<Value>, limit: i64) -> (Vec<Value>, Option<String>) {
-    paginate_merged(Vec::new(), definitions, limit)
-}
-
-/// `merged` is served first and never reordered; `on_chain` is sorted behind
-/// it by `localeCompare` of the lowercased id, as lamb2's
-/// `paginateCatalogResults` (decentraland/lamb2:src/logic/items-catalog.ts:45-61).
-fn paginate_merged(
-    mut merged: Vec<Value>,
-    mut on_chain: Vec<Value>,
-    limit: i64,
-) -> (Vec<Value>, Option<String>) {
-    on_chain.sort_by(|a, b| locale_cmp(&id_key(a), &id_key(b)));
-    merged.extend(on_chain);
-    let has_more = crate::market::casts::len_i64(merged.len()) > limit;
-    if has_more {
-        merged.truncate(crate::market::casts::page(limit));
-    }
-    let next = if has_more {
-        merged
-            .last()
-            .and_then(|d| d["id"].as_str())
-            .map(String::from)
-    } else {
-        None
-    };
-    (merged, next)
+/// Cuts a read of `limit + 1` rows to the page: whether there were more. The
+/// URNs decide it, not their definitions: some have none to serve.
+fn cut_page<T>(rows: &mut Vec<T>, limit: i64) -> bool {
+    let limit = crate::market::casts::page(limit);
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    more
 }
 
 fn filter_and_extract_base_wearables(
@@ -905,23 +885,29 @@ fn filter_and_extract_base_wearables(
         .collect();
     // `localeCompare` of the lowercased urns (wearables-catalog-handler.ts:107).
     matched.sort_by(|a, b| locale_cmp(&a.urn.to_lowercase(), &b.urn.to_lowercase()));
-    matched.truncate(max_results);
     matched
         .into_iter()
         .filter_map(|w| extract_wearable_definition(&w.entity, content_public_url))
+        .take(max_results)
         .collect()
 }
 
+/// The definitions of a page's URNs, by `localeCompare` of the lowercased id
+/// as lamb2's `paginateCatalogResults`
+/// (decentraland/lamb2:src/logic/items-catalog.ts:45-61).
 async fn definitions_for(
     state: &MarketplaceState,
-    pointers: Vec<String>,
+    urns: &[String],
     extract: fn(&Value, &str) -> Option<Value>,
 ) -> Result<Vec<Value>, ()> {
+    let pointers: Vec<String> = urns.iter().map(|u| u.to_lowercase()).collect();
     let entities = super::profiles::active_entities(state, &pointers).await?;
-    Ok(entities
+    let mut definitions: Vec<Value> = entities
         .iter()
         .filter_map(|entity| extract(entity, &state.settings.content_public_url))
-        .collect())
+        .collect();
+    definitions.sort_by(|a, b| locale_cmp(&id_key(a), &id_key(b)));
+    Ok(definitions)
 }
 
 /// `pagination` echoes the request's `lastId` (lowercased, left out when
@@ -974,7 +960,7 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     let want_on_chain = !only_base_collection && filters.extended.allows(CollectionType::OnChain);
     // The base leg reads through the pool, so it runs before the catalogue
     // read holds a connection: never wait on a second one while holding it.
-    let off_chain = if in_base_range {
+    let mut items = if in_base_range {
         let base = cached_base_wearables(state).await;
         filter_and_extract_base_wearables(
             &base,
@@ -988,13 +974,18 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     };
     // An extra base definition proves the next page exists even while the
     // index is rebuilding. An exact fit still needs one on-chain result.
-    let remaining = limit - crate::market::casts::len_i64(off_chain.len());
-    let on_chain_defs = if want_on_chain && remaining >= 0 {
+    let mut more = cut_page(&mut items, limit);
+    let mut last = items
+        .last()
+        .and_then(|d| d["id"].as_str())
+        .map(String::from);
+    if want_on_chain && !more {
+        let remaining = limit - crate::market::casts::len_i64(items.len());
         let mut source = match urn_source(state, None).await {
             Ok(source) => source,
             Err(envelope) => return envelope,
         };
-        let urns = match item_urns(
+        let mut urns = match item_urns(
             state,
             &mut source,
             "wearable",
@@ -1009,22 +1000,20 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
         };
         // Release the snapshot before the definition read needs the pool.
         drop(source);
-        let pointers = urns.into_iter().map(|u| u.to_lowercase()).collect();
-        match definitions_for(state, pointers, extract_wearable_definition).await {
-            Ok(definitions) => definitions,
+        more = cut_page(&mut urns, remaining);
+        match definitions_for(state, &urns, extract_wearable_definition).await {
+            Ok(definitions) => items.extend(definitions),
             Err(()) => return lambdas_internal_error(),
         }
-    } else {
-        Vec::new()
-    };
-    let (items, next_last_id) = paginate_merged(off_chain, on_chain_defs, limit);
+        last = urns.pop().or(last);
+    }
     catalog_response(
         "wearables",
         items,
         filters,
         limit,
         query.last_id.as_deref(),
-        next_last_id,
+        last.filter(|_| more),
         "wearableId",
     )
 }
@@ -1055,7 +1044,7 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
             Ok(page)
         }
         None => {
-            let urns = match item_urns(
+            let mut urns = match item_urns(
                 state,
                 &mut source,
                 "emote",
@@ -1069,15 +1058,14 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
                 Err(envelope) => return envelope,
             };
             drop(source);
-            let q = &query;
+            let more = cut_page(&mut urns, query.limit);
             let fetch = || async move {
-                let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
-                let definitions = definitions_for(state, pointers, extract_emote_definition).await;
-                let Ok(definitions) = definitions else {
+                let items = definitions_for(state, &urns, extract_emote_definition).await;
+                let Ok(items) = items else {
                     return Err(lambdas_internal_error());
                 };
-                let (items, next_last_id) = paginate(definitions, q.limit);
-                Ok::<Value, Response>(json!({ "items": items, "next": next_last_id }))
+                let next = urns.last().filter(|_| more);
+                Ok::<Value, Response>(json!({ "items": items, "next": next }))
             };
             match key {
                 Some(key) => {
@@ -1819,10 +1807,7 @@ mod tests {
     fn on_chain_definitions_sort_by_locale_compare() {
         // Byte order puts `_` (0x5f) after `-` and digits; UCA puts both
         // punctuation marks before digits and letters.
-        let defs = vec![json!({ "id": "urn:a:b1" }), json!({ "id": "urn:a:b_1" })];
-        let (items, _) = paginate(defs, 10);
-        let ids: Vec<&str> = items.iter().filter_map(|d| d["id"].as_str()).collect();
-        assert_eq!(ids, vec!["urn:a:b_1", "urn:a:b1"]);
+        assert!(locale_cmp("urn:a:b_1", "urn:a:b1").is_lt());
     }
 
     #[test]
@@ -1960,22 +1945,12 @@ mod tests {
     }
 
     #[test]
-    fn paginate_sorts_slices_and_reports_next() {
-        let (items, next) = paginate(
-            vec![
-                json!({ "id": "urn:c" }),
-                json!({ "id": "urn:a" }),
-                json!({ "id": "urn:b" }),
-            ],
-            2,
-        );
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["id"], "urn:a");
-        assert_eq!(items[1]["id"], "urn:b");
-        assert_eq!(next.as_deref(), Some("urn:b"));
-        let (items, next) = paginate(vec![json!({ "id": "urn:a" })], 2);
-        assert_eq!(items.len(), 1);
-        assert!(next.is_none());
+    fn a_page_is_cut_to_its_limit_and_tells_whether_more_follow() {
+        let mut rows = vec!["a", "b", "c"];
+        assert!(cut_page(&mut rows, 2));
+        assert_eq!(rows, ["a", "b"]);
+        assert!(!cut_page(&mut rows, 2));
+        assert!(cut_page(&mut rows, 0) && rows.is_empty());
     }
 
     #[test]

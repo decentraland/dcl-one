@@ -699,6 +699,10 @@ async fn an_intake_above_the_marker_is_told_from_one_at_or_below_it() {
     assert_eq!(at(pool.clone()).await, proven);
     run(&pool, "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '1 hour' WHERE network = 'matic' AND indexer = 'collections'").await;
     assert_eq!(at(pool.clone()).await, blocked);
+    for (ahead, admitted) in [(1, proven), (11, blocked)] {
+        run(&pool, &format!("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) + interval '{ahead} minutes' WHERE network = 'matic' AND indexer = 'collections'")).await;
+        assert_eq!(at(pool.clone()).await, admitted, "{ahead} minutes ahead");
+    }
     run(&pool, "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) WHERE network = 'matic' AND indexer = 'collections'").await;
     run(&pool, "UPDATE shop.chain_cursor SET diverged_at = now() WHERE network = 'matic' AND indexer = 'collections'").await;
     assert_eq!(at(pool.clone()).await, blocked);

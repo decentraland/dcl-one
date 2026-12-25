@@ -121,16 +121,25 @@ describe("CancelEthereumOffer", () => {
   ])("should cancel nothing when the trade read has %s than its row", async (_what, served) => {
     fetchTrade.mockResolvedValue(await served());
     await mount();
-    expect(await screen.findByText("This offer changed since this page loaded. Refresh to see it as it is now.")).toBeInTheDocument();
+    expect(await screen.findByText("We couldn't confirm that this is the offer you signed. Refresh to check it again.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("cancel-offer")).not.toBeInTheDocument();
     expect(s.seen.every((purchase) => purchase === null)).toBe(true);
   });
 
+  it("should not say that nothing was sent when the offer can't be read, and read it again on another try", async () => {
+    fetchTrade.mockRejectedValue(new Error("down"));
+    await mount();
+    expect(await screen.findByText("This offer couldn't be read. Try again in a moment.")).toBeInTheDocument();
+    fetchTrade.mockResolvedValue(TRADE);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("cancel-offer")).toBeInTheDocument();
+  });
+
   it("should say that the offer isn't open any more when it is gone, and have the pages read it again", async () => {
     fetchTrade.mockRejectedValue(new TradeNotFoundError("trade-1"));
     const { onClose, invalidated } = await mount();
-    expect(await screen.findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
+    expect(await screen.findByText("This offer isn't open any more, so there's nothing left to cancel.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onClose).toHaveBeenCalledOnce();

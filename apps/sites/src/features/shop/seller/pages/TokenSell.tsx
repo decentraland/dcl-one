@@ -20,7 +20,7 @@ import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
-import { latestOffChainMarketplace, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceForTrade, marketplaceName } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
@@ -57,7 +57,7 @@ import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listing
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
+import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../../market/lib/tx";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
@@ -200,7 +200,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
   if (isTxReverted(error)) return relaysOnly && stillUp ? unchanged("The network rejected the Marketplace's permission.", true) : failed("The network rejected it.");
-  if (!relaysOnly) return failed(friendlyError(error, "Try again in a moment."));
+  if (!relaysOnly) return failed(error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : friendlyError(error, "Try again in a moment."));
   const why = inAppFailureText(error, "Try again in a moment.");
   return stillUp ? unchanged(why, true) : failed(why);
 }
@@ -211,7 +211,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
  * Otherwise it may be: the permission couldn't be read.
  */
 function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; contract: string; asks: boolean }) {
-  const name = `Decentraland Marketplace ${marketplaceVersion({ contract, chainId }) ?? ""}`.trim();
+  const name = marketplaceName({ contract, chainId });
   return (
     <DialogHint testId="shop-sell-approval">
       Selling uses <ShopContractLink name={name} href={explorerAddressUrl(chainId, contract)} /> on {chainLabel(chainId)}.{" "}
@@ -247,7 +247,7 @@ function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean
   return signer;
 }
 
-const PRICE_UNREAD = "We couldn't read the price of this listing, so it can't be changed right now.";
+const PRICE_UNREAD: Block = { title: "Price unavailable", text: "We couldn't read the price of this listing, so it can't be changed right now." };
 
 function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   const qc = useQueryClient();
@@ -318,8 +318,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // An email account replaces only a signed listing, which the relay takes down with no fee.
   const emailBlock: Block | null = !relaysOnly || !replaces ? null : classic ? {
     text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing, so its price can&apos;t be changed from this account.</>,
-  } : current.price === null ? { text: PRICE_UNREAD } : null;
-  const priceBlock: Block | null = unreadable ? { text: PRICE_UNREAD } : null;
+  } : current.price === null ? PRICE_UNREAD : null;
+  const priceBlock: Block | null = unreadable ? PRICE_UNREAD : null;
   // The Marketplace's permission over the collection, read as the dialog opens: an email account is shown what it covers
   // before it is asked for, and asked for nothing it wasn't shown (`ensureApproval`'s `shown`).
   const marketplace = latestOffChainMarketplace(chainId);
@@ -530,6 +530,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const trade = await createManaListing({
         provider: intentProvider(provider, confirmed, () => review.live()),
         review,
+        account,
         nft: { contractAddress: token.contractAddress, tokenId: token.tokenId, chainId },
         priceWei: amount,
         expiresAtMs,
@@ -615,11 +616,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     </>
   );
 
-  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock) || (!classic && block !== null && block === emailBlock));
+  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock));
   if (recovering) return <RemoveListing token={token} keep={keep} onClose={onClose} wait={wait} recovery={recovering} />;
   return (
     <DialogShell
-      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : editing && block !== null && block === priceBlock ? "Price unavailable" : title[phase.kind]}
+      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : (editing && block?.title) || title[phase.kind]}
       titleIcon={phase.kind === "done" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       testId="shop-sell"

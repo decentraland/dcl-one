@@ -65,6 +65,8 @@ type Listing = "trade" | "legacy order";
 let listing: Listing = "trade";
 /** The seller replaced the listing (another trade or order, another price) since the page was read. */
 let replaced = false;
+/** Holds the node's answer that the parcel was reported as stolen; null when nothing was reported. */
+let report: Promise<void> | null = null;
 
 /** A parcel listed by RESELLER, through a signed trade or a legacy on-chain order. */
 const parcel = (tokenId: string) => ({
@@ -84,6 +86,7 @@ beforeEach(() => {
   invalidateShopQueries();
   reads = {};
   replaced = false;
+  report = null;
   SOLD.contract = null;
 });
 
@@ -108,7 +111,8 @@ async function openBuy(opts: { press?: boolean } = {}) {
     reads[tokenId] = (reads[tokenId] ?? 0) + 1;
     return { data: [parcel(tokenId)], total: 1 };
   };
-  const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+  const reported = async () => (await report, { ok: true, data: { reported: report !== null } });
+  const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, [`/v1/reported-tokens/1/${BOOK.land}/${BOUGHT}`]: reported });
   const host = fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet });
   render(
     <ShopHarness session="web3" host={host} client={client}>
@@ -202,6 +206,33 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     const calls = executor.mock.calls.length;
     await act(async () => fireEvent.click(confirm));
     expect(executor.mock.calls.length).toBe(calls);
+  });
+
+  it("a report read while its dialog is open: the dialog asks for review again, and nothing is bought", async () => {
+    let release = (): void => undefined;
+    report = new Promise<void>((r) => (release = r));
+    await openBuy({ press: false });
+    await act(async () => release());
+    expect(await screen.findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+    const confirm = screen.getByTestId("order-buy");
+    expect(confirm).toBeDisabled();
+    const executor = vi.mocked(kind === "trade" ? buyTradeWithMana : executeLegacyOrder);
+    const calls = executor.mock.calls.length;
+    await act(async () => fireEvent.click(confirm));
+    expect(executor.mock.calls.length).toBe(calls);
+  });
+
+  it("a purchase already sent stays on screen when the report is read", async () => {
+    let release = (): void => undefined;
+    report = new Promise<void>((r) => (release = r));
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      throw new TxPendingError(SALE, "The purchase");
+    });
+    await openBuy();
+    await screen.findByTestId("order-pending");
+    await act(async () => release());
+    expect(screen.getByTestId("order-pending")).toBeInTheDocument();
   });
 
   it("My items after the purchase opens the LAND shelf, where the parcel bought is", async () => {

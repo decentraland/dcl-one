@@ -13,7 +13,7 @@ const onceHeld = (event: KeyboardEvent) => {
  * `line` shows from `onUpdated` (what `confirmWith` calls then) to the next `press`. `ready`: the new review can be pressed;
  * `busy`: it is being read. Once something else stops it, that says so instead, and the line doesn't come back after it.
  * `buying`: what it is short of is being bought over it. That ends a line that was on screen; one that wasn't yet waits for
- * it to close, since nothing else says that nothing was sent.
+ * it to close, whatever stops the review under it, since nothing else says that nothing was sent.
  */
 export function useFeeUpdated({ ready, busy, buying }: { ready: boolean; busy: boolean; buying: boolean }): { line: ReactNode; press(): void; onUpdated(): void } {
   const [updated, setUpdated] = useState(false);
@@ -21,8 +21,8 @@ export function useFeeUpdated({ ready, busy, buying }: { ready: boolean; busy: b
   const seen = useRef(false);
   const stopped = !ready && !busy;
   useEffect(() => {
-    if (stopped) setUpdated(false);
-  }, [stopped, updated]);
+    if (stopped && !buying) setUpdated(false);
+  }, [stopped, updated, buying]);
   useEffect(() => {
     if (buying && seen.current) setUpdated(false);
   }, [buying]);

@@ -155,6 +155,8 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0142_voice_room_generations",
             "0143_auth_outcome_receipts",
             "0144_builder_approval_history",
+            "0145_credits_revoke_idempotency",
+            "0147_room_presenter_granter",
         ])
         .collect()
 }
@@ -684,6 +686,53 @@ async fn spent_elsewhere_upgrade_keeps_settled_rows_of_every_kind() {
     );
     let validated: bool = sqlx::query_scalar(
         "SELECT convalidated FROM pg_constraint WHERE conrelid = 'credits.usage_settlements'::regclass AND conname = 'usage_settlements_kind_check'",
+    )
+    .fetch_one(&old.pool)
+    .await
+    .unwrap();
+    assert!(validated);
+    old.drop().await;
+}
+
+/// Step 0145 over rows of every scope written before it: they are kept, a revoke
+/// is accepted, an unknown scope still refused, and the check stays validated.
+#[tokio::test]
+async fn revoke_idempotency_upgrade_keeps_the_rows_of_every_scope() {
+    let Some(old) = prepared_v2(None).await else {
+        return;
+    };
+    let keep = |scope: &'static str| {
+        sqlx::query(
+            "INSERT INTO credits.idempotency (scope, idempotency_key, address, amount, available) \
+             VALUES ($1, 'key', '0x' || repeat('a', 40), 1, 1)",
+        )
+        .bind(scope)
+        .execute(&old.pool)
+    };
+    for scope in ["grant", "refund", "spend"] {
+        keep(scope).await.unwrap();
+    }
+    assert!(keep("revoke").await.is_err());
+    sqlx::raw_sql(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0145_credits_revoke_idempotency.sql"
+    )))
+    .execute(&old.pool)
+    .await
+    .unwrap();
+    keep("revoke").await.unwrap();
+    assert!(keep("other").await.is_err(), "an unknown scope");
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT scope, uncovered::text FROM credits.idempotency ORDER BY scope")
+            .fetch_all(&old.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        ["grant", "refund", "revoke", "spend"].map(|s| (s.to_string(), None))
+    );
+    let validated: bool = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint WHERE conrelid = 'credits.idempotency'::regclass AND conname = 'idempotency_scope_check'",
     )
     .fetch_one(&old.pool)
     .await

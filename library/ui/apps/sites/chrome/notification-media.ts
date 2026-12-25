@@ -35,6 +35,7 @@ const typeIcons: Record<string, Icon> = {
   governance_proposal_enacted: NotificationsProjectEnacted,
   governance_tender_passed: NotificationsProjectEnacted,
   governance_voting_ended_voter: NotificationsProposalFinished,
+  item_published: NotificationsItemAirdropped,
   item_sold: NotificationsItemAirdropped,
   land_transfer_received: NotificationsItemAirdropped,
   rental_ended: NotificationsRentPeriodEnd,

@@ -198,6 +198,69 @@ async fn console_grant_treats_the_key_as_opaque() {
 }
 
 #[tokio::test]
+async fn a_console_revoke_under_one_key_applies_once() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let state = crate::shop::credits::State::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::shop::credits::Settings {
+            writes_enabled: true,
+            admin_token: Some("credits-tok".into()),
+            ..crate::shop::credits::Settings::for_tests()
+        },
+        crate::shop::credits::Sources {
+            market: None,
+            price: None,
+        },
+        None,
+    );
+    let (app, actor, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            credits: Some(Arc::new(state)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, _, page) = send(&app, "GET", "/admin/data", &[("cookie", &cookie)], None).await;
+    assert!(
+        page.as_str()
+            .unwrap_or_default()
+            .contains("data-fields=\"address,amount,reason,idempotencyKey\""),
+        "the Revoke button sends the key"
+    );
+
+    let user = random_address();
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/credits/grant",
+        json!({"address": user, "amount": "10", "idempotencyKey": key}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for replayed in [false, true] {
+        let (status, body) = post(
+            &app,
+            &cookie,
+            "/admin/api/credits/revoke",
+            json!({"address": user, "amount": "4", "idempotencyKey": key}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["body"],
+            json!({"address": user, "applied": "4", "available": "6", "uncovered": "0", "replayed": replayed})
+        );
+    }
+    cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
 async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
         return;

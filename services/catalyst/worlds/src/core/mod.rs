@@ -591,7 +591,7 @@ impl CoreState {
             move |ctx| {
                 let state = state.clone();
                 async move {
-                    let report = partial::delete_expired_uploads(&state).await;
+                    let report = partial::delete_expired_uploads(&state, ctx.cancel.clone()).await;
                     ctx.progress(format!(
                         "{} expired uploads removed, {} failed ({})",
                         report.removed, report.failed, report.outcome

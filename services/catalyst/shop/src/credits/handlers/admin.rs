@@ -16,7 +16,7 @@ use serde_json::{Value as JsonValue, json};
 use crate::credits::SharedState;
 use crate::credits::admin::{
     FlagBody, RequireAdmin, normalize_address, paginate, validate_currency,
-    validate_positive_amount, validate_price_cents, validated_reason,
+    validate_idempotency_key, validate_positive_amount, validate_price_cents, validated_reason,
 };
 use crate::credits::admin_store::{PackAdminRow, PackSpec, WalletDecision};
 use crate::credits::errors::ApiError;
@@ -73,7 +73,7 @@ pub struct RevokeBody {
     #[serde(default)]
     reason: Option<String>,
     #[serde(rename = "idempotencyKey", default)]
-    _idempotency_key: Option<String>,
+    idempotency_key: Option<String>,
     #[serde(rename = "studioName", default)]
     _studio_name: Option<serde_json::Value>,
 }
@@ -83,6 +83,7 @@ pub struct RevokeOut {
     address: String,
     applied: String,
     available: String,
+    uncovered: String,
     replayed: bool,
 }
 
@@ -95,16 +96,25 @@ async fn revoke_credits(
     let address = normalize_address(&b.address)?;
     let amount = validate_positive_amount(&b.amount)?;
     let reason = validated_reason(&b.reason)?;
+    let idempotency_key = validate_idempotency_key(&b.idempotency_key)?;
     let actor = admin.audit_actor_description();
-    let detail = json!({ "address": address, "amount": amount, "reason": reason });
+    let detail = json!({ "address": address, "amount": amount, "reason": reason, "idempotencyKey": idempotency_key });
     let outcome = state
         .credits
-        .admin_revoke_credits(&address, &amount, reason.as_deref(), Some(&actor), &detail)
+        .admin_revoke_credits(
+            &address,
+            &amount,
+            reason.as_deref(),
+            Some(&actor),
+            idempotency_key.as_deref(),
+            &detail,
+        )
         .await?;
     Ok(Json(RevokeOut {
         address,
         applied: outcome.applied,
         available: outcome.available,
+        uncovered: outcome.uncovered,
         replayed: outcome.replayed,
     }))
 }

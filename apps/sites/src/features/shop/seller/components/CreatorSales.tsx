@@ -12,6 +12,7 @@ import { Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorT
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { formatDate, LoadFailure, Loading, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { useCreatorSales } from "../hooks";
 import {
@@ -83,6 +84,7 @@ export function SellerDiscountModal({
   const [pct, setPct] = useState(20);
   const [days, setDays] = useState(7);
   const [cap, setCap] = useState("");
+  const { account } = useShopWallet();
   const write = useWrite(false, { flow: "creator_discount", chainId });
   // The review belongs to the collection (and chain) it was made for: a page that swaps or loses the collection, even
   // for a moment, sends the creator back to the form, and a review never comes back for a collection that returns.
@@ -166,7 +168,7 @@ export function SellerDiscountModal({
     const sale = shown;
     setSubmitted(sale);
     void write.run(inApp ? "Signing the discount…" : "Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
-      const payload = await createCollectionSale({ provider, review, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
+      const payload = await createCollectionSale({ provider, review, account: account ?? undefined, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
       progress("Publishing the discount…");
       try {
         const published = await postCoupon(payload, review);

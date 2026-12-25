@@ -1227,7 +1227,7 @@ class FinancialMigrationCases:
             INSERT INTO marketplace.trades VALUES ('{other}', 'polygon', 137, '0x123', '0x456', '{{}}',
               '{signer}', 'bid', '2027-01-01', '2026-01-01', 'c', '2026-01-02', '0xnot-a-digest');
             INSERT INTO marketplace.trade_assets VALUES
-              ('{sent}', '{trade}', 'sent', 1, '{contract}', NULL, '0x', '2026-01-02'),
+              ('{sent}', '{trade}', 'sent', 1, '{contract}', '{signer}', '0x', '2026-01-02'),
               ('{received}', '{trade}', 'received', 4, '{contract}', '{signer}', '', '2026-01-02');
             INSERT INTO marketplace.trade_assets VALUES
               ('{other_sent}', '{other}', 'sent', 1, '{contract}', NULL, '', '2026-01-02');
@@ -1258,12 +1258,13 @@ class FinancialMigrationCases:
         self.assertEqual(self.sql(tgt, "SELECT signature, signer, mirrored_from IS NULL, COALESCE(trade_digest, 'none') "
                                        'FROM shop.trades ORDER BY id;').strip().splitlines(),
                          [f'0xabc\t{signer}\tt\t0x{"c" * 64}', f'0x123\t{signer}\tt\tnone'])
-        self.assertEqual(self.sql(tgt, 'SELECT a.id, a.extra, e.amount, i.item_id FROM shop.trade_assets a '
+        # Only a received asset keeps its beneficiary.
+        self.assertEqual(self.sql(tgt, 'SELECT a.id, a.beneficiary, a.extra, e.amount, i.item_id FROM shop.trade_assets a '
                                        'LEFT JOIN shop.trade_assets_erc20 e ON e.asset_id = a.id '
                                        'LEFT JOIN shop.trade_assets_item i ON i.asset_id = a.id '
                                        f"WHERE a.trade_id = '{trade}' ORDER BY a.id;")
                          .strip().splitlines(),
-                         [f'{sent}\t\t1000000000000000000\t', f'{received}\t\t\t7'])
+                         [f'{sent}\t\t\t1000000000000000000\t', f'{received}\t{signer}\t\t\t7'])
         self.assertEqual(self.sql(tgt, 'SELECT uses FROM shop.coupon_state;').strip(), '5')
 
     # ── marketplace-favorites-server: lists ──

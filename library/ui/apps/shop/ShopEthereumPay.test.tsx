@@ -467,7 +467,8 @@ describe('ShopEthereumSend', () => {
   it.each([
     ['sold', 'Someone else bought it first'],
     ['listing-ended', 'The listing is no longer available'],
-    ['name-taken', 'Someone else registered this NAME first']
+    ['name-taken', 'Someone else registered this NAME first'],
+    ['reported', 'This item was reported as stolen']
   ] as const)('should say why it was stopped before anything was sent when the check found it %s', (cause, lead) => {
     render(<ShopEthereumSend state={{ kind: 'failed', reason: 'rejected', cause, steps: [] }} onClose={noop} />)
     expect(screen.getByTestId('ethereum-send')).toHaveTextContent(`${lead}, so nothing was sent. Nothing was charged.`)
