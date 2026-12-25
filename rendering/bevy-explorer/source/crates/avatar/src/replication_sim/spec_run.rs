@@ -41,9 +41,9 @@ use std::sync::{Arc, LazyLock};
 
 use bevy::math::Vec3;
 
-use super::source::{Held, Key, Moved, Scenario, Track, SOURCE_FRAME};
+use super::source::{Held, Key, Moved, Scenario, Track};
 use crate::{
-    link_cases::{self, Case, HoldHop, Reference, Step, SCENARIOS},
+    link_cases::{self, Case, Reference, Step, SCENARIOS},
     link_sim::{Net, Stall},
 };
 
@@ -51,14 +51,6 @@ use crate::{
 const WALK_TOGGLE: &str = "ControlLeft";
 /// The key that jumps, on the ground and once in the air, and then opens the glider while held.
 const JUMP: &str = "Space";
-
-/// How much earlier than its hold step a case's hold starts, milliseconds: a frame. The live relay
-/// starts the hold of a step a second into a jog 996 ms after the jog's first input reaches it,
-/// where a live client sends that input on its first frame after the key goes down. The rig's
-/// client sends a start a frame ahead of its key ([`Scenario::rendered`]: the movement scene names
-/// the start's blend a frame before the player moves), so at the step itself the hold would start
-/// 1014 ms after that input, a frame later than live.
-const HOLD_LEAD_MS: f64 = SOURCE_FRAME * 1000.0;
 
 /// A key script expanded: the keys held over each stretch, each mark's start and the hold step's,
 /// milliseconds from the script's start.
@@ -251,7 +243,7 @@ pub(super) fn scenario(
     if case._start.is_some() {
         return Err("it starts at a place of its own, and the rig's ground is flat".into());
     }
-    let mut net = case.net_live(reference)?;
+    let net = case.net_live(reference)?;
     let mut timeline = timeline(script)?;
     if case.hold.is_some() {
         if timeline.hold.is_none() {
@@ -261,15 +253,6 @@ pub(super) fn scenario(
             ));
         }
         timeline.stand(link_cases::spec()._after_hold_ms);
-        if let Some(hold) = &case.hold {
-            let held = match hold.hop {
-                HoldHop::Up => net.sender_pulse.as_mut().and_then(|up| up.stall.as_mut()),
-                HoldHop::Down => net.observer_stall.as_mut(),
-            };
-            if let Some(stall) = held {
-                stall.at_ms -= HOLD_LEAD_MS;
-            }
-        }
     }
     let scenario = match track {
         Some(track) => Scenario::keys(GENESIS, timeline.held).on_track(track),
@@ -313,6 +296,7 @@ mod tests {
         dump,
         metrics::measure,
         rig::{run, Frames, Recording, Sample, SOURCE_WALLET},
+        source::SOURCE_FRAME,
     };
     use crate::self_replica::server::Tier;
 
@@ -448,8 +432,8 @@ mod tests {
         assert!(source_speed(&scenario, at("end") + 2.9).0 < 0.01);
     }
 
-    /// A pause case's uplink stalls a frame before the hold step of `j4p` ([`HOLD_LEAD_MS`]), and
-    /// the script that needs an observer at a distance is left out with the reason.
+    /// The hold step of `j4p` falls where the link model stalls a pause case's uplink, and the
+    /// script that needs an observer at a distance is left out with the reason.
     #[test]
     fn a_hold_falls_where_the_case_stalls_the_hop() {
         let j4p = timeline("j4p").unwrap();
@@ -461,12 +445,7 @@ mod tests {
         {
             let (_, net) = scenario(case, None, local()).unwrap();
             let stall = net.sender_hop().stall.unwrap();
-            assert_eq!(
-                stall.at_ms,
-                j4p.hold.unwrap() - HOLD_LEAD_MS,
-                "{}",
-                case.name
-            );
+            assert_eq!(stall.at_ms, j4p.hold.unwrap(), "{}", case.name);
             assert_eq!(stall.ms, case.hold.as_ref().unwrap().ms);
             assert_eq!(stall.every_ms, None, "{}", case.name);
         }
@@ -660,11 +639,13 @@ mod tests {
     /// of the live sessions' relay logs, 10 ms in the standard deviation.
     const LIVE_HOLD_AFTER_FIRST_SEND_MS: f64 = 996.4;
 
-    /// A pause case's hold starts as long after the jog's first send reaches the sender's hop as
-    /// the live relay's: over ten seeds, in the mean, within 5 ms of
+    /// A pause case's hold, at its step, starts as long after the jog's first send reaches the
+    /// sender's hop as the live relay's: over ten seeds, in the mean, within 5 ms of
     /// [`LIVE_HOLD_AFTER_FIRST_SEND_MS`], the send taken at the time the observer draws its state
-    /// at and the browser's send path at its mean ([`HostPath::BROWSER`]). At the hold step itself
-    /// the hold starts 1014 ms after it, a frame later than live.
+    /// at and the browser's send path at its mean ([`HostPath::BROWSER`]): 1000 ms on these seeds.
+    /// The client's frames meet the key at a moment of their own in each run and step the player
+    /// by whole frames ([`Scenario::on_clock`]), so its start goes out up to a frame before the
+    /// key. A hold a frame before its step would start 984 ms after that send.
     #[test]
     fn a_hold_starts_after_the_first_send_of_the_jog_as_the_live_relays() {
         let case = link_cases::find("pause-1.0").unwrap();
@@ -715,7 +696,7 @@ mod tests {
         let stall = net.sender_hop().stall.unwrap();
         assert_eq!(
             (stall.at_ms, stall.ms, stall.every_ms),
-            (3500.0 - HOLD_LEAD_MS, 1000.0, None)
+            (3500.0, 1000.0, None)
         );
         // the script's 7.2 s, and the stand the live runner records after a hold
         assert!((scenario.duration - 16.2).abs() < 1e-9);
@@ -817,9 +798,11 @@ mod tests {
     /// further. Its receipts also lead the clock its playback reads, by 12 ms (the live
     /// client's, 11.9 ms at the median), so its playhead plays that much further behind each
     /// state it reads. Over ten seeds the rig's web client keeps a margin of 140 ms or more at
-    /// the median before each hole (150 ms on these seeds, the live client's 154 ms; it falls below
+    /// the median before each hole (147 ms on these seeds, the live client's 154 ms; it falls below
     /// 140 ms with its receipts on its playback's clock or stamped at their arrival), and no hole
-    /// outlasts the stall (217 and 267 ms at the median and the 90th percentile).
+    /// outlasts the stall by an observer's frame (217 and 268 ms at the median and the 90th
+    /// percentile): a stall that starts as the newest state runs out leaves a hole of its length
+    /// and the frame that draws the state that ends it.
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
         let (scenario, net) =
@@ -849,7 +832,7 @@ mod tests {
         margins.sort_by(f64::total_cmp);
         let margin = margins[margins.len() / 2];
         assert!(
-            longest < 301.0 && margin >= 140.0,
+            longest < 300.0 + 1000.0 / 60.0 && margin >= 140.0,
             "longest hole {longest:.0} ms, margin {margin:.0} ms at the median (live \
              {LIVE_MARGIN_MS} ms); holes (ms/margin ms): {report}"
         );
