@@ -1031,6 +1031,7 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
         "Seven"
     );
     // ... and a stale row whose refresh succeeds is replaced.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
     *stub.rpc_down.lock() = false;
     stub.metadata
         .lock()
@@ -1909,7 +1910,7 @@ async fn opensea_asks_again_for_a_token_whose_slot_came_late() {
 
 /// The fallback's 404 counts, and is kept, only when every other source says
 /// too that there is no such token. After one that failed, the stored copy
-/// answers, or 503, and the next request asks again.
+/// answers, or 503, and no source is asked again for a moment.
 #[tokio::test]
 async fn opensea_tells_a_failed_source_from_a_token_nobody_has() {
     let Some(db) = scratch_database().await else {
@@ -1960,6 +1961,11 @@ async fn opensea_tells_a_failed_source_from_a_token_nobody_has() {
     for (app, id) in [(&app, "1"), (&app, "2"), (&alone, "1")] {
         failed.push(ask(app, id).await);
     }
+    let asked = stub.hits("/rpc");
+    failed.extend([ask(&app, "1").await, ask(&app, "2").await]);
+    let held_off = stub.hits("/rpc") == asked;
+    let pause = async || tokio::time::sleep(Duration::from_millis(1_100)).await;
+    pause().await;
     *stub.rpc_down.lock() = false;
     fails(-32005, "limit exceeded");
     failed.push(ask(&app, "1").await);
@@ -1971,6 +1977,7 @@ async fn opensea_tells_a_failed_source_from_a_token_nobody_has() {
     let asked = stub.hits_prefixed("/fallback/");
     absent.extend([ask(&app, "4").await, ask(&app, "5").await]);
     let asked_again = stub.hits_prefixed("/fallback/") - asked;
+    pause().await;
     let back = [ask(&app, "1").await, ask(&app, "2").await];
     db.teardown().await;
     let nothing = (503, Value::Null);
@@ -1981,9 +1988,12 @@ async fn opensea_tells_a_failed_source_from_a_token_nobody_has() {
             nothing.clone(),
             (200, json!("old")),
             nothing.clone(),
+            nothing.clone(),
+            (200, json!("old")),
             nothing,
         ]
     );
+    assert!(held_off, "a source was asked again at once");
     assert_eq!((absent, asked_again), (vec![(404, Value::Null); 5], 0));
     assert_eq!(back, [(200, json!("1")), (200, json!("2"))]);
 }
@@ -2037,6 +2047,45 @@ async fn opensea_waits_for_estate_names_before_caching() {
 /// A LAND whose data document cannot be read (the nft index not published)
 /// is answered from the tile's name but never stored: the next request
 /// resolves again, and a stored answer, even stale, is preferred to it.
+/// Before the map grid is loaded this node can't tell whether a LAND exists:
+/// nothing outside makes it a 404, and it is answered once the grid is there.
+#[tokio::test]
+async fn opensea_denies_no_land_before_the_grid_is_loaded() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let mut settings = settings_at(addr);
+    settings.opensea.rpc_ethereum = String::new();
+    let mut alone = settings.clone();
+    alone.opensea.fallback = None;
+    let dir = tmp_dir();
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let land = node.settings.land_contract_address.clone();
+    let land_id = map::meta::encode_land_token_id(-3, 7);
+    let path = format!("/opensea/api/v2/chain/ethereum/contract/{land}/nfts/{land_id}");
+    let alone = router(node_at(alone, db.pool.clone(), &dir.0).await);
+    let app = router(node.clone());
+    let before = [
+        call(&app, &path, &[]).await.0.as_u16(),
+        call(&alone, &path, &[]).await.0.as_u16(),
+    ];
+    let tile: map::tiles::Tile = serde_json::from_value(json!({
+        "id": "-3,7", "x": -3, "y": 7, "type": "owned", "top": false, "left": false,
+        "topLeft": false, "updatedAt": 1, "name": "Corner"
+    }))
+    .unwrap();
+    node.map.set(map::Grid::from_tiles(
+        [("-3,7".to_string(), tile)].into_iter().collect(),
+        1,
+        now(),
+    ));
+    let after = call(&app, &path, &[]).await.0.as_u16();
+    db.teardown().await;
+    assert_eq!((before, after), ([503, 503], 200));
+}
+
 #[tokio::test]
 async fn opensea_serves_an_unread_land_document_without_storing_it() {
     let Some(db) = scratch_database().await else {

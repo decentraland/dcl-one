@@ -37,13 +37,15 @@
 //! when the client's address is known. One that gets no slot within `SLOT_WAIT`,
 //! or no answer within `ANSWER_WITHIN`, the reads of the database included,
 //! answers its stored copy, or 503. So does, for `SLOW_TTL`, a token whose
-//! remote legs or fallback ran out of time.
+//! remote legs or fallback ran out of time, and for `FAILED_TTL` one whose
+//! source failed at once.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
 //! remembered for five minutes. That 404 counts only when every remote leg
-//! says too that there is no such token: after one that failed, the stored
-//! copy answers, or 503. Deviations: redirects are the ONE client's
+//! says too that there is no such token: after one that failed, or while the
+//! grid that would hold a LAND or Estate is not loaded, the stored copy
+//! answers, or 503. Deviations: redirects are the ONE client's
 //! two guarded hops (the script followed five), the query string is not
 //! forwarded to the fallback, and the item and LAND legs keep their upstream
 //! image/metadata URLs where the script rewrote `peer.decentraland.org` to
@@ -102,6 +104,8 @@ pub const KEEP_FOR: Duration = Duration::from_secs(60 * 86_400);
 const FALLBACK_MISS_TTL: Duration = Duration::from_secs(300);
 /// How long a token that ran out of time outside is not asked for again.
 const SLOW_TTL: Duration = Duration::from_secs(60);
+/// The same for a token whose source failed at once.
+const FAILED_TTL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 const REMEMBERED_ENTRIES: usize = 10_000;
 const BODY_CAP: usize = 2_000_000;
 const RPC_TIMEOUT: Duration = Duration::from_secs(6);
@@ -230,6 +234,7 @@ impl Shares {
 pub struct Runtime {
     misses: TtlMap<String, Bytes>,
     slow: TtlMap<String, ()>,
+    failed: TtlMap<String, ()>,
     locks: crate::keyed_locks::KeyedLocks<String>,
     remote: Semaphore,
     networks: Shares,
@@ -242,6 +247,7 @@ impl Default for Runtime {
         Self {
             misses: TtlMap::bounded(FALLBACK_MISS_TTL, REMEMBERED_ENTRIES),
             slow: TtlMap::bounded(SLOW_TTL, REMEMBERED_ENTRIES),
+            failed: TtlMap::bounded(FAILED_TTL, REMEMBERED_ENTRIES),
             locks: crate::keyed_locks::KeyedLocks::default(),
             remote: Semaphore::new(REMOTE_IN_FLIGHT),
             networks: Shares::new(PER_NETWORK),
@@ -341,6 +347,8 @@ enum Local {
     /// No such token exists.
     Absent,
     Unknown,
+    /// The map grid is not loaded: the token may be in it.
+    Unloaded,
 }
 
 /// Why a source gave no document. Of several sources, the greatest holds.
@@ -602,7 +610,7 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Local> {
         && (req.contract == s.land_contract_address || req.contract == s.estate_contract_address)
     {
         let Some(grid) = state.map.snapshot() else {
-            return Ok(Local::Unknown);
+            return Ok(Local::Unloaded);
         };
         let (nft, missing) = if req.contract == s.land_contract_address {
             // A parcel has one id. The grid holds every LAND.
@@ -974,6 +982,11 @@ fn slow() -> Response {
     retry_after(SLOW_TTL.as_secs(), "the token's metadata is slow to answer")
 }
 
+/// The same for one in `Runtime::failed`.
+fn failed() -> Response {
+    retry_after(FAILED_TTL.as_secs(), "a source of the token failed")
+}
+
 /// What is left of `SLOT_WAIT`.
 fn slot_wait(entered: Instant) -> Duration {
     (entered + SLOT_WAIT).saturating_duration_since(Instant::now())
@@ -985,13 +998,27 @@ enum Outside {
     /// The remote legs or the fallback had their time and ran out of it:
     /// nobody has said that the token does not exist.
     Slow,
-    /// The answer when the cache holds no copy.
+    /// The remote legs ended, and one of the sources failed. The answer when
+    /// the cache holds no copy.
+    Ended(Response),
+    /// The same answer when the remote legs did not end, or were not asked.
     Failed(Response),
 }
 
-/// The remote legs, unless this node's own data could not be read, then the
+/// This node's own data when it holds no document of the token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Own {
+    /// It knows of no such token.
+    Unknown,
+    /// Not loaded: it does not say that there is none.
+    Unloaded,
+    /// The read failed.
+    Failed,
+}
+
+/// The remote legs, unless the read of this node's own data failed, then the
 /// fallback, in one of the process's slots.
-async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: Instant) -> Outside {
+async fn outside(state: &Shared, req: &NftRequest, own: Own, entered: Instant) -> Outside {
     let contract = state.opensea.contracts.of(&req.contract);
     let Some(_slot) = slots(&[&contract, &state.opensea.remote], slot_wait(entered)).await else {
         return Outside::Failed(busy());
@@ -1002,12 +1029,13 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
         None => deadline,
     };
     // What the legs say, and whether they had the time to say it.
-    let (miss, in_full) = if own_failed {
+    let (miss, in_full) = if own == Own::Failed {
         (Miss::Failed, false)
     } else {
         let left = until.saturating_duration_since(Instant::now());
         match timeout(left, remote(state, req)).await {
             Ok(Ok(r)) => return Outside::Found(r.document, r.source),
+            Ok(Err(miss)) if own == Own::Unloaded => (miss.max(Miss::Failed), true),
             Ok(Err(miss)) => (miss, true),
             Err(_) => (Miss::Slow, left >= LEGS_IN_FULL),
         }
@@ -1023,16 +1051,20 @@ async fn outside(state: &Shared, req: &NftRequest, own_failed: bool, entered: In
         }
         _ if in_full && miss == Miss::Slow => Outside::Slow,
         FallbackOutcome::TimedOut if in_full => Outside::Slow,
+        FallbackOutcome::Failed(status) if in_full => {
+            Outside::Ended(errors(status, "the OpenSea fallback failed"))
+        }
         FallbackOutcome::Failed(status) => {
             Outside::Failed(errors(status, "the OpenSea fallback failed"))
         }
-        FallbackOutcome::Disabled if own_failed => {
+        FallbackOutcome::Disabled if own == Own::Failed => {
             Outside::Failed(errors(StatusCode::INTERNAL_SERVER_ERROR, "resolver error"))
         }
         FallbackOutcome::Disabled if miss == Miss::Absent => {
             Outside::Failed(errors(StatusCode::NOT_FOUND, "NFT not found"))
         }
         // A source failed or had too little time: the token may exist.
+        _ if in_full => Outside::Ended(failed()),
         _ => Outside::Failed(busy()),
     }
 }
@@ -1067,6 +1099,10 @@ pub async fn answer(
     if let Some(body) = state.opensea.misses.get_fresh(&key) {
         return json_response(StatusCode::NOT_FOUND, body);
     }
+    let held_off = || match state.opensea.slow.get_fresh(&key) {
+        Some(()) => Some(slow()),
+        None => state.opensea.failed.get_fresh(&key).map(|()| failed()),
+    };
     let stored_or = |otherwise: Response| match &cached {
         Some(c) => json_response(StatusCode::OK, c.document.clone()),
         None => otherwise,
@@ -1074,7 +1110,7 @@ pub async fn answer(
     let Ok(own) = timeout_at(deadline, local(state, req)).await else {
         return stored_or(busy());
     };
-    let own_failed = match own {
+    let own = match own {
         Ok(Local::Found(found)) => {
             let own = resolved(req, *found, Source::Local);
             if !own.cacheable {
@@ -1089,17 +1125,18 @@ pub async fn answer(
             return json_response(StatusCode::OK, own.document);
         }
         Ok(Local::Absent) => return errors(StatusCode::NOT_FOUND, "NFT not found"),
-        Ok(Local::Unknown) => false,
+        Ok(Local::Unknown) => Own::Unknown,
+        Ok(Local::Unloaded) => Own::Unloaded,
         Err(e) => {
             tracing::warn!(error = %format!("{e:#}"), key = %key, "the OpenSea resolver failed");
             if cached.is_some() {
                 return stored_or(busy());
             }
-            true
+            Own::Failed
         }
     };
-    if state.opensea.slow.get_fresh(&key).is_some() {
-        return stored_or(slow());
+    if let Some(wait) = held_off() {
+        return stored_or(wait);
     }
     // Before the key, which requests of other networks may wait for.
     let shares: Vec<Arc<Semaphore>> = network.map_or_else(Vec::new, |network| {
@@ -1125,10 +1162,10 @@ pub async fn answer(
     if let Some(body) = state.opensea.misses.get_fresh(&key) {
         return json_response(StatusCode::NOT_FOUND, body);
     }
-    if state.opensea.slow.get_fresh(&key).is_some() {
-        return stored_or(slow());
+    if let Some(wait) = held_off() {
+        return stored_or(wait);
     }
-    match outside(state, req, own_failed, entered).await {
+    match outside(state, req, own, entered).await {
         Outside::Found(document, source) => {
             store(state, req, network, &document, source).await;
             json_response(StatusCode::OK, document)
@@ -1140,6 +1177,10 @@ pub async fn answer(
         Outside::Slow => {
             state.opensea.slow.insert(key.clone(), ());
             stored_or(slow())
+        }
+        Outside::Ended(otherwise) => {
+            state.opensea.failed.insert(key.clone(), ());
+            stored_or(otherwise)
         }
         Outside::Failed(otherwise) => stored_or(otherwise),
     }
