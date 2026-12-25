@@ -45,7 +45,8 @@ that names it makes the server send the player's last position again under a lat
 a stop and a dash. Over `s62` the files of its jog and its run are registered by 25 s; from there on a case played on
 a new session jumps as often as one played later in a session. A shorter window (a pause's repeat), or one with
 nothing to measure after its start, is measured whole, with no start; from 30 s on its position leaves out the first
-8 s, which the observer still draws at the delay of the case before. Positions are horizontal (x, z), linear between frames, on a 1/60 s grid; a
+8 s, which the observer still draws at the delay of the case before. The 25 s count from the window's start, so a
+recording on its own is cut 26 s after it begins, and a live run's case that follows another 25 s after its mark. Positions are horizontal (x, z), linear between frames, on a 1/60 s grid; a
 velocity is the change over 0.1 s (backward difference on the grid). Teleports are not left out. A metric of a
 field that no frame of B records (extrapolation, correction, band, delay) is NaN, not 0; output has null for NaN.
 
@@ -182,7 +183,8 @@ writing one, as most of the case's; the others are left out and listed.
 `--reference` tests the inputs' cells against it with `agree`, a JSON line per case and metric. It exits 1 when a
 metric disagrees, or a smaller share of the layer's repeats (on a pause's own metrics, of its holds) than of the reference's
 has a value of it (`share_with`; a repeat without one is left out of the pooled value); 3 when a case is
-not in the reference or is played otherwise (`<case>__<what>`), no metric of it could be decided (too few runs), one
+not in the reference or is played otherwise (`<case>__<what>`), no metric of it could be decided (too few runs), a
+steady metric would fail but has too few runs to decide (`n<10: would fail`), one
 reference run holding most of the spread decides position after the start (`spread` in `Rule`), the reference's runs lack a value that the
 layer's have or neither has a lag, an input gave no window or stopped early (its
 shortest window under 80 % of the reference runs', 40 % on a pause), or a case of the reference has no input (`--subset`
@@ -1216,7 +1218,7 @@ def shares(raws):
 
 
 START = ('lag_ms', 'pos_p95_cm', 'dv_p95_steady', 'dv_p99_steady', 'jumps04_pm', 'steady_s', 'back_pm',
-         'stop_over_max_cm', 'hole300_pm', 'corr025_pm', 'tier_pm', 'delay_p50_ms', 'undrawn_share')
+         'stop_over_max_cm', 'stops_cut', 'hole300_pm', 'corr025_pm', 'tier_pm', 'delay_p50_ms', 'undrawn_share')
 FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95_steady', 'dv_p99_steady',
           *(f for p in PARTS for f in (f'dv_p50_{p}', f'dv_p95_{p}', f'dv_p99_{p}', f'dv_{p}_s')),
           'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
@@ -1256,6 +1258,7 @@ def cell(raws, extra=None, names=None):
     out['stop_over_share20'] = sum(1 for v in overs if v > OVERSHOOT) / len(overs) if overs else math.nan
     out['b_frames20_runs'] = [r['b_frames20'] for r in runs]
     out['stop_runs'] = [(r['stop_over_max_cm'], r['stops_cut']) for r in runs]
+    out['start_stop_runs'] = [(r['start_stop_over_max_cm'], r['start_stops_cut']) for r in runs]
     out['runs_with'] = {f: sum(1 for r in runs if r[f] == r[f]) for f in FIELDS}
     out['sd'] = {f: sd([r[f] for r in runs]) for f in FIELDS}
     out['lone'] = {}
@@ -1622,7 +1625,7 @@ def make_reference(runs, dropped, sha):
         if values.get('stops_cut'):
             print(f"{case}: {values['stops_cut']} stops too near the recording's end to read their overshoot; a recording "
                   f'needs {STOP_STAND} s of standing after its last stop, more at a lag past 0.2 s', file=sys.stderr)
-        for k in ('runs_with', 'sd', 'stop_runs'):  # `runs` tells them
+        for k in ('runs_with', 'sd', 'stop_runs', 'start_stop_runs'):  # `runs` tells them
             del values[k]
         spread = {}
         for f in FIELDS:
@@ -1647,6 +1650,7 @@ def read_reference(path):
                    'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS},
                    'sd': {f: sd([r.get(f) for r in c['runs']]) for f in FIELDS},
                    'stop_runs': [(r.get('stop_over_max_cm'), r.get('stops_cut')) for r in c['runs']],
+                   'start_stop_runs': [(r.get('start_stop_over_max_cm'), r.get('start_stops_cut')) for r in c['runs']],
                    'plays': set(c.get('plays') or ())}
             for case, c in ref['cases'].items()}
 
@@ -1656,9 +1660,9 @@ def stop_bounds(c, metric):
     """(least, most) a cell's `metric` of the stop overshoot could be had its cut stops been read: a run with a cut
     stop overshoots at least as far as its stops read say (0 without one) and at most without limit."""
     lo, hi = [], []
-    for v, cut in c.get('stop_runs') or ():
+    for v, cut in c.get('start_stop_runs' if metric.startswith('start_') else 'stop_runs') or ():
         v = math.nan if v is None else v
-        if cut:
+        if cut and cut == cut:  # a run without a start has neither
             lo.append(v if v == v else 0.0)
             hi.append(math.inf)
         elif v == v:
@@ -1721,10 +1725,15 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
             unjudged = True
             continue
         verdicts = agree(c, reference[case], case, shift_ms, layer_name=layer)
-        # stops the recordings end too soon after to read: what they would have drawn is unknown on either side
-        cut = (c.get('stops_cut') or 0, reference[case].get('stops_cut') or 0)
+        # stops the recordings, or their starts, end too soon after to read: what they would have drawn is unknown
+        def cuts(field):
+            return tuple(x if x and x == x else 0 for x in (c.get(field), reference[case].get(field)))
+
+        cut, start_cut = cuts('stops_cut'), cuts('start_stops_cut')
         cut_why = (f"{cut[0]} of the layer's and {cut[1]} of the reference's stops too near the recording's end to "
                    f"read; a recording needs {STOP_STAND} s of standing after its last stop, more at a lag past 0.2 s")
+        start_why = (f"{start_cut[0]} of the layer's and {start_cut[1]} of the reference's stops too near the start's "
+                     f"end, {WARMUP:g} s in, to read there")
         for rule in (r for r in AGREE if r.metric in verdicts):
             v = verdicts[rule.metric]
             start = rule.metric.startswith('start_')
@@ -1732,7 +1741,9 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 rows.append({'case': case, 'metric': rule.metric, **v})
                 continue
             has = [x is not None and x == x for x in (v['layer'], v['headed'])]
-            stop = field_of(rule.metric) == 'stop_over_max_cm' and any(cut) and rule.at(case, layer)[0] != 'diag'
+            stop = (field_of(rule.metric).removeprefix('start_') == 'stop_over_max_cm' and
+                    any(start_cut if start else cut) and rule.at(case, layer)[0] != 'diag')
+            why_cut = start_why if start else cut_why
             enough = min(runs_of(c, rule.metric), runs_of(reference[case], rule.metric)) >= rule.needs(case)
             if has[1] and rule.at(case, layer)[0] != 'diag' and (not has[0] or lacking(c, reference[case], rule.metric)):
                 few = not enough
@@ -1740,17 +1751,19 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                          v['why'] if has[0] else 'missing in the layer')
                 # a cut stop leaves a failure undecided unless it fails whatever the cut stops would have read
                 if not few and stop and could_pass(c, reference[case], rule, case, layer):
-                    v.update(ok=None, why=cut_why)
-                    unjudged = True
+                    v.update(ok=None, why=why_cut)
+                    unjudged |= not start  # a start never makes the code 3
             elif stop and enough and (v['ok'] is True or not any(has) or
                                       v['ok'] is False and could_pass(c, reference[case], rule, case, layer)):
-                v.update(ok=None, why=cut_why)  # a pass, no value on either side, or a failure the cut stops could undo
-                unjudged = True
+                v.update(ok=None, why=why_cut)  # a pass, no value on either side, or a failure the cut stops could undo
+                unjudged |= not start
             elif (v['ok'] is None and v['why'] != 'diagnostic' and rule.metric not in SESSION and not start
                   and enough and (any(has) or rule.metric == 'lag_ms_med')):
                 unjudged = True
                 if has == [True, False]:
                     v['why'] = 'missing in the reference'
+            if v['ok'] is None and not start and v['why'].endswith(': would fail'):
+                unjudged = True  # a failure short only of runs is no agreement
             if rule.at(case, layer)[0] == 'lag':
                 v['shift'] = shift_ms
             rows.append({'case': case, 'metric': rule.metric, **v})

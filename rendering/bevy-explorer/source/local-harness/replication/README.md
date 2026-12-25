@@ -155,7 +155,9 @@ part that every metric without a `start_` prefix reads. A case starts on a new P
 sender, which registers each scene file, a clip or a step's sound, as it first plays it. A registration
 that arrives after the input that names it makes the server send the player's last position again under
 a later time, and the observer draws a stop and a dash. By 25 s of `s62` the files of its jog and its run
-are registered, and from there on a case jumps as often on a new session as on an older one. The
+are registered, and from there on a case jumps as often on a new session as on an older one. The 25 s
+count from the window's start: 26 s into a recording on its own, 25 s after the mark of a live run's case
+that follows another. The
 `start_` metrics tell how a remote player looks in its first seconds. An observer that stays connected across a
 case with a longer delay still draws the player with that delay as the next case opens, and its delay glides to the
 case's own for seconds: a run whose observer opens the case with the player in the other band gives no start,
@@ -288,7 +290,8 @@ A run's case is its mark's label up to `#`, or without marks the file name up to
 name, but a trailing `_s<seed>`, must be the same in each recording of a case, so a self replica's
 scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. The check prints
 a line per case and metric and exits 1 when a metric disagrees or more of the layer's repeats or holds lack it, and 3
-when a case is not in the reference, is played otherwise than there or has too few runs to decide any
+when a case is not in the reference, is played otherwise than there, has a metric that would fail but too
+few runs to decide it, or has too few runs to decide any
 metric, when one reference run holding most of the spread leaves position after the start undecided, when the reference
 lacks a value the layer has or neither side has a lag, when an input gave no window to measure or stopped
 early (under 80 % of the reference runs' length, 40 % on a pause), or when a case of the reference has no input

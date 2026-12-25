@@ -944,6 +944,16 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIs(rows['clean', 'jumps04_pm']['ok'], False)
 
+    def test_a_failure_short_only_of_runs_is_no_agreement(self):
+        # on n3 the jumps decide only with ten runs a side: five runs with a 3 cm step every 2 s would fail, which is no
+        # agreement, though every other metric agrees
+        def jumpy(b, t):
+            return {**b, 'pos': (b['pos'][0] + (0.03 if t % 2.0 < 0.05 else 0.0), b['pos'][1])}
+
+        run_cli([str(self.layer('headed-n3', case='n3')), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        code, rows = self.check(self.layer('jumpy-n3', case='n3', change=jumpy))
+        self.assertEqual((code, rows['n3', 'jumps04_pm']['why']), (3, 'n<10: would fail'), rows)
+
     def test_a_metric_only_the_layer_lacks_disagrees(self):
         # every state 1.2 s late: the lag is past the search, so the layer has no lag to compare
         directory = self.dir / 'late'
@@ -1394,13 +1404,15 @@ class StartTest(unittest.TestCase):
         return {'pos': (x, 0.15 * math.sin(6 * math.pi * t) if t < 24 else 0.0), 'extrap': False, 'corr': 0.0}
 
     @classmethod
-    def runs(cls, name, secs=(58,) * rm.MIN_RUNS, ghost=None, clock=None, still_from=math.inf, band=None):
-        """A run of each of `secs` of a jog out, a stand and a jog back, 3, 1 and 3 s and 1 s more, drawn 0.2 s late;
-        the player stands from `still_from`."""
-        def at(t):
+    def runs(cls, name, secs=(58,) * rm.MIN_RUNS, ghost=None, clock=None, still_from=math.inf, band=None, at=None):
+        """A run of each of `secs` of a jog out, a stand and a jog back, 3, 1 and 3 s and 1 s more (or the player at
+        `at(t)`), drawn 0.2 s late; the player stands from `still_from`."""
+        def shuttle(t):
             t = min(max(t, 0.0), still_from)
             u = t % 8.0
             return 6.0 * (min(u, 3.0) - min(max(u - 4.0, 0.0), 3.0))
+
+        at = at or shuttle
 
         directory = cls.dir / name
         directory.mkdir()
@@ -1558,6 +1570,39 @@ class StartTest(unittest.TestCase):
             with self.subTest(metric=metric):
                 code, rows = self.check(self.runs(metric, ghost=ghost), '--new-session')
                 self.assertEqual((code, rows[f'start_{metric}']['ok'], rows[metric]['ok']), (1, False, True))
+
+    @classmethod
+    def near_cut(cls, name, last, first_over=0.04, last_over=0.12):
+        """Runs that jog 6 m/s from 10 to 14 s and from 21 s to a stop at `last` s, beside the start's end at 26 s, then
+        shuttle from 30 s on; drawn 0.2 s late, `first_over` and `last_over` m past those two stops."""
+        def at(t):
+            u = (t - 30.0) % 8.0 if t >= 30.0 else 0.0
+            return (6.0 * (min(max(t - 10.0, 0.0), 4.0) + min(max(t - 21.0, 0.0), last - 21.0)) +
+                    (6.0 * (min(u, 3.0) - min(max(u - 4.0, 0.0), 3.0)) if t >= 30.0 else 0.0))
+
+        def bump(t, stop, m):
+            return m * math.sin(math.pi * (t - stop - 0.2) / 0.3) if 0.2 <= t - stop < 0.5 else 0.0
+
+        return cls.runs(name, ghost=lambda t, x: cls.drawn(t, x + bump(t, 14.0, first_over) + bump(t, last, last_over)),
+                        at=at)
+
+    def test_a_stop_beside_the_starts_end_cut_on_one_side_is_no_disagreement(self):
+        # alike on both sides: 4 cm past the first stop, 12 cm past the second, which only the side stopping at 24.8 s
+        # reads before the start ends; with 60 cm past the first stop the layer fails whatever the second would read
+        for ref_last, layer_last, first in ((24.8, 25.0, 0.04), (25.0, 24.8, 0.04), (24.8, 25.0, 0.6)):
+            with self.subTest(ref_last=ref_last, layer_last=layer_last, first=first):
+                tag = f'{ref_last}-{layer_last}-{first}'
+                ref = self.dir / f'near-cut-{tag}.json'
+                run_cli([str(self.near_cut(f'near-ref-{tag}', ref_last)), '--new-session', '--write-reference', str(ref),
+                         '--sha', 'client=abc'])
+                code, rows = self.check(self.near_cut(f'near-layer-{tag}', layer_last, first_over=first),
+                                        '--new-session', ref=ref)
+                r = rows['start_stop_over_max_cm_med']
+                if first == 0.04:
+                    self.assertEqual((code, r['ok']), (0, None), rows)
+                    self.assertRegex(r['why'], "stops too near the start's end, 25 s in")
+                else:
+                    self.assertEqual((code, r['ok']), (1, False), rows)
 
     def test_a_run_too_short_for_a_start_stays_out_of_a_case_that_has_one(self):
         # 46 s are over 80 % of the reference's 56 s, but the start would count in the steady part
