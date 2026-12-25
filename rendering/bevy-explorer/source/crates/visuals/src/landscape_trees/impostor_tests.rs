@@ -382,6 +382,36 @@ fn lod_follows_the_camera() {
     assert_eq!(drawn(&mut app, key).expect("back").2, [Drawn::Model]);
 }
 
+/// The render world needs the specialization tick the first frame it sees a tree impostor.
+#[test]
+fn a_new_tree_impostor_is_specialized_in_its_first_frame() {
+    use bevy::pbr::{check_entities_needing_specialization, EntitiesNeedingSpecialization};
+
+    let mut app = open_land(6, Vec3::ZERO);
+    app.init_asset::<Mesh>()
+        .init_asset::<LitImposter>()
+        .init_resource::<EntitiesNeedingSpecialization<LitImposter>>()
+        .add_systems(
+            PostUpdate,
+            check_entities_needing_specialization::<LitImposter>,
+        );
+    settle(&mut app);
+    let (key, position) = a_tree01(&mut app);
+    look_from(&mut app, position + Vec3::new(10.0, 2.0, 0.0));
+    assert_eq!(drawn(&mut app, key).unwrap().2, [Drawn::Model]);
+
+    look_from(&mut app, position + Vec3::new(300.0, 2.0, 0.0));
+    let (tree, _, children) = drawn(&mut app, key).unwrap();
+    assert_eq!(children, [Drawn::Impostor]);
+    let world = app.world();
+    let impostor = world.get::<Children>(tree).unwrap()[0];
+    let specialize = world.resource::<EntitiesNeedingSpecialization<LitImposter>>();
+    assert!(
+        specialize.contains(&impostor),
+        "missing first tick for {impostor:?}"
+    );
+}
+
 /// Without impostors, a tree past its model's range is culled.
 #[test]
 fn impostors_off_culls_past_the_mesh() {

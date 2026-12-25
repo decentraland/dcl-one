@@ -117,7 +117,10 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
             (update_trees, update_lods)
                 .chain()
                 .after(TerrainSet)
-                .after(RealmLifecycle),
+                .after(RealmLifecycle)
+                // A new impostor can be visible this frame. Bevy needs its specialization
+                // tick before the render world can queue it, even on an empty capture.
+                .before(bevy::pbr::check_entities_needing_specialization::<LitImposter>),
         );
 }
 
