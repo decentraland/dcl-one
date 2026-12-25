@@ -182,7 +182,8 @@ struct SceneLogsCommand {
     #[arg(long, conflicts_with = "all_scenes")]
     panel: bool,
     /// Read logs from every loaded scene (labelled as [scene:<label>]), and with `--client`
-    /// include client info lines too, bounded by a 512 KiB reply budget.
+    /// include client info lines too, and those below info that the log filter lets through,
+    /// bounded by a 512 KiB reply budget.
     #[arg(long, conflicts_with = "panel")]
     all_scenes: bool,
     /// Lines to show, the newest (20 by default; every new line with --since)
@@ -191,7 +192,7 @@ struct SceneLogsCommand {
     #[arg(long)]
     since: Option<u64>,
     /// The least severity shown: trace, debug, info, warn or error. A scene's lines are info or
-    /// error; client lines are warn/error (plus info with `--all-scenes --client`).
+    /// error; client lines are warn/error (plus info and below with `--all-scenes --client`).
     #[arg(long)]
     severity: Option<Level>,
     /// Include the client's logs as [client:<target>]

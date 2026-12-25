@@ -9,7 +9,6 @@ pub mod broadcast_position;
 pub mod chat_reaction;
 pub mod community_chat;
 pub mod connectivity;
-pub mod diagnostics;
 mod gait;
 pub mod global_crdt;
 #[cfg(feature = "livekit")]
@@ -85,15 +84,6 @@ use self::{
 use self::livekit::{plugin::LivekitPlugin, StartLivekit};
 
 use common::base_domain::Service;
-
-/// Wall-clock milliseconds since the Unix epoch.
-fn unix_millis() -> i64 {
-    web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
-}
 
 fn gatekeeper_url() -> String {
     common::base_domain::url(Service::CommsGatekeeper, "/get-scene-adapter")
@@ -173,7 +163,6 @@ impl Plugin for CommsPlugin {
         ));
         // Pulse movement transport. Inert until a `pulse::plugin::PulseConfig` resource is
         // inserted; the driver (native ENet thread / wasm no-op) is selected at compile time.
-        app.add_plugins(diagnostics::DiagnosticsPlugin);
         app.add_plugins(pulse::plugin::PulsePlugin);
 
         app.add_systems(

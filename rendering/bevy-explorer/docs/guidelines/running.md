@@ -322,27 +322,9 @@ require preview mode. To add a section, follow the [plugin recipe](recipes.md#a-
 
 ### Multiplayer diagnostics
 
-The **Multiplayer diagnostics** section and the console commands below show what the multiplayer
-layer is doing, in every build.
+The commands and log lines below show what the connection to Pulse, the movement server, and the
+peers it brings go through, in every build.
 
-- The black box always records lifecycle events: Pulse session, handshake, reconnect and
-  disconnect events, plus the switch and your marks. It keeps the newest 512, in memory only;
-  a restart or reload empties it.
-- `/multiplayer_diagnostics on` starts recording detail events as well, in a larger ring of
-  20 000 events; `off` stops. While it is off, detail costs nothing: recording one is a single
-  atomic check, with no lock and no allocation.
-- `/multiplayer_diagnostics status` replies with JSON:
-  `{enabled, latestSeq, blackBoxEvents, mainEvents}`.
-- `/multiplayer_diagnostics mark <note>` records a note, to line up
-  what you saw with the stream.
-- `/multiplayer_events [--since N] [--wallet 0x...] [--layer pulse|diagnostics] [--limit N]`
-  replies with JSON: `{latestSeq, truncated, more, events}`. Events come oldest first, each with
-  `seq`, `atMs`, `unixMs`, `tier`, `layer`, an optional lowercase `wallet`, and `kind` with
-  that kind's fields. The default limit is 500 and the most is 5 000. A read returns the oldest
-  matching events after `--since`, so `more: true` means more match after the last one
-  returned: pass the `seq` of the last event received as the next `--since`, and stop once
-  `more` is false. `truncated: true` means events after `--since` have already been evicted,
-  so the history is partial.
 - `/pulse_peers` replies with `{clockEpoch, connection, peers}`. `connection` holds the counters
   of the current connection (see [Counters](#counters)). `peers` lists every peer held, then
   every peer that left within the last 10 minutes (at most 1 024 of them are kept), each group
@@ -400,80 +382,95 @@ A peer's counters, in `counters`, follow its wallet across subject ids and conne
 
 #### Events
 
-Every event has `seq`, `atMs`, `unixMs`, `tier`, `layer`, an optional `wallet` and `kind`.
-Lifecycle events are always recorded; detail events only while `/multiplayer_diagnostics on`.
-Events carry no connection strings, tokens or handshake bytes. Text the event did
-not word itself (`realm`, `urn`, `error`, `reason`, `host`, `note`) is cut to 256 characters, then
-ends in `…`; a character that would break or reorder its line becomes a space, and the value of a
-credential becomes `REDACTED`. The `realm` and `emote` of a `/pulse_peers` entry are treated the same.
+What happens is logged as one line of JSON per event under the target `comms::pulse::events`:
+`{"kind": …}` with that kind's fields, then `wallet` (lowercase `0x` hex) where the event is about
+one peer.
 
-Lifecycle events (layer `pulse` unless noted):
+- The connection's own events are logged at `info` or `warn`, so they are wherever the client's log
+  goes: the terminal and the desktop client's session log, the browser's console, and the debug
+  panel's **Copy all logs**.
+- What the peers and the uplink go through is detail, logged at `debug`. `/log_filter` switches it
+  on. It replaces the whole filter, so add `comms::pulse::events=debug` to the one it replies with,
+  as in `/log_filter info,comms::pulse::events=debug`; `/log_filter startup` switches it off again.
+  While it is off, no detail event is built.
+- `/scene_logs --all-scenes --client --since N` reads both from the client's log rings, which every
+  other line of the client shares: the last 1000 warnings and errors, the last 1000 `info` lines
+  and the last 2000 below `info`. **Copy all logs** takes the newest 1000 lines of the scenes and
+  the client together, from `info` up: no detail, and no event older than those. The desktop
+  client's session log has every line.
 
-| Kind | Fields |
-| --- | --- |
-| `pulseSessionCreated` | `host`, `port`, `transport` (`enet` or `webtransport`) |
-| `pulseStateChanged` | `from`, `to` |
-| `pulseDisconnected` | `code`, `reason`, `accepted` |
-| `pulseDriverFailed` | `error` |
-| `pulseHandshakeSent` | `bytes`, `role` (`player` or `listener`) |
-| `pulseHandshakeAnswered` | `success`, `error`, `features` |
-| `pulseHandshakeTimedOut` | none |
-| `pulseHandshakeNotBuilt` | `error` |
-| `pulseReconnectScheduled` | `waitSecs` |
-| `pulseStopped` | none (parked: a player until the realm changes, a scene listener until a restart) |
-| `pulseSessionTakenOver` | none |
-| `pulseGrantRefused` | none |
-| `pulseConnectionToggled` | `enabled` |
-| `pulseRealmAnnounced` | `realm`, `by` (`handshake` or `teleport`): recorded when the message goes to the driver |
-| `pulseServerBudgetOverrun` | `budget` (`input` or `discrete`), `overruns` (this connection's so far): at most once a second for each budget, and as the connection ends |
-| `pulsePeersHeldForRenewal` | `count` |
-| `diagnosticsToggled` (layer `diagnostics`) | `enabled` |
-| `mark` (layer `diagnostics`) | `note` |
+Events carry no connection strings, tokens or handshake bytes. Text the event did not word itself
+(`realm`, `urn`, `error`, `reason`, `host`) is cut to 256 characters, then ends in `…`; a character
+that would break or reorder its line becomes a space, and the value of a credential becomes
+`REDACTED`. The `realm` and `emote` of a `/pulse_peers` entry are treated the same.
 
-Detail events (layer `pulse`), with the peer's `wallet` where one is known:
+The connection's events:
+
+| Kind | Level | Fields |
+| --- | --- | --- |
+| `pulseSessionCreated` | `info` | `host`, `port`, `transport` (`enet` or `webtransport`) |
+| `pulseStateChanged` | `info` | `from`, `to` |
+| `pulseDisconnected` | `warn` | `code`, `reason` (`None` is an end without a reason code, such as a transport timeout), `accepted` (whether the handshake had been) |
+| `pulseDriverFailed` | `warn` | `error` |
+| `pulseHandshakeSent` | `info` | `bytes`, `role` (`player` or `listener`), `area` (what a listener asked to hear) |
+| `pulseHandshakeAnswered` | `info`, or `warn` when refused | `success`, `error`, `features` |
+| `pulseHandshakeTimedOut` | `warn` | none |
+| `pulseHandshakeNotBuilt` | `warn` | `error` |
+| `pulseReconnectScheduled` | `info` | `waitSecs` |
+| `pulseStopped` | `warn` | `until`: a `realm change` for a player, a `restart` for a scene listener |
+| `pulseSessionTakenOver` | `warn` | none: another device of the wallet took the session over |
+| `pulseGrantRefused` | `info` | none: a scene listener waits for a new grant, unless `pulseStopped` follows |
+| `pulseConnectionToggled` | `info` | `enabled` |
+| `pulseRealmAnnounced` | `info` | `realm`, `by` (`handshake` or `teleport`): logged when the message goes to the driver |
+| `pulseServerBudgetOverrun` | `warn` | `budget` (`input` or `discrete`), `overruns` (this connection's so far): at most once a second for each budget, and as the connection ends |
+| `pulsePeersHeldForRenewal` | `info` | `count` |
+| `undecodableMessage` | `warn` | `error` |
+
+Detail, with the peer's `wallet` where one is known:
 
 | Kind | Fields |
 | --- | --- |
 | `peerJoined` | `subjectId`, `realm`, `parcel`, `profileVersion` |
-| `peerLeft` | `subjectId` |
+| `peerLeft` | `subjectId`: the end of the connection logs none, so a peer still there after a reconnect shows two joins |
 | `peerTeleported` | `subjectId`, `realm` |
 | `sequenceGap` | `subjectId`, `heldSeq`, `baselineSeq`, `newSeq` |
-| `resyncRequested` | `subjectId`, `knownSeq`, `attempt` |
+| `resyncRequested` | `subjectId`, `knownSeq`, `attempt`: logged once the driver took the request; `attempt` counts those it did not take too |
 | `resyncAnswered` | `subjectId`, `sequence`, `waitedMs`, `full`: the state held moved on, with the server's answer or with a late datagram that came before it, so `waitedMs` can be shorter than the server took; when a gap remains, a new `resyncRequested` follows at `attempt` 1, and `pendingResync` starts over |
 | `probeSent` | `subjectId`, `knownSeq`: a peer gone silent was asked for; when a state from the regular stream comes first, no `probeAnswered` follows, so a probe without one does not show a silent server |
 | `probeAnswered` | `subjectId`, `sequence`, `waitedMs` |
 | `emoteStarted` | `subjectId`, `urn` |
 | `emoteStopped` | `subjectId`, `completed` |
 | `profileVersionAnnounced` | `subjectId`, `version` |
-| `undecodableMessage` | `error` |
 | `pulseTeleportOwed` | `realm`: the player stands outside the parcel grid, so the teleport to where they stand waits for their return; a realm the server was not told of yet is still announced at once, from the grid's nearest edge |
 | `uplinkStalled` | `unacknowledged`, `roundTripMs`: with no `uplinkResumed` after it, the stall lasted until the connection ended |
 | `uplinkResumed` | `stalledMs` |
 | `uplinkHeld` | `teleport`, `emote`, `input` |
-| `uplinkInputHeld` | `holds`, `heldMs`: recorded once no input is held any more, and as the connection ends; how many were since the last such event, and for how long in all, as the driver measured |
+| `uplinkInputHeld` | `holds`, `heldMs`: logged once no input is held any more, and as the connection ends; how many were since the last such event, and for how long in all, as the driver measured |
 
 The web build produces no `uplinkStalled`, `uplinkResumed` or `uplinkInputHeld`: WebTransport
 exposes no acknowledgements, so its uplink report measures no stall and counts no input holds.
 
 #### Cost
 
-Recording is measured by `a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame`
-in `crates/comms/src/diagnostics/cost_tests.rs`. It is ignored by default, because it times
-wall-clock work. Run it in release on an otherwise idle machine:
+What detail costs is measured by
+`a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame` in
+`crates/comms/src/pulse/cost_tests.rs`. It is ignored by default, because it times wall-clock work.
+Run it in release on an otherwise idle machine:
 
 ```
-cargo test --release -p comms --lib diagnostics::cost_tests -- --ignored --nocapture
+cargo test --release -p comms --lib pulse::cost_tests -- --ignored --nocapture
 ```
 
 It feeds the Pulse decoder 100 peers for 60 simulated seconds at 60 frames a second: deltas
 at 20 Hz from each peer (about 34 messages a frame) and a skipped sequence every 5 s per peer,
-answered by a full state a few frames later. Each frame does the decoder and sink part of what
-the Pulse system does each frame: turn observation on or off, decode, retry resyncs and record
-what was observed. Once a simulated second it lists the peers, as a panel refresh would. Only
-that work is timed.
+answered by a full state a few frames later. Each frame decodes and retries resyncs, and once a
+simulated second it lists the peers, as a panel refresh would. Only that work is timed. The lines
+go to the log rings alone: what the desktop client's session log and the browser's console add to
+each line is not in it.
 
-The test prints the median time a frame takes with detail off and on, and fails when detail adds
-0.1 ms or more. It runs natively, so it says nothing of the web build.
+The test prints the median and the mean time a frame takes with detail off and on, and fails when
+detail adds 0.1 ms or more to the mean, which takes in every line logged. It runs natively, so it
+says nothing of the web build.
 
 ## Test commands
 
@@ -867,7 +864,8 @@ State, in every build:
   scene wrote after the cursor are gone and `dropped` does not count them. `count` keeps the
   newest lines (20, or all with `--since`). `--client` adds the engine's own warnings and errors
   from a ring of the last 1000 (and with `--all-scenes`, its info lines from a separate ring of
-  the last 1000). Every returned line (scene or client) is cut at 4096 bytes, scrubbed of
+  the last 1000, and those below info that the log filter lets through from a third, of the last
+  2000). Every returned line (scene or client) is cut at 4096 bytes, scrubbed of
   credentials on read, and has control/line-separator/bidi characters escaped; scene labels are
   truncated to 64 bytes with brackets and control characters escaped. On the web a client line
   logged while its ring is being read or written is
@@ -880,7 +878,8 @@ State, in every build:
   `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
   `error` (what it writes with `console.error` or throws, and what the engine reports about it),
   so `--severity error` reads every failure of the scene; the client's lines are `warn` or
-  `error`. So `trace`, `debug` and `info` show the same lines. With `--client`, a failure the
+  `error`. So `trace`, `debug` and `info` show the same lines, except with `--all-scenes
+  --client`, which adds the client's lower levels. With `--client`, a failure the
   engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
   the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug

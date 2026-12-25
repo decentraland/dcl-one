@@ -4,10 +4,13 @@ use alloy_core::primitives::Address;
 use dcl_component::proto_components::pulse;
 
 use super::{
+    events::{
+        capture::{logged, EventLog},
+        EventKind,
+    },
     peers::{ConnectionCounters, PeerCounters, PendingResync},
     *,
 };
-use crate::diagnostics::EventKind;
 
 const SUBJECT: u32 = 42;
 const WALLET: &str = "0x0000000000000000000000000000000000000001";
@@ -3417,40 +3420,16 @@ fn profile_announced(version: i32) -> pulse::ServerMessage {
 }
 
 #[test]
-fn no_observation_is_buffered_while_not_observing() {
-    let mut decoder = decoder_with_retry_gap(Instant::now());
-
-    assert!(decoder.ledger.observations.is_none());
-    assert!(decoder.take_observations().is_empty());
-}
-
-/// The pump asks to observe every frame while diagnostics is on, which keeps what is buffered;
-/// turning observation off drops it, so none of it reaches the stream once observation is back.
-#[test]
-fn turning_observation_off_drops_the_buffer() {
-    let now = Instant::now();
-    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
-    decoder.observe(true);
-    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
-    decoder.observe(true);
-    assert_eq!(decoder.ledger.observations.as_ref().map(Vec::len), Some(1));
-
-    decoder.observe(false);
-    assert!(decoder.ledger.observations.is_none());
-    decoder.observe(true);
-    assert!(decoder.take_observations().is_empty());
-}
-
-#[test]
-fn a_gap_and_its_full_answer_are_observed_with_the_wait() {
+fn a_gap_and_its_full_answer_are_logged_with_the_wait() {
     let t0 = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
-    decoder.observe(true);
+    let log = EventLog::with_detail();
     decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), t0);
     decoder.handle_at(delta(SUBJECT, 7, 8, 1500, 5.0), t0);
+    decoder.resync_sent(SUBJECT);
     assert_eq!(
-        decoder.take_observations(),
-        [
+        log.take(),
+        logged([
             (
                 wallet(),
                 EventKind::PeerJoined {
@@ -3477,7 +3456,7 @@ fn a_gap_and_its_full_answer_are_observed_with_the_wait() {
                     attempt: 1,
                 }
             ),
-        ]
+        ])
     );
 
     let events = decoder.handle_at(
@@ -3486,8 +3465,8 @@ fn a_gap_and_its_full_answer_are_observed_with_the_wait() {
     );
     assert_eq!(only_receipt(&events).kind, PulseSampleKind::Full);
     assert_eq!(
-        decoder.take_observations(),
-        [(
+        log.take(),
+        logged([(
             wallet(),
             EventKind::ResyncAnswered {
                 subject_id: SUBJECT,
@@ -3495,7 +3474,7 @@ fn a_gap_and_its_full_answer_are_observed_with_the_wait() {
                 waited_ms: 300,
                 full: true,
             }
-        )]
+        )])
     );
 }
 
@@ -3505,7 +3484,7 @@ fn a_gap_and_its_full_answer_are_observed_with_the_wait() {
 fn a_reply_that_lands_the_held_delta_answers_the_resync() {
     let t0 = Instant::now();
     let mut decoder = decoder_with_retry_gap(t0);
-    decoder.observe(true);
+    let log = EventLog::with_detail();
 
     let events = decoder.handle_received(
         delta(SUBJECT, 5, 7, 1400, 4.0),
@@ -3515,8 +3494,8 @@ fn a_reply_that_lands_the_held_delta_answers_the_resync() {
     );
     assert_eq!(only_receipt(&events).kind, PulseSampleKind::Replay);
     assert_eq!(
-        decoder.take_observations(),
-        [(
+        log.take(),
+        logged([(
             wallet(),
             EventKind::ResyncAnswered {
                 subject_id: SUBJECT,
@@ -3524,37 +3503,38 @@ fn a_reply_that_lands_the_held_delta_answers_the_resync() {
                 waited_ms: 150,
                 full: false,
             }
-        )]
+        )])
     );
 }
 
 #[test]
-fn a_retried_resync_is_observed_with_its_attempt() {
+fn a_retried_resync_is_logged_with_its_attempt() {
     let t0 = Instant::now();
     let mut decoder = decoder_with_retry_gap(t0);
-    decoder.observe(true);
+    let log = EventLog::with_detail();
 
     let events = decoder.retry_resyncs(t0 + Duration::from_secs(1));
     assert!(is_one_resync(&events, SUBJECT, 5), "{events:?}");
+    decoder.resync_sent(SUBJECT);
     assert_eq!(
-        decoder.take_observations(),
-        [(
+        log.take(),
+        logged([(
             wallet(),
             EventKind::ResyncRequested {
                 subject_id: SUBJECT,
                 known_seq: 5,
                 attempt: 2,
             }
-        )]
+        )])
     );
 }
 
 #[test]
-fn a_probe_and_its_reliable_reply_are_observed() {
+fn a_probe_and_its_reliable_reply_are_logged() {
     let now = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
     decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
-    decoder.observe(true);
+    let log = EventLog::with_detail();
 
     let probed = now + LINK_SILENCE_HOLD;
     assert!(send_probe(&mut decoder, 5, probed).is_some());
@@ -3565,8 +3545,8 @@ fn a_probe_and_its_reliable_reply_are_observed() {
     );
     assert_eq!(only_receipt(&events).kind, PulseSampleKind::ResyncReply);
     assert_eq!(
-        decoder.take_observations(),
-        [
+        log.take(),
+        logged([
             (
                 wallet(),
                 EventKind::ProbeSent {
@@ -3582,7 +3562,7 @@ fn a_probe_and_its_reliable_reply_are_observed() {
                     waited_ms: 200,
                 }
             ),
-        ]
+        ])
     );
 }
 
@@ -3593,47 +3573,47 @@ fn a_full_state_at_the_held_sequence_answers_the_probe() {
     let now = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
     decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
-    decoder.observe(true);
+    let log = EventLog::with_detail();
 
     let probed = now + LINK_SILENCE_HOLD;
     assert!(send_probe(&mut decoder, 5, probed).is_some());
-    decoder.take_observations();
+    log.take();
     let events = decoder.handle_at(
         player_state_full(5, 1000, 1.0),
         probed + Duration::from_millis(120),
     );
     assert!(events.is_empty(), "{events:?}");
     assert_eq!(
-        decoder.take_observations(),
-        [(
+        log.take(),
+        logged([(
             wallet(),
             EventKind::ProbeAnswered {
                 subject_id: SUBJECT,
                 sequence: 5,
                 waited_ms: 120,
             }
-        )]
+        )])
     );
     let peer = decoder.peer(wallet(), probed).unwrap();
     assert_eq!(peer.probe_out_ms, None);
     assert_eq!(peer.counters.full_states_applied, 0);
 }
 
-/// A teleport into another realm is announced downstream like a join, and observed as the
+/// A teleport into another realm is announced downstream like a join, and logged as the
 /// teleport it is.
 #[test]
-fn a_leave_and_a_teleport_are_observed() {
+fn a_leave_and_a_teleport_are_logged() {
     let now = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
     decoder.handle_at(joined_home(SUBJECT, WALLET), now);
-    decoder.observe(true);
+    let log = EventLog::with_detail();
 
     decoder.handle_at(teleported(2, 1500, "home"), now);
     decoder.handle_at(teleported(3, 1600, "away"), now);
     decoder.handle_at(left(SUBJECT), now);
     assert_eq!(
-        decoder.take_observations(),
-        [
+        log.take(),
+        logged([
             (
                 wallet(),
                 EventKind::PeerTeleported {
@@ -3654,23 +3634,23 @@ fn a_leave_and_a_teleport_are_observed() {
                     subject_id: SUBJECT
                 }
             ),
-        ]
+        ])
     );
 }
 
 #[test]
-fn emotes_and_a_profile_announcement_are_observed() {
+fn emotes_and_a_profile_announcement_are_logged() {
     let now = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
     decoder.handle_at(joined_home(SUBJECT, WALLET), now);
-    decoder.observe(true);
+    let log = EventLog::with_detail();
 
     decoder.handle_at(emote_started(2, 1100, "wave", 1.0), now);
     decoder.handle_at(emote_stopped(3, 1200, 1.0), now);
     decoder.handle_at(profile_announced(9), now);
     assert_eq!(
-        decoder.take_observations(),
-        [
+        log.take(),
+        logged([
             (
                 wallet(),
                 EventKind::EmoteStarted {
@@ -3692,19 +3672,19 @@ fn emotes_and_a_profile_announcement_are_observed() {
                     version: 9,
                 }
             ),
-        ]
+        ])
     );
 }
 
 /// A newer session joining in another realm takes the wallet out of the realm it left, which is no
-/// leave: it is observed as its join alone. A replay announces held subjects again, which is no
+/// leave: it is logged as its join alone. A replay announces held subjects again, which is no
 /// join.
 #[test]
-fn a_replacement_and_a_replay_are_observed_as_what_they_count_as() {
+fn a_replacement_and_a_replay_are_logged_as_what_they_count_as() {
     let now = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
     decoder.handle_at(joined_home(1, WALLET), now);
-    decoder.observe(true);
+    let log = EventLog::with_detail();
 
     decoder.handle_at(
         server_msg(joined_in_realm(2, WALLET, "away", (1.0, 2.0, 3.0))),
@@ -3712,8 +3692,8 @@ fn a_replacement_and_a_replay_are_observed_as_what_they_count_as() {
     );
     assert!(!decoder.replay("away").is_empty());
     assert_eq!(
-        decoder.take_observations(),
-        [(
+        log.take(),
+        logged([(
             wallet(),
             EventKind::PeerJoined {
                 subject_id: 2,
@@ -3721,28 +3701,28 @@ fn a_replacement_and_a_replay_are_observed_as_what_they_count_as() {
                 parcel: [10, 20],
                 profile_version: 3,
             }
-        )]
+        )])
     );
 }
 
-/// A full state older than the sequence held changes nothing: it is not observed, not applied,
-/// and it does not answer the resync that is waiting, whose real answer still records the whole
+/// A full state older than the sequence held changes nothing: it is not logged, not applied,
+/// and it does not answer the resync that is waiting, whose real answer still gives the whole
 /// wait.
 #[test]
-fn a_stale_full_state_is_not_observed_and_answers_no_resync() {
+fn a_stale_full_state_is_not_logged_and_answers_no_resync() {
     let t0 = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
-    decoder.observe(true);
+    let log = EventLog::with_detail();
     decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), t0);
     decoder.handle_at(delta(SUBJECT, 7, 8, 1500, 5.0), t0);
-    decoder.take_observations();
+    log.take();
 
     let events = decoder.handle_at(
         player_state_full(4, 1400, 9.0),
         t0 + Duration::from_millis(100),
     );
     assert!(events.is_empty(), "{events:?}");
-    assert!(decoder.take_observations().is_empty());
+    assert!(log.take().is_empty());
     let peer = decoder
         .peer(wallet(), t0 + Duration::from_millis(100))
         .unwrap();
@@ -3753,8 +3733,8 @@ fn a_stale_full_state_is_not_observed_and_answers_no_resync() {
         t0 + Duration::from_millis(300),
     );
     assert_eq!(
-        decoder.take_observations(),
-        [(
+        log.take(),
+        logged([(
             wallet(),
             EventKind::ResyncAnswered {
                 subject_id: SUBJECT,
@@ -3762,48 +3742,38 @@ fn a_stale_full_state_is_not_observed_and_answers_no_resync() {
                 waited_ms: 300,
                 full: true,
             }
-        )]
+        )])
     );
 }
 
 /// The server hands a subject id to another wallet, after the first one's leave or without it:
-/// the first wallet is observed leaving and the second joining, under the same id.
+/// the first wallet is logged as leaving and the second as joining, under the same id.
 #[test]
-fn a_reused_subject_id_is_observed_as_a_leave_and_a_join() {
+fn a_reused_subject_id_is_logged_as_a_leave_and_a_join() {
     for with_leave in [true, false] {
         let now = Instant::now();
         let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
-        decoder.observe(true);
+        let log = EventLog::with_detail();
         decoder.handle_at(joined_home(SUBJECT, WALLET), now);
-        decoder.take_observations();
+        log.take();
 
         if with_leave {
             decoder.handle_at(left(SUBJECT), now);
         }
         decoder.handle_at(joined_home(SUBJECT, OTHER), now);
-        let observations = decoder.take_observations();
+        let events = log.take();
+        assert_eq!(events.len(), 2, "with_leave {with_leave}: {events:?}");
+        let left = EventKind::PeerLeft {
+            subject_id: SUBJECT,
+        };
         assert_eq!(
-            observations.len(),
-            2,
-            "with_leave {with_leave}: {observations:?}"
-        );
-        assert_eq!(
-            observations[0],
-            (
-                wallet(),
-                EventKind::PeerLeft {
-                    subject_id: SUBJECT
-                }
-            ),
+            events[..1],
+            logged([(wallet(), left)]),
             "with_leave {with_leave}"
         );
-        assert!(
-            matches!(
-                &observations[1],
-                (address, EventKind::PeerJoined { subject_id: SUBJECT, .. }) if *address == other()
-            ),
-            "with_leave {with_leave}: {observations:?}"
-        );
+        assert_eq!(events[1]["kind"], "peerJoined", "with_leave {with_leave}");
+        assert_eq!(events[1]["wallet"], OTHER, "with_leave {with_leave}");
+        assert_eq!(events[1]["subjectId"], SUBJECT, "with_leave {with_leave}");
     }
 }
 
@@ -3814,26 +3784,26 @@ fn a_newer_full_state_answers_the_probe() {
     let now = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
     decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
-    decoder.observe(true);
+    let log = EventLog::with_detail();
 
     let probed = now + LINK_SILENCE_HOLD;
     assert!(send_probe(&mut decoder, 5, probed).is_some());
-    decoder.take_observations();
+    log.take();
     let events = decoder.handle_at(
         player_state_full(6, 1100, 4.0),
         probed + Duration::from_millis(120),
     );
     assert_eq!(only_receipt(&events).kind, PulseSampleKind::Full);
     assert_eq!(
-        decoder.take_observations(),
-        [(
+        log.take(),
+        logged([(
             wallet(),
             EventKind::ProbeAnswered {
                 subject_id: SUBJECT,
                 sequence: 6,
                 waited_ms: 120,
             }
-        )]
+        )])
     );
     let peer = decoder.peer(wallet(), probed).unwrap();
     assert_eq!(peer.probe_out_ms, None);
@@ -3843,26 +3813,24 @@ fn a_newer_full_state_answers_the_probe() {
 /// An emote's state ends the silence a probe asked about without being its answer, whether it is
 /// newer than the state held or older.
 #[test]
-fn an_emotes_state_is_not_observed_as_a_probes_answer() {
+fn an_emotes_state_is_not_logged_as_a_probes_answer() {
     for sequence in [4, 6] {
         let now = Instant::now();
         let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
         decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
-        decoder.observe(true);
+        let log = EventLog::with_detail();
 
         let probed = now + LINK_SILENCE_HOLD;
         assert!(send_probe(&mut decoder, 5, probed).is_some());
-        decoder.take_observations();
+        log.take();
         decoder.handle_at(
             emote_started(sequence, 1100, "wave", 4.0),
             probed + Duration::from_millis(120),
         );
-        let observations = decoder.take_observations();
+        let events = log.take();
         assert!(
-            !observations
-                .iter()
-                .any(|(_, kind)| matches!(kind, EventKind::ProbeAnswered { .. })),
-            "sequence {sequence}: {observations:?}"
+            events.iter().all(|event| event["kind"] != "probeAnswered"),
+            "sequence {sequence}: {events:?}"
         );
     }
 }

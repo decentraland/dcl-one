@@ -1,16 +1,18 @@
-//! What recording costs for a crowd. Ignored by default: it times wall-clock work, so it is
-//! meaningful only in release on an otherwise idle machine:
-//! `cargo test --release -p comms --lib diagnostics::cost_tests -- --ignored --nocapture`.
+//! What the decoder's work costs for a crowd, with and without logging its detail. Ignored by
+//! default: it times wall-clock work, so it is meaningful only in release on an otherwise idle
+//! machine:
+//! `cargo test --release -p comms --lib pulse::cost_tests -- --ignored --nocapture`.
+//!
+//! The lines go where `/scene_logs` reads them. What the desktop client's session log and the
+//! browser's console add to each line is not in it.
 
-use std::time::Duration;
-
-use bevy::platform::time::Instant;
-use dcl_component::proto_components::pulse;
-
-use crate::{
-    diagnostics::{event::Tier, ring::MAIN_CAPACITY, DiagnosticsSink},
-    pulse::{PulseDecoder, PulseEvent, PulseParcelGrid},
+use bevy::log::{
+    tracing::subscriber::with_default,
+    tracing_subscriber::{layer::SubscriberExt, registry, EnvFilter},
 };
+use console::log_ring::{next_seq, LogRingLayer};
+
+use super::*;
 
 const PEERS: u32 = 100;
 const FIRST_SUBJECT: u32 = 1000;
@@ -130,26 +132,30 @@ struct Run {
     median: Duration,
     mean: Duration,
     longest: Duration,
-    main_events: usize,
-    /// Detail-tier events the run handed to the sink.
-    detail_events: usize,
+    /// Lines the run logged.
+    lines: u64,
 }
 
-/// One 60 s run. Only the decoder and sink work of each frame is timed; the frame's messages
-/// are generated beforehand.
+/// One 60 s run with detail on or off. Only the decoder's work of each frame is timed, logging
+/// included; the frame's messages are generated beforehand.
 fn run(detail: bool, frames: &[Vec<pulse::ServerMessage>]) -> Run {
-    let sink = DiagnosticsSink::default();
-    sink.set_detail(detail);
+    let filter = if detail {
+        format!("info,{}=debug", events::TARGET)
+    } else {
+        "info".to_owned()
+    };
+    let subscriber = registry()
+        .with(LogRingLayer::new())
+        .with(EnvFilter::new(filter));
+    with_default(subscriber, || timed(frames))
+}
+
+fn timed(frames: &[Vec<pulse::ServerMessage>]) -> Run {
+    let first = next_seq();
     let base = Instant::now();
     let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
-    decoder.observe(sink.detail_enabled());
     for peer in 0..PEERS {
         decoder.handle_at(join(peer), base);
-    }
-    let mut detail_events = 0usize;
-    for (wallet, kind) in decoder.take_observations() {
-        detail_events += usize::from(kind.tier() == Tier::Detail);
-        sink.record(Some(wallet), kind);
     }
 
     let mut inbound: Vec<Vec<pulse::ServerMessage>> = frames.to_vec();
@@ -159,9 +165,8 @@ fn run(detail: bool, frames: &[Vec<pulse::ServerMessage>]) -> Run {
     for (index, messages) in inbound.iter_mut().enumerate() {
         let messages = std::mem::take(messages);
         let now = base + Duration::from_micros(index as u64 * 1_000_000 / FRAMES_PER_SECOND as u64);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
 
-        decoder.observe(sink.detail_enabled());
         for message in messages {
             for event in decoder.handle_at(message, now) {
                 if let PulseEvent::Resync(request) = event {
@@ -173,10 +178,6 @@ fn run(detail: bool, frames: &[Vec<pulse::ServerMessage>]) -> Run {
             if let PulseEvent::Resync(request) = event {
                 decoder.resync_sent(request.subject_id);
             }
-        }
-        for (wallet, kind) in decoder.take_observations() {
-            detail_events += usize::from(kind.tier() == Tier::Detail);
-            sink.record(Some(wallet), kind);
         }
         if (index as u32).is_multiple_of(FRAMES_PER_SECOND) {
             panel_rows += decoder.peers(now).len();
@@ -192,8 +193,7 @@ fn run(detail: bool, frames: &[Vec<pulse::ServerMessage>]) -> Run {
         median: times[times.len() / 2],
         mean: sum / times.len() as u32,
         longest: *times.last().unwrap(),
-        main_events: sink.status().main_events,
-        detail_events,
+        lines: next_seq() - first - 1,
     }
 }
 
@@ -221,64 +221,41 @@ fn a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame() {
 
     let mut off = Vec::new();
     let mut on = Vec::new();
-    let mut main_events = 0;
     for index in 0..RUNS {
         let without = run(false, &frames);
         let with = run(true, &frames);
         println!(
-            "run {index}: off median {:.4} ms mean {:.4} ms max {:.3} ms | on median {:.4} ms mean {:.4} ms max {:.3} ms | main ring {}",
+            "run {index}: off median {:.4} ms mean {:.4} ms max {:.3} ms | on median {:.4} ms mean {:.4} ms max {:.3} ms, {} lines",
             milliseconds(without.median),
             milliseconds(without.mean),
             milliseconds(without.longest),
             milliseconds(with.median),
             milliseconds(with.mean),
             milliseconds(with.longest),
-            with.main_events,
+            with.lines,
         );
-        // The off run must observe nothing and leave the main ring empty. The on run must
-        // observe detail events and keep every one of them in the main ring, or the "on" timing
-        // measured nothing. (Turning detail on records one lifecycle event of its own, so the
-        // main ring's length alone cannot show that.)
-        assert_eq!(
-            without.detail_events, 0,
-            "the off run observed detail events"
-        );
-        assert_eq!(
-            without.main_events, 0,
-            "the off run recorded into the main ring"
-        );
-        assert!(
-            with.detail_events > 0,
-            "the on run observed no detail events"
-        );
-        assert!(
-            with.main_events > with.detail_events,
-            "the main ring lost detail events: {} kept of {} recorded",
-            with.main_events,
-            with.detail_events
-        );
-        off.push(without.median);
-        on.push(with.median);
-        main_events = main_events.max(with.main_events);
+        // or the timings compared nothing
+        assert_eq!(without.lines, 0, "the off run logged detail");
+        assert!(with.lines > 0, "the on run logged no detail");
+        off.push(without);
+        on.push(with);
     }
-    let off = median_of(off);
-    let on = median_of(on);
-    let difference = milliseconds(on) - milliseconds(off);
+    // Frames differ in how much they log, a third of them nothing: the mean takes in every line.
+    let of_runs = |runs: &[Run], time: fn(&Run) -> Duration| {
+        milliseconds(median_of(runs.iter().map(time).collect()))
+    };
     println!(
-        "median per frame: off {:.4} ms, on {:.4} ms, difference {:.4} ms; main ring {} of {} events; {RUNS} runs each",
-        milliseconds(off),
-        milliseconds(on),
-        difference,
-        main_events,
-        MAIN_CAPACITY,
+        "median frame: off {:.4} ms, on {:.4} ms; {RUNS} runs each",
+        of_runs(&off, |run| run.median),
+        of_runs(&on, |run| run.median),
     );
+    let off = of_runs(&off, |run| run.mean);
+    let on = of_runs(&on, |run| run.mean);
+    println!("mean frame: off {off:.4} ms, on {on:.4} ms; {RUNS} runs each");
 
     assert!(
-        difference < BUDGET_MS,
-        "diagnostics on costs {difference:.4} ms a frame over off"
-    );
-    assert!(
-        main_events < MAIN_CAPACITY,
-        "the main ring overflowed within {SECONDS} s: {main_events} events"
+        on - off < BUDGET_MS,
+        "detail costs {:.4} ms a frame",
+        on - off
     );
 }

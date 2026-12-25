@@ -30,6 +30,7 @@ use bevy::platform::time::Instant;
 use common::sync::MutexExt;
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
+mod events;
 pub mod grant;
 pub(crate) mod movement_pacing;
 pub use movement_pacing::{REGULAR_SPACING_SECONDS, REST_SPEED};
@@ -448,9 +449,6 @@ struct Subject {
     last_seq: u32,
     /// Raw server tick of the state in `baseline`, so a replay can stamp it honestly.
     last_tick: u32,
-    /// `last_tick` unwrapped, in seconds ([`PulseDecoder::tick_secs`]): how far the state lags the
-    /// newest tick on the connection survives the rollover.
-    tick_secs: f64,
     baseline: SubjectState,
     /// The clip a scene plays on the subject, as the server last stated it: the clip fields of a
     /// `SceneAnimation`, without its seek, sounds or counts. `None` while no clip plays.
@@ -937,10 +935,10 @@ pub struct PulseDecoder {
     /// add to it (a multiple of 2^32) to keep the emitted timestamps monotonic across rollovers.
     newest_tick: Option<u32>,
     tick_epoch_ms: u64,
-    /// The newest tick of the current connection, in seconds as [`Self::tick_secs`] unwraps it:
-    /// what a held state's tick age is measured against. Cleared by [`Self::reset`], unlike
-    /// `newest_tick`: the next connection's server may be behind this one.
-    connection_newest_secs: Option<f64>,
+    /// The newest raw tick of the current connection: what a held state's tick age is measured
+    /// against. Cleared by [`Self::reset`], unlike `newest_tick`: the next connection's server may
+    /// be behind this one.
+    connection_newest_tick: Option<u32>,
     /// The scene and content hash of each scene file the server has named by id
     /// (`SceneContentKey`). An id names one file for the whole connection.
     scene_content: HashMap<u32, (String, String)>,
@@ -969,7 +967,7 @@ impl PulseDecoder {
             next_resync_order: 0,
             newest_tick: None,
             tick_epoch_ms: 0,
-            connection_newest_secs: None,
+            connection_newest_tick: None,
             scene_content: HashMap::new(),
             scene_content_told: VecDeque::new(),
             scene_content_kept: Vec::new(),
@@ -1130,7 +1128,6 @@ impl PulseDecoder {
                 joined_at,
                 last_seq: full.sequence,
                 last_tick: full.server_tick,
-                tick_secs: joined_at,
                 baseline,
                 animation,
                 animation_news,
@@ -1281,7 +1278,7 @@ impl PulseDecoder {
             movement: Box::new(movement),
             realm,
             teleport,
-            timestamp: self.stamp_newest(subject_id, tick),
+            timestamp: self.tick_secs(tick),
             receipt: self.receipt(sample_kind, seq, self.received_at),
         });
         events.extend(self.resync_buffered_delta(subject_id));
@@ -1417,18 +1414,31 @@ impl PulseDecoder {
             movement: Box::new(movement),
             realm,
             teleport: false,
-            timestamp: self.stamp_newest(delta.subject_id, tick),
+            timestamp: self.tick_secs(tick),
             receipt: self.receipt(sample_kind, seq, self.received_at),
         });
         events.extend(self.resync_buffered_delta(delta.subject_id));
         events
     }
 
-    /// Only an admitted request yields its place to subjects whose outbound queue was full.
+    /// The driver took a request for `subject_id`. Only an admitted request yields its place to
+    /// subjects whose outbound queue was full, and only one is logged: a driver that takes none
+    /// does not look like a server that answers none.
     pub fn resync_sent(&mut self, subject_id: u32) {
-        if let Some(retry) = self.pending_resync.get_mut(&subject_id) {
-            retry.admission_order = self.next_resync_order;
-            self.next_resync_order += 1;
+        let Some(retry) = self.pending_resync.get_mut(&subject_id) else {
+            return;
+        };
+        retry.admission_order = self.next_resync_order;
+        self.next_resync_order += 1;
+        let attempt = retry.attempts;
+        if let Some(subject) = self.subjects.get(&subject_id) {
+            events::log_detail(Some(subject.wallet), || {
+                events::EventKind::ResyncRequested {
+                    subject_id,
+                    known_seq: subject.last_seq,
+                    attempt,
+                }
+            });
         }
     }
 
@@ -1610,7 +1620,7 @@ impl PulseDecoder {
         self.scene_content_told.clear();
         self.scene_content_kept.clear();
         self.clock_epoch = self.clock_epoch.wrapping_add(1);
-        self.connection_newest_secs = None;
+        self.connection_newest_tick = None;
         let mut wallets: Vec<Address> = self.wallets.drain().map(|(wallet, _)| wallet).collect();
         wallets.sort_unstable();
         let now = Instant::now();
@@ -1841,29 +1851,16 @@ impl PulseDecoder {
         movement
     }
 
-    /// [`Self::tick_secs`] of `tick`, the tick of `subject_id`'s newest state, which the subject
-    /// keeps.
-    fn stamp_newest(&mut self, subject_id: u32, tick: u32) -> f64 {
-        let secs = self.tick_secs(tick);
-        if let Some(subject) = self.subjects.get_mut(&subject_id) {
-            subject.tick_secs = secs;
-        }
-        secs
-    }
-
     /// A server tick (absolute milliseconds) as seconds, unwrapped across the `u32` rollover. `f64`
     /// throughout — see [`PulseEvent::Movement`]'s `timestamp`. The newest of the connection is
     /// kept for tick ages.
     fn tick_secs(&mut self, server_tick: u32) -> f64 {
-        let secs = self.unwrapped_tick_secs(server_tick);
-        self.connection_newest_secs = Some(
-            self.connection_newest_secs
-                .map_or(secs, |newest| newest.max(secs)),
-        );
-        secs
-    }
-
-    fn unwrapped_tick_secs(&mut self, server_tick: u32) -> f64 {
+        if self
+            .connection_newest_tick
+            .is_none_or(|newest| server_tick.wrapping_sub(newest) as i32 > 0)
+        {
+            self.connection_newest_tick = Some(server_tick);
+        }
         let Some(newest) = self.newest_tick else {
             self.newest_tick = Some(server_tick);
             return server_tick as f64 / 1000.0;
@@ -2187,5 +2184,7 @@ pub(crate) fn warn_out_of_grid(kind: OutOfGrid, world: Vec3) {
     }
 }
 
+#[cfg(test)]
+mod cost_tests;
 #[cfg(test)]
 mod test;

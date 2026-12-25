@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::engine::{Ctx, Scenario, expect_or};
+use crate::explorer::pulse_events;
 use crate::fault::{Direction, Fate, Fault, Seen, Silences, cadence};
 use crate::scenarios::explorer::{NEEDS, Subject, last_log_lines, observer, start};
 
@@ -914,7 +915,7 @@ async fn queued_stall(ctx: Ctx, round_trip: Duration) -> Result<()> {
         [home[0] - LEG_METRES / 4.0, home[1], home[2]],
         [home[0] + LEG_METRES / 4.0, home[1], home[2]],
     ];
-    let disconnects_before = subject.explorer.log_count("pulse: disconnected");
+    let disconnects_before = subject.explorer.log_count(pulse_events::DISCONNECTED);
     let leaves_before = bot.view().leaves_of(&wallet);
     let slow = slow_path(round_trip);
 
@@ -992,7 +993,7 @@ async fn queued_stall(ctx: Ctx, round_trip: Duration) -> Result<()> {
         .collect();
     let disconnects = subject
         .explorer
-        .log_count("pulse: disconnected")
+        .log_count(pulse_events::DISCONNECTED)
         .saturating_sub(disconnects_before);
     let leaves = bot.view().leaves_of(&wallet).saturating_sub(leaves_before);
     ctx.note("round trip set, ms", ms(round_trip));
@@ -1036,7 +1037,7 @@ async fn queued_stall(ctx: Ctx, round_trip: Duration) -> Result<()> {
     ctx.note("times the observer saw the explorer leave", leaves);
     ctx.note(
         "explorer log, Pulse disconnects",
-        last_log_lines(&subject.explorer, "pulse: disconnected", 4),
+        last_log_lines(&subject.explorer, pulse_events::DISCONNECTED, 4),
     );
     ctx.note(
         "the explorer's last uplink readout",

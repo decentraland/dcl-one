@@ -172,6 +172,15 @@ impl Default for ExplorerOptions {
     }
 }
 
+/// What the explorer's log lines about its Pulse connection contain: each event is logged as one
+/// line of JSON, which starts with its kind.
+pub mod pulse_events {
+    pub const HANDSHAKE_ACCEPTED: &str = r#"{"kind":"pulseHandshakeAnswered","success":true"#;
+    pub const DISCONNECTED: &str = r#"{"kind":"pulseDisconnected""#;
+    pub const DRIVER_FAILED: &str = r#"{"kind":"pulseDriverFailed""#;
+    pub const STOPPED: &str = r#"{"kind":"pulseStopped""#;
+}
+
 /// The answer to one console command.
 #[derive(Debug, Clone)]
 pub struct Answer {

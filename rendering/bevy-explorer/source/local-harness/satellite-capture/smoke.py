@@ -31,7 +31,7 @@ def run(binary, root, job, name, *, missing=False):
                                 stdout=stream, stderr=subprocess.STDOUT, timeout=270)
     print(f"{name}: exit {result.returncode} after {monotonic() - start:.1f}s", flush=True)
     text = log.read_text(encoding="utf-8", errors="replace")
-    for marker in ("pulse: configured", "pulse: session created", "nearby mutes:"):
+    for marker in ("pulse: configured", "pulseSessionCreated", "nearby mutes:"):
         assert marker not in text, f"{name} started an online service: {marker}"
     assert result.returncode == 0, log
     assert (tiles / "8/.degraded").exists() == (missing or name == "failed-neighbor"), log

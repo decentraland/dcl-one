@@ -1,6 +1,6 @@
 //! What the decoder can tell about each peer for diagnostics: per-wallet counters of what it made
-//! of their messages, kept whether diagnostics is on or off, the connection's own counters, and a
-//! snapshot of each peer held or lately departed.
+//! of their messages, the connection's own counters, and a snapshot of each peer held or lately
+//! departed.
 //!
 //! Counters follow the wallet, not the subject id: the server hands a freed id to another wallet,
 //! and a newer session of a wallet comes under another id. A departed wallet keeps its counters for
@@ -8,11 +8,9 @@
 //! wallets are kept. They count what the decoder made of messages, not the messages, so they are
 //! not comms-e2e's `PulseView` counters, even where a name is the same.
 //!
-//! While diagnostics detail is on, the decoder also observes what each peer went through (joins,
-//! leaves, teleports, gaps, resyncs and probes and how long their answers took, emotes, profile
-//! announcements) from the same decisions that count them, and buffers each observation until the
-//! connection pump records it ([`PulseDecoder::take_observations`]). While off, nothing is built or
-//! buffered.
+//! The same decisions that count what a peer went through (joins, leaves, teleports, gaps, resyncs
+//! and probes and how long their answers took, emotes, profile announcements) log it as detail
+//! ([`super::events`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -23,8 +21,10 @@ use bevy::platform::time::Instant;
 use dcl_component::proto_components::pulse;
 use serde::Serialize;
 
-use super::{PulseDecoder, PulseEvent, PulseSampleKind, Subject};
-use crate::diagnostics::{EventKind, EventText};
+use super::{
+    events::{self, EventKind, EventText},
+    PulseDecoder, PulseEvent, PulseSampleKind, Subject,
+};
 
 /// How long a departed wallet keeps its counters.
 const DEPARTED_KEEP: Duration = Duration::from_secs(600);
@@ -85,7 +85,7 @@ pub(crate) struct ConnectionCounters {
 pub(crate) struct PendingResync {
     /// Since the first request.
     pub waited_ms: u64,
-    /// Requests sent, the first included.
+    /// Requests asked for, the first included, whether or not the driver took them.
     pub attempts: u32,
 }
 
@@ -123,9 +123,6 @@ pub(super) struct PeerLedger {
     /// `departed_at`.
     departed: VecDeque<Address>,
     pub(super) connection: ConnectionCounters,
-    /// What was observed for each wallet since the pump last took it, oldest first: `None` while
-    /// not observing.
-    pub(super) observations: Option<Vec<(Address, EventKind)>>,
 }
 
 #[derive(Default)]
@@ -193,7 +190,7 @@ impl PeerLedger {
     /// `wallet`'s subject `subject_id` left, or its id went to another wallet, at `now`.
     pub(super) fn leave(&mut self, wallet: Address, subject_id: u32, now: Instant) {
         self.depart(wallet, now);
-        self.note(wallet, || EventKind::PeerLeft { subject_id });
+        events::log_detail(Some(wallet), || EventKind::PeerLeft { subject_id });
     }
 
     /// `delta`, for `wallet`'s subject, came ahead of `held_seq`, the sequence held.
@@ -207,7 +204,7 @@ impl PeerLedger {
         if let Some(counters) = self.counters_mut(wallet) {
             bump(&mut counters.sequence_gaps);
         }
-        self.note(wallet, || EventKind::SequenceGap {
+        events::log_detail(Some(wallet), || EventKind::SequenceGap {
             subject_id: delta.subject_id,
             held_seq,
             baseline_seq: delta.baseline_seq,
@@ -220,17 +217,10 @@ impl PeerLedger {
         if let Some(counters) = self.counters_mut(wallet) {
             bump(&mut counters.probes_sent);
         }
-        self.note(wallet, || EventKind::ProbeSent {
+        events::log_detail(Some(wallet), || EventKind::ProbeSent {
             subject_id,
             known_seq,
         });
-    }
-
-    /// While observing, buffer the observation `kind` builds for `wallet`: it is built only then.
-    fn note(&mut self, wallet: Address, kind: impl FnOnce() -> EventKind) {
-        if let Some(observations) = &mut self.observations {
-            observations.push((wallet, kind()));
-        }
     }
 
     fn counters(&self, wallet: Address) -> PeerCounters {
@@ -302,9 +292,6 @@ impl PulseDecoder {
             self.grid
                 .decode_to_world(state.parcel_index, state.position),
         );
-        // Whole milliseconds, exact in an `f64` at any tick a server reaches.
-        let whole_ms = |secs: f64| (secs * 1000.0).round().max(0.0) as u64;
-        let newest_ms = self.connection_newest_secs.map(whole_ms);
         PeerSnapshot {
             wallet: subject.wallet,
             present: true,
@@ -313,7 +300,10 @@ impl PulseDecoder {
             parcel: Some([parcel.x, parcel.y]),
             profile_version: Some(subject.profile_version),
             sequence: Some(subject.last_seq),
-            tick_age_ms: newest_ms.map(|newest| newest.saturating_sub(whole_ms(subject.tick_secs))),
+            // Ticks are milliseconds, and the newest is never behind the state held.
+            tick_age_ms: self
+                .connection_newest_tick
+                .map(|newest| newest.wrapping_sub(subject.last_tick).into()),
             heard_ago_ms: Some(millis(now.saturating_duration_since(subject.heard_at))),
             pending_resync: self
                 .pending_resync
@@ -343,26 +333,8 @@ impl PulseDecoder {
         self.ledger.connection.undecodable += 1;
     }
 
-    /// Start or stop observing what each peer goes through, for the diagnostics stream. Stopping
-    /// drops whatever was buffered and frees the buffer; starting again keeps what is buffered.
-    pub(crate) fn observe(&mut self, on: bool) {
-        if on != self.ledger.observations.is_some() {
-            self.ledger.observations = on.then(Vec::new);
-        }
-    }
-
-    /// What was observed since the last call, oldest first, each with the wallet it is about.
-    /// Empty while not observing.
-    pub(crate) fn take_observations(&mut self) -> Vec<(Address, EventKind)> {
-        self.ledger
-            .observations
-            .as_mut()
-            .map(std::mem::take)
-            .unwrap_or_default()
-    }
-
     /// A state that came in took `subject_id` to `seq`, which released the resync requested at
-    /// `requested_at`: it is observed as answered, `full` for a full state. The wait runs to when
+    /// `requested_at`: it is logged as answered, `full` for a full state. The wait runs to when
     /// the transport read the state.
     pub(super) fn resync_answered(
         &mut self,
@@ -375,13 +347,12 @@ impl PulseDecoder {
             return;
         };
         let waited = self.received_at.saturating_duration_since(requested_at);
-        self.ledger
-            .note(subject.wallet, || EventKind::ResyncAnswered {
-                subject_id,
-                sequence: seq,
-                waited_ms: millis(waited),
-                full,
-            });
+        events::log_detail(Some(subject.wallet), || EventKind::ResyncAnswered {
+            subject_id,
+            sequence: seq,
+            waited_ms: millis(waited),
+            full,
+        });
     }
 
     /// A state that came in while no resync waited answered the probe sent at `sent_at`, with
@@ -392,18 +363,18 @@ impl PulseDecoder {
             return;
         };
         let waited = self.received_at.saturating_duration_since(sent_at);
-        self.ledger
-            .note(subject.wallet, || EventKind::ProbeAnswered {
-                subject_id,
-                sequence: seq,
-                waited_ms: millis(waited),
-            });
+        events::log_detail(Some(subject.wallet), || EventKind::ProbeAnswered {
+            subject_id,
+            sequence: seq,
+            waited_ms: millis(waited),
+        });
     }
 
     /// Count what the decoder emitted against the wallets it is about: every movement state by
-    /// its kind, and every emote, profile, leave and resync request. While observing, what is
-    /// counted is observed too ([`Self::observation`]).
+    /// its kind, and every emote, profile, leave and resync request. With detail on, what is counted
+    /// is logged too ([`Self::detail_of`]).
     pub(super) fn tally(&mut self, events: &[PulseEvent]) {
+        let detail_on = events::detail_on();
         for event in events {
             let wallet = match event {
                 PulseEvent::Movement { address, .. }
@@ -446,17 +417,16 @@ impl PulseDecoder {
                 PulseEvent::Joined { .. } | PulseEvent::Connected { .. } => continue,
             };
             bump(counter);
-            if let Some(kind) = self.observation(event) {
-                self.ledger.note(wallet, || kind);
+            if let Some(kind) = detail_on.then(|| self.detail_of(event)).flatten() {
+                events::log(Some(wallet), kind);
             }
         }
     }
 
-    /// What a counted `event` shows the diagnostics stream, while observing: a join, a teleport,
-    /// a resync request (with the attempt it is), an emote's start or stop, a profile
-    /// announcement. A leave is observed where its subject is removed, as its id is gone here.
-    fn observation(&self, event: &PulseEvent) -> Option<EventKind> {
-        self.ledger.observations.as_ref()?;
+    /// What a counted `event` is logged as: a join, a teleport, an emote's start or stop, a profile
+    /// announcement. A leave is logged where its subject is removed, as its id is gone here, and a
+    /// resync request once the driver took it ([`Self::resync_sent`]).
+    fn detail_of(&self, event: &PulseEvent) -> Option<EventKind> {
         let subject_of = |address: &Address| self.wallets.get(address).copied();
         Some(match event {
             PulseEvent::Movement {
@@ -486,14 +456,6 @@ impl PulseDecoder {
                 },
                 _ => return None,
             },
-            PulseEvent::Resync(request) => EventKind::ResyncRequested {
-                subject_id: request.subject_id,
-                known_seq: request.known_seq,
-                attempt: self
-                    .pending_resync
-                    .get(&request.subject_id)
-                    .map_or(1, |retry| retry.attempts),
-            },
             PulseEvent::EmoteStart { address, urn, .. } => EventKind::EmoteStarted {
                 subject_id: subject_of(address)?,
                 urn: urn.as_str().into(),
@@ -510,9 +472,10 @@ impl PulseDecoder {
                 subject_id: subject_of(address)?,
                 version: *version,
             },
-            PulseEvent::Left { .. } | PulseEvent::Joined { .. } | PulseEvent::Connected { .. } => {
-                return None
-            }
+            PulseEvent::Left { .. }
+            | PulseEvent::Joined { .. }
+            | PulseEvent::Connected { .. }
+            | PulseEvent::Resync(_) => return None,
         })
     }
 }

@@ -6,8 +6,9 @@
 //! passes the `latestSeq` of its last read as `since` and gets only newer lines; a reloaded
 //! scene's lines take later seqs.
 //!
-//! Client warnings/errors and client info lines live in separate mutexes so `INFO` traffic never
-//! competes with `WARN`/`ERROR` on web `try_lock`, and no line is duplicated across rings. Raw
+//! Client warnings/errors, client info lines and the lines below info that the log filter lets
+//! through live in separate mutexes, so `INFO` traffic never competes with `WARN`/`ERROR` on web
+//! `try_lock`, detail pushes no other line out, and no line is duplicated across rings. Raw
 //! truncated lines are stored on write; credential scrubbing and control-character sanitization
 //! run only on the bounded subset selected at read time.
 
@@ -35,6 +36,10 @@ const CAPACITY: usize = 1000;
 
 /// Client info lines kept for `/scene_logs --all-scenes --client`.
 const INFO_CAPACITY: usize = 1000;
+
+/// Client lines below info kept for `/scene_logs --all-scenes --client`: about what one of its
+/// replies carries.
+const DEBUG_CAPACITY: usize = 2000;
 
 /// Bytes of a line kept before scrubbing; the rest is cut.
 pub const MAX_LINE_BYTES: usize = 4096;
@@ -85,11 +90,13 @@ impl SkipCounters {
 
 static WARN_SKIPS: SkipCounters = SkipCounters::new();
 static INFO_SKIPS: SkipCounters = SkipCounters::new();
+static DEBUG_SKIPS: SkipCounters = SkipCounters::new();
 
 // Const initialisers: a lazy one would run a `Once`, which the web's page thread could wait on.
 // Separate mutexes keep INFO writes from competing with WARN/ERROR on wasm `try_lock`.
 static CLIENT: Mutex<ClientRing> = Mutex::new(ClientRing::new());
 static CLIENT_INFO: Mutex<ClientRing> = Mutex::new(ClientRing::new());
+static CLIENT_DEBUG: Mutex<ClientRing> = Mutex::new(ClientRing::new());
 
 /// The client clock: [`LogRingLayer::new`] starts it as the log is set up, at launch.
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -148,7 +155,8 @@ pub enum Source {
 pub struct LogLine {
     pub seq: u64,
     /// Scene lines are `INFO` (`console.log`) or `ERROR` (`console.error`/uncaught/system);
-    /// client lines are `WARN`/`ERROR` (in `CLIENT`) or `INFO` (in `CLIENT_INFO`).
+    /// client lines are `WARN`/`ERROR` (in `CLIENT`), `INFO` (in `CLIENT_INFO`) or below it (in
+    /// `CLIENT_DEBUG`).
     pub level: Level,
     pub source: Source,
     /// In seconds: a scene line's scene time, a client line's time since launch.
@@ -172,7 +180,7 @@ pub struct SceneLines {
 pub struct LogQuery {
     /// The client's warnings and errors too.
     pub client: bool,
-    /// Also include the client's `INFO` ring (used by `--all-scenes --client`).
+    /// Also include the client's `INFO` lines and those below (used by `--all-scenes --client`).
     pub client_info: bool,
     /// Only lines after this seq.
     pub since: Option<u64>,
@@ -494,33 +502,30 @@ fn page(
     }
 }
 
-/// Reads `CLIENT` (and optionally `CLIENT_INFO`) atomically with respect to `SEQ` by holding both
-/// locks in a fixed order (`CLIENT` then `CLIENT_INFO`) before reading `SEQ`. Writers only ever
-/// lock one ring, so this cannot deadlock and eliminates any `--since` cursor gap between rings.
-fn read_client_rings(
-    warn_ring: &Mutex<ClientRing>,
-    warn_skips: &SkipCounters,
-    info_ring: Option<(&Mutex<ClientRing>, &SkipCounters)>,
-    query: &LogQuery,
-) -> (Vec<ClientRead>, u64) {
+/// A client ring and the count of the lines it missed.
+type CountedRing<'a> = (&'a Mutex<ClientRing>, &'a SkipCounters);
+
+/// Reads `rings` atomically with respect to `SEQ` by holding every lock, taken in the order given
+/// (`CLIENT`, `CLIENT_INFO`, `CLIENT_DEBUG`), before reading `SEQ`. Writers only ever lock one ring,
+/// so this cannot deadlock and eliminates any `--since` cursor gap between rings.
+fn read_client_rings(rings: &[CountedRing], query: &LogQuery) -> (Vec<ClientRead>, u64) {
     let since = query.since.unwrap_or(0);
-    let warn_guard = warn_ring.lock_ignore_poison();
-    let info_guard = info_ring.map(|(ring, _)| ring.lock_ignore_poison());
-    // Both locks are held (when reading both), so no line recorded in either ring can take a seq
-    // past `latest_seq` meanwhile, and any concurrent line with seq <= latest_seq is already in
-    // its ring or accounted for in its SkipCounters.
+    let guards: Vec<_> = rings
+        .iter()
+        .map(|(ring, _)| ring.lock_ignore_poison())
+        .collect();
+    // Every lock is held, so no line recorded in any of the rings can take a seq past `latest_seq`
+    // meanwhile, and any concurrent line with seq <= latest_seq is already in its ring or accounted
+    // for in its SkipCounters.
     let latest_seq = SEQ.load(SeqCst);
-    let mut reads = Vec::with_capacity(if info_guard.is_some() { 2 } else { 1 });
-    reads.push(ClientRead {
-        skipped: warn_skips.after(since, latest_seq),
-        ..warn_guard.read(query)
-    });
-    if let (Some(info_guard), Some((_, info_skips))) = (info_guard, info_ring) {
-        reads.push(ClientRead {
-            skipped: info_skips.after(since, latest_seq),
-            ..info_guard.read(query)
-        });
-    }
+    let reads = guards
+        .iter()
+        .zip(rings)
+        .map(|(ring, (_, skips))| ClientRead {
+            skipped: skips.after(since, latest_seq),
+            ..ring.read(query)
+        })
+        .collect();
     (reads, latest_seq)
 }
 
@@ -530,14 +535,19 @@ pub fn read(scene: SceneLines, query: &LogQuery) -> LogPage {
 }
 
 /// Reads multiple scenes' lines and, with `query.client`, the client's (`CLIENT`, plus
-/// `CLIENT_INFO` when `query.client_info` is true and `query.min >= Level::INFO`).
+/// `CLIENT_INFO` and `CLIENT_DEBUG` when `query.client_info` is true, as far as `query.min` goes).
 pub fn read_many(scenes: Vec<SceneLines>, query: &LogQuery) -> LogPage {
     if !query.client {
         return page(scenes, Vec::new(), SEQ.load(SeqCst), query);
     }
-    let info =
-        (query.client_info && query.min >= Level::INFO).then_some((&CLIENT_INFO, &INFO_SKIPS));
-    let (clients, latest_seq) = read_client_rings(&CLIENT, &WARN_SKIPS, info, query);
+    let mut rings: Vec<CountedRing> = vec![(&CLIENT, &WARN_SKIPS)];
+    if query.client_info && query.min >= Level::INFO {
+        rings.push((&CLIENT_INFO, &INFO_SKIPS));
+    }
+    if query.client_info && query.min > Level::INFO {
+        rings.push((&CLIENT_DEBUG, &DEBUG_SKIPS));
+    }
+    let (clients, latest_seq) = read_client_rings(&rings, query);
     page(scenes, clients, latest_seq, query)
 }
 
@@ -556,8 +566,8 @@ impl LogPage {
     }
 }
 
-/// The tracing layer that records the client's warnings/errors (in `CLIENT`) and info lines (in
-/// `CLIENT_INFO`).
+/// The tracing layer that records the client's warnings/errors (in `CLIENT`), info lines (in
+/// `CLIENT_INFO`) and the lines below info that the log filter lets through (in `CLIENT_DEBUG`).
 ///
 /// It never waits on the web: each ring uses `try_lock_ignore_poison()` on wasm, and `INFO` lives
 /// in its own mutex so it never competes with `WARN`/`ERROR`. Lines are stored raw (truncated to
@@ -582,8 +592,7 @@ impl<S: Subscriber> Layer<S> for LogRingLayer {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let metadata = event.metadata();
         let level = *metadata.level();
-        // tracing orders levels by verbosity: INFO > WARN > ERROR
-        if level > Level::INFO || metadata.target() == SCENE_ECHO_TARGET {
+        if metadata.target() == SCENE_ECHO_TARGET {
             return;
         }
         let mut fields = Fields::default();
@@ -593,10 +602,13 @@ impl<S: Subscriber> Layer<S> for LogRingLayer {
             None => Cow::Borrowed(metadata.target()),
         };
         let text = cut_for_ring(fields.message());
+        // tracing orders levels by verbosity: DEBUG > INFO > WARN > ERROR
         let (ring_mutex, skips, capacity) = if level <= Level::WARN {
             (&CLIENT, &WARN_SKIPS, CAPACITY)
-        } else {
+        } else if level == Level::INFO {
             (&CLIENT_INFO, &INFO_SKIPS, INFO_CAPACITY)
+        } else {
+            (&CLIENT_DEBUG, &DEBUG_SKIPS, DEBUG_CAPACITY)
         };
         // the page's thread may not wait on the web
         let ring = if cfg!(target_arch = "wasm32") {
@@ -613,6 +625,12 @@ impl<S: Subscriber> Layer<S> for LogRingLayer {
 
 #[cfg(test)]
 mod tests {
+    use bevy::log::{
+        debug, info,
+        tracing::subscriber::with_default,
+        tracing_subscriber::{layer::SubscriberExt, registry},
+    };
+
     use super::*;
 
     fn scene_line(seq: u64, level: Level, text: &str) -> LogLine {
@@ -1007,7 +1025,7 @@ mod tests {
                 max_bytes: None,
             };
             let (reads, latest_seq) =
-                read_client_rings(&warn_ring, &warn_skips, Some((&info_ring, &info_skips)), &q);
+                read_client_rings(&[(&warn_ring, &warn_skips), (&info_ring, &info_skips)], &q);
             let p = page(Vec::new(), reads, latest_seq, &q);
             seen.extend(p.lines.into_iter().map(|line| line.text));
             since = Some(p.latest_seq);
@@ -1029,6 +1047,33 @@ mod tests {
                 "missing i{idx}"
             );
         }
+    }
+
+    /// They come only while the log filter lets them through, and then as a flood.
+    #[test]
+    fn lines_below_info_are_read_beside_the_info_lines_and_push_none_out() {
+        with_default(registry().with(LogRingLayer::new()), || {
+            info!(target: "log_ring_test", "the info line");
+            for index in 0..=INFO_CAPACITY {
+                debug!(target: "log_ring_test", "detail {index}");
+            }
+        });
+        let read = |client_info, min| {
+            let query = LogQuery {
+                client: true,
+                client_info,
+                min,
+                ..query()
+            };
+            read_many(Vec::new(), &query).render()
+        };
+        let all = read(true, Level::TRACE);
+        assert!(all.contains("[client:log_ring_test] info the info line"));
+        assert!(all.contains(&format!(
+            "[client:log_ring_test] debug detail {INFO_CAPACITY}"
+        )));
+        assert!(!read(true, Level::INFO).contains("detail"));
+        assert!(!read(false, Level::TRACE).contains("detail"));
     }
 
     #[test]

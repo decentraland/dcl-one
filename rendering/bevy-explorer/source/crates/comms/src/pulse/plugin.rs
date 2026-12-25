@@ -49,6 +49,7 @@ use wallet::Wallet;
 #[path = "debug.rs"]
 mod debug;
 
+use super::events::{self, EventKind};
 use super::grant::{expires_at_ms, PulseListenerGrants, RENEW_WITHIN_MS};
 use super::pacing::DiscreteEventPacer;
 use super::reconnect::{Failure, Next, ReconnectPolicy};
@@ -60,7 +61,6 @@ use super::{
     LocalEmote, PulseCtx, PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt,
     SceneContentIndices,
 };
-use crate::diagnostics::{DiagnosticsSink, EventKind};
 use crate::global_crdt::{
     process_transport_updates, CrdtContexts, GlobalCrdtState, NetworkUpdate, PlayerMessage,
     PlayerUpdate, PulseCarriesSceneAnimation, SceneRealms,
@@ -118,7 +118,7 @@ enum Connection {
 }
 
 impl Connection {
-    /// The state's name, as `/pulse_state` shows it and the diagnostics events name it.
+    /// The state's name, as `/pulse_state` shows it and the logged events name it.
     pub(super) fn label(&self) -> &'static str {
         match self {
             Connection::Down { .. } => "waiting",
@@ -228,8 +228,6 @@ pub(crate) struct PulseSession {
     held_peers: BTreeMap<Address, bool>,
     /// When the peers still held are given up.
     held_until: f64,
-    /// Where the connection's lifecycle is recorded, for the multiplayer diagnostics console.
-    diagnostics: DiagnosticsSink,
     /// The driver's last uplink report [`observe_uplink`] saw, with when what it shows began.
     /// `None` until the connection's first report.
     last_uplink: Option<UplinkSeen>,
@@ -264,7 +262,7 @@ struct UplinkSeen {
 impl UplinkSeen {
     /// Records the input holds the driver counted since the last record, with their length. Those
     /// that ended while detail was off are passed over. The web's driver counts none.
-    fn record_input_holds(&mut self, sink: &DiagnosticsSink) {
+    fn record_input_holds(&mut self) {
         let UplinkSnapshot {
             input_holds,
             input_held_for,
@@ -274,20 +272,18 @@ impl UplinkSeen {
             return;
         }
         let held_for = input_held_for.saturating_sub(self.input_held_for);
-        sink.record(
-            None,
-            EventKind::UplinkInputHeld {
-                holds: input_holds - self.input_holds,
-                held_ms: held_for.as_millis() as u64,
-            },
-        );
+        let holds = input_holds - self.input_holds;
+        events::log_detail(None, || EventKind::UplinkInputHeld {
+            holds,
+            held_ms: held_for.as_millis() as u64,
+        });
         self.input_holds = input_holds;
         self.input_held_for = input_held_for;
     }
 
     /// Records each budget whose overruns rose past the count last recorded, if at `now` the last
     /// record is [`OVERRUN_RECORD_SPACING_SECS`] old.
-    fn record_overruns(&mut self, sink: &DiagnosticsSink, now: f64) {
+    fn record_overruns(&mut self, now: f64) {
         let counts = [
             ("input", self.report.input_budget_overruns),
             ("discrete", self.report.discrete_budget_overruns),
@@ -298,7 +294,7 @@ impl UplinkSeen {
                     count,
                     next_at: now + OVERRUN_RECORD_SPACING_SECS,
                 };
-                sink.record(
+                events::log(
                     None,
                     EventKind::PulseServerBudgetOverrun {
                         budget,
@@ -518,20 +514,6 @@ impl PulseRole {
         }
     }
 
-    /// `handshake` / `scene-listener handshake (2 realms, 5 rects, 12 parcels)`, for logs: the AoI
-    /// the handshake carries, which `aoi` may have moved on from by the time it is sent.
-    fn handshake_label(&self) -> String {
-        match self {
-            Self::Player(_) => "handshake".to_owned(),
-            Self::Listener(listener) => {
-                format!(
-                    "scene-listener handshake ({})",
-                    describe_aoi(&listener.announced)
-                )
-            }
-        }
-    }
-
     fn player_mut(&mut self) -> Option<&mut PlayerRole> {
         match self {
             Self::Player(player) => Some(player),
@@ -648,8 +630,7 @@ impl PulseSession {
     fn enter(&mut self, next: Connection) {
         let (from, to) = (self.state.label(), next.label());
         if from != to {
-            self.diagnostics
-                .record(None, EventKind::PulseStateChanged { from, to });
+            events::log(None, EventKind::PulseStateChanged { from, to });
         }
         self.state = next;
     }
@@ -663,8 +644,7 @@ impl PulseSession {
         if self.connection_enabled(no_render)? == enabled {
             return Ok(());
         }
-        self.diagnostics
-            .record(None, EventKind::PulseConnectionToggled { enabled });
+        events::log(None, EventKind::PulseConnectionToggled { enabled });
         if enabled {
             // A resume is the user's own fresh start, like a realm change after a terminal stop:
             // it dials at once, and the backoff counts from the first attempt again.
@@ -697,8 +677,8 @@ impl PulseSession {
         if let Some(report) = self.link.as_ref().and_then(|link| link.uplink()) {
             seen.report = report;
         }
-        seen.record_overruns(&self.diagnostics, f64::INFINITY);
-        seen.record_input_holds(&self.diagnostics);
+        seen.record_overruns(f64::INFINITY);
+        seen.record_input_holds();
     }
 
     /// Forward an inbound Pulse update for a peer standing in `parcel` of `realm`, re-homing it
@@ -935,7 +915,6 @@ fn connect_pulse(
     config: Option<Res<PulseConfig>>,
     session: Option<Res<PulseSession>>,
     realm_override: Option<Res<PulseRealmOverride>>,
-    diagnostics: Res<DiagnosticsSink>,
 ) {
     let (Some(config), None) = (config, session) else {
         return;
@@ -988,10 +967,9 @@ fn connect_pulse(
         grant_refused: false,
         held_peers: BTreeMap::new(),
         held_until: 0.0,
-        diagnostics: diagnostics.clone(),
         last_uplink: None,
     });
-    diagnostics.record(
+    events::log(
         None,
         EventKind::PulseSessionCreated {
             host: config.transport.host.as_str().into(),
@@ -1002,11 +980,6 @@ fn connect_pulse(
                 "enet"
             },
         },
-    );
-
-    info!(
-        "pulse: session created for {}:{}",
-        config.transport.host, config.transport.port
     );
 }
 
@@ -1274,7 +1247,7 @@ fn release_paced(session: &mut PulseSession, now: f64) {
         if link.send(frame) && teleport && session.announced_realm != session.placed_realm {
             session.announced_realm.clone_from(&session.placed_realm);
             if let Some(realm) = &session.announced_realm {
-                session.diagnostics.record(
+                events::log(
                     None,
                     EventKind::PulseRealmAnnounced {
                         realm: realm.as_str().into(),
@@ -1283,13 +1256,6 @@ fn release_paced(session: &mut PulseSession, now: f64) {
                 );
             }
         }
-    }
-}
-
-/// Record what the decoder observed of the peers since this last ran.
-fn record_observations(session: &mut PulseSession) {
-    for (wallet, kind) in session.decoder.take_observations() {
-        session.diagnostics.record(Some(wallet), kind);
     }
 }
 
@@ -1310,10 +1276,6 @@ fn pump_pulse(
         return;
     };
     let session = session.into_inner();
-    // Per-peer observations are made only while detail is on; turning it off drops any buffered.
-    session
-        .decoder
-        .observe(session.diagnostics.detail_enabled());
     let now = time.elapsed_secs_f64();
     let in_world = in_world(&player);
     // Ahead of the status, which may drop the link: what the driver last reported can be why the
@@ -1332,11 +1294,8 @@ fn pump_pulse(
         // own socket, so Pulse is what tells this one: the island ends too, in the identity
         // conflict nothing retries, until a realm change replaces the realm's rooms as it ends
         // this terminal stop. Their owners close what is still open.
-        warn!("pulse: another device of this wallet took the session over — ending the island");
         session.taken_over = true;
-        session
-            .diagnostics
-            .record(None, EventKind::PulseSessionTakenOver);
+        events::log(None, EventKind::PulseSessionTakenOver);
         for mut recovery in &mut realm_rooms {
             recovery.failure = Some(FailureKind::IdentityConflict);
         }
@@ -1368,8 +1327,6 @@ fn pump_pulse(
     );
     settle_held_peers(session, &sinks, now);
     retry_resyncs(session, Instant::now(), now);
-    // Every pass above that observes peers has run.
-    record_observations(session);
     flush_listener_aoi(session, now);
     if let (Connection::Established, Some((scene, _))) = (&session.state, &session.grant_carried) {
         tracked.on_accepted(scene);
@@ -1391,20 +1348,16 @@ fn follow_grant(
 ) -> bool {
     let refused = std::mem::take(&mut session.grant_refused);
     if refused {
-        session
-            .diagnostics
-            .record(None, EventKind::PulseGrantRefused);
+        events::log(None, EventKind::PulseGrantRefused);
     }
     if !grants.is_required() {
         if refused {
-            warn!("pulse: terminal disconnect — not reconnecting until restart");
-            session.diagnostics.record(None, EventKind::PulseStopped);
+            events::log(None, EventKind::PulseStopped { until: "restart" });
         }
         return false;
     }
     grants.poll(now);
     if refused {
-        info!("pulse: listener grant refused — waiting for a new one");
         let discarded = session.grant_carried.take();
         if let Some((scene, grant)) = &discarded {
             grants.on_refused(scene, &grant.signature, now);
@@ -1436,7 +1389,7 @@ fn follow_grant(
                     session.grant_carried = None;
                     renew_connection(session, sinks, now);
                 }
-                _ => grants.renew_if_due(crate::unix_millis(), now),
+                _ => grants.renew_if_due(unix_millis(), now),
             }
         }
     }
@@ -1488,8 +1441,6 @@ fn send_silence_probes(
             Instant::now(),
             time.elapsed_secs_f64(),
         );
-        // Now, not in the next pump, which may first see the connection end.
-        record_observations(session);
     }
     probes.clear();
 }
@@ -1666,22 +1617,11 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
         match status {
             Ok(PulseStatus::Connecting) => debug!("pulse: connecting"),
             Ok(PulseStatus::Connected) => {
-                info!("pulse: connected");
                 if matches!(session.state, Connection::Connecting) {
                     session.enter(Connection::Idle);
                 }
             }
             Ok(PulseStatus::Disconnected(reason)) => {
-                let hint = match reason {
-                    transport::PulseDisconnect::None => {
-                        ": no reason code, e.g. a transport timeout"
-                    }
-                    _ => "",
-                };
-                warn!(
-                    "pulse: disconnected ({reason:?}{hint}; handshake accepted: {})",
-                    session.accepted
-                );
                 if let (
                     transport::PulseDisconnect::InvalidHandshakeField
                     | transport::PulseDisconnect::PacketCorrupted
@@ -1694,7 +1634,7 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
                         describe_aoi(&listener.announced)
                     );
                 }
-                session.diagnostics.record(
+                events::log(
                     None,
                     EventKind::PulseDisconnected {
                         code: reason.code(),
@@ -1715,8 +1655,7 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
             // A failure the driver reports itself, before or after the connection came up — always
             // retryable.
             Ok(PulseStatus::Failed(error)) => {
-                warn!("pulse: failed ({error})");
-                session.diagnostics.record(
+                events::log(
                     None,
                     EventKind::PulseDriverFailed {
                         error: error.as_str().into(),
@@ -1726,7 +1665,7 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
             }
             Err(mpsc::error::TryRecvError::Empty) => break,
             Err(mpsc::error::TryRecvError::Disconnected) => {
-                session.diagnostics.record(
+                events::log(
                     None,
                     EventKind::PulseDriverFailed {
                         error: "the driver ended without a status".into(),
@@ -1743,21 +1682,22 @@ fn drain_status(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64)
 /// Record that the driver took the handshake, of `size` bytes. The realm its initial state carries
 /// is announced now, not when signing started: a failed signing sends none.
 fn handshake_sent(session: &mut PulseSession, size: usize) {
-    info!(
-        "pulse: {} sent, {size} bytes",
-        session.role.handshake_label()
-    );
-    let role = if session.is_player() {
-        "player"
-    } else {
-        "listener"
+    // The AoI the handshake carries, which `aoi` may have moved on from while it was signed.
+    let (role, area) = match &session.role {
+        PulseRole::Player(_) => ("player", None),
+        PulseRole::Listener(listener) => ("listener", Some(describe_aoi(&listener.announced))),
     };
-    session
-        .diagnostics
-        .record(None, EventKind::PulseHandshakeSent { bytes: size, role });
+    events::log(
+        None,
+        EventKind::PulseHandshakeSent {
+            bytes: size,
+            role,
+            area: area.map(Into::into),
+        },
+    );
     session.announced_realm.clone_from(&session.initial_realm);
     if let Some(realm) = &session.announced_realm {
-        session.diagnostics.record(
+        events::log(
             None,
             EventKind::PulseRealmAnnounced {
                 realm: realm.as_str().into(),
@@ -1805,7 +1745,7 @@ fn drive_connection(
             // a listener dials only with a grant it can use, when one is required
             if matches!(session.role, PulseRole::Listener(_))
                 && grants.is_required()
-                && !grants.ready_to_dial(crate::unix_millis(), now)
+                && !grants.ready_to_dial(unix_millis(), now)
             {
                 return;
             }
@@ -1836,9 +1776,7 @@ fn drive_connection(
                 info!("pulse: no listener grant to sign with — closing until one arrives");
                 // No backoff: the dial waits for a grant alone.
                 if close_connection(session, sinks) {
-                    session
-                        .diagnostics
-                        .record(None, EventKind::PulseReconnectScheduled { wait_secs: 0.0 });
+                    events::log(None, EventKind::PulseReconnectScheduled { wait_secs: 0.0 });
                 }
                 session.policy.reset();
                 session.enter(Connection::Down { respawn_at: now });
@@ -1896,8 +1834,7 @@ fn drive_connection(
                         });
                     }
                     Err(err) => {
-                        warn!("pulse: failed to build handshake: {err}");
-                        session.diagnostics.record(
+                        events::log(
                             None,
                             EventKind::PulseHandshakeNotBuilt { error: err.into() },
                         );
@@ -1908,10 +1845,7 @@ fn drive_connection(
         }
         Connection::AwaitingResponse { timeout_at } => {
             if now > *timeout_at {
-                warn!("pulse: handshake response timed out");
-                session
-                    .diagnostics
-                    .record(None, EventKind::PulseHandshakeTimedOut);
+                events::log(None, EventKind::PulseHandshakeTimedOut);
                 lost_connection(session, sinks, Failure::HandshakeFailed, now);
             }
         }
@@ -1951,18 +1885,13 @@ fn drain_inbound(
                 inbound.reliable,
             ),
             Err(err) => {
-                warn!("pulse: failed to decode ServerMessage: {err}");
                 session.decoder.count_undecodable();
-                if session.diagnostics.detail_enabled() {
-                    // what the messages ahead of this one brought
-                    record_observations(session);
-                    session.diagnostics.record(
-                        None,
-                        EventKind::UndecodableMessage {
-                            error: err.to_string().into(),
-                        },
-                    );
-                }
+                events::log(
+                    None,
+                    EventKind::UndecodableMessage {
+                        error: err.to_string().into(),
+                    },
+                );
                 continue;
             }
         };
@@ -2120,55 +2049,41 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
     let Some(latest) = session.link.as_ref().and_then(|link| link.uplink()) else {
         return;
     };
-    let sink = &session.diagnostics;
     let seen = session.last_uplink.get_or_insert_default();
     let previous = std::mem::replace(&mut seen.report, latest);
-    seen.record_overruns(sink, now);
+    seen.record_overruns(now);
     // A stall's start is noted whether or not detail is on, so its end is timed from it.
     if !previous.stalled && latest.stalled {
         seen.stalled_since = now;
     }
     // The driver counts a hold from its start, so holds are recorded once none goes on.
     if !latest.held_input {
-        seen.record_input_holds(sink);
+        seen.record_input_holds();
     }
-    if sink.detail_enabled() {
-        match (previous.stalled, latest.stalled) {
-            (false, true) => {
-                sink.record(
-                    None,
-                    EventKind::UplinkStalled {
-                        unacknowledged: latest.unacknowledged_reliable,
-                        round_trip_ms: latest.round_trip.as_millis() as u64,
-                    },
-                );
-            }
-            (true, false) => sink.record(
-                None,
-                EventKind::UplinkResumed {
-                    stalled_ms: ((now - seen.stalled_since).max(0.0) * 1000.0).round() as u64,
-                },
-            ),
-            _ => {}
-        }
-        let held = |snapshot: &UplinkSnapshot| {
-            (
-                snapshot.held_teleport,
-                snapshot.held_emote,
-                snapshot.held_input,
-            )
-        };
-        if held(&previous) != held(&latest) {
-            let (teleport, emote, input) = held(&latest);
-            sink.record(
-                None,
-                EventKind::UplinkHeld {
-                    teleport,
-                    emote,
-                    input,
-                },
-            );
-        }
+    match (previous.stalled, latest.stalled) {
+        (false, true) => events::log_detail(None, || EventKind::UplinkStalled {
+            unacknowledged: latest.unacknowledged_reliable,
+            round_trip_ms: latest.round_trip.as_millis() as u64,
+        }),
+        (true, false) => events::log_detail(None, || EventKind::UplinkResumed {
+            stalled_ms: ((now - seen.stalled_since).max(0.0) * 1000.0).round() as u64,
+        }),
+        _ => {}
+    }
+    let held = |snapshot: &UplinkSnapshot| {
+        (
+            snapshot.held_teleport,
+            snapshot.held_emote,
+            snapshot.held_input,
+        )
+    };
+    let (teleport, emote, input) = held(&latest);
+    if held(&previous) != (teleport, emote, input) {
+        events::log_detail(None, || EventKind::UplinkHeld {
+            teleport,
+            emote,
+            input,
+        });
     }
 }
 
@@ -2186,11 +2101,7 @@ fn lost_connection(
     }
     let state = match session.policy.next(failure, now) {
         Next::RetryAt(respawn_at) => {
-            info!(
-                "pulse: connection lost — reconnecting in {:.0} s",
-                respawn_at - now
-            );
-            session.diagnostics.record(
+            events::log(
                 None,
                 EventKind::PulseReconnectScheduled {
                     wait_secs: respawn_at - now,
@@ -2201,13 +2112,12 @@ fn lost_connection(
         Next::Dead => {
             // Only a player follows a realm, so only for a player does a realm change end the stop.
             let until = match session.role {
-                PulseRole::Player(_) => "the realm changes",
+                PulseRole::Player(_) => "realm change",
                 PulseRole::Listener(_) => "restart",
             };
             // a refused grant is `follow_grant`'s to report: it may revive the session
             if !session.grant_refused {
-                warn!("pulse: terminal disconnect — not reconnecting until {until}");
-                session.diagnostics.record(None, EventKind::PulseStopped);
+                events::log(None, EventKind::PulseStopped { until });
             }
             Connection::Dead
         }
@@ -2258,7 +2168,7 @@ fn renew_connection(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: 
         .map(|wallet| (wallet, emoting.contains(&wallet)))
         .collect();
     session.held_until = now + RENEWAL_REDIAL_SECS;
-    session.diagnostics.record(
+    events::log(
         None,
         EventKind::PulsePeersHeldForRenewal {
             count: session.held_peers.len(),
@@ -2302,20 +2212,18 @@ fn on_handshake_response(
     if !matches!(session.state, Connection::AwaitingResponse { .. }) {
         return;
     }
-    session.diagnostics.record(
+    events::log(
         None,
         EventKind::PulseHandshakeAnswered {
             success,
-            error: error.as_deref().map(Into::into),
+            error: error.map(Into::into),
             features: session.server_features,
         },
     );
     if !success {
-        warn!("pulse: handshake rejected: {}", error.unwrap_or_default());
         lost_connection(session, sinks, Failure::HandshakeFailed, now);
         return;
     }
-    info!("pulse: handshake accepted");
     session.policy.on_accepted();
     session.accepted = true;
     session.enter(Connection::Established);
@@ -2902,13 +2810,10 @@ fn send_teleport_at(session: &mut PulseSession, realm: &CurrentRealm, world: Vec
         }
         None => {
             super::warn_out_of_grid(super::OutOfGrid::Teleport, dcl);
-            if !session.teleport_owed && session.diagnostics.detail_enabled() {
-                session.diagnostics.record(
-                    None,
-                    EventKind::PulseTeleportOwed {
-                        realm: realm_name.as_str().into(),
-                    },
-                );
+            if !session.teleport_owed {
+                events::log_detail(None, || EventKind::PulseTeleportOwed {
+                    realm: realm_name.as_str().into(),
+                });
             }
             session.teleport_owed = true;
             if session.placed_realm.as_deref() == Some(realm_name.as_str()) {
@@ -3078,6 +2983,14 @@ async fn build_handshake_request(
         profile_version,
         initial_state,
     })
+}
+
+fn unix_millis() -> i64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 /// The signed-fetch auth chain both handshakes carry: sign `connect:/{server_id}:{ts}:{}` with the

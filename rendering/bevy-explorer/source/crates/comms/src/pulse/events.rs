@@ -1,41 +1,33 @@
-//! The diagnostics event model.
+//! What happens to the Pulse connection and its peers, as log lines: each event is one line of JSON
+//! under [`TARGET`], `{"kind": …, its fields, "wallet": …}`, so whatever keeps the client's log
+//! keeps the events too.
+//!
+//! The connection's own events are logged at `info` or `warn`, in place of a text line. What each
+//! peer goes through is detail, logged at `debug`: the log filter switches it on, and while it is
+//! off nothing is built for it.
 
 use std::ops::Deref;
 
 use alloy_core::primitives::Address;
-use clap::ValueEnum;
+use bevy::log::{debug, info, tracing::enabled, warn, Level};
 use common::{
     scrub::credentials,
     text::{capped, unbroken},
 };
 use serde::Serialize;
 
-/// How an event is kept: lifecycle events are always recorded, detail events
-/// only while detailed diagnostics are on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Tier {
-    Lifecycle,
-    Detail,
-}
-
-/// The part of the multiplayer layer an event comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ValueEnum)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Layer {
-    Pulse,
-    Diagnostics,
-}
+/// The target every event is logged under, for the log filter and for whoever reads the lines.
+pub(super) const TARGET: &str = "comms::pulse::events";
 
 /// The most characters an event keeps of text it did not word.
 const MAX_TEXT_CHARS: usize = 256;
 
-/// Text of an event or of a peer's entry that a peer, a server, a library or the user worded. It
-/// comes at any length, and the rings bound how many events they keep, not their bytes, so it is
-/// [`capped`]; and with anything in it, so its [`credentials`] are replaced first.
+/// Text of an event or of a peer's entry that a peer, a server or a library worded. It comes at any
+/// length, and a line cut short is no JSON, so it is [`capped`]; and with anything in it, so its
+/// [`credentials`] are replaced first: not every reader of the log does that.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct EventText(String);
+pub(crate) struct EventText(String);
 
 impl From<&str> for EventText {
     fn from(text: &str) -> Self {
@@ -57,16 +49,15 @@ impl From<String> for EventText {
     }
 }
 
-/// What happened. Carries only the fields listed here: nothing that could hold a secret. The
-/// fields are serialized beside the event's own keys (`seq`, `atMs`, `unixMs`, `tier`, `layer`,
-/// `wallet`, `kind`), so none may take one of those names: a peer's sequence is `sequence`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// What happened. Carries only the fields listed here: nothing that could hold a secret. They stand
+/// beside the line's `kind` and `wallet`, so none may take one of those names.
+#[derive(Debug, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum EventKind {
+pub(crate) enum EventKind {
     /// A Pulse session was created; `transport` is `"enet"` or `"webtransport"`.
     PulseSessionCreated {
         host: EventText,
@@ -85,10 +76,13 @@ pub enum EventKind {
     PulseDriverFailed {
         error: EventText,
     },
-    /// The handshake was sent; `role` is `"player"` or `"listener"`.
+    /// The driver took the handshake; `role` is `"player"` or `"listener"`, and `area` what a
+    /// listener asked to hear.
     PulseHandshakeSent {
         bytes: usize,
         role: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        area: Option<EventText>,
     },
     PulseHandshakeAnswered {
         success: bool,
@@ -102,8 +96,10 @@ pub enum EventKind {
     PulseReconnectScheduled {
         wait_secs: f64,
     },
-    /// Parked: a player's session until the realm changes, a scene listener's until a restart.
-    PulseStopped,
+    /// Parked `until` the `"realm change"` that revives a player's session, or a `"restart"`.
+    PulseStopped {
+        until: &'static str,
+    },
     PulseSessionTakenOver,
     PulseGrantRefused,
     PulseConnectionToggled {
@@ -122,12 +118,6 @@ pub enum EventKind {
     },
     PulsePeersHeldForRenewal {
         count: usize,
-    },
-    DiagnosticsToggled {
-        enabled: bool,
-    },
-    Mark {
-        note: EventText,
     },
     PeerJoined {
         subject_id: u32,
@@ -148,6 +138,7 @@ pub enum EventKind {
         baseline_seq: u32,
         new_seq: u32,
     },
+    /// The driver took a resync request. `attempt` counts those it did not take too.
     ResyncRequested {
         subject_id: u32,
         known_seq: u32,
@@ -215,28 +206,28 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    /// Whether the event is always recorded or only with detail on.
-    pub(crate) fn tier(&self) -> Tier {
+    /// The level the event is logged at: `debug` for detail.
+    fn level(&self) -> Level {
         use EventKind::*;
         match self {
-            PulseSessionCreated { .. }
-            | PulseStateChanged { .. }
-            | PulseDisconnected { .. }
+            PulseDisconnected { .. }
             | PulseDriverFailed { .. }
-            | PulseHandshakeSent { .. }
-            | PulseHandshakeAnswered { .. }
+            | PulseHandshakeAnswered { success: false, .. }
             | PulseHandshakeTimedOut
             | PulseHandshakeNotBuilt { .. }
-            | PulseReconnectScheduled { .. }
-            | PulseStopped
+            | PulseStopped { .. }
             | PulseSessionTakenOver
+            | PulseServerBudgetOverrun { .. }
+            | UndecodableMessage { .. } => Level::WARN,
+            PulseSessionCreated { .. }
+            | PulseStateChanged { .. }
+            | PulseHandshakeSent { .. }
+            | PulseHandshakeAnswered { success: true, .. }
+            | PulseReconnectScheduled { .. }
             | PulseGrantRefused
             | PulseConnectionToggled { .. }
             | PulseRealmAnnounced { .. }
-            | PulseServerBudgetOverrun { .. }
-            | PulsePeersHeldForRenewal { .. }
-            | DiagnosticsToggled { .. }
-            | Mark { .. } => Tier::Lifecycle,
+            | PulsePeersHeldForRenewal { .. } => Level::INFO,
             PeerJoined { .. }
             | PeerLeft { .. }
             | PeerTeleported { .. }
@@ -248,75 +239,176 @@ impl EventKind {
             | EmoteStarted { .. }
             | EmoteStopped { .. }
             | ProfileVersionAnnounced { .. }
-            | UndecodableMessage { .. }
             | PulseTeleportOwed { .. }
             | UplinkStalled { .. }
             | UplinkResumed { .. }
             | UplinkHeld { .. }
-            | UplinkInputHeld { .. } => Tier::Detail,
-        }
-    }
-
-    /// The layer the event belongs to.
-    pub(crate) fn layer(&self) -> Layer {
-        match self {
-            EventKind::DiagnosticsToggled { .. } | EventKind::Mark { .. } => Layer::Diagnostics,
-            _ => Layer::Pulse,
+            | UplinkInputHeld { .. } => Level::DEBUG,
         }
     }
 }
 
-/// One recorded event.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DiagnosticEvent {
-    /// Position in the stream; starts at 1 and only grows.
-    pub seq: u64,
-    /// Milliseconds since the app started.
-    pub at_ms: u64,
-    /// Wall-clock milliseconds since the Unix epoch.
-    pub unix_ms: i64,
-    pub tier: Tier,
-    pub layer: Layer,
-    /// Lowercase `0x` hex, as every console reply writes wallets.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wallet: Option<Address>,
+/// An event as its line's text.
+#[derive(Serialize)]
+struct Line {
     #[serde(flatten)]
-    pub kind: EventKind,
+    kind: EventKind,
+    /// The peer it is about, if it is about one: lowercase `0x` hex, as every console reply writes
+    /// wallets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wallet: Option<Address>,
 }
 
-/// Which events a read returns.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct EventQuery {
-    /// Only events with a seq above this.
-    pub since: u64,
-    pub wallet: Option<Address>,
-    pub layer: Option<Layer>,
-    /// At most this many events; 0 means the default, 500.
-    pub limit: usize,
+/// Logs what happened, about `wallet` if it is about one peer. Detail goes through [`log_detail`].
+pub(super) fn log(wallet: Option<Address>, kind: EventKind) {
+    let level = kind.level();
+    let line = match serde_json::to_string(&Line { kind, wallet }) {
+        Ok(line) => line,
+        Err(error) => return warn!("pulse: an event does not serialize: {error}"),
+    };
+    match level {
+        Level::WARN => warn!(target: TARGET, "{line}"),
+        Level::INFO => info!(target: TARGET, "{line}"),
+        _ => debug!(target: TARGET, "{line}"),
+    }
 }
 
-/// The answer to an [`EventQuery`].
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct EventPage {
-    /// The seq of the newest event recorded so far (0 when none).
-    pub latest_seq: u64,
-    /// Events after `since` were already evicted, so the history is partial.
-    pub truncated: bool,
-    /// More events match the query after the last one returned: read on from its seq.
-    pub more: bool,
-    pub events: Vec<DiagnosticEvent>,
+/// Whether the log filter lets detail through.
+pub(super) fn detail_on() -> bool {
+    enabled!(target: TARGET, Level::DEBUG)
+}
+
+/// Logs the detail event `kind` builds, which it does only while detail is on.
+pub(super) fn log_detail(wallet: Option<Address>, kind: impl FnOnce() -> EventKind) {
+    if detail_on() {
+        log(wallet, kind());
+    }
+}
+
+/// The events logged on one thread, for tests.
+#[cfg(test)]
+pub(super) mod capture {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
+
+    use bevy::log::{
+        tracing::{
+            subscriber::{set_default, DefaultGuard, Interest},
+            Event, Metadata, Subscriber,
+        },
+        tracing_subscriber::{
+            layer::{Context, SubscriberExt},
+            registry, Layer,
+        },
+    };
+    use common::log_fields::Fields;
+    use serde_json::Value;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Lines {
+        detail: Arc<AtomicBool>,
+        kept: Arc<Mutex<Vec<(Level, String)>>>,
+    }
+
+    impl<S: Subscriber> Layer<S> for Lines {
+        /// Asked at every event: detail goes on and off, and each test's thread has its own log.
+        fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+            Interest::sometimes()
+        }
+
+        fn enabled(&self, metadata: &Metadata<'_>, _: Context<'_, S>) -> bool {
+            metadata.target() == TARGET
+                && (*metadata.level() <= Level::INFO || self.detail.load(Ordering::Relaxed))
+        }
+
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            let line = (*event.metadata().level(), fields.message());
+            self.kept.lock().unwrap().push(line);
+        }
+    }
+
+    /// The events logged on this thread since it was made.
+    pub(in crate::pulse) struct EventLog {
+        lines: Lines,
+        _guard: DefaultGuard,
+    }
+
+    impl EventLog {
+        /// Detail is off, as it is by default.
+        pub(in crate::pulse) fn new() -> Self {
+            let lines = Lines::default();
+            let guard = set_default(registry().with(lines.clone()));
+            Self {
+                lines,
+                _guard: guard,
+            }
+        }
+
+        pub(in crate::pulse) fn with_detail() -> Self {
+            let log = Self::new();
+            log.set_detail(true);
+            log
+        }
+
+        pub(in crate::pulse) fn set_detail(&self, on: bool) {
+            self.lines.detail.store(on, Ordering::Relaxed);
+        }
+
+        /// Every line so far, with its level, as a reader parses it.
+        pub(in crate::pulse) fn lines(&self) -> Vec<(Level, Value)> {
+            let kept = self.lines.kept.lock().unwrap();
+            kept.iter()
+                .map(|(level, line)| (*level, serde_json::from_str(line).unwrap()))
+                .collect()
+        }
+
+        pub(in crate::pulse) fn events(&self) -> Vec<Value> {
+            self.lines().into_iter().map(|(_, event)| event).collect()
+        }
+
+        /// The events so far, which are then forgotten.
+        pub(in crate::pulse) fn take(&self) -> Vec<Value> {
+            let events = self.events();
+            self.lines.kept.lock().unwrap().clear();
+            events
+        }
+    }
+
+    /// The detail events `kinds`, each about its wallet, as [`EventLog`] gives them.
+    pub(in crate::pulse) fn logged<const N: usize>(kinds: [(Address, EventKind); N]) -> Vec<Value> {
+        kinds
+            .into_iter()
+            .map(|(wallet, kind)| {
+                assert_eq!(kind.level(), Level::DEBUG);
+                let wallet = Some(wallet);
+                serde_json::to_value(Line { kind, wallet }).unwrap()
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use bevy::log::{
+        tracing::subscriber::with_default,
+        tracing_subscriber::{layer::SubscriberExt, registry},
+    };
+    use console::log_ring::{self, LogQuery, LogRingLayer};
+    use serde_json::Value;
 
-    /// One instance of every kind, with the tag it serializes under.
-    fn every_kind() -> Vec<(EventKind, &'static str)> {
+    use super::{capture::EventLog, *};
+
+    /// One instance of every kind, with the tag it serializes under. `worded` is the text of every
+    /// field an event does not word itself.
+    fn every_kind(worded: &str) -> Vec<(EventKind, &'static str)> {
         use EventKind::*;
-        let text = || "x".to_owned();
+        let text = || worded.to_owned();
         vec![
             (
                 PulseSessionCreated {
@@ -350,7 +442,8 @@ mod tests {
             (
                 PulseHandshakeSent {
                     bytes: 1,
-                    role: "player",
+                    role: "listener",
+                    area: Some(text().into()),
                 },
                 "pulseHandshakeSent",
             ),
@@ -373,7 +466,7 @@ mod tests {
                 PulseReconnectScheduled { wait_secs: 1.0 },
                 "pulseReconnectScheduled",
             ),
-            (PulseStopped, "pulseStopped"),
+            (PulseStopped { until: "restart" }, "pulseStopped"),
             (PulseSessionTakenOver, "pulseSessionTakenOver"),
             (PulseGrantRefused, "pulseGrantRefused"),
             (
@@ -403,13 +496,6 @@ mod tests {
             (
                 PulsePeersHeldForRenewal { count: 1 },
                 "pulsePeersHeldForRenewal",
-            ),
-            (DiagnosticsToggled { enabled: true }, "diagnosticsToggled"),
-            (
-                Mark {
-                    note: text().into(),
-                },
-                "mark",
             ),
             (
                 PeerJoined {
@@ -536,7 +622,7 @@ mod tests {
             PulseHandshakeTimedOut => "pulseHandshakeTimedOut",
             PulseHandshakeNotBuilt { .. } => "pulseHandshakeNotBuilt",
             PulseReconnectScheduled { .. } => "pulseReconnectScheduled",
-            PulseStopped => "pulseStopped",
+            PulseStopped { .. } => "pulseStopped",
             PulseSessionTakenOver => "pulseSessionTakenOver",
             PulseGrantRefused => "pulseGrantRefused",
             PulseConnectionToggled { .. } => "pulseConnectionToggled",
@@ -544,8 +630,6 @@ mod tests {
             PulseTeleportOwed { .. } => "pulseTeleportOwed",
             PulseServerBudgetOverrun { .. } => "pulseServerBudgetOverrun",
             PulsePeersHeldForRenewal { .. } => "pulsePeersHeldForRenewal",
-            DiagnosticsToggled { .. } => "diagnosticsToggled",
-            Mark { .. } => "mark",
             PeerJoined { .. } => "peerJoined",
             PeerLeft { .. } => "peerLeft",
             PeerTeleported { .. } => "peerTeleported",
@@ -565,9 +649,8 @@ mod tests {
         }
     }
 
-    /// A peer's emote id and a server's error come at any length and with any characters, and the
-    /// rings bound events, not bytes: such text is cut, shows that it was, and stays on its line.
-    /// A credential in it is not kept.
+    /// A peer's emote id and a server's error come at any length and with any characters: such text
+    /// is cut, shows that it was, and stays on its line. A credential in it is not kept.
     #[test]
     fn foreign_text_is_cut_scrubbed_and_kept_on_one_line() {
         let urn = |text: &str| {
@@ -591,47 +674,108 @@ mod tests {
     }
 
     /// The arms of [`tag_of`].
-    const KINDS: usize = 35;
+    const KINDS: usize = 33;
 
-    /// A kind's fields sit beside the event's own keys, so none may share a name with them:
+    /// A kind's fields sit beside `kind` and `wallet`, so none may share a name with them:
     /// serialized, the later key would replace the event's own.
     #[test]
-    fn no_kind_overwrites_the_events_own_keys() {
-        let kinds = every_kind();
+    fn no_kind_overwrites_the_lines_own_keys() {
+        let kinds = every_kind("x");
         let mut tags: Vec<&str> = kinds.iter().map(|(_, tag)| *tag).collect();
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags.len(), KINDS, "every kind, once each");
 
         let wallet = Address::with_last_byte(0xab);
-        for (index, (kind, tag)) in kinds.into_iter().enumerate() {
+        for (kind, tag) in kinds {
             assert_eq!(tag_of(&kind), tag);
-            let seq = 1000 + index as u64;
-            let event = DiagnosticEvent {
-                seq,
-                at_ms: 2000 + index as u64,
-                unix_ms: 3000 + index as i64,
-                tier: kind.tier(),
-                layer: kind.layer(),
-                wallet: Some(wallet),
+            let value = serde_json::to_value(Line {
                 kind,
-            };
-            let value = serde_json::to_value(&event).unwrap();
-            assert_eq!(value["seq"], seq, "{tag}");
+                wallet: Some(wallet),
+            })
+            .unwrap();
             assert_eq!(value["kind"], tag, "{tag}");
-            assert_eq!(value["atMs"], 2000 + index as u64, "{tag}");
-            assert_eq!(value["unixMs"], 3000 + index as u64, "{tag}");
-            assert_eq!(
-                value["tier"],
-                serde_json::to_value(event.tier).unwrap(),
-                "{tag}"
-            );
-            assert_eq!(
-                value["layer"],
-                serde_json::to_value(event.layer).unwrap(),
-                "{tag}"
-            );
             assert_eq!(value["wallet"], format!("{wallet:#x}"), "{tag}");
         }
+    }
+
+    /// The copy a player hands over takes the lines of the client's log from `info` up, and the log
+    /// cuts a long line: every event of the connection is in it, whole, whatever a server or a
+    /// library worded.
+    #[test]
+    fn the_connections_events_can_be_read_back_from_the_clients_log() {
+        let worst = "\u{10ffff}\"\\".repeat(200);
+        let mut written = Vec::new();
+        with_default(registry().with(LogRingLayer::new()), || {
+            for (kind, _) in every_kind(&worst) {
+                if kind.level() <= Level::INFO {
+                    written.push(serde_json::to_value(&kind).unwrap());
+                    log(None, kind);
+                }
+            }
+        });
+        let query = LogQuery {
+            client: true,
+            client_info: true,
+            since: None,
+            min: Level::INFO,
+            count: Some(1000),
+            max_bytes: None,
+        };
+        let page = log_ring::read_many(Vec::new(), &query).render();
+        let read: Vec<Value> = page
+            .lines()
+            .filter(|line| line.contains(&format!("[client:{TARGET}]")))
+            .map(|line| serde_json::from_str(&line[line.find('{').unwrap()..]).unwrap())
+            .collect();
+        assert_eq!(read, written);
+    }
+
+    /// Detail costs a check while it is off: the event is not even built.
+    #[test]
+    fn detail_is_built_and_logged_only_while_it_is_on() {
+        let log = EventLog::new();
+        log_detail(None, || unreachable!("detail is off"));
+        assert!(!detail_on());
+
+        log.set_detail(true);
+        log_detail(None, || EventKind::PeerLeft { subject_id: 1 });
+        let left = serde_json::json!({"kind": "peerLeft", "subjectId": 1});
+        assert_eq!(log.lines(), [(Level::DEBUG, left)]);
+    }
+
+    /// The end-to-end tests of the client find a line by how it starts.
+    #[test]
+    fn a_line_starts_with_its_kind_and_the_kinds_fields() {
+        let line = serde_json::to_string(&Line {
+            kind: EventKind::PulseHandshakeAnswered {
+                success: true,
+                error: None,
+                features: 3,
+            },
+            wallet: Some(Address::with_last_byte(1)),
+        });
+        assert_eq!(
+            line.unwrap(),
+            r#"{"kind":"pulseHandshakeAnswered","success":true,"error":null,"features":3,"wallet":"0x0000000000000000000000000000000000000001"}"#
+        );
+    }
+
+    /// A refused handshake is a failure, an accepted one is news.
+    #[test]
+    fn a_handshakes_answer_is_logged_at_the_level_it_deserves() {
+        let log = EventLog::new();
+        for success in [true, false] {
+            super::log(
+                None,
+                EventKind::PulseHandshakeAnswered {
+                    success,
+                    error: None,
+                    features: 0,
+                },
+            );
+        }
+        let levels: Vec<_> = log.lines().into_iter().map(|(level, _)| level).collect();
+        assert_eq!(levels, [Level::INFO, Level::WARN]);
     }
 }
