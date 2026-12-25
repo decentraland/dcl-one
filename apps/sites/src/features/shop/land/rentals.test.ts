@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { hashTypedData, recoverTypedDataAddress, type Hex } from "viem";
+import { getAddress, hashTypedData, recoverTypedDataAddress, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -250,6 +250,48 @@ describe("UPSERT_RENTAL: sign and post a listing", () => {
     ).rejects.toMatchObject({ name: "WalletAccountChangedError" });
     expect(wallet.signed).toEqual([]);
     expect(client.requests).toEqual([]);
+  });
+
+  it("asks nothing of a wallet that moved to another account while the listing's nonces were read", async () => {
+    const wallet = fakeWallet({ account: LESSOR, chainId: 1, reads: nonceReads });
+    const answer = wallet.request.bind(wallet);
+    let read = 0;
+    wallet.request = async (args) => {
+      if (args.method === "eth_call") read++;
+      return args.method === "eth_accounts" && read > 0 ? [TENANT] : answer(args);
+    };
+    const client = stubClient({});
+    await expect(
+      upsertRental({ review: reviewAttempt(),
+        provider: wallet,
+        account: LESSOR,
+        asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" },
+        pricePerDay: "3",
+        periods: [PeriodOption.ONE_DAY],
+        expiresAt: Date.now() + DAY,
+        client,
+      }),
+    ).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    expect(read).toBeGreaterThan(0);
+    expect(wallet.signed).toEqual([]);
+    expect(client.requests).toEqual([]);
+  });
+
+  it("signs for the account however its address is written", async () => {
+    const wallet = fakeWallet({ account: LESSOR, chainId: 1, reads: nonceReads, signature: `0x${"22".repeat(64)}00` });
+    const client = stubClient({ "POST /shop-api/v1/rentals-listings": { body: { ok: true, data: listing({ id: "new" }) } } });
+    const account = getAddress(LESSOR);
+    expect(account).not.toBe(LESSOR);
+    await upsertRental({ review: reviewAttempt(),
+      provider: wallet,
+      account,
+      asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" },
+      pricePerDay: "3",
+      periods: [PeriodOption.ONE_DAY],
+      expiresAt: Date.now() + DAY,
+      client,
+    });
+    expect(wallet.signed).toHaveLength(1);
   });
 
   it("surfaces the server's refusal", async () => {
