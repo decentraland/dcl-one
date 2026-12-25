@@ -92,11 +92,11 @@ tests:
   - name: publication withdrawal, partial walk, missing RPC and recovery
     interval: 1m
     input_series:
-      - series: 'up{job="catalyst-index",instance="worker"}'
+      - series: 'up{job="catalyst-index"}'
         values: '1x45'
-      - series: 'dcl_job_last_success_timestamp_seconds{job="catalyst-index",instance="worker",worker="item-offer-refresh"}'
+      - series: 'dcl_job_last_success_timestamp_seconds{job="catalyst-index",worker="item-offer-refresh"}'
         values: '60+60x45'
-      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index",instance="worker"}'
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index"}'
         values: '0+60x45'
       - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="nft",network="ethereum"}'
         values: '37x45'
@@ -652,6 +652,8 @@ tests:
   - name: distinguish a sustained withdrawal from a first load and a one-minute rewind
     interval: 1m
     input_series:
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index"}'
+        values: '0+60x43'
       - series: 'catalyst_index_publication_expected{job="catalyst-index",source="nft",network="matic"}'
         values: '1x43'
       - series: 'catalyst_index_folded_block{job="catalyst-index",source="nft",network="matic"}'
@@ -682,6 +684,8 @@ tests:
   - name: a lag spike cannot reset the warning during a long loss of publication
     interval: 1m
     input_series:
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index"}'
+        values: '0+60x76'
       - series: 'catalyst_index_publication_expected{job="catalyst-index",source="sales",network="ethereum"}'
         values: '1x70 0 1x4'
       - series: 'catalyst_index_folded_block{job="catalyst-index",source="sales",network="ethereum"}'
@@ -706,6 +710,8 @@ tests:
   - name: losing the age alone invalidates a publication until quarantine or renewal
     interval: 1m
     input_series:
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index"}'
+        values: '0+60x9'
       - series: 'catalyst_index_publication_expected{job="catalyst-index",source="sales",network="matic"}'
         values: '1x9'
       - series: 'catalyst_index_quarantined{job="catalyst-index",source="sales",network="matic"}'
@@ -725,6 +731,8 @@ tests:
   - name: a missed scrape during a withdrawal does not restart first load
     interval: 1m
     input_series:
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index",instance="index"}'
+        values: '0+60x30 stale 1920+60x30'
       - series: 'up{job="catalyst-index",instance="index"}'
         values: '1x30 0 1x30'
       - series: 'catalyst_index_publication_expected{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
@@ -763,4 +771,106 @@ tests:
     promql_expr_test:
       - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPublicationLost"}[6m]) or catalyst_index:publication_seen'
         eval_time: 6m
+        exp_samples: []
+
+  - name: a failed scrape keeps the last stale age but a renewal, stop or quarantine clears it
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="one",job="catalyst-index",instance="a"}'
+        values: '1 0 1 0 1 1 0 1 1 0 1 1 0 1'
+      - series: 'catalyst_index_publication_expected{cluster="one",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '1 stale 1 stale 1 0 stale 1 1 stale 1 1 stale 1'
+      - series: 'catalyst_index_quarantined{cluster="one",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '0 stale 0 stale 0 0 stale 0 1 stale 0 0 stale 0'
+      - series: 'catalyst_index_folded_block{cluster="one",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '100 stale 101 stale 101 101 stale 101 101 stale 101 NaN stale 102'
+      - series: 'catalyst_index_fold_age_seconds{cluster="one",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '1500 stale 0 stale 1500 1560 stale 1680 1740 stale 1860 NaN stale 0'
+    promql_expr_test:
+      - expr: 'sum(ALERTS{alertname="CatalystIndexPublicationStale",alertstate="firing"})'
+        eval_time: 1m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'sum(count_over_time(ALERTS{alertname="CatalystIndexPublicationStale",alertstate="firing"}[14m]))'
+        eval_time: 13m
+        exp_samples: [{labels: '{}', value: 5}]
+
+  - name: a vanished stale publication hands over to missing metrics at the sixth evaluation
+    interval: 1m
+    input_series:
+      - series: 'up{job="catalyst-index",instance="a"}'
+        values: '1 0x7'
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index",instance="a"}'
+        values: '0 stale'
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",instance="a",source="land_authz",network="ethereum"}'
+        values: '1 stale'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",instance="a",source="land_authz",network="ethereum"}'
+        values: '100 stale'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",instance="a",source="land_authz",network="ethereum"}'
+        values: '331 stale'
+    promql_expr_test:
+      - expr: 'sum(count_over_time(ALERTS{alertname="CatalystIndexPublicationStale",alertstate="firing"}[6m]))'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 6}]
+      - expr: 'sum by (alertname) (ALERTS{alertname=~"CatalystIndexPublicationStale|CatalystIndexMetricsMissing",alertstate="firing"})'
+        eval_time: 6m
+        exp_samples: [{labels: '{alertname="CatalystIndexMetricsMissing"}', value: 1}]
+
+  - name: successful scrapes of frozen samples cannot confirm a withdrawal
+    interval: 1m
+    input_series:
+      - series: 'up{cluster="one",job="catalyst-index",instance="a"}'
+        values: '1x12'
+      - series: 'catalyst_index_sample_timestamp_seconds{cluster="one",job="catalyst-index",instance="a"}'
+        values: '0 60x8 600 660 720'
+      - series: 'catalyst_index_sample_timestamp_seconds{cluster="two",job="catalyst-index",instance="a"}'
+        values: '0 59 119 119 239 299 359'
+      - series: 'catalyst_index_publication_expected{cluster="one",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '1x12'
+      - series: 'catalyst_index_folded_block{cluster="one",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '100 NaN+0x8 101x2'
+      - series: 'catalyst_index_fold_age_seconds{cluster="one",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '0 NaN+0x8 0 60 120'
+      - series: 'catalyst_index_publication_expected{cluster="two",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '1x6'
+      - series: 'catalyst_index_folded_block{cluster="two",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '100 NaN+0x4 101'
+      - series: 'catalyst_index_fold_age_seconds{cluster="two",job="catalyst-index",instance="a",source="sales",network="matic"}'
+        values: '0 NaN+0x4 0'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"}'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'sum by (cluster) (ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"})'
+        eval_time: 4m
+        exp_samples: [{labels: '{cluster="two"}', value: 1}]
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationLost"}'
+        eval_time: 6m
+        exp_samples: []
+      - expr: 'sum by (alertname) (ALERTS{cluster="one",alertname=~"CatalystIndexMetricsMissing|CatalystIndexPublicationLost",alertstate="firing"})'
+        eval_time: 9m
+        exp_samples: [{labels: '{alertname="CatalystIndexMetricsMissing"}', value: 1}]
+      - expr: 'count_over_time(ALERTS{cluster="one",alertname="CatalystIndexPublicationLost",alertstate="firing"}[13m])'
+        eval_time: 12m
+        exp_samples: []
+
+  - name: a missing sample or a clock reset starts a new withdrawal interval
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index"}'
+        values: '0 60 NaN 179 178 238 297 298 360'
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="sales",network="matic"}'
+        values: '1x8'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="sales",network="matic"}'
+        values: '100 NaN+0x6 101'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="matic"}'
+        values: '0 NaN+0x6 0'
+    promql_expr_test:
+      - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"}[7m])'
+        eval_time: 6m
+        exp_samples: []
+      - expr: 'sum(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"})'
+        eval_time: 7m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationLost"}'
+        eval_time: 8m
         exp_samples: []
