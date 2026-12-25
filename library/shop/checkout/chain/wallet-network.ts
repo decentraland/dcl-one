@@ -20,7 +20,10 @@ export class RefusedBeforeWallet extends Error {
 
 const refused = new WeakSet<Error>();
 
-/** `error`, as such a guard throws it instead of asking the wallet: it stays the error it is for whoever expects that one. */
+/**
+ * `error`, as such a guard throws it instead of asking the wallet, or once the wallet turned the request down for its network
+ * without doing anything with it. It stays the error it is for whoever expects that one.
+ */
 export function refusedBeforeWallet<T extends Error>(error: T): T {
   refused.add(error);
   return error;
@@ -34,7 +37,7 @@ const asked = new WeakMap<object, AskedFor>();
 
 /**
  * `request`, with what it is for: a guard that waits before it hands it to the wallet checks both again after that wait
- * (`askedFor`). The wallet gets the request as it is.
+ * (`askedFor`), and can name that network in the transaction. Nothing of this is in the request itself.
  */
 export function askingFor<T extends object>(request: T, what: AskedFor): T {
   asked.set(request, what);

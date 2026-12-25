@@ -52,7 +52,9 @@ async function currentAccount(wallet: Eip1193Provider): Promise<string> {
 const handedOut = new WeakMap<Eip1193Provider, { account: string; guarded: Eip1193Provider }>();
 
 async function currentChain(wallet: Eip1193Provider): Promise<number> {
-  const chain = Number(await bounded(wallet.request({ method: "eth_chainId" }), READ_TIMEOUT_MS).catch(() => NaN));
+  // A wallet can throw at the call itself, before it returns a promise: that is a failed read too.
+  const ask = async () => wallet.request({ method: "eth_chainId" });
+  const chain = Number(await bounded(ask(), READ_TIMEOUT_MS).catch(() => NaN));
   if (!Number.isSafeInteger(chain)) throw new WalletUnreadError();
   return chain;
 }
@@ -79,10 +81,31 @@ function leaving(wallet: Eip1193Provider, account: string, chainId?: number): { 
   return state;
 }
 
+/** JSON-RPC's "invalid params": the wallet did nothing with the request. */
+const INVALID_PARAMS = -32602;
+
+/**
+ * Sends the transaction in `args` naming the network it is for, so a wallet that left it after the last reading turns it down
+ * instead of sending it there. Not every wallet compares the two, which is why its network is read before as well.
+ */
+async function sendOn(wallet: Eip1193Provider, args: { method: string; params?: unknown[] }, chainId: number): Promise<unknown> {
+  const [transaction, ...rest] = args.params ?? [];
+  try {
+    return await wallet.request({ ...args, params: [{ ...(transaction as object), chainId: `0x${chainId.toString(16)}` }, ...rest] });
+  } catch (e) {
+    if ((e as { code?: unknown } | null)?.code !== INVALID_PARAMS) throw e;
+    const current = await currentChain(wallet).catch(() => chainId);
+    throw current === chainId ? e : refusedBeforeWallet(new WrongNetworkError(current, chainId));
+  }
+}
+
 /** A wallet that keeps moving is asked nothing after this many readings. */
 const MOST_READINGS = 5;
 
-/** `wallet`, signing and sending only while it is on `account` and only as it. Any other request goes to it unchanged. */
+/**
+ * `wallet`, signing and sending only while it is on `account` and only as it. A transaction for a known network names it; any
+ * other request goes to the wallet unchanged.
+ */
 export function accountWallet(wallet: Eip1193Provider, account: string): Eip1193Provider {
   const self = account.toLowerCase();
   const known = handedOut.get(wallet);
@@ -110,7 +133,7 @@ export function accountWallet(wallet: Eip1193Provider, account: string): Eip1193
         }
         // Whoever asks checked it before this wait, which a slow wallet makes long.
         if (what && !what.review.live()) throw refusedBeforeWallet(new ReviewEndedError());
-        return wallet.request(args);
+        return args.method === "eth_sendTransaction" && what?.chainId !== undefined ? sendOn(wallet, args, what.chainId) : wallet.request(args);
       } finally {
         left.stop();
       }
