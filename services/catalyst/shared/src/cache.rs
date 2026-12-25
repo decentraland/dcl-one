@@ -129,6 +129,7 @@ const FREED_HERE: usize = 1 << 20;
 struct ByteBound<K, V> {
     max: usize,
     weigh: fn(&K, &V) -> usize,
+    keeps_expired: bool,
     next: AtomicU64,
     held: parking_lot::Mutex<Held<K>>,
 }
@@ -271,14 +272,16 @@ where
     /// ones, then the oldest while the sum is over `max`, taken from the front
     /// of the queue with no scan. A value over `max` by itself answers every
     /// caller that waited on it and is not kept. An expired entry is not there
-    /// for [`Self::get_stale`] or [`Self::get_within`], and a fetch that ends
-    /// without a value leaves nothing behind.
+    /// for [`Self::get_stale`] or [`Self::get_within`] (but see
+    /// [`Self::keep_expired`]), and a fetch that ends without a value leaves
+    /// nothing behind.
     #[must_use]
     pub fn max_bytes(self, max: usize, weigh: fn(&K, &V) -> usize) -> Self {
         Self {
             max_bytes: Some(ByteBound {
                 max,
                 weigh,
+                keeps_expired: false,
                 next: AtomicU64::new(0),
                 held: parking_lot::Mutex::new(Held {
                     bytes: 0,
@@ -287,6 +290,16 @@ where
             }),
             ..self
         }
+    }
+
+    /// Under [`Self::max_bytes`], keeps an expired entry for
+    /// [`Self::get_stale`] until its room is needed.
+    #[must_use]
+    pub fn keep_expired(mut self) -> Self {
+        if let Some(bound) = &mut self.max_bytes {
+            bound.keeps_expired = true;
+        }
+        self
     }
 
     /// The bytes counted against [`Self::max_bytes`].
@@ -390,7 +403,8 @@ where
             }
         }
         while let Some(oldest) = held.stored.pop_front() {
-            if held.bytes <= bound.max && oldest.at.elapsed() < self.ttl {
+            let kept = bound.keeps_expired || oldest.at.elapsed() < self.ttl;
+            if held.bytes <= bound.max && kept {
                 held.stored.push_front(oldest);
                 break;
             }
@@ -1714,6 +1728,19 @@ mod tests {
         assert_eq!((map.len(), map.get_stale(&0)), (2, None));
         assert!(map.get_fresh(&1).is_some() && map.get_fresh(&2).is_some());
         assert!(map.bytes().abs_diff(2 * one) < 10, "{}", map.bytes());
+
+        // Asked to, a map keeps the expired until it needs their room.
+        let keeping = ten_kilobytes(Duration::from_secs(1)).keep_expired();
+        keeping.insert(0, "x".repeat(1_000));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let failed = keeping.get_or_fetch(1, || async { Err::<String, _>("down") });
+        assert_eq!(failed.await, Err("down"));
+        assert_eq!((keeping.len(), keeping.get_fresh(&0)), (1, None));
+        assert!(keeping.get_stale(&0).is_some());
+        for k in 1..=10 {
+            keeping.insert(k, "x".repeat(1_000));
+        }
+        assert_eq!((keeping.len(), keeping.get_stale(&0)), (10, None));
 
         // The other maps keep an expired value for `get_stale`.
         let kept: TtlMap<u32, u32> = TtlMap::bounded(Duration::from_secs(1), 10);

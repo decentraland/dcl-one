@@ -44,7 +44,7 @@ const OUTFITS_TTL: Duration = Duration::from_secs(10);
 /// The heap the catalogue pages and the outfits may hold (`DATABASE.md`,
 /// "Response memo bounds").
 const CATALOG_BYTES: usize = 64 << 20;
-const OUTFITS_BYTES: usize = 32 << 20;
+const OUTFITS_BYTES: usize = 64 << 20;
 const COLLECTIONS_PER_NETWORK: i64 = 1000;
 
 /// The catalogue's memo.

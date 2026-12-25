@@ -3509,26 +3509,29 @@ entries (`TtlMap::max_bytes`):
 | Memo | Fresh for | Bound |
 | --- | --- | --- |
 | History pages, the snapshot list and the active scenes (`content`, `deployments_cache`) | 5 s | 64 MiB |
-| Explorer backpacks (`lambdas_explorer`) | 30 s | 128 MiB |
+| Explorer backpacks (`lambdas_explorer`) | 30 s | 256 MiB |
 | An owner's copies (`owned_items`) | 30 s | 64 MiB |
 | By-owner wearables and emotes (`by_owner_cache`) | 30 s | 128 MiB |
-| Profiles (`profile_cache`) | 10 s | 64 MiB |
+| Profiles (`profile_cache`) | 10 s | 128 MiB |
 | Shop catalogue pages (`catalog`) | `MARKETPLACE_CATALOG_CACHE_TTL_SECS`, 30 s | 64 MiB |
 | Emote catalogue pages (`lambdas_catalog`) | 60 s | 64 MiB |
-| Outfits (`lambdas_catalog`) | 10 s | 32 MiB |
+| Outfits (`lambdas_catalog`) | 10 s | 64 MiB |
+| Pages of the World index other than the whole one (`worlds/src/index.rs`) | 30 s | 64 MiB |
 | Marketplace readers (`readers`), one memo per freshness | 30 s | 64 MiB |
 | | 60 s, 5 min | 16 MiB each |
 | | 10 min, 15 min | 32 MiB each |
 
-Together they hold about 768 MiB at most in one process (measured, the heap is
-about 9% over the weight of backpacks and profiles). Keep the sum well under
-1 GiB when a bound changes or a memo joins, and each bound several times its
-largest ordinary entry. A backpack entry points at the one copy of the base
-wearables (`BaseWearable::item`), so it weighs what its owner holds beyond them.
-`get_stale` and `get_within` serve expired values, so a memo read through them
-takes no bound in bytes. The World index (`worlds/src/index.rs`), whose page is
-the whole index unless the caller asks for less, is one: it keeps that page and
-7 others (at most 8.4 MB each for 1,800 Worlds).
+Together they hold about 1 GiB at most in one process (measured, the heap is
+about 9% over the weight of backpacks and profiles). When a bound changes or a
+memo joins, keep the sum near that, and size each bound by the entries that
+different callers ask for within its time, not by its largest entry: past it,
+every read goes to the database. A backpack entry serves every order of its
+query and points at the one copy of the base wearables (`BaseWearable::item`),
+so it weighs what its owner holds beyond them. `get_stale` and `get_within`
+serve expired values, so a memo read through them keeps those until it needs
+their room (`TtlMap::keep_expired`), as the World index does. That index keeps
+its whole page, the one a mirror asks for (8.4 MB for 1,800 Worlds), apart from
+the bound.
 
 ## Measurement and acceptance
 

@@ -3495,6 +3495,17 @@ async fn a_backpack_entry_answers_every_page_and_form_of_its_query() {
             json!({ "elements": elements, "totalAmount": 3, "pageNum": page, "pageSize": size });
         assert_eq!(backpack(OWNER, query).await, want, "{query}");
     }
+    // Every order is read from that entry too.
+    for (query, elements) in [
+        ("orderBy=rarity&direction=ASC", [&eyes, &female, &owned]),
+        ("orderBy=name", [&eyes, &female, &owned]),
+        ("orderBy=name&direction=DESC", [&owned, &female, &eyes]),
+        ("orderBy=date", [&owned, &female, &eyes]),
+        ("orderBy=date&direction=ASC", [&female, &eyes, &owned]),
+    ] {
+        let body = backpack(OWNER, query).await;
+        assert_eq!(body["elements"], json!(elements), "{query}");
+    }
     assert_eq!(state.explorer_cache.len(), 1);
 
     let only_base =

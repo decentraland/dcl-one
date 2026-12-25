@@ -22,8 +22,9 @@ const INDEX_MEMO_TTL: Duration = Duration::from_secs(30);
 /// The default page, the one a mirror asks for: the whole index, 8.4 MB for
 /// 1,800 worlds.
 const WHOLE_INDEX: (i64, i64) = (MAX_INDEX_LIMIT, 0);
-/// The other pages kept.
-const INDEX_MEMO_PAGES: usize = 7;
+/// The other pages kept, and the bytes they may hold.
+const INDEX_MEMO_PAGES: usize = 256;
+const INDEX_MEMO_BYTES: usize = 64 << 20;
 
 struct IndexPage {
     generation: u64,
@@ -44,7 +45,9 @@ impl Default for IndexState {
     fn default() -> Self {
         Self {
             whole: TtlMap::bounded(INDEX_MEMO_TTL, 1),
-            pages: TtlMap::bounded(INDEX_MEMO_TTL, INDEX_MEMO_PAGES),
+            pages: TtlMap::bounded(INDEX_MEMO_TTL, INDEX_MEMO_PAGES)
+                .max_bytes(INDEX_MEMO_BYTES, |_, page: &Arc<IndexPage>| page.body.len())
+                .keep_expired(),
             revision: LazyRevision::default(),
         }
     }
@@ -358,7 +361,7 @@ mod tests {
         reader.close().await;
         let whole = &state.index.whole;
         whole.backdate(&super::WHOLE_INDEX, 2 * super::INDEX_MEMO_TTL);
-        for limit in 2..=2 * super::INDEX_MEMO_PAGES {
+        for limit in 2..=super::INDEX_MEMO_PAGES + 10 {
             let failed = super::get_index(
                 axum::extract::State(state.clone()),
                 axum::extract::Query(vec![("limit".into(), limit.to_string())]),

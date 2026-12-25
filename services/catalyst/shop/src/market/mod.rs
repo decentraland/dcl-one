@@ -190,7 +190,7 @@ use crate::shared::{cors, nul_guard};
 
 /// The heap the profiles and the by-owner answers may hold (`DATABASE.md`,
 /// "Response memo bounds").
-const PROFILE_CACHE_BYTES: usize = 64 << 20;
+const PROFILE_CACHE_BYTES: usize = 128 << 20;
 const BY_OWNER_CACHE_BYTES: usize = 128 << 20;
 
 /// The explicit upstream endpoints this module reads. Each is an `Option`
