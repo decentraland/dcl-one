@@ -75,7 +75,8 @@ what an Explorer Error batch needs (user id, write key, consent, the common fiel
 and boot.js's crash watchdog calls `engine_crash_event` on the page thread, which shares the
 wasm memory, to build the request and post it with `keepalive`. The text of a crash that memory
 caused starts with "The engine ran out of memory", "The graphics card ran out of memory" or "The page
-ran out of memory", after the source it surfaced through. Nothing before the terms are accepted.
+ran out of memory", after the source of the error that told of it, if one did, or else the source
+the crash surfaced through. Nothing before the terms are accepted.
 Natively the next run reports the previous one's log (`crash_report.rs`).
 
 The engine reads the session's rollout flags (`common::feature_flags`: Unleash's `explorer.json`
