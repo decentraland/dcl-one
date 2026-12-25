@@ -1438,7 +1438,7 @@
       "ready_to_push": "Ready to push changes",
       "pending_mapping": "Pending mapping",
       "pending_migration": "Pending migration",
-      "retry": "Couldn't load · Retry"
+      "retry": "Couldn't load · Try again"
     },
     "mapping": {
       "none": "No mapping",

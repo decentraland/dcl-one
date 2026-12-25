@@ -119,13 +119,6 @@
 
 .footer {
   margin-top: 16px;
-
-  @media (max-width: 768px) {
-    & > button {
-      flex: 1;
-      min-width: 0;
-    }
-  }
 }
 
 .detail {

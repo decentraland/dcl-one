@@ -16,6 +16,7 @@
 
 .stopButton {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   height: 40px;
@@ -26,6 +27,7 @@
   color: var(--dcl-neutrals-white);
   font: inherit;
   font-size: 14px;
+  white-space: nowrap;
 
   &:hover {
     background: var(--editor-surface-hover);

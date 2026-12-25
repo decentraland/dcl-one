@@ -730,11 +730,13 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                         variant="text"
                         size="sm"
                         viewport="responsive"
+                        title={t('linked_collection.item_status.retry')}
+                        aria-label={t('linked_collection.item_status.retry')}
                         data-testid="linked-item-status-retry"
                         disabled={curations.isFetching}
                         onClick={() => void curations.refetch()}
                       >
-                        {t('linked_collection.item_status.retry')}
+                        {t('linked_collection.load_error.retry')}
                       </Button>
                     )}
                   </span>

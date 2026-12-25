@@ -146,6 +146,13 @@
   padding-top: 24px;
   border-top: 0;
   background: none;
+
+  /* A translated label can be wider than the whole dialog on a phone. */
+  @media (max-width: 768px) {
+    & [data-button-label] {
+      white-space: normal;
+    }
+  }
 }
 
 /* The body, not a step's own pane, scrolls under the pinned footer, so the footer can reach the dialog's edges. */
