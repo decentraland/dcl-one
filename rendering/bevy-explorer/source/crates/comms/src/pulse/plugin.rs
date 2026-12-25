@@ -218,7 +218,7 @@ pub(crate) struct PulseSession {
     placed_realm: Option<String>,
     /// The realm last announced on this connection, by a handshake or a teleport its driver took:
     /// `placed_realm` runs ahead of it while a teleport waits.
-    announced_realm: Option<String>,
+    last_announced_realm: Option<String>,
     state: Connection,
     /// The scene and grant the current listener handshake carried.
     grant_carried: Option<(String, pulse::SceneListenerGrant)>,
@@ -619,7 +619,7 @@ impl PulseSession {
         // A new peer to the servers, with a full budget of its own; nothing waiting was meant
         // for it.
         self.pacer = DiscreteEventPacer::default();
-        self.announced_realm = None;
+        self.last_announced_realm = None;
         // Its driver counts from zero, whatever ended the last connection: a pause or a grant
         // renewal drops a link without `lost_connection`.
         self.last_uplink = None;
@@ -961,7 +961,7 @@ fn connect_pulse(
         initial_realm: None,
         teleport_owed: false,
         placed_realm: None,
-        announced_realm: None,
+        last_announced_realm: None,
         state: Connection::Down { respawn_at: 0.0 },
         grant_carried: None,
         grant_refused: false,
@@ -1244,9 +1244,11 @@ fn release_paced(session: &mut PulseSession, now: f64) {
         let teleport = frame.kind == FrameKind::Teleport;
         // The pacer lets out the latest teleport alone: the one that set `placed_realm`. One within
         // the realm announced is no news, and a scene may reposition the player every frame.
-        if link.send(frame) && teleport && session.announced_realm != session.placed_realm {
-            session.announced_realm.clone_from(&session.placed_realm);
-            if let Some(realm) = &session.announced_realm {
+        if link.send(frame) && teleport && session.last_announced_realm != session.placed_realm {
+            session
+                .last_announced_realm
+                .clone_from(&session.placed_realm);
+            if let Some(realm) = &session.last_announced_realm {
                 events::log(
                     None,
                     EventKind::PulseRealmAnnounced {
@@ -1695,8 +1697,10 @@ fn handshake_sent(session: &mut PulseSession, size: usize) {
             area: area.map(Into::into),
         },
     );
-    session.announced_realm.clone_from(&session.initial_realm);
-    if let Some(realm) = &session.announced_realm {
+    session
+        .last_announced_realm
+        .clone_from(&session.initial_realm);
+    if let Some(realm) = &session.last_announced_realm {
         events::log(
             None,
             EventKind::PulseRealmAnnounced {

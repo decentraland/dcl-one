@@ -772,7 +772,6 @@ fn queue_frame<S: enet::Socket>(
 /// DNS, connect, the inbound backlog over a cap, or servicing ENet. Always retryable — the
 /// protocol layer reconnects.
 fn fail(channels: &mut PulseDriverChannels, message: String) {
-    bevy::log::warn!("pulse: {message}");
     let _ = channels.status.try_send(PulseStatus::Failed(message));
 }
 

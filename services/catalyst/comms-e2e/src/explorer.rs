@@ -172,13 +172,38 @@ impl Default for ExplorerOptions {
     }
 }
 
-/// What the explorer's log lines about its Pulse connection contain: each event is logged as one
-/// line of JSON, which starts with its kind.
-pub mod pulse_events {
-    pub const HANDSHAKE_ACCEPTED: &str = r#"{"kind":"pulseHandshakeAnswered","success":true"#;
-    pub const DISCONNECTED: &str = r#"{"kind":"pulseDisconnected""#;
-    pub const DRIVER_FAILED: &str = r#"{"kind":"pulseDriverFailed""#;
-    pub const STOPPED: &str = r#"{"kind":"pulseStopped""#;
+/// The target the explorer logs what happens to its Pulse connection under: one line of JSON each.
+const PULSE_EVENTS: &str = "comms::pulse::events";
+
+/// The event of its Pulse connection that a line of the explorer's log holds, if it holds one.
+fn pulse_event(line: &str) -> Option<Value> {
+    let (_, logged) = line.split_once(PULSE_EVENTS)?;
+    // colour codes stand between the target and the event
+    let event = &logged[logged.find('{')?..];
+    serde_json::from_str(event).ok()
+}
+
+/// How many handshakes Pulse accepted, by the explorer's `log`.
+fn handshakes_accepted(log: &str) -> usize {
+    log.lines()
+        .filter_map(pulse_event)
+        .filter(|event| event["kind"] == "pulseHandshakeAnswered" && event["success"] == true)
+        .count()
+}
+
+/// How often the connection to Pulse ended, by the explorer's `log`. Fails when the log does not
+/// show the handshake that opened it either: none would then mean nothing.
+fn disconnects(log: &str) -> Result<usize> {
+    if handshakes_accepted(log) == 0 {
+        bail!(
+            "the explorer's log shows no handshake Pulse accepted, so it cannot tell whether the connection ended: does this build log its Pulse events?"
+        );
+    }
+    Ok(log
+        .lines()
+        .filter_map(pulse_event)
+        .filter(|event| event["kind"] == "pulseDisconnected")
+        .count())
 }
 
 /// The answer to one console command.
@@ -397,11 +422,35 @@ impl Explorer {
 
     /// The log lines that contain `needle`, without colour codes or access tokens, newest last.
     pub fn log_lines(&self, needle: &str) -> Vec<String> {
-        let text = std::fs::read(&self.log)
+        self.log_lines_where(|line| line.contains(needle))
+    }
+
+    /// The log lines of the events `kind` of its Pulse connection, as [`Self::log_lines`] gives
+    /// them.
+    pub fn pulse_event_lines(&self, kind: &str) -> Vec<String> {
+        self.log_lines_where(|line| pulse_event(line).is_some_and(|event| event["kind"] == kind))
+    }
+
+    /// How many handshakes Pulse accepted, by the log.
+    pub fn handshakes_accepted(&self) -> usize {
+        handshakes_accepted(&self.log_text())
+    }
+
+    /// How often the connection to Pulse ended, by the log. Fails when the log cannot tell.
+    pub fn disconnects(&self) -> Result<usize> {
+        disconnects(&self.log_text())
+    }
+
+    fn log_text(&self) -> String {
+        std::fs::read(&self.log)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
-        text.lines()
-            .filter(|line| line.contains(needle))
+            .unwrap_or_default()
+    }
+
+    fn log_lines_where(&self, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+        self.log_text()
+            .lines()
+            .filter(|line| wanted(line))
             .map(|line| {
                 let mut plain = String::with_capacity(line.len());
                 let mut characters = line.chars();
@@ -479,9 +528,7 @@ impl Explorer {
 
     /// The last `lines` lines of the log, without access tokens.
     pub fn log_tail(&self, lines: usize) -> String {
-        let text = std::fs::read(&self.log)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
+        let text = self.log_text();
         let all: Vec<&str> = text.lines().collect();
         let tail = all[all.len().saturating_sub(lines)..].join("\n");
         crate::engine::timeline::redact_text(&tail)
@@ -489,14 +536,10 @@ impl Explorer {
 
     /// How many log lines contain `needle`.
     pub fn log_count(&self, needle: &str) -> usize {
-        std::fs::read(&self.log)
-            .map(|bytes| {
-                String::from_utf8_lossy(&bytes)
-                    .lines()
-                    .filter(|line| line.contains(needle))
-                    .count()
-            })
-            .unwrap_or(0)
+        self.log_text()
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count()
     }
 
     pub fn log_path(&self) -> &PathBuf {
@@ -552,6 +595,42 @@ fn console_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line as the explorer writes it, colour codes included.
+    fn logged(target: &str, message: &str) -> String {
+        format!(
+            "\u{1b}[2m2026-01-01T00:00:00.000000Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2m{target}\u{1b}[0m\u{1b}[2m:\u{1b}[0m {message}\n"
+        )
+    }
+
+    #[test]
+    fn an_explorers_pulse_events_are_counted_by_what_they_say() {
+        let accepted =
+            r#"{"success":true,"error":null,"features":3,"kind":"pulseHandshakeAnswered"}"#;
+        let refused =
+            r#"{"kind":"pulseHandshakeAnswered","success":false,"error":"full","features":0}"#;
+        let ended = r#"{"kind":"pulseDisconnected","code":0,"reason":"None","accepted":true}"#;
+        let log = [
+            logged(PULSE_EVENTS, refused),
+            logged(PULSE_EVENTS, accepted),
+            // only what the explorer logs as an event counts
+            logged("comms::pulse::plugin", ended),
+            logged(PULSE_EVENTS, "{\"kind\":\"pulseDisconn"),
+            logged(PULSE_EVENTS, ended),
+            logged(PULSE_EVENTS, accepted),
+        ]
+        .concat();
+        assert_eq!(handshakes_accepted(&log), 2);
+        assert_eq!(disconnects(&log).unwrap(), 1);
+    }
+
+    /// A build that does not log its events would otherwise pass for one that never disconnects.
+    #[test]
+    fn a_log_without_the_accepted_handshake_does_not_count_as_no_disconnects() {
+        let log = logged("comms::pulse::plugin", "pulse: handshake accepted");
+        assert!(disconnects(&log).is_err());
+        assert!(disconnects("").is_err());
+    }
 
     #[test]
     fn an_explorer_is_not_given_a_console_port_something_listens_on() {

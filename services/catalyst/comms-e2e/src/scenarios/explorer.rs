@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::archipelago::{ArchipelagoBot, ArchipelagoOptions, socket_url};
 use crate::engine::holds_for_async;
 use crate::engine::{Ctx, Needs, Scenario, expect_async, expect_or};
-use crate::explorer::{Explorer, ExplorerOptions, Fronts, pulse_events};
+use crate::explorer::{Explorer, ExplorerOptions, Fronts};
 use crate::fault::{Direction, Fault};
 use crate::identity::Identity;
 use crate::pulse::{ConnectOptions, HandshakeOptions, HandshakeOutcome, PulseBot};
@@ -511,7 +511,7 @@ async fn uplink_stall(ctx: Ctx) -> Result<()> {
     );
     ctx.note(
         "explorer log, disconnects",
-        subject.explorer.log_lines(pulse_events::DISCONNECTED),
+        subject.explorer.pulse_event_lines("pulseDisconnected"),
     );
     verdict?;
     if view.count_of(&wallet) != 1 {
@@ -896,7 +896,7 @@ async fn port_unreachable(ctx: Ctx) -> Result<()> {
     );
     ctx.note(
         "explorer log, Pulse failures",
-        subject.explorer.log_lines(pulse_events::DRIVER_FAILED),
+        subject.explorer.pulse_event_lines("pulseDriverFailed"),
     );
     let now = view.of(&subject.wallet).map(|seen| seen.subject_id);
     if now != Some(held) || joined != 0 || left != 0 {
@@ -1249,7 +1249,11 @@ async fn listed(ctx: &Ctx, wallet: &str) -> Value {
 
 /// The last `count` lines of the explorer's log that contain `needle`.
 pub(super) fn last_log_lines(explorer: &Explorer, needle: &str, count: usize) -> Vec<String> {
-    let mut lines = explorer.log_lines(needle);
+    last_of(explorer.log_lines(needle), count)
+}
+
+/// The last `count` of `lines`.
+pub(super) fn last_of(mut lines: Vec<String>, count: usize) -> Vec<String> {
     let skip = lines.len().saturating_sub(count);
     lines.split_off(skip)
 }
@@ -1397,7 +1401,7 @@ async fn replaced_by_another_device(ctx: Ctx) -> Result<()> {
     );
     ctx.note(
         "explorer log, Pulse disconnects",
-        last_log_lines(&subject.explorer, pulse_events::STOPPED, 3),
+        last_of(subject.explorer.pulse_event_lines("pulseStopped"), 3),
     );
     verdict?;
     subject.explorer.stop().await;
@@ -1506,7 +1510,7 @@ async fn long_uplink_stall(ctx: Ctx) -> Result<()> {
         .map(|seen| seen.subject_id)
         .ok_or_else(|| anyhow!("the observer lost the explorer before the stall"))?;
     let (joins, leaves) = (bot.view().joins_of(&wallet), bot.view().leaves_of(&wallet));
-    let accepted_before = subject.explorer.log_count(pulse_events::HANDSHAKE_ACCEPTED);
+    let accepted_before = subject.explorer.handshakes_accepted();
 
     // The uplink is dead for longer than the transport waits for an acknowledgement, while the
     // explorer is asked to teleport over and over, as in `explorer-uplink-stall`.
@@ -1608,7 +1612,7 @@ async fn long_uplink_stall(ctx: Ctx) -> Result<()> {
     );
     ctx.note(
         "handshakes the explorer had accepted since the stall began",
-        subject.explorer.log_count(pulse_events::HANDSHAKE_ACCEPTED) - accepted_before,
+        subject.explorer.handshakes_accepted() - accepted_before,
     );
     ctx.note(
         "times the observer saw the explorer leave and join",
@@ -1616,11 +1620,10 @@ async fn long_uplink_stall(ctx: Ctx) -> Result<()> {
     );
     ctx.note(
         "explorer log, Pulse disconnects and failures",
-        last_log_lines(&subject.explorer, pulse_events::DISCONNECTED, 4)
+        last_of(subject.explorer.pulse_event_lines("pulseDisconnected"), 4)
             .into_iter()
-            .chain(last_log_lines(
-                &subject.explorer,
-                pulse_events::DRIVER_FAILED,
+            .chain(last_of(
+                subject.explorer.pulse_event_lines("pulseDriverFailed"),
                 4,
             ))
             .collect::<Vec<_>>(),
@@ -1658,8 +1661,11 @@ async fn reconnect_outside_grid(ctx: Ctx) -> Result<()> {
     )
     .await?;
     let leaves = bot.view().leaves_of(&wallet);
-    let accepted_before = subject.explorer.log_count(pulse_events::HANDSHAKE_ACCEPTED);
-    let disconnects_before = subject.explorer.log_count(pulse_events::DISCONNECTED);
+    let accepted_before = subject.explorer.handshakes_accepted();
+    let disconnects_before = subject
+        .explorer
+        .pulse_event_lines("pulseDisconnected")
+        .len();
     let states = Trail::default();
     if let Ok(state) = pulse_state(&subject.explorer).await {
         states.push(&state);
@@ -1704,7 +1710,7 @@ async fn reconnect_outside_grid(ctx: Ctx) -> Result<()> {
         .await?;
         // the outage must have ended the session, or the rest proves nothing
         let left = bot.view().leaves_of(&wallet) - leaves;
-        let disconnects = subject.explorer.log_count(pulse_events::DISCONNECTED) - disconnects_before;
+        let disconnects = subject.explorer.disconnects()? - disconnects_before;
         if states.states().iter().all(|state| state == "authenticated") && left == 0 && disconnects == 0
         {
             bail!(
@@ -1747,7 +1753,7 @@ async fn reconnect_outside_grid(ctx: Ctx) -> Result<()> {
     );
     ctx.note(
         "handshakes the explorer had accepted since the outage began",
-        subject.explorer.log_count(pulse_events::HANDSHAKE_ACCEPTED) - accepted_before,
+        subject.explorer.handshakes_accepted() - accepted_before,
     );
     ctx.note(
         "times the observer saw the explorer leave",

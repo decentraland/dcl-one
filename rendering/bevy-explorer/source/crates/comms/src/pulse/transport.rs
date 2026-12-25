@@ -211,7 +211,7 @@ impl PulseDisconnect {
     }
 
     /// The ENet disconnect `data` code of this reason: the inverse of [`Self::from_code`].
-    pub fn code(&self) -> u32 {
+    pub(crate) fn code(&self) -> u32 {
         match self {
             Self::None => 0,
             Self::Graceful => 1,

@@ -344,8 +344,10 @@ peers it brings go through, in every build.
   and, in `uplink`, `inputBudgetOverruns` and `discreteBudgetOverruns`: how often the client sent
   faster than the server's per-peer limits allow. They are the client's estimate, made as it
   queues each message; the server charges a message when it arrives, so messages that bunch up on
-  the way can go over a limit that is kept here. A scene listener's updates, which the server
-  charges to the discrete budget too, are not counted.
+  the way can go over a limit that is kept here. So zero does not rule out an overrun on the
+  server: the client paces what it sends to half these rates, and the counters rise only when that
+  pacing fails. A scene listener's updates, which the server charges to the discrete budget too,
+  are not counted.
 
 #### Counters
 
@@ -395,14 +397,17 @@ one peer.
   While it is off, no detail event is built.
 - `/scene_logs --all-scenes --client --since N` reads both from the client's log rings, which every
   other line of the client shares: the last 1000 warnings and errors, the last 1000 `info` lines
-  and the last 2000 below `info`. **Copy all logs** takes the newest 1000 lines of the scenes and
-  the client together, from `info` up: no detail, and no event older than those. The desktop
-  client's session log has every line.
+  and the last 2000 below `info`. A reply carries the newest lines of all three, so with detail on
+  add `--severity info` to read the connection's events: detail would crowd them out, and a
+  `--since` read over the reply's size limit leaves out its oldest lines. **Copy all logs** takes
+  the newest 1000 lines of the scenes and the client together, from `info` up: no detail, and no
+  event older than those. The desktop client's session log has every line.
 
 Events carry no connection strings, tokens or handshake bytes. Text the event did not word itself
-(`realm`, `urn`, `error`, `reason`, `host`) is cut to 256 characters, then ends in `…`; a character
-that would break or reorder its line becomes a space, and the value of a credential becomes
-`REDACTED`. The `realm` and `emote` of a `/pulse_peers` entry are treated the same.
+(`realm`, `urn`, `error`, `reason`, `host`) is cut to 256 characters, then ends in `…`. A character
+that would break or reorder its line becomes a space, `"` becomes `'` and `\` becomes `/`, a `:` or
+`=` at its end is left out, and the value of a credential becomes `REDACTED`. The `realm` and
+`emote` of a `/pulse_peers` entry are treated the same.
 
 The connection's events:
 
@@ -426,7 +431,9 @@ The connection's events:
 | `pulsePeersHeldForRenewal` | `info` | `count` |
 | `undecodableMessage` | `warn` | `error` |
 
-Detail, with the peer's `wallet` where one is known:
+Detail, with the peer's `wallet` where one is known. While `/self_replica` runs, its simulated
+server's peer is logged here too, under the player's own wallet, and its `resyncAnswered` lines come
+with no `resyncRequested`:
 
 | Kind | Fields |
 | --- | --- |

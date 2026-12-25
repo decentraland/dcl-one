@@ -25,13 +25,23 @@ const MAX_TEXT_CHARS: usize = 256;
 /// Text of an event or of a peer's entry that a peer, a server or a library worded. It comes at any
 /// length, and a line cut short is no JSON, so it is [`capped`]; and with anything in it, so its
 /// [`credentials`] are replaced first: not every reader of the log does that.
+///
+/// The log's own reader does, over the whole line, where a credential's value runs from the quote
+/// after its name to the next. So the text holds no quote or backslash, and does not end like a name
+/// whose value the line's own quote would open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub(crate) struct EventText(String);
 
 impl From<&str> for EventText {
     fn from(text: &str) -> Self {
-        Self(capped(&credentials(text), MAX_TEXT_CHARS, unbroken))
+        let text = capped(&credentials(text), MAX_TEXT_CHARS, |c| match c {
+            '"' => '\'',
+            '\\' => '/',
+            c => unbroken(c),
+        });
+        let opens_a_value = |c: char| c.is_whitespace() || matches!(c, ':' | '=');
+        Self(text.trim_end_matches(opens_a_value).to_owned())
     }
 }
 
@@ -699,26 +709,37 @@ mod tests {
         }
     }
 
-    /// The copy a player hands over takes the lines of the client's log from `info` up, and the log
-    /// cuts a long line: every event of the connection is in it, whole, whatever a server or a
-    /// library worded.
+    /// Whatever a peer, a server or a library worded, every event is read back from the client's log
+    /// whole: the log cuts a long line, and scrubs the line again as it is read, where a text that
+    /// ends like the start of a credential must not take the rest of the line for its value.
     #[test]
-    fn the_connections_events_can_be_read_back_from_the_clients_log() {
-        let worst = "\u{10ffff}\"\\".repeat(200);
+    fn every_event_can_be_read_back_from_the_clients_log() {
+        let worded = [
+            &"\u{10ffff}\"\\".repeat(200),
+            "signature: \"",
+            "signature: \"sk-example123",
+            "\"signature\": \"sk-example123\"",
+            "signature:",
+            "signature = ",
+            "signature=\\",
+            "access_token=",
+            "wss://example.com/room?access_token=sk-example123",
+        ];
+        let wallet = Address::with_last_byte(0xab);
         let mut written = Vec::new();
         with_default(registry().with(LogRingLayer::new()), || {
-            for (kind, _) in every_kind(&worst) {
-                if kind.level() <= Level::INFO {
-                    written.push(serde_json::to_value(&kind).unwrap());
-                    log(None, kind);
-                }
+            for (kind, _) in worded.into_iter().flat_map(every_kind) {
+                let mut event = serde_json::to_value(&kind).unwrap();
+                event["wallet"] = format!("{wallet:#x}").into();
+                written.push(event);
+                log(Some(wallet), kind);
             }
         });
         let query = LogQuery {
             client: true,
             client_info: true,
             since: None,
-            min: Level::INFO,
+            min: Level::TRACE,
             count: Some(1000),
             max_bytes: None,
         };
@@ -726,7 +747,10 @@ mod tests {
         let read: Vec<Value> = page
             .lines()
             .filter(|line| line.contains(&format!("[client:{TARGET}]")))
-            .map(|line| serde_json::from_str(&line[line.find('{').unwrap()..]).unwrap())
+            .map(|line| {
+                let event = &line[line.find('{').unwrap()..];
+                serde_json::from_str(event).unwrap_or_else(|error| panic!("{error}: {event}"))
+            })
             .collect();
         assert_eq!(read, written);
     }
@@ -742,23 +766,6 @@ mod tests {
         log_detail(None, || EventKind::PeerLeft { subject_id: 1 });
         let left = serde_json::json!({"kind": "peerLeft", "subjectId": 1});
         assert_eq!(log.lines(), [(Level::DEBUG, left)]);
-    }
-
-    /// The end-to-end tests of the client find a line by how it starts.
-    #[test]
-    fn a_line_starts_with_its_kind_and_the_kinds_fields() {
-        let line = serde_json::to_string(&Line {
-            kind: EventKind::PulseHandshakeAnswered {
-                success: true,
-                error: None,
-                features: 3,
-            },
-            wallet: Some(Address::with_last_byte(1)),
-        });
-        assert_eq!(
-            line.unwrap(),
-            r#"{"kind":"pulseHandshakeAnswered","success":true,"error":null,"features":3,"wallet":"0x0000000000000000000000000000000000000001"}"#
-        );
     }
 
     /// A refused handshake is a failure, an accepted one is news.

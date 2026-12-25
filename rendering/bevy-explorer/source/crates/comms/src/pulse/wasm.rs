@@ -582,7 +582,6 @@ fn teardown_graceful(stop: &AtomicBool, transport: &WebTransport) {
 }
 
 fn fail(status: &mpsc::Sender<PulseStatus>, message: String) {
-    warn!("pulse: {message}");
     let _ = status.try_send(PulseStatus::Failed(message));
 }
 

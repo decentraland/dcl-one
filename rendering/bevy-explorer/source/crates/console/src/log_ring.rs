@@ -8,7 +8,7 @@
 //!
 //! Client warnings/errors, client info lines and the lines below info that the log filter lets
 //! through live in separate mutexes, so `INFO` traffic never competes with `WARN`/`ERROR` on web
-//! `try_lock`, detail pushes no other line out, and no line is duplicated across rings. Raw
+//! `try_lock`, detail pushes no other line out of its ring, and no line is in two rings. Raw
 //! truncated lines are stored on write; credential scrubbing and control-character sanitization
 //! run only on the bounded subset selected at read time.
 

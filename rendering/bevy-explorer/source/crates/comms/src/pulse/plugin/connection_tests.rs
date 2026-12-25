@@ -52,7 +52,7 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         initial_realm: None,
         teleport_owed: false,
         placed_realm: None,
-        announced_realm: None,
+        last_announced_realm: None,
         grant_carried: None,
         grant_refused: false,
         held_peers: BTreeMap::new(),
@@ -3012,7 +3012,7 @@ fn only_a_teleport_into_another_realm_announces_it() {
 }
 
 /// A teleport made while the handshake is in flight waits for the acceptance. If none comes, the
-/// server never heard of the realm, and the history does not say it did.
+/// server never heard of the realm, and the log does not say it did.
 #[test]
 fn a_teleport_that_never_goes_out_announces_no_realm() {
     let mut harness = Harness::player(Connection::AwaitingResponse { timeout_at: 5.0 });
@@ -3251,7 +3251,7 @@ fn an_overrun_is_recorded_even_with_detail_off() {
     assert_eq!(events[1]["overruns"], 1);
 }
 
-/// The server ends a connection for the overrun the driver reported just before: the history has
+/// The server ends a connection for the overrun the driver reported just before: the log has
 /// both, the cause first.
 #[test]
 fn an_overrun_reported_as_the_server_disconnects_is_recorded() {
@@ -3307,7 +3307,7 @@ fn overruns_that_go_on_are_recorded_once_a_second() {
 }
 
 /// A rise the spacing held back is recorded as the connection ends, by itself or by the user's
-/// pause, so the history has the count it ended with.
+/// pause, so the log has the count it ended with.
 #[test]
 fn the_last_overruns_are_recorded_as_the_connection_ends() {
     let ends: [fn(&mut Harness); 2] = [

@@ -53,6 +53,7 @@ impl Plugin for PulseDebugPlugin {
                     ("Peers held", "peers"),
                     ("Sequence gaps (this connection)", "connection.sequenceGaps"),
                     ("Undecodable messages", "connection.undecodable"),
+                    ("Selected peer", "peer"),
                     ("Emote for selected peer", "emote"),
                     ("Uplink stalled", "uplink.stalled"),
                     (
