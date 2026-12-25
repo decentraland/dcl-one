@@ -733,7 +733,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   const priceWei = order ? parseManaWei(order.price) : null;
   const buyable = !!order && !!priceWei && !brokenListing && !noLand && !reported;
   const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
-  const buyChanged = buying && buyingFor !== orderReviewKey;
+  const buyChanged = buying && (reported || buyingFor !== orderReviewKey);
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
   const offersHere = useSendsOnEthereum(nft);
   // What it can manage from there: a rental listing to remove, a LAND to claim back, and its LAND to put up for sale or for rent.

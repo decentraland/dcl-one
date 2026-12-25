@@ -15,17 +15,19 @@ const HASH = `0x${"12".repeat(32)}`;
 const answer = vi.fn();
 
 const sends = vi.fn();
+const wallet = { chainId: "0x1", account: ACCOUNT };
 const provider = {
   request: async ({ method }: { method: string }) => {
-    if (method === "eth_chainId") return "0x1";
-    if (method === "eth_accounts") return [ACCOUNT];
+    if (method === "eth_chainId") return wallet.chainId;
+    if (method === "eth_accounts") return [wallet.account];
     if (method === "eth_sendTransaction") return sends(), HASH;
     return null;
   },
 };
-const buy = () => sendCall(provider as never, { chainId: 1 as never, to: VENUE, abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [LAND, 7n, 1n], review: reviewAttempt() as never });
+const buy = () => sendCall(provider as never, { chainId: 1 as never, to: VENUE, abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [LAND, 7n, 1n], account: ACCOUNT, review: reviewAttempt() as never });
 
 beforeEach(() => {
+  Object.assign(wallet, { chainId: "0x1", account: ACCOUNT });
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
   setShopClient({ market: { reportedToken: answer } } as unknown as ShopClient);
 });
@@ -54,6 +56,15 @@ describe("a sale sent from a wallet", () => {
     given();
     expect(await buy()).toBe(HASH);
     expect(sends).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["network", { chainId: "0x89" }, "WrongNetworkError"],
+    ["account", { account: VENUE }, "WalletAccountChangedError"],
+  ])("isn't asked of a wallet that moved to another %s while the node answered", async (_, moved, name) => {
+    answer.mockImplementation(async () => (Object.assign(wallet, moved), { ok: true, data: { reported: false } }));
+    await expect(buy()).rejects.toMatchObject({ name });
+    expect(sends).not.toHaveBeenCalled();
   });
 
   it("asks nothing for a call that sells nothing", async () => {

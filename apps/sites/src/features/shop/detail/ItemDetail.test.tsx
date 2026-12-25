@@ -1192,6 +1192,46 @@ describe("the token route (one existing copy)", () => {
       expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
     });
 
+    it("leaves its offers to be read, with no way to make one", async () => {
+      tokenPage({ overrides: { ...answer(true), "/v1/bids": { results: [], total: 0 } } });
+      await screen.findByTestId("token-reported");
+      fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      expect(screen.queryByTestId("activity-make-offer")).toBeNull();
+    });
+
+    it("asks for review again in a purchase opened before the report was read, and buys nothing", async () => {
+      const wallet = fakeWallet({ chainId: 1 });
+      const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+      let release = (): void => undefined;
+      const held = new Promise<void>((r) => (release = r));
+      try {
+        const row = catalogFixtures.tokenNft();
+        const order = { id: "order-42", marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address, price: "4000000000000000000000", chainId: 1, tradeId: null, owner: RESELLER, status: "open" };
+        tokenPage({
+          host: fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet }),
+          offers: { kind: "parcel" },
+          overrides: {
+            "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM", activeOrderId: order.id }, order }], total: 1 } : { data: [], total: 0 }),
+            "/v3/catalog/unified": { data: [], total: 0 },
+            [`/v1/reported-tokens/1/${COLLECTION}/${TOKEN_ID}`]: async () => (await held, { ok: true, data: { reported: true } }),
+          },
+        });
+        const buy = await screen.findByTestId("cta-buy");
+        await waitFor(() => expect(buy).toBeEnabled());
+        fireEvent.click(buy);
+        const dialog = await screen.findByTestId("legacy-order-buy");
+        await waitFor(() => expect(within(dialog).getByTestId("order-buy")).toBeEnabled());
+        await act(async () => release());
+        expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+        expect(within(dialog).getByTestId("order-buy")).toBeDisabled();
+        await act(async () => fireEvent.click(within(dialog).getByTestId("order-buy")));
+        expect(wallet.sent).toEqual([]);
+      } finally {
+        restore();
+      }
+    });
+
     it("shows no warning while the node can't tell", async () => {
       tokenPage({ overrides: answer(null) });
       expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();

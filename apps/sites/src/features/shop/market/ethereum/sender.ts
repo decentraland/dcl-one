@@ -195,7 +195,7 @@ export function createEthereumSender(deps: SenderDeps) {
         const allowance = await readable(() => onceBlockIsThere(() => callAt(chainId, block, { address: ethereumMana(chainId), abi: ERC20_ABI, functionName: "allowance", args: [self as Hex, tx.to as Hex] }), deps.sleep));
         if ((allowance as bigint) > intent.venue.manaCap) throw new SendRefusedError("intent");
       }
-      if (await sellsReported({ chainId, to: tx.to, data: tx.data })) throw new SendRefusedError("simulation");
+      if (await sellsReported({ chainId, to: tx.to, data: tx.data })) throw new SendRefusedError("simulation", "reported");
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {

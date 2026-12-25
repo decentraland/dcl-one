@@ -4,7 +4,7 @@ import { shopReads } from "@/data/lib/shop/reads";
 
 export const REPORTED_LINE = "This item was reported as stolen. It can't be bought, sold or rented here.";
 
-/** True only when the node says so: while it can't tell, or the read is out or failed, the page shows no warning. */
+/** True only when the node says so: while it can't tell, or the read is out or failed, the page shows no warning. An old answer is read again first. */
 export function useReportedToken(token: { chainId: number; contractAddress: string; tokenId: string } | null): boolean {
   const q = useShopQuery(
     token ? ["reported-token", token.chainId, token.contractAddress.toLowerCase(), token.tokenId] : null,
@@ -14,5 +14,5 @@ export function useReportedToken(token: { chainId: number; contractAddress: stri
     },
     { staleMs: 5 * 60_000 },
   );
-  return q.data?.data.reported === true;
+  return !q.isFetching && !q.error && q.data?.data?.reported === true;
 }

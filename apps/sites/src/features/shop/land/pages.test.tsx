@@ -37,6 +37,7 @@ import { lookAt, lookAtApproval, lookAtClearing } from "../market/purchase/lookA
 import { rentalsAbi } from "./rentals";
 import { fakeWallet, rentableReads, stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
+import { REPORTED_LINE } from "../detail/reportedToken";
 import { resetSentRentalsForTests } from "./sentRentals";
 import { MapNotReadyError } from "./tiles";
 import { reportShopFailure } from "../market/lib/failureReport";
@@ -762,6 +763,17 @@ describe("/shop/lands", () => {
   });
 });
 
+const report = vi.hoisted(() => ({ reported: false, listeners: new Set<() => void>() }));
+vi.mock("../detail/reportedToken", async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  return { ...(await original<typeof import("../detail/reportedToken")>()), useReportedToken: () => useSyncExternalStore((l) => (report.listeners.add(l), () => void report.listeners.delete(l)), () => report.reported) };
+});
+const setReported = (reported: boolean) => {
+  report.reported = reported;
+  for (const tell of report.listeners) tell();
+};
+afterEach(() => void (report.reported = false));
+
 /** As the node answers a LAND to claim back: nothing of it is open, and its last rental is over. */
 const endedRental = () => rentalListing({ status: "executed", tenant: TENANT, startedAt: Date.now() - 8 * 86_400_000, rentedDays: 7 });
 
@@ -928,6 +940,42 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent.keyDown(confirmation, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
+  });
+
+  it("lets the owner of a LAND reported as stolen take its listings down, claim or transfer it, but not list it", async () => {
+    setReported(true);
+    const wallet = fakeWallet({ account: OWNER, chainId: 1 });
+    const result = parcelResult({ order: saleOrder((4000n * MANA).toString()), rental: rentalListing() });
+    renderManage("web3", result, {}, wallet);
+    expect(await screen.findByTestId("token-reported")).toHaveTextContent(REPORTED_LINE);
+    expect(screen.queryByRole("link", { name: "Edit listing" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit listing" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Remove listing" })).toHaveAttribute("href", `/shop/token/${NET.land}/${result.nft.tokenId}/cancel`);
+    expect(screen.getByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    fireEvent.click(await enabledButton("Remove listing"));
+    expect(await screen.findByRole("dialog", { name: /^Remove listing/ })).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
+  it("offers a reported LAND with nothing listed neither a sale nor a rental, and still claims it back", async () => {
+    setReported(true);
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    await screen.findByTestId("token-reported");
+    expect(await enabledButton("Claim Parcel")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /List for rent/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+  });
+
+  it("asks nothing of the wallet from a rental dialog opened before the report was read", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }] });
+    renderManage("web3", parcelResult(), {}, wallet);
+    fireEvent.click(await enabledButton("List for rent"));
+    const dialog = await screen.findByRole("dialog", { name: /^List for rent/ });
+    const authorize = await within(dialog).findByRole("button", { name: "Allow" });
+    act(() => setReported(true));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(REPORTED_LINE);
+    await act(async () => fireEvent.click(authorize));
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
   });
 
   it("holds the removal dialog open while the wallet request is pending", async () => {

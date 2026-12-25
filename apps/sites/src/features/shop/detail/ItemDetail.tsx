@@ -1308,7 +1308,7 @@ export default function ItemDetail() {
           listingsRead={listingsRead}
           network={network}
           viewer={account}
-          bidHref={bidHref}
+          bidHref={reported ? undefined : bidHref}
           reviewHref={owns && canSell ? shopPath("tokenBids", params2) : undefined}
           onMakeOffer={offerOn && marketplace && !reported ? () => setOffering(true) : undefined}
           tab={activityTab}
@@ -1358,9 +1358,10 @@ export default function ItemDetail() {
               onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
               onClose={() => setBuyNow(null)}
               changed={
-                buyNow.line
+                reported ||
+                (buyNow.line
                   ? buyNow.reviewed !== reviewKey
-                  : !!buyNow.reviewedLineId && (!liveBuyLine || cartLineId(liveBuyLine.asset, liveBuyLine.listing) !== buyNow.reviewedLineId)
+                  : !!buyNow.reviewedLineId && (!liveBuyLine || cartLineId(liveBuyLine.asset, liveBuyLine.listing) !== buyNow.reviewedLineId))
               }
             />
           ) : null}
@@ -1372,7 +1373,7 @@ export default function ItemDetail() {
               tokenId={routeTokenId}
               order={buyingOrder.order}
               quoted={buyingOrder.quoted}
-              changed={buyingOrder.reviewed !== reviewKey}
+              changed={reported || buyingOrder.reviewed !== reviewKey}
               onClose={closeOrderBuy}
               onDone={readOrderAgainOnClose}
               onPending={readOrderAgainOnClose}
