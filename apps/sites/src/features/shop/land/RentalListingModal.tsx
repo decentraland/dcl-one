@@ -33,6 +33,7 @@ import {
 import { listingPeriods, removeRental, upsertRental } from "./rentals";
 import { useGoneSignal } from "./useGoneSignal";
 import { txOutcome } from "./txText";
+import { REPORTED_LINE } from "../detail/reportedToken";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { DialogHint, SummaryRows, TokenAsset } from "../market/components/tokenDialog";
@@ -50,6 +51,8 @@ export type RentalListingModalProps = {
   rental: RentalListing | null;
   /** The LAND can be claimed back and has no open listing: list it again at no cost. */
   listForRentAgain?: boolean;
+  /** Reported as stolen: it can't be listed, though its open listing can still be taken down. */
+  reported?: boolean;
   account: string;
   provider: Eip1193Provider;
   client?: ShopClient;
@@ -86,6 +89,7 @@ function RentalListingDialog({
   asset,
   rental,
   listForRentAgain = false,
+  reported = false,
   account,
   provider,
   client,
@@ -146,7 +150,8 @@ function RentalListingDialog({
     !oldPeriods.every((p) => periods.includes(p));
 
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
-  const attempts = useReviewAttempts();
+  const removals = useReviewAttempts();
+  const listings = useReviewAttempts(reported);
   const accountKind = useShopAccountKind();
   const gone = useGoneSignal();
   /** `flow`: what a failure is reported as. Taking the earlier listing down is a removal, as from the removal dialog. */
@@ -154,7 +159,7 @@ function RentalListingDialog({
     setBusy(true);
     setProblem(null);
     try {
-      await fn(attempts.begin());
+      await fn((flow === "remove_land_rental" ? removals : listings).begin());
     } catch (e) {
       const out = txOutcome(e);
       // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
@@ -234,7 +239,7 @@ function RentalListingDialog({
   const title =
     step === "confirm" ? "Confirm listing" : step === "editConfirm" ? "Edit listing" : listForRentAgain ? "List for rent again" : editing ? "Edit listing" : "List for rent";
   // Between the removal and the signature the LAND isn't listed: it can be left so only once the signature didn't go through.
-  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem);
+  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem && !reported);
   const working =
     step === "authorize"
       ? "Confirm in your wallet…"
@@ -246,11 +251,21 @@ function RentalListingDialog({
   // Sent, and not known to have taken the listing down: nothing is left to do here.
   const stopped = step === "editConfirm" && removalHash !== null && !stepOneDone;
   const item = <TokenAsset token={{ name: asset.name, category, image: asset.image }} />;
-  const alert = problem ? (
-    <Alert tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>
-      {problem.text}
-    </Alert>
-  ) : null;
+  // Both, when both hold: the report doesn't hide how a removal already sent ended.
+  const alert = (
+    <>
+      {reported ? (
+        <Alert tone="error" role="alert">
+          {REPORTED_LINE}
+        </Alert>
+      ) : null}
+      {problem ? (
+        <Alert tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>
+          {problem.text}
+        </Alert>
+      ) : null}
+    </>
+  );
   const cancel = (
     <DialogButton variant="secondary" onClick={onClose}>
       Cancel

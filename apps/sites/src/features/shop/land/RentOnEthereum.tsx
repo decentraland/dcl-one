@@ -34,6 +34,7 @@ import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, type Block } from "
 import { useTradesOnEthereum } from "../market/emailTrading";
 import { ethereumWalletNow, holdWallet } from "../market/ethereum/capability";
 import { headBlock } from "../market/ethereum/chain";
+import { REPORTED_LINE } from "../detail/reportedToken";
 import { SendRefusedError } from "../market/ethereum/sender";
 import { rentedAssetAt } from "../market/ethereum/venue";
 import { readContract } from "../market/lib/rpc";
@@ -76,6 +77,8 @@ export type RentOnEthereumProps = {
   empty: boolean;
   /** The Rentals contract still holds it, from a rental that ended. */
   held: boolean;
+  /** Reported as stolen: it can't be listed. */
+  reported?: boolean;
   client?: ShopClient;
   onClose(listed: boolean): void;
   now?: () => number;
@@ -85,7 +88,7 @@ export default function RentOnEthereum(props: RentOnEthereumProps) {
   return createPortal(<Rent {...props} />, document.body);
 }
 
-function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: RentOnEthereumProps) {
+function Rent({ asset, empty, held, reported = false, client, onClose, now = () => Date.now() }: RentOnEthereumProps) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
   const [lessor] = useState(account);
@@ -96,7 +99,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const moved = !lessor || !sameAddress(account, lessor);
-  const attempts = useReviewAttempts(moved);
+  const attempts = useReviewAttempts(moved || reported);
   const busy = stage.kind === "working";
   useLeaveHold(busy);
 
@@ -144,11 +147,13 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   const editing = stage.kind === "form" || stage.kind === "allow" || stage.kind === "review";
   const block: Block | null = moved
     ? { text: <>This account isn&apos;t the one that was listing {named}. Open it again.</> }
-    : !capable
-      ? { text: NOT_NOW }
-      : empty
-        ? { text: NO_PARCELS }
-        : null;
+    : reported
+      ? { text: REPORTED_LINE }
+      : !capable
+        ? { text: NOT_NOW }
+        : empty
+          ? { text: NO_PARCELS }
+          : null;
 
   /** The LAND as the chain has it now: this account's to rent out, with nothing of it open. Answers the indexes to sign at. */
   async function look(self: string): Promise<{ nonces: [string, string, string]; mayMove: boolean }> {

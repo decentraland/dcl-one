@@ -13,6 +13,7 @@ import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
 import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
+import { ReportedTokenError, sellsReported } from "./reported";
 import { rpc } from "./rpc";
 
 export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
@@ -177,10 +178,12 @@ export type WriteCall = {
 /** Sends one contract call from the wallet. Throws WrongNetworkError without prompting on another chain. */
 export async function sendCall(provider: Eip1193Provider, call: WriteCall): Promise<string> {
   const read = <T>(r: Promise<T>) => (call.readTimeoutMs !== undefined ? bounded(r, call.readTimeoutMs) : r);
+  const data = encodeFunctionData({ abi: call.abi, functionName: call.functionName, args: call.args } as never);
+  // Asked before the wallet's network and account are read: it can move while the node answers.
+  if (await sellsReported({ chainId: call.chainId, to: call.to, data })) throw new ReportedTokenError();
   await read(requireChain(provider, call.chainId));
   const from = await read(walletAccount(provider));
   if (call.account && from !== call.account.toLowerCase()) throw new WalletAccountChangedError();
-  const data = encodeFunctionData({ abi: call.abi, functionName: call.functionName, args: call.args } as never);
   const tx: Record<string, string> = { from, to: call.to, data };
   if (call.value) tx.value = `0x${call.value.toString(16)}`;
   assertReviewLive(call.review);
