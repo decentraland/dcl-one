@@ -172,26 +172,24 @@ publish()
   // crash or not: the card's own errors never say it again.
   const GPU_REFUSAL = /^%cERROR%c [^%]*web_worker\.rs:\d+[^%]*%c\s*uncaptured wgpu error: OutOfMemory/
   let gpuRefused = false
-  // What stopped the frames: the first panic, or error that says memory ran out, that they have not
-  // outlived. Whatever is recorded after it follows from it. Only a heartbeat ends it, so a crash the
-  // player dismissed keeps its cause while the engine stays dead.
-  let cause = null
-  const atTheStop = (e) => e != null && e.at >= lastBeat - 1000
-
   const PAGE_RAN_OUT = 'The page ran out of memory.'
-  /** Which memory ran out, for a crash that memory caused, or null for any other. */
-  function memoryDeath(msg, source) {
-    if (source === 'gpu' || source === 'runtime') {
-      return gpuRefused || MEMORY_ERROR.test(msg) ? 'The graphics card ran out of memory.' : null
-    }
-    // a panic tells its own cause
-    if (atTheStop(cause)) return cause.saysMemory ? PAGE_RAN_OUT : null
+  /** The engine's refused allocation, if there was one, in words. */
+  function engineRanOut() {
     let bytes = 0
     try {
       bytes = engine_refused_allocation()
     } catch (_) {}
     return bytes ? `The engine ran out of memory (an allocation of ${bytes} bytes failed).` : null
   }
+
+  // What may have stopped the frames, in order: each panic, and each error that memory explains
+  // (`ranOut` says which). The first that they did not outlive did, and whatever is recorded after it
+  // follows from it. That is known only once they stop, so all are kept until a heartbeat outlives
+  // them; a crash the player dismissed keeps its cause while the engine stays dead.
+  let causes = []
+  const MAX_CAUSES = 64
+  const atTheStop = (e) => e != null && e.at >= lastBeat - 1000
+  const stopCause = () => causes.find(atTheStop)
 
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
@@ -200,10 +198,17 @@ publish()
     shown = true
     if (latch) floodLatched = true
     let msg = errMessage(err)
-    const ranOut = memoryDeath(msg, source)
-    if (ranOut === PAGE_RAN_OUT) {
-      if (!msg.includes(cause.text)) msg = `${cause.text}\n\nthen (${source || 'error'}): ${msg}`
-      source = cause.source
+    let ranOut = null
+    if (source === 'gpu' || source === 'runtime') {
+      if (gpuRefused || MEMORY_ERROR.test(msg)) ranOut = 'The graphics card ran out of memory.'
+    } else {
+      const cause = stopCause()
+      // a panic that came first tells its own cause
+      ranOut = cause ? cause.ranOut : engineRanOut()
+      if (cause?.ranOut) {
+        if (!msg.includes(cause.text)) msg = `${cause.text}\n\nthen (${source || 'error'}): ${msg}`
+        source = cause.source
+      }
     }
     if (ranOut) msg = `${ranOut}\n\n${msg}`
     if (endsRun) endRun(endsRun)
@@ -239,9 +244,12 @@ publish()
   function recordError(err, source) {
     console.error('[engine error]', source || 'error', err)
     const text = errMessage(err)
-    const saysMemory = MEMORY_ERROR.test(text)
-    if ((saysMemory || source === 'panic') && !atTheStop(cause)) {
-      cause = { text, saysMemory, source: source || 'error', at: nowMs() }
+    // a refused allocation's own trap says only `unreachable`, as a panic's does after the panic
+    const trapped = source !== 'panic' && /^(uncaught )?(runtimeerror: )?unreachable\b/i.test(text)
+    const ranOut = MEMORY_ERROR.test(text) ? PAGE_RAN_OUT : trapped ? engineRanOut() : null
+    if (ranOut || source === 'panic') {
+      causes = causes.filter(atTheStop)
+      if (causes.length < MAX_CAUSES) causes.push({ text, ranOut, source: source || 'error', at: nowMs() })
     }
     // A panic is followed by the generic "unreachable" trap it causes (window 'error' /
     // 'unhandledrejection'); keep the panic text as the crash reason and append later errors.
@@ -361,7 +369,7 @@ publish()
     }
     if (advanced) { missedTicks = 0; return }
     missedTicks++
-    const corroborated = lastError && (atTheStop(lastError) || atTheStop(cause))
+    const corroborated = lastError && (atTheStop(lastError) || stopCause())
     if (missedTicks < (corroborated ? ERROR_CONFIRM_TICKS : HANG_TICKS)) return
     const hung = missedTicks >= HANG_TICKS ? 'watchdog' : null
     if (lastError) crash(lastError.err, lastError.source, false, hung)

@@ -376,7 +376,7 @@ describe('a death from memory', () => {
     engine.refusedAllocation.mockReturnValue(4096)
     page.reportEngineError?.('Uncaught RuntimeError: unreachable', 'engine worker')
     ticksUntil(() => host.mock.calls.length > 0)
-    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('The engine ran out of memory'), 'panic', 'memory')
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('The engine ran out of memory'), 'engine worker', 'memory')
   })
 
   it('is still named when another error follows the one that said so', () => {
@@ -423,6 +423,65 @@ describe('a death from memory', () => {
     ticksUntil(() => host.mock.calls.length > 1)
     expect(host).toHaveBeenCalledTimes(2)
     expect(host).toHaveBeenLastCalledWith(expect.stringMatching(/^The page ran out of memory\.\n\nRangeError/), 'engine worker', 'memory')
+  })
+
+  /** `first` and `second` are recorded 1.5 s and 0.6 s before the last frame: the frames outlive only the first. */
+  function stopsAfterBoth(first: () => void, second: () => void) {
+    return stopsAfter(() => {
+      first()
+      vi.advanceTimersByTime(900)
+      page.__engineHeartbeat?.()
+      second()
+      vi.advanceTimersByTime(600)
+      page.__engineHeartbeat?.()
+    })
+  }
+
+  it('is named by the error at the stop, when the frames outlived one just before it', () => {
+    const refused = () => page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker')
+    const panicked = () => console.error('panicked at src/lib.rs:5:9:\nindex out of bounds')
+    for (const first of [refused, panicked]) {
+      const host = stopsAfterBoth(first, refused)
+      expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The page ran out of memory\./), 'engine worker', 'memory')
+      page.__rearmCrashWatchdog?.()
+    }
+  })
+
+  it('is not claimed for a panic at the stop, when the frames outlived one just before it and a refusal', () => {
+    engine.refusedAllocation.mockReturnValue(4096)
+    const panicked = () => console.error('panicked at src/lib.rs:5:9:\nindex out of bounds')
+    expect(stopsAfterBoth(panicked, panicked)).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('index out of bounds'), 'panic')
+  })
+
+  it("is still named when a panic follows the refused allocation's trap", () => {
+    const host = stopsAfter(() => {
+      engine.refusedAllocation.mockReturnValue(4096)
+      page.reportEngineError?.('Uncaught RuntimeError: unreachable', 'engine worker')
+      console.error('panicked at src/lib.rs:5:9:\nthe worker is gone')
+    })
+    expect(host).toHaveBeenCalledExactlyOnceWith(
+      'The engine ran out of memory (an allocation of 4096 bytes failed).\n\nUncaught RuntimeError: unreachable\n\nthen (panic): panicked at src/lib.rs:5:9:\nthe worker is gone',
+      'engine worker',
+      'memory'
+    )
+  })
+
+  it("knows the refused allocation's trap when it comes as an error object", () => {
+    const host = stopsAfter(() => {
+      engine.refusedAllocation.mockReturnValue(4096)
+      page.reportEngineError?.(new WebAssembly.RuntimeError('unreachable'), 'unhandledrejection')
+      console.error('panicked at src/lib.rs:5:9:\nthe worker is gone')
+    })
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The engine ran out of memory/), 'unhandledrejection', 'memory')
+  })
+
+  it("is not claimed for a panic by the trap it ends in, after a refusal the engine survived", () => {
+    engine.refusedAllocation.mockReturnValue(4096)
+    const host = stopsAfter(() => {
+      console.error('panicked at src/lib.rs:5:9:\nindex out of bounds')
+      page.reportEngineError?.('Uncaught RuntimeError: unreachable', 'engine worker')
+    })
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('index out of bounds'), 'panic')
   })
 
   it('leaves the crash to the error that came with it, when the one that said so was outlived', () => {

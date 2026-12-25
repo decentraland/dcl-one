@@ -2695,12 +2695,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   "The world ran out of memory" when the browser's error says it as the frames stop, when the
   engine's allocator was refused memory (`src/memory.rs`), or when the graphics card refused a
   texture or buffer before the errors that stopped the picture (`deploy/web/engine/boot.js`). The
-  Explorer Error keeps its source, and its text starts with which memory ran out. A refusal that
+  Explorer Error's text starts with which memory ran out, and its source is that of the error that
+  told of it, if one did, even when a panic or a stall came after. A refusal that
   was survived names a later crash too, for as long as the page lives: nothing says when its effect
   ends. The first panic, or error that says memory ran out, that the frames did not outlive is what
   stopped them, and what comes after it does not change the cause. So the engine's refusal names a
-  stall or a trap, but not a panic, which tells its own cause. The
-  graphics card's names a flood of GPU errors or a lost device, but not a stall. A lost device with
+  stall or a trap, but not a panic that came first. A hidden tab draws no frames, so there an early
+  memory error can name a later, unrelated crash. The graphics card's refusal names a flood of GPU errors or a lost device, but not a stall. A lost device with
   no refusal before it stays an ordinary crash unless its own message says memory, since the browser
   does not reliably say why it was lost. A browser that refuses the engine its memory at start-up is not covered: the engine
   has not started, and the page shows its start-up error.
