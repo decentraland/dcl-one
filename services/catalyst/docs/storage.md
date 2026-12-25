@@ -459,67 +459,52 @@ without `IMPOSTER_BAKES_DIR`.
 `AB_CDN_CACHE_DIR` is still compared with `ASSET_BUNDLES_DIR`: the node refuses
 to start when one contains the other. `BVIMPOSTERS_STORE_ROOT` is not checked.
 
-`IMPOSTERS_DIR` keeps each archive at
-`realms/<name>/<level>/<x>,<y>.<crc>.zip`, where `<name>` is a realm's
-canonical name in the realm table. `BVIMPOSTERS_REALMS` sets the table as
-`name=spelling[,spelling…];name=…` and must be the same on every replica.
-A request reads only `realms/<name>/` and the directories named after that
-realm's configured spellings, so every spelling archives were published under
-before must be listed: a `realms/*` directory no entry reads is never served
-and its tiles are baked again. At startup the node logs one warning naming
-up to 20 such directories.
-Without any entry, the table still names the node's own main realm `main`:
-every address under `PUBLIC_URL` at which the node answers that realm's about
-document (`<PUBLIC_URL>`, `<PUBLIC_URL>/main`,
+`IMPOSTERS_DIR` keeps each archive at `v<version>/<level>/<x>,<y>.<key>.zip`,
+and the local store under the same names. The key derives from the scenes at
+the tile, so an archive belongs to no realm: every request is answered from
+the same key whatever realm its `?realm=` names, and the upstream, the bake
+and the seed write under the key alone. Archives of the earlier per-realm
+layout (`realms/`) are never read; at startup the node logs a warning while
+the directory exists, and the operator deletes it.
+The realm table only decides whose misses are baked. `BVIMPOSTERS_REALMS`
+sets it as `name=spelling[,spelling…];name=…` and must be the same on every
+replica. Without any entry, the table still names the node's own main realm
+`main`: every address under `PUBLIC_URL` at which the node answers that
+realm's about document (`<PUBLIC_URL>`, `<PUBLIC_URL>/main`,
 `<PUBLIC_URL>/realm-provider-ea/main`, `<PUBLIC_URL>/realm-provider-ea`),
 which includes the `<origin>/realm-provider-ea/main/about` the web client
-names Genesis by, and the upstream's realm. An entry that names one of the
+names Genesis by. An entry that names one of the
 node's addresses takes the others into its realm.
-A realm the table does not name, every world included
-(`<origin>/worlds-content-server/world/<name>/about` as its realm), is
-answered as a node without `IMPOSTERS_DIR` answers any realm: the archive is
-read through to the upstream by tile and crc, under the upstream's own realm
-key, and served with the same headers (`x-bvi-source: cdn`, the crc as
-`ETag`, immutable `Cache-Control`). Nothing of it is kept on the mount, in
-the ledger or in the bake queue: only a copy in a memory cache of its own
-(keyed by tile and crc, bounded by `BVIMPOSTERS_MEM_CACHE_BYTES`, apart from
-the upstream realm's, whose publication it never shadows), with one fetch
-per key at a time and an upstream miss remembered for a minute. The fetch
-takes one of 2 upstream slots of its own, never one of the 8 of the table's
-realms, and a request that waits 5 s for one answers 503; it keeps the
-upstream's 30 s deadline and body cap, a tile outside the bake bounds is
-never fetched, the crc's `ETag` answers 304 before any fetch, and no
-directory under `realms/` is read for it: no realm's archive stands in for
-another. Its spec is a 404, and so is every such request on a node without
-an upstream. Only a request whose realm
-resolves to the name of the upstream's realm publishes what the upstream
-serves, under `NODE_POSTURE=mirror` too.
-`BVIMPOSTERS_BAKE_REALM` names the realm whose misses are baked and is
-required to bake. `catalyst bvimposters seed --realm` takes a name or a
-spelling of the table, and `catalyst bvimposters quarantine` refuses to run
-with `IMPOSTERS_DIR`.
+A miss whose `?realm=` is a URL of a realm in the table queues a bake that
+loads that URL; a miss naming a realm only by its name, an address the
+table lacks, or none, is a 404 that queues nothing. With `PUBLIC_URL` set the renderer downloads the
+tiles the node already holds from `<PUBLIC_URL>/bvimposters` and bakes only
+the missing ones. `catalyst bvimposters seed <dir>` imports the archives an
+`impost --zip-output <dir>` run wrote, and `catalyst bvimposters quarantine`
+refuses to run with `IMPOSTERS_DIR`.
 
 With `IMPOSTERS_DIR`, the bake queue is the `ops.imposter_bakes` table, not
-files. Every replica with `BVIMPOSTERS_BAKE_REALM` queues a missed tile of
-that realm there, and the replica with `BVIMPOSTERS_BAKE_ENABLED` that holds
+files. Every replica queues there a tile missed by a request naming a URL of
+a realm in its table, as a row of the archive asked for with that URL (a later
+miss of the realm for another key of a queued tile replaces it, and none is
+queued while the realm's bake of a tile above it runs), and the replica with `BVIMPOSTERS_BAKE_ENABLED` that holds
 the `imposters-bake` lease bakes it, one tile at a time. A miss is therefore
-baked whichever replica saw it, provided that replica has the same
-`BVIMPOSTERS_BAKE_REALM` as the baker and some replica can hold the lease: a
+baked whichever replica saw it, provided some replica can hold the lease: a
 replica with `FLEET_JOBS_ENABLED=false` and no `FLEET_JOBS_STANDBY` never takes it, and logs a warning
 at startup when it is configured to bake. A lease lost or a shutdown while
 the renderer runs kills the renderer and gives the tile back; once the
 renderer has ended, the baker publishes what it wrote and records the bake
 before it stops. A tile with no published archive is baked before any
-rebake (a request for another crc of a tile already published), whatever
+rebake (a request for another key of a tile already published), whatever
 the request names: the replica reads which it is from the publications.
 `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) bounds the never-baked tiles of a
 realm queued or baking across the fleet, and the rebakes only while all
 open rows stay under it, so rebakes never keep a never-baked tile out; it
-must be the same on every replica. A miss of a tile that is queued, baking,
-resting or refused does not hold back the other tiles; only a full queue or
+must be the same on every replica. A miss of an archive that is queued, baking,
+resting or refused does not hold back the others; only a full queue or
 an unreachable database makes a replica stop asking that class, for 5
 seconds. The rows also hold
-each tile's failure count, its 10-minute cooldown after a bake and its
+each archive's failure count, its 10-minute cooldown after a bake and its
 refusal after `BVIMPOSTERS_BAKE_MAX_FAILURES` failures, which therefore
 survive a restart and a change of lease holder. `IMPOSTER_BAKES_DIR` then
 holds only the renderer's staging, and stays local to the baker.

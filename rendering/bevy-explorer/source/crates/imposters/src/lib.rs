@@ -21,6 +21,34 @@ use render::{DclImposterRenderPlugin, SceneImposter};
 pub struct DclImposterPlugin {
     pub zip_output: Option<PathBuf>,
     pub download: bool,
+    /// The tile (its parcel and level) a run is asked to bake: never downloaded, even when a store
+    /// has it by now, since the run ends once its archive is written.
+    pub asked: Option<(IVec2, usize)>,
+}
+
+impl DclImposterPlugin {
+    fn downloads(&self, parcel: IVec2, level: usize) -> bool {
+        // Keys outside a clipped bake cannot be derived from its scene list.
+        self.download
+            && self
+                .asked
+                .is_none_or(|(origin, top)| level < top && (parcel & !((1 << top) - 1)) == origin)
+    }
+}
+
+#[test]
+fn a_clipped_bake_only_downloads_descendants() {
+    let mut plugin = DclImposterPlugin {
+        asked: Some((IVec2::splat(-4), 2)),
+        download: true,
+        zip_output: None,
+    };
+    assert!(plugin.downloads(IVec2::splat(-2), 1));
+    assert!(!plugin.downloads(IVec2::splat(-4), 2));
+    assert!(!plugin.downloads(IVec2::splat(-8), 3));
+    assert!(!plugin.downloads(IVec2::ZERO, 1));
+    plugin.asked = None;
+    assert!(plugin.downloads(IVec2::splat(-8), 3));
 }
 
 impl Plugin for DclImposterPlugin {

@@ -20,10 +20,10 @@ use common::{
     lod::{self, DEFAULT_LOD_BIAS},
     structs::{PrimaryCamera, PLAYER_CAMERA_FOV},
 };
+use scene_material::imposter_light::LitImposter;
 
 use super::{
-    layout::TreeInstance, material::TreeImpostor, prototypes::PROTOTYPES, LandscapeTreeAssets,
-    Tree, SPAWN_BUDGET,
+    layout::TreeInstance, prototypes::PROTOTYPES, LandscapeTreeAssets, Tree, SPAWN_BUDGET,
 };
 use crate::{solids::prototype_solid, terrain::TerrainSurface};
 
@@ -263,7 +263,7 @@ impl Default for ImpostorsEnabled {
 #[derive(Resource, Default)]
 pub(crate) struct ImpostorDraw {
     pub boxes: [Handle<Mesh>; 8],
-    pub materials: [Vec<Handle<TreeImpostor>>; 8],
+    pub materials: [Vec<Handle<LitImposter>>; 8],
 }
 
 /// The range a model's meshes show over, on the model's root: `dress_trees` hands it to each
@@ -644,7 +644,7 @@ fn switch_lod(
                 .cloned()
                 .unwrap_or_default();
             // boimp's impostor shader has no shadow pass; the impostor receives the sun's
-            // shadows (`landscape_tree_impostor.wgsl`)
+            // shadows (`imposter_light.wgsl`)
             let impostor = commands.spawn((
                 ChildOf(entity),
                 Mesh3d(draw.boxes[instance.prototype].clone()),

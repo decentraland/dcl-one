@@ -15,7 +15,9 @@ use bevy::{
 };
 use common::{
     sets::SetupSets,
-    structs::{AppConfig, PreviewMode, SceneLoadDistance, TimeOfDay},
+    structs::{
+        AppConfig, PermissionType, PermissionValue, PreviewMode, SceneLoadDistance, TimeOfDay,
+    },
     util::UtilsPlugin,
 };
 use comms::{global_crdt::DiscardPlayerUpdates, CommsPlugin, DisableRealmComms};
@@ -26,6 +28,7 @@ use nft::asset_source::NftReaderPlugin;
 use restricted_actions::RestrictedActionsPlugin;
 use scene_material::SceneBoundPlugin;
 use scene_runner::SceneRunnerPlugin;
+use strum::IntoEnumIterator;
 use system_bridge::SystemBridgePlugin;
 use ui_core::{scrollable::ScrollTargetEvent, UiCorePlugin};
 use wallet::Wallet;
@@ -39,10 +42,11 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
 }
 
 /// Supply only the local scene state when an offline tool must never open a multiplayer session.
+/// Without a `content_server`, the realm's advertised one.
 pub fn offline_app_with_comms(
     config: AppConfig,
     realm: &str,
-    content_server: String,
+    content_server: impl Into<Option<String>>,
     comms: impl Plugin,
 ) -> App {
     let mut app = App::new();
@@ -91,7 +95,7 @@ pub fn offline_app_with_comms(
             .add_before::<bevy::asset::AssetPlugin>(IpfsIoPlugin {
                 preview: false,
                 starting_realm: Some(map_realm_name(realm)),
-                content_server_override: Some(content_server),
+                content_server_override: content_server.into(),
                 num_slots: config.max_concurrent_remotes,
             })
             .add_before::<IpfsIoPlugin>(NftReaderPlugin),
@@ -131,6 +135,7 @@ pub fn offline_app_with_comms(
         .add_plugins(DclImposterPlugin {
             zip_output: None,
             download: false,
+            asked: None,
         })
         .add_plugins(SystemBridgePlugin { bare: true });
 
@@ -149,4 +154,13 @@ pub fn offline_app_with_comms(
         .insert_resource(DiscardPlayerUpdates(true));
 
     app
+}
+
+/// Deny what would let a scene reach past its own content, or move the player and camera, in an
+/// app that takes pictures of deployed scenes: its output must depend on the content alone, and
+/// nobody is there to answer a prompt.
+pub fn deny_scene_requests(config: &mut AppConfig) {
+    for ty in PermissionType::iter() {
+        config.default_permissions.insert(ty, PermissionValue::Deny);
+    }
 }

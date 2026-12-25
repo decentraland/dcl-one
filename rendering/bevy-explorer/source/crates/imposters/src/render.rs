@@ -17,11 +17,13 @@ use bevy::{
 };
 use boimp::{bake::ImposterBakeMaterialPlugin, render::Imposter, ImposterLoaderSettings};
 use common::{
+    asset_cache::{clean_asset_cache, AssetCache},
     sets::SceneSets,
     structs::{AppConfig, CurrentRealm, PrimaryCamera, PrimaryUser},
     util::{TaskCompat, TaskExt, TryPushChildrenEx},
 };
 use ipfs::IpfsAssetServer;
+use scene_material::imposter_light::{add_lit_imposter_plugin, ImposterLight, LitImposter};
 
 use scene_runner::{
     initialize_scene::{
@@ -44,16 +46,23 @@ pub struct DclImposterRenderPlugin;
 
 impl Plugin for DclImposterRenderPlugin {
     fn build(&self, app: &mut App) {
+        add_lit_imposter_plugin(app);
         app.add_plugins((
             MaterialPlugin::<FloorImposter>::default(),
             ImposterBakeMaterialPlugin::<FloorImposter>::default(),
+            ImposterBakeMaterialPlugin::<LitImposter>::default(),
         ))
         .init_resource::<BakingIngredients>()
+        .init_resource::<AssetCache<AssetId<Imposter>, LitImposter>>()
         .insert_resource(ImposterTiling::Pending)
         .init_resource::<ImposterFocus>()
         .init_resource::<ImposterManagerData>()
         .init_asset_loader::<FloorImposterLoader>()
         .add_systems(Startup, setup)
+        .add_systems(
+            PostUpdate,
+            clean_asset_cache::<AssetId<Imposter>, LitImposter>,
+        )
         .add_systems(
             Update,
             (|mut manager: ImposterSpecManager| manager.start_tick()).in_set(SceneSets::Init),
@@ -70,6 +79,14 @@ impl Plugin for DclImposterRenderPlugin {
                 .in_set(SceneSets::RestrictedActions),
         );
     }
+}
+
+/// The imposter a mesh draws, held so it stays loaded while it is drawn: its lit material holds
+/// a copy of it, not the asset, which would otherwise be loaded again from disk each time the
+/// tile is asked for.
+#[derive(Component)]
+pub(crate) struct DrawnImposter {
+    pub(crate) _imposter: Handle<Imposter>,
 }
 
 #[derive(Resource)]
@@ -129,7 +146,7 @@ impl ImposterLoadTask {
         address: &str,
         parcel: IVec2,
         level: usize,
-        crc: u32,
+        crc: u128,
         download: bool,
     ) -> Self {
         let task = IoTaskPool::get().spawn_compat(load_imposter(
@@ -176,8 +193,14 @@ pub fn focus_imposters(
         true => player_pos,
         false => {
             let cam_fwd = cam_rot * Vec3::NEG_Z;
-            cam_pos - cam_fwd * cam_pos.y / cam_fwd.y
-            // debug!("player pos: {player_pos}, ground_intersect: {ground_intersect}");
+            // A horizontal camera has no ground intersection. Non-finite
+            // distances would prevent every pending texture from loading.
+            let intersection = cam_pos - cam_fwd * cam_pos.y / cam_fwd.y;
+            if intersection.is_finite() {
+                intersection
+            } else {
+                cam_pos
+            }
         }
     };
 
@@ -190,12 +213,40 @@ pub fn focus_imposters(
     debug!("focus: {focus:?}");
 }
 
+#[test]
+fn a_level_camera_far_from_the_player_keeps_a_finite_focus() {
+    let mut app = App::new();
+    app.init_resource::<ImposterFocus>()
+        .add_systems(Update, focus_imposters);
+    let camera = Vec3::new(264.0, 0.0, -264.0);
+    app.world_mut().spawn((
+        PrimaryCamera::default(),
+        GlobalTransform::from_translation(camera),
+    ));
+    app.world_mut()
+        .spawn((PrimaryUser::default(), GlobalTransform::IDENTITY));
+    app.update();
+    let focus = app.world().resource::<ImposterFocus>();
+    assert_eq!(focus.origin, camera.xz());
+    assert!(focus.min_distance.is_finite());
+}
+
 pub fn spawn_imposters(
     mut commands: Commands,
     config: Res<AppConfig>,
     focus: Res<ImposterFocus>,
     mut required: Local<HashMap<(IVec2, usize), bool>>,
-    mut last_run_state: Local<Option<(IVec2, f32, f32, IVec2, IVec2, HashSet<IVec2>)>>,
+    mut last_run_state: Local<
+        Option<(
+            IVec2,
+            f32,
+            f32,
+            IVec2,
+            IVec2,
+            HashSet<IVec2>,
+            Vec<(IVec2, usize)>,
+        )>,
+    >,
     current_imposters: Query<(Entity, &SceneImposter)>,
     current_realm: Res<CurrentRealm>,
     ingredients: Res<BakingIngredients>,
@@ -305,6 +356,9 @@ pub fn spawn_imposters(
         manager.pointers.min(),
         manager.pointers.max(),
         live_parcels,
+        // a baked scene leaves them empty for a frame: its tile must go then, and come back to
+        // find what was baked
+        ingredients.0.clone(),
     );
     if required.is_empty() && !config.is_changed() && last_run_state.as_ref() == Some(&run_state) {
         return;
@@ -481,10 +535,10 @@ impl AssetLoadRequest {
 
 #[derive(Resource, Default)]
 pub struct ImposterManagerData {
-    pub mips: HashMap<(IVec2, usize, u32), ImposterSpecResolveState>,
+    pub mips: HashMap<(IVec2, usize, u128), ImposterSpecResolveState>,
 
-    pub loading_mips: HashMap<(IVec2, usize, u32), ImposterSpecLoadState>,
-    pub prev_loading_mips: HashMap<(IVec2, usize, u32), ImposterSpecLoadState>,
+    pub loading_mips: HashMap<(IVec2, usize, u128), ImposterSpecLoadState>,
+    pub prev_loading_mips: HashMap<(IVec2, usize, u128), ImposterSpecLoadState>,
 
     pub requested_loading_handles: HashMap<SceneImposter, AssetLoadRequest>,
     pub loading_handles: HashMap<SceneImposter, (Option<UntypedHandle>, Option<UntypedHandle>)>,
@@ -496,6 +550,8 @@ pub struct ImposterManagerData {
 pub struct SpecStateReady {
     pub imposter_data: Option<(ImposterSpec, PathBuf)>,
     pub floor_data: Option<PathBuf>,
+    /// [`BakedScene::degraded`].
+    pub degraded: bool,
 }
 
 #[derive(PartialEq, Debug)]
@@ -549,7 +605,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
         self.data.prev_loading_mips.clear();
     }
 
-    pub(crate) fn clear_mip(&mut self, parcel: IVec2, level: usize, crc: u32) {
+    pub(crate) fn clear_mip(&mut self, parcel: IVec2, level: usize, crc: u128) {
         self.data.mips.remove(&(parcel, level, crc));
     }
 
@@ -557,15 +613,32 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
     /// `hash`. A scene bake writes a per-parcel mip-0 spec for its whole
     /// footprint, so the next `get_spec` for each of those parcels must
     /// re-read from disk rather than serving a pre-bake `Missing`.
-    pub(crate) fn clear_scene_mips(&mut self, hash: &str) {
-        let ImposterSpecManager { data, pointers, .. } = self;
-        data.mips.retain(|(parcel, level, _crc), _| {
-            *level != 0
-                || !matches!(
-                    pointers.get(parcel),
-                    Some(PointerResult::Exists { hash: h, .. }) if h == hash
-                )
-        });
+    pub(crate) fn clear_scene_mips<'a>(
+        &mut self,
+        hash: &str,
+        missing: impl IntoIterator<Item = (Entity, &'a SceneImposter)>,
+    ) {
+        let ImposterSpecManager {
+            data,
+            pointers,
+            commands,
+            ..
+        } = self;
+        let of_scene = |parcel: &IVec2| {
+            matches!(
+                pointers.get(parcel),
+                Some(PointerResult::Exists { hash: h, .. }) if h == hash
+            )
+        };
+        data.mips
+            .retain(|(parcel, level, _crc), _| *level != 0 || !of_scene(parcel));
+        // A sibling parcel may already have asked and found no spec. Wake
+        // its loader before the picker sees it as another missing scene.
+        for (entity, tile) in missing {
+            if tile.level == 0 && of_scene(&tile.parcel) {
+                commands.entity(entity).try_insert(tile.retry());
+            }
+        }
     }
 
     fn start_tick(&mut self) {
@@ -610,6 +683,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                     ImposterSpecState::Ready(SpecStateReady {
                         imposter_data,
                         floor_data,
+                        degraded: baked_scene.degraded,
                     })
                 }
             }
@@ -628,7 +702,19 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                 return ImposterSpecState::Ready(SpecStateReady {
                     imposter_data: None,
                     floor_data: None,
+                    degraded: false,
                 });
+            }
+
+            // An unpacked cache hit cannot satisfy a run asked to write a ZIP.
+            // Its ingredients still use the cache as usual.
+            if self.plugin.asked == Some((req.parcel, req.level))
+                && self.plugin.zip_output.as_deref().is_some_and(|root| {
+                    !crate::imposter_spec::zip_path(Some(root), req.parcel, req.level, Some(crc))
+                        .is_file()
+                })
+            {
+                return ImposterSpecState::Missing;
             }
 
             let key = (req.parcel, req.level, crc);
@@ -706,7 +792,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
         req: &SceneImposter,
         current_error: Option<LevelError>,
     ) -> ImposterState {
-        let parcel_count = (1 << req.level) * (1 << req.level);
+        let parcel_count = req.parcel_count();
 
         // subtract in float space: the ground-intersect focus origin can sit kilometres away or at
         // infinity (camera far from the player, looking at the horizon), and the i32 conversion
@@ -783,10 +869,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
 
         // not downloaded or not spawned, fallback to best available
         if req.as_ingredient {
-            // mirror the post-substitute fallback error so retries pass a non-zero
-            // current_error and the load actually fires in end_tick
-            let new_error = (6 - req.level) * (6 - req.level) * parcel_count;
-            return ImposterState::Pending(new_error);
+            return ImposterState::Pending(req.retry().0);
         }
 
         // check for previously despawned lower mip entities first
@@ -880,8 +963,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                 }
             }
         }
-        let new_error = (6 - req.level) * (6 - req.level) * parcel_count;
-        ImposterState::Pending(new_error)
+        ImposterState::Pending(req.retry().0)
     }
 
     fn end_tick(&mut self) {
@@ -983,6 +1065,17 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
             return;
         }
 
+        // quickly fail everything remote that is not to be downloaded
+        loading_mips.retain(|key, v| {
+            let fail = matches!(v, ImposterSpecLoadState::PendingRemote(_))
+                && !self.plugin.downloads(key.0, key.1);
+            if fail {
+                debug!("auto-failing remote for mip {key:?}");
+                mips.insert(*key, ImposterSpecResolveState::Missing);
+            }
+            !fail
+        });
+
         if self.plugin.download {
             // count current downloads
             let active = loading_mips
@@ -996,7 +1089,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                 .drain()
                 .partition(|kv| matches!(kv.1, ImposterSpecLoadState::PendingRemote(_)));
             *loading_mips = std::mem::take(&mut loading);
-            let mut pending_remotes: Vec<((IVec2, usize, u32), f32)> = pending
+            let mut pending_remotes: Vec<((IVec2, usize, u128), f32)> = pending
                 .into_iter()
                 .filter_map(|(k, v)| {
                     let ImposterSpecLoadState::PendingRemote(benefit) = v else {
@@ -1041,17 +1134,6 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
 
                 free -= 1;
             }
-        } else {
-            // quickly fail everything remote
-            loading_mips.retain(|key, v| {
-                if matches!(v, ImposterSpecLoadState::PendingRemote(_)) {
-                    debug!("auto-failing remote for mip {key:?}");
-                    mips.insert(*key, ImposterSpecResolveState::Missing);
-                    false
-                } else {
-                    true
-                }
-            });
         }
     }
 }
@@ -1059,8 +1141,68 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
 #[derive(Component)]
 pub struct RetryImposter(LevelError);
 
+impl SceneImposter {
+    fn parcel_count(&self) -> usize {
+        1 << (2 * self.level)
+    }
+
+    /// A tile without a substitute starts with the full error for its footprint.
+    pub fn retry(&self) -> RetryImposter {
+        RetryImposter((6 - self.level).pow(2) * self.parcel_count())
+    }
+}
+
 #[derive(Component)]
 pub struct SubstituteImposter(SceneImposter);
+
+/// Feed the sibling a finished floor-only spec and run the real loader.
+#[cfg(test)]
+pub(crate) fn assert_sibling_loads(app: &mut App) {
+    use bevy::ecs::system::RunSystemOnce;
+
+    app.init_asset::<Mesh>()
+        .init_asset::<Imposter>()
+        .init_asset::<LitImposter>()
+        .init_asset::<FloorImposter>()
+        .init_resource::<FrameCount>()
+        .init_resource::<AssetCache<AssetId<Imposter>, LitImposter>>();
+    let world = app.world_mut();
+    world.run_system_once(setup).unwrap();
+    let tile = *world
+        .query_filtered::<&SceneImposter, With<RetryImposter>>()
+        .iter(world)
+        .find(|tile| !tile.as_ingredient)
+        .expect("the sibling must ask again");
+    let key = world
+        .resource_mut::<ScenePointers>()
+        .crc(tile.parcel, 0)
+        .unwrap();
+    world.resource_mut::<ImposterManagerData>().mips.insert(
+        (tile.parcel, 0, key),
+        ImposterSpecResolveState::Ready(BakedScene {
+            crc: key,
+            ..default()
+        }),
+    );
+    world.run_system_once(load_imposters).unwrap();
+    let requests = &world
+        .resource::<ImposterManagerData>()
+        .requested_loading_handles;
+    assert!(
+        requests[&tile].benefit > 0.0,
+        "end_tick skips zero-priority textures"
+    );
+
+    // A second, keyed run with an empty output directory must bake this
+    // very same cached tile again to produce the requested archive.
+    let mut plugin = world.resource_mut::<DclImposterPlugin>();
+    plugin.asked = Some((tile.parcel, tile.level));
+    plugin.zip_output = Some(std::env::temp_dir().join("missing-imposter-output"));
+    let state = world
+        .run_system_once(move |mut manager: ImposterSpecManager| manager.get_spec(&tile, 1.0))
+        .unwrap();
+    assert_eq!(state, ImposterSpecState::Missing);
+}
 
 fn load_imposters(
     mut commands: Commands,
@@ -1078,6 +1220,11 @@ fn load_imposters(
     mut meshes: ResMut<Assets<Mesh>>,
     tick: Res<FrameCount>,
     _children: Query<&Children>,
+    (imposters, mut lit, mut lit_imposters): (
+        Res<Assets<Imposter>>,
+        ResMut<Assets<LitImposter>>,
+        ResMut<AssetCache<AssetId<Imposter>, LitImposter>>,
+    ),
 ) {
     for (entity, base_imposter, maybe_substitute, maybe_error) in pending_imposters.iter() {
         let state = manager.get_imposter(base_imposter, maybe_error.map(|e| e.0));
@@ -1155,9 +1302,15 @@ fn load_imposters(
                 let volume = maybe_imposter.and_then(|(imposter, spec)| {
                     let (transform, proxy) =
                         ImposterMesh::render_proxy(&spec, scene_imposter.level, base_imposter)?;
-                    Some((imposter, transform, proxy))
+                    let source = imposters.get(&imposter)?;
+                    let material = lit_imposters.get_or_add(imposter.id(), &mut lit, || {
+                        let mut material = ImposterLight::material(source.clone());
+                        material.extension.far_focus = 1;
+                        material
+                    });
+                    Some((imposter, material, transform, proxy))
                 });
-                if let Some((imposter, transform, proxy)) = volume {
+                if let Some((imposter, material, transform, proxy)) = volume {
                     let (mesh, aabb) = match proxy {
                         ImposterProxy::SharedCube => {
                             (imposter_meshes.cube.clone(), imposter_meshes.aabb)
@@ -1170,12 +1323,14 @@ fn load_imposters(
 
                     c.spawn((
                         Mesh3d(mesh),
-                        MeshMaterial3d(imposter),
+                        MeshMaterial3d(material),
+                        DrawnImposter {
+                            _imposter: imposter,
+                        },
                         transform,
                         // ShowAabbGizmo { color },
                         aabb,
                         NotShadowCaster,
-                        NotShadowReceiver,
                         layer.clone(),
                     ));
                 }

@@ -1,6 +1,6 @@
 //! A bounded, keyed file cache beside the ONE hash-addressed blob store,
 //! for objects addressed by someone else's key rather than by their own
-//! hash: the imposter zips (`{level}/{x},{y}.{crc}.zip`, `explore::imposters`)
+//! hash: the imposter zips (`v{version}/{level}/{x},{y}.{key}.zip`, `explore::imposters`)
 //! and the asset-bundle CDN objects (`v49/{cid}_mac`, `explore::api::ab_cdn`).
 //! Every object is a file under `<root>/store/<rel>`, landed by rename from
 //! `<root>/tmp`; a byte budget is kept by evicting the least recently

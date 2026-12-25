@@ -5,14 +5,14 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use bevy::{
-    asset::AsyncReadExt,
-    platform::{collections::HashMap, hash::FixedHasher},
-    prelude::*,
-};
+use bevy::{asset::AsyncReadExt, platform::collections::HashMap, prelude::*};
 use common::structs::IVec2Arg;
+pub use dcl_imposter_tiles::{
+    Archive, BAKE_VERSION, MAX_LEVEL, REALM_UNAVAILABLE_EXIT, STALE_KEY_EXIT,
+};
+use dcl_imposter_tiles::{Spec, SpecImposter};
 use ipfs::{ipfs_path::IpfsPath, IpfsIo};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,7 +20,7 @@ use async_fs as platform_fs;
 #[cfg(target_arch = "wasm32")]
 use web_fs as platform_fs;
 
-#[derive(Debug, Serialize, Deserialize, Component, Clone, Copy, PartialEq)]
+#[derive(Debug, Component, Clone, Copy, PartialEq)]
 pub struct ImposterSpec {
     pub scale: f32,
     pub region_min: Vec3,
@@ -30,46 +30,93 @@ pub struct ImposterSpec {
     /// chain as `max(children)`). Used to size the camera when this imposter
     /// is baked as an ingredient.
     /// Defaults to 0 for specs written before this field existed.
-    #[serde(default)]
     pub overhang: f32,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default, Clone)]
+/// What a tile's [`Spec`] says.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(try_from = "Spec", into = "Spec")]
 pub struct BakedScene {
-    #[serde(serialize_with = "imposter_serialize")]
-    #[serde(deserialize_with = "imposter_deserialize")]
+    /// The bake version that wrote it: the unpacked cache keeps one spec of a tile, so this tells
+    /// one of an earlier version, with the same key, from this build's. 0 before it was written.
+    pub(crate) version: u16,
     pub imposters: HashMap<IVec2, ImposterSpec>,
-    pub crc: u32,
+    /// The tile's key (`ScenePointers::crc`).
+    pub crc: u128,
+    /// A scene of the tile, or of one it was baked from, failed (it broke, never loaded or never
+    /// got ready, one of its models or textures failed to load, or a camera was made to bake
+    /// before all it sees could be drawn): what it had is baked.
+    pub degraded: bool,
 }
 
-fn imposter_serialize<S>(val: &HashMap<IVec2, ImposterSpec>, s: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    let string_map: HashMap<_, _, FixedHasher> = HashMap::from_iter(
-        val.iter()
-            .map(|(key, val)| (format!("{},{}", key.x, key.y), val)),
-    );
-    s.collect_map(string_map)
+impl From<BakedScene> for Spec {
+    fn from(scene: BakedScene) -> Self {
+        Self {
+            version: scene.version,
+            imposters: scene
+                .imposters
+                .into_iter()
+                .map(|(parcel, spec)| {
+                    let imposter = SpecImposter {
+                        scale: spec.scale,
+                        region_min: spec.region_min.to_array(),
+                        region_max: spec.region_max.to_array(),
+                        overhang: spec.overhang,
+                    };
+                    (format!("{},{}", parcel.x, parcel.y), imposter)
+                })
+                .collect(),
+            crc: scene.crc,
+            degraded: scene.degraded,
+        }
+    }
 }
 
-fn imposter_deserialize<'de, D>(d: D) -> Result<HashMap<IVec2, ImposterSpec>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let string_map = HashMap::<String, ImposterSpec>::deserialize(d)?;
-    string_map
-        .into_iter()
-        .map(|(key, value)| match IVec2Arg::from_str(&key) {
-            Ok(parcel) => Ok((parcel.0, value)),
-            Err(e) => Err(<D::Error as serde::de::Error>::custom(format!(
-                "parcel key {key:?}: {e}"
-            ))),
+impl TryFrom<Spec> for BakedScene {
+    type Error = String;
+
+    fn try_from(spec: Spec) -> Result<Self, String> {
+        let imposters = spec
+            .imposters
+            .into_iter()
+            .map(|(key, imposter)| {
+                let parcel =
+                    IVec2Arg::from_str(&key).map_err(|e| format!("parcel key {key:?}: {e}"))?;
+                let spec = ImposterSpec {
+                    scale: imposter.scale,
+                    region_min: imposter.region_min.into(),
+                    region_max: imposter.region_max.into(),
+                    overhang: imposter.overhang,
+                };
+                Ok((parcel.0, spec))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            version: spec.version,
+            imposters,
+            crc: spec.crc,
+            degraded: spec.degraded,
         })
-        .collect()
+    }
 }
 
-impl BakedScene {}
+impl Default for BakedScene {
+    fn default() -> Self {
+        Self {
+            version: BAKE_VERSION,
+            imposters: Default::default(),
+            crc: 0,
+            degraded: false,
+        }
+    }
+}
+
+impl BakedScene {
+    /// Whether this build draws it for `required_crc` (any key without one).
+    fn is_current(&self, required_crc: Option<u128>) -> bool {
+        self.version == BAKE_VERSION && required_crc.is_none_or(|crc| crc == self.crc)
+    }
+}
 
 fn file_root(cache_path: Option<&Path>, as_ipfs_path: bool, id: &str, level: usize) -> PathBuf {
     let mut path = cache_path.map(ToOwned::to_owned).unwrap_or_default();
@@ -118,15 +165,21 @@ pub(crate) fn floor_path(
     path
 }
 
-pub(crate) fn zip_path(
-    cache_path: Option<&Path>,
-    id: &str,
-    parcel: IVec2,
-    level: usize,
-    crc: Option<u32>,
-) -> PathBuf {
-    let mut path = file_root(cache_path, false, id, level);
-    path.push(format!("{},{}.{}.zip", parcel.x, parcel.y, crc.unwrap()));
+/// Where a store keeps a tile's archive. The key names the tile's scenes, so every realm with
+/// those scenes there shares it; the unpacked cache has no key in its names and stays per realm.
+pub fn zip_path(root: Option<&Path>, parcel: IVec2, level: usize, crc: Option<u128>) -> PathBuf {
+    let mut path = root.map(ToOwned::to_owned).unwrap_or_default();
+    path.push("imposters");
+    path.push(
+        Archive {
+            version: BAKE_VERSION,
+            level: level as u8,
+            x: parcel.x,
+            y: parcel.y,
+            key: crc.unwrap(),
+        }
+        .path(),
+    );
     path
 }
 
@@ -152,7 +205,7 @@ pub async fn load_imposter(
     id: String,
     parcel: IVec2,
     level: usize,
-    required_crc: Option<u32>,
+    required_crc: Option<u128>,
     download: bool,
 ) -> Option<BakedScene> {
     if required_crc.is_some_and(|crc| crc == 0) {
@@ -183,20 +236,26 @@ const DEFAULT_IMPOSTER_URL_BASE: &str = "https://bevy-imposters.dclregenesislabs
 static IMPOSTER_URL_BASE: OnceLock<String> = OnceLock::new();
 
 /// Base url of the imposter store to fetch tiles from (`--imposter-source`). The store layout
-/// beneath it (`/imposters/realms/{realm}/{level}/{x},{y}.{crc}.zip`) is fixed, so a custom
+/// beneath it (`/imposters/{version}/{level}/{x},{y}.{key in hex}.zip`) is fixed, so a custom
 /// store serves every realm exactly like the default one does. Startup only.
 pub fn set_source(url: &str) {
     let _ = IMPOSTER_URL_BASE.set(url.trim_end_matches('/').to_owned());
 }
 
-fn remote_zip_url(base: &str, id: &str, parcel: IVec2, level: usize, crc: Option<u32>) -> String {
-    let zip_file = zip_path(None, id, parcel, level, crc)
+/// A tile's archive url. The archive is the same for every realm with those scenes; the realm
+/// rides along so that a store which bakes what it misses knows where the scenes are.
+fn remote_zip_url(
+    base: &str,
+    realm: &str,
+    parcel: IVec2,
+    level: usize,
+    crc: Option<u128>,
+) -> String {
+    let zip_file = zip_path(None, parcel, level, crc)
         .to_string_lossy()
         .into_owned()
-        .replace("\\", "/")
-        // double url encode
-        .replace("%", "%25");
-    format!("{base}/{zip_file}")
+        .replace("\\", "/");
+    format!("{base}/{zip_file}?realm={}", urlencoding::encode(realm))
 }
 
 pub async fn load_imposter_remote(
@@ -204,7 +263,7 @@ pub async fn load_imposter_remote(
     id: &str,
     parcel: IVec2,
     level: usize,
-    crc: Option<u32>,
+    crc: Option<u128>,
 ) -> Result<(), anyhow::Error> {
     let client = ipfs.client();
     let base = IMPOSTER_URL_BASE
@@ -287,7 +346,7 @@ pub async fn load_imposter_local(
     id: &str,
     parcel: IVec2,
     level: usize,
-    required_crc: Option<u32>,
+    required_crc: Option<u128>,
 ) -> Option<BakedScene> {
     let path = spec_path(ipfs.cache_path(), id, parcel, level);
     if let Ok(mut file) = platform_fs::File::open(&path).await {
@@ -295,13 +354,12 @@ pub async fn load_imposter_local(
         if file.read_to_end(&mut buf).await.is_ok() {
             match serde_json::from_slice::<BakedScene>(&buf) {
                 Ok(baked_scene) => {
-                    if required_crc.is_none_or(|crc| crc == baked_scene.crc) {
+                    if baked_scene.is_current(required_crc) {
                         return Some(baked_scene);
                     } else {
                         debug!(
-                            "mismatched hash for {path:?} (expected {}, found {})",
-                            required_crc.unwrap(),
-                            baked_scene.crc
+                            "outdated {path:?} (expected v{BAKE_VERSION} of {required_crc:032x?}, found v{} of {:032x})",
+                            baked_scene.version, baked_scene.crc
                         );
                     }
                 }
@@ -322,26 +380,66 @@ mod tests {
         assert_eq!(
             remote_zip_url(
                 DEFAULT_IMPOSTER_URL_BASE,
-                "https://realm-provider.decentraland.org/main",
+                "https://realm-provider.decentraland.org/main/about",
                 IVec2::new(-29, 55),
                 3,
-                Some(12345)
+                Some(0x1234_5678_9abc_def0_0fed_cba9_8765_4321)
             ),
-            "https://bevy-imposters.dclregenesislabs.xyz/imposters/realms/https%253A%252F%252Frealm-provider.decentraland.org%252Fmain/3/-29,55.12345.zip"
+            "https://bevy-imposters.dclregenesislabs.xyz/imposters/v1/3/-29,55.\
+             123456789abcdef00fedcba987654321.zip\
+             ?realm=https%3A%2F%2Frealm-provider.decentraland.org%2Fmain%2Fabout"
         );
     }
 
     #[test]
-    fn custom_base_keeps_the_realm_keyed_path() {
+    fn a_spec_keeps_a_whole_128_bit_key_and_its_degraded_mark() {
+        for degraded in [false, true] {
+            let spec = BakedScene {
+                crc: u128::MAX,
+                degraded,
+                ..default()
+            };
+            let json = serde_json::to_string(&spec).unwrap();
+            let read = serde_json::from_str::<BakedScene>(&json).unwrap();
+            assert_eq!((read.crc, read.degraded), (u128::MAX, degraded));
+        }
+    }
+
+    #[test]
+    fn a_cached_spec_of_an_older_key_still_reads() {
+        // and then mismatches the key asked for, so the tile is fetched or baked again
+        let spec = serde_json::from_str::<BakedScene>(r#"{"imposters":{},"crc":4294967295}"#);
+        let spec = spec.unwrap();
+        assert_eq!(spec.crc, u128::from(u32::MAX));
+        assert!(!spec.is_current(Some(spec.crc)), "nor is it this version's");
+    }
+
+    #[test]
+    fn a_cached_spec_is_drawn_only_in_this_builds_version_and_for_its_key() {
+        let written = serde_json::to_string(&BakedScene {
+            crc: 7,
+            ..default()
+        })
+        .unwrap();
+        let mut spec = serde_json::from_str::<BakedScene>(&written).unwrap();
+        assert!(spec.is_current(Some(7)) && spec.is_current(None));
+        assert!(!spec.is_current(Some(8)));
+        spec.version = BAKE_VERSION + 1;
+        assert!(!spec.is_current(Some(7)) && !spec.is_current(None));
+    }
+
+    #[test]
+    fn custom_base_keeps_the_store_layout() {
         assert_eq!(
             remote_zip_url(
                 "https://imposters.example.test",
-                "https://my-realm.example.test",
+                "https://worlds.example.test/world/a.dcl.eth/about",
                 IVec2::new(1, -2),
                 0,
                 Some(7)
             ),
-            "https://imposters.example.test/imposters/realms/https%253A%252F%252Fmy-realm.example.test/0/1,-2.7.zip"
+            "https://imposters.example.test/imposters/v1/0/1,-2.00000000000000000000000000000007.zip\
+             ?realm=https%3A%2F%2Fworlds.example.test%2Fworld%2Fa.dcl.eth%2Fabout"
         );
     }
 }

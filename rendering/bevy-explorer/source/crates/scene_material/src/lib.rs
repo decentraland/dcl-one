@@ -24,6 +24,7 @@ use common::{
 use highlight::HighlightPlugin;
 
 pub mod highlight;
+pub mod imposter_light;
 pub mod lod;
 
 pub type SceneMaterial = ExtendedMaterial<SceneBound>;
@@ -215,6 +216,9 @@ pub struct SceneBound {
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
+    /// The glTF file for the base failed to load or a failed texture was removed.
+    /// A later file repair does not rebuild the material. Only the baker reads this flag.
+    pub missing_source: bool,
 }
 
 impl SceneBound {
@@ -229,6 +233,7 @@ impl SceneBound {
             #[cfg(not(feature = "webgl2"))]
             lod_noise: LOD_NOISE,
             inverted_scale: false,
+            missing_source: false,
         }
     }
 

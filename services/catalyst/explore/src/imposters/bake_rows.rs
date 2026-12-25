@@ -1,20 +1,31 @@
 //! The bake queue of the imposter publications (`IMPOSTERS_DIR`), kept as
 //! rows of `ops.imposter_bakes` ([`PgBakeRows`]) so every replica's misses
-//! reach the one baker: a row per tile of the bake realm
-//! (`BVIMPOSTERS_BAKE_REALM`), `queued`, `baking` or `resting`.
+//! reach the one baker: a row per archive (`version`, `level`, `x`, `y`,
+//! `key`), `queued`, `baking` or `resting`. Its `realm` is the address the
+//! missing request named (a URL of a realm in the table), which the bake loads
+//! and whose scenes the caller checked to give the tile that key (`scenes`).
+//! Realms with other scenes at one tile so ask for rows of their own, and
+//! realms with the same scenes share one, which a miss of another realm takes
+//! over once a bake has given it back because its realm was not ready. A realm waits for one
+//! key of a tile: a miss of another replaces the row it has queued, in its place. Only rows of
+//! the version this build's renderer writes (`BAKE_VERSION`) are claimed, and
+//! those of one version hold back no other: while a new version rolls out,
+//! each build bakes its own.
 //!
-//! Any replica queues a missed tile ([`RowBakes::enqueue`]): detached from
-//! the request, which never waits on the enqueue. A row is of one of two
-//! classes, decided by the asking replica from the publications and stored
-//! in `rebake`: a tile with no published archive, or a rebake of a tile that
-//! has one under another crc. Tiles never baked come first: a rebake is
+//! Any replica queues a missed archive ([`RowBakes::enqueue`]): detached
+//! from the request, which never waits on the enqueue. Nothing is queued
+//! while a `baking` row of the realm has a tile above it: that bake makes it,
+//! and the renderer's own downloads of the tiles below it miss. A row is of
+//! one of two classes, decided by the asking replica from the publications
+//! and stored in `rebake`: a tile with no published archive in its version,
+//! or a rebake of a tile that has one under another key. Tiles never baked come first: a rebake is
 //! queued only while fewer than `BVIMPOSTERS_BAKE_QUEUE_DEPTH` rows of the
-//! realm are `queued` or `baking`, a never-baked tile while fewer than that
-//! many never-baked rows are, so queued rebakes never keep one out (at most
-//! twice the depth is open across the fleet), and each class has its own
+//! realm in its version are `queued` or `baking`, a never-baked tile while
+//! fewer than that many never-baked rows are, so queued rebakes never keep one
+//! out (at most twice the depth is open for a realm and version), and each class has its own
 //! pause, asked tiles and enqueue slots on a replica. The process holding
-//! the `imposters-bake` lease claims the never-baked rows of its realm
-//! before its rebakes, oldest first within each ([`BakeRows::claim`], `FOR
+//! the `imposters-bake` lease claims the never-baked rows of every realm
+//! before the rebakes, oldest first within each ([`BakeRows::claim`], `FOR
 //! UPDATE SKIP LOCKED`), which draws the row's `claims` from a sequence and moves
 //! `not_before` to the claim's expiry (the bake timeout plus a grace); every
 //! later write of that bake names the `claims` it drew, so a late one writes
@@ -26,9 +37,14 @@
 //! A finished bake leaves the row `resting` until `not_before`: the bake
 //! cooldown, or the refusal time once `failures` reaches
 //! `BVIMPOSTERS_BAKE_MAX_FAILURES`. A miss queues a resting row again only
-//! past that time, with its failures kept; a kept bake resets them. A bake
+//! past that time, with its failures kept; a kept bake resets them. Another
+//! key of the tile is another row, which neither holds back. A bake
 //! that kept nothing because its archives could not be published, or
-//! conflict with healthy ones, rests without counting. A realm that is not
+//! conflict with healthy ones, rests without counting. A renderer that fails
+//! or outlives the timeout has the archives it finished published;
+//! it counts as a failure unless it timed out having placed
+//! an archive that was not there. So has one that ends without the archive it
+//! was asked for, which counts unless the publications refused zips of it. A realm that is not
 //! ready gives the tile back uncounted, and so does a lost lease or a
 //! shutdown while the renderer runs; once the harvest has started it is
 //! awaited and its own outcome written.
@@ -40,20 +56,24 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tokio_util::sync::CancellationToken;
 
-use crate::imposters::bake::{self, BakeConfig, BakeConflict, BakeTarget, PublishUnavailable};
-use crate::imposters::key::TileKey;
+use dcl_imposter_tiles::BAKE_VERSION;
+
+use crate::imposters::bake::{
+    self, BakeConfig, BakeConflict, BakeTarget, PublishUnavailable, StaleKey, Unfinished,
+};
+use crate::imposters::key::{ImposterKey, TileKey};
 use crate::jobs::{Fence, Jobs, file_maintenance::FileMaintenance};
 
-/// One replica asks for the same tile at most this often.
-const SAME_TILE_PAUSE: Duration = Duration::from_secs(30);
+/// One replica asks for the same archive at most this often.
+const SAME_ARCHIVE_PAUSE: Duration = Duration::from_secs(30);
 /// A replica asks for nothing this long after an enqueue that found the
 /// queue full or failed.
 const IDLE_PAUSE: Duration = Duration::from_secs(5);
 /// Enqueue statements one replica runs at once for each class of row.
 const ENQUEUES_IN_FLIGHT: usize = 2;
 const ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Class reads (one ledger probe per realm directory) one replica runs at
-/// once; a miss past them asks nothing, and its next miss asks again.
+/// Class reads (one ledger probe each) one replica runs at once; a miss past
+/// them asks nothing, and its next miss asks again.
 const CLASS_READS_IN_FLIGHT: usize = 8;
 /// How long a class read may take before the miss asks nothing.
 const CLASS_READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -61,8 +81,8 @@ const CLASS_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// nothing removes an archive, so the answer holds.
 const MAX_KNOWN_PUBLISHED: usize = 100_000;
 const MAX_ASKED: usize = 10_000;
-/// How long a tile waits for a realm whose `/about` is not a 200.
-const REALM_RETRY: Duration = Duration::from_secs(60);
+/// How long to wait for an unavailable realm or a stale view of its scenes.
+pub(super) const REALM_RETRY: Duration = Duration::from_secs(60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 const SWEEP_BATCH: i64 = 256;
 const SWEEP_MAX_BATCHES: usize = 16;
@@ -90,9 +110,10 @@ pub enum Enqueued {
     Queued,
     /// The realm's depth is taken.
     Full,
-    /// The tile is already queued or baking.
+    /// The archive is already queued or baking, or a bake of the realm of a
+    /// tile above it runs.
     Present,
-    /// The tile rests for this long yet.
+    /// The archive rests for this long yet.
     Resting(Duration),
     /// Another replica held the realm's enqueue lock.
     Busy,
@@ -125,19 +146,23 @@ impl Swept {
     }
 }
 
-/// A claimed tile: `claims` fences every later write of this bake.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A claimed archive: `claims` fences every later write of this bake.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
-    pub tile: TileKey,
+    /// The realm the row was queued for: the address of the realm a missing
+    /// request named, which the renderer loads.
+    pub realm: String,
+    pub archive: ImposterKey,
     pub claims: i64,
     /// The failures the row held when claimed.
     pub failures: u32,
 }
 
-/// A tile refused until `until` (Unix seconds) after `failures` failed bakes.
+/// An archive refused until `until` (Unix seconds) after `failures` failed
+/// bakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refused {
-    pub tile: TileKey,
+    pub archive: ImposterKey,
     pub until: u64,
     pub failures: u32,
 }
@@ -156,9 +181,9 @@ pub struct Snapshot {
 /// The waits and bounds of the queue; tests shorten them.
 #[derive(Clone, Debug)]
 pub struct Policy {
-    /// How long a baked tile rests, whatever crc a later miss asks for.
+    /// How long a baked archive rests.
     pub cooldown: Duration,
-    /// Failed bakes in a row before a tile is refused for `refusal`.
+    /// Failed bakes in a row before an archive is refused for `refusal`.
     pub max_failures: u32,
     pub refusal: Duration,
     /// How long a claim lasts: the bake timeout plus a grace.
@@ -180,7 +205,7 @@ impl Policy {
         }
     }
 
-    /// The failures and rest of a row whose bake failed as its tile's own.
+    /// The failures and rest of a row whose bake failed as its archive's own.
     fn failed(&self, claim: &Claim) -> (u32, Duration) {
         let failures = claim.failures.saturating_add(1);
         let rest = if failures >= self.max_failures {
@@ -195,29 +220,32 @@ impl Policy {
 /// The stored queue. Every time is the database's own clock.
 #[async_trait::async_trait]
 pub trait BakeRows: Send + Sync + std::fmt::Debug {
-    /// Queues `tile` of `realm` unless its row is queued, baking or resting
-    /// before its time, or its class is full: for a `rebake`, `depth` rows
-    /// of `realm` already queued or baking; for a tile never baked, `depth`
-    /// such rows that are no rebakes. The tile's own row is looked at first.
+    /// Queues `archive` for a bake that loads `realm`, unless its row is
+    /// queued, baking or resting before its time, a `baking` row of `realm`
+    /// has a tile above it, or its class is full: for a `rebake`, `depth` rows of
+    /// `realm` already queued or baking; for a tile never baked, `depth` such
+    /// rows that are no rebakes. The archive's own row is looked at first. A
+    /// row `realm` has queued for another key of the tile is replaced, and
+    /// `archive` takes its place. Rows of other versions count for nothing.
     async fn enqueue(
         &self,
         realm: &str,
-        tile: TileKey,
+        archive: ImposterKey,
         rebake: bool,
         depth: usize,
     ) -> Result<Enqueued>;
     /// Rests every expired `baking` row of any realm, counting a failed
     /// bake; answers how many.
     async fn reclaim(&self, policy: &Policy) -> Result<u64>;
-    /// Claims a due `queued` row of `realm` for `lease`, under a `claims`
+    /// Claims a due `queued` row of any realm, of [`BAKE_VERSION`], for
+    /// `lease`, under a `claims`
     /// no claim had before: the oldest never-baked tile, and the oldest
     /// rebake only when none is due.
-    async fn claim(&self, realm: &str, lease: Duration) -> Result<Option<Claim>>;
+    async fn claim(&self, lease: Duration) -> Result<Option<Claim>>;
     /// Rests the claimed row for `rest` with `failures`; `false` when the
     /// claim is no longer the row's.
     async fn rest(
         &self,
-        realm: &str,
         claim: &Claim,
         failures: u32,
         rest: Duration,
@@ -226,17 +254,17 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// Gives the claimed row back to the queue, claimable after `after`,
     /// its failures and its place kept; `false` when the claim is no longer
     /// the row's.
-    async fn release(&self, realm: &str, claim: &Claim, after: Duration) -> Result<bool>;
+    async fn release(&self, claim: &Claim, after: Duration) -> Result<bool>;
     /// Deletes rested rows without failures, failed rows
     /// [`FAILURE_RETENTION`] past their time, queued rows without failures
     /// older than [`QUEUED_RETENTION`] and queued rows with failures older
     /// than [`FAILURE_RETENTION`], then queues again, as new, the `baking` rows
     /// [`BAKING_RETENTION`] past their expiry. The SQL implementation checks
     /// the supplied generation before each batch commits. Concurrent passes
-    /// skip locked tiles and revisit them on a later pass.
+    /// skip locked rows and revisit them on a later pass.
     async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept>;
-    /// The open rows of `realm` and its tiles refused at `max_failures`.
-    async fn snapshot(&self, realm: &str, max_failures: u32) -> Result<Snapshot>;
+    /// The open rows of every realm and the archives refused at `max_failures`.
+    async fn snapshot(&self, max_failures: u32) -> Result<Snapshot>;
 }
 
 /// The production queue: `ops.imposter_bakes`.
@@ -264,6 +292,27 @@ fn stored_tile(level: i16, x: i32, y: i32) -> Result<TileKey> {
         .ok()
         .and_then(|level| TileKey::new(level, x, y))
         .with_context(|| format!("ops.imposter_bakes holds no tile at {level}/{x},{y}"))
+}
+
+fn stored_archive(version: i16, tile: TileKey, key: &str) -> Result<ImposterKey> {
+    u16::try_from(version)
+        .ok()
+        .zip(dcl_imposter_tiles::parse_key(key))
+        .and_then(|(version, key)| ImposterKey::new(version, tile.level, tile.x, tile.y, key))
+        .with_context(|| {
+            format!(
+                "ops.imposter_bakes asks for no archive at v{version}/{} {key:?}",
+                tile.label()
+            )
+        })
+}
+
+fn stored_version(version: u16) -> i16 {
+    i16::try_from(version).unwrap_or(i16::MAX)
+}
+
+fn version_of(archive: &ImposterKey) -> i16 {
+    stored_version(archive.version)
 }
 
 /// `error` as a row stores it: at most [`MAX_ERROR_CHARS`], each control
@@ -305,39 +354,84 @@ impl PgBakeRows {
     async fn enqueue_locked(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         realm: &str,
-        tile: TileKey,
+        archive: ImposterKey,
         rebake: bool,
         depth: usize,
     ) -> Result<Enqueued> {
-        let held: Option<(String, f64)> = sqlx::query_as(
+        let tile = archive.tile;
+        let held: Option<(String, f64, bool, bool)> = sqlx::query_as(
             "SELECT status, \
-                    extract(epoch FROM not_before - timezone('UTC', now()))::float8 \
+                    extract(epoch FROM not_before - timezone('UTC', now()))::float8, \
+                    realm = $6, not_before > updated_at \
                FROM ops.imposter_bakes \
-              WHERE realm = $1 AND level = $2 AND x = $3 AND y = $4",
+              WHERE version = $1 AND level = $2 AND x = $3 AND y = $4 AND key = $5",
         )
-        .bind(realm)
+        .bind(version_of(&archive))
         .bind(level_of(&tile))
         .bind(tile.x)
         .bind(tile.y)
+        .bind(archive.hex())
+        .bind(realm)
         .fetch_optional(&mut **tx)
         .await
-        .with_context(|| format!("reading the bake row of {}", tile.label()))?;
+        .with_context(|| format!("reading the bake row of {}", archive.rel()))?;
         match held {
-            Some((status, _)) if status != "resting" => return Ok(Enqueued::Present),
-            Some((_, rest)) if rest > 0.0 => {
+            // Due later than its last write: given back by a bake whose realm
+            // was not ready. This one may be.
+            Some((status, _, false, true)) if status == "queued" => {}
+            Some((status, ..)) if status != "resting" => return Ok(Enqueued::Present),
+            Some((_, rest, ..)) if rest > 0.0 => {
                 let rest = Duration::try_from_secs_f64(rest).unwrap_or(Duration::MAX);
                 return Ok(Enqueued::Resting(rest));
             }
             _ => {}
         }
+        // The realm's scenes changed since it asked for another key of the
+        // tile: that bake would end as stale.
+        let replaced: Option<chrono::NaiveDateTime> = sqlx::query_scalar(
+            "WITH replaced AS (\
+               DELETE FROM ops.imposter_bakes \
+                WHERE status = 'queued' AND realm = $1 AND level = $2 AND x = $3 AND y = $4 \
+                  AND version = $5 \
+               RETURNING queued_at) \
+             SELECT min(queued_at) FROM replaced",
+        )
+        .bind(realm)
+        .bind(level_of(&tile))
+        .bind(tile.x)
+        .bind(tile.y)
+        .bind(version_of(&archive))
+        .fetch_one(&mut **tx)
+        .await
+        .with_context(|| format!("asking for {} instead", archive.rel()))?;
+        // A bake of a tile above makes this one too.
+        let covered: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM ops.imposter_bakes \
+              WHERE status = 'baking' AND realm = $1 AND level > $2 \
+                AND $3::bigint >= x AND $3::bigint < x::bigint + (1::bigint << level) \
+                AND $4::bigint >= y AND $4::bigint < y::bigint + (1::bigint << level) \
+                AND version = $5)",
+        )
+        .bind(realm)
+        .bind(level_of(&tile))
+        .bind(tile.x)
+        .bind(tile.y)
+        .bind(version_of(&archive))
+        .fetch_one(&mut **tx)
+        .await
+        .context("looking for a bake that covers the tile")?;
+        if covered {
+            return Ok(Enqueued::Present);
+        }
         // A rebake counts every open row; a tile never baked, no rebake.
         let open: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM ops.imposter_bakes \
               WHERE status IN ('queued', 'baking') AND realm = $1 \
-                AND ($2 OR NOT rebake)",
+                AND ($2 OR NOT rebake) AND version = $3",
         )
         .bind(realm)
         .bind(rebake)
+        .bind(version_of(&archive))
         .fetch_one(&mut **tx)
         .await
         .context("counting the open bakes")?;
@@ -346,23 +440,29 @@ impl PgBakeRows {
         }
         // A claim or an outcome takes no lock: the row is written only as read.
         let queued = sqlx::query(
-            "INSERT INTO ops.imposter_bakes (realm, level, x, y, rebake) \
-             VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (realm, level, x, y) DO UPDATE \
-               SET status = 'queued', rebake = EXCLUDED.rebake, \
-                   queued_at = timezone('UTC', now()), \
+            "INSERT INTO ops.imposter_bakes (version, level, x, y, key, realm, rebake, queued_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, coalesce($8, timezone('UTC', now()))) \
+             ON CONFLICT (version, level, x, y, key) DO UPDATE \
+               SET status = 'queued', realm = EXCLUDED.realm, rebake = EXCLUDED.rebake, \
+                   queued_at = EXCLUDED.queued_at, \
                    not_before = timezone('UTC', now()), updated_at = timezone('UTC', now()) \
-               WHERE imposter_bakes.status = 'resting' \
-                 AND imposter_bakes.not_before <= timezone('UTC', now())",
+               WHERE (imposter_bakes.status = 'resting' \
+                      AND imposter_bakes.not_before <= timezone('UTC', now())) \
+                  OR (imposter_bakes.status = 'queued' \
+                      AND imposter_bakes.realm <> EXCLUDED.realm \
+                      AND imposter_bakes.not_before > imposter_bakes.updated_at)",
         )
-        .bind(realm)
+        .bind(version_of(&archive))
         .bind(level_of(&tile))
         .bind(tile.x)
         .bind(tile.y)
+        .bind(archive.hex())
+        .bind(realm)
         .bind(rebake)
+        .bind(replaced)
         .execute(&mut **tx)
         .await
-        .with_context(|| format!("queueing the bake of {}", tile.label()))?
+        .with_context(|| format!("queueing the bake of {}", archive.rel()))?
         .rows_affected();
         Ok(if queued > 0 {
             Enqueued::Queued
@@ -377,7 +477,7 @@ impl BakeRows for PgBakeRows {
     async fn enqueue(
         &self,
         realm: &str,
-        tile: TileKey,
+        archive: ImposterKey,
         rebake: bool,
         depth: usize,
     ) -> Result<Enqueued> {
@@ -399,10 +499,11 @@ impl BakeRows for PgBakeRows {
         if !alone {
             return Ok(Enqueued::Busy);
         }
-        let asked = Self::enqueue_locked(&mut tx, realm, tile, rebake, depth).await;
+        let asked = Self::enqueue_locked(&mut tx, realm, archive, rebake, depth).await;
         // The lock ends here, not at a rollback run after the answer, or the
-        // next ask is told `Busy` by an enqueue already answered.
-        if matches!(asked, Ok(Enqueued::Queued)) {
+        // next ask is told `Busy` by an enqueue already answered. One that
+        // answers `Present` may have dropped the realm's older ask.
+        if matches!(asked, Ok(Enqueued::Queued | Enqueued::Present)) {
             tx.commit().await.context("committing the bake enqueue")?;
         } else if let Err(error) = tx.rollback().await {
             tracing::debug!(%error, "ending a bake enqueue that queued nothing");
@@ -430,31 +531,33 @@ impl BakeRows for PgBakeRows {
         Ok(reclaimed)
     }
 
-    async fn claim(&self, realm: &str, lease: Duration) -> Result<Option<Claim>> {
-        let claimed: Option<(i16, i32, i32, i64, i32)> = sqlx::query_as(
+    async fn claim(&self, lease: Duration) -> Result<Option<Claim>> {
+        let claimed: Option<(String, i16, i32, i32, i64, i32, i16, String)> = sqlx::query_as(
             "UPDATE ops.imposter_bakes b \
                 SET status = 'baking', \
                     claims = nextval('ops.imposter_bake_claims'), \
-                    not_before = timezone('UTC', now()) + make_interval(secs => $2), \
+                    not_before = timezone('UTC', now()) + make_interval(secs => $1), \
                     updated_at = timezone('UTC', now()) \
-               FROM (SELECT realm, level, x, y FROM ops.imposter_bakes \
-                      WHERE status = 'queued' AND realm = $1 \
+               FROM (SELECT version, level, x, y, key FROM ops.imposter_bakes \
+                      WHERE status = 'queued' AND version = $2 \
                         AND not_before <= timezone('UTC', now()) \
                       ORDER BY rebake, queued_at, level, x, y \
                       LIMIT 1 FOR UPDATE SKIP LOCKED) next \
-              WHERE b.realm = next.realm AND b.level = next.level \
-                AND b.x = next.x AND b.y = next.y \
-             RETURNING b.level, b.x, b.y, b.claims, b.failures",
+              WHERE b.version = next.version AND b.level = next.level \
+                AND b.x = next.x AND b.y = next.y AND b.key = next.key \
+             RETURNING b.realm, b.level, b.x, b.y, b.claims, b.failures, b.version, b.key",
         )
-        .bind(realm)
         .bind(lease.as_secs_f64())
+        .bind(stored_version(BAKE_VERSION))
         .fetch_optional(&self.pool)
         .await
         .context("claiming a bake")?;
         claimed
-            .map(|(level, x, y, claims, failures)| {
+            .map(|(realm, level, x, y, claims, failures, version, key)| {
+                let tile = stored_tile(level, x, y)?;
                 Ok(Claim {
-                    tile: stored_tile(level, x, y)?,
+                    realm,
+                    archive: stored_archive(version, tile, &key)?,
                     claims,
                     failures: u32::try_from(failures).unwrap_or(0),
                 })
@@ -464,7 +567,6 @@ impl BakeRows for PgBakeRows {
 
     async fn rest(
         &self,
-        realm: &str,
         claim: &Claim,
         failures: u32,
         rest: Duration,
@@ -472,45 +574,47 @@ impl BakeRows for PgBakeRows {
     ) -> Result<bool> {
         let rested = sqlx::query(
             "UPDATE ops.imposter_bakes \
-                SET status = 'resting', failures = $6, \
-                    not_before = timezone('UTC', now()) + make_interval(secs => $7), \
-                    last_error = $8, updated_at = timezone('UTC', now()) \
-              WHERE realm = $1 AND level = $2 AND x = $3 AND y = $4 \
-                AND status = 'baking' AND claims = $5",
+                SET status = 'resting', failures = $7, \
+                    not_before = timezone('UTC', now()) + make_interval(secs => $8), \
+                    last_error = $9, updated_at = timezone('UTC', now()) \
+              WHERE version = $1 AND level = $2 AND x = $3 AND y = $4 AND key = $5 \
+                AND status = 'baking' AND claims = $6",
         )
-        .bind(realm)
-        .bind(level_of(&claim.tile))
-        .bind(claim.tile.x)
-        .bind(claim.tile.y)
+        .bind(version_of(&claim.archive))
+        .bind(level_of(&claim.archive.tile))
+        .bind(claim.archive.tile.x)
+        .bind(claim.archive.tile.y)
+        .bind(claim.archive.hex())
         .bind(claim.claims)
         .bind(failures_of(failures))
         .bind(rest.as_secs_f64())
         .bind(error.map(capped))
         .execute(&self.pool)
         .await
-        .with_context(|| format!("recording the bake of {}", claim.tile.label()))?
+        .with_context(|| format!("recording the bake of {}", claim.archive.rel()))?
         .rows_affected();
         Ok(rested > 0)
     }
 
-    async fn release(&self, realm: &str, claim: &Claim, after: Duration) -> Result<bool> {
+    async fn release(&self, claim: &Claim, after: Duration) -> Result<bool> {
         let released = sqlx::query(
             "UPDATE ops.imposter_bakes \
                 SET status = 'queued', \
-                    not_before = timezone('UTC', now()) + make_interval(secs => $6), \
+                    not_before = timezone('UTC', now()) + make_interval(secs => $7), \
                     updated_at = timezone('UTC', now()) \
-              WHERE realm = $1 AND level = $2 AND x = $3 AND y = $4 \
-                AND status = 'baking' AND claims = $5",
+              WHERE version = $1 AND level = $2 AND x = $3 AND y = $4 AND key = $5 \
+                AND status = 'baking' AND claims = $6",
         )
-        .bind(realm)
-        .bind(level_of(&claim.tile))
-        .bind(claim.tile.x)
-        .bind(claim.tile.y)
+        .bind(version_of(&claim.archive))
+        .bind(level_of(&claim.archive.tile))
+        .bind(claim.archive.tile.x)
+        .bind(claim.archive.tile.y)
+        .bind(claim.archive.hex())
         .bind(claim.claims)
         .bind(after.as_secs_f64())
         .execute(&self.pool)
         .await
-        .with_context(|| format!("giving back the bake of {}", claim.tile.label()))?
+        .with_context(|| format!("giving back the bake of {}", claim.archive.rel()))?
         .rows_affected();
         Ok(released > 0)
     }
@@ -522,7 +626,7 @@ impl BakeRows for PgBakeRows {
             let mut tx = self.pool.begin().await?;
             let count = sqlx::query(
                 "WITH victims AS (
-                    SELECT realm, level, x, y FROM ops.imposter_bakes
+                    SELECT version, level, x, y, key FROM ops.imposter_bakes
                     WHERE (status = 'resting' AND failures = 0
                      AND not_before <= timezone('UTC', now()))
                  OR (status = 'resting' AND failures > 0
@@ -531,10 +635,10 @@ impl BakeRows for PgBakeRows {
                      AND queued_at <= timezone('UTC', now()) - make_interval(secs => $2))
                  OR (status = 'queued' AND failures > 0
                      AND queued_at <= timezone('UTC', now()) - make_interval(secs => $1))
-                    ORDER BY realm, level, x, y LIMIT $3 FOR UPDATE SKIP LOCKED
+                    ORDER BY version, level, x, y, key LIMIT $3 FOR UPDATE SKIP LOCKED
                  )
                  DELETE FROM ops.imposter_bakes b USING victims v
-                 WHERE (b.realm,b.level,b.x,b.y) = (v.realm,v.level,v.x,v.y)",
+                 WHERE (b.version,b.level,b.x,b.y,b.key) = (v.version,v.level,v.x,v.y,v.key)",
             )
             .bind(FAILURE_RETENTION.as_secs_f64())
             .bind(QUEUED_RETENTION.as_secs_f64())
@@ -555,16 +659,16 @@ impl BakeRows for PgBakeRows {
             let mut tx = self.pool.begin().await?;
             let count = sqlx::query(
                 "WITH abandoned AS (
-                    SELECT realm, level, x, y FROM ops.imposter_bakes
+                    SELECT version, level, x, y, key FROM ops.imposter_bakes
                     WHERE status = 'baking'
                       AND not_before <= timezone('UTC', now()) - make_interval(secs => $1)
-                    ORDER BY realm, level, x, y LIMIT $2 FOR UPDATE SKIP LOCKED
+                    ORDER BY version, level, x, y, key LIMIT $2 FOR UPDATE SKIP LOCKED
                  )
                  UPDATE ops.imposter_bakes b
                  SET status = 'queued', queued_at = timezone('UTC', now()),
                      not_before = timezone('UTC', now()), updated_at = timezone('UTC', now())
                  FROM abandoned a
-                 WHERE (b.realm,b.level,b.x,b.y) = (a.realm,a.level,a.x,a.y)",
+                 WHERE (b.version,b.level,b.x,b.y,b.key) = (a.version,a.level,a.x,a.y,a.key)",
             )
             .bind(BAKING_RETENTION.as_secs_f64())
             .bind(SWEEP_BATCH)
@@ -582,25 +686,23 @@ impl BakeRows for PgBakeRows {
         Ok(Swept { deleted, requeued })
     }
 
-    async fn snapshot(&self, realm: &str, max_failures: u32) -> Result<Snapshot> {
-        let rows: Vec<(String, i16, i32, i32, i32, i64, bool)> = sqlx::query_as(
-            "SELECT status, level, x, y, failures, \
+    async fn snapshot(&self, max_failures: u32) -> Result<Snapshot> {
+        let rows: Vec<(String, i16, i16, i32, i32, String, i32, i64, bool)> = sqlx::query_as(
+            "SELECT status, version, level, x, y, key, failures, \
                     floor(extract(epoch FROM not_before))::bigint, rebake \
                FROM ops.imposter_bakes \
-              WHERE realm = $1 \
-                AND (status IN ('queued', 'baking') \
-                     OR (failures >= $2 AND not_before > timezone('UTC', now()))) \
+              WHERE status IN ('queued', 'baking') \
+                 OR (failures >= $1 AND not_before > timezone('UTC', now())) \
               ORDER BY rebake, queued_at, level, x, y \
-              LIMIT $3",
+              LIMIT $2",
         )
-        .bind(realm)
         .bind(failures_of(max_failures))
         .bind(SNAPSHOT_ROWS)
         .fetch_all(&self.pool)
         .await
         .context("reading the bake rows")?;
         let mut snapshot = Snapshot::default();
-        for (status, level, x, y, failures, until, rebake) in rows {
+        for (status, version, level, x, y, key, failures, until, rebake) in rows {
             let Ok(tile) = stored_tile(level, x, y) else {
                 continue;
             };
@@ -612,11 +714,16 @@ impl BakeRows for PgBakeRows {
                     }
                 }
                 "baking" => snapshot.baking.push(tile),
-                _ => snapshot.refused.push(Refused {
-                    tile,
-                    until: u64::try_from(until).unwrap_or(0),
-                    failures: u32::try_from(failures).unwrap_or(0),
-                }),
+                _ => {
+                    let Ok(archive) = stored_archive(version, tile, &key) else {
+                        continue;
+                    };
+                    snapshot.refused.push(Refused {
+                        archive,
+                        until: u64::try_from(until).unwrap_or(0),
+                        failures: u32::try_from(failures).unwrap_or(0),
+                    });
+                }
             }
         }
         Ok(snapshot)
@@ -627,9 +734,9 @@ impl BakeRows for PgBakeRows {
 /// what a never-baked tile needs.
 #[derive(Default)]
 struct Guards {
-    /// When this replica asks for each tile again: [`SAME_TILE_PAUSE`] after
-    /// an ask, or the end of the rest the ask found.
-    ask_after: HashMap<TileKey, Instant>,
+    /// When this replica asks for each archive again: [`SAME_ARCHIVE_PAUSE`]
+    /// after an ask, or the end of the rest the ask found.
+    ask_after: HashMap<ImposterKey, Instant>,
     paused_until: Option<Instant>,
 }
 
@@ -674,8 +781,6 @@ enum End {
 /// renderer, bakes the claimed ones while it holds the lease.
 pub struct RowBakes {
     rows: Arc<dyn BakeRows>,
-    /// `BVIMPOSTERS_BAKE_REALM`.
-    realm: String,
     depth: usize,
     policy: Policy,
     /// The renderer and where its archives go; `None` on a replica that
@@ -687,24 +792,22 @@ pub struct RowBakes {
     slots: [Arc<tokio::sync::Semaphore>; 2],
     /// [`CLASS_READS_IN_FLIGHT`] permits.
     class_reads: Arc<tokio::sync::Semaphore>,
-    /// Tiles whose class read is running.
-    reading: parking_lot::Mutex<HashSet<TileKey>>,
-    /// Tiles read as published, at most [`MAX_KNOWN_PUBLISHED`].
-    published: parking_lot::Mutex<HashSet<TileKey>>,
+    /// Archives whose tile's class read is running.
+    reading: parking_lot::Mutex<HashSet<ImposterKey>>,
+    /// Tiles read as published in a version, at most [`MAX_KNOWN_PUBLISHED`].
+    published: parking_lot::Mutex<HashSet<(u16, TileKey)>>,
     status: parking_lot::Mutex<Status>,
 }
 
 impl RowBakes {
     pub fn new(
         rows: Arc<dyn BakeRows>,
-        realm: String,
         depth: usize,
         policy: Policy,
         baker: Option<(BakeConfig, BakeTarget)>,
     ) -> Arc<Self> {
         Arc::new(Self {
             rows,
-            realm,
             depth,
             policy,
             baker,
@@ -724,45 +827,51 @@ impl RowBakes {
         self.baker.is_some()
     }
 
-    /// Asks for a bake of `tile` whose class `published` reads (whether an
-    /// archive of the tile is published under any crc), without waiting:
+    /// Asks for a bake of `archive` whose class `published` reads (whether
+    /// an archive of the tile is published in its version under any key),
+    /// without waiting:
     /// the read and the enqueue run detached. A tile this replica read as
     /// published is a rebake without a read. Nothing is asked when this
-    /// replica would not ask for the tile in either class
-    /// ([`Self::wants`]), the tile's read is running,
+    /// replica would not ask for the archive in either class
+    /// ([`Self::wants`]), its read is running,
     /// [`CLASS_READS_IN_FLIGHT`] reads are, or the read fails or outlasts
     /// [`CLASS_READ_TIMEOUT`].
-    pub fn enqueue_classified<F>(self: &Arc<Self>, tile: TileKey, published: F)
-    where
+    pub fn enqueue_classified<F>(
+        self: &Arc<Self>,
+        realm: String,
+        archive: ImposterKey,
+        published: F,
+    ) where
         F: std::future::Future<Output = Result<bool>> + Send + 'static,
     {
-        if !self.wants(tile) {
+        let tile = archive.tile;
+        if !self.wants(&archive) {
             return;
         }
-        if self.published.lock().contains(&tile) {
-            self.enqueue(tile, true);
+        if self.published.lock().contains(&(archive.version, tile)) {
+            self.enqueue(realm, archive, true);
             return;
         }
         let Ok(permit) = self.class_reads.clone().try_acquire_owned() else {
             return;
         };
-        if !self.reading.lock().insert(tile) {
+        if !self.reading.lock().insert(archive) {
             return;
         }
         let this = self.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let read = tokio::time::timeout(CLASS_READ_TIMEOUT, published).await;
-            this.reading.lock().remove(&tile);
+            this.reading.lock().remove(&archive);
             match read {
                 Ok(Ok(rebake)) => {
                     if rebake {
                         let mut known = this.published.lock();
                         if known.len() < MAX_KNOWN_PUBLISHED {
-                            known.insert(tile);
+                            known.insert((archive.version, tile));
                         }
                     }
-                    this.enqueue(tile, rebake);
+                    this.enqueue(realm, archive, rebake);
                 }
                 Ok(Err(e)) => {
                     tracing::debug!(tile = %tile.label(), error = %format!("{e:#}"), "bake not enqueued, its tile's publications unread");
@@ -774,29 +883,29 @@ impl RowBakes {
         });
     }
 
-    /// Whether this replica would ask for `tile` now in either class: not
-    /// when it asked for it within [`SAME_TILE_PAUSE`] or found it resting
-    /// and its rest is not over. Asked before the tile's class is read.
-    fn wants(&self, tile: TileKey) -> bool {
+    /// Whether this replica would ask for `archive` now in either class: not
+    /// when it asked for it within [`SAME_ARCHIVE_PAUSE`] or found it resting
+    /// and its rest is not over. Asked before its tile's class is read.
+    pub(super) fn wants(&self, archive: &ImposterKey) -> bool {
         let now = Instant::now();
         self.guards.iter().all(|guards| {
             guards
                 .lock()
                 .ask_after
-                .get(&tile)
+                .get(archive)
                 .is_none_or(|at| *at <= now)
         })
     }
 
-    /// Asks for a bake of `tile` without waiting: the transaction runs
+    /// Asks for a bake of `archive` without waiting: the transaction runs
     /// detached. `rebake` is the tile's class, read from the publications by
     /// the caller: whether an archive of it is published. Dropped when this
-    /// replica asked for the tile within [`SAME_TILE_PAUSE`] or found it
+    /// replica asked for the archive within [`SAME_ARCHIVE_PAUSE`] or found it
     /// resting and its rest is not over, an enqueue of its class found the
     /// queue full or failed within [`IDLE_PAUSE`], or [`ENQUEUES_IN_FLIGHT`]
-    /// transactions of its class are running. A tile already queued, baking
-    /// or resting pauses no other tile, and a rebake none never baked.
-    pub fn enqueue(self: &Arc<Self>, tile: TileKey, rebake: bool) {
+    /// transactions of its class are running. An archive already queued,
+    /// baking or resting pauses no other, and a rebake none never baked.
+    pub fn enqueue(self: &Arc<Self>, realm: String, archive: ImposterKey, rebake: bool) {
         let now = Instant::now();
         let class = usize::from(rebake);
         let permit = {
@@ -804,7 +913,7 @@ impl RowBakes {
             if guards.paused_until.is_some_and(|until| until > now) {
                 return;
             }
-            if guards.ask_after.get(&tile).is_some_and(|at| *at > now) {
+            if guards.ask_after.get(&archive).is_some_and(|at| *at > now) {
                 return;
             }
             if guards.ask_after.len() >= MAX_ASKED {
@@ -816,51 +925,51 @@ impl RowBakes {
             let Ok(permit) = self.slots[class].clone().try_acquire_owned() else {
                 return;
             };
-            guards.ask_after.insert(tile, now + SAME_TILE_PAUSE);
+            guards.ask_after.insert(archive, now + SAME_ARCHIVE_PAUSE);
             permit
         };
         let this = self.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let mut asked = this.ask(tile, rebake).await;
+            let mut asked = this.ask(&realm, archive, rebake).await;
             if matches!(asked, Ok(Enqueued::Busy)) {
                 tokio::time::sleep(busy_wait()).await;
-                asked = this.ask(tile, rebake).await;
+                asked = this.ask(&realm, archive, rebake).await;
             }
             let mut guards = this.guards[class].lock();
             match asked {
                 Ok(Enqueued::Queued) => {
-                    tracing::info!(tile = %tile.label(), rebake, "bake enqueued");
+                    tracing::info!(archive = %archive.rel(), rebake, "bake enqueued");
                 }
                 Ok(Enqueued::Present) => {}
                 Ok(Enqueued::Resting(rest)) => {
                     // Replaces this ask's own entry, so the map stays bounded.
-                    if let Some(at) = guards.ask_after.get_mut(&tile) {
+                    if let Some(at) = guards.ask_after.get_mut(&archive) {
                         let now = Instant::now();
-                        let rest = rest.clamp(SAME_TILE_PAUSE, FAILURE_RETENTION);
+                        let rest = rest.clamp(SAME_ARCHIVE_PAUSE, FAILURE_RETENTION);
                         *at = now + rest;
                     }
                 }
-                // Nothing is known of the tile: the next miss asks again.
+                // Nothing is known of the archive: the next miss asks again.
                 Ok(Enqueued::Busy) => {
-                    guards.ask_after.remove(&tile);
+                    guards.ask_after.remove(&archive);
                 }
                 Ok(Enqueued::Full) => {
-                    guards.ask_after.remove(&tile);
+                    guards.ask_after.remove(&archive);
                     guards.paused_until = Some(Instant::now() + IDLE_PAUSE);
                 }
                 Err(e) => {
-                    tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake not enqueued");
+                    tracing::warn!(archive = %archive.rel(), error = %format!("{e:#}"), "bake not enqueued");
                     guards.paused_until = Some(Instant::now() + IDLE_PAUSE);
                 }
             }
         });
     }
 
-    async fn ask(&self, tile: TileKey, rebake: bool) -> Result<Enqueued> {
+    async fn ask(&self, realm: &str, archive: ImposterKey, rebake: bool) -> Result<Enqueued> {
         tokio::time::timeout(
             ENQUEUE_TIMEOUT,
-            self.rows.enqueue(&self.realm, tile, rebake, self.depth),
+            self.rows.enqueue(realm, archive, rebake, self.depth),
         )
         .await
         .context("the bake enqueue timed out")?
@@ -879,11 +988,9 @@ impl RowBakes {
             status.reading = true;
         }
         let reading = Reading(&self.status);
-        let read = tokio::time::timeout(
-            STATUS_TIMEOUT,
-            self.rows.snapshot(&self.realm, self.policy.max_failures),
-        )
-        .await;
+        let read =
+            tokio::time::timeout(STATUS_TIMEOUT, self.rows.snapshot(self.policy.max_failures))
+                .await;
         drop(reading);
         let mut status = self.status.lock();
         status.read_at = Some(Instant::now());
@@ -936,15 +1043,7 @@ impl RowBakes {
         for slots in &self.slots {
             drop(slots.acquire_many(permits).await.unwrap());
         }
-        self.rows
-            .snapshot(&self.realm, self.policy.max_failures)
-            .await
-            .unwrap()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn target(&self) -> Option<&BakeTarget> {
-        self.baker.as_ref().map(|(_, target)| target)
+        self.rows.snapshot(self.policy.max_failures).await.unwrap()
     }
 
     pub(crate) async fn worker(self: Arc<Self>, cancel: CancellationToken) {
@@ -955,7 +1054,7 @@ impl RowBakes {
             if let Err(e) = self.rows.reclaim(&self.policy).await {
                 tracing::warn!(error = %format!("{e:#}"), "expired bakes not reclaimed");
             }
-            let claim = match self.rows.claim(&self.realm, self.policy.lease).await {
+            let claim = match self.rows.claim(self.policy.lease).await {
                 Ok(Some(claim)) => claim,
                 Ok(None) => {
                     tokio::select! {
@@ -973,14 +1072,23 @@ impl RowBakes {
                     continue;
                 }
             };
-            let tile = claim.tile;
-            let end = if let Err(reason) = bake::realm_ready(&self.http, &cfg.server).await {
+            let archive = claim.archive;
+            let tile = archive.tile;
+            let end = if target.holds(&archive).await {
+                // Baked meanwhile, under a tile above or by an earlier claim.
+                tracing::info!(archive = %archive.rel(), "bake not run, archive already published");
+                End::Rest {
+                    failures: claim.failures,
+                    rest: Duration::ZERO,
+                    error: None,
+                }
+            } else if let Err(reason) = bake::realm_ready(&self.http, &claim.realm).await {
                 tracing::info!(tile = %tile.label(), %reason, "bake deferred, realm not ready");
                 End::Release(self.policy.realm_retry)
             } else {
-                match bake::run_bake(cfg, target, tile, &cancel).await {
-                    Ok(count) => {
-                        tracing::info!(tile = %tile.label(), count, "bake harvested");
+                match bake::run_bake(cfg, target, &claim.realm, archive, &cancel).await {
+                    Ok(baked) => {
+                        tracing::info!(archive = %archive.rel(), count = baked.kept, degraded = baked.degraded, "bake harvested");
                         End::Rest {
                             failures: 0,
                             rest: self.policy.cooldown,
@@ -988,6 +1096,20 @@ impl RowBakes {
                         }
                     }
                     Err(e) if e.is::<bake::Cancelled>() => End::Release(Duration::ZERO),
+                    Err(e) if e.is::<bake::RealmUnavailable>() => {
+                        tracing::info!(tile = %tile.label(), "bake deferred, renderer could not load realm");
+                        End::Release(self.policy.realm_retry)
+                    }
+                    // A redeployment changes the key. Rest only the stale key in case
+                    // the node and renderer still disagree on the realm's scenes.
+                    Err(e) if e.is::<StaleKey>() => {
+                        tracing::info!(archive = %archive.rel(), "bake not run, the realm's scenes give the tile another key");
+                        End::Rest {
+                            failures: claim.failures,
+                            rest: self.policy.realm_retry,
+                            error: Some(format!("{e:#}")),
+                        }
+                    }
                     // Not the tile's failure, but baking again before the
                     // cooldown would only repeat the GPU work.
                     Err(e) if e.is::<PublishUnavailable>() || e.is::<BakeConflict>() => {
@@ -1006,7 +1128,14 @@ impl RowBakes {
                     Err(e) => {
                         let error = format!("{e:#}");
                         tracing::warn!(tile = %tile.label(), %error, "bake failed");
-                        let (failures, rest) = self.policy.failed(&claim);
+                        let unfinished = e.downcast_ref::<Unfinished>();
+                        // The next bake of a tile that only needs more time
+                        // goes on from what this one published.
+                        let (failures, rest) = if unfinished.is_some_and(Unfinished::uncounted) {
+                            (claim.failures, self.policy.cooldown)
+                        } else {
+                            self.policy.failed(&claim)
+                        };
                         End::Rest {
                             failures,
                             rest,
@@ -1043,29 +1172,27 @@ impl RowBakes {
                     error,
                 } => {
                     let error = error.as_deref().filter(|_| !bare);
-                    self.rows
-                        .rest(&self.realm, claim, *failures, *rest, error)
-                        .await
+                    self.rows.rest(claim, *failures, *rest, error).await
                 }
-                End::Release(after) => self.rows.release(&self.realm, claim, *after).await,
+                End::Release(after) => self.rows.release(claim, *after).await,
             };
             match written {
                 Ok(true) => return,
                 Ok(false) => {
-                    tracing::warn!(tile = %claim.tile.label(), "bake claim was taken over, its outcome not recorded");
+                    tracing::warn!(archive = %claim.archive.rel(), "bake claim was taken over, its outcome not recorded");
                     return;
                 }
                 Err(e) => {
                     let error = format!("{e:#}");
                     if !transient(&e) {
                         if bare {
-                            tracing::error!(tile = %claim.tile.label(), %error, "bake outcome cannot be recorded; its row is left to the reclaim at its claim's expiry");
+                            tracing::error!(archive = %claim.archive.rel(), %error, "bake outcome cannot be recorded; its row is left to the reclaim at its claim's expiry");
                             return;
                         }
                         refused += 1;
                         bare = refused >= SETTLE_ATTEMPTS;
                     }
-                    tracing::warn!(tile = %claim.tile.label(), %error, "bake outcome not recorded");
+                    tracing::warn!(archive = %claim.archive.rel(), %error, "bake outcome not recorded");
                     if cancel.is_cancelled() {
                         return;
                     }
@@ -1098,17 +1225,20 @@ mod memory {
     #[derive(Clone, Debug)]
     struct Row {
         status: Status,
+        realm: String,
         failures: u32,
         claims: i64,
         rebake: bool,
+        /// Given back to wait, so due later than it was last written.
+        deferred: bool,
         not_before: Instant,
         queued_at: Instant,
         /// Breaks ties of `queued_at`.
         order: u64,
     }
 
-    /// The rows by realm and tile, and the last `order` and `claims` given.
-    type Stored = (HashMap<(String, TileKey), Row>, u64, i64);
+    /// The rows by archive, and the last `order` and `claims` given.
+    type Stored = (HashMap<ImposterKey, Row>, u64, i64);
 
     /// The queue in memory, with the statements' rules; `down` fails every
     /// call as an unreachable database does.
@@ -1172,11 +1302,11 @@ mod memory {
         }
 
         /// (failures, claims) of a row, whatever its status.
-        pub(crate) fn row(&self, realm: &str, tile: TileKey) -> Option<(u32, i64)> {
+        pub(crate) fn row(&self, archive: &ImposterKey) -> Option<(u32, i64)> {
             self.rows
                 .lock()
                 .0
-                .get(&(realm.to_string(), tile))
+                .get(archive)
                 .map(|row| (row.failures, row.claims))
         }
     }
@@ -1186,7 +1316,7 @@ mod memory {
         async fn enqueue(
             &self,
             realm: &str,
-            tile: TileKey,
+            archive: ImposterKey,
             rebake: bool,
             depth: usize,
         ) -> Result<Enqueued> {
@@ -1202,38 +1332,66 @@ mod memory {
             let now = self.now();
             let mut guard = self.rows.lock();
             let (rows, order, _) = &mut *guard;
-            let key = (realm.to_string(), tile);
-            match rows.get(&key) {
+            match rows.get(&archive) {
+                Some(row) if row.status == Status::Queued && row.realm != realm && row.deferred => {
+                }
                 Some(row) if row.status != Status::Resting => return Ok(Enqueued::Present),
                 Some(row) if row.not_before > now => {
                     return Ok(Enqueued::Resting(row.not_before - now));
                 }
                 _ => {}
             }
+            // As its transaction does, a full queue keeps the older ask.
+            let older = rows
+                .iter()
+                .find(|(held, row)| {
+                    row.status == Status::Queued
+                        && row.realm == realm
+                        && held.tile == archive.tile
+                        && held.version == archive.version
+                })
+                .map(|(held, _)| *held);
+            let replaced = older.and_then(|held| Some((held, rows.remove(&held)?)));
+            if rows.iter().any(|(held, row)| {
+                row.realm == realm
+                    && held.version == archive.version
+                    && row.status == Status::Baking
+                    && held.tile != archive.tile
+                    && held.tile.covers(&archive.tile)
+            }) {
+                return Ok(Enqueued::Present);
+            }
             let open = rows
                 .iter()
-                .filter(|((r, _), row)| {
-                    r == realm && row.status != Status::Resting && (rebake || !row.rebake)
+                .filter(|(held, row)| {
+                    row.realm == realm
+                        && held.version == archive.version
+                        && row.status != Status::Resting
+                        && (rebake || !row.rebake)
                 })
                 .count();
             if open >= depth {
+                rows.extend(replaced);
                 return Ok(Enqueued::Full);
             }
             *order += 1;
-            let row = rows.entry(key).or_insert(Row {
-                status: Status::Queued,
-                failures: 0,
-                claims: 0,
-                rebake,
-                not_before: now,
-                queued_at: now,
-                order: *order,
-            });
-            row.status = Status::Queued;
-            row.rebake = rebake;
-            row.queued_at = now;
-            row.not_before = now;
-            row.order = *order;
+            let place = replaced.map_or((now, *order), |(_, row)| (row.queued_at, row.order));
+            let failures = rows.get(&archive).map_or(0, |row| row.failures);
+            let claims = rows.get(&archive).map_or(0, |row| row.claims);
+            rows.insert(
+                archive,
+                Row {
+                    status: Status::Queued,
+                    realm: realm.to_string(),
+                    failures,
+                    claims,
+                    rebake,
+                    deferred: false,
+                    not_before: now,
+                    queued_at: place.0,
+                    order: place.1,
+                },
+            );
             Ok(Enqueued::Queued)
         }
 
@@ -1257,24 +1415,27 @@ mod memory {
             Ok(reclaimed)
         }
 
-        async fn claim(&self, realm: &str, lease: Duration) -> Result<Option<Claim>> {
+        async fn claim(&self, lease: Duration) -> Result<Option<Claim>> {
             self.up()?;
             let now = self.now();
             let mut guard = self.rows.lock();
             let (rows, _, fence) = &mut *guard;
             let next = rows
                 .iter_mut()
-                .filter(|((r, _), row)| {
-                    r == realm && row.status == Status::Queued && row.not_before <= now
+                .filter(|(held, row)| {
+                    held.version == BAKE_VERSION
+                        && row.status == Status::Queued
+                        && row.not_before <= now
                 })
                 .min_by_key(|(_, row)| (row.rebake, row.queued_at, row.order));
-            Ok(next.map(|((_, tile), row)| {
+            Ok(next.map(|(archive, row)| {
                 row.status = Status::Baking;
                 *fence += 1;
                 row.claims = *fence;
                 row.not_before = now + lease;
                 Claim {
-                    tile: *tile,
+                    realm: row.realm.clone(),
+                    archive: *archive,
                     claims: row.claims,
                     failures: row.failures,
                 }
@@ -1283,7 +1444,6 @@ mod memory {
 
         async fn rest(
             &self,
-            realm: &str,
             claim: &Claim,
             failures: u32,
             rest: Duration,
@@ -1291,7 +1451,7 @@ mod memory {
         ) -> Result<bool> {
             self.writable()?;
             let mut guard = self.rows.lock();
-            match guard.0.get_mut(&(realm.to_string(), claim.tile)) {
+            match guard.0.get_mut(&claim.archive) {
                 Some(row) if row.status == Status::Baking && row.claims == claim.claims => {
                     row.status = Status::Resting;
                     row.failures = failures;
@@ -1302,12 +1462,13 @@ mod memory {
             }
         }
 
-        async fn release(&self, realm: &str, claim: &Claim, after: Duration) -> Result<bool> {
+        async fn release(&self, claim: &Claim, after: Duration) -> Result<bool> {
             self.writable()?;
             let mut guard = self.rows.lock();
-            match guard.0.get_mut(&(realm.to_string(), claim.tile)) {
+            match guard.0.get_mut(&claim.archive) {
                 Some(row) if row.status == Status::Baking && row.claims == claim.claims => {
                     row.status = Status::Queued;
+                    row.deferred = after > Duration::ZERO;
                     row.not_before = self.now() + after;
                     Ok(true)
                 }
@@ -1334,6 +1495,7 @@ mod memory {
                 if row.status == Status::Baking && row.not_before + BAKING_RETENTION <= now {
                     *order += 1;
                     row.status = Status::Queued;
+                    row.deferred = false;
                     row.queued_at = now;
                     row.not_before = now;
                     row.order = *order;
@@ -1343,7 +1505,7 @@ mod memory {
             Ok(Swept { deleted, requeued })
         }
 
-        async fn snapshot(&self, realm: &str, max_failures: u32) -> Result<Snapshot> {
+        async fn snapshot(&self, max_failures: u32) -> Result<Snapshot> {
             self.reads.fetch_add(1, Ordering::Relaxed);
             self.up()?;
             if self.slow_reads.load(Ordering::Relaxed) {
@@ -1351,22 +1513,23 @@ mod memory {
             }
             let now = self.now();
             let guard = self.rows.lock();
-            let mut rows: Vec<_> = guard.0.iter().filter(|((r, _), _)| r == realm).collect();
+            let mut rows: Vec<_> = guard.0.iter().collect();
             rows.sort_by_key(|(_, row)| (row.rebake, row.queued_at, row.order));
             let mut snapshot = Snapshot::default();
-            for ((_, tile), row) in rows {
+            for (archive, row) in rows {
+                let tile = archive.tile;
                 match row.status {
                     Status::Queued => {
-                        snapshot.queued.push(*tile);
+                        snapshot.queued.push(tile);
                         if row.rebake {
-                            snapshot.rebakes.push(*tile);
+                            snapshot.rebakes.push(tile);
                         }
                     }
-                    Status::Baking => snapshot.baking.push(*tile),
+                    Status::Baking => snapshot.baking.push(tile),
                     Status::Resting if row.failures >= max_failures && row.not_before > now => {
                         let until = SystemTime::now() + (row.not_before - now);
                         snapshot.refused.push(Refused {
-                            tile: *tile,
+                            archive: *archive,
                             until: until
                                 .duration_since(SystemTime::UNIX_EPOCH)
                                 .unwrap_or_default()

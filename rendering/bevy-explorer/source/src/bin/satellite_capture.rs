@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{anyhow, ensure, Context, Result};
 use bevy::{
-    asset::{AssetLoadFailedEvent, RenderAssetUsages, UntypedAssetId, VisitAssetDependencies},
+    asset::{RenderAssetUsages, UntypedAssetId, VisitAssetDependencies},
     core_pipeline::tonemapping::DebandDither,
     platform::collections::HashSet,
     prelude::*,
@@ -36,14 +36,14 @@ use common::runtime_analytics::AvatarLoadStage;
 use common::{
     sets::{RealmLifecycle, SceneSets, SetupSets},
     structs::{
-        AppConfig, CurrentRealm, PermissionType, PermissionValue, PrimaryCameraRes,
-        SceneDrivenAnimationFeedback, GROUND_RENDERLAYER,
+        AppConfig, CurrentRealm, PrimaryCameraRes, SceneDrivenAnimationFeedback, GROUND_RENDERLAYER,
     },
 };
 use dcl_component::SceneEntityId;
 use image::codecs::jpeg::JpegEncoder;
 use ipfs::SceneIpfsLocation;
 use scene_runner::{
+    capture_assets::{AssetLoadFailures, AssetWait},
     initialize_scene::{
         LiveScenes, PinnedSceneParcels, PointerResult, SceneHash, SceneLoading, ScenePointers,
     },
@@ -52,7 +52,10 @@ use scene_runner::{
     FixedCaptureClock, LoadSceneEvent,
 };
 use serde::Deserialize;
-use webgpu_build::{headless::setup_runtime_entities, offline_app::offline_app_with_comms};
+use webgpu_build::{
+    headless::setup_runtime_entities,
+    offline_app::{deny_scene_requests, offline_app_with_comms},
+};
 
 #[derive(Parser)]
 struct Args {
@@ -112,7 +115,6 @@ impl Tile {
 const MIN: IVec2 = IVec2::new(-150, -150);
 const MAX: IVec2 = IVec2::new(163, 158);
 const TILE_STALL_TIMEOUT: Duration = Duration::from_secs(240);
-const SCENE_ASSET_TIMEOUT: Duration = Duration::from_secs(120);
 const SNAPSHOT_TICK: u32 = 8;
 const TILE_PIXELS: u32 = 1024;
 
@@ -174,7 +176,7 @@ struct Capture {
     reading: bool,
     degraded: bool,
     avatars_ready: bool,
-    asset_wait_started: Option<Instant>,
+    asset_wait: AssetWait,
     scene_assets_timed_out: bool,
 }
 
@@ -183,11 +185,10 @@ impl Capture {
         // The first asset check happens after the guest ticks have finished. Startup
         // still counts toward the separate watchdog, even while the landscape loads.
         if loaded {
-            self.asset_wait_started = None;
+            self.asset_wait = AssetWait::default();
             return true;
         }
-        let started = self.asset_wait_started.get_or_insert_with(Instant::now);
-        if !self.scene_assets_timed_out && started.elapsed() >= SCENE_ASSET_TIMEOUT {
+        if !self.scene_assets_timed_out && self.asset_wait.is_over() {
             eprintln!(
                 "satellite_capture: scene assets still pending, retaining available geometry"
             );
@@ -249,27 +250,7 @@ fn run(args: Args) -> Result<AppExit> {
     config.scene_imposter_bake = common::structs::SceneImposterBake::Off;
     // A snapshot runs ordinary guests. Pin their content and prevent live requests,
     // portables and player movement from changing the camera or the captured scene set.
-    for ty in [
-        PermissionType::MovePlayer,
-        PermissionType::ForceCamera,
-        PermissionType::SetLocomotion,
-        PermissionType::PlayEmote,
-        PermissionType::HideAvatarsNametags,
-        PermissionType::DisableVoice,
-        PermissionType::Teleport,
-        PermissionType::ChangeRealm,
-        PermissionType::SpawnPortable,
-        PermissionType::KillPortables,
-        PermissionType::Web3,
-        PermissionType::CopyToClipboard,
-        PermissionType::Fetch,
-        PermissionType::Websocket,
-        PermissionType::OpenUrl,
-        PermissionType::OpenExplorerUi,
-        PermissionType::SendLocalFilePaths,
-    ] {
-        config.default_permissions.insert(ty, PermissionValue::Deny);
-    }
+    deny_scene_requests(&mut config);
     let mut app = offline_app_with_comms(
         config,
         &job.realm,
@@ -335,7 +316,7 @@ fn run(args: Args) -> Result<AppExit> {
         reading: false,
         degraded: false,
         avatars_ready: false,
-        asset_wait_started: None,
+        asset_wait: AssetWait::default(),
         scene_assets_timed_out: false,
     })
     .insert_resource(job)
@@ -426,18 +407,13 @@ fn freeze_scenes(mut contexts: Query<&mut RendererSceneContext, Added<RendererSc
 
 fn check_deadline_and_assets(
     mut capture: ResMut<Capture>,
-    mut failed_images: EventReader<AssetLoadFailedEvent<Image>>,
-    mut failed_models: EventReader<AssetLoadFailedEvent<Gltf>>,
+    mut failures: AssetLoadFailures,
     mut exit: EventWriter<AppExit>,
     containers: Query<&GltfDefinition, Without<GltfReady>>,
 ) {
     // The IPFS asset path contains the owning scene ID. The landscape has its own
     // readiness gate, so a failed ground texture still prevents publication.
-    for failure in failed_images
-        .read()
-        .map(AssetLoadFailedEvent::untyped)
-        .chain(failed_models.read().map(AssetLoadFailedEvent::untyped))
-    {
+    for failure in failures.read() {
         capture.degraded = true;
         eprintln!(
             "satellite_capture: asset {} failed: {}",
@@ -745,6 +721,8 @@ fn save_jpeg(image: Image, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::asset::AssetLoadFailedEvent;
+    use scene_runner::capture_assets::SCENE_ASSET_TIMEOUT;
 
     #[test]
     fn capture_keeps_scene_state_without_installing_online_services() {
@@ -788,7 +766,7 @@ mod tests {
                 reading: false,
                 degraded: false,
                 avatars_ready: false,
-                asset_wait_started: None,
+                asset_wait: AssetWait::default(),
                 scene_assets_timed_out: false,
             });
         add_capture_systems(&mut app);
@@ -812,7 +790,7 @@ mod tests {
             assert!(!capture.scene_assets_ready(false));
             capture.last_progress -= SCENE_ASSET_TIMEOUT;
             assert!(!capture.scene_assets_ready(false));
-            capture.asset_wait_started = Some(Instant::now() - SCENE_ASSET_TIMEOUT);
+            capture.asset_wait = AssetWait::since(Instant::now() - SCENE_ASSET_TIMEOUT);
             assert!(capture.scene_assets_ready(false));
             assert!(capture.degraded);
             capture.last_progress = Instant::now();

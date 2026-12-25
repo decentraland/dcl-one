@@ -661,11 +661,11 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
     let a = node.get("/bvimposters/ping").await;
     assert_eq!(a.status, 200);
     let a = node
-        .get("/bvimposters/imposters/realms/main/9/0,0.1.zip")
+        .get("/bvimposters/imposters/v1/9/0,0.00000000000000000000000000000001.zip")
         .await;
     assert_eq!(a.status, 404, "a level past 5 is not a key");
     let a = node
-        .get("/bvimposters/imposters/realms/main/0/0,0.1.zip")
+        .get("/bvimposters/imposters/v1/0/0,0.00000000000000000000000000000001.zip")
         .await;
     assert!(
         a.status == 404 || a.status == 200,
@@ -673,7 +673,7 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
         a.status
     );
     eprintln!(
-        "imposter 0/0,0.1: {} x-bvi-source={}",
+        "imposter v1/0/0,0: {} x-bvi-source={}",
         a.status,
         a.header("x-bvi-source")
     );

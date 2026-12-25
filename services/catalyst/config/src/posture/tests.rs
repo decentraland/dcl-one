@@ -1280,6 +1280,20 @@ fn the_retired_deployed_entity_filter_capacity_is_ignored_at_startup() {
     assert_retired(&[("BLOOM_FILTER_EXPECTED_ELEMENTS", "10000000")]);
 }
 
+/// An imposter bake loads the realm the client named, so nothing reads the
+/// servers and realms that bakes and the upstream were given.
+#[test]
+fn the_retired_imposter_bake_variables_are_ignored_at_startup() {
+    let realm = "https://realm.example.test/main";
+    assert_retired(&[
+        ("BVIMPOSTERS_BAKE_REALM", realm),
+        ("BVIMPOSTERS_IMPOST_SERVER", realm),
+        ("BVIMPOSTERS_IMPOST_CONTENT_SERVER", realm),
+        ("BVIMPOSTERS_IMPOST_SDK6_ADAPTION_LAYER", "true"),
+        ("BVIMPOSTERS_UPSTREAM_REALM", realm),
+    ]);
+}
+
 /// No posture sets `leftover`, the binary reads none of it, and an environment
 /// that still sets it passes every posture's check.
 fn assert_retired(leftover: &[(&str, &str)]) {

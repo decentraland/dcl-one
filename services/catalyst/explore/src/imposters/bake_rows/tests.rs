@@ -8,6 +8,13 @@ fn tile(x: i32) -> TileKey {
     TileKey::new(0, x, 7).unwrap()
 }
 
+const KEY: u128 = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
+
+/// The archive a miss of `tile(x)` asks for.
+fn archive(x: i32) -> ImposterKey {
+    ImposterKey::new(1, 0, x, 7, KEY).unwrap()
+}
+
 fn policy() -> Policy {
     Policy {
         cooldown: Duration::from_secs(600),
@@ -25,70 +32,71 @@ fn policy() -> Policy {
 /// against the depth while queued or baking.
 async fn queue_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     let lease = Duration::from_secs(600);
-    assert!(a.enqueue(REALM, tile(1), false, 2).await.unwrap().queued());
     assert!(
-        !b.enqueue(REALM, tile(1), false, 2).await.unwrap().queued(),
+        a.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert!(
+        !b.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued(),
         "a tile once"
     );
-    assert!(b.enqueue(REALM, tile(2), false, 2).await.unwrap().queued());
+    assert!(
+        b.enqueue(REALM, archive(2), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
     assert_eq!(
-        a.enqueue(REALM, tile(3), false, 2).await.unwrap(),
+        a.enqueue(REALM, archive(3), false, 2).await.unwrap(),
         Enqueued::Full,
         "the depth"
     );
     assert_eq!(
-        b.enqueue(REALM, tile(1), false, 2).await.unwrap(),
+        b.enqueue(REALM, archive(1), false, 2).await.unwrap(),
         Enqueued::Present,
         "a tile's own row is told before the depth"
     );
-    assert!(a.claim("other", lease).await.unwrap().is_none());
-    assert!(
-        a.enqueue("other", tile(3), false, 1)
-            .await
-            .unwrap()
-            .queued(),
-        "each realm has its own depth"
-    );
-    assert_eq!(
-        a.enqueue("other", tile(4), false, 1).await.unwrap(),
-        Enqueued::Full
-    );
 
-    let first = a.claim(REALM, lease).await.unwrap().unwrap();
-    assert_eq!((first.tile, first.failures), (tile(1), 0));
+    let first = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!((first.archive.tile, first.failures), (tile(1), 0));
     assert!(first.claims > 0, "0 is a row never claimed");
-    let snapshot = b.snapshot(REALM, 2).await.unwrap();
+    let snapshot = b.snapshot(2).await.unwrap();
     assert_eq!(
         (snapshot.queued, snapshot.baking),
         (vec![tile(2)], vec![tile(1)])
     );
     assert!(
-        !b.enqueue(REALM, tile(3), false, 2).await.unwrap().queued(),
+        !b.enqueue(REALM, archive(3), false, 2)
+            .await
+            .unwrap()
+            .queued(),
         "a baking row counts against the depth"
     );
-    assert!(!b.enqueue(REALM, tile(1), false, 2).await.unwrap().queued());
+    assert!(
+        !b.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
     assert_eq!(a.reclaim(&policy()).await.unwrap(), 0, "the claim is live");
 
     // A failed bake rests with its count; the tile is not queued before its time.
     assert!(
-        a.rest(
-            REALM,
-            &first,
-            1,
-            Duration::from_secs(600),
-            Some("bake failed")
-        )
-        .await
-        .unwrap()
+        a.rest(&first, 1, Duration::from_secs(600), Some("bake failed"))
+            .await
+            .unwrap()
     );
     assert!(
-        !a.rest(REALM, &first, 0, Duration::ZERO, None)
-            .await
-            .unwrap(),
+        !a.rest(&first, 0, Duration::ZERO, None).await.unwrap(),
         "a second finish of one claim writes nothing"
     );
-    assert!(!a.release(REALM, &first, Duration::ZERO).await.unwrap());
-    let Enqueued::Resting(rest) = b.enqueue(REALM, tile(1), false, 2).await.unwrap() else {
+    assert!(!a.release(&first, Duration::ZERO).await.unwrap());
+    let Enqueued::Resting(rest) = b.enqueue(REALM, archive(1), false, 2).await.unwrap() else {
         panic!("resting before its time");
     };
     assert!(
@@ -96,39 +104,52 @@ async fn queue_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
         "{rest:?}"
     );
     assert!(
-        b.enqueue(REALM, tile(3), false, 2).await.unwrap().queued(),
+        b.enqueue(REALM, archive(3), false, 2)
+            .await
+            .unwrap()
+            .queued(),
         "a slot is free"
     );
 
     // Given back, a tile keeps its place and its failures, and waits.
-    let second = b.claim(REALM, lease).await.unwrap().unwrap();
-    assert_eq!(second.tile, tile(2));
-    assert!(
-        b.release(REALM, &second, Duration::from_secs(60))
-            .await
-            .unwrap()
+    let second = b.claim(lease).await.unwrap().unwrap();
+    assert_eq!(second.archive.tile, tile(2));
+    assert!(b.release(&second, Duration::from_secs(60)).await.unwrap());
+    let third = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(
+        third.archive.tile,
+        tile(3),
+        "the released tile is not due yet"
     );
-    let third = a.claim(REALM, lease).await.unwrap().unwrap();
-    assert_eq!(third.tile, tile(3), "the released tile is not due yet");
-    assert!(a.claim(REALM, lease).await.unwrap().is_none());
-    assert!(a.release(REALM, &third, Duration::ZERO).await.unwrap());
-    let again = b.claim(REALM, lease).await.unwrap().unwrap();
-    assert_eq!(again.tile, tile(3));
+    assert!(a.claim(lease).await.unwrap().is_none());
+    assert!(a.release(&third, Duration::ZERO).await.unwrap());
+    let again = b.claim(lease).await.unwrap().unwrap();
+    assert_eq!(again.archive.tile, tile(3));
     assert!(again.claims > third.claims, "a claim no claim had before");
     assert!(
-        !a.rest(REALM, &third, 0, Duration::ZERO, None)
-            .await
-            .unwrap(),
+        !a.rest(&third, 0, Duration::ZERO, None).await.unwrap(),
         "the earlier claim of the row is fenced"
     );
+    assert!(b.rest(&again, 0, Duration::ZERO, None).await.unwrap());
     assert!(
-        b.rest(REALM, &again, 0, Duration::ZERO, None)
+        b.enqueue(REALM, archive(3), false, 2)
             .await
             .unwrap()
-    );
-    assert!(
-        b.enqueue(REALM, tile(3), false, 2).await.unwrap().queued(),
+            .queued(),
         "a rested tile past its time is queued again"
+    );
+
+    // Last, as a claim takes the oldest due row of any realm.
+    assert!(
+        a.enqueue("other", archive(6), false, 1)
+            .await
+            .unwrap()
+            .queued(),
+        "each realm has its own depth"
+    );
+    assert_eq!(
+        a.enqueue("other", archive(4), false, 1).await.unwrap(),
+        Enqueued::Full
     );
 }
 
@@ -137,31 +158,41 @@ async fn queue_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
 async fn expiry_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     let mut policy = policy();
     policy.cooldown = Duration::ZERO;
-    assert!(a.enqueue(REALM, tile(4), false, 1).await.unwrap().queued());
-    let dead = a.claim(REALM, Duration::ZERO).await.unwrap().unwrap();
     assert!(
-        b.claim(REALM, Duration::ZERO).await.unwrap().is_none(),
+        a.enqueue(REALM, archive(4), false, 1)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let dead = a.claim(Duration::ZERO).await.unwrap().unwrap();
+    assert!(
+        b.claim(Duration::ZERO).await.unwrap().is_none(),
         "a baking row is not claimable, expired or not"
     );
     assert_eq!(b.reclaim(&policy).await.unwrap(), 1);
     assert_eq!(b.reclaim(&policy).await.unwrap(), 0);
     assert!(
-        !a.rest(REALM, &dead, 0, Duration::ZERO, None).await.unwrap(),
+        !a.rest(&dead, 0, Duration::ZERO, None).await.unwrap(),
         "a reclaimed bake's finish writes nothing"
     );
-    assert!(!a.release(REALM, &dead, Duration::ZERO).await.unwrap());
+    assert!(!a.release(&dead, Duration::ZERO).await.unwrap());
     assert!(
-        b.snapshot(REALM, 2).await.unwrap().refused.is_empty(),
+        b.snapshot(2).await.unwrap().refused.is_empty(),
         "one failure is below the limit"
     );
 
     // Past its cooldown the tile is queued again with its failure kept.
-    assert!(b.enqueue(REALM, tile(4), false, 1).await.unwrap().queued());
-    let retry = b.claim(REALM, Duration::ZERO).await.unwrap().unwrap();
+    assert!(
+        b.enqueue(REALM, archive(4), false, 1)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let retry = b.claim(Duration::ZERO).await.unwrap().unwrap();
     assert_eq!(retry.failures, 1);
     assert!(retry.claims > dead.claims);
     assert_eq!(a.reclaim(&policy).await.unwrap(), 1);
-    let snapshot = a.snapshot(REALM, 2).await.unwrap();
+    let snapshot = a.snapshot(2).await.unwrap();
     assert_eq!(
         (snapshot.queued.len(), snapshot.baking.len()),
         (0, 0),
@@ -170,7 +201,7 @@ async fn expiry_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     let [refused] = snapshot.refused.as_slice() else {
         panic!("{snapshot:?}");
     };
-    assert_eq!((refused.tile, refused.failures), (tile(4), 2));
+    assert_eq!((refused.archive, refused.failures), (archive(4), 2));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -180,21 +211,227 @@ async fn expiry_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
         "{refused:?} at {now}"
     );
     assert!(
-        matches!(a.enqueue(REALM, tile(4), false, 1).await.unwrap(), Enqueued::Resting(rest) if rest > Duration::from_secs(86_000)),
+        matches!(a.enqueue(REALM, archive(4), false, 1).await.unwrap(), Enqueued::Resting(rest) if rest > Duration::from_secs(86_000)),
         "refused"
     );
     assert!(
-        a.enqueue(REALM, tile(5), false, 1).await.unwrap().queued(),
+        a.enqueue(REALM, archive(5), false, 1)
+            .await
+            .unwrap()
+            .queued(),
         "the slot is free"
+    );
+}
+
+/// What a row is: an archive, for the realm that asked. A realm's miss of
+/// another key of a tile it has queued replaces that row in its place; a
+/// baking, failed or rested archive holds back no other key of its tile;
+/// realms with other scenes at the tile have rows of their own, and realms with
+/// the same scenes share one, which passes to a realm that asks while another
+/// is not ready. No miss under a baking tile of the realm is
+/// queued.
+async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
+    let lease = Duration::from_secs(600);
+    let newer = ImposterKey::new(1, 0, 1, 7, KEY ^ 1).unwrap();
+    for x in [1, 2] {
+        assert!(
+            a.enqueue(REALM, archive(x), false, 2)
+                .await
+                .unwrap()
+                .queued()
+        );
+    }
+    assert!(
+        b.enqueue(REALM, newer, false, 2).await.unwrap().queued(),
+        "a full queue takes another key of a tile it holds"
+    );
+    assert_eq!(
+        a.snapshot(2).await.unwrap().queued,
+        vec![tile(1), tile(2)],
+        "in the place of the older key"
+    );
+    let claim = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(claim.archive, newer, "the latest key asked for");
+
+    // Realms: another key of the same tile is another row, the same key not.
+    assert!(
+        b.enqueue("other", archive(1), false, 1)
+            .await
+            .unwrap()
+            .queued(),
+        "other scenes at the tile"
+    );
+    assert_eq!(
+        b.enqueue("third", archive(1), false, 1).await.unwrap(),
+        Enqueued::Present,
+        "the same scenes share the bake"
+    );
+    let second = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(second.archive, archive(2));
+    let third = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(
+        (third.archive, third.realm.as_str()),
+        (archive(1), "other"),
+        "loaded from the realm that asked"
+    );
+    assert!(
+        a.rest(&third, 0, Duration::ZERO, None).await.unwrap()
+            && a.rest(&second, 0, Duration::ZERO, None).await.unwrap()
+    );
+
+    // A refused archive refuses no other key of its tile.
+    let hour = Duration::from_secs(3600);
+    assert!(a.rest(&claim, 2, hour, Some("failed")).await.unwrap());
+    assert!(matches!(
+        b.enqueue(REALM, newer, false, 2).await.unwrap(),
+        Enqueued::Resting(_)
+    ));
+    assert!(
+        b.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let again = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(
+        (again.archive, again.realm.as_str(), again.failures),
+        (archive(1), REALM, 0),
+        "a rested row is queued for the realm that asks now"
+    );
+    assert!(a.rest(&again, 0, Duration::ZERO, None).await.unwrap());
+
+    // A realm that was not ready holds the bake back only for itself.
+    assert!(
+        a.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert_eq!(
+        b.enqueue("other", archive(1), false, 2).await.unwrap(),
+        Enqueued::Present,
+        "about to be baked for the first"
+    );
+    // Also once its wait is over, until the baker comes to it.
+    let deferred = a.claim(lease).await.unwrap().unwrap();
+    let moment = Duration::from_millis(1);
+    assert!(a.release(&deferred, moment).await.unwrap());
+    tokio::time::sleep(moment * 10).await;
+    assert_eq!(
+        b.enqueue(REALM, archive(1), false, 2).await.unwrap(),
+        Enqueued::Present
+    );
+    assert_eq!(
+        b.enqueue("other", archive(1), false, 0).await.unwrap(),
+        Enqueued::Full,
+        "the other's own depth"
+    );
+    assert!(
+        b.enqueue("other", archive(1), false, 1)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert_eq!(
+        a.enqueue(REALM, archive(1), false, 2).await.unwrap(),
+        Enqueued::Present,
+        "taken over once, not back and forth"
+    );
+    let taken = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(
+        (taken.archive, taken.realm.as_str()),
+        (archive(1), "other"),
+        "loaded from the realm that asked since"
+    );
+    assert!(a.rest(&taken, 0, Duration::ZERO, None).await.unwrap());
+
+    // A level-2 tile at 0,4 covers the level-0 tiles 0..4 x 4..8.
+    let above = ImposterKey::new(1, 2, 0, 4, KEY).unwrap();
+    assert!(a.enqueue(REALM, above, false, 2).await.unwrap().queued());
+    let baking = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(baking.archive, above);
+    for (level, x, y) in [(0, 0, 4), (0, 3, 7), (1, 2, 6)] {
+        let below = ImposterKey::new(1, level, x, y, KEY).unwrap();
+        assert_eq!(
+            b.enqueue(REALM, below, false, 2).await.unwrap(),
+            Enqueued::Present,
+            "{level}/{x},{y} is made by the bake above it"
+        );
+    }
+    let below = ImposterKey::new(1, 0, 0, 4, KEY ^ 2).unwrap();
+    assert!(
+        b.enqueue("other", below, false, 1).await.unwrap().queued(),
+        "another realm's bake makes other scenes"
+    );
+    let beside = ImposterKey::new(1, 0, 4, 4, KEY).unwrap();
+    assert!(b.enqueue(REALM, beside, false, 2).await.unwrap().queued());
+    let redeployed = ImposterKey::new(1, 2, 0, 4, KEY ^ 3).unwrap();
+    assert_eq!(
+        b.enqueue(REALM, redeployed, false, 2).await.unwrap(),
+        Enqueued::Full,
+        "the running bake counts"
+    );
+    assert!(
+        b.enqueue(REALM, redeployed, false, 3)
+            .await
+            .unwrap()
+            .queued(),
+        "the running bake makes the tile's older key"
+    );
+    let snapshot = a.snapshot(2).await.unwrap();
+    assert_eq!(
+        snapshot.queued,
+        vec![below.tile, beside.tile, redeployed.tile]
+    );
+    assert_eq!(snapshot.baking, vec![above.tile]);
+}
+
+/// Rows of another version are another build's: they take no place of this
+/// version's, replace and cover nothing of it, and are never claimed here.
+async fn version_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
+    let lease = Duration::from_secs(600);
+    let newer = |x| ImposterKey {
+        version: BAKE_VERSION + 1,
+        ..archive(x)
+    };
+    for archive in [archive(1), newer(1)] {
+        assert!(
+            a.enqueue(REALM, archive, false, 1).await.unwrap().queued(),
+            "{archive:?}"
+        );
+    }
+    assert_eq!(
+        b.enqueue(REALM, newer(2), false, 1).await.unwrap(),
+        Enqueued::Full,
+        "each version has its own depth"
+    );
+    assert_eq!(b.claim(lease).await.unwrap().unwrap().archive, archive(1));
+    assert!(b.claim(lease).await.unwrap().is_none(), "not ours to bake");
+    let above = ImposterKey::new(BAKE_VERSION, 2, 8, 4, KEY).unwrap();
+    let below = ImposterKey::new(BAKE_VERSION, 0, 9, 5, KEY).unwrap();
+    assert!(a.enqueue(REALM, above, false, 9).await.unwrap().queued());
+    assert_eq!(b.claim(lease).await.unwrap().unwrap().archive, above);
+    assert_eq!(
+        a.enqueue(REALM, below, false, 9).await.unwrap(),
+        Enqueued::Present,
+        "that bake makes it"
+    );
+    let below = ImposterKey {
+        version: BAKE_VERSION + 1,
+        ..below
+    };
+    assert!(
+        a.enqueue(REALM, below, false, 9).await.unwrap().queued(),
+        "but not in another version"
     );
 }
 
 /// An enqueue that waits out [`Enqueued::Busy`]: an enqueue that ends
 /// without a commit releases the realm's lock only when its connection is
 /// next used.
-async fn ask(rows: &dyn BakeRows, tile: TileKey, rebake: bool, depth: usize) -> Enqueued {
+async fn ask(rows: &dyn BakeRows, archive: ImposterKey, rebake: bool, depth: usize) -> Enqueued {
     for _ in 0..200 {
-        match rows.enqueue(REALM, tile, rebake, depth).await.unwrap() {
+        match rows.enqueue(REALM, archive, rebake, depth).await.unwrap() {
             Enqueued::Busy => tokio::time::sleep(Duration::from_millis(10)).await,
             done => return done,
         }
@@ -208,19 +445,19 @@ async fn ask(rows: &dyn BakeRows, tile: TileKey, rebake: bool, depth: usize) -> 
 async fn class_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     let lease = Duration::from_secs(600);
     // Nothing never baked waits: rebakes are queued and claimed.
-    assert!(ask(a, tile(10), true, 2).await.queued());
-    assert!(ask(b, tile(11), true, 2).await.queued());
+    assert!(ask(a, archive(10), true, 2).await.queued());
+    assert!(ask(b, archive(11), true, 2).await.queued());
     assert_eq!(
-        ask(a, tile(12), true, 2).await,
+        ask(a, archive(12), true, 2).await,
         Enqueued::Full,
         "rebakes fill the depth"
     );
-    let snapshot = a.snapshot(REALM, 2).await.unwrap();
+    let snapshot = a.snapshot(2).await.unwrap();
     assert_eq!(snapshot.queued, vec![tile(10), tile(11)]);
     assert_eq!(snapshot.rebakes, vec![tile(10), tile(11)]);
-    let rebake = a.claim(REALM, lease).await.unwrap().unwrap();
+    let rebake = a.claim(lease).await.unwrap().unwrap();
     assert_eq!(
-        rebake.tile,
+        rebake.archive.tile,
         tile(10),
         "a rebake when nothing never baked waits"
     );
@@ -230,42 +467,53 @@ async fn class_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     for x in 100..164 {
         let rows = if x % 2 == 0 { a } else { b };
         assert_eq!(
-            ask(rows, tile(x), true, 2).await,
+            ask(rows, archive(x), true, 2).await,
             Enqueued::Full,
             "rebake {x}"
         );
     }
-    assert!(ask(b, tile(20), false, 2).await.queued());
-    let snapshot = b.snapshot(REALM, 2).await.unwrap();
+    assert!(ask(b, archive(20), false, 2).await.queued());
+    let snapshot = b.snapshot(2).await.unwrap();
     assert_eq!(snapshot.queued, vec![tile(20), tile(11)], "claim order");
     assert_eq!(snapshot.rebakes, vec![tile(11)]);
     assert_eq!(snapshot.baking, vec![tile(10)]);
-    let next = b.claim(REALM, lease).await.unwrap().unwrap();
-    assert_eq!(next.tile, tile(20), "the tile never baked goes first");
+    let next = b.claim(lease).await.unwrap().unwrap();
+    assert_eq!(
+        next.archive.tile,
+        tile(20),
+        "the tile never baked goes first"
+    );
 
     // Never-baked rows have a depth of their own.
-    assert!(ask(a, tile(21), false, 2).await.queued());
+    assert!(ask(a, archive(21), false, 2).await.queued());
     assert_eq!(
-        ask(a, tile(22), false, 2).await,
+        ask(a, archive(22), false, 2).await,
         Enqueued::Full,
         "two tiles never baked are open"
     );
-    assert!(a.rest(REALM, &next, 0, Duration::ZERO, None).await.unwrap());
-    assert_eq!(a.claim(REALM, lease).await.unwrap().unwrap().tile, tile(21));
+    assert!(a.rest(&next, 0, Duration::ZERO, None).await.unwrap());
     assert_eq!(
-        a.claim(REALM, lease).await.unwrap().unwrap().tile,
+        a.claim(lease).await.unwrap().unwrap().archive.tile,
+        tile(21)
+    );
+    assert_eq!(
+        a.claim(lease).await.unwrap().unwrap().archive.tile,
         tile(11),
         "the rebake once no tile never baked waits"
     );
-    assert!(a.claim(REALM, lease).await.unwrap().is_none());
+    assert!(a.claim(lease).await.unwrap().is_none());
 
     // A rested row is queued again in the class its new ask reads.
-    assert!(ask(b, tile(20), true, 9).await.queued());
-    assert_eq!(b.snapshot(REALM, 2).await.unwrap().rebakes, vec![tile(20)]);
+    assert!(ask(b, archive(20), true, 9).await.queued());
+    assert_eq!(b.snapshot(2).await.unwrap().rebakes, vec![tile(20)]);
 }
 
 #[tokio::test]
 async fn the_memory_rows_keep_the_queue_contracts() {
+    let rows = MemoryBakeRows::shared();
+    archive_contract(&*rows, &*rows).await;
+    let rows = MemoryBakeRows::shared();
+    version_contract(&*rows, &*rows).await;
     let rows = MemoryBakeRows::shared();
     queue_contract(&*rows, &*rows).await;
     let rows = MemoryBakeRows::shared();
@@ -324,6 +572,37 @@ async fn the_postgres_rows_keep_the_queue_contracts_across_two_pools() {
     let Some((pool, a, b)) = two_replicas().await else {
         return;
     };
+    version_contract(&a, &b).await;
+    sqlx::query("DELETE FROM ops.imposter_bakes")
+        .execute(&pool)
+        .await
+        .unwrap();
+    archive_contract(&a, &b).await;
+    sqlx::query("DELETE FROM ops.imposter_bakes")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // A row of the earlier 32-bit keys asks for no archive: never claimed,
+    // and no part of the depth.
+    sqlx::query(
+        "INSERT INTO ops.imposter_bakes (realm, version, level, x, y, key) \
+         VALUES ($1, 0, 0, 90, 7, repeat('0', 32))",
+    )
+    .bind(REALM)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(a.claim(Duration::from_secs(60)).await.unwrap().is_none());
+    assert!(
+        a.enqueue(REALM, archive(91), false, 1)
+            .await
+            .unwrap()
+            .queued()
+    );
+    sqlx::query("DELETE FROM ops.imposter_bakes")
+        .execute(&pool)
+        .await
+        .unwrap();
     queue_contract(&a, &b).await;
     let (status, failures, claims, error) = stored(&pool, 1).await.unwrap();
     assert_eq!((status.as_str(), failures), ("resting", 1));
@@ -386,34 +665,29 @@ async fn of_two_bakers_claiming_one_tile_exactly_one_takes_it() {
     let mut last = 0;
     for round in 1..=30 {
         assert!(
-            a.enqueue(REALM, tile(1), false, 1).await.unwrap().queued(),
+            a.enqueue(REALM, archive(1), false, 1)
+                .await
+                .unwrap()
+                .queued(),
             "round {round}"
         );
         let claim = |rows: Arc<PgBakeRows>| {
-            tokio::spawn(async move { rows.claim(REALM, Duration::from_secs(600)).await.unwrap() })
+            tokio::spawn(async move { rows.claim(Duration::from_secs(600)).await.unwrap() })
         };
         let (first, second) = (claim(a.clone()), claim(b.clone()));
         let claims = [first.await.unwrap(), second.await.unwrap()];
         let [claimed] = claims.iter().flatten().collect::<Vec<_>>()[..] else {
             panic!("round {round}: {claims:?}");
         };
-        assert_eq!(claimed.tile, tile(1));
+        assert_eq!(claimed.archive.tile, tile(1));
         assert!(claimed.claims > last, "round {round}");
         let stale = Claim {
             claims: last,
-            ..*claimed
+            ..claimed.clone()
         };
         last = claimed.claims;
-        assert!(
-            !b.rest(REALM, &stale, 9, Duration::ZERO, None)
-                .await
-                .unwrap()
-        );
-        assert!(
-            a.rest(REALM, claimed, 0, Duration::ZERO, None)
-                .await
-                .unwrap()
-        );
+        assert!(!b.rest(&stale, 9, Duration::ZERO, None).await.unwrap());
+        assert!(a.rest(claimed, 0, Duration::ZERO, None).await.unwrap());
     }
     assert_eq!(
         stored(&pool, 1).await.unwrap(),
@@ -437,25 +711,33 @@ async fn a_bake_whose_baker_died_is_reclaimed_at_its_expiry_and_counted() {
     let baker = PgBakeRows::new(dying.clone());
     let mut policy = policy();
     policy.max_failures = 1;
-    assert!(b.enqueue(REALM, tile(1), false, 1).await.unwrap().queued());
-    let claim = baker.claim(REALM, policy.lease).await.unwrap().unwrap();
-    dying.close().await;
     assert!(
-        baker
-            .rest(REALM, &claim, 0, Duration::ZERO, None)
+        b.enqueue(REALM, archive(1), false, 1)
             .await
-            .is_err()
+            .unwrap()
+            .queued()
     );
+    let claim = baker.claim(policy.lease).await.unwrap().unwrap();
+    dying.close().await;
+    assert!(baker.rest(&claim, 0, Duration::ZERO, None).await.is_err());
 
     assert_eq!(
         b.reclaim(&policy).await.unwrap(),
         0,
         "not before its expiry"
     );
-    assert!(b.claim(REALM, policy.lease).await.unwrap().is_none());
-    assert!(!b.enqueue(REALM, tile(1), false, 1).await.unwrap().queued());
+    assert!(b.claim(policy.lease).await.unwrap().is_none());
     assert!(
-        !b.enqueue(REALM, tile(2), false, 1).await.unwrap().queued(),
+        !b.enqueue(REALM, archive(1), false, 1)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert!(
+        !b.enqueue(REALM, archive(2), false, 1)
+            .await
+            .unwrap()
+            .queued(),
         "the dead baker's row holds its slot until it expires"
     );
     assert_eq!(stored(&pool, 1).await.unwrap().0, "baking");
@@ -468,11 +750,19 @@ async fn a_bake_whose_baker_died_is_reclaimed_at_its_expiry_and_counted() {
         ("resting", 1, claim.claims)
     );
     assert_eq!(error.as_deref(), Some("its baker died during the bake"));
-    let refused = b.snapshot(REALM, 1).await.unwrap().refused;
+    let refused = b.snapshot(1).await.unwrap().refused;
     assert_eq!(refused.len(), 1, "refused at the limit: {refused:?}");
-    assert!(!b.enqueue(REALM, tile(1), false, 1).await.unwrap().queued());
     assert!(
-        b.enqueue(REALM, tile(2), false, 1).await.unwrap().queued(),
+        !b.enqueue(REALM, archive(1), false, 1)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert!(
+        b.enqueue(REALM, archive(2), false, 1)
+            .await
+            .unwrap()
+            .queued(),
         "its slot is free"
     );
 
@@ -482,7 +772,12 @@ async fn a_bake_whose_baker_died_is_reclaimed_at_its_expiry_and_counted() {
         .execute(&pool)
         .await
         .unwrap();
-    assert!(b.enqueue(REALM, tile(1), false, 1).await.unwrap().queued());
+    assert!(
+        b.enqueue(REALM, archive(1), false, 1)
+            .await
+            .unwrap()
+            .queued()
+    );
     assert_eq!(
         stored(&pool, 1).await.unwrap(),
         (
@@ -501,27 +796,28 @@ async fn a_cooldown_row_suppresses_the_tile_on_every_replica() {
     let Some((pool, a, b)) = two_replicas().await else {
         return;
     };
-    assert!(a.enqueue(REALM, tile(1), false, 2).await.unwrap().queued());
-    let claim = a
-        .claim(REALM, Duration::from_secs(600))
-        .await
-        .unwrap()
-        .unwrap();
     assert!(
-        a.rest(REALM, &claim, 0, Duration::from_secs(600), None)
+        a.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let claim = a.claim(Duration::from_secs(600)).await.unwrap().unwrap();
+    assert!(
+        a.rest(&claim, 0, Duration::from_secs(600), None)
             .await
             .unwrap()
     );
     for rows in [&a, &b] {
         assert!(
             !rows
-                .enqueue(REALM, tile(1), false, 2)
+                .enqueue(REALM, archive(1), false, 2)
                 .await
                 .unwrap()
                 .queued()
         );
         assert!(
-            rows.claim(REALM, Duration::from_secs(600))
+            rows.claim(Duration::from_secs(600))
                 .await
                 .unwrap()
                 .is_none()
@@ -529,11 +825,19 @@ async fn a_cooldown_row_suppresses_the_tile_on_every_replica() {
     }
     backdate(&pool, 1, 540.0).await;
     assert!(
-        !b.enqueue(REALM, tile(1), false, 2).await.unwrap().queued(),
+        !b.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued(),
         "a minute early"
     );
     backdate(&pool, 1, 61.0).await;
-    assert!(b.enqueue(REALM, tile(1), false, 2).await.unwrap().queued());
+    assert!(
+        b.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
     assert_eq!(stored(&pool, 1).await.unwrap().0, "queued");
 }
 
@@ -558,7 +862,7 @@ async fn the_depth_holds_across_replicas_enqueueing_at_once() {
             .map(|i| {
                 let rows = if i % 2 == 0 { a.clone() } else { b.clone() };
                 tokio::spawn(async move {
-                    rows.enqueue(REALM, tile(round * 16 + i), false, 2)
+                    rows.enqueue(REALM, archive(round * 16 + i), false, 2)
                         .await
                         .unwrap()
                         .queued()
@@ -578,14 +882,31 @@ async fn the_depth_holds_across_replicas_enqueueing_at_once() {
             .unwrap();
     }
     // One at a time the queue fills to the depth, and a claim keeps its slot.
-    assert!(a.enqueue(REALM, tile(1), false, 2).await.unwrap().queued());
-    assert!(b.enqueue(REALM, tile(2), false, 2).await.unwrap().queued());
-    assert!(!a.enqueue(REALM, tile(3), false, 2).await.unwrap().queued());
-    b.claim(REALM, Duration::from_secs(600))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!a.enqueue(REALM, tile(3), false, 2).await.unwrap().queued());
+    assert!(
+        a.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert!(
+        b.enqueue(REALM, archive(2), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert!(
+        !a.enqueue(REALM, archive(3), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    b.claim(Duration::from_secs(600)).await.unwrap().unwrap();
+    assert!(
+        !a.enqueue(REALM, archive(3), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
     assert_eq!(open().await, 2);
 }
 
@@ -596,38 +917,44 @@ async fn an_answered_enqueue_no_longer_holds_the_lock() {
     let Some((pool, a, b)) = two_replicas().await else {
         return;
     };
-    assert!(a.enqueue(REALM, tile(1), false, 2).await.unwrap().queued());
-    assert!(a.enqueue(REALM, tile(2), false, 2).await.unwrap().queued());
-    let claim = a
-        .claim(REALM, Duration::from_secs(600))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.tile, tile(1));
     assert!(
-        a.rest(REALM, &claim, 1, Duration::from_secs(600), None)
+        a.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert!(
+        a.enqueue(REALM, archive(2), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let claim = a.claim(Duration::from_secs(600)).await.unwrap().unwrap();
+    assert_eq!(claim.archive.tile, tile(1));
+    assert!(
+        a.rest(&claim, 1, Duration::from_secs(600), None)
             .await
             .unwrap()
     );
     for round in 0..100 {
         assert_eq!(
-            a.enqueue(REALM, tile(3), false, 1).await.unwrap(),
+            a.enqueue(REALM, archive(3), false, 1).await.unwrap(),
             Enqueued::Full
         );
         assert_eq!(
-            b.enqueue(REALM, tile(2), false, 1).await.unwrap(),
+            b.enqueue(REALM, archive(2), false, 1).await.unwrap(),
             Enqueued::Present,
             "round {round}: after a full queue"
         );
         assert!(
             matches!(
-                a.enqueue(REALM, tile(1), false, 1).await.unwrap(),
+                a.enqueue(REALM, archive(1), false, 1).await.unwrap(),
                 Enqueued::Resting(_)
             ),
             "round {round}: after a row present"
         );
         assert_eq!(
-            b.enqueue(REALM, tile(3), false, 1).await.unwrap(),
+            b.enqueue(REALM, archive(3), false, 1).await.unwrap(),
             Enqueued::Full,
             "round {round}: after a resting row"
         );
@@ -662,11 +989,16 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
         .unwrap();
     let stale = guard.fence().clone();
     let jobs = Jobs::with_leases(b.pool.clone(), settings).with_fleet_jobs(false);
-    let rows = RowBakes::new(Arc::new(b), "other".into(), 9, policy(), None);
+    let rows = RowBakes::new(Arc::new(b), 9, policy(), None);
     let mut files = FileMaintenance::default();
     rows.register_sweep(&mut files);
     files.spawn(&jobs);
-    assert!(a.enqueue(REALM, tile(1), false, 9).await.unwrap().queued());
+    assert!(
+        a.enqueue(REALM, archive(1), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
     backdate(&pool, 1, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
     assert!(jobs.leases().unwrap().held().is_empty());
     guard.release().await;
@@ -693,14 +1025,20 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
     assert!(stored(&pool, 1).await.is_none());
 
     // A superseded generation cannot commit even its first batch.
-    assert!(a.enqueue(REALM, tile(2), false, 9).await.unwrap().queued());
-    let claim = a
-        .claim(REALM, Duration::from_secs(60))
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(
+        a.enqueue(REALM, archive(2), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let claim = a.claim(Duration::from_secs(60)).await.unwrap().unwrap();
     backdate(&pool, 2, BAKING_RETENTION.as_secs_f64() + 61.0).await;
-    assert!(a.enqueue(REALM, tile(3), false, 9).await.unwrap().queued());
+    assert!(
+        a.enqueue(REALM, archive(3), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
     backdate(&pool, 3, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
     let error = a.sweep(Some(&stale)).await.unwrap_err();
     assert!(
@@ -719,9 +1057,9 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status,not_before)
-        VALUES ('peer',0,1,7,'resting',now() - interval '2 hours'),
-               ('peer',0,2,7,'baking',now() - interval '2 hours')",
+        "INSERT INTO ops.imposter_bakes (realm,version,level,x,y,key,status,not_before)
+        VALUES ('peer',1,0,1,7,repeat('f',32),'resting',now() - interval '2 hours'),
+               ('peer',1,0,2,7,repeat('f',32),'baking',now() - interval '2 hours')",
     )
     .execute(&pool)
     .await
@@ -742,7 +1080,7 @@ async fn an_api_replica_without_a_renderer_sweeps_all_realms_on_takeover() {
             requeued: 1
         }
     );
-    assert!(!a.release(REALM, &claim, Duration::ZERO).await.unwrap());
+    assert!(!a.release(&claim, Duration::ZERO).await.unwrap());
     for replica in [&jobs, &old] {
         assert!(replica.shutdown(Duration::from_secs(5)).await.is_empty());
     }
@@ -754,8 +1092,8 @@ async fn the_sweep_caps_each_phase_and_finishes_the_backlog_on_the_next_pass() {
         return;
     };
     sqlx::query(
-        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status,not_before)
-         SELECT 'main',0,x,y,status,timezone('UTC',now()) - interval '2 hours'
+        "INSERT INTO ops.imposter_bakes (realm,version,level,x,y,key,status,not_before)
+         SELECT 'main',1,0,x,y,repeat('f',32),status,timezone('UTC',now()) - interval '2 hours'
          FROM generate_series(1, $1::int) x
          CROSS JOIN (VALUES (7,'resting'),(8,'baking')) AS work(y,status)",
     )
@@ -798,8 +1136,8 @@ async fn an_overlapping_successor_fences_the_second_sweep_batch_but_keeps_the_fi
     // All negative keys fit in the first batch. Block the delete of key 0
     // inside the second transaction, after it has taken the row lock.
     sqlx::query(
-        "INSERT INTO ops.imposter_bakes (realm,level,x,y,status)
-         SELECT 'main',0,x,7,'resting' FROM generate_series($1::int,0) x",
+        "INSERT INTO ops.imposter_bakes (realm,version,level,x,y,key,status)
+         SELECT 'main',1,0,x,7,repeat('f',32),'resting' FROM generate_series($1::int,0) x",
     )
     .bind(i32::try_from(-SWEEP_BATCH).unwrap())
     .execute(&pool)
@@ -842,8 +1180,8 @@ async fn an_overlapping_successor_fences_the_second_sweep_batch_but_keeps_the_fi
             .unwrap();
         // The new owner can remove other work before the old pass finishes.
         sqlx::query(
-            "INSERT INTO ops.imposter_bakes (realm,level,x,y,status)
-             VALUES ('main',0,1,7,'resting')",
+            "INSERT INTO ops.imposter_bakes (realm,version,level,x,y,key,status)
+             VALUES ('main',1,0,1,7,repeat('f',32),'resting')",
         )
         .execute(&pool)
         .await
@@ -893,24 +1231,49 @@ async fn the_sweep_deletes_only_rows_past_their_use() {
     // 4: failed, a week past. 5: baking, expired half an hour ago. 6: queued.
     // 7: queued an hour ago. 8: baking, expired over an hour ago.
     for (x, failures, rest) in [(1, 0, 0), (2, 0, 600), (3, 1, 0), (4, 1, 0)] {
-        assert!(a.enqueue(REALM, tile(x), false, 9).await.unwrap().queued());
-        let claim = a.claim(REALM, lease).await.unwrap().unwrap();
         assert!(
-            a.rest(REALM, &claim, failures, Duration::from_secs(rest), None)
+            a.enqueue(REALM, archive(x), false, 9)
+                .await
+                .unwrap()
+                .queued()
+        );
+        let claim = a.claim(lease).await.unwrap().unwrap();
+        assert!(
+            a.rest(&claim, failures, Duration::from_secs(rest), None)
                 .await
                 .unwrap()
         );
     }
     backdate(&pool, 4, FAILURE_RETENTION.as_secs_f64() + 1.0).await;
-    assert!(a.enqueue(REALM, tile(5), false, 9).await.unwrap().queued());
-    a.claim(REALM, lease).await.unwrap().unwrap();
+    assert!(
+        a.enqueue(REALM, archive(5), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
+    a.claim(lease).await.unwrap().unwrap();
     backdate(&pool, 5, 600.0 + 1800.0).await;
-    assert!(a.enqueue(REALM, tile(8), false, 9).await.unwrap().queued());
-    let abandoned = a.claim(REALM, lease).await.unwrap().unwrap();
-    assert_eq!(abandoned.tile, tile(8));
+    assert!(
+        a.enqueue(REALM, archive(8), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let abandoned = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(abandoned.archive.tile, tile(8));
     backdate(&pool, 8, 600.0 + BAKING_RETENTION.as_secs_f64() + 1.0).await;
-    assert!(a.enqueue(REALM, tile(6), false, 9).await.unwrap().queued());
-    assert!(a.enqueue(REALM, tile(7), false, 9).await.unwrap().queued());
+    assert!(
+        a.enqueue(REALM, archive(6), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert!(
+        a.enqueue(REALM, archive(7), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
     backdate(&pool, 7, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
 
     assert_eq!(
@@ -938,17 +1301,15 @@ async fn the_sweep_deletes_only_rows_past_their_use() {
     );
     assert_eq!(b.sweep(None).await.unwrap(), Swept::default());
     assert!(
-        !a.rest(REALM, &abandoned, 0, Duration::ZERO, None)
-            .await
-            .unwrap(),
+        !a.rest(&abandoned, 0, Duration::ZERO, None).await.unwrap(),
         "the abandoned claim writes nothing"
     );
     // Queued as new, the row is claimed under another fence.
-    let mut next = b.claim(REALM, lease).await.unwrap().unwrap();
-    if next.tile != tile(8) {
-        next = b.claim(REALM, lease).await.unwrap().unwrap();
+    let mut next = b.claim(lease).await.unwrap().unwrap();
+    if next.archive.tile != tile(8) {
+        next = b.claim(lease).await.unwrap().unwrap();
     }
-    assert_eq!(next.tile, tile(8));
+    assert_eq!(next.archive.tile, tile(8));
     assert!(next.claims > abandoned.claims);
 }
 
@@ -956,24 +1317,16 @@ async fn the_sweep_deletes_only_rows_past_their_use() {
 /// failure.
 async fn queue_with_a_failure(rows: &dyn BakeRows, x: i32) {
     assert!(
-        rows.enqueue(REALM, tile(x), false, 9)
+        rows.enqueue(REALM, archive(x), false, 9)
             .await
             .unwrap()
             .queued()
     );
-    let claim = rows
-        .claim(REALM, Duration::from_secs(600))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.tile, tile(x));
+    let claim = rows.claim(Duration::from_secs(600)).await.unwrap().unwrap();
+    assert_eq!(claim.archive.tile, tile(x));
+    assert!(rows.rest(&claim, 1, Duration::ZERO, None).await.unwrap());
     assert!(
-        rows.rest(REALM, &claim, 1, Duration::ZERO, None)
-            .await
-            .unwrap()
-    );
-    assert!(
-        rows.enqueue(REALM, tile(x), false, 9)
+        rows.enqueue(REALM, archive(x), false, 9)
             .await
             .unwrap()
             .queued()
@@ -989,7 +1342,12 @@ async fn the_sweep_keeps_the_failures_of_a_queued_row() {
         return;
     };
     queue_with_a_failure(&a, 1).await;
-    assert!(a.enqueue(REALM, tile(2), false, 9).await.unwrap().queued());
+    assert!(
+        a.enqueue(REALM, archive(2), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
     backdate(&pool, 1, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
     backdate(&pool, 2, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
     assert_eq!(
@@ -1013,21 +1371,18 @@ async fn the_memory_sweep_keeps_the_failures_of_a_queued_row() {
     let rows = MemoryBakeRows::shared();
     queue_with_a_failure(&*rows, 1).await;
     assert!(
-        rows.enqueue(REALM, tile(2), false, 9)
+        rows.enqueue(REALM, archive(2), false, 9)
             .await
             .unwrap()
             .queued()
     );
     rows.advance(QUEUED_RETENTION + Duration::from_secs(1));
     assert_eq!(rows.sweep(None).await.unwrap().deleted, 1);
-    assert_eq!(rows.row(REALM, tile(2)), None, "a clean queued row goes");
-    assert_eq!(
-        rows.row(REALM, tile(1)).map(|(failures, _)| failures),
-        Some(1)
-    );
+    assert_eq!(rows.row(&archive(2)), None, "a clean queued row goes");
+    assert_eq!(rows.row(&archive(1)).map(|(failures, _)| failures), Some(1));
     rows.advance(FAILURE_RETENTION);
     assert_eq!(rows.sweep(None).await.unwrap().deleted, 1);
-    assert_eq!(rows.row(REALM, tile(1)), None);
+    assert_eq!(rows.row(&archive(1)), None);
 }
 
 /// The memory rows sweep as the table does.
@@ -1036,12 +1391,12 @@ async fn the_memory_sweep_queues_an_abandoned_bake_again() {
     let rows = MemoryBakeRows::shared();
     let lease = Duration::from_secs(600);
     assert!(
-        rows.enqueue(REALM, tile(1), false, 1)
+        rows.enqueue(REALM, archive(1), false, 1)
             .await
             .unwrap()
             .queued()
     );
-    let abandoned = rows.claim(REALM, lease).await.unwrap().unwrap();
+    let abandoned = rows.claim(lease).await.unwrap().unwrap();
     rows.age(lease + BAKING_RETENTION - Duration::from_secs(60));
     assert_eq!(rows.sweep(None).await.unwrap(), Swept::default());
     rows.age(Duration::from_secs(61));
@@ -1052,18 +1407,18 @@ async fn the_memory_sweep_queues_an_abandoned_bake_again() {
             requeued: 1
         }
     );
-    let next = rows.claim(REALM, lease).await.unwrap().unwrap();
+    let next = rows.claim(lease).await.unwrap().unwrap();
     assert!(next.claims > abandoned.claims);
     assert!(
         !rows
-            .rest(REALM, &abandoned, 0, Duration::ZERO, None)
+            .rest(&abandoned, 0, Duration::ZERO, None)
             .await
             .unwrap()
     );
 }
 
 fn asking(rows: Arc<MemoryBakeRows>, depth: usize) -> Arc<RowBakes> {
-    RowBakes::new(rows, REALM.to_string(), depth, policy(), None)
+    RowBakes::new(rows, depth, policy(), None)
 }
 
 /// A replica asks without waiting on the store, once per tile. Only a full
@@ -1074,57 +1429,53 @@ fn asking(rows: Arc<MemoryBakeRows>, depth: usize) -> Arc<RowBakes> {
 async fn only_a_full_queue_or_a_failed_ask_pauses_a_replica() {
     let rows = MemoryBakeRows::shared();
     let bakes = asking(rows.clone(), 1);
-    let forget = |tile| bakes.guards[0].lock().ask_after.remove(&tile);
-    bakes.enqueue(tile(1), false);
-    bakes.enqueue(tile(1), false);
+    let forget = |archive| bakes.guards[0].lock().ask_after.remove(&archive);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     assert_eq!(bakes.settled().await.queued, vec![tile(1)]);
     assert!(bakes.guards[0].lock().paused_until.is_none());
 
     // Already queued, then baking: nothing queued, no pause.
-    forget(tile(1));
-    bakes.enqueue(tile(1), false);
+    forget(archive(1));
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     bakes.settled().await;
-    let claim = rows
-        .claim(REALM, Duration::from_secs(60))
-        .await
-        .unwrap()
-        .unwrap();
-    forget(tile(1));
-    bakes.enqueue(tile(1), false);
+    let claim = rows.claim(Duration::from_secs(60)).await.unwrap().unwrap();
+    forget(archive(1));
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     bakes.settled().await;
     assert!(bakes.guards[0].lock().paused_until.is_none());
 
     // The queue is full: the ask pauses the replica and forgets the tile.
-    bakes.enqueue(tile(2), false);
+    bakes.enqueue(REALM.to_string(), archive(2), false);
     assert!(bakes.settled().await.queued.is_empty());
     assert!(bakes.guards[0].lock().paused_until.is_some());
-    assert!(!bakes.guards[0].lock().ask_after.contains_key(&tile(2)));
-    bakes.enqueue(tile(3), false);
+    assert!(!bakes.guards[0].lock().ask_after.contains_key(&archive(2)));
+    bakes.enqueue(REALM.to_string(), archive(3), false);
     bakes.settled().await;
     assert!(
-        !bakes.guards[0].lock().ask_after.contains_key(&tile(3)),
+        !bakes.guards[0].lock().ask_after.contains_key(&archive(3)),
         "paused: not even asked"
     );
     bakes.guards[0].lock().paused_until = None;
 
     // Resting: remembered until its time, and the next tile is asked at once.
     assert!(
-        rows.rest(REALM, &claim, 0, Duration::from_secs(600), None)
+        rows.rest(&claim, 0, Duration::from_secs(600), None)
             .await
             .unwrap()
     );
-    forget(tile(1));
-    bakes.enqueue(tile(1), false);
+    forget(archive(1));
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     bakes.settled().await;
     assert!(bakes.guards[0].lock().paused_until.is_none());
-    let until = bakes.guards[0].lock().ask_after[&tile(1)];
+    let until = bakes.guards[0].lock().ask_after[&archive(1)];
     assert!(
         until > Instant::now() + Duration::from_secs(500),
         "not asked again before its rest ends"
     );
-    bakes.enqueue(tile(3), false);
+    bakes.enqueue(REALM.to_string(), archive(3), false);
     assert_eq!(bakes.settled().await.queued, vec![tile(3)]);
-    bakes.enqueue(tile(3), false);
+    bakes.enqueue(REALM.to_string(), archive(3), false);
     assert!(
         bakes.guards[0].lock().paused_until.is_none(),
         "asked for within the last 30 s"
@@ -1134,11 +1485,11 @@ async fn only_a_full_queue_or_a_failed_ask_pauses_a_replica() {
     let down = MemoryBakeRows::shared();
     down.down.store(true, Ordering::Relaxed);
     let bakes = asking(down.clone(), 1);
-    bakes.enqueue(tile(1), false);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     drop(bakes.slots[0].acquire_many(2).await.unwrap());
     assert!(bakes.guards[0].lock().paused_until.is_some());
     assert_eq!(bakes.snapshot().await, Snapshot::default());
-    assert!(down.row(REALM, tile(1)).is_none());
+    assert!(down.row(&archive(1)).is_none());
 }
 
 /// An ask that finds the enqueue lock taken is tried once more; taken again,
@@ -1148,14 +1499,14 @@ async fn a_busy_enqueue_lock_is_retried_once_and_never_pauses() {
     let rows = MemoryBakeRows::shared();
     let bakes = asking(rows.clone(), 2);
     rows.busy.store(1, Ordering::Relaxed);
-    bakes.enqueue(tile(1), false);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     assert_eq!(bakes.settled().await.queued, vec![tile(1)]);
 
     rows.busy.store(2, Ordering::Relaxed);
-    bakes.enqueue(tile(2), false);
+    bakes.enqueue(REALM.to_string(), archive(2), false);
     assert_eq!(bakes.settled().await.queued, vec![tile(1)]);
     assert!(bakes.guards[0].lock().paused_until.is_none());
-    bakes.enqueue(tile(2), false);
+    bakes.enqueue(REALM.to_string(), archive(2), false);
     assert_eq!(bakes.settled().await.queued, vec![tile(1), tile(2)]);
 }
 
@@ -1167,7 +1518,7 @@ async fn status_reads_are_shared_and_a_failed_one_is_not_repeated() {
     let rows = MemoryBakeRows::shared();
     let bakes = asking(rows.clone(), 1);
     assert!(
-        rows.enqueue(REALM, tile(1), false, 1)
+        rows.enqueue(REALM, archive(1), false, 1)
             .await
             .unwrap()
             .queued()
@@ -1216,7 +1567,7 @@ async fn status_reads_are_shared_and_a_failed_one_is_not_repeated() {
     assert!(!bakes.status.lock().reading);
     rows.slow_reads.store(false, Ordering::Relaxed);
     assert!(
-        rows.enqueue(REALM, tile(2), false, 1)
+        rows.enqueue(REALM, archive(2), false, 1)
             .await
             .unwrap()
             .queued()
@@ -1236,7 +1587,7 @@ async fn a_flood_of_rebake_asks_leaves_a_tile_never_baked_its_place() {
     let flood = async |bakes: &Arc<RowBakes>| {
         for x in 100..400 {
             let reads = reads.clone();
-            bakes.enqueue_classified(tile(x), async move {
+            bakes.enqueue_classified(REALM.to_string(), archive(x), async move {
                 reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(true)
             });
@@ -1261,21 +1612,19 @@ async fn a_flood_of_rebake_asks_leaves_a_tile_never_baked_its_place() {
     flood(&bakes).await;
     assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), read);
 
-    bakes.enqueue_classified(tile(1), async { Ok(false) });
-    bakes.enqueue_classified(tile(2), async { anyhow::bail!("the ledger is down") });
+    bakes.enqueue_classified(REALM.to_string(), archive(1), async { Ok(false) });
+    bakes.enqueue_classified(REALM.to_string(), archive(2), async {
+        anyhow::bail!("the ledger is down")
+    });
     let snapshot = bakes.settled().await;
     assert_eq!(snapshot.queued.first(), Some(&tile(1)), "{snapshot:?}");
     assert_eq!(snapshot.queued.len(), 2);
     assert!(
-        rows.row(REALM, tile(2)).is_none(),
+        rows.row(&archive(2)).is_none(),
         "an unread class asks nothing"
     );
-    let claim = rows
-        .claim(REALM, Duration::from_secs(60))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.tile, tile(1));
+    let claim = rows.claim(Duration::from_secs(60)).await.unwrap().unwrap();
+    assert_eq!(claim.archive.tile, tile(1));
 }
 
 /// At most two enqueue statements of a replica run at once; a miss beyond
@@ -1285,13 +1634,13 @@ async fn a_replica_runs_two_enqueues_at_once_and_drops_the_rest() {
     let rows = MemoryBakeRows::shared();
     let bakes = asking(rows, 9);
     let held = bakes.slots[0].clone().acquire_many_owned(2).await.unwrap();
-    bakes.enqueue(tile(1), false);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     assert!(
-        !bakes.guards[0].lock().ask_after.contains_key(&tile(1)),
+        !bakes.guards[0].lock().ask_after.contains_key(&archive(1)),
         "a dropped ask is not remembered"
     );
     drop(held);
-    bakes.enqueue(tile(1), false);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     assert_eq!(bakes.settled().await.queued, vec![tile(1)]);
 }
 
@@ -1302,20 +1651,20 @@ async fn a_replica_runs_two_enqueues_at_once_and_drops_the_rest() {
 async fn a_full_ask_memory_drops_the_ask_until_its_entries_expire() {
     let rows = MemoryBakeRows::shared();
     let bakes = asking(rows.clone(), 9);
-    let remembered = |x: usize| TileKey::new(0, i32::try_from(x).unwrap(), 9).unwrap();
+    let remembered = |x: usize| ImposterKey::new(1, 0, i32::try_from(x).unwrap(), 9, KEY).unwrap();
     let live = Instant::now() + Duration::from_secs(3600);
     bakes.guards[0]
         .lock()
         .ask_after
         .extend((0..MAX_ASKED).map(|x| (remembered(x), live)));
 
-    bakes.enqueue(tile(1), false);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     assert!(bakes.settled().await.queued.is_empty());
-    assert!(rows.row(REALM, tile(1)).is_none());
+    assert!(rows.row(&archive(1)).is_none());
     {
         let guards = bakes.guards[0].lock();
         assert_eq!(guards.ask_after.len(), MAX_ASKED);
-        assert!(!guards.ask_after.contains_key(&tile(1)));
+        assert!(!guards.ask_after.contains_key(&archive(1)));
         assert!(
             guards.paused_until.is_none(),
             "a dropped ask pauses nothing"
@@ -1328,11 +1677,11 @@ async fn a_full_ask_memory_drops_the_ask_until_its_entries_expire() {
     for x in (0..MAX_ASKED).step_by(2) {
         bakes.guards[0].lock().ask_after.insert(remembered(x), past);
     }
-    bakes.enqueue(tile(1), false);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
     assert_eq!(bakes.settled().await.queued, vec![tile(1)]);
     let guards = bakes.guards[0].lock();
     assert_eq!(guards.ask_after.len(), MAX_ASKED / 2 + 1);
-    assert!(guards.ask_after.contains_key(&tile(1)));
+    assert!(guards.ask_after.contains_key(&archive(1)));
     assert!(guards.ask_after.contains_key(&remembered(1)));
     assert!(!guards.ask_after.contains_key(&remembered(0)));
 }
@@ -1400,11 +1749,11 @@ impl BakeRows for FlakyRows {
     async fn enqueue(
         &self,
         realm: &str,
-        tile: TileKey,
+        archive: ImposterKey,
         rebake: bool,
         depth: usize,
     ) -> Result<Enqueued> {
-        self.rows.enqueue(realm, tile, rebake, depth).await
+        self.rows.enqueue(realm, archive, rebake, depth).await
     }
 
     async fn reclaim(&self, policy: &Policy) -> Result<u64> {
@@ -1416,15 +1765,14 @@ impl BakeRows for FlakyRows {
         self.rows.reclaim(policy).await
     }
 
-    async fn claim(&self, realm: &str, lease: Duration) -> Result<Option<Claim>> {
+    async fn claim(&self, lease: Duration) -> Result<Option<Claim>> {
         self.count(&self.claims);
         anyhow::ensure!(!self.fail_claim.load(Ordering::Relaxed), "the claim failed");
-        self.rows.claim(realm, lease).await
+        self.rows.claim(lease).await
     }
 
     async fn rest(
         &self,
-        realm: &str,
         claim: &Claim,
         failures: u32,
         rest: Duration,
@@ -1433,21 +1781,21 @@ impl BakeRows for FlakyRows {
         self.count(&self.writes);
         self.refused(error)?;
         *self.last_error.lock() = error.map(String::from);
-        self.rows.rest(realm, claim, failures, rest, error).await
+        self.rows.rest(claim, failures, rest, error).await
     }
 
-    async fn release(&self, realm: &str, claim: &Claim, after: Duration) -> Result<bool> {
+    async fn release(&self, claim: &Claim, after: Duration) -> Result<bool> {
         self.count(&self.writes);
         self.refused(None)?;
-        self.rows.release(realm, claim, after).await
+        self.rows.release(claim, after).await
     }
 
     async fn sweep(&self, fence: Option<&Fence>) -> Result<Swept> {
         self.rows.sweep(fence).await
     }
 
-    async fn snapshot(&self, realm: &str, max_failures: u32) -> Result<Snapshot> {
-        self.rows.snapshot(realm, max_failures).await
+    async fn snapshot(&self, max_failures: u32) -> Result<Snapshot> {
+        self.rows.snapshot(max_failures).await
     }
 }
 
@@ -1462,18 +1810,13 @@ fn baking(rows: Arc<FlakyRows>) -> (crate::filecache::tests::TempDir, Arc<RowBak
         wrapper: String::new(),
         confined: None,
         bin: "/nonexistent/impost".to_string(),
-        server: "http://127.0.0.1:1".to_string(),
-        content_server: String::new(),
-        sdk6_adaption_layer: String::new(),
+        imposter_source: String::new(),
         timeout: Duration::from_secs(30),
         queue_depth: 2,
         poll: policy().poll,
     };
     let baker = Some((cfg, BakeTarget::legacy(store)));
-    (
-        dir,
-        RowBakes::new(rows, REALM.to_string(), 2, policy(), baker),
-    )
+    (dir, RowBakes::new(rows, 2, policy(), baker))
 }
 
 /// A replica without a renderer runs no baker: its worker ends at once and
@@ -1481,10 +1824,10 @@ fn baking(rows: Arc<FlakyRows>) -> (crate::filecache::tests::TempDir, Arc<RowBak
 #[tokio::test(start_paused = true)]
 async fn a_replica_without_a_renderer_claims_nothing() {
     let rows = Arc::new(FlakyRows::default());
-    let bakes = RowBakes::new(rows.clone(), REALM.to_string(), 2, policy(), None);
+    let bakes = RowBakes::new(rows.clone(), 2, policy(), None);
     assert!(!bakes.bakes());
     assert!(
-        rows.enqueue(REALM, tile(1), false, 2)
+        rows.enqueue(REALM, archive(1), false, 2)
             .await
             .unwrap()
             .queued()
@@ -1494,7 +1837,7 @@ async fn a_replica_without_a_renderer_claims_nothing() {
     assert_eq!(started.elapsed(), Duration::ZERO);
     assert_eq!(rows.reclaims.load(Ordering::Relaxed), 0);
     assert_eq!(rows.claims.load(Ordering::Relaxed), 0);
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((0, 0)));
+    assert_eq!(rows.rows.row(&archive(1)), Some((0, 0)));
 }
 
 /// A reclaim that fails does not stop the baker from claiming, and a claim
@@ -1523,7 +1866,7 @@ async fn the_baker_survives_a_failed_reclaim_and_a_failed_claim() {
     // The claim fails too: the queued tile stays unclaimed and is asked for again.
     rows.fail_claim.store(true, Ordering::Relaxed);
     assert!(
-        rows.enqueue(REALM, tile(1), false, 2)
+        rows.enqueue(REALM, archive(1), false, 2)
             .await
             .unwrap()
             .queued()
@@ -1532,13 +1875,13 @@ async fn the_baker_survives_a_failed_reclaim_and_a_failed_claim() {
     let waited = tokio::time::Instant::now();
     rows.reached(&rows.claims, asked + 3).await;
     assert!(waited.elapsed() >= policy().poll * 2);
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((0, 0)));
-    assert_eq!(rows.snapshot(REALM, 2).await.unwrap().queued, vec![tile(1)]);
+    assert_eq!(rows.rows.row(&archive(1)), Some((0, 0)));
+    assert_eq!(rows.snapshot(2).await.unwrap().queued, vec![tile(1)]);
     assert_eq!(rows.writes.load(Ordering::Relaxed), 0);
 
     cancel.cancel();
     worker.await.unwrap();
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((0, 0)));
+    assert_eq!(rows.rows.row(&archive(1)), Some((0, 0)));
 }
 
 /// An outcome whose claim was taken over is tried once and dropped: the row
@@ -1548,14 +1891,14 @@ async fn an_outcome_of_a_claim_taken_over_is_written_once_and_dropped() {
     let rows = Arc::new(FlakyRows::default());
     let (_dir, bakes) = baking(rows.clone());
     assert!(
-        rows.enqueue(REALM, tile(1), false, 2)
+        rows.enqueue(REALM, archive(1), false, 2)
             .await
             .unwrap()
             .queued()
     );
-    let claim = rows.claim(REALM, Duration::ZERO).await.unwrap().unwrap();
+    let claim = rows.claim(Duration::ZERO).await.unwrap().unwrap();
     assert_eq!(rows.reclaim(&policy()).await.unwrap(), 1);
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((1, claim.claims)));
+    assert_eq!(rows.rows.row(&archive(1)), Some((1, claim.claims)));
 
     let cancel = CancellationToken::new();
     let started = tokio::time::Instant::now();
@@ -1571,10 +1914,10 @@ async fn an_outcome_of_a_claim_taken_over_is_written_once_and_dropped() {
         .await;
     assert_eq!(rows.writes.load(Ordering::Relaxed), 2);
     assert_eq!(started.elapsed(), Duration::ZERO, "no retry, no wait");
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((1, claim.claims)));
+    assert_eq!(rows.rows.row(&archive(1)), Some((1, claim.claims)));
     assert!(
         matches!(
-            rows.enqueue(REALM, tile(1), false, 2).await.unwrap(),
+            rows.enqueue(REALM, archive(1), false, 2).await.unwrap(),
             Enqueued::Resting(_)
         ),
         "still resting from the reclaim"
@@ -1588,12 +1931,12 @@ async fn a_stopped_baker_gives_a_failed_outcome_one_try() {
     let rows = Arc::new(FlakyRows::default());
     let (_dir, bakes) = baking(rows.clone());
     assert!(
-        rows.enqueue(REALM, tile(1), false, 2)
+        rows.enqueue(REALM, archive(1), false, 2)
             .await
             .unwrap()
             .queued()
     );
-    let claim = rows.claim(REALM, policy().lease).await.unwrap().unwrap();
+    let claim = rows.claim(policy().lease).await.unwrap().unwrap();
     rows.rows.unwritable.store(true, Ordering::Relaxed);
     let failed = || End::Rest {
         failures: 1,
@@ -1610,7 +1953,7 @@ async fn a_stopped_baker_gives_a_failed_outcome_one_try() {
 
     let cancel = CancellationToken::new();
     let settling = {
-        let (bakes, cancel) = (bakes.clone(), cancel.clone());
+        let (bakes, cancel, claim) = (bakes.clone(), cancel.clone(), claim.clone());
         tokio::spawn(async move { bakes.settle(&claim, &failed(), &cancel).await })
     };
     rows.reached(&rows.writes, 3).await;
@@ -1619,9 +1962,9 @@ async fn a_stopped_baker_gives_a_failed_outcome_one_try() {
     cancel.cancel();
     settling.await.unwrap();
     assert_eq!(rows.writes.load(Ordering::Relaxed), tried + 1);
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((0, claim.claims)));
+    assert_eq!(rows.rows.row(&archive(1)), Some((0, claim.claims)));
     assert_eq!(
-        rows.snapshot(REALM, 2).await.unwrap().baking,
+        rows.snapshot(2).await.unwrap().baking,
         vec![tile(1)],
         "the row is left to its expiry"
     );
@@ -1642,12 +1985,12 @@ async fn an_outcome_whose_error_text_is_refused_is_written_without_it() {
     let rows = Arc::new(FlakyRows::default());
     let (_dir, bakes) = baking(rows.clone());
     assert!(
-        rows.enqueue(REALM, tile(1), false, 2)
+        rows.enqueue(REALM, archive(1), false, 2)
             .await
             .unwrap()
             .queued()
     );
-    let claim = rows.claim(REALM, policy().lease).await.unwrap().unwrap();
+    let claim = rows.claim(policy().lease).await.unwrap().unwrap();
     *rows.refuse_writes.lock() = Some(Refuse::WithError);
     *rows.last_error.lock() = Some("unwritten".to_string());
 
@@ -1658,9 +2001,9 @@ async fn an_outcome_whose_error_text_is_refused_is_written_without_it() {
     let tries = usize::try_from(SETTLE_ATTEMPTS).unwrap();
     assert_eq!(rows.writes.load(Ordering::Relaxed), tries + 1);
     assert_eq!(started.elapsed(), policy().poll * SETTLE_ATTEMPTS);
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((1, claim.claims)));
+    assert_eq!(rows.rows.row(&archive(1)), Some((1, claim.claims)));
     assert_eq!(*rows.last_error.lock(), None, "written without its text");
-    assert!(rows.snapshot(REALM, 2).await.unwrap().baking.is_empty());
+    assert!(rows.snapshot(2).await.unwrap().baking.is_empty());
 }
 
 /// An outcome the store refuses whatever it carries is given up after the
@@ -1672,12 +2015,12 @@ async fn an_outcome_refused_for_good_is_left_to_the_reclaim() {
     let rows = Arc::new(FlakyRows::default());
     let (_dir, bakes) = baking(rows.clone());
     assert!(
-        rows.enqueue(REALM, tile(1), false, 2)
+        rows.enqueue(REALM, archive(1), false, 2)
             .await
             .unwrap()
             .queued()
     );
-    let claim = rows.claim(REALM, policy().lease).await.unwrap().unwrap();
+    let claim = rows.claim(policy().lease).await.unwrap().unwrap();
     *rows.refuse_writes.lock() = Some(Refuse::Every);
     let tries = usize::try_from(SETTLE_ATTEMPTS).unwrap();
     let cancel = CancellationToken::new();
@@ -1688,13 +2031,13 @@ async fn an_outcome_refused_for_good_is_left_to_the_reclaim() {
         .settle(&claim, &End::Release(Duration::ZERO), &cancel)
         .await;
     assert_eq!(rows.writes.load(Ordering::Relaxed), 2 * (tries + 1));
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((0, claim.claims)));
-    assert_eq!(rows.snapshot(REALM, 2).await.unwrap().baking, vec![tile(1)]);
+    assert_eq!(rows.rows.row(&archive(1)), Some((0, claim.claims)));
+    assert_eq!(rows.snapshot(2).await.unwrap().baking, vec![tile(1)]);
 
     // Past the claim's expiry the reclaim rests the row, counted.
     rows.rows.age(policy().lease);
     assert_eq!(rows.reclaim(&policy()).await.unwrap(), 1);
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((1, claim.claims)));
+    assert_eq!(rows.rows.row(&archive(1)), Some((1, claim.claims)));
 }
 
 /// An outage is not the write's own failure: the outcome is tried every
@@ -1705,15 +2048,15 @@ async fn an_outcome_is_retried_through_an_outage_without_end() {
     let rows = Arc::new(FlakyRows::default());
     let (_dir, bakes) = baking(rows.clone());
     assert!(
-        rows.enqueue(REALM, tile(1), false, 2)
+        rows.enqueue(REALM, archive(1), false, 2)
             .await
             .unwrap()
             .queued()
     );
-    let claim = rows.claim(REALM, policy().lease).await.unwrap().unwrap();
+    let claim = rows.claim(policy().lease).await.unwrap().unwrap();
     rows.rows.unwritable.store(true, Ordering::Relaxed);
     let settling = {
-        let bakes = bakes.clone();
+        let (bakes, claim) = (bakes.clone(), claim.clone());
         tokio::spawn(async move {
             bakes
                 .settle(&claim, &failed_bake(), &CancellationToken::new())
@@ -1725,7 +2068,7 @@ async fn an_outcome_is_retried_through_an_outage_without_end() {
     assert!(!settling.is_finished());
     rows.rows.unwritable.store(false, Ordering::Relaxed);
     settling.await.unwrap();
-    assert_eq!(rows.rows.row(REALM, tile(1)), Some((1, claim.claims)));
+    assert_eq!(rows.rows.row(&archive(1)), Some((1, claim.claims)));
     assert!(
         rows.last_error
             .lock()
@@ -1754,8 +2097,13 @@ async fn the_postgres_rows_store_an_error_text_with_control_characters() {
     let Some((pool, a, _)) = two_replicas().await else {
         return;
     };
-    assert!(a.enqueue(REALM, tile(1), false, 2).await.unwrap().queued());
-    let claim = a.claim(REALM, policy().lease).await.unwrap().unwrap();
+    assert!(
+        a.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let claim = a.claim(policy().lease).await.unwrap().unwrap();
     let raw: Result<_, sqlx::Error> =
         sqlx::query("UPDATE ops.imposter_bakes SET last_error = $1 WHERE realm = $2")
             .bind("a\0b")
@@ -1770,7 +2118,7 @@ async fn the_postgres_rows_store_an_error_text_with_control_characters() {
 
     let error = "bake exited with 1; impost: a\0b\u{1b}[31mred\tc\r\nd\u{7f}";
     let rested = a
-        .rest(REALM, &claim, 1, Duration::from_secs(600), Some(error))
+        .rest(&claim, 1, Duration::from_secs(600), Some(error))
         .await
         .unwrap();
     assert!(rested);

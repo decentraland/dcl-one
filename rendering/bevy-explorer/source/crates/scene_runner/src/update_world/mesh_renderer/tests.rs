@@ -55,7 +55,7 @@ pub(crate) fn test_app() -> (App, Entity) {
 }
 
 /// As [`test_app`], from an app that may already have its asset sources.
-fn app_from(mut app: App) -> (App, Entity) {
+pub(crate) fn app_from(mut app: App) -> (App, Entity) {
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin))
         .init_asset::<Mesh>()
         .init_asset::<Image>()
