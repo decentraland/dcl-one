@@ -170,7 +170,9 @@ not in the reference, no metric of it could be decided (too few runs), the refer
 layer's have or neither has a lag, an input gave no window or stopped early (its
 shortest window under 80 % of the reference runs', 40 % on a pause), or a case of the reference has no input (`--subset`
 allows that); 2 when an input cannot be read; 0 otherwise. The `start_` metrics decide only with enough runs on a new
-session on each side, and never make the code 3. A case without any lag makes no reference. A metric decides only with enough runs on each side
+session on each side, and never make the code 3. Where the reference's cell has a start but fewer than five runs on a
+new session, each `start_` line reads `"why": "too little live data"` and `live_runs`, those runs: no pass, no failure
+and no margin, the cell and its window kept as they are. A case without any lag makes no reference. A metric decides only with enough runs on each side
 that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases, which
 hides any shift on one case alone; the lag's line gives the `shift` taken off.
@@ -1166,6 +1168,7 @@ def cell(raws, extra=None):
 
 MIN_RUNS = 5   # runs on each side before a comparison counts
 EPS = 1e-9
+TOO_LITTLE_LIVE = 'too little live data'  # a start the reference has too few runs on a new session of to judge
 
 
 def field_of(metric):
@@ -1306,7 +1309,9 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
     left (tolerance less the difference; negative when it fails), in the metric's unit. `ok` is None,
     with `why`, when either side lacks the value or has it in fewer runs than the rule asks (the margin still says
     how it would stand), when more of the layer's repeats or holds lack it than of the headed ones, or when the metric is only
-    diagnostic."""
+    diagnostic. A `start_` metric whose headed cell has a start but fewer runs on a new session than the rule asks
+    for reads `why` TOO_LITTLE_LIVE, with those runs in `live_runs`, whatever the layer's: neither a pass nor a
+    failure, nor how it would stand."""
     out = {}
     for rule in rules:
         if rule.only is not None and case not in rule.only:
@@ -1316,6 +1321,10 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
         r = {'layer': lv, 'headed': hv, 'ok': None, 'margin': math.nan, 'tol': math.nan, 'why': ''}
         out[rule.metric] = r
         new = min(runs_of(layer, rule.metric), runs_of(headed, rule.metric))
+        live = runs_of(headed, rule.metric)
+        if rule.metric.startswith('start_') and headed.get('split', True) and live < rule.needs(case):
+            r['why'], r['live_runs'] = TOO_LITTLE_LIVE, live
+            continue
         if rule.metric.startswith('start_') and new < rule.needs(case) <= min(layer.get('n', 0), headed.get('n', 0)):
             r['why'] = f'only {new} runs on a new session'
             continue
@@ -1512,7 +1521,7 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
         for rule in (r for r in AGREE if r.metric in verdicts):
             v = verdicts[rule.metric]
             start = rule.metric.startswith('start_')
-            if start and v['why'].startswith('only '):  # no start to judge it by
+            if start and (v['why'].startswith('only ') or v['why'] == TOO_LITTLE_LIVE):  # no start to judge it by
                 rows.append({'case': case, 'metric': rule.metric, **v})
                 continue
             has = [x is not None and x == x for x in (v['layer'], v['headed'])]

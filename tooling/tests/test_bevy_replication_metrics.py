@@ -1130,13 +1130,41 @@ class StartTest(unittest.TestCase):
         old, new = rm.cell(raws([False] * 5)), rm.cell(raws([True] * 5))
         self.assertTrue(math.isnan(old['start_jumps04_pm']))
         self.assertGreater(new['start_jumps04_pm'], 0)
-        for layer, headed in ((old, old), (old, new), (new, old)):
+        for layer, headed, why in ((old, old, 'too little live data'), (old, new, 'only 0 runs on a new session'),
+                                   (new, old, 'too little live data')):
             r = rm.agree(layer, headed, 'clean')['start_jumps04_pm']
-            self.assertEqual((r['ok'], r['why']), (None, 'only 0 runs on a new session'))
+            self.assertEqual((r['ok'], r['why']), (None, why))
         self.assertIs(rm.agree(new, new, 'clean')['start_jumps04_pm']['ok'], True)
         # an older repeat beside a new one leaves the run no start
         runs, _ = rm.case_runs([('x', 'clean#0', raws([True])[0]), ('x', 'clean#1', raws([False])[0])])
         self.assertEqual(rm.cell([raw for _, raw in runs['clean']])['fresh'], 0)
+
+    def test_a_start_with_too_little_live_data_says_so_and_neither_passes_nor_fails(self):
+        live = self.runs('four live', secs=(58,) * (rm.MIN_RUNS - 1))
+        ref = self.dir / 'four live.json'
+        run_cli([str(live), '--new-session', '--write-reference', str(ref), '--sha', 'client=abc'])
+        for name, ghost in (('like it', None), ('rough', self.shaky)):
+            with self.subTest(layer=name):
+                code, rows = self.check(self.runs(f'{name} beside four', ghost=ghost), '--new-session', ref=ref)
+                for metric in (m for m in rows if m and m.startswith('start_')):
+                    r = rows[metric]
+                    self.assertEqual((r['ok'], r['why'], r.get('live_runs')), (None, 'too little live data', 4), metric)
+                self.assertAlmostEqual(rows['start_lag_ms_med']['headed'], 200, delta=5)  # the case and its start are kept
+                # the steady part keeps its rule: four runs decide nothing there either, and no start fails the case
+                self.assertEqual((code, rows['jumps04_pm']['why']), (3, f'n<{rm.MIN_RUNS}: would pass'))
+
+        def raws(fresh):
+            raw = rm.measure_raw(rm.from_recording(next(self.headed.iterdir())))[0][1]
+            return [{**raw, 'fresh': f, 'start': {**raw['start'], 'jumps': 90}} for f in fresh]
+
+        # four of six live runs on a new session, against a layer with five
+        layer, headed = rm.cell(raws([True] * 5)), rm.cell(raws([True] * 4 + [False] * 2))
+        r = rm.agree(layer, headed, 'j30-both')['start_jumps04_pm']
+        self.assertEqual((r['ok'], r['why'], r.get('live_runs')), (None, 'too little live data', 4))
+        # five live ones judge it, and too few of the layer's are not the live data's
+        self.assertIs(rm.agree(layer, layer, 'j30-both')['start_jumps04_pm']['ok'], True)
+        r = rm.agree(headed, layer, 'j30-both')['start_jumps04_pm']
+        self.assertEqual((r['ok'], r['why']), (None, 'only 4 runs on a new session'))
 
     def test_a_player_lost_in_the_start_disagrees_on_any_session(self):
         def lost(since, until):

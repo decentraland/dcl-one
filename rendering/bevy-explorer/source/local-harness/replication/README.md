@@ -163,7 +163,9 @@ also with `--new-session`, but for a run of the rig, whose observer connects ane
 band still counts as the case's own start.
 The `start_` metrics are compared only over runs known to have played the case on a new session: a live run whose
 `meta.json` records a new flow of the sender for the case (the live runner's `cases[].flows`), a run of the rig,
-or any run with `--new-session`; with fewer than five of those on either side they decide nothing.
+or any run with `--new-session`, and decide with five of those on each side. A start whose reference has fewer
+than five reads `too little live data` (with `live_runs`, how many it has) instead of a pass or a failure; the case
+and its window stay as they are. With fewer on the layer's side alone they decide nothing either.
 A shorter window, as a pause's, is measured whole. Where
 a case is measured in two parts, a run too short for that is left out and named, as one that stopped early.
 
@@ -241,6 +243,7 @@ and each fraction lies just above the worst noise of the median over the cases.
 | Corrections past 0.25 m per min | pooled | max(4, 70 %) |
 | Band changes per min | pooled | max(5, 35 %) |
 | Share of time undrawn | pooled | 0.2 points |
+| With fewer than five headed runs on a new session | | `too little live data`, never a pass or a failure |
 
 The steady part of `s62` is 31 s, so on `n3`, `dl-burst` and `mobile-4g-both`, where a few loss episodes
 decide them, the jumps and Δv P99 need ten runs on each side. Even then two pools of ten headed runs differ in
