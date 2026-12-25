@@ -20667,7 +20667,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "23e2e501bde24cb58e73e90ea6018c02667dbf90c08e4de0bdb6572b89cc0183"
+      "sha256": "f93550faeac5e3dcfec9777b51207c948a4cf977182a0c35a847e2536314606d"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
@@ -20719,7 +20719,7 @@
     },
     {
       "path": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
-      "sha256": "4e9367a056c0dcb7694513f4b25db675fb73bc7a2ba550de626acca9d3235f93"
+      "sha256": "a9a47f11a0300c3f5f8328caa059ee5cd4e57c2c6729420d0b072a87a7242120"
     },
     {
       "path": "library/ui/apps/shop/assets/modal/illustration-pending.png",
@@ -20727,7 +20727,7 @@
     },
     {
       "path": "library/ui/apps/shop/assets/modal/illustration-success.png",
-      "sha256": "01a5d2356c303cea4e598bfcb5bc9478aa8a93946440d851a6ca11544be227c6"
+      "sha256": "8c92b64eb8f3c5bd19504c3f9bc6497b5c5298ef25c8fdc95e359e63fb4647be"
     },
     {
       "path": "library/ui/apps/shop/assets/names/card/flap-shadow.svg",
@@ -23023,7 +23023,7 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "f1abfe5e257018599139088853e202b8be667114337e126a0369f00c237501b2"
+      "sha256": "744911d8c79103582a4d9d228cbb79a8c379724cbbd21e409d280412f820c165"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
