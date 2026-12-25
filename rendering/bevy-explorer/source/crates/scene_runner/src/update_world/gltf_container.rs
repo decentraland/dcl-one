@@ -852,12 +852,11 @@ pub(crate) struct CachedMeshData {
 #[derive(Component, Default)]
 pub struct SceneResourceLookup {
     pub materials: HashMap<Handle<StandardMaterial>, Handle<SceneMaterial>>,
-    /// the meshes it uses, by the hash of their data and whether they are drawn
+    /// The scene's mesh IDs by `mesh_hash` and whether the mesh is drawn.
     pub mesh_ids_by_hash: HashMap<(u64, bool), AssetId<Mesh>>,
 }
 
-/// The converted meshes of every scene, by the salted hash of their data and whether they are
-/// drawn.
+/// Converted meshes across scenes, keyed by `mesh_hash` and whether the mesh is drawn.
 #[derive(Resource)]
 pub struct SharedMeshes {
     /// random for the process and hashed in first, so a scene cannot choose mesh data whose
@@ -916,9 +915,9 @@ impl SharedMeshes {
         .map(|(mesh, ..)| mesh.0)
     }
 
-    /// The mesh to draw for `source`: a cached mesh with the same data, converted for a part
-    /// that draws as this one does (any scene's when hashes are salted; without a salt, only
-    /// this scene's own), else `source` converted in place and cached. The flag is whether this
+    /// Reuses a mesh converted for the same visual or collider use, or converts `source` in
+    /// place and caches it. Morph meshes match by asset ID, other meshes by data and skinning.
+    /// Without a salt, only the scene's own entries can be reused. The flag says whether this
     /// call converted. `record` adds the mesh to `lookup`. `None` when `source` is not loaded.
     pub(crate) fn get_or_convert(
         &mut self,
@@ -938,7 +937,7 @@ impl SharedMeshes {
             .is_some();
         let is_skinned = has_skin && has_joints && has_weights;
 
-        // Keep the hash of the data as loaded, since conversion changes the mesh.
+        // Keep the original hash since conversion can change the mesh data.
         let hash_salt = self.hash_salt;
         let hash = *self
             .hash_by_id
@@ -978,13 +977,14 @@ impl SharedMeshes {
     }
 }
 
-/// The salted hash of a mesh's data and whether it is skinned.
+/// Salted hash of the asset ID for morph meshes, or the geometry and skinning otherwise.
 fn mesh_hash(hash_salt: Option<[u8; 16]>, id: AssetId<Mesh>, mesh: &Mesh, is_skinned: bool) -> u64 {
     let hasher = &mut std::hash::DefaultHasher::new();
     hash_salt.hash(hasher);
     // The vertex data omits the morph targets. Reuse a morph mesh only for the same asset.
     if mesh.has_morph_targets() {
         id.hash(hasher);
+        return hasher.finish();
     }
 
     for (attr, data) in mesh.attributes() {
@@ -1007,7 +1007,7 @@ fn mesh_hash(hash_salt: Option<[u8; 16]>, id: AssetId<Mesh>, mesh: &Mesh, is_ski
     hasher.finish()
 }
 
-/// Forgets removed meshes and converts cached meshes again when they reload.
+/// Forgets the meshes whose asset is gone, and converts again a cached mesh that loads again.
 /// Runs in `Update`: bevy replaces a reloaded labeled mesh in `PreUpdate`, and the mesh must be
 /// converted again before extraction.
 fn maintain_shared_meshes(
@@ -1896,11 +1896,11 @@ pub(crate) fn update_ready_gltfs(
                     PlaysOnce,
                 )>();
             }
-            *tracker.0.entry("Live Meshes").or_default() = resource_lookup
+            // A morph model gets new keys each time it loads under new asset IDs.
+            resource_lookup
                 .mesh_ids_by_hash
-                .values()
-                .filter(|id| node_processing.meshes.get(**id).is_some())
-                .count();
+                .retain(|_, id| node_processing.meshes.contains(*id));
+            *tracker.0.entry("Live Meshes").or_default() = resource_lookup.mesh_ids_by_hash.len();
         }
     }
 

@@ -1016,6 +1016,34 @@ fn morph_meshes_with_the_same_geometry_keep_their_own_targets() {
     }
 }
 
+#[test]
+fn a_scene_drops_removed_morph_mesh_ids_when_it_counts_live_meshes() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let root = scene_root(&mut app);
+    let (mesh, _) = loaded_morph_triangle(&mut app);
+    let (container, mesh) = spawn_drawn_mesh(&mut app, root, "morph", mesh);
+    let primitive = node(&mut app, "morph");
+    app.world_mut()
+        .entity_mut(primitive)
+        .insert(morph_weights(0.5));
+    give_context(&mut app, root);
+    app.update();
+    let id = mesh.id();
+    let lookup = app.world().get::<SceneResourceLookup>(root).unwrap();
+    assert!(lookup.mesh_ids_by_hash.values().any(|&asset| asset == id));
+
+    drop(mesh);
+    app.world_mut().despawn(container);
+    settle(&mut app);
+    assert!(!app.world().resource::<Assets<Mesh>>().contains(id));
+    let (next, _) = spawn_container(&mut app, root, &["next"]);
+    app.update();
+    assert!(is_processed(&app, next));
+    let lookup = app.world().get::<SceneResourceLookup>(root).unwrap();
+    assert!(lookup.mesh_ids_by_hash.is_empty());
+}
+
 /// As the loader leaves a mesh whose targets it could not read.
 #[test]
 fn morph_weights_without_targets_are_dropped() {
