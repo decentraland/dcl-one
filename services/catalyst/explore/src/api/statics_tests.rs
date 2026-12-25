@@ -31,9 +31,17 @@ struct Stub {
     /// tokenURI answer per token id hex (eth_call data suffix)
     token_uris: Mutex<HashMap<String, String>>,
     rpc_down: Mutex<bool>,
+    /// The JSON-RPC error /rpc answers every call with.
+    rpc_error: Mutex<Option<Value>>,
+    /// Holds every /rpc answer until it is closed.
+    rpc_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     metadata: Mutex<HashMap<String, Value>>,
     /// fallback answer per token id
     fallback: Mutex<HashMap<String, (u16, Value)>>,
+    /// Holds the gateways' answer for a document they lack until it is closed.
+    ipfs_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Holds the fallback's answer for any other id until it is closed.
+    fallback_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 impl Stub {
@@ -83,8 +91,15 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
         };
     }
     if path == "/rpc" && method == axum::http::Method::POST {
+        let gate = stub.rpc_gate.lock().clone();
+        if let Some(gate) = gate {
+            let _ = gate.acquire().await;
+        }
         if *stub.rpc_down.lock() {
             return StatusCode::BAD_GATEWAY.into_response();
+        }
+        if let Some(error) = stub.rpc_error.lock().clone() {
+            return axum::Json(json!({"jsonrpc": "2.0", "id": 1, "error": error})).into_response();
         }
         let call: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let data = call["params"][0]["data"]
@@ -102,15 +117,34 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
         };
         return axum::Json(json!({"jsonrpc": "2.0", "id": 1, "result": result})).into_response();
     }
+    if path.starts_with("/down/") {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     if let Some(name) = path.strip_prefix("/meta/") {
         return match stub.metadata.lock().get(name).cloned() {
             Some(v) => axum::Json(v).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
         };
     }
+    if let Some(document) = path.strip_prefix("/ipfs-") {
+        let known = stub.metadata.lock().get(document).cloned();
+        let gate = stub.ipfs_gate.lock().clone();
+        if let (None, Some(gate)) = (&known, gate) {
+            let _ = gate.acquire().await;
+        }
+        return match known {
+            Some(v) => axum::Json(v).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
     if let Some(rest) = path.strip_prefix("/fallback/api/v2/chain/") {
         let id = rest.rsplit('/').next().unwrap_or_default().to_string();
-        return match stub.fallback.lock().get(&id).cloned() {
+        let known = stub.fallback.lock().get(&id).cloned();
+        let gate = stub.fallback_gate.lock().clone();
+        if let (None, Some(gate)) = (&known, gate) {
+            let _ = gate.acquire().await;
+        }
+        return match known {
             Some((status, v)) => {
                 (StatusCode::from_u16(status).unwrap(), axum::Json(v)).into_response()
             }
@@ -997,6 +1031,7 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
         "Seven"
     );
     // ... and a stale row whose refresh succeeds is replaced.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
     *stub.rpc_down.lock() = false;
     stub.metadata
         .lock()
@@ -1161,7 +1196,7 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let token = (alloy_primitives::U256::from(3u8) << 216) | alloy_primitives::U256::from(12u8);
+    let token = (alloy_primitives::U256::from(3u8) << 216) | alloy_primitives::U256::from(1u8);
     let (status, _, body) = call(
         &app,
         &format!("/opensea/api/v2/chain/matic/contract/{CONTRACT}/nfts/{token}"),
@@ -1178,7 +1213,7 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
     assert_eq!(
         v["nft"]["metadata_url"],
         format!(
-            "https://peer.decentraland.org/lambdas/collections/standard/erc721/137/{CONTRACT}/3/12"
+            "https://peer.decentraland.org/lambdas/collections/standard/erc721/137/{CONTRACT}/3/1"
         )
     );
     assert_eq!(
@@ -1194,6 +1229,773 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
     assert_eq!(sources, vec!["local".to_string()]);
 
     db.teardown().await;
+}
+
+async fn stored_opensea_ids(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT token_id FROM explore.opensea_nft ORDER BY token_id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// Only a token this node's own data holds is stored: another spelling of a
+/// LAND id or an item past its supply reaches neither the table nor an
+/// upstream, and one the mirror has not counted yet is served alone.
+#[tokio::test]
+async fn opensea_stores_only_the_tokens_its_own_data_holds() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let tile: map::tiles::Tile = serde_json::from_value(json!({
+        "id": "42,7", "x": 42, "y": 7, "type": "owned", "top": false, "left": false,
+        "topLeft": false, "updatedAt": 1, "estateId": "42", "name": "Label"
+    }))
+    .unwrap();
+    node.map.set(map::Grid::from_tiles_with_estates(
+        [("42,7".to_string(), tile)].into(),
+        map::build::EstateDocuments {
+            names: [("42".into(), "Estate Town".into())].into(),
+            descriptions: [("42".into(), "Town square".into())].into(),
+        },
+        1,
+        now(),
+    ));
+    sqlx::query(
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
+             total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+         VALUES ('matic', $1, 3, 137, 'wearable_v2', 'urn:decentraland:matic:collections-v2:0x11:3', '0x00', 'rare',
+             2, 10, 8, 0, 'https://peer.example/thumbnail', 'Hat', 'hat', 0, 0, 0, timezone('UTC', now()))",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let app = router(node.clone());
+    let land = node.settings.land_contract_address.clone();
+    let estate = node.settings.estate_contract_address.clone();
+    let get = async |chain: &str, contract: &str, id: &str| {
+        let path = format!("/opensea/api/v2/chain/{chain}/contract/{contract}/nfts/{id}");
+        let (status, headers, body) = call(&app, &path, &[]).await;
+        (
+            status,
+            headers.contains_key("cache-control"),
+            serde_json::from_slice::<Value>(&body).unwrap(),
+        )
+    };
+    let item = |issued: u64| {
+        let item_id: alloy_primitives::U256 = alloy_primitives::U256::from(3u8) << 216;
+        (item_id | alloy_primitives::U256::from(issued)).to_string()
+    };
+
+    // Ids that are no parcel's.
+    let parcel: alloy_primitives::U256 = map::meta::encode_land_token_id(42, 7).parse().unwrap();
+    let unused_bit: alloy_primitives::U256 = alloy_primitives::U256::from(1u8) << 40;
+    for id in [
+        (parcel | unused_bit).to_string(),
+        map::meta::encode_land_token_id(43, 7),
+    ] {
+        assert_eq!(
+            get("ethereum", &land, &id).await.0,
+            StatusCode::NOT_FOUND,
+            "{id}"
+        );
+    }
+    for issued in [0, 11] {
+        assert_eq!(
+            get("matic", CONTRACT, &item(issued)).await.0,
+            StatusCode::NOT_FOUND,
+            "issued id {issued} of a supply of 10"
+        );
+    }
+    assert_eq!(
+        (stub.hits("/rpc"), stub.hits_prefixed("/fallback/")),
+        (0, 0),
+        "this node's data settles them"
+    );
+    let (status, uncached, body) = get("matic", CONTRACT, &item(3)).await;
+    assert_eq!(
+        (status, uncached, body["nft"]["name"].clone()),
+        (StatusCode::OK, true, json!("Hat")),
+        "a mint the mirror has not counted"
+    );
+    assert_eq!(stored_opensea_ids(&db.pool).await, Vec::<String>::new());
+
+    let (status, uncached, _) = get("matic", CONTRACT, &item(2)).await;
+    assert_eq!((status, uncached), (StatusCode::OK, false));
+    for id in ["42", "042"] {
+        let (status, _, body) = get("ethereum", &estate, id).await;
+        assert_eq!(
+            (status, body["nft"]["identifier"].clone()),
+            (StatusCode::OK, json!("42"))
+        );
+    }
+    assert_eq!(
+        stored_opensea_ids(&db.pool).await,
+        vec![item(2), "42".to_string()]
+    );
+
+    db.teardown().await;
+}
+
+/// A remote document is always served; it is stored while it is small and
+/// the day's share of the table lasts.
+#[tokio::test]
+async fn opensea_serves_the_remote_documents_it_does_not_store() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let art = format!("data:image/svg+xml;base64,{}", "A".repeat(300_000));
+    for (id, image) in [
+        ("1", art.as_str()),
+        ("2", "https://x.example/2.png"),
+        ("3", "https://x.example/3.png"),
+    ] {
+        stub.token_uris.lock().insert(
+            opensea::id_hex(id).unwrap(),
+            format!("http://{addr}/meta/{id}.json"),
+        );
+        stub.metadata
+            .lock()
+            .insert(format!("{id}.json"), json!({"name": id, "image": image}));
+    }
+    stub.fallback.lock().insert(
+        "4".into(),
+        (200, json!({"nft": {"name": "4", "image_url": art}})),
+    );
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let name = async |id: &str| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let (status, _, body) = call(&app, &path, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{id}");
+        serde_json::from_slice::<Value>(&body).unwrap()["nft"]["name"].clone()
+    };
+    for id in ["1", "2", "4"] {
+        assert_eq!(name(id).await, json!(id));
+    }
+    assert_eq!(stored_opensea_ids(&db.pool).await, vec!["2"]);
+
+    sqlx::query(
+        "INSERT INTO ops.rate_limit_buckets (scope, key, full_at)
+         VALUES ('explore.opensea_kib', 'node', timezone('UTC', now()) + interval '1 day')
+         ON CONFLICT (scope, key) DO UPDATE SET full_at = EXCLUDED.full_at",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(name("3").await, json!("3"));
+    assert_eq!(stored_opensea_ids(&db.pool).await, vec!["2"]);
+
+    db.teardown().await;
+}
+
+/// A client network past its share of what the node stores in a day gets its
+/// documents all the same. The share is that of an IPv4 address or an IPv6
+/// /48, and a client whose address is not known has none.
+#[tokio::test]
+async fn opensea_stores_within_the_share_of_a_network() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    for id in 1..=6 {
+        let document = (200, json!({"nft": {"name": id}}));
+        stub.fallback.lock().insert(id.to_string(), document);
+    }
+    let mut settings = settings_at(addr);
+    settings.trusted_proxy_cidrs = vec!["10.0.0.0/8".parse().unwrap()];
+    let dir = tmp_dir();
+    let app = router(node_at(settings, db.pool.clone(), &dir.0).await);
+    let spend = async |scope: &str, key: &str| {
+        sqlx::query(
+            "INSERT INTO ops.rate_limit_buckets (scope, key, full_at)
+             VALUES ($1, $2, timezone('UTC', now()) + interval '1 day')
+             ON CONFLICT (scope, key) DO UPDATE SET full_at = EXCLUDED.full_at",
+        )
+        .bind(scope)
+        .bind(key)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    };
+    for spent in ["2001:db8:7::/48", "203.0.113.77", "10.9.9.9"] {
+        spend("explore.opensea_network_kib", spent).await;
+    }
+    let ask = async |id: u32, peer: Option<&str>, real_ip: Option<&str>| {
+        let mut request = axum::http::Request::builder().uri(format!(
+            "/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}"
+        ));
+        if let Some(real_ip) = real_ip {
+            request = request.header("x-real-ip", real_ip);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            let peer = SocketAddr::new(peer.parse().unwrap(), 1);
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+        }
+        app.clone().oneshot(request).await.unwrap().status()
+    };
+    let mut statuses = vec![
+        ask(1, Some("2001:db8:7:1::1"), None).await,
+        ask(2, Some("203.0.113.77"), None).await,
+        ask(3, Some("2001:db8:8:1::1"), None).await,
+        ask(4, None, None).await,
+        ask(5, Some("10.0.0.2"), Some("10.9.9.9")).await,
+    ];
+    let stored = stored_opensea_ids(&db.pool).await;
+
+    // What the node's own budget refuses costs the network nothing.
+    spend("explore.opensea_kib", "node").await;
+    statuses.push(ask(6, Some("2001:db8:9:1::1"), None).await);
+    let stored_past_it = stored_opensea_ids(&db.pool).await;
+    let owed: Option<bool> = sqlx::query_scalar(
+        "SELECT full_at > timezone('UTC', clock_timestamp()) FROM ops.rate_limit_buckets
+         WHERE scope = 'explore.opensea_network_kib' AND key = '2001:db8:9::/48'",
+    )
+    .fetch_optional(&db.pool)
+    .await
+    .unwrap();
+    db.teardown().await;
+    assert_eq!(statuses, [StatusCode::OK; 6]);
+    assert_eq!(stored, ["3", "4", "5"]);
+    assert_eq!((stored_past_it, owed), (stored, Some(false)));
+}
+
+/// At most 32 remote resolutions run at once; the next request answers 503
+/// after its wait, and the stored and local answers wait for none.
+#[tokio::test]
+async fn opensea_bounds_the_remote_resolutions_in_flight() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let path = |id: u32| {
+        let contract = format!("0x{:040x}", id % 3 + 1);
+        format!("/opensea/api/v2/chain/ethereum/contract/{contract}/nfts/{id}")
+    };
+    for id in 0..33 {
+        let document = (200, json!({"nft": {"name": id}}));
+        stub.fallback.lock().insert(id.to_string(), document);
+    }
+    let started: Vec<_> = (0..33)
+        .map(|id| {
+            let (app, path) = (app.clone(), path(id));
+            tokio::spawn(async move { call(&app, &path, &[]).await.0 })
+        })
+        .collect();
+    let first = async {
+        while !started.iter().any(|t| t.is_finished()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    // Under the 6 s RPC timeout, so only a refused request ends here.
+    let _ = tokio::time::timeout(Duration::from_millis(4_500), first).await;
+    let refused = started.iter().filter(|t| t.is_finished()).count();
+    assert_eq!((stub.hits("/rpc"), refused), (32, 1));
+    gate.close();
+    let mut statuses = Vec::new();
+    for t in started {
+        statuses.push(t.await.unwrap());
+    }
+    statuses.sort();
+    assert_eq!(statuses[..32], [StatusCode::OK; 32]);
+    assert_eq!(statuses[32], StatusCode::SERVICE_UNAVAILABLE);
+
+    db.teardown().await;
+}
+
+/// Of the 32 slots a client network takes at most 8, the networks of an IPv6
+/// /48 at most 16 together, and a contract at most 16.
+/// A client that leaves gives its slot back, and a request that waits for its
+/// network's share holds up no other network's request of the same token.
+#[tokio::test]
+async fn opensea_shares_its_slots_between_networks_and_contracts() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let ask_from = |peer: std::net::IpAddr, contract: u32, id: u32| {
+        let mut request = axum::http::Request::builder()
+            .uri(format!(
+                "/opensea/api/v2/chain/ethereum/contract/0x{contract:040x}/nfts/{id}"
+            ))
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::new(peer, 1)));
+        tokio::spawn(app.clone().oneshot(request))
+    };
+    let ask = |network: u8, contract, id| ask_from([203, 0, 113, network].into(), contract, id);
+    // The requests outside once `expected` are, and none follows.
+    let outside = async |expected: usize| {
+        let reached = async {
+            while stub.hits("/rpc") < expected {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), reached).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stub.hits("/rpc")
+    };
+    let mut asked: Vec<_> = (0..8).map(|id| ask(1, id % 4 + 1, id)).collect();
+    let mut seen = vec![outside(8).await];
+    asked.extend((8..40).map(|id| ask(1, id % 4 + 1, id)));
+    seen.push(outside(8).await);
+    for left in asked.drain(..8) {
+        left.abort();
+    }
+    seen.push(outside(16).await);
+    asked.push(ask(2, 39 % 4 + 1, 39));
+    seen.push(outside(17).await);
+    asked.extend((3..23).map(|network| ask(network, 9, 100 + u32::from(network))));
+    seen.push(outside(33).await);
+    gate.close();
+    for request in asked {
+        let _ = request.await.unwrap();
+    }
+    assert_eq!(seen, [8, 8, 16, 17, 33]);
+
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    stub.hits.lock().clear();
+    // Four requests of each of five /64s, then one of another /48.
+    let ask = |block: u16, id: u32| {
+        let network = u16::try_from(id % 5).unwrap();
+        let peer = [0x2001, 0xdb8, block, network, 0, 0, 0, 1];
+        ask_from(peer.into(), id % 4 + 20, 200 + id)
+    };
+    let mut asked: Vec<_> = (0..20).map(|id| ask(1, id)).collect();
+    let mut seen = vec![outside(16).await];
+    asked.push(ask(2, 19));
+    seen.push(outside(17).await);
+    gate.close();
+    for request in asked {
+        let _ = request.await.unwrap();
+    }
+    db.teardown().await;
+    assert_eq!(seen, [16, 17]);
+}
+
+/// With nothing answering outside, a request ends by its deadline, also one
+/// that waits for another of the same token: with the stored copy, or 503.
+/// Slow remote legs leave the fallback the time to answer, but its 404 then
+/// does not say that nobody has the token.
+#[tokio::test]
+async fn opensea_answers_within_its_deadline() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    *stub.fallback_gate.lock() = Some(gate.clone());
+    stub.fallback
+        .lock()
+        .insert("3".into(), (200, json!({"nft": {"name": "3"}})));
+    for id in ["4", "5"] {
+        let missing = (404, json!({"errors": ["not found upstream"]}));
+        stub.fallback.lock().insert(id.into(), missing);
+    }
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
+         SELECT 'ethereum', $1, id, json_build_object('nft', json_build_object('name', id)), 'chain', timezone('UTC', now()) - interval '40 days'
+         FROM unnest(ARRAY['2', '5']) AS id",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ask = async |id: &str| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let answered = tokio::time::timeout(Duration::from_secs(11), call(&app, &path, &[])).await;
+        answered.ok().map(|(status, _, body)| {
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            (status.as_u16(), body["nft"]["name"].clone())
+        })
+    };
+    let answers = tokio::join!(ask("1"), ask("1"), ask("2"), ask("3"), ask("4"), ask("5"));
+    gate.close();
+    db.teardown().await;
+    assert_eq!(
+        answers,
+        (
+            Some((503, Value::Null)),
+            Some((503, Value::Null)),
+            Some((200, json!("2"))),
+            Some((200, json!("3"))),
+            Some((503, Value::Null)),
+            Some((200, json!("5"))),
+        )
+    );
+}
+
+/// Each gateway has its time, the last one too. A token whose gateways all
+/// hang is not asked for again at once: its stored copy answers, or 503, and
+/// not the fallback's 404.
+#[tokio::test]
+async fn opensea_remembers_a_token_that_ran_out_of_time() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.ipfs_gate.lock() = Some(gate.clone());
+    for id in ["1", "2", "3"] {
+        let uri = format!("ipfs://QmMeta{id}");
+        stub.token_uris
+            .lock()
+            .insert(opensea::id_hex(id).unwrap(), uri);
+    }
+    stub.metadata
+        .lock()
+        .insert("d/QmMeta3".into(), json!({"name": "3"}));
+    let mut settings = settings_at(addr);
+    settings.opensea.ipfs_gateways = ["a", "b", "c", "d"]
+        .map(|gateway| format!("http://{addr}/ipfs-{gateway}/"))
+        .into();
+    let dir = tmp_dir();
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
+         VALUES ('ethereum', $1, '2', '{\"nft\": {\"name\": \"2\"}}', 'chain', timezone('UTC', now()) - interval '40 days')",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ask = async |id: &str| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let (status, _, body) = call(&app, &path, &[]).await;
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        (status.as_u16(), body["nft"]["name"].clone())
+    };
+    let asked = || ["/rpc", "/ipfs-", "/fallback/"].map(|leg| stub.hits_prefixed(leg));
+    let first = tokio::join!(ask("1"), ask("2"), ask("3"));
+    let once = asked();
+    let again = tokio::join!(ask("1"), ask("2"));
+    let twice = asked();
+    gate.close();
+    db.teardown().await;
+    let (nothing, stored) = ((503, Value::Null), (200, json!("2")));
+    assert_eq!(first, (nothing.clone(), stored.clone(), (200, json!("3"))));
+    assert_eq!((again, twice), ((nothing, stored), once));
+}
+
+/// A database that does not answer holds no request past its deadline, and no
+/// document that was found.
+#[tokio::test]
+async fn opensea_answers_while_the_database_does_not() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    stub.fallback
+        .lock()
+        .insert("1".into(), (200, json!({"nft": {"name": "1"}})));
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
+         VALUES ('matic', $1, '2', '{\"nft\": {\"name\": \"2\"}}', 'chain', timezone('UTC', now()) - interval '40 days')",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ask = |chain: &str, id: &str| {
+        let path = format!("/opensea/api/v2/chain/{chain}/contract/{CONTRACT}/nfts/{id}");
+        let app = app.clone();
+        tokio::spawn(async move {
+            let asked = call(&app, &path, &[]);
+            let answered = tokio::time::timeout(Duration::from_secs(11), asked).await;
+            answered.ok().map(|(status, _, body)| {
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                (status.as_u16(), body["nft"]["name"].clone())
+            })
+        })
+    };
+    let mut items = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.items IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *items)
+        .await
+        .unwrap();
+    let found = ask("ethereum", "1");
+    while stub.hits("/rpc") == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (waits_for_it, own_data) = (ask("ethereum", "1"), ask("matic", "2"));
+    // Both read the table of documents meanwhile.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut documents = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE explore.opensea_nft IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *documents)
+        .await
+        .unwrap();
+    let unread = ask("ethereum", "3");
+    gate.close();
+    let answers = [
+        found.await.unwrap(),
+        waits_for_it.await.unwrap(),
+        own_data.await.unwrap(),
+        unread.await.unwrap(),
+    ];
+    documents.rollback().await.unwrap();
+    items.rollback().await.unwrap();
+    db.teardown().await;
+    assert_eq!(
+        answers,
+        [
+            Some((200, json!("1"))),
+            Some((503, Value::Null)),
+            Some((200, json!("2"))),
+            Some((503, Value::Null)),
+        ]
+    );
+}
+
+/// While the node can't read its own data, nothing outside says that a token
+/// does not exist, nor that it is slow: it is resolved once the data is back.
+#[tokio::test]
+async fn opensea_resolves_a_token_once_its_own_data_is_read_again() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.fallback_gate.lock() = Some(gate.clone());
+    let missing = (404, json!({"errors": ["not found upstream"]}));
+    stub.fallback.lock().insert("2".into(), missing);
+    for id in ["1", "2"] {
+        stub.token_uris.lock().insert(
+            opensea::id_hex(id).unwrap(),
+            format!("http://{addr}/meta/{id}.json"),
+        );
+        stub.metadata
+            .lock()
+            .insert(format!("{id}.json"), json!({"name": id}));
+    }
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let ask = async |id: &str| {
+        let path = format!("/opensea/api/v2/chain/matic/contract/{CONTRACT}/nfts/{id}");
+        call(&app, &path, &[]).await.0.as_u16()
+    };
+    let run = async |sql: &'static str| {
+        sqlx::query(sql).execute(&db.pool).await.unwrap();
+    };
+    run("ALTER TABLE shop.items RENAME TO items_away").await;
+    let unread = tokio::join!(ask("1"), ask("2"));
+    run("ALTER TABLE shop.items_away RENAME TO items").await;
+    let read = tokio::join!(ask("1"), ask("2"));
+    gate.close();
+    db.teardown().await;
+    assert_eq!((unread, read), ((503, 503), (200, 200)));
+}
+
+/// A token nobody has is asked for once, however long the chain takes to say
+/// so: a request that waited for the first one takes its answer.
+#[tokio::test]
+async fn opensea_asks_once_for_a_token_nobody_has() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/6");
+    let release = async {
+        while stub.hits("/rpc") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The other request reaches the key meanwhile. Longer than a gateway has.
+        tokio::time::sleep(Duration::from_millis(1_700)).await;
+        gate.close();
+    };
+    let (first, second, ()) = tokio::join!(call(&app, &path, &[]), call(&app, &path, &[]), release);
+    db.teardown().await;
+    assert_eq!(
+        (first.0, second.0, stub.hits_prefixed("/fallback/")),
+        (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, 1)
+    );
+}
+
+/// A token whose remote legs are cut off because its slot came late is not
+/// remembered as slow: it is resolved when it is asked for again.
+#[tokio::test]
+async fn opensea_asks_again_for_a_token_whose_slot_came_late() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *stub.rpc_gate.lock() = Some(gate.clone());
+    let uri = format!("http://{addr}/meta/99.json");
+    stub.token_uris
+        .lock()
+        .insert(opensea::id_hex("99").unwrap(), uri);
+    stub.metadata
+        .lock()
+        .insert("99.json".into(), json!({"name": "99"}));
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node);
+    let ask = |id: u32| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let app = app.clone();
+        tokio::spawn(async move {
+            let (status, headers, _) = call(&app, &path, &[]).await;
+            let again = headers.get(header::RETRY_AFTER);
+            (
+                status.as_u16(),
+                again.map(|s| s.to_str().unwrap().to_owned()),
+            )
+        })
+    };
+    // They hold every slot of the contract.
+    let holders: Vec<_> = (0..16).map(ask).collect();
+    while stub.hits("/rpc") < 16 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let late = ask(99);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for holder in holders {
+        holder.abort();
+    }
+    let late = late.await.unwrap();
+    gate.close();
+    let again = ask(99).await.unwrap();
+    db.teardown().await;
+    assert_eq!((late, again), ((503, Some("1".into())), (200, None)));
+}
+
+/// The fallback's 404 counts, and is kept, only when every other source says
+/// too that there is no such token. After one that failed, the stored copy
+/// answers, or 503, and no source is asked again for a moment.
+#[tokio::test]
+async fn opensea_tells_a_failed_source_from_a_token_nobody_has() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    for id in ["1", "2"] {
+        let uri = format!("http://{addr}/meta/{id}.json");
+        stub.token_uris
+            .lock()
+            .insert(opensea::id_hex(id).unwrap(), uri);
+        stub.metadata
+            .lock()
+            .insert(format!("{id}.json"), json!({"name": id}));
+    }
+    stub.token_uris
+        .lock()
+        .insert(opensea::id_hex("3").unwrap(), "ipfs://QmMeta3".into());
+    let mut settings = settings_at(addr);
+    settings.opensea.ipfs_gateways = ["ipfs-a", "down", "ipfs-b"]
+        .map(|g| format!("http://{addr}/{g}/"))
+        .into();
+    let mut alone = settings.clone();
+    alone.opensea.fallback = None;
+    let dir = tmp_dir();
+    let app = router(node_at(settings, db.pool.clone(), &dir.0).await);
+    let alone = router(node_at(alone, db.pool.clone(), &dir.0).await);
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at)
+         VALUES ('ethereum', $1, '2', '{\"nft\": {\"name\": \"old\"}}', 'chain', timezone('UTC', now()) - interval '40 days')",
+    )
+    .bind(CONTRACT)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ask = async |app: &Router, id: &str| {
+        let path = format!("/opensea/api/v2/chain/ethereum/contract/{CONTRACT}/nfts/{id}");
+        let (status, _, body) = call(app, &path, &[]).await;
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        (status.as_u16(), body["nft"]["name"].clone())
+    };
+    let fails = |code: i64, message: &str| {
+        *stub.rpc_error.lock() = Some(json!({"code": code, "message": message}));
+    };
+    let mut failed = vec![ask(&app, "3").await];
+    *stub.rpc_down.lock() = true;
+    for (app, id) in [(&app, "1"), (&app, "2"), (&alone, "1")] {
+        failed.push(ask(app, id).await);
+    }
+    let asked = stub.hits("/rpc");
+    failed.extend([ask(&app, "1").await, ask(&app, "2").await]);
+    let held_off = stub.hits("/rpc") == asked;
+    let pause = async || tokio::time::sleep(Duration::from_millis(1_100)).await;
+    pause().await;
+    *stub.rpc_down.lock() = false;
+    fails(-32005, "limit exceeded");
+    failed.push(ask(&app, "1").await);
+    fails(3, "execution reverted: ERC721: invalid token ID");
+    let mut absent = vec![ask(&app, "4").await, ask(&alone, "4").await];
+    fails(-32000, "Invalid opcode: 0xfe");
+    absent.push(ask(&app, "5").await);
+    *stub.rpc_error.lock() = None;
+    let asked = stub.hits_prefixed("/fallback/");
+    absent.extend([ask(&app, "4").await, ask(&app, "5").await]);
+    let asked_again = stub.hits_prefixed("/fallback/") - asked;
+    pause().await;
+    let back = [ask(&app, "1").await, ask(&app, "2").await];
+    db.teardown().await;
+    let nothing = (503, Value::Null);
+    assert_eq!(
+        failed,
+        [
+            nothing.clone(),
+            nothing.clone(),
+            (200, json!("old")),
+            nothing.clone(),
+            nothing.clone(),
+            (200, json!("old")),
+            nothing,
+        ]
+    );
+    assert!(held_off, "a source was asked again at once");
+    assert_eq!((absent, asked_again), (vec![(404, Value::Null); 5], 0));
+    assert_eq!(back, [(200, json!("1")), (200, json!("2"))]);
 }
 
 /// A legacy grid must not seed the 30-day cache with a temporary empty name.
@@ -1245,6 +2047,45 @@ async fn opensea_waits_for_estate_names_before_caching() {
 /// A LAND whose data document cannot be read (the nft index not published)
 /// is answered from the tile's name but never stored: the next request
 /// resolves again, and a stored answer, even stale, is preferred to it.
+/// Before the map grid is loaded this node can't tell whether a LAND exists:
+/// nothing outside makes it a 404, and it is answered once the grid is there.
+#[tokio::test]
+async fn opensea_denies_no_land_before_the_grid_is_loaded() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let mut settings = settings_at(addr);
+    settings.opensea.rpc_ethereum = String::new();
+    let mut alone = settings.clone();
+    alone.opensea.fallback = None;
+    let dir = tmp_dir();
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let land = node.settings.land_contract_address.clone();
+    let land_id = map::meta::encode_land_token_id(-3, 7);
+    let path = format!("/opensea/api/v2/chain/ethereum/contract/{land}/nfts/{land_id}");
+    let alone = router(node_at(alone, db.pool.clone(), &dir.0).await);
+    let app = router(node.clone());
+    let before = [
+        call(&app, &path, &[]).await.0.as_u16(),
+        call(&alone, &path, &[]).await.0.as_u16(),
+    ];
+    let tile: map::tiles::Tile = serde_json::from_value(json!({
+        "id": "-3,7", "x": -3, "y": 7, "type": "owned", "top": false, "left": false,
+        "topLeft": false, "updatedAt": 1, "name": "Corner"
+    }))
+    .unwrap();
+    node.map.set(map::Grid::from_tiles(
+        [("-3,7".to_string(), tile)].into_iter().collect(),
+        1,
+        now(),
+    ));
+    let after = call(&app, &path, &[]).await.0.as_u16();
+    db.teardown().await;
+    assert_eq!((before, after), ([503, 503], 200));
+}
+
 #[tokio::test]
 async fn opensea_serves_an_unread_land_document_without_storing_it() {
     let Some(db) = scratch_database().await else {

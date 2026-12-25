@@ -20,7 +20,7 @@ import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { declined, isTxPending, isTxReverted } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WalletAccountChangedError } from "../lib/tx";
 import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import "../market.css";
 
@@ -221,7 +221,11 @@ export function writeFailureText(error: unknown): string {
   return (error as Error)?.message || "Something went wrong.";
 }
 
+/** What an email account reads when its sign-in changed under a write: it has no wallet to switch. */
+export const SIGN_IN_CHANGED = "Your sign-in changed before this was sent, so it wasn't. Try again.";
+
 export function WriteStatus({ state }: { state: WriteState }) {
+  const inApp = useSignsInApp();
   if (state.kind === "idle") return null;
   if (state.kind === "working")
     return (
@@ -237,7 +241,7 @@ export function WriteStatus({ state }: { state: WriteState }) {
     );
   return (
     <p className="mk-write mk-write--failed" role="alert">
-      {writeFailureText(state.error)}
+      {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error)}
     </p>
   );
 }

@@ -44,6 +44,7 @@ use chrono::NaiveDateTime;
 use serde_json::json;
 use sqlx::PgPool;
 
+use crate::email::{self, BODY, CONTENT_WIDTH, FONT, HEADING, RUBY};
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::shared::now_utc;
@@ -585,49 +586,15 @@ pub fn format_credits(credits: &str) -> String {
     }
 }
 
-const CONTENT_WIDTH: u32 = 600;
 const HERO_HEIGHT: u32 = 240;
 /// Sampled from the hero gradient under the figure: what Outlook shows if
 /// the image is blocked.
 const HERO_FALLBACK: &str = "#632087";
-const RUBY: &str = "#FF2D55";
-const HEADING: &str = "#161518";
-const BODY: &str = "#43404A";
-const SNOW: &str = "#FCFCFC";
 const CREDITS_LABEL: &str = "#ECEBED";
-const FOOTER_TEXT: &str = "#696969";
-const DIVIDER: &str = "#808080";
-/// Inter is the design font; no webmail loads a web font, so the stack
-/// falls back to the same grotesque metrics.
-const FONT: &str =
-    "'Inter',-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif";
 /// Left offset of the figure inside the hero: the coin stack takes the rest.
 const FIGURE_OFFSET: u32 = 306;
 const GLYPH_GAP: u32 = 8;
 const LABEL_GAP: u32 = 4;
-const SOCIALS: [(&str, &str, u32); 7] = [
-    ("discord", "https://dcl.gg/discord", 28),
-    ("github", "https://github.com/decentraland", 23),
-    ("x", "https://x.com/decentraland", 25),
-    (
-        "instagram",
-        "https://instagram.com/decentraland_foundation/",
-        28,
-    ),
-    (
-        "youtube",
-        "https://youtube.com/@decentraland_foundation",
-        32,
-    ),
-    ("tiktok", "https://tiktok.com/@decentraland_fdn", 29),
-    (
-        "linkedin",
-        "https://linkedin.com/company/decentralandorg",
-        28,
-    ),
-];
-const SOCIAL_ICON_HEIGHT: u32 = 28;
-const SOCIAL_GAP: u32 = 36;
 
 /// The receipt as email-client-safe HTML and its text twin: table layout
 /// and inline styles, the hero a background image with the live figure on
@@ -658,8 +625,6 @@ pub fn render_purchase_receipt(
         shop = links.shop_url,
         preferences = links.preferences_url,
     );
-    let safe_shop_url = escape_html(&links.shop_url);
-    let safe_preferences_url = escape_html(&links.preferences_url);
     let greeting = match username {
         Some(name) => format!(
             r#"Hey there <span style="color:{RUBY};">{}</span>, your purchase was successful! &#127881;"#,
@@ -667,48 +632,9 @@ pub fn render_purchase_receipt(
         ),
         None => "Hey there, your purchase was successful! &#127881;".to_string(),
     };
-    let social_cells: String = SOCIALS
-        .iter()
-        .enumerate()
-        .map(|(index, (name, href, width))| {
-            let padding = if index == 0 { 0 } else { SOCIAL_GAP };
-            format!(
-                r#"<td style="padding:0 0 0 {padding}px;"><a href="{href}" target="_blank" style="text-decoration:none;"><img src="{assets}/social-{name}.png" width="{width}" height="{SOCIAL_ICON_HEIGHT}" alt="{name}" style="display:block;width:{width}px;height:{SOCIAL_ICON_HEIGHT}px;border:0;" /></a></td>"#
-            )
-        })
-        .collect();
-    let title = escape_html(&subject);
-    let preheader = escape_html(&preheader);
     let amount_html = escape_html(&amount);
-    let html = format!(
-        r#"<!doctype html>
-<html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta name="x-apple-disable-message-reformatting" />
-<meta name="color-scheme" content="light" />
-<meta name="supported-color-schemes" content="light" />
-<title>{title}</title>
-<!--[if mso]><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml><![endif]-->
-<!--[if !mso]><!-->
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&display=swap" rel="stylesheet" />
-<!--<![endif]-->
-</head>
-<body style="margin:0;padding:0;background-color:#ffffff;">
-<div style="display:none;font-size:1px;color:#ffffff;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">{preheader}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#ffffff;border-collapse:collapse;">
-<tr><td style="padding:0;font-size:0;line-height:0;">
-<img src="{assets}/top-bar.png" width="{CONTENT_WIDTH}" height="11" alt="" style="display:block;width:100%;height:11px;border:0;" />
-</td></tr>
-<tr><td align="center" style="padding:29px 16px 0 16px;">
-<table role="presentation" width="{CONTENT_WIDTH}" cellpadding="0" cellspacing="0" border="0" style="width:{CONTENT_WIDTH}px;max-width:{CONTENT_WIDTH}px;border-collapse:collapse;">
-
-<tr><td align="center" style="padding:0;">
-<img src="{assets}/logo.png" width="48" height="48" alt="Decentraland" style="display:block;width:48px;height:48px;border:0;" />
-</td></tr>
-
-<tr><td align="center" style="padding:24px 0 0 0;font-family:{FONT};font-size:20px;line-height:24px;font-weight:700;color:{HEADING};">
+    let content = format!(
+        r#"<tr><td align="center" style="padding:24px 0 0 0;font-family:{FONT};font-size:20px;line-height:24px;font-weight:700;color:{HEADING};">
 {greeting}
 </td></tr>
 
@@ -747,40 +673,18 @@ pub fn render_purchase_receipt(
 Your Credits are ready! Use them for creator-made Wearables and Emotes, or a new NAME the community will recognize. Credits never expire, so shop now or save them for your next favorite look.
 </td></tr>
 
-<tr><td align="center" style="padding:24px 0 0 0;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
-<tr><td width="368" height="42" align="center" valign="middle" bgcolor="{RUBY}" style="width:368px;height:42px;background-color:{RUBY};border-radius:11px;">
-<a href="{safe_shop_url}" target="_blank" style="display:block;width:368px;height:42px;line-height:42px;font-family:{FONT};font-size:14.69px;font-weight:700;color:{SNOW};text-decoration:none;text-transform:uppercase;text-align:center;">go shopping</a>
-</td></tr>
-</table>
-</td></tr>
-
-<tr><td style="padding:65px 0 0 0;">
-<table role="presentation" width="{CONTENT_WIDTH}" cellpadding="0" cellspacing="0" border="0" style="width:{CONTENT_WIDTH}px;border-collapse:collapse;">
-<tr><td align="center" style="padding:0;">
-<table role="presentation" width="534" cellpadding="0" cellspacing="0" border="0" style="width:534px;border-collapse:collapse;">
-<tr><td style="font-size:0;line-height:0;border-top:1px solid {DIVIDER};">&nbsp;</td></tr>
-</table>
-</td></tr>
-<tr><td align="center" style="padding:38px 0 0 0;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;"><tr>{social_cells}</tr></table>
-</td></tr>
-<tr><td align="center" style="padding:35px 0 0 0;font-family:{FONT};font-size:14.5px;line-height:23px;color:{FOOTER_TEXT};">
-This is an automated message, no reply is necessary.
-</td></tr>
-<tr><td align="center" style="padding:0;font-family:{FONT};font-size:14.5px;line-height:24px;">
-<a href="{safe_preferences_url}" target="_blank" style="color:{RUBY};text-decoration:none;">Unsubscribe</a>
-</td></tr>
-</table>
-</td></tr>
-
-</table>
-</td></tr>
-<tr><td style="padding:0 0 40px 0;font-size:0;line-height:0;">&nbsp;</td></tr>
-</table>
-</body>
-</html>"#
+"#
     );
+    let html = email::frame(&email::Frame {
+        title: &subject,
+        preheader: &preheader,
+        assets_url: &links.assets_url,
+        content: &content,
+        button: ("go shopping", &links.shop_url),
+        note: "This is an automated message, no reply is necessary.",
+        footer: ("Unsubscribe", &links.preferences_url),
+        narrows: false,
+    });
     RenderedEmail {
         subject,
         html,

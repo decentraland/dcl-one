@@ -313,7 +313,7 @@ pub(super) fn build_where_from(
         match &f.viewer {
             Some(viewer) => {
                 clauses.push(format!(
-                    r#"EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = id AND lower(uf."user") = ${idx})"#
+                    r#"EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = id AND uf."user" = ${idx})"#
                 ));
                 binds.push(Bind::Text(viewer.to_lowercase()));
                 idx += 1;

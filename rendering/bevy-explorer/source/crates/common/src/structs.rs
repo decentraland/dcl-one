@@ -3287,6 +3287,10 @@ pub struct AudioEmitter {
     /// This write asks for the clip to play again from `seek_time`, replacing a play that has
     /// started.
     pub seek: bool,
+    /// This write keeps the play its emitter already asked for: the same clip, already asked to
+    /// play, no seek, and `loop` not turned on. It never starts a play, so one that has ended is
+    /// not played again.
+    pub continues: bool,
     pub ty: AudioType,
     /// How the sound fades with its distance to the listener, unless `global`.
     pub rolloff: Rolloff,
@@ -3303,6 +3307,7 @@ impl Default for AudioEmitter {
             global: false,
             seek_time: None,
             seek: false,
+            continues: false,
             ty: AudioType::System,
             rolloff: Rolloff::default(),
         }

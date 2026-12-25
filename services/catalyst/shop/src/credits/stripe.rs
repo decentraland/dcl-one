@@ -208,22 +208,6 @@ impl StripeClient {
         )
     }
 
-    pub async fn create_payment_intent(
-        &self,
-        amount_cents: i64,
-        currency: &str,
-        address: &str,
-        sku: &str,
-        credits: &str,
-        idempotency_key: &str,
-    ) -> Result<PaymentIntent, ApiError> {
-        self.reserved_intent(
-            &Self::intent_body(amount_cents, currency, address, sku, credits),
-            idempotency_key,
-        )
-        .await
-    }
-
     /// `GET /v1/checkout/sessions/{id}`: what Stripe holds for the order's
     /// session (`status`, `payment_status`, the hosted `url` while open, the
     /// `payment_intent` once one exists). A 404 is `Ok(None)`.

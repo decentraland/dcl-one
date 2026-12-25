@@ -20,7 +20,7 @@ use bevy::{
     pbr::{MeshMaterial3d, StandardMaterial},
     prelude::{Bundle, Command, Entity, GlobalTransform, Image, Mesh, Plugin, Res, With, World},
     render::{
-        mesh::Mesh3d,
+        mesh::{morph::MeshMorphWeights, Mesh3d},
         view::{Layer, RenderLayers},
     },
     scene::{InstanceId, SceneSpawner},
@@ -1085,6 +1085,15 @@ pub fn watch_send_if_modified<T: PartialEq>(
         *old_value = value;
         diff
     })
+}
+
+/// The glTF loader can leave weights on a primitive whose targets it couldn't read.
+/// Those weights select a morph bind group the mesh doesn't have. Only a loaded
+/// mesh can tell us whether the targets are missing.
+pub fn drop_orphaned_morph_weights(commands: &mut Commands, entity: Entity, mesh: Option<&Mesh>) {
+    if mesh.is_some_and(|mesh| !mesh.has_morph_targets()) {
+        commands.entity(entity).try_remove::<MeshMorphWeights>();
+    }
 }
 
 /// Sends a mesh loaded cpu-side to the GPU as well, with its joint weights normalized and its

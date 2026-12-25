@@ -67,8 +67,8 @@ impl CreditAmount {
     ///
     /// Zero is admitted so the *caller* can decide what a zero amount means
     /// rather than having the parser turn a legitimate request into a 400. The
-    /// only caller that wants this is `spend`, where a zero total is a genuine
-    /// no-op.
+    /// only caller that wants this is `Credits::settle_in_tx`, where a zero
+    /// debit is a genuine no-op.
     ///
     /// `-0` and `-0.000` are accepted as zero: PostgreSQL agrees they equal
     /// `0::numeric`, and the caller must short-circuit on [`Self::is_zero`].

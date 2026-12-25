@@ -10,7 +10,7 @@ use scene_runner::{ContainingScene, SceneEntity};
 use crate::{
     audio_buffer_changes::{buffer_changes, BufferChange},
     audio_host_wasm::{send, AudioCommand, InstanceId},
-    audio_source::replaces_play,
+    audio_source::{advance_clip_clock, clip_clock, replaces_play, Playing, RetryEmitter},
 };
 
 pub struct AudioSourcePluginImpl;
@@ -95,6 +95,7 @@ impl WebAudio {
         &mut self,
         id: AssetId<bevy_kira_audio::AudioSource>,
         offset: Option<f32>,
+        looping: bool,
         volume: f32,
         panning: f32,
     ) -> Option<AudioGraph> {
@@ -111,7 +112,8 @@ impl WebAudio {
         });
         Some(AudioGraph {
             instance,
-            elapsed_time: 0.0,
+            // the page starts the buffer at `offset`, so that much of the clip is already behind
+            elapsed_time: clip_clock(offset.unwrap_or(0.0).max(0.0) as f64, duration, looping),
             duration,
         })
     }
@@ -119,6 +121,8 @@ impl WebAudio {
 
 pub struct AudioGraph {
     pub instance: InstanceId,
+    /// The seconds of the clip behind this play ([`clip_clock`]): within the pass it is in while
+    /// it loops, so it reaches `duration` only when a play that does not loop ends.
     pub elapsed_time: f64,
     pub duration: f64,
 }
@@ -130,12 +134,6 @@ impl AudioGraph {
         });
     }
 }
-
-#[derive(Component)]
-pub struct Playing;
-
-#[derive(Component)]
-pub struct RetryEmitter;
 
 fn manage_audio_sources(
     mut commands: Commands,
@@ -163,7 +161,8 @@ fn manage_audio_sources(
     player: Query<Entity, With<PrimaryUser>>,
     settings: Res<AudioSettings>,
     pan: VolumePanning,
-    time: Res<Time>,
+    // the page plays in real time, so a play is counted in it ([`advance_clip_clock`])
+    time: Res<Time<Real>>,
 ) {
     let current_scenes = player
         .single()
@@ -172,7 +171,6 @@ fn manage_audio_sources(
         .unwrap_or_default();
 
     let mut prev_instances = std::mem::take(&mut audio.graphs);
-    let elapsed = time.delta_secs_f64();
 
     for (ent, emitter, maybe_gt, maybe_scene_ent, maybe_layers, maybe_retry) in query.iter() {
         commands.entity(ent).try_remove::<RetryEmitter>();
@@ -188,10 +186,14 @@ fn manage_audio_sources(
 
         let existing = match prev_instances.remove(&ent) {
             Some((id, instance)) => {
-                // a play is tracked here only once its buffer exists, so a seek always replaces it
+                // a play is tracked here only once its buffer exists, so a seek always replaces it.
+                // A looping play's clock stays within its pass, so only a play that has ended
+                // fails the last test: `loop` turned off lets the pass finish, and `loop` turned
+                // on for a play that has ended starts the clip again rather than keeping a graph
+                // the page has finished with.
                 if id == emitter.handle.id()
                     && !replaces_play(&emitter)
-                    && (emitter.r#loop || instance.elapsed_time < instance.duration)
+                    && instance.elapsed_time < instance.duration
                 {
                     // reuse existing only if same source AND still playing
                     Some(&mut audio.graphs.entry(ent).insert((id, instance)).into_mut().1)
@@ -203,7 +205,11 @@ fn manage_audio_sources(
             None => None,
         };
 
-        if existing.is_none() && !emitter.is_changed() && maybe_retry.is_none() {
+        // Only a write that asks for a play starts one. A write that continues the play it found
+        // (a fade, a pitch change) changes that play and never plays the clip again once it
+        // ended. No play is left here, and such a write asks for none: the play has ended.
+        let keeps_play = !emitter.is_changed() || emitter.continues;
+        if existing.is_none() && keeps_play && maybe_retry.is_none() {
             commands.entity(ent).try_remove::<Playing>();
             continue;
         }
@@ -217,7 +223,13 @@ fn manage_audio_sources(
 
         let instance = match existing {
             Some(existing) => {
-                existing.elapsed_time += elapsed * emitter.playback_speed as f64;
+                existing.elapsed_time = advance_clip_clock(
+                    existing.elapsed_time,
+                    &time,
+                    emitter.playback_speed,
+                    existing.duration,
+                    emitter.r#loop,
+                );
                 existing
             }
             None => {
@@ -225,14 +237,22 @@ fn manage_audio_sources(
                     commands.entity(ent).try_remove::<Playing>();
                     continue;
                 }
-                commands.entity(ent).try_insert(Playing);
-
-                let Some(new_instance) =
-                    audio.start(emitter.handle.id(), emitter.seek_time, volume, panning)
-                else {
-                    commands.entity(ent).try_insert(RetryEmitter);
+                // the play starts once the page has the clip's buffer; until then it is queued
+                // and not sounding
+                let Some(new_instance) = audio.start(
+                    emitter.handle.id(),
+                    emitter.seek_time,
+                    emitter.r#loop,
+                    volume,
+                    panning,
+                ) else {
+                    commands
+                        .entity(ent)
+                        .try_insert(RetryEmitter)
+                        .try_remove::<Playing>();
                     continue;
                 };
+                commands.entity(ent).try_insert(Playing);
 
                 &mut audio
                     .graphs

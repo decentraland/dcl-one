@@ -20,7 +20,7 @@ import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
-import { latestOffChainMarketplace, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceForTrade, marketplaceName } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
@@ -62,7 +62,7 @@ import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
-import { ActiveListings, useSellerListings, useSignedPrice } from "../components/ActiveListings";
+import { ActiveListings, UNREADABLE, useSellerListings, useSignedPrice } from "../components/ActiveListings";
 import { SellOnEthereum } from "../components/SellOnEthereum";
 import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
 import { type CancelledOrder, cancelledOrderConflict, legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
@@ -211,7 +211,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
  * Otherwise it may be: the permission couldn't be read.
  */
 function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; contract: string; asks: boolean }) {
-  const name = `Decentraland Marketplace ${marketplaceVersion({ contract, chainId }) ?? ""}`.trim();
+  const name = marketplaceName({ contract, chainId });
   return (
     <DialogHint testId="shop-sell-approval">
       Selling uses <ShopContractLink name={name} href={explorerAddressUrl(chainId, contract)} /> on {chainLabel(chainId)}.{" "}
@@ -246,6 +246,8 @@ function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean
   if (stopped) return { text: EMAIL_TRADING_OFF };
   return signer;
 }
+
+const PRICE_UNREAD: Block = { title: "Price unavailable", text: "We couldn't read the price of this listing, so it can't be changed right now." };
 
 function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   const qc = useQueryClient();
@@ -291,11 +293,13 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const another = only !== null && !sameListing(orderRef(only), current);
   const readsPrice = only !== null && !another && current?.kind === "trade";
   const read = useSignedPrice(readsPrice ? only : null);
-  const signed = replacesSigned ? (prepared.kind === "ready" ? tradePrice(prepared.listing.trade) : null) : readsPrice ? (read.data ?? null) : null;
+  const signed = replacesSigned ? (prepared.kind === "ready" ? tradePrice(prepared.listing.trade) : null) : readsPrice && read.data !== UNREADABLE ? (read.data ?? null) : null;
   const unpriced = readsPrice && read.isError && !read.isFetching && !signed;
   // Read, and it isn't the listing its row shows: it was taken down, sold, or is another one.
-  const notRead = readsPrice && read.isSuccess && !read.isFetching && !signed;
-  const preparing = (replacesSigned && !notShown && (prepared.kind === "off" || prepared.kind === "reading")) || (readsPrice && !signed && read.isFetching);
+  const notRead = readsPrice && read.isSuccess && !read.isFetching && !signed && read.data !== UNREADABLE;
+  // Read, and it is that listing, at a price the Shop can't tell.
+  const unreadable = readsPrice && read.data === UNREADABLE;
+  const preparing = (replacesSigned && !notShown && (prepared.kind === "off" || prepared.kind === "reading")) || (readsPrice && !signed && (read.isPending || read.isFetching));
   const inUsd = signed?.kind === "usdPegged";
   // A new price is in MANA: it starts from the current one only when that is in MANA too.
   const startsAt = current?.kind === "order" ? current.price : signed?.kind === "mana" ? signed.wei : null;
@@ -314,9 +318,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // An email account replaces only a signed listing, which the relay takes down with no fee.
   const emailBlock: Block | null = !relaysOnly || !replaces ? null : classic ? {
     text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing, so its price can&apos;t be changed from this account.</>,
-  } : current.price === null ? {
-    text: <>We couldn&apos;t read the price of this listing, so it can&apos;t be changed right now.</>,
-  } : null;
+  } : current.price === null ? PRICE_UNREAD : null;
+  const priceBlock: Block | null = unreadable ? PRICE_UNREAD : null;
   // The Marketplace's permission over the collection, read as the dialog opens: an email account is shown what it covers
   // before it is asked for, and asked for nothing it wasn't shown (`ensureApproval`'s `shown`).
   const marketplace = latestOffChainMarketplace(chainId);
@@ -353,7 +356,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "error", headline: "We couldn't change its price.", retry: true, message: <CancelRejectedText token={token} /> });
     }
   }
-  const block: Block | null = signer ?? emailBlock ?? held ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
+  const block: Block | null = signer ?? emailBlock ?? held ?? bookBlock ?? priceBlock ?? (estate.empty ? { text: estate.empty } : null);
   const network = manaNetworkOf(chainId);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
@@ -527,6 +530,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const trade = await createManaListing({
         provider: intentProvider(provider, confirmed, () => review.live()),
         review,
+        account,
         nft: { contractAddress: token.contractAddress, tokenId: token.tokenId, chainId },
         priceWei: amount,
         expiresAtMs,
@@ -612,11 +616,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     </>
   );
 
-  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock) || (!classic && block !== null && block === emailBlock));
+  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock));
   if (recovering) return <RemoveListing token={token} keep={keep} onClose={onClose} wait={wait} recovery={recovering} />;
   return (
     <DialogShell
-      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : title[phase.kind]}
+      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : (editing && block?.title) || title[phase.kind]}
       titleIcon={phase.kind === "done" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       testId="shop-sell"

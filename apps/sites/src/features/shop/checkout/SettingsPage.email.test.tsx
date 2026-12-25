@@ -404,6 +404,29 @@ describe("the settings page of an email account", () => {
   });
 
   it.each([
+    ["is still being read", () => new Promise<never>(() => {})],
+    ["can't be read", () => Promise.reject(new Error("down"))],
+  ])("drops the row of a permission the chain said is off, and says nothing, while its next status %s", async (_case, next) => {
+    const IS_APPROVED_FOR_ALL = "0xe985e9c5";
+    let reads = 0;
+    const demo = settings({
+      confirm: "reverted",
+      before: ({ services, relay, chain }) => {
+        duringSignature = () => void chain.approvals.set(approvalKey(HELD), false);
+        const reader = services.reader!;
+        const call = reader.call.bind(reader);
+        // The first one after the relay is the revocation's own.
+        reader.call = async (...args) => (relay.posts.length && JSON.stringify(args).includes(IS_APPROVED_FOR_ALL) && ++reads > 1 ? next() : call(...args));
+      },
+    });
+    await press();
+    await waitFor(() => expect(reads).toBeGreaterThan(1));
+    expect(screen.queryByRole("group", { name: "Granted to the Marketplace" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(demo.relay.posts).toHaveLength(1);
+  });
+
+  it.each([
     ["the sign-in ended", () => setThirdwebSession(null)],
     ["the page has no in-app wallet", (demo: ReturnType<typeof settings>) => void (demo.signer.gone = true)],
   ])("doesn't say it is still on when an earlier press may yet turn it off and then %s", async (_case, end) => {

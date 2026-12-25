@@ -181,8 +181,8 @@ pub struct Settings {
     /// the outbox posts none on that channel. Set, it runs the
     /// `moderation-hook` handler on its own, without operator writes.
     pub places_ingestion_webhook: Option<String>,
-    /// `SNAPSHOT_SCORE_URL`: the Snapshot score API the favorite and like
-    /// writes ask for the signer's voting power (`places::voting_power`);
+    /// `SNAPSHOT_SCORE_URL`: the Snapshot score API a new or changed vote
+    /// asks for the signer's voting power (`places::voting_power`);
     /// `None` asks none (every voter scores 0).
     pub snapshot_score_url: Option<String>,
     /// `EVENTS_BASE_URL`: website base for sitemaps and Slack links.
@@ -323,11 +323,13 @@ pub struct ExploreState {
     pub local_rows: copies::LocalRows,
     /// The `/api` CORS allow-lists (`cors`); upstream's by default.
     pub cors: Arc<cors::Policy>,
-    /// The Snapshot voting-power client the favorite and like writes score
-    /// their signer with (`places::voting_power`).
+    /// The Snapshot voting-power client the like writes score their signer
+    /// with (`places::voting_power`).
     pub voting_power: places::voting_power::Client,
     /// The content read-through event profiles fall back to; `None` reads this node's alone.
     pub read_through: Option<Arc<content::read_through::ReadThrough>>,
+    /// The last answer of `GET /federation/places/snapshot`.
+    pub fed_snapshot: fed::SnapshotCache,
 }
 
 pub type SharedState = Arc<ExploreState>;
@@ -374,6 +376,7 @@ impl ExploreState {
             storage: None,
             cors: Arc::new(cors::Policy::upstream()),
             read_through: None,
+            fed_snapshot: fed::SnapshotCache::new(fed::SNAPSHOT_MAX_AGE),
         }
     }
 

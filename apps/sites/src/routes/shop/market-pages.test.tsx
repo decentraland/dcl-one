@@ -18,6 +18,7 @@ import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNE
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import type { Bid } from "@shop/market/lib/api";
 import { fakeChain, fakeWallet, legacyBidStub, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { mountShop, testIdentity } from "./market-test-harness";
 import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
@@ -835,9 +836,15 @@ describe("Place a bid: MANA only", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
     await waitFor(() => expect(posted).toHaveLength(1));
     // While the offer is published the dialog holds: no Send offer, no close, and Escape leaves it open.
-    expect(within(dialog).getByRole("button", { name: "Sending…" })).toBeDisabled();
-    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
-    expect(within(dialog).getByText("Publishing your bid…")).toBeInTheDocument();
+    expect(dialog).toHaveAccessibleName("Sending your offer");
+    expect(within(dialog).getAllByRole("button").map((button) => button.textContent)).toEqual(["Sending…"]);
+    expect(within(dialog).getByRole("button")).toBeDisabled();
+    expect(within(dialog).getByText("Publishing your offer…")).toHaveRole("status");
+    expect(within(dialog).getAllByRole("listitem").map((row) => [row.textContent, row.dataset.state])).toEqual([
+      ["MANA authorizedFor Decentraland Marketplace V3 on Polygon", "done"],
+      ["Offer signed", "done"],
+      ["Publish the offer", "current"],
+    ]);
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(dialog).toBeVisible();
     finishPosting();
@@ -906,6 +913,63 @@ describe("Place a bid: MANA only", () => {
     m.unmount();
     mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, routes: [nfts([{ ...listed, nft: { ...listed.nft, owner: wallet.address } }])] });
     expect(await screen.findByTestId("shop-own-item")).toBeInTheDocument();
+  });
+});
+
+describe("An offer on Ethereum over an earlier approval, which is cleared first", () => {
+  const CLEARED = "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent. If you have open offers on Ethereum, they can't be accepted until you authorize MANA again.";
+  const OTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
+  /** `moves`: how many calls the wallet sends before it goes to another account. `declines`: it refuses the one after `sent`. */
+  async function offer({ moves = Infinity, declines = Infinity, pending = [] as string[] } = {}) {
+    vi.mocked(reportShopFailure).mockClear();
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    restoreChain = fakeChain({
+      pending: new Set(pending),
+      contracts: {
+        [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: (fn) => (fn === "balanceOf" ? 10n ** 20n : fn === "allowance" ? 10n ** 18n : 0n) },
+        [latestOffChainMarketplace(CHAIN.ETHEREUM).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      },
+    });
+    const answer = wallet.request.bind(wallet);
+    vi.spyOn(wallet, "request").mockImplementation(async (args) => {
+      if (args.method === "eth_accounts" && wallet.sent.length >= moves) return [BOOK.reseller];
+      if (args.method === "eth_sendTransaction" && wallet.sent.length >= declines) throw Object.assign(new Error("declined"), { code: 4001 });
+      return answer(args);
+    });
+    const token = nftRow({ tokenId: "77", name: "Glow Visor", owner: BOOK.reseller, chainId: CHAIN.ETHEREUM });
+    mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, host: { provider: () => wallet }, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }] });
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
+    return wallet;
+  }
+  const send = () => fireEvent.click(screen.getByRole("button", { name: SEND }));
+  const said = (text: string) => screen.findByText((_, node) => node?.getAttribute("role") === "alert" && node.textContent === text);
+
+  it("says both when the wallet moves to another account right after, and approves nothing for that one", async () => {
+    const wallet = await offer({ moves: 1 });
+    send();
+    expect(await said(`${CLEARED} ${OTHER_ACCOUNT}`)).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([1, 0]);
+    await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+    expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "account_changed" });
+  });
+
+  it("says only that it was cleared when the wallet declines the new one", async () => {
+    const wallet = await offer({ declines: 1 });
+    send();
+    expect(await said(CLEARED)).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("says that the new one is still pending, and nothing of a clearing, when it went out before the wallet moved", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    const wallet = await offer({ moves: 2, pending: [`0x${"2".padStart(64, "0")}`] });
+    send();
+    await waitFor(() => expect(wallet.sent).toHaveLength(2));
+    await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+    const alert = await screen.findByText(/still pending/);
+    expect(alert).not.toHaveTextContent(/was cleared|another account/);
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
   });
 });
 
@@ -1047,8 +1111,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     fails = true;
     await act(() => m.client.refetchQueries({ queryKey: [key] }));
     expect(m.client.getQueryCache().findAll({ queryKey: [key] }).map((query) => query.state.status)).toEqual(["error"]);
-    expect(screen.getByLabelText("Price")).toHaveValue("2.5");
-    expect(screen.getByRole("button", { name: "Sending…" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Sending your offer" })).toBeInTheDocument();
     sign();
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
     expect(m.posted.map((trade) => trade.sent[0]!.amount)).toEqual([MANA("2.5")]);
@@ -1203,7 +1266,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       expect(await screen.findByTestId("shop-own-item")).toBeInTheDocument();
       if (back) {
         act(() => void m.client.setQueryData(key, before));
-        expect(await screen.findByRole("button", { name: "Sending…" })).toBeDisabled();
+        expect(await screen.findByRole("dialog", { name: "Sending your offer" })).toBeInTheDocument();
       }
       await act(async () => {
         answer(10n ** 20n);
@@ -1363,8 +1426,8 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         const m = mount({ balance: 2000n * 10n ** 18n, bids: others(1500) });
         await type("2.5");
         await waitFor(() => expect(send()).toBeEnabled());
-        expect(send()).toHaveAccessibleDescription(/lets DecentralandMarketplacePolygon take up to 1,502.5 MANA on Polygon: 2.5 for this offer and 1,500 for your other open offers\. It's one approval for all of them, and it stays even if this offer isn't sent\./);
-        expect(screen.getByRole("link", { name: /DecentralandMarketplacePolygon/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
+        expect(send()).toHaveAccessibleDescription(/lets Decentraland Marketplace V3 take up to 1,502.5 MANA on Polygon: 2.5 for this offer and 1,500 for your other open offers\. It's one approval for all of them, and it stays even if this offer isn't sent\./);
+        expect(screen.getByRole("link", { name: /Decentraland Marketplace V3/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
         expect(screen.queryByText(BEYOND)).toBeNull();
         m.untouched();
         fireEvent.click(send());
@@ -1468,6 +1531,42 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         down = false;
         fireEvent.click(within(screen.getByRole("dialog", { name: "Make an offer" })).getByRole("button", { name: "Try again" }));
         await waitFor(() => expect(send()).toBeEnabled());
+      });
+
+      it.each<[string, "web3" | "managed", string]>([
+        ["says that the wallet is on another account", "web3", "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."],
+        ["asks an email account for no switch of wallet", "managed", "Your sign-in changed before the offer was sent, so it wasn't. Try again."],
+      ])("%s when it moves after the approval, and signs no offer", async (_, walletKind, says) => {
+        vi.mocked(reportShopFailure).mockClear();
+        const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
+        act(() => m.setHost({ walletKind }));
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => (relayed.length > 0 && /^eth_(requestA|a)ccounts$/.test(args.method) ? [BOOK.reseller] : request(args)));
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        expect(await screen.findByText(says)).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+        expect(m.wallet.signed.map((data) => (data as { primaryType: string }).primaryType)).toEqual(["MetaTransaction"]);
+        expect(m.posted).toHaveLength(0);
+        await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+        expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "account_changed" });
+      });
+
+      it("says that an email account's sign-in ended, and not that it changed, when that is why its wallet refuses", async () => {
+        const ENDED = "Your wallet sign-in has ended. Sign in again.";
+        const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
+        act(() => m.setHost({ walletKind: "managed" }));
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+          if (args.method === "eth_signTypedData_v4") throw new WalletSignInEndedError(ENDED);
+          return request(args);
+        });
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        expect(await screen.findByText(ENDED)).toHaveRole("alert");
+        m.untouched();
       });
 
       it("says the approval stays when the offer after it is declined", async () => {
