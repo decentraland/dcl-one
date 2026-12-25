@@ -12,38 +12,38 @@ live recordings of two clients.
   uv run self-replica-table.py --live <source.jsonl> <observer.jsonl> [--merged-out <file>]
                                [--before <recording.jsonl>] [--events] [--perception] [--json <file>]
   uv run self-replica-table.py --selftest
+  (any of the first three with --playhead: the numbers at the ghost's playhead, below)
 
 A matrix dir holds `<profile>__<scenario>.jsonl` recordings (format `dcl-self-replica/2`,
-crates/avatar/src/self_replica/record.rs), as self-replica.mjs writes them. Each recording gets four
-numbers; the table gives, per profile, the median of each over the scenarios.
+crates/avatar/src/self_replica/record.rs), as self-replica.mjs writes them. Each recording gets the reference
+numbers; the table gives, per profile, the median of each over the scenarios. The reference numbers are
+replication_metrics.py's, which reads live traces and these recordings alike, so every layer is measured
+one way: Lag, Position P95 at the lag, Δv P50, P95 and P99 steady, Jumps > 0.4 m/s per min and Holes
+≥ 0.3 s per min (its docstring defines them; its own rows also split Δv by the sender's motion).
+`--playhead` gives instead the table's own numbers, E P95 and Extrap (below), which read the ghost at the
+playhead only a self replica's or a live recording carries.
+A median that not every scenario has a value for says how many do: `300 (1/3)`.
 `--before` prints `before → after` for the same rows. `--cells` adds one row per recording.
 
-One recording (a self replica's, or a live pair already merged) gets the same four numbers and the
-receiver's delay in one row. `--live` merges a live pair first: two recordings in the same format, one
-by each client, where `player` is the client's own player, `ghost` the other player as this client
-draws it (with its `wallet`), the header names the client's `wallet` (required of the source; the
-observer's header may name the `peer` it draws, which must be the source), and each frame's `wz` is
-the wall clock at the recording's t = 0, unix seconds (the footer's `wallAtZero`, when present, else
-the median `wz`, is taken). The merge keeps the source's `player` frames, the observer's `ghost`
-frames of the source's wallet (a ghost frame without that wallet is dropped) and the observer's playback (its header's
-`playback` and its `playback` lines), moves the observer's
-frames and their `tSrc` onto the source's clock by the difference of the two wall clocks, keeps
-those whose playhead lies within the source's recording at any offset of the search below, and drops
-`tSent` (the observer does not know when the source sent). The live playhead `tSrc` counts from the
+One recording (a self replica's, or a live pair already merged) gets the same numbers and the
+receiver's delay in one row. `--live` merges a live pair first, the source's recording and the
+observer's: replication_metrics.py's `merge_live`, whose docstring gives the fields it reads. The
+ghost frames whose playhead lies within the source's recording at any offset of the search below
+keep it; what is measured at the playhead reads only those. The live playhead `tSrc` counts from the
 server's clock plus the observer's clock floor, so the offset the E P95 fit takes off it (the uplink,
 the server and the fastest downlink) is searched within 0..400 ms; the row prints it (`Live offset`,
 `--json` `live.fitMs`), and stderr warns when it lies within 2 ms of a bound or, with fewer than 10
 moving frames, is taken as the middle, 200 ms. The two wall clocks are one only when both clients run
-on one machine; between machines any skew of their clocks moves L by as much, and E P95 by as much
+on one machine; between machines any skew of their clocks moves the lag by as much, and E P95 by as much
 as the offset's search cannot take it up. `--merged-out` keeps the merge, which a later run reads as
 one recording (`--before`). Swapping the two files measures the other client.
 
   Delay P50  the receiver's delay, ms: the median of `ghost.play.d` (the delay the receiver holds
            for this player) over the frames kept; one recording and live pairs only.
 
-  L        how far the ghost runs behind the player, ms: the one time shift with the smallest median
-           3D distance between the ghost and the player while the player moves (>= 0.5 m/s), searched
-           over 0..1.5 s (as the replication rig's best shift, replication_sim/metrics.rs).
+At the playhead (`--playhead`); the events and perception metrics below read the same playhead and
+frames kept:
+
   E P95    position error at the ghost's playhead, cm: the horizontal distance between the ghost and
            the player at the time the ghost plays. That time is the playhead the recording carries
            (`ghost.play.tSrc`, when the state reached the server model) less the uplink, fitted per
@@ -56,10 +56,6 @@ one recording (`--before`). Swapping the two files measures the other client.
            state (`ghost.play.extrapolating`), over the frames where the player moves at the
            playhead or the ghost moves (>= 0.5 m/s). A standing player sends nothing, so on a stand
            the flag is up while nothing moves; those frames are left out.
-  Δv P99   change of horizontal velocity over 0.1 s, off the player's own, m/s, as the rig's
-           `velocity_jump` (metrics.rs): per ghost frame, the velocities over 0.05 s of the path
-           drawn straight between the ghost's frames, their change over 0.1 s, less the same of the
-           player at this frame's playhead shift; 99th percentile.
 
 Frames kept: from 0.25 s after the ghost's first frame, less the windows around a teleport (0.1 s
 before to 0.3 s after: a `teleport` line, a player step over 2 m in one frame, a ghost frame that
@@ -68,9 +64,9 @@ received a teleport, a ghost step over 2 m).
 `--events` adds the events: a summary row per recording (counts, the largest of each number, the
 median yaw lag; the apex error and apex time are the jump's whose apex error is of the largest size,
 with their signs) and one row per event.
-Every event is found on the player's path sampled every 1/120 s (velocity as in L) away from the
-teleport windows, and measured on the ghost frames kept whose playhead (as in E P95) falls in its
-window. Times are the player's clock, s.
+Every event is found on the player's path sampled every 1/120 s (velocity over one recorded frame
+each way) away from the teleport windows, and measured on the ghost frames kept whose playhead (as
+in E P95) falls in its window. Times are the player's clock, s.
 
   Stop     the player at >= 1 m/s within the 1 s before, then below 0.05 m/s for >= 0.3 s; the stop
            is the first moment below, the stop point where the player is then, the direction its mean
@@ -144,8 +140,10 @@ by the first frame 0.075 s or more after, as far as Δv reads). v_o is the ghost
 velocity from the frame before; v_S the player's at the playhead; v_p the player's over the same time
 as v_o, up to the playhead.
 
-  M1   Δv (as Δv P99, every frame) over smooth motion, event windows and the start: P95, P99, max and
-       the share above 0.13 m/s. Bar: P99 <= 0.4 m/s.
+  M1   Δv at the playhead, the rig's `velocity_jump` (metrics.rs): per ghost frame, the velocities over
+       0.05 s of the path drawn straight between the ghost's frames, their change over 0.1 s, less the
+       same of the player at this frame's playhead shift. Over smooth motion, event windows and the
+       start: P95, P99, max and the share above 0.13 m/s. Bar: P99 <= 0.4 m/s.
   M2   episodes (runs of frames) of smooth motion with Δv above 0.13 and above 0.4 m/s, per second of
        smooth motion. Bars: < 0.5/s and 0/s.
   M3   over 1 s windows of smooth motion: (P95 - P5) of the ghost's speed over the player's mean, as
@@ -175,8 +173,8 @@ as v_o, up to the playhead.
        the same steady frames' playheads), moving at >= 0.5 m/s: P95 and the share above
        0.2 m/s. The foot slip against the clip's tempo needs each clip's stride (n/a).
   M12  over runs of >= 1 s of smooth motion: LDLJ (log dimensionless jerk of the horizontal velocity)
-       and SPARC (spectral arc length of the speed, 10 Hz, 5 %), each side's velocity read as L reads
-       it; median over the runs. Comparative only.
+       and SPARC (spectral arc length of the speed, 10 Hz, 5 %), each side's velocity read over one
+       frame each way; median over the runs. Comparative only.
   M13  E_play (as E P95) horizontal and vertical apart: P50 and P95 of the steady frames, P95 of the
        start. Bar: P95 <= 10 cm at N0-N1.
 """
@@ -188,6 +186,9 @@ import re
 import statistics
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import replication_metrics  # noqa: E402  the reference metrics, beside this script
 
 try:
     import numpy as np
@@ -206,8 +207,13 @@ TP_BEFORE, TP_AFTER = 0.1, 0.3   # window left out around a teleport, s
 TP_STEP = 2.0            # a step longer than this in one frame is a teleport, m
 STAGE_FRAMES = 1         # the sender's stage the fit may choose instead of none, recorded frames
 VJ_WINDOW, VJ_SPAN = 0.1, 0.05   # metrics.rs VELOCITY_WINDOW, VELOCITY_SPAN
-METRICS = (("L", "L, ms", 0), ("e_p95", "E P95, cm", 1), ("extrap_pct", "Extrapolating, % of moving frames", 1),
-           ("dv_p99", "Δv P99, m/s", 2))
+# the table's numbers: replication_metrics.py's, as for every layer; --playhead, this table's own
+REFERENCE = (("lag_ms", "Lag, ms", 0), ("pos_p95_cm", "Position P95 at the lag, cm", 1),
+             ("dv_p50_steady", "Δv P50 steady, m/s", 3), ("dv_p95_steady", "Δv P95 steady, m/s", 2),
+             ("dv_p99_steady", "Δv P99 steady, m/s", 2), ("jumps04_pm", "Jumps > 0.4 m/s per min", 1),
+             ("hole300_pm", "Holes ≥ 0.3 s per min", 2))
+PLAYHEAD = (("e_p95", "E P95, cm", 1), ("extrap_pct", "Extrapolating, % of moving frames", 1))
+METRICS = REFERENCE
 CELL = re.compile(r"^(?P<profile>.+?)__(?P<scenario>.+)\.jsonl$")
 DELAY = ("d_p50", "Receiver delay P50, ms", 0)
 LIVE_FIT_MS = 400.0      # live: the playhead's offset from the source's clock is fitted within 0..this, ms
@@ -279,32 +285,8 @@ class Path:
         return (self.at(np.asarray(tau) + h) - self.at(np.asarray(tau) - h)) / (2 * h)
 
 
-def _vec_ok(v):
-    return isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) for x in v)
-
-
-def read_lines(path):
-    """The JSON objects of a JSONL file, skipping blank and unparsable lines and lines that are not objects."""
-    with open(path, encoding="utf-8-sig") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                d = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(d, dict):
-                yield d
-
-
 def _num(v):
     return NAN if not isinstance(v, (int, float)) or isinstance(v, bool) else float(v)
-
-
-def _obj(v):
-    """`v` when it is a JSON object, else an empty one."""
-    return v if isinstance(v, dict) else {}
 
 
 class Recording:
@@ -317,7 +299,8 @@ class Recording:
         self.perception = None  # its perception metrics by edges mode, set by measure() when asked
         P = {"t": [], "pos": [], "yaw": [], "grounded": []}
         G = {"t": [], "pos": [], "tsrc": [], "tsent": [], "extrap": [], "yaw": [], "d": [], "rate": [], "hard": []}
-        for d in read_lines(path) if lines is None else lines:
+        self.objs = list(replication_metrics.read_jsonl(path) if lines is None else lines)
+        for d in self.objs:
             if not isinstance(d, dict):
                 continue
             typ = d.get("type")
@@ -327,23 +310,23 @@ class Recording:
                 self.nets.append(d)
             elif typ == "teleport":
                 self.teleports.append(d)
-            elif typ == "playback" and _wall(d.get("t")):
-                self.playbacks.append((float(d["t"]), _obj(d.get("playback")).get("edges")))
+            elif typ == "playback" and replication_metrics.number(d.get("t")):
+                self.playbacks.append((float(d["t"]), replication_metrics.obj(d.get("playback")).get("edges")))
             elif typ == "frame":
                 t = d.get("t")
                 if not isinstance(t, (int, float)) or isinstance(t, bool):
                     continue
-                if _obj(d.get("io")).get("teleports"):
+                if replication_metrics.obj(d.get("io")).get("teleports"):
                     self.arrivals.append(t)
-                p = _obj(d.get("player"))
-                if _vec_ok(p.get("pos")):
+                p = replication_metrics.obj(d.get("player"))
+                if replication_metrics.point(p.get("pos")):
                     P["t"].append(t)
                     P["pos"].append(p["pos"])
                     P["yaw"].append(_num(p.get("yaw")))
                     P["grounded"].append(p.get("grounded") is not False)
-                g = _obj(d.get("ghost"))
-                play = _obj(g.get("play"))
-                if _vec_ok(g.get("pos")):
+                g = replication_metrics.obj(d.get("ghost"))
+                play = replication_metrics.obj(g.get("play"))
+                if replication_metrics.point(g.get("pos")):
                     G["t"].append(t)
                     G["pos"].append(g["pos"])
                     G["tsrc"].append(NAN if play.get("tSrc") is None else play["tSrc"])
@@ -377,7 +360,7 @@ class Recording:
         self.g_rate = np.array(G["rate"], dtype=float)[gkeep]
         self.g_hard = np.array(G["hard"], dtype=bool)[gkeep]
         # the edges mode each ghost frame plays in: the header's `playback`, then each `playback` line's
-        first = _obj(self.header.get("playback")).get("edges")
+        first = replication_metrics.obj(self.header.get("playback")).get("edges")
         marks = sorted(self.playbacks, key=lambda m: m[0])
         times = np.array([m[0] for m in marks], dtype=float)
         names = [str(first or "-")]
@@ -388,29 +371,6 @@ class Recording:
     def pulse(self, net=None):
         pulse = ((net or self.header.get("net") or {}).get("pulse") or {})
         return float(pulse.get("oneWayMs") or 0.0), float(pulse.get("jitterMs") or 0.0)
-
-
-def fit_shift(gt, go, src, sel):
-    """L: the one shift (s) with the smallest median 3D distance to the player while it moves, over the
-    ghost frames `sel` (0..1.5 s by 5 ms, then 1 ms around the best; as metrics.rs best_shift)."""
-    def cost(shift):
-        taus = gt[sel] - shift
-        mv = hnorm(src.vel(taus)) >= MOVING
-        if mv.sum() < 10:
-            return None
-        return float(np.median(np.linalg.norm(go[sel][mv] - src.at(taus[mv]), axis=1)))
-
-    best = None
-    for s in np.arange(0.0, 1.5 + 1e-9, 0.005):
-        c = cost(s)
-        if c is not None and (best is None or c < best[1]):
-            best = (s, c)
-    if best:
-        for s in np.arange(best[0] - 0.005, best[0] + 0.0051, 0.001):
-            c = cost(s)
-            if c is not None and c < best[1]:
-                best = (s, c)
-    return best
 
 
 def frame_back(tau, p_t, n):
@@ -436,7 +396,7 @@ def playhead_tau(rec, src, gt, go, settled, src_masked, obs_masked, fit=None):
     seg_of = np.searchsorted([s[0] for s in segs], gt, side="right") - 1
     u_hat = np.array([(segs[i][1] + segs[i][2] / 2) / 1000 for i in seg_of])
     votes = []
-    live = bool(_obj(rec.header.get("net")).get("live"))
+    live = bool(replication_metrics.obj(rec.header.get("net")).get("live"))
 
     def moving_frames(idx, ow):
         base = rec.g_tsrc[idx] - ow / 1000
@@ -542,8 +502,8 @@ def velocity_jumps(src, gt, go, tau, settled, masked):
 
 
 def analyze(rec, ctx=None):
-    """The four numbers of one recording (see the module's docstring). `ctx`, a dict, receives what the
-    event metrics and the receiver's delay read: the paths, the playhead and the frames kept."""
+    """The playhead numbers of one recording and the shared ones (see the module's docstring). `ctx`, a dict,
+    receives what the event metrics and the receiver's delay read: the paths, the playhead and the frames kept."""
     if rec.p_t.size < 10 or rec.g_t.size < 10:
         raise SystemExit(f"{rec.name}: too few frames (player {rec.p_t.size}, ghost {rec.g_t.size})")
     src = Path(rec.p_t, rec.p_pos)
@@ -583,14 +543,18 @@ def analyze(rec, ctx=None):
     m = {}
     drive = use & ((hnorm(src.vel(tau)) >= MOVING) | (hnorm(obs.vel(gt)) >= MOVING))
     m["extrap_pct"] = 100.0 * float(rec.g_extrap[drive].mean()) if drive.any() else NAN
-    best = fit_shift(gt, go, src, use)
-    m["L"] = best[0] * 1000 if best else NAN
     m["e_p95"] = q(hnorm(go - src.at(tau))[use] * 100, 95)
-    dv, valid = velocity_jumps(src, gt, go, tau, settled, masked)
-    m["dv_p99"] = q(dv[valid], 99)
+    m |= reference(rec)
     if ctx is not None:
         ctx.update(src=src, obs=obs, tau=tau, use=use, masked=masked, src_masked=src_masked, fit=fit)
     return m
+
+
+def reference(rec):
+    """The reference metrics (replication_metrics.py) of the recording's one window; NaN when it is too short."""
+    rows = replication_metrics.measure(replication_metrics.from_recording(rec.objs))
+    m = rows[0][1] if rows else {}
+    return {k: float(m.get(k, NAN)) for k, _, _ in REFERENCE}
 
 
 # ----------------------------------------------------------------------------------------- receiver delay, events
@@ -861,7 +825,7 @@ def level(name):
 
 
 def recording_level(rec):
-    return level(_obj(rec.header.get("net")).get("profile"))
+    return level(replication_metrics.obj(rec.header.get("net")).get("profile"))
 
 
 def window_max(x, half):
@@ -1053,7 +1017,7 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     for thr, key in ((DV_STRICT, "m2_strict_per_s"), (DV_SEEN, "m2_seen_per_s")):
         m[key] = len(runs(smooth & (dv > thr))) / secs if secs > 0 else NAN
     # M3, M4, M12 on a 120 Hz grid of the ghost's clock: M3 and M4 read each side's velocity over the frame the
-    # grid falls in (as drawn), M12 the smoother one over the frames around it (as L reads it)
+    # grid falls in (as drawn), M12 the smoother one over the frames around it
     grid = np.arange(gt[0], gt[-1], GRID)
     g_tau = np.interp(grid, gt, tau)
     g_vo, g_vs = frame_vel(gt, go, grid), F["vp"][frame_of(gt, grid) + 1]
@@ -1331,101 +1295,11 @@ def perception_columns(after, lvl, before=None, before_lvl=None):
 
 # ----------------------------------------------------------------------------------------- live input
 
-def _wall(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-
-
-def wall_zero(rec):
-    """The wall clock at a live recording's t = 0: the footer's `wallAtZero`, else the frames' median `wz`."""
-    z = _obj(rec["footer"]).get("wallAtZero")
-    if _wall(z):
-        return float(z)
-    wz = [f["wz"] for f in rec["frames"] if _wall(f.get("wz"))]
-    return float(statistics.median(wz)) if wz else None
-
-
-def merge_live(src_path, obs_path):
-    """One `dcl-self-replica/2` recording from two live ones: `player` from the source's (the client that
-    moves), `ghost` from the observer's (the source as the other client draws it), both on the clock of the
-    source's t = 0. The observer's frames are kept while their playhead, at any offset the fit may take
-    (0..LIVE_FIT_MS), falls within the source's recording. Returns its lines."""
-    def load(path):
-        r = {"header": {}, "footer": None, "frames": [], "teleports": [], "playbacks": []}
-        for d in read_lines(path):
-            typ = d.get("type")
-            if typ == "header":
-                r["header"] = d
-            elif typ == "footer":
-                r["footer"] = d
-            elif typ == "teleport":
-                r["teleports"].append(d)
-            elif typ == "playback" and _wall(d.get("t")):
-                r["playbacks"].append(d)
-            elif typ == "frame" and isinstance(d.get("t"), (int, float)) and not isinstance(d.get("t"), bool):
-                r["frames"].append(d)
-        return r
-
-    s, o = load(src_path), load(obs_path)
-    zs, zo = wall_zero(s), wall_zero(o)
-    for z, path in ((zs, src_path), (zo, obs_path)):
-        if z is None:
-            raise SystemExit(f"{path}: no wall clock (`wz` on the frames or `wallAtZero` in the footer)")
-    shift = zo - zs  # observer t + shift = source t
-    source = str(s["header"].get("wallet") or "").lower()
-    if not source:
-        raise SystemExit(f"{src_path}: the header names no `wallet`, so the observer's frames of it cannot be told")
-    peer = str(o["header"].get("peer") or "").lower() or None
-    if peer and source != peer:
-        raise SystemExit(f"{obs_path}: records the peer {peer}, not the source {source}")
-    no_io = {"sent": 0, "sentAnims": 0, "movements": 0, "teleports": 0, "anims": 0}
-    frames = [{"t": f["t"], "dt": f.get("dt"), "player": f["player"], "ghost": None, "io": no_io}
-              for f in s["frames"] if isinstance(f.get("player"), dict)]
-    if not frames:
-        raise SystemExit(f"{src_path}: no frame carries the source's player")
-    lo, hi = min(f["t"] for f in frames) + LIVE_FIT_MS / 1000, max(f["t"] for f in frames)
-    mode, others, outside, drawn = None, 0, 0, 0
-    for f in o["frames"]:
-        g = _obj(f.get("ghost"))
-        play = _obj(g.get("play"))
-        if not _wall(play.get("tSrc")):
-            continue
-        if str(g.get("wallet") or "").lower() != source:
-            others += 1
-            continue
-        t_src = play["tSrc"] + shift
-        if not lo <= t_src <= hi:
-            outside += 1
-            continue
-        mode = mode or play.get("mode")
-        drawn += 1
-        frames.append({"t": round(f["t"] + shift, 5), "dt": f.get("dt"), "player": None,
-                       "ghost": dict(g, play=dict(play, tSrc=round(t_src, 4), tSent=None)),
-                       "io": _obj(f.get("io")) or no_io})
-    if not drawn:
-        raise SystemExit(f"{obs_path}: no frame draws the source playing within the source's recording; "
-                         f"{others} ghost frames name another `ghost.wallet` or none, {outside} play outside "
-                         f"the source's recording (the arguments swapped, or the wall clocks disagree)")
-    frames.sort(key=lambda f: f["t"])
-    header = {"type": "header", "format": "dcl-self-replica/2",
-              "clock": "real seconds since the source's recording started", "offsetEast": 0,
-              "delayMode": mode or o["header"].get("delayMode"), "playback": o["header"].get("playback"),
-              "net": {"profile": "live", "pulse": {"oneWayMs": 0, "jitterMs": LIVE_FIT_MS}, "live": True},
-              "live": {"source": s["header"].get("wallet"), "observer": o["header"].get("wallet"),
-                       "shiftS": round(shift, 6), "wzSource": zs, "wzObserver": zo, "otherPeerFrames": others,
-                       "outsideFrames": outside}}
-    footer = {"type": "footer", "frames": len(frames),
-              "dropped": (_obj(s["footer"]).get("dropped") or 0) + (_obj(o["footer"]).get("dropped") or 0)}
-    # how the observer plays the source, on the source's clock
-    playbacks = [dict(d, t=round(d["t"] + shift, 5)) for d in o["playbacks"]]
-    return [header, *s["teleports"], *playbacks, *({"type": "frame", "i": i, **f} for i, f in enumerate(frames)),
-            footer]
-
-
 def live_fit(rec, ctx):
     """A live recording's merge (the header's `live`) with the playhead offset its E P95 fit took, `fitMs`, and
     whether that is the middle of the search for want of moving frames, `fitFallback`; None for a self replica.
     Warns on stderr when the offset is the fallback or within FIT_EDGE_MS of a bound of the search."""
-    net = _obj(rec.header.get("net"))
+    net = replication_metrics.obj(rec.header.get("net"))
     if not net.get("live"):
         return None
     _, low, high, u, fallback = ctx["fit"]["segments"][0]
@@ -1437,7 +1311,7 @@ def live_fit(rec, ctx):
         print(f"{rec.name}: the live playhead offset fit {u:.0f} ms is at the edge of its search, "
               f"{low:.0f}..{high:.0f} ms; E P95 may be too high (the clocks disagree or the delay is outside it)",
               file=sys.stderr)
-    return dict(_obj(rec.header.get("live")), fitMs=u, fitFallback=fallback, fitAtBound=at_bound)
+    return dict(replication_metrics.obj(rec.header.get("live")), fitMs=u, fitFallback=fallback, fitAtBound=at_bound)
 
 
 def measure(path=None, live=None, merged_out=None, with_events=False, with_perception=False):
@@ -1445,7 +1319,7 @@ def measure(path=None, live=None, merged_out=None, with_events=False, with_perce
     A live recording's `rec.live` holds its merge and its playhead offset (live_fit); `rec.perception`, with
     `with_perception`, its perception metrics by edges mode."""
     if live:
-        lines = merge_live(*live)
+        lines = replication_metrics.merge_live(*live, fit_ms=LIVE_FIT_MS)
         if merged_out:
             with open(merged_out, "w", encoding="utf-8") as f:
                 f.write("".join(json.dumps(line) + "\n" for line in lines))
@@ -1503,8 +1377,14 @@ def median(values):
 
 
 def rows(cells):
-    return {key: {k: median([m[k] for m in by.values()]) for k, _, _ in METRICS} | {"n": len(by)}
-            for key, by in cells.items()}
+    """Per profile the medians over its `n` scenarios and, where some have no value, `with`: how many have one."""
+    out = {}
+    for key, by in cells.items():
+        out[key] = {k: median([m[k] for m in by.values()]) for k, _, _ in METRICS} | {"n": len(by)}
+        some = {k: sum(math.isfinite(m[k]) for m in by.values()) for k, _, _ in METRICS}
+        if any(c < len(by) for c in some.values()):
+            out[key]["with"] = {k: c for k, c in some.items() if c < len(by)}
+    return out
 
 
 def fmt(v, dec):
@@ -1515,12 +1395,18 @@ def order(profile):
     return (profile != "clean", profile)
 
 
+def row_fmt(row, k, dec):
+    """A row's median, with how many of its scenarios have a value when some do not."""
+    some = row.get("with", {}).get(k)
+    return fmt(row[k], dec) + (f" ({some}/{row['n']})" if some is not None else "")
+
+
 def table(after, before=None):
     head = "| Network | Scenarios | " + " | ".join(label for _, label, _ in METRICS) + " |"
     out = [head, "|" + "---|" * (2 + len(METRICS))]
     for key in sorted(after, key=order):
         a, b = after[key], (before or {}).get(key)
-        cells = [f"{fmt(b[k], d)} → {fmt(a[k], d)}" if b else fmt(a[k], d) for k, _, d in METRICS]
+        cells = [f"{row_fmt(b, k, d)} → {row_fmt(a, k, d)}" if b else row_fmt(a, k, d) for k, _, d in METRICS]
         out.append(f"| {key} | {a['n']} | " + " | ".join(cells) + " |")
     return "\n".join(out)
 
@@ -1606,7 +1492,7 @@ def event_lists(events):
 
 def synthetic(path, delay, extrap_from=None):
     """A recording whose ghost plays the player exactly, `delay` s behind: stand 1 s, run 4 m/s along x
-    for 3 s, stand. The playhead is the player's time plus a 40 ms uplink."""
+    for 3 s, stand 4 s. The playhead is the player's time plus a 40 ms uplink."""
     fps, ow = 60, 40.0
 
     def x(t):
@@ -1614,7 +1500,7 @@ def synthetic(path, delay, extrap_from=None):
 
     lines = [{"type": "header", "format": "dcl-self-replica/2", "net": {"profile": "custom", "pulse": {"oneWayMs": ow,
                                                                                                          "jitterMs": 0.0}}}]
-    for i in range(int(6 * fps)):
+    for i in range(int(8 * fps)):
         t = i / fps
         frame = {"type": "frame", "i": i, "t": t, "player": {"pos": [x(t), 0.0, 0.0]}, "ghost": None, "io": {}}
         tau = t - delay
@@ -1623,7 +1509,7 @@ def synthetic(path, delay, extrap_from=None):
                               "play": {"tSrc": tau + ow / 1000, "tSent": tau,
                                        "extrapolating": extrap_from is not None and t >= extrap_from}}
         lines.append(frame)
-    lines.append({"type": "footer", "frames": int(6 * fps), "dropped": 0})
+    lines.append({"type": "footer", "frames": int(8 * fps), "dropped": 0})
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(json.dumps(line) for line in lines) + "\n")
 
@@ -1647,7 +1533,7 @@ def synthetic_events(path, delay=0.2, run=(4.0, 0.0), turn=90.0, yaw_lag=0.0):
 
     lines = [{"type": "header", "format": "dcl-self-replica/2",
               "net": {"profile": "custom", "pulse": {"oneWayMs": ow, "jitterMs": 0.0}}}]
-    for i in range(int(6.5 * fps)):
+    for i in range(int(9 * fps)):
         t = i / fps
         x, z, y, yaw = player(t)
         frame = {"type": "frame", "i": i, "t": t, "dt": 1 / fps, "ghost": None, "io": {},
@@ -1664,7 +1550,7 @@ def synthetic_events(path, delay=0.2, run=(4.0, 0.0), turn=90.0, yaw_lag=0.0):
             frame["ghost"] = {"pos": [gx, 0.9 * gy, gz], "yaw": gyaw, "grounded": gy < LANDED,
                               "play": {"d": delay, "tSrc": tau + ow / 1000, "tSent": tau, "extrapolating": False}}
         lines.append(frame)
-    lines.append({"type": "footer", "frames": int(6.5 * fps), "dropped": 0})
+    lines.append({"type": "footer", "frames": int(9 * fps), "dropped": 0})
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(json.dumps(line) for line in lines) + "\n")
 
@@ -1673,7 +1559,7 @@ def split_live(path, src_out, obs_out, late=3.217, wall=1.8e9):
     """Two live recordings from a self-replica one, as two clients write them: the source's `player` on its
     clock, the observer's `ghost` on a clock that starts `late` s later, each with its wall clock at t = 0; the
     observer keeps the playback (the header's and each `playback` line)."""
-    lines = list(read_lines(path))
+    lines = list(replication_metrics.read_jsonl(path))
     head = {"type": "header", "format": "dcl-self-replica/2", "live": True}
     playback = next((d.get("playback") for d in lines if d.get("type") == "header"), None)
     src = [dict(head, wallet="0x000000000000000000000000000000000000000a")]
@@ -1706,10 +1592,9 @@ def selftest():
             p = os.path.join(d, f"custom__d{int(delay * 1000)}.jsonl")
             synthetic(p, delay)
             m = analyze(Recording(p))
-            checks += [(f"L = {delay * 1000:.0f} ms", abs(m["L"] - delay * 1000) <= 2, m["L"]),
+            checks += [(f"lag = {delay * 1000:.0f} ms", abs(m["lag_ms"] - delay * 1000) <= 2, m["lag_ms"]),
                        ("E P95 under 1 cm", m["e_p95"] < 1, m["e_p95"]),
-                       ("no extrapolation", m["extrap_pct"] == 0, m["extrap_pct"]),
-                       ("Δv P99 under 0.05 m/s", m["dv_p99"] < 0.05, m["dv_p99"])]
+                       ("no extrapolation", m["extrap_pct"] == 0, m["extrap_pct"])]
         p = os.path.join(d, "custom__extrap.jsonl")
         synthetic(p, 0.15, extrap_from=2.0)
         m = analyze(Recording(p))
@@ -1729,7 +1614,8 @@ def selftest():
         a, b = os.path.join(d, "a.jsonl"), os.path.join(d, "b.jsonl")
         split_live(p, a, b)
         rec, two, _ = measure(live=(a, b))
-        checks += [("live pair merged: L as one recording", abs(two["L"] - one["L"]) <= 2, two["L"] - one["L"]),
+        checks += [("live pair merged: the lag of one recording", abs(two["lag_ms"] - one["lag_ms"]) <= 2,
+                    two["lag_ms"] - one["lag_ms"]),
                    ("live pair merged: E P95 as one recording", abs(two["e_p95"] - one["e_p95"]) < 0.5,
                     two["e_p95"] - one["e_p95"]),
                    ("live pair merged: playhead offset 40 ms", abs(rec.live["fitMs"] - 40) <= 1, rec.live["fitMs"])]
@@ -1763,8 +1649,13 @@ def main():
     ap.add_argument("--perception", action="store_true",
                     help="also the perception metrics M1-M13 with their bars, a column per edges mode")
     ap.add_argument("--json", help="write every recording's numbers and the rows as JSON to this file")
+    ap.add_argument("--playhead", action="store_true",
+                    help="the numbers measured at the ghost's playhead (E P95, Extrapolating) instead of the shared "
+                         "metrics")
     ap.add_argument("--selftest", action="store_true", help="check the metrics on synthetic recordings")
     a = ap.parse_args()
+    global METRICS
+    METRICS = PLAYHEAD if a.playhead else REFERENCE
     if a.selftest:
         return 0 if selftest() else 1
     if a.live and a.matrix:
@@ -1844,7 +1735,8 @@ def main():
     if a.json:
         payload = {
             "rows": rows(after),
-            "cells": {f"{p}__{s}": v for p, by in after.items() for s, v in by.items()},
+            "cells": {f"{p}__{s}": {k: x for k, x in v.items() if k in {m[0] for m in METRICS}}
+                      for p, by in after.items() for s, v in by.items()},
         }
         if a.events:
             payload["events"] = ev_after
