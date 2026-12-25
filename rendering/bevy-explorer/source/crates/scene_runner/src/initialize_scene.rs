@@ -1403,6 +1403,21 @@ impl ScenePointers {
         }
     }
 
+    /// A World can finish listing its scenes without placing any. Its bounds
+    /// then stay empty, just as they were before the first answer.
+    pub fn bake_is_resolved(&self) -> bool {
+        self.all_scenes_known
+            || self.clipped_away
+            || (self.min().cmple(self.max()).all() && self.is_full())
+    }
+
+    /// The known footprint even when a scene never produced a renderer context.
+    pub fn scene_parcels<'a>(&'a self, hash: &'a str) -> impl Iterator<Item = IVec2> + 'a {
+        self.pointers.iter().filter_map(move |(parcel, scene)| {
+            matches!(scene, PointerResult::Exists { hash: h, .. } if h == hash).then_some(*parcel)
+        })
+    }
+
     /// Whether the realm is known to have nothing inside the bake clip: its bounds lie outside it,
     /// or its scenes are all placed and none is there. The bounds alone do not tell: they are
     /// empty too until the realm has loaded.
@@ -1999,7 +2014,12 @@ fn load_active_entities(
 
     let awaiting_scene_list = wants_scene_list && !city_scenes.settled();
 
+    // The World URNs are fetched together. Out-of-clip replies intentionally
+    // leave no pointer and must not cause another request on every frame.
+    let clipped_world_placed =
+        has_scene_urns && pointers.bake_clip.is_some() && pointers.all_scenes_known;
     if pointer_request.is_none()
+        && !clipped_world_placed
         && !current_realm.address.is_empty()
         && ipfas.active_endpoint().is_some()
     {

@@ -132,7 +132,7 @@ fn make_scene_oven(
     mut wait: Local<(String, bool, AssetWait)>,
     // (scene hash, scene tick_number at which all textures were first observed loaded)
     mut settle_tick: Local<Option<(String, u32)>>,
-    bake_list: Res<ImposterBakeList>,
+    pointers: Res<ScenePointers>,
     assets: SceneAssets,
     failed: Res<FailedFiles>,
 ) {
@@ -157,15 +157,17 @@ fn make_scene_oven(
         let Ok((mut context, mut transform)) = scenes.get_mut(*entity) else {
             if timed_out {
                 warn!("scene load failed, spawning dummy oven");
-                let Some(ImposterToBake::Scene(parcel, _)) = bake_list.0.last() else {
-                    error!("bake list doesn't have a scene, scene entity is missing, but CurrentImposterScene is set?!");
-                    return;
-                };
+                // The same failed scene would otherwise consume a full timeout
+                // for every parcel. The pointer table already applies the clip.
+                let unbaked_parcels = pointers
+                    .scene_parcels(hash)
+                    .map(|parcel| BoundRegion::new(parcel, parcel, 1))
+                    .collect();
                 commands.spawn(ImposterOven {
                     start_tick: tick.0,
                     forced: false,
                     hash: hash.clone(),
-                    unbaked_parcels: vec![BoundRegion::new(*parcel, *parcel, 1)],
+                    unbaked_parcels,
                     processed_parcels: Vec::new(),
                     baked_scene: BakedScene {
                         crc: scene_key(hash),

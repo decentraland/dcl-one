@@ -1499,6 +1499,36 @@ fn a_realm_change_to_a_city_lands_on_its_spawn_point_where_the_player_stands() {
 }
 
 #[test]
+fn a_bake_keeps_the_requested_focus_far_from_a_world_spawn() {
+    let (mut app, player) = realm_app(RealmInitialLocation::None);
+    let location = IVec2::splat(48);
+    let focus = Vec3::new(768.0, 0.0, -768.0);
+    app.world_mut()
+        .entity_mut(player)
+        .insert(Transform::from_translation(focus));
+    app.world_mut()
+        .resource_mut::<ScenePointers>()
+        .set_bake_clip(IVec2::splat(32), IVec2::splat(63));
+    change_realm_to(
+        &mut app,
+        live_realm(&["urn:decentraland:entity:lobby"], Some(IVec2::ZERO)),
+    );
+    assert_eq!(landing_position(&app, player), Some(focus));
+    let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+    pointers.insert(
+        location,
+        PointerResult::Exists {
+            hash: "lobby".into(),
+            urn: None,
+        },
+    );
+    pointers.set_all_scenes_known();
+    assert!(pointers
+        .crc(IVec2::splat(32), 5)
+        .is_some_and(|key| key != 0));
+}
+
+#[test]
 fn a_realm_change_to_a_world_lands_on_its_spawn_parcel_with_the_spawn_point() {
     let (mut app, player) = realm_app(RealmInitialLocation::Base {
         spawn_point: door(),
@@ -2366,4 +2396,19 @@ fn a_bake_clip_outside_the_realm_is_empty_once_that_is_known() {
     );
     pointers.set_all_scenes_known();
     assert!(pointers.bake_clip_is_empty(), "none of them is in the clip");
+    assert!(pointers.bake_is_resolved());
+    assert_eq!(pointers.scene_parcels("scene").count(), 0);
+    pointers.set_realm(clip.0, clip.1);
+    assert!(!pointers.bake_is_resolved(), "new realm still loading");
+    for parcel in [clip.0, clip.1, IVec2::ZERO] {
+        pointers.insert(
+            parcel,
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+    }
+    let parcels = pointers.scene_parcels("scene").collect::<HashSet<_>>();
+    assert_eq!(parcels, HashSet::from_iter([clip.0, clip.1]));
 }

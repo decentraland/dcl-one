@@ -192,6 +192,12 @@ fn main() -> AppExit {
         args.content_server,
         comms::LocalSceneCommsPlugin,
     );
+    // A World must not move the player away from the camera at --location.
+    // Only deployed scene files can contribute to a reproducible bake.
+    app.insert_resource(ipfs::RealmInitialLocation::None);
+    app.world()
+        .resource::<ipfs::IpfsResource>()
+        .require_scene_content_map();
     // the scene runtime's systems need the collectibles, and those the audio assets; tweens place
     // what a scene moves with them, as the client's own bakes do; image processing decodes the
     // models and textures the loaders can't
@@ -251,10 +257,7 @@ struct ExpectedArchive(Option<PathBuf>);
 
 /// Whether every scene of the realm is known, so the keys are final.
 fn resolved(realm: &CurrentRealm, pointers: &ScenePointers) -> bool {
-    realm.connected
-        && !realm.address.is_empty()
-        && (pointers.bake_clip_is_empty()
-            || pointers.min().cmple(pointers.max()).all() && pointers.is_full())
+    realm.connected && !realm.address.is_empty() && pointers.bake_is_resolved()
 }
 
 /// Exit with [`STALE_KEY_EXIT`] once the keys are final, if the expected tile has another.
@@ -311,13 +314,9 @@ fn exit_when_done(
     mut errors: EventReader<AppError>,
     mut exit: EventWriter<AppExit>,
 ) {
-    let mut failed = false;
-    for error in errors.read() {
-        error!("fatal error: {error:?}");
-        failed = true;
-    }
-    if failed {
-        exit.write(AppExit::error());
+    if let Some(AppError::NetworkFailure(error)) = errors.read().next() {
+        error!("could not read the realm's scenes: {error}");
+        exit.write(AppExit::from_code(REALM_UNAVAILABLE_EXIT));
         return;
     }
 
@@ -391,6 +390,44 @@ mod tests {
         assert!(!downloads.stalled(1));
         downloads.wait = expired();
         assert!(downloads.stalled(1));
+    }
+
+    #[test]
+    fn a_content_outage_does_not_charge_the_tile() {
+        let mut app = App::new();
+        app.add_event::<AppExit>()
+            .add_event::<AppError>()
+            .init_resource::<ScenePointers>()
+            .insert_resource(CurrentRealm {
+                address: "test".into(),
+                connected: true,
+                ..default()
+            })
+            .insert_resource(ExpectedArchive(Some("pending.zip".into())))
+            .init_resource::<ImposterBakeList>()
+            .add_systems(Update, exit_when_done);
+        app.world_mut()
+            .send_event(AppError::NetworkFailure(anyhow::anyhow!(
+                "content unavailable"
+            )));
+        app.update();
+        assert_eq!(
+            app.should_exit(),
+            Some(AppExit::from_code(REALM_UNAVAILABLE_EXIT))
+        );
+    }
+
+    #[test]
+    fn an_unclipped_world_with_no_placed_scenes_finishes_resolving() {
+        let realm = CurrentRealm {
+            address: "test".into(),
+            connected: true,
+            ..default()
+        };
+        let mut pointers = ScenePointers::default();
+        assert!(!resolved(&realm, &pointers));
+        pointers.set_all_scenes_known();
+        assert!(resolved(&realm, &pointers));
     }
 
     #[test]
