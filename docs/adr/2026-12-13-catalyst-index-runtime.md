@@ -438,7 +438,10 @@ or can veto publication needs the transactional hook. Cursor-only publication
 is safe only when the guarded cursor update is sufficient.
 
 **LAND.** A range without an authorization event can advance scan coverage
-without changing rights. LAND verifies registry identity, history, branch,
+without changing rights. Each pass first requires the endpoint's chain ID to
+match the configured network, before a replay, a rewind or any other write.
+Another chain's block hashes would otherwise look like a deep reorg.
+LAND verifies registry identity, history, branch,
 coverage and freshness according to the consumer. The [reader contracts](../../services/catalyst/land-authz/src/lib.rs)
 allow ten minutes for public queries and 330 seconds for scene rewards.
 [Deployment checks](../../services/catalyst/land-authz/src/indexer.rs)

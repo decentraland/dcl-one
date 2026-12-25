@@ -54,8 +54,9 @@ impl<'a> Recorder<'a> {
     }
 }
 
-/// A busy database must not hold up a walk. Order by observation time, not
-/// height (reorgs) or commit order (overlapping replicas).
+/// One observation, as a [`Recorder`] would write it for a chain it had read.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub async fn record(
     pool: &PgPool,
     url: &str,
@@ -66,6 +67,8 @@ pub async fn record(
     write(pool, endpoint(url), chain_id, head, observed_at).await;
 }
 
+/// A busy database must not hold up a walk. Order by observation time, not
+/// height (reorgs) or commit order (overlapping replicas).
 async fn write(pool: &PgPool, key: Vec<u8>, chain_id: u64, head: u64, observed_at: DateTime<Utc>) {
     let (Ok(chain), Ok(height)) = (i64::try_from(chain_id), i64::try_from(head)) else {
         return;
