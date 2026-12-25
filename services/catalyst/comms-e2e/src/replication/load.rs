@@ -169,10 +169,17 @@ struct Journaled {
     fate: Fate,
 }
 
-/// Writes every packet that reached `link` to `to`, one JSON object a line in arrival order.
-fn journal(link: &FaultLink, to: &Path) -> Result<()> {
-    // the wall clock as the link's clock started
-    let zero = wall_ms() - link.clock().as_secs_f64() * 1000.0;
+/// How far the wall clock may move against a link's clock during a load before a warning says so.
+const CLOCK_MOVED_MS: f64 = 10.0;
+
+/// The wall clock, in milliseconds, as `link`'s clock started.
+fn link_zero(link: &FaultLink) -> f64 {
+    wall_ms() - link.clock().as_secs_f64() * 1000.0
+}
+
+/// Writes every packet that reached `link` to `to`, one JSON object a line in arrival order, its
+/// time on the wall clock that started with the link at `zero`.
+fn journal(link: &FaultLink, zero: f64, to: &Path) -> Result<()> {
     let tagged = |direction, name| {
         link.history(direction)
             .into_iter()
@@ -293,6 +300,11 @@ impl Rig {
             a: FaultLink::udp(&ctx, "sender", listen, server).await?,
             b: FaultLink::udp(&ctx, "observer", listen, server).await?,
         };
+        // the journals keep to the wall clock of the load's start, as the recordings do
+        let zeros = Pair {
+            a: link_zero(&links.a),
+            b: link_zero(&links.b),
+        };
         if !self.reconnects() {
             // the only connection these clients make must not know a faster path than the case's
             let first = self.played(load).next().context("no case")?;
@@ -314,8 +326,18 @@ impl Rig {
         };
         let clients = Pair { a, b };
         let played = self.play(load, directory, meta, &links, &clients).await;
-        for (link, name) in [(&links.a, "journal-a.jsonl"), (&links.b, "journal-b.jsonl")] {
-            if let Err(error) = journal(link, &directory.join(name)) {
+        for (link, zero, name) in [
+            (&links.a, zeros.a, "journal-a.jsonl"),
+            (&links.b, zeros.b, "journal-b.jsonl"),
+        ] {
+            let moved = link_zero(link) - zero;
+            if moved.abs() > CLOCK_MOVED_MS {
+                meta.lock().warnings.push(format!(
+                    "the wall clock moved {moved:.0} ms during the load: times in {name} after \
+                     the move are off by that much against the marks"
+                ));
+            }
+            if let Err(error) = journal(link, zero, &directory.join(name)) {
                 meta.lock().warnings.push(format!("{error:#}"));
             }
         }
@@ -1683,20 +1705,37 @@ mod tests {
         let link = FaultLink::udp(&ctx, "sender", listen, server)
             .await
             .unwrap();
+        let zero = link_zero(&link);
         let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let before = wall_ms();
+        // up on a slow path, down at once, then up into a stall
+        link.set(
+            Direction::Uplink,
+            Fault::Path(LinkProfile {
+                delay_ms: 30.0,
+                ..LinkProfile::default()
+            }),
+        );
         client.send_to(b"hello", link.address()).await.unwrap();
         let mut buffer = [0u8; 64];
         let (_, relay) = upstream.recv_from(&mut buffer).await.unwrap();
         upstream.send_to(b"hi!", relay).await.unwrap();
         client.recv_from(&mut buffer).await.unwrap();
+        link.set(Direction::Uplink, Fault::Stall);
+        client.send_to(b"bye!!!", link.address()).await.unwrap();
+        wait("the stalled packet", async || {
+            ensure!(link.history(Direction::Uplink).len() == 2);
+            Ok(())
+        })
+        .await
+        .unwrap();
         let after = wall_ms();
 
         let directory =
             std::env::temp_dir().join(format!("comms-e2e-journal-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let to = directory.join("journal-a.jsonl");
-        journal(&link, &to).unwrap();
+        journal(&link, zero, &to).unwrap();
         let text = std::fs::read_to_string(&to).unwrap();
         let _ = std::fs::remove_dir_all(&directory);
         let lines: Vec<Value> = text
@@ -1713,15 +1752,24 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(packets, [("up", 5, "Passed"), ("down", 3, "Passed")]);
+        assert_eq!(
+            packets,
+            [
+                ("up", 5, "Delayed"),
+                ("down", 3, "Passed"),
+                ("up", 6, "Lost")
+            ]
+        );
         let at: Vec<f64> = lines
             .iter()
             .map(|line| line["wall_ms"].as_f64().unwrap())
             .collect();
         // the link's clock and the wall clock are read a little apart
         assert!(
-            at[0] >= before - 5.0 && at[0] <= at[1] && at[1] <= after + 5.0,
+            at[0] >= before - 5.0 && at.is_sorted() && at[2] <= after + 5.0,
             "{at:?}"
         );
+        // the delay lies between the packet up and the answer down
+        assert!(at[1] - at[0] >= 25.0, "{at:?}");
     }
 }
