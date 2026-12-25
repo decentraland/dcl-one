@@ -509,6 +509,10 @@ fn cid(tag: &str) -> String {
     format!("bafk{tag}{}", "q".repeat(56 - tag.len()))
 }
 
+fn failure() -> Vec<u8> {
+    br#"{"version":"v49","files":[],"exitCode":1}"#.to_vec()
+}
+
 fn manifest(files: &[&str]) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({ "version": "v49", "files": files, "exitCode": 0 }))
         .unwrap()
@@ -825,6 +829,70 @@ async fn a_manifest_past_its_lifetime_asks_both_sources_and_a_404_retires_nothin
         generation,
         "neither retired nor rewritten"
     );
+    f.teardown().await;
+}
+
+/// A failed manifest upstream hides neither the good one of the conversion
+/// results, which is served and stored, nor the stored row once the results
+/// fail too. With neither, the failure itself is served and nothing stored,
+/// until the results have a success, one with no files included.
+#[tokio::test]
+async fn a_failed_manifest_upstream_hides_no_good_one() {
+    let Some(f) = Fleet::start().await else {
+        return;
+    };
+    let (entity, lone) = (cid("retried"), cid("lone"));
+    deploy(&f.db.pool, &entity, false).await;
+    deploy(&f.db.pool, &lone, false).await;
+    let key = format!("manifest/{entity}_mac.json");
+    let body = manifest(&["retried_mac"]);
+    f.upstream.body(&key, &failure());
+    f.results.body(&key, &body);
+    f.results.body("v49/assets/retried_mac", b"retried");
+    let (status, headers, got) = f.a.get(&key).await;
+    assert_eq!((status, got), (StatusCode::OK, body.clone()));
+    assert_eq!(headers["x-ab-cdn-source"], "upstream");
+    f.settled().await;
+    f.assert_stored(&key, &body).await;
+    f.assert_published("v49/assets/retried_mac", b"retried")
+        .await;
+
+    // The results fail, lose the manifest, or hold a failure as well.
+    for answer in [
+        Answer::Status(500),
+        Answer::Status(404),
+        Answer::Body(failure()),
+    ] {
+        f.results.set(&key, answer);
+        for pod in [&f.a, &f.b] {
+            f.expire(&key);
+            let (status, headers, got) = pod.get(&key).await;
+            assert_eq!((status, got), (StatusCode::OK, body.clone()));
+            assert_eq!(headers["x-ab-cdn-source"], "published");
+        }
+    }
+    f.settled().await;
+    f.assert_stored(&key, &body).await;
+
+    let key = format!("manifest/{lone}_mac.json");
+    f.upstream.body(&key, &failure());
+    for status in [404, 500] {
+        f.results.set(&key, Answer::Status(status));
+        f.expire(&key);
+        let (status, headers, got) = f.a.get(&key).await;
+        assert_eq!((status, got), (StatusCode::OK, failure()));
+        assert_eq!(headers["x-ab-cdn-source"], "upstream");
+    }
+    let asked = f.results.hits(&key);
+    assert_eq!(f.a.get(&key).await.2, failure());
+    assert_eq!(f.results.hits(&key), asked, "kept in memory meanwhile");
+    f.settled().await;
+    assert!(f.manifest_row(&key).await.is_none());
+    f.results.body(&key, &manifest(&[]));
+    f.expire(&key);
+    assert_eq!(f.a.get(&key).await.2, manifest(&[]));
+    f.settled().await;
+    f.assert_stored(&key, &manifest(&[])).await;
     f.teardown().await;
 }
 
@@ -1561,9 +1629,9 @@ async fn a_replica_with_the_cdn_disabled_answers_404() {
 
 /// The job that stores active entities' manifests finds the ones no request
 /// asked for, a scene of the content catalogue and one of a world held here
-/// as its own, and one whose conversion made no files; a file no source has
-/// yet is tried again by the next pass, and what is stored, unconverted,
-/// replaced or denied is left.
+/// as its own, whose manifests upstream are of a failed conversion, and one
+/// whose conversion made no files; a file no source has yet is tried again by
+/// the next pass, and what is stored, unconverted, replaced or denied is left.
 #[tokio::test]
 async fn the_store_job_completes_the_active_entities_nobody_asked_for() {
     use super::ab_cdn::store_active::testing::{missing, passes};
@@ -1598,7 +1666,12 @@ async fn the_store_job_completes_the_active_entities_nobody_asked_for() {
                 continue;
             }
             let file = format!("{entity}_{platform}");
-            f.upstream.body(&key, &manifest(&[&file]));
+            if i == 1 {
+                f.upstream.body(&key, &failure());
+                f.results.body(&key, &manifest(&[&file]));
+            } else {
+                f.upstream.body(&key, &manifest(&[&file]));
+            }
             if i != 2 {
                 f.upstream.body(&format!("v49/assets/{file}"), b"bundle");
             }

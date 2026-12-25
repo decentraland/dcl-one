@@ -1434,7 +1434,9 @@ that cannot be published is served without being kept.
   or the holding. A key the upstream answers 404 or 403 for, or any key with
   no upstream, is asked of the conversion results (`ABGEN_RESULT_CDN`, when
   set), one more read per such miss: a key found there is served and stored
-  like an upstream one. Those reads take 8 slots of their own and wait at
+  like an upstream one. So is a manifest the upstream has only as a failed
+  conversion's, one more read per such key, replica and minute; without a
+  successful one there, the stored row is served, else the failure. Those reads take 8 slots of their own and wait at
   most 10 s for an answer's headers; a key gone upstream whose results read
   fails answers 404 and is not asked of either source again for 10 s on that
   pod, so a results outage neither holds the upstream's slots nor turns
