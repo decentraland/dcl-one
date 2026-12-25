@@ -1,6 +1,10 @@
 //! SQL presenter authority and complete, repeatable LiveKit metadata projection.
+use super::errors::{ApiError, forbidden};
+use super::moderation::store::holds_grant;
+use super::streaming::cast::NOT_PRESENTER_ADMIN_MSG;
 use super::webhook::durable::WebhookSession;
-use super::{CommsState, SharedState, errors::ApiError, webhook::durable};
+use super::{CommsState, SharedState, webhook::durable};
+use crate::Address;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
@@ -346,6 +350,13 @@ pub(super) async fn prepare_join(
     Ok(true)
 }
 
+/// Who signed a manual edit.
+pub(super) struct Editor {
+    pub wallet: Address,
+    /// The place of their scene admin grant: the edit is refused once it ended.
+    pub grant: Option<String>,
+}
+
 /// Manual edits retain a tombstone for the current session. Recovering its old
 /// join effect or receiving another signature for that SID cannot undo them.
 pub(super) async fn edit(
@@ -353,7 +364,12 @@ pub(super) async fn edit(
     room: &str,
     identity: &str,
     enabled: bool,
+    by: Option<&Editor>,
 ) -> Result<(), ApiError> {
+    // A promotion keeps the spelling it is given. A demotion ends a wallet's
+    // role in all of them, and stays under the one admissions use.
+    let wallet = (!enabled && identity.starts_with("0x")).then(|| identity.to_ascii_lowercase());
+    let identity = wallet.as_deref().unwrap_or(identity);
     let sid = if enabled {
         create_or_get(state, room).await?
     } else {
@@ -369,6 +385,15 @@ pub(super) async fn edit(
     };
     let mut tx = durable::begin(&state.pool).await?;
     durable::lock_room(&mut tx, room).await?;
+    // No row lock: a removal holds the grant's row while it waits for the room.
+    if let Some(Editor {
+        wallet,
+        grant: Some(place),
+    }) = by
+        && !holds_grant(&mut *tx, place, wallet).await?
+    {
+        return Err(forbidden(NOT_PRESENTER_ADMIN_MSG));
+    }
     if enabled
         && !super::streaming::cast::presenter_grants_on(&mut tx, room, &[identity.to_owned()])
             .await?
@@ -379,13 +404,20 @@ pub(super) async fn edit(
             "Presenter credential is no longer active in this room",
         ));
     }
+    if wallet.is_some() {
+        sqlx::query("UPDATE social.room_presenters SET enabled=false,manual_revision=manual_revision+1 WHERE room_name=$1 AND room_sid=$2 AND lower(identity)=$3 AND identity<>$3 AND enabled")
+            .bind(room).bind(&sid).bind(identity).execute(&mut *tx).await?;
+    }
     let session: Option<(String,String)> = sqlx::query_as("SELECT participant_sid,event_id FROM social.livekit_webhook_sessions WHERE identity_key=$1")
         .bind(super::webhook::identity_key(room, identity)).fetch_optional(&mut *tx).await?;
     let (participant, event) = session
         .map(|(sid, event)| (Some(sid), Some(event)))
         .unwrap_or_default();
-    let changed = sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled,manual_revision,manual_event_id,suppressed_sid,observed_suppressed_sid) SELECT $1,$2,$3,$4,1,$5,$6,$7 FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid=$2 ON CONFLICT(room_name,room_sid,identity) DO UPDATE SET position=CASE WHEN $4 AND NOT room_presenters.enabled THEN excluded.position ELSE room_presenters.position END,enabled=$4,manual_revision=room_presenters.manual_revision+1,manual_event_id=$5,suppressed_sid=$6,observed_suppressed_sid=$7")
-        .bind(room).bind(&sid).bind(identity).bind(enabled).bind(event).bind(if enabled { None } else { participant }).bind(physical)
+    let granted_by = by
+        .map(|by| &by.wallet)
+        .filter(|by| enabled && !by.as_str().eq_ignore_ascii_case(identity));
+    let changed = sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled,manual_revision,manual_event_id,suppressed_sid,observed_suppressed_sid,granted_by) SELECT $1,$2,$3,$4,1,$5,$6,$7,$8 FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid=$2 ON CONFLICT(room_name,room_sid,identity) DO UPDATE SET position=CASE WHEN $4 AND NOT room_presenters.enabled THEN excluded.position ELSE room_presenters.position END,enabled=$4,manual_revision=room_presenters.manual_revision+1,manual_event_id=$5,suppressed_sid=$6,observed_suppressed_sid=$7,granted_by=CASE WHEN $4 AND room_presenters.enabled THEN COALESCE($8,room_presenters.granted_by) ELSE $8 END")
+        .bind(room).bind(&sid).bind(identity).bind(enabled).bind(event).bind(if enabled { None } else { participant }).bind(physical).bind(granted_by)
         .execute(&mut *tx).await?;
     if changed.rows_affected() == 0 {
         return Err(unavailable(
@@ -432,7 +464,7 @@ pub(super) async fn finish_admission(
     {
         return Ok(());
     }
-    let changed = sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled) SELECT $1,$2,$3,true FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid=$2 AND ($4::bigint=0 OR EXISTS(SELECT 1 FROM social.room_presenters WHERE room_name=$1 AND room_sid=$2 AND identity=$3 AND manual_revision=$4)) ON CONFLICT(room_name,room_sid,identity) DO UPDATE SET enabled=true,position=CASE WHEN room_presenters.enabled THEN room_presenters.position ELSE excluded.position END WHERE room_presenters.manual_revision=$4")
+    let changed = sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled) SELECT $1,$2,$3,true FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid=$2 AND ($4::bigint=0 OR EXISTS(SELECT 1 FROM social.room_presenters WHERE room_name=$1 AND room_sid=$2 AND identity=$3 AND manual_revision=$4)) ON CONFLICT(room_name,room_sid,identity) DO UPDATE SET enabled=true,position=CASE WHEN room_presenters.enabled THEN room_presenters.position ELSE excluded.position END,granted_by=CASE WHEN room_presenters.enabled THEN room_presenters.granted_by END WHERE room_presenters.manual_revision=$4")
         .bind(room).bind(&captured.0).bind(identity).bind(captured.1).execute(&mut *tx).await?.rows_affected();
     if changed > 0 {
         dirty(&mut tx, room, &captured.0).await?;
@@ -442,6 +474,51 @@ pub(super) async fn finish_admission(
         project(state, room, Some(&captured.0)).await?;
     }
     Ok(())
+}
+
+/// The other wallets that gave `wallet` the role it has in `room` now, the last
+/// one for each spelling; `None` when it does not present.
+pub(super) async fn presenter_granters(
+    pool: &PgPool,
+    room: &str,
+    wallet: &Address,
+) -> Result<Option<Vec<Address>>, ApiError> {
+    let granters: Vec<Option<Address>> = sqlx::query_scalar("SELECT DISTINCT p.granted_by FROM social.room_presenters p JOIN social.room_metadata_projection r USING(room_name,room_sid) WHERE room_name=$1 AND lower(p.identity)=$2 AND p.enabled ORDER BY p.granted_by")
+        .bind(room).bind(wallet).fetch_all(pool).await?;
+    if granters.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(granters.into_iter().flatten().collect()))
+}
+
+/// The presenter role that a scene admin's grant carries.
+pub struct AdminRole<'a> {
+    pub room: &'a str,
+    /// Granters found not to manage the scene. A role that anyone else gave by
+    /// hand stays, also one given since that check.
+    pub lapsed: Vec<Address>,
+}
+
+/// Ends `admin`'s role in the transaction that ends the grant. The new edit
+/// revision also refuses an admission that read the grant before.
+pub(super) async fn end_admin_role_on(
+    conn: &mut PgConnection,
+    role: &AdminRole<'_>,
+    admin: &Address,
+) -> Result<(), sqlx::Error> {
+    durable::lock_room(conn, role.room).await?;
+    let sid: Option<String> = sqlx::query_scalar(
+        "SELECT room_sid FROM social.room_metadata_projection WHERE room_name=$1 FOR UPDATE",
+    )
+    .bind(role.room)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(sid) = sid else { return Ok(()) };
+    sqlx::query("UPDATE social.room_presenters SET enabled=false,granted_by=NULL,manual_revision=manual_revision+1 WHERE room_name=$1 AND room_sid=$2 AND lower(identity)=$3 AND (NOT enabled OR granted_by IS NULL OR granted_by=ANY($4))")
+        .bind(role.room).bind(&sid).bind(admin).bind(&role.lapsed).execute(&mut *conn).await?;
+    sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,manual_revision) VALUES($1,$2,$3,1) ON CONFLICT DO NOTHING")
+        .bind(role.room).bind(&sid).bind(admin).execute(&mut *conn).await?;
+    dirty(conn, role.room, &sid).await
 }
 
 /// Rewrites only this room's presenter facts while holding the same lock as

@@ -74,8 +74,8 @@ button bound to the action through the input script, so the press reaches the sc
 person's would.
 
 On the web these commands reach the engine through `engine_console_command` and write Bevy
-input events. Unlike `/press_key` and `/click_at`, they do not go through the page's trusted
-input (`window.__dclTrustedInput`), so they need no DevTools client.
+input events. Unlike `/press_key`, `/click_at` and `/drag_at`, they do not go through the page's
+trusted input (`window.__dclTrustedInput`), so they need no DevTools client.
 
 ### Options
 
@@ -137,6 +137,10 @@ A refusal fails the command (the web call rejects, the loopback answers `ok: fal
   or send `/hover_entity --clear`;
 - a press is held by an earlier `--event down`: send `/click_entity <id> --event up` or
   `/hover_entity --clear`; an `up` with nothing held fails with `no press is held`;
+- natively, a `/drag_at` holds the mouse until it has replied: `{"refused", "cause": {"holder":
+  "drag_at"}}`. `/drag_at` is refused in turn while a pointer command runs or holds a press. On
+  the web neither refuses the other (`running.md`, "Test commands", which also lists the mouse
+  commands that refuse one another);
 - `--frames` over 1800, an unknown `--event` or `--button`, a button with no binding, or a
   button bound to a gamepad input;
 - neither an entity nor `--clear`, or an id that does not parse.

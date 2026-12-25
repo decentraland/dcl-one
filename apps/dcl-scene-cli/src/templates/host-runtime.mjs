@@ -261,7 +261,7 @@ function doorSend(bytes, to) {
 // this side is upstream's client semantics (host-storage.mjs), bound to the
 // preview the door URL names (its path prefix kept, the door suffix dropped)
 const previewBase = doorUrl.replace(/^ws/, 'http').replace(/\/mini-comms\/[^/]+\/host$/, '')
-// the preview asks every storage writer for its capability token; whoever
+// the preview asks every storage caller for its capability token; whoever
 // started this isolate passes it in the environment, or names the file the
 // preview leaves it in. A preview that restarts leaves another token there,
 // so the file is read again when a request is refused.

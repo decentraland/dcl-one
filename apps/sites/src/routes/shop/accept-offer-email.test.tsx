@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import type { Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -58,6 +59,7 @@ beforeEach(() => {
   resetPendingPermissionsForTests();
   resetApprovalQueueForTests();
   resetCancelledOffersForTests();
+  invalidateShopQueries();
   relayed = [];
   answer = sent;
   approved = true;
@@ -105,9 +107,9 @@ async function signedOffer(over: Partial<Trade> = {}, by: FakeWallet = bidder): 
   return { ...trade, id: "bid-trade-b1", contract: MARKET, ...over } as Trade;
 }
 
-type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** How many reads of the offer answer before one never does. */ silentFrom?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void; /** The in-app wallet refuses to sign, with a wallet's "unauthorized" code. */ refuses?: boolean };
+type Setup = { /** Whether the node says the token was reported as stolen, on each read. */ reported?: () => boolean; row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** How many reads of the offer answer before one never does. */ silentFrom?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void; /** The in-app wallet refuses to sign, with a wallet's "unauthorized" code. */ refuses?: boolean };
 
-async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, silentFrom = Infinity, onSigned, refuses = false }: Setup = {}) {
+async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, silentFrom = Infinity, onSigned, refuses = false, reported = () => false }: Setup = {}) {
   const wallet = fakeWallet();
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
   const sign = (typed: unknown, from: string) => refuses ? Promise.reject(Object.assign(new Error("refused"), { code: 4100 })) : wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed, (_k, v) => (typeof v === "bigint" ? v.toString() : v))] }) as Promise<string>;
@@ -123,6 +125,7 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
   const provider = managedShopProvider(wallet.address, sign, async () => undefined, undefined, undefined, resale);
   const trades = reads ?? [await signedOffer()];
   let n = 0;
+  let silent = false;
   const jacket = () => nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: owner?.() ?? wallet.address, ...(onSale ? { onSale: { price: MANA(9), tradeId: "own-1" } } : {}) });
   const offered = bid({ id: "b1", bidder: bidder.address, seller: wallet.address, expiresAt: ENDS, tradeContractAddress: MARKET, ...row });
   const listed = { ...jacket().order, marketplaceAddress: MARKET, expiresAt: ENDS };
@@ -135,10 +138,11 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
       { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [jacket()], total: 1 } }) },
       orders ?? { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: onSale ? [listed] : [], total: onSale ? 1 : 0 } }) },
       { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [offered], total: 1, page: 0, pages: 1, limit: 100 } } }) },
-      { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= silentFrom ? new Promise<never>(() => undefined) : n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
+      { method: "GET", path: /^\/v1\/reported-tokens\/137\/0x[0-9a-f]{40}\/105312$/, reply: () => ({ body: { ok: true, data: { reported: reported() } } }) },
+      { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= silentFrom ? ((silent = true), new Promise<never>(() => undefined)) : n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
     ],
   });
-  return { wallet, reads: () => n };
+  return { wallet, reads: () => n, silent: () => silent };
 }
 
 const review = async () => {
@@ -212,6 +216,26 @@ describe("when an email account accepts an offer on its wearable", () => {
     });
   });
 
+  it("should offer to accept nothing on a token reported as stolen, and keep its offers readable", async () => {
+    const { wallet } = await open({ reported: () => true });
+    expect(await screen.findByTestId("token-reported")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+    expect(await screen.findByTestId("shop-token-bid")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    nothing(wallet);
+  });
+
+  it("should ask for no permission when the token was reported after the review opened", async () => {
+    approved = false;
+    let known = false;
+    const { wallet } = await open({ reported: () => known });
+    const confirm = await review();
+    known = true;
+    press(confirm);
+    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+    expect(screen.getByText("Offer can't be accepted")).toBeInTheDocument();
+    nothing(wallet);
+  });
+
   it("should ask for no permission when what the buyer can pay can't be read", async () => {
     approved = false;
     funds.down = true;
@@ -281,12 +305,14 @@ describe("when an email account accepts an offer on its wearable", () => {
   });
 
   it("should end with nothing sent when the last read of the offer never answers", async () => {
-    const { wallet } = await open({ silentFrom: 1 });
+    const { wallet, silent } = await open({ silentFrom: 1 });
     const confirm = await review();
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
     try {
       press(confirm);
-      expect(await screen.findByText("Checking the offer…")).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByTestId("shop-accept-status")).toHaveTextContent("Checking the offer…"));
+      // Its time runs from that read, which waits for the one of the permission: moved on before, the clock would skip nothing.
+      await waitFor(() => expect(silent()).toBe(true));
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check this offer, so nothing was sent. Try again in a moment.");
       nothing(wallet);

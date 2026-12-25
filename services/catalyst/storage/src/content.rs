@@ -75,6 +75,15 @@ enum Probe {
     PresentOnViews,
 }
 
+/// Files whose moderation is read in one statement when their sizes are asked for.
+const SIZE_BATCH: usize = 32;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Misses {
+    StopAtFirst,
+    ReportAll,
+}
+
 /// A successful moderation read for one response's blob and owning entity.
 /// Fields are private: only Storage can grant this read, bound to its own hash.
 pub struct CheckedContent<'a> {
@@ -1038,39 +1047,84 @@ impl Storage {
     }
 
     /// Return sizes in request order up to and including the first miss (`None`).
-    /// Check each batch against moderation before starting filesystem work.
-    /// A mixed verdict needs individual checks to identify the first miss.
     pub async fn deployment_sizes(
         &self,
         hashes: &[&str],
     ) -> Result<Vec<Option<u64>>, StorageError> {
         let mut sizes = Vec::with_capacity(hashes.len());
-        for batch in hashes.chunks(32) {
-            let valid = batch
-                .iter()
-                .all(|hash| resolve_file_path(&self.root, hash).is_ok());
-            if !valid || self.denylist.contains_any_authoritative(batch, &[]).await? {
-                for hash in batch {
-                    let size = match self.file_info(hash).await {
-                        Ok(info) => info.map(|info| info.size),
-                        Err(StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => None,
-                        Err(error) => return Err(error),
-                    };
-                    sizes.push(size);
-                    if size.is_none() {
-                        return Ok(sizes);
-                    }
-                }
-                continue;
+        for batch in hashes.chunks(SIZE_BATCH) {
+            sizes.extend(self.batch_sizes(None, batch, Misses::StopAtFirst).await?);
+            if sizes.last() == Some(&None) {
+                break;
             }
-            for group in batch.chunks(8) {
-                let reads = group.iter().map(|hash| self.file_info_checked(hash));
-                for info in futures::future::join_all(reads).await {
-                    let size = info?.map(|info| info.size);
-                    sizes.push(size);
-                    if size.is_none() {
-                        return Ok(sizes);
-                    }
+        }
+        Ok(sizes)
+    }
+
+    /// Return one size per hash in request order; `None` is a file that is absent, withheld
+    /// or has an invalid id. Unlike [`Self::deployment_sizes`] it reports every miss.
+    /// With `conn`, the moderation reads use that session and take none from the pool.
+    pub async fn stored_sizes_using(
+        &self,
+        mut conn: Option<&mut sqlx::PgConnection>,
+        hashes: &[&str],
+    ) -> Result<Vec<Option<u64>>, StorageError> {
+        let mut sizes = Vec::with_capacity(hashes.len());
+        for batch in hashes.chunks(SIZE_BATCH) {
+            sizes.extend(
+                self.batch_sizes(conn.as_deref_mut(), batch, Misses::ReportAll)
+                    .await?,
+            );
+        }
+        Ok(sizes)
+    }
+
+    /// Check the batch against moderation before starting filesystem work.
+    /// A mixed verdict needs individual checks to identify the misses.
+    async fn batch_sizes(
+        &self,
+        mut conn: Option<&mut sqlx::PgConnection>,
+        batch: &[&str],
+        misses: Misses,
+    ) -> Result<Vec<Option<u64>>, StorageError> {
+        let mut sizes = Vec::with_capacity(batch.len());
+        let valid = batch
+            .iter()
+            .all(|hash| resolve_file_path(&self.root, hash).is_ok());
+        let withheld = valid
+            && match conn.as_deref_mut() {
+                Some(conn) => {
+                    self.denylist
+                        .contains_any_authoritative_on(conn, batch)
+                        .await?
+                }
+                None => self.denylist.contains_any_authoritative(batch, &[]).await?,
+            };
+        if !valid || withheld {
+            for hash in batch {
+                let info = match conn.as_deref_mut() {
+                    Some(conn) => self.file_info_on(conn, hash).await,
+                    None => self.file_info(hash).await,
+                };
+                let size = match info {
+                    Ok(info) => info.map(|info| info.size),
+                    Err(StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => None,
+                    Err(error) => return Err(error),
+                };
+                sizes.push(size);
+                if size.is_none() && misses == Misses::StopAtFirst {
+                    return Ok(sizes);
+                }
+            }
+            return Ok(sizes);
+        }
+        for group in batch.chunks(8) {
+            let reads = group.iter().map(|hash| self.file_info_checked(hash));
+            for info in futures::future::join_all(reads).await {
+                let size = info?.map(|info| info.size);
+                sizes.push(size);
+                if size.is_none() && misses == Misses::StopAtFirst {
+                    return Ok(sizes);
                 }
             }
         }

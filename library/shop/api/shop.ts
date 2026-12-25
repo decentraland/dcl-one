@@ -4,8 +4,6 @@
 // pinned fixture shapes in ./types for the credits routes, and `unknown` where neither pins one yet.
 
 import type { CreditsProgramProgressResponse } from "@catalyst-api/credits/CreditsProgramProgressResponse";
-import type { ManaTopupOut } from "@catalyst-api/credits/ManaTopupOut";
-import type { ManaTopupQuoteOut } from "@catalyst-api/credits/ManaTopupQuoteOut";
 import type { PackIntentOut } from "@catalyst-api/credits/PackIntentOut";
 import type { PriceQuotesOut } from "@catalyst-api/credits/PriceQuotesOut";
 import type { SeasonsData } from "@catalyst-api/credits/SeasonsData";
@@ -98,6 +96,9 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       contracts: <T = DataTotal<Contract>>(query?: Q, o?: Opts) => get<T>(E.contracts, { query, ...o }),
       owners: <T = DataTotal<Owner>>(query?: Q, o?: Opts) => get<T>(E.owners, { query, ...o }),
       topOwners: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.topOwners, { query, ...o }),
+      /** Whether a token is reported as stolen: `reported` is null while the node can't tell. */
+      reportedToken: <T = { ok: true; data: { reported: boolean | null } }>(token: { chainId: number; contractAddress: string; tokenId: string }, o?: Opts) =>
+        get<T>(E.reportedToken, { params: token, ...o }),
       sales: <T = DataTotal<Sale>>(query?: Q, o?: Opts) => get<T>(E.sales, { query, ...o }),
       salesSummary: <T = SalesSummary>(query?: Q, o?: Opts) => get<T>(E.salesSummary, { query, ...o }),
       salesRoyalties: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.salesRoyalties, { query, ...o }),
@@ -183,13 +184,6 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       cancel: (body: CancelCreditsRequest, o?: Opts) => get<CancelCreditsResult>(E.cancelCreditAuthorizations, { body, ...o }),
       submitted: (body: CreditSubmissionRequest, o?: Opts) => get<CreditSubmissionResult>(E.reportCreditSubmission, { body, ...o }),
       publication: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.authorizePublication, { body, ...o }),
-    },
-    topups: {
-      mana: <T = ManaTopupOut>(body: unknown, o?: Opts) => get<T>(E.manaTopup, { body, ...o }),
-      quote: <T = ManaTopupQuoteOut>(query?: Q, o?: Opts) => get<T>(E.manaTopupQuote, { query, ...o }),
-      config: <T = unknown>(o?: Opts) => get<T>(E.manaTopupConfig, { ...o }),
-      nonce: <T = unknown>(address: string, o?: Opts) => get<T>(E.manaTopupNonce, { params: { address: address.toLowerCase() }, ...o }),
-      balance: <T = unknown>(address: string, o?: Opts) => get<T>(E.manaTopupBalance, { params: { address: address.toLowerCase() }, ...o }),
     },
     iap: {
       quote: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.iapQuote, { body, ...o }),

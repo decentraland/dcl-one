@@ -92,13 +92,17 @@ pub fn close_message((code, reason): (u16, &'static str)) -> Message {
     }))
 }
 
-/// The socket as a [`Transport`]: a reader task feeds binary frames into an
-/// unbounded queue (text, ping and pong are dropped), a writer task drains
+/// Frames read from a socket and not yet received by its owner. Past them the socket is not
+/// read.
+const INBOUND_CAPACITY: usize = 32;
+
+/// The socket as a [`Transport`]: a reader task feeds binary frames into a
+/// bounded queue (text, ping and pong are dropped), a writer task drains
 /// the outbound queue; `close` or the [`SocketClose`] handle ends both, and
 /// the writer then sends the handle's close frame (`RPC_TRANSPORT_CLOSED`
 /// when the RPC layer closed the transport itself).
 pub struct AxumWsTransport {
-    inbound_rx: Mutex<UnboundedReceiver<TransportMessage>>,
+    inbound_rx: Mutex<Receiver<TransportMessage>>,
     outbound_tx: UnboundedSender<OrdinaryOutbound>,
     ordinary: Option<Arc<ordinary::OrdinaryLane>>,
     guarded_tx: Sender<QueuedGuarded>,
@@ -199,7 +203,7 @@ impl AxumWsTransport {
             + 'static,
     {
         let (mut sink, mut stream) = socket.split();
-        let (inbound_tx, inbound_rx) = unbounded_channel::<TransportMessage>();
+        let (inbound_tx, inbound_rx) = channel::<TransportMessage>(INBOUND_CAPACITY);
         let (outbound_tx, outbound_rx) = unbounded_channel::<OrdinaryOutbound>();
         let budget = ByteBudget::new(max_backpressure);
         let ordinary = ordinary_config.map(|(config, raw_max_backpressure)| {
@@ -226,18 +230,16 @@ impl AxumWsTransport {
                     },
                     msg = stream.next() => {
                         if matches!(&msg, Some(Ok(_))) { reader_idle.activity(); }
-                        match msg {
+                        let frame = match msg {
                         Some(Ok(Message::Binary(b))) => {
                             if forward_text { dcl_metrics::counter!("ws_messages_received").increment(1); }
-                            if inbound_tx.send(b.to_vec()).is_err() {
-                                break;
-                            }
+                            b.to_vec()
                         }
                         Some(Ok(Message::Text(text))) if forward_text => {
                             dcl_metrics::counter!("ws_messages_received").increment(1);
-                            if inbound_tx.send(text.as_bytes().to_vec()).is_err() { break; }
+                            text.as_bytes().to_vec()
                         }
-                        Some(Ok(Message::Text(_))) | Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
+                        Some(Ok(Message::Text(_))) | Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
                         Some(Ok(Message::Close(frame))) => {
                             reader_close.peer_closed(frame.map_or(1005, |frame| frame.code));
                             break;
@@ -246,7 +248,12 @@ impl AxumWsTransport {
                             reader_close.peer_gone();
                             break;
                         }
-                    }}
+                        };
+                        tokio::select! {
+                            _ = reader_close.ended() => break,
+                            queued = inbound_tx.send(frame) => if queued.is_err() { break },
+                        }
+                    }
                 }
             }
         });
@@ -272,6 +279,10 @@ impl AxumWsTransport {
 
 #[async_trait::async_trait]
 impl Transport for AxumWsTransport {
+    fn account(&self) -> Option<&str> {
+        Some(&self.address)
+    }
+
     async fn wait_closed(&self) {
         self.close.ended().await;
     }
@@ -862,7 +873,7 @@ mod guarded_tests {
     }
 
     fn transport(state: Arc<SinkState>) -> Arc<AxumWsTransport> {
-        let (_, inbound_rx) = unbounded_channel();
+        let (_, inbound_rx) = channel(1);
         let (outbound_tx, ordinary) = unbounded_channel();
         let (guarded_tx, guarded) = channel(GUARDED_CAPACITY);
         let close = Arc::new(SocketClose::default());
@@ -1070,6 +1081,61 @@ mod guarded_tests {
             vec![(3005, "Replaced by a newer connection".to_string())]
         );
         assert_eq!(closes(&|t| t.close.peer_gone()).await, vec![]);
+    }
+
+    /// A peer with 200 frames ready, counting the ones read from it.
+    struct BusyPeer(Arc<AtomicUsize>);
+    impl futures::Stream for BusyPeer {
+        type Item = Result<Message, axum::Error>;
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            let frame = self.0.load(Ordering::SeqCst);
+            if frame == 200 {
+                return Poll::Pending;
+            }
+            self.0.store(frame + 1, Ordering::SeqCst);
+            Poll::Ready(Some(Ok(Message::Binary(vec![frame as u8].into()))))
+        }
+    }
+    impl futures::Sink<Message> for BusyPeer {
+        type Error = axum::Error;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_reader_waits_for_received_frames_and_still_ends_with_the_socket() {
+        let read = Arc::new(AtomicUsize::new(0));
+        let close = Arc::new(SocketClose::default());
+        let (transport, writer) = AxumWsTransport::spawn_with_ordinary_queue(
+            BusyPeer(read.clone()),
+            String::new(),
+            close.clone(),
+            IdleTimer::new(0),
+            1024.0,
+            OrdinaryQueueConfig::default(),
+        );
+        settle().await;
+        // The queue, and the frame the reader holds.
+        assert_eq!(read.load(Ordering::SeqCst), 33);
+        for expected in 0..100 {
+            assert_eq!(transport.receive().await.unwrap(), vec![expected]);
+        }
+        settle().await;
+        close.peer_gone();
+        writer.await.unwrap();
+        settle().await;
+        // The reader dropped the peer it was reading from.
+        assert_eq!(Arc::strong_count(&read), 1);
     }
 
     #[tokio::test(start_paused = true)]

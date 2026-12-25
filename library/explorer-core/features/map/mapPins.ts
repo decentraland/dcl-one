@@ -1,8 +1,8 @@
 // The map pins of portable experiences, as the engine last sent them.
 
 import type { MapPinInfo } from '../../engine/generated'
+import { store } from '../../lib/externalStore'
 import { parcelCenter, parcelWithinBounds, type Vec2 } from './mapCoords'
-import { store } from './mapPeople'
 
 export interface PinMarker {
   id: string

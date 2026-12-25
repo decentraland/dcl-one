@@ -273,6 +273,17 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
             .unwrap()
             .is_none()
     );
+    // What the publication read was stamped after this reader took its clock.
+    for (behind, admitted) in [(1, true), (11, false)] {
+        assert_eq!(
+            sale_fold::snapshot(&db.pool, &[net], Utc::now() - Duration::minutes(behind))
+                .await
+                .unwrap()
+                .is_some(),
+            admitted,
+            "{behind} minutes behind"
+        );
+    }
     assert!(
         sale_fold::snapshot(&db.pool, &[net], Utc::now() + Duration::minutes(31))
             .await
@@ -960,7 +971,7 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
         "a complete factory walk must distinguish a late collection from an unrelated issuer"
     );
     sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,folded_block,folded_at,full_history)
-        VALUES('collections','matic',137,1,$1,$2,$1,timezone('UTC',now()),true)")
+        VALUES('collections','matic',137,1,$1,$2,$1,timezone('UTC',now()) + interval '1 minute',true)")
         .bind(tip as i64).bind(&anchor).execute(&db.pool).await.unwrap();
     crate::market::sale_fold::pass(&db.pool, &rpc, ChainNet::Matic)
         .await

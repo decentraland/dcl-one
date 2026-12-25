@@ -26,11 +26,15 @@ export function useAcceptingEnds(token: TokenRecord, account: string | null, lef
       if (!lock) return;
       const all = await resolveRecords(chainId as EthereumChainId, account, pageRecords.show(account), Date.now()).catch(() => null);
       if (over) return;
-      const mine = recordsOf(all ?? [], lock.send.purchase).filter((r) => r.sentAt >= lock.send.since);
+      const tries = recordsOf(all ?? [], lock.send.purchase);
+      // An offer is accepted once, so whichever try did it, an earlier one that was thought lost included, sold the token.
+      if (tries.some((r) => r.outcome === "success")) {
+        lock.hold.sent();
+        return forgetSold(qc, account, token);
+      }
+      const mine = tries.filter((r) => r.sentAt >= lock.send.since);
       if (mine.length === 0 || mine.some(unresolved)) return void (timer = setTimeout(look, LOOK_MS));
-      if (!mine.some((r) => r.outcome === "success")) return lock.hold.release();
-      lock.hold.sent();
-      forgetSold(qc, account, token);
+      lock.hold.release();
     };
     void look();
     return () => {

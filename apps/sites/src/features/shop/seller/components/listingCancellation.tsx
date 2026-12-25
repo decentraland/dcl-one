@@ -11,7 +11,7 @@ import { readContract } from "../../market/lib/rpc";
 import { tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
 import { onChainTrade } from "../../market/lib/trades";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS } from "../../market/lib/tx";
-import { fetchOwnTrade, orderGone, type ListingRef } from "../../market/purchase/ownListing";
+import { verifyOwnTrade, orderGone, type ListingRef } from "../../market/purchase/ownListing";
 import {
   canRetryCancellation, type CancellationAttempt, CancellationBusy, CancellationUnavailable, onCancellationUnlock, settleCancellation, useCancellationAttempt, withCancellation,
 } from "../../market/store/cancellationAttempts";
@@ -51,17 +51,29 @@ export function removeOnce(target: Target, send: (onSubmitted: (hash: string) =>
   }, target.lock, retry);
 }
 
+export const inactiveListing = "This listing is no longer active. Check My items to see if you still have the item.";
+
+export class RemovalCheckFailed extends Error {}
+
 const cancelled = parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]);
 
 async function ended(token: Token, { listing, market }: Target) {
-  if (listing.kind === "order") return !!market && orderGone(market, listing.id, token);
-  const trade = await fetchOwnTrade(listing.id, token.owner, token);
-  if (!trade) return false;
+  if (listing.kind === "order") {
+    if (!market) throw new RemovalCheckFailed();
+    return orderGone(market, listing.id, token);
+  }
+  const trade = await verifyOwnTrade(listing.id, token.owner, token);
+  if (!trade) throw new RemovalCheckFailed();
   const keys = tradeSignatureKeys(onChainTrade(trade, token.owner) as unknown as OnChainTrade, trade.contract, token.chainId);
   const reads = await Promise.allSettled(keys.map((key) => readContract({
     chainId: token.chainId as ChainId, address: trade.contract, abi: cancelled, functionName: "cancelledSignatures", args: [key],
   })));
-  return reads.some((read) => read.status === "fulfilled" && read.value === true);
+  if (reads.some((read) => read.status === "fulfilled" && read.value === true)) return true;
+  // Polling can wait for another read. A retry needs a definite negative for every key.
+  if (!reads.length || reads.some((read) => read.status === "rejected" || read.value !== false)) {
+    throw new RemovalCheckFailed();
+  }
+  return false;
 }
 
 /** Recheck the exact attempt both when polling and before a manual retry. A missing order
@@ -107,7 +119,7 @@ export function useRemovalBlock(token: Token, target: Target | null, manage?: ()
   if (!target) return null;
   if (attempt?.status === "inactive") return {
     removed: true,
-    text: manage ? "The old listing is no longer active. Check My items to see if you still have the item." : "This listing is no longer active. Check My items to see if you still have the item.",
+    text: manage ? "The old listing is no longer active. Check My items to see if you still have the item." : inactiveListing,
   };
   if (attempt?.status === "confirmed") return {
     removed: true,

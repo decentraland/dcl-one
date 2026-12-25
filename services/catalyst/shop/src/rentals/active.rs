@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::PgExecutor;
 use sqlx::types::Json;
 
 use super::SharedState;
@@ -45,7 +45,7 @@ struct WalletRentals {
 /// candidate assets by wallet, then check their latest rent or claim across
 /// all participants before doing any work on the current rental period.
 async fn wallet_rentals(
-    pool: &PgPool,
+    conn: impl PgExecutor<'_>,
     chain: RentalsChain,
     wallet: &str,
     now: DateTime<Utc>,
@@ -115,7 +115,7 @@ FROM published",
         .bind(chain.indexer())
         .bind(now.naive_utc())
         .bind(chain.registries().as_slice())
-        .fetch_optional(pool)
+        .fetch_optional(conn)
         .await?;
 
     Ok(rows.map(|Json(rows)| {
@@ -129,6 +129,24 @@ FROM published",
             }
         }
         rentals
+    }))
+}
+
+/// The ids (`contract-tokenId`) of the LAND and estates `wallet` rents at
+/// `now`; `None` while the index has no current publication.
+pub(crate) async fn tenant_nft_ids(
+    conn: impl PgExecutor<'_>,
+    chain: RentalsChain,
+    wallet: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<Vec<String>>> {
+    let rentals = wallet_rentals(conn, chain, wallet, now).await?;
+    Ok(rentals.map(|rentals| {
+        rentals
+            .tenant_rentals
+            .iter()
+            .map(|r| format!("{}-{}", r.contract_address, r.token_id))
+            .collect()
     }))
 }
 

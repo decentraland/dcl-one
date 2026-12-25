@@ -1946,9 +1946,12 @@ CREATE TABLE social.translation_cache (
 -- keyed index into the ONE blob store (blob_cid, the bytes' CIDv1, which
 -- storage::gc counts as a reference). A profile entity never changes, so a
 -- rendered row is current until the PROFILE_IMAGES_CACHE_MAX_BYTES sweep
--- drops it, oldest first; a copy of the origin's picture also ages out after
--- PROFILE_IMAGES_CACHE_TTL_SECONDS. Either way the next request derives it
--- again. entity_id names the profile, not a blob.
+-- drops it, pictures no current profile here has first, then the oldest; a
+-- replaced profile's rows also go after 30 days, and a copy of the origin's
+-- picture also ages out after PROFILE_IMAGES_CACHE_TTL_SECONDS. A request brings a dropped picture back
+-- from the origin, or, for a current profile and with
+-- PROFILE_IMAGES_RENDER_ENABLED, by a render.
+-- entity_id names the profile, not a blob.
 CREATE TABLE social.profile_images (
     entity_id text NOT NULL,
     kind text NOT NULL,
@@ -2992,6 +2995,8 @@ CREATE TABLE social.room_presenters (
     suppressed_sid text,
     observed_suppressed_sid text,
     participant_sid text,
+    -- The other wallet that last gave this role by hand; NULL when none did.
+    granted_by text,
     PRIMARY KEY (room_name, room_sid, identity)
 );
 CREATE INDEX room_presenters_authority_idx

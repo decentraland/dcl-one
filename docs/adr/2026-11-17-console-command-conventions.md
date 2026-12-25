@@ -35,13 +35,20 @@ does not have yet (durations, entity ids) is added here with its first command.
 2. **Coordinates.** A reply that carries a screen coordinate or rect also carries it
    `normalized`, 0 to 1 from the top left, 1 being the window's last pixel, and carries `screen`
    `{width, height, scale}`: the window in logical pixels and its device pixel ratio, so a
-   screenshot's pixels are `scale` times as many. The pixel commands (`/click_at`,
-   `/entity_screen_position`) take logical pixels; `/click_at --normalized` takes the normalized
-   form.
+   screenshot's pixels are `scale` times as many. The pixel commands (`/click_at`, `/drag_at`,
+   `/entity_screen_position`) take logical pixels; `/click_at --normalized` and
+   `/drag_at --normalized` take the normalized form.
 3. **Gates, not queues.** A command that holds a shared resource refuses a second caller while it
    runs: it fails with `{"refused": "<reason>", "cause": {"holder": "screenshot --count"}}`
    (`reply::refusal`), the cause naming the holder. A single `/screenshot` and a
-   `/screenshot --count` sequence share one capture gate. Frames a command produces in bulk are returned as paths, never inline: files
+   `/screenshot --count` sequence share one capture gate. A `/drag_at` holds the mouse from its
+   press to its reply: `/drag_at`, `/click_at`, `/hud_click` and `/hud_fill` are refused meanwhile
+   with the holder `drag_at`. It is refused in turn while another mouse command still owes input:
+   on the web `/click_at`, `/hud_click` and `/hud_fill` hold the mouse while they run, and
+   natively a `/hud_click` or `/hud_fill` does until it has replied; the cause names that holder.
+   Natively the pointer commands share the gate: `/hover_entity` and `/click_entity` are refused
+   during a drag, and refuse a drag while they run or hold a press. On the web the page runs the
+   drag and the engine the pointer commands, and neither refuses the other. Frames a command produces in bulk are returned as paths, never inline: files
    natively, and on the web, which cannot write the host's disk, a memory store read one frame
    at a time.
 4. **Waiting.** A command asked to wait for its effect (`--wait`) waits inside the engine, bounded

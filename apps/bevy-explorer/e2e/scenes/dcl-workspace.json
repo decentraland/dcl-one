@@ -71,6 +71,9 @@
     },
     {
       "path": "placed-colliders"
+    },
+    {
+      "path": "audio"
     }
   ]
 }

@@ -76,9 +76,8 @@ export function useCancellationAttempt(key?: string): Snapshot {
   return useMemo(() => decode(text), [text]);
 }
 
-export function endedCancellation(key: string): boolean {
-  const status = cancellationAttempt(key)?.status;
-  return status === "confirmed" || status === "inactive";
+export function endedCancellation(attempt: Snapshot): boolean {
+  return attempt?.status === "confirmed" || attempt?.status === "inactive";
 }
 
 export class CancellationBusy extends Error {}

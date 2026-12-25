@@ -19,7 +19,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import { CHAIN, isPolygon, type ChainId } from "@shop/model/chain";
-import { fakeChain, fakeWallet, noWait } from "../testing";
+import { friendlyError } from "@shop/checkout/lib/errors";
+import { inAppFailureText } from "../emailTrading";
+import { fakeChain, fakeWallet, noWait, type FakeWallet } from "../testing";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
@@ -42,6 +44,7 @@ import {
   isResaleTrade,
   onChainTrade,
   OFFCHAIN_MARKETPLACE_TYPES,
+  plainListing,
   primaryListingUses,
   tradePrice,
   tradeTypedData,
@@ -290,6 +293,40 @@ describe("signing listings and bids", () => {
     expect(signed).toHaveLength(3);
   });
 
+  it("signs a listing or a bid only for the account that confirmed it, whatever its case, and asks another nothing", async () => {
+    const wallet = fakeWallet();
+    const listed = (account?: string) => createManaListing({ review: reviewAttempt(), provider: wallet, account, nft: { contractAddress: COLLECTION, tokenId: "1", chainId: CHAIN.POLYGON }, priceWei: 1n, expiresAtMs: NOW + 1000 }, deps);
+    const offered = (account?: string) => createBidTrade({ review: reviewAttempt(), provider: wallet, account, asset: { contractAddress: COLLECTION, chainId: CHAIN.POLYGON, tokenId: "42" }, priceWei: 1n, expiresAtMs: NOW + 1000 }, deps);
+    const another = fakeWallet({ key: `0x${"7".repeat(64)}` }).address;
+    for (const make of [listed, offered]) {
+      await expect(make(another)).rejects.toBeInstanceOf(WalletAccountChangedError);
+      expect(wallet.signed).toHaveLength(0);
+      expect((await make(`0x${wallet.address.slice(2).toUpperCase()}`)).signer).toBe(wallet.address.toLowerCase());
+      expect((await make()).signer).toBe(wallet.address.toLowerCase());
+      wallet.signed.length = 0;
+    }
+  });
+
+  it("asks for no listing or bid once the wallet moves while the signature indexes are read", async () => {
+    const other = fakeWallet({ key: `0x${"7".repeat(64)}` }).address;
+    const nft = { contractAddress: COLLECTION, tokenId: "1", chainId: CHAIN.POLYGON };
+    const item = { contractAddress: COLLECTION, itemId: "7", chainId: CHAIN.POLYGON };
+    for (const named of [true, false]) {
+      const makers = {
+        listing: (opts: { provider: FakeWallet; account?: string }, d: typeof deps) => createManaListing({ ...opts, review: reviewAttempt(), nft, priceWei: 1n, expiresAtMs: NOW + 1000 }, d),
+        "item listing": (opts: { provider: FakeWallet; account?: string }, d: typeof deps) => createPrimaryUsdPeggedListing({ ...opts, review: reviewAttempt(), item, usdCents: 150, expiresAtMs: NOW + 1000 }, d),
+        bid: (opts: { provider: FakeWallet; account?: string }, d: typeof deps) => createBidTrade({ ...opts, review: reviewAttempt(), asset: nft, priceWei: 1n, expiresAtMs: NOW + 1000 }, d),
+      };
+      for (const [what, make] of Object.entries(makers)) {
+        const wallet = fakeWallet();
+        const account = named ? wallet.address : undefined;
+        const moves = { ...deps, readIndexes: async () => ((wallet.address = other), deps.readIndexes()) };
+        await expect(make({ provider: wallet, account }, moves), what).rejects.toBeInstanceOf(WalletAccountChangedError);
+        expect(wallet.signed, what).toHaveLength(0);
+      }
+    }
+  });
+
   it("refuses a zero price and a past expiration before asking the wallet", async () => {
     const wallet = fakeWallet();
     await expect(
@@ -326,6 +363,65 @@ async function storedTrade(): Promise<Trade> {
   );
   return { ...creation, id: "t-1", contract: latestOffChainMarketplace(CHAIN.POLYGON).address };
 }
+
+describe("a listing as the Shop shows and buys it", () => {
+  const OTHER_TOKEN = `0x${"5e".repeat(20)}`;
+  const TOKEN = { contractAddress: COLLECTION, tokenId: "42" };
+  const listed = () => createManaListing({ review: reviewAttempt(), provider: fakeWallet(), nft: { ...TOKEN, chainId: CHAIN.POLYGON }, priceWei: 5n * 10n ** 18n, expiresAtMs: NOW + 86_400_000 }, deps);
+
+  it("is one token or item for one price in its network's MANA, or in USD paid in it", async () => {
+    const mana = await listed();
+    expect(plainListing(mana)).toEqual({ sold: mana.sent[0], price: mana.received[0] });
+    const usd = await createUsdPeggedListing({ review: reviewAttempt(), provider: fakeWallet(), nft: { ...TOKEN, chainId: CHAIN.POLYGON }, usdCents: 250, expiresAtMs: NOW + 1000 }, deps);
+    expect(plainListing(usd)?.price).toBe(usd.received[0]);
+    expect(tradePrice(usd)).toEqual({ kind: "usdPegged", usdWei: 25n * 10n ** 17n });
+    const primary = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: fakeWallet(), item: { contractAddress: COLLECTION, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 250, expiresAtMs: NOW + 1000 }, deps);
+    expect(plainListing(primary)?.sold).toBe(primary.sent[0]);
+  });
+
+  it("is the token its page shows, by address in any case and by number", async () => {
+    const trade = await listed();
+    expect(plainListing(trade, { contractAddress: COLLECTION.toUpperCase().replace("0X", "0x"), tokenId: "042" })).not.toBeNull();
+    expect(plainListing(trade, { ...TOKEN, tokenId: "43" })).toBeNull();
+    expect(plainListing(trade, { ...TOKEN, contractAddress: OTHER_TOKEN })).toBeNull();
+    // An item of the collection is not one of its tokens.
+    expect(plainListing({ ...trade, sent: [{ assetType: TRADE_ASSET.COLLECTION_ITEM, contractAddress: COLLECTION, itemId: "42", extra: "" }] }, TOKEN)).toBeNull();
+  });
+
+  it("has no price, and is no listing, with another token, a second leg on either side, or none", async () => {
+    const trade = await listed();
+    const sold = { assetType: TRADE_ASSET.ERC721, ...TOKEN, extra: "" } as const;
+    const price = { assetType: TRADE_ASSET.ERC20, contractAddress: trade.received[0]!.contractAddress, amount: (5n * 10n ** 18n).toString(), extra: "", beneficiary: trade.signer } as const;
+    expect([trade.sent, trade.received]).toEqual([[sold], [price]]);
+    const others: Pick<Trade, "type" | "chainId" | "sent" | "received">[] = [
+      { ...trade, received: [{ ...price, contractAddress: OTHER_TOKEN }] },
+      { ...trade, received: [{ ...price, assetType: TRADE_ASSET.USD_PEGGED_MANA, contractAddress: OTHER_TOKEN }] },
+      // Polygon's MANA on a trade for Ethereum.
+      { ...trade, chainId: CHAIN.ETHEREUM },
+      { ...trade, received: [price, price] },
+      { ...trade, received: [price, { ...price, contractAddress: OTHER_TOKEN }] },
+      { ...trade, received: [] },
+      { ...trade, received: [{ ...price, extra: "0x01" }] },
+      { ...trade, received: [{ ...sold, beneficiary: trade.signer }] },
+      { ...trade, sent: [sold, { ...sold, tokenId: "43" }] },
+      { ...trade, sent: [] },
+      { ...trade, sent: [price] },
+      { ...trade, type: "bid" },
+    ];
+    for (const other of others) {
+      expect(plainListing(other)).toBeNull();
+      if (other.type !== "bid") expect(tradePrice(other)).toBeNull();
+    }
+  });
+
+  it("a bid's price is its one MANA leg, and no other token's", async () => {
+    const bid = await createBidTrade({ review: reviewAttempt(), provider: fakeWallet(), asset: { ...TOKEN, chainId: CHAIN.POLYGON }, priceWei: 10n ** 18n, expiresAtMs: NOW + 1000 }, deps);
+    const [paid] = bid.sent;
+    expect(tradePrice(bid)).toEqual({ kind: "mana", wei: 10n ** 18n });
+    expect(tradePrice({ ...bid, sent: [{ ...paid!, contractAddress: OTHER_TOKEN }] })).toBeNull();
+    expect(tradePrice({ ...bid, sent: [paid!, paid!] })).toBeNull();
+  });
+});
 
 describe("the on-chain trade", () => {
   it("encodes accept([trade]) with the caller as the beneficiary of the sent assets", async () => {
@@ -369,6 +465,18 @@ describe("cancelling a listing", () => {
     expect(body.transactionData.params[0]).toBe(trade.contract);
     expect(body.transactionData.params[1].slice(0, 10)).toBe(selectorOf("DecentralandMarketplacePolygon", "executeMetaTransaction"));
     expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("asks for no relayed write once the wallet moves while the nonce is read", async () => {
+    const contract = latestOffChainMarketplace(CHAIN.POLYGON)!;
+    const provider = fakeWallet();
+    const account = provider.address;
+    const moves = () => ((provider.address = fakeWallet({ key: `0x${"7".repeat(64)}` }).address), 3n);
+    restore = fakeChain({ contracts: { [contract.address]: { abi: MARKETPLACE_ABI, answer: moves } } });
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(sendMetaTransaction({ review: reviewAttempt(), provider, account, contract, kind: "offchain", functionData: "0x12", fetchImpl })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect(provider.signed).toHaveLength(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("blocks a new seller write until Retry-After without treating the first send as refused", async () => {
@@ -452,7 +560,12 @@ describe("cancelling a listing", () => {
       globalThis.fetch = original;
     }
     const stranger = fakeWallet({ key: `0x${"5".repeat(64)}` });
-    await expect(cancelTrade({ review: reviewAttempt(), provider: stranger, trade, wait: noWait })).rejects.toThrow(/signed/);
+    const refused = await cancelTrade({ review: reviewAttempt(), provider: stranger, trade, wait: noWait }).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(WalletAccountChangedError);
+    // No wallet was asked: it never reads as its owner's no, nor as a wallet to unlock.
+    expect(friendlyError(refused, "Try again in a moment.")).toBe("Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.");
+    // An email account has no wallet to switch.
+    expect(inAppFailureText(refused, "Try again in a moment.")).toBe("Try again in a moment.");
   });
 });
 
@@ -767,7 +880,7 @@ describe("a permission still confirming", () => {
           },
         });
       }
-      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
       expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
       down = false;
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
@@ -785,7 +898,7 @@ describe("a permission still confirming", () => {
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
       state.nonce = 4n;
-      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
       expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
       state.nonce = 5n;
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
@@ -1175,7 +1288,7 @@ describe("a permission still confirming", () => {
       };
       await expect(ask()).rejects.toMatchObject({ code: 4900 });
       Object.assign(state.counts, { latest: 7, pending: 8 });
-      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: false });
       expect(sends).toBe(1);
       // Nothing of the owner's waits any more, and the permission doesn't show: it is asked for again.
       state.counts.latest = 8;

@@ -25,14 +25,15 @@ export const tokenName = (token: Pick<TokenRecord, "category" | "name">) => (tok
 export type DialogAsset = Pick<TokenRecord, "category" | "name" | "image"> & { rarity?: string | null; issuedId?: string | null };
 
 /** The token as the purchase modals draw an item. */
-export function TokenAsset({ token, price = null }: { token: DialogAsset; price?: ReactNode }) {
+/** `detail`: what it is, when its kind alone doesn't say enough, such as "Estate · 3 parcels". */
+export function TokenAsset({ token, price = null, detail }: { token: DialogAsset; price?: ReactNode; detail?: string }) {
   if (token.category === "ens")
     return <CartItem art={<ShopNameCardArt name={token.name} size="regular" />} title={tokenName(token)} creator={{ name: "Decentraland NAMEs", avatar: <DclLogo size={20} /> }} price={price} />;
   return (
     <CartItem
       art={<ItemThumb image={token.image || undefined} rarity={cardRarity(token.rarity)} size={137} />}
       title={token.name}
-      creator={{ name: token.issuedId ? `${tokenKind(token)} #${token.issuedId}` : tokenKind(token) }}
+      creator={{ name: detail ?? (token.issuedId ? `${tokenKind(token)} #${token.issuedId}` : tokenKind(token)) }}
       price={price}
     />
   );
@@ -85,7 +86,8 @@ export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "catego
   return <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</>;
 }
 
-export type Block = { text: ReactNode; action?: ReactNode; closeLabel?: "Close" };
+/** `title`: the dialog's own meanwhile, in place of what it was opened for. */
+export type Block = { title?: string; text: ReactNode; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's

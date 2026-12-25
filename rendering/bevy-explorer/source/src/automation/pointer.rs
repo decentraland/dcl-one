@@ -196,6 +196,25 @@ impl PointerJob {
             "a pointer command is still running on entity {entity}; wait for its reply or send /hover_entity --clear"
         ))
     }
+
+    /// The refusal `/drag_at` gets while a pointer command holds the mouse and the aim: a running
+    /// job, a release still to land, or a press `--event down` left held. Under an aim the HUD
+    /// gets no button edge, so it would never see the drag's release.
+    pub(crate) fn drag_refusal(&self) -> Option<String> {
+        let holder = match &self.job {
+            Some(job) if matches!(job.machine.kind(), ClickKind::Hover(_)) => "hover_entity",
+            Some(_) => "click_entity",
+            None if self.releasing.is_some() => "click_entity",
+            None if self.held.is_some() => "click_entity --event down",
+            None => return None,
+        };
+        Some(console::reply::refusal(
+            format!(
+                "a pointer command holds the mouse ({holder}); wait for its reply or send /hover_entity --clear"
+            ),
+            Some(serde_json::json!({ "holder": holder })),
+        ))
+    }
 }
 
 type PendingAnswer = (
@@ -482,7 +501,7 @@ impl PointerControl<'_, '_> {
             Err(e) => return Answer::Failed(e),
         };
         let requested = id.as_proto_u32().unwrap_or_default();
-        if let Some(refusal) = self.jobs.busy() {
+        if let Some(refusal) = self.jobs.busy().or_else(|| self.script.drag_refusal()) {
             return Answer::Failed(refusal);
         }
         let held_on = self
@@ -875,7 +894,10 @@ fn drive_pointer_job(
 mod tests {
     use bevy::{
         ecs::system::SystemState,
-        input::{keyboard::KeyboardInput, mouse::MouseButtonInput},
+        input::{
+            keyboard::KeyboardInput,
+            mouse::{MouseButtonInput, MouseMotion},
+        },
         math::FloatOrd,
     };
     use common::structs::PointerTargetType;
@@ -898,6 +920,7 @@ mod tests {
         let mut app = App::new();
         app.add_event::<KeyboardInput>()
             .add_event::<MouseButtonInput>()
+            .add_event::<MouseMotion>()
             .init_resource::<InputScript>()
             .init_resource::<SyntheticPointer>()
             .init_resource::<PointerEventLog>()
@@ -1108,6 +1131,28 @@ mod tests {
         assert_eq!(app.world().resource::<PointerJob>().busy(), None);
         assert!(app.world().resource::<SyntheticPointer>().0.is_none());
         assert_eq!(rx.try_recv().ok(), Some(Ok("cleared".to_owned())));
+    }
+
+    #[test]
+    fn a_held_press_refuses_a_drag_naming_its_holder() {
+        let mut app = app();
+        assert_eq!(app.world().resource::<PointerJob>().drag_refusal(), None);
+        let scene = app.world_mut().spawn_empty().id();
+        let target = app.world_mut().spawn_empty().id();
+        app.world_mut().resource_mut::<PointerJob>().held = Some(Held {
+            scene,
+            entity: SceneEntityId::new(7, 0),
+            target,
+            binding: InputIdentifier::Mouse(MouseButton::Left),
+        });
+        let refusal = app.world().resource::<PointerJob>().drag_refusal();
+        let refusal: serde_json::Value =
+            serde_json::from_str(&refusal.expect("a held press holds the mouse")).unwrap();
+        assert_eq!(
+            refusal["refused"],
+            "a pointer command holds the mouse (click_entity --event down); wait for its reply or send /hover_entity --clear"
+        );
+        assert_eq!(refusal["cause"]["holder"], "click_entity --event down");
     }
 
     #[test]

@@ -13,7 +13,7 @@ import type { SendRecord } from "./records";
 import { createEthereumSender } from "./sender";
 import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { purchaseKey, venueOf, type EthereumPurchase } from "./venue";
-import type { Trade } from "../lib/trades";
+import { tradeTypedData, type Trade } from "../lib/trades";
 
 const M = 10n ** 18n;
 const NOW = 1_800_000_000_000;
@@ -71,7 +71,12 @@ describe("an account's offers on Ethereum", () => {
       received: [{ assetType: 3, contractAddress: net.land, tokenId: "7", extra: "", beneficiary: account }],
       ...over,
     }) as Trade;
-  const cancel = (over: Partial<Trade> = {}): EthereumPurchase => ({ kind: "cancel", trade: signed(over), item: ITEM });
+  /** `trade` with the account's own signature for the marketplace it names. */
+  const sign = async (trade: Trade): Promise<Trade> => {
+    const market = deployedOffChainMarketplaces(TEST_CHAIN).find((m) => m.address.toLowerCase() === trade.contract.toLowerCase())!;
+    return { ...trade, signature: await signer.signTypedData(tradeTypedData(trade, market) as never) };
+  };
+  const cancel = async (over: Partial<Trade> = {}): Promise<EthereumPurchase> => ({ kind: "cancel", trade: await sign(signed(over)), item: ITEM });
   const until = async (done: () => boolean) => {
     for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 0));
     expect(done()).toBe(true);
@@ -385,39 +390,63 @@ describe("an account's offers on Ethereum", () => {
       expect(s.snapshot()).toMatchObject({ send: null, review: { approve: 5n * M } });
     });
 
-    it("should never be taken for a purchase of a token", () => {
-      records.write(account, [pending(), pending({ purchase: purchaseKey(cancel(), TEST_CHAIN), step: "buy" })]);
+    it("should never be taken for a purchase of a token", async () => {
+      records.write(account, [pending(), pending({ purchase: purchaseKey(await cancel(), TEST_CHAIN), step: "buy" })]);
       expect(keptPurchase(account, { chainId: TEST_CHAIN, contractAddress: net.land, tokenId: "7" }, ITEM, records)).toBeNull();
     });
   });
 
   describe("when an offer is cancelled", () => {
     it("should send one call to its marketplace, with no MANA, and end cancelled", async () => {
-      const s = store(cancel());
+      const s = store(await cancel());
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ funds: { mana: { needed: 0n } }, review: { price: 5n * M, approve: null, steps: ["cancel"], fee: { likely: 70_000n * 11_000_000_000n } } });
       expect(await s.confirm()).toBe(true);
       expect(mined).toEqual([`cancelSignature ${MARKET}`]);
       expect(s.snapshot()).toMatchObject({ send: null, done: { kind: "cancelled", steps: [{ step: "cancel", state: "confirmed", fee: 40_000n }] }, busy: false, mustStayOpen: false });
       // An older build reads only the three step names.
-      expect(records.read(account)).toEqual([expect.objectContaining({ step: "buy", purchase: purchaseKey(cancel(), TEST_CHAIN) })]);
+      expect(records.read(account)).toEqual([expect.objectContaining({ step: "buy", purchase: purchaseKey(await cancel(), TEST_CHAIN) })]);
       expect(records.read(account)[0]).not.toHaveProperty("token");
     });
 
     it("should go to the older marketplace it was signed for", async () => {
-      const s = store(cancel({ contract: OLDER }));
+      const s = store(await cancel({ contract: OLDER }));
       await s.refresh();
       expect(await s.confirm()).toBe(true);
       expect(mined).toEqual([`cancelSignature ${OLDER}`]);
     });
 
+    it("should cancel one priced in dollars exactly as it was signed, whatever address its price names", async () => {
+      const trade = await sign(signed({ sent: [{ assetType: 2, contractAddress: SELLER, amount: (5n * M).toString(), extra: "" }] as never }));
+      const s = store({ kind: "cancel", trade, item: ITEM });
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      const [sent] = decodeFunctionData({ abi: MARKETPLACE_ABI, data: signer.signed[0]!.data }).args![0] as unknown as [{ signature: string; sent: { assetType: bigint; contractAddress: string; value: bigint }[] }];
+      expect(sent.signature).toBe(trade.signature);
+      expect(sent.sent).toMatchObject([{ assetType: 2n, value: 5n * M }]);
+      expect(sent.sent[0]!.contractAddress.toLowerCase()).toBe(SELLER);
+    });
+
+    it.each<[string, () => Promise<Trade>]>([
+      ["of other terms", async () => ({ ...(await sign(signed())), sent: [{ assetType: 1, contractAddress: MANA, amount: (6n * M).toString(), extra: "" }] }) as Trade],
+      ["for another marketplace", async () => ({ ...(await sign(signed({ contract: OLDER }))), contract: MARKET })],
+      ["of another account", async () => ({ ...signed(), signature: await testSigner().signTypedData(tradeTypedData(signed(), latestOffChainMarketplace(TEST_CHAIN)) as never) })],
+      ["that can't be read", async () => signed()],
+    ])("should sign and send nothing for a trade with a signature %s", async (_, trade) => {
+      const s = store({ kind: "cancel", trade: await trade(), item: ITEM });
+      await s.refresh();
+      expect(await s.confirm()).toBe(false);
+      expect(signer.signed).toEqual([]);
+      expect(chain.sent).toEqual([]);
+    });
+
     it("should say that it was accepted, before the review or after it", async () => {
       uses = 1n;
-      const late = store(cancel());
+      const late = store(await cancel());
       await late.refresh();
       expect(late.snapshot()).toMatchObject({ done: null, send: { kind: "failed", reason: "rejected", cause: "accepted" } });
       uses = 0n;
-      const s = store(cancel());
+      const s = store(await cancel());
       await s.refresh();
       uses = 1n;
       expect(await s.confirm()).toBe(false);
@@ -425,13 +454,13 @@ describe("an account's offers on Ethereum", () => {
       expect(chain.sent).toEqual([]);
     });
 
-    it.each<[string, () => EthereumPurchase]>([
+    it.each<[string, () => Promise<EthereumPurchase>]>([
       ["was cancelled already", () => ((cancelled = true), cancel())],
       ["ran out", () => cancel({ checks: { ...signed().checks, expiration: NOW - 1_000 } })],
       ["went with all the account's earlier signatures", () => cancel({ checks: { ...signed().checks, signerSignatureIndex: 1 } })],
       ["went with all the marketplace's earlier signatures", () => cancel({ checks: { ...signed().checks, contractSignatureIndex: 1 } })],
     ])("should have nothing to send when it %s", async (_, purchase) => {
-      const s = store(purchase());
+      const s = store(await purchase());
       expect(await s.refresh()).toBe(true);
       expect(s.snapshot()).toMatchObject({ done: { kind: "cancelled", steps: [] }, review: null });
       expect(chain.sent).toEqual([]);
@@ -444,7 +473,7 @@ describe("an account's offers on Ethereum", () => {
       clock = deviceClock;
       // To its very last second, as the marketplace counts it.
       chain.time = BigInt((NOW + 3_600_000) / 1000);
-      const s = store(cancel());
+      const s = store(await cancel());
       expect(await s.refresh()).toBe(false);
       expect(s.snapshot()).toMatchObject({ done: null, review: { steps: ["cancel"] } });
       expect(await s.confirm()).toBe(true);
@@ -454,21 +483,21 @@ describe("an account's offers on Ethereum", () => {
     it("should have nothing to send for one that ran out on the chain, whatever this device's clock says", async () => {
       clock = NOW - 86_400_000;
       chain.time = BigInt((NOW + 3_600_000) / 1000) + 1n;
-      const s = store(cancel());
+      const s = store(await cancel());
       expect(await s.refresh()).toBe(true);
       expect(s.snapshot().done).toEqual({ kind: "cancelled", steps: [] });
     });
 
     it("should ask again for the time of a block the node doesn't have yet, and not guess it", async () => {
       chain.headAnswers = [101n];
-      const s = store(cancel(), async () => void (chain.block = 101n));
+      const s = store(await cancel(), async () => void (chain.block = 101n));
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ review: { steps: ["cancel"] } });
       expect(chain.asked.filter((m) => m === "eth_getBlockByNumber")).toHaveLength(2);
     });
 
     it("should send nothing when it was cancelled after the review", async () => {
-      const s = store(cancel());
+      const s = store(await cancel());
       await s.refresh();
       cancelled = true;
       expect(await s.confirm()).toBe(false);
@@ -476,16 +505,16 @@ describe("an account's offers on Ethereum", () => {
     });
 
     it("should be told after a reload, with what it cost", async () => {
-      records.write(account, [{ purchase: purchaseKey(cancel(), TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock }]);
+      records.write(account, [{ purchase: purchaseKey(await cancel(), TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock }]);
       chain.receipts.set(`0x${"ab".repeat(32)}`, { status: 1, gasUsed: 3n, price: 1n, block: chain.block });
-      const s = store(cancel());
+      const s = store(await cancel());
       s.start();
       await until(() => s.snapshot().done !== null);
       expect(s.snapshot()).toMatchObject({ send: null, done: { kind: "cancelled", steps: [{ step: "cancel", state: "confirmed", fee: 3n }] } });
     });
 
     it("should have no cancel for a trade on another contract", () => {
-      expect(venueOf(cancel({ contract: SELLER }), account, TEST_CHAIN)).toBeNull();
+      expect(venueOf({ kind: "cancel", trade: signed({ contract: SELLER }), item: ITEM }, account, TEST_CHAIN)).toBeNull();
     });
   });
 
@@ -515,7 +544,7 @@ describe("an account's offers on Ethereum", () => {
 
     it("should send a cancel behind a purchase", async () => {
       onItsWay(`${TEST_CHAIN}:name:another`);
-      const s = store(cancel());
+      const s = store(await cancel());
       await s.refresh();
       expect(await s.confirm()).toBe(true);
       expect(signer.signed[0]!.nonce).toBe(5);
@@ -523,13 +552,13 @@ describe("an account's offers on Ethereum", () => {
 
     it("should review a cancel while a purchase may still be reaching the network", async () => {
       records.write(account, [sentBefore(`${TEST_CHAIN}:name:another`)]);
-      const s = store(cancel());
+      const s = store(await cancel());
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["cancel"] } });
     });
 
     it("should hold nothing behind a cancel", async () => {
-      onItsWay(purchaseKey(cancel(), TEST_CHAIN));
+      onItsWay(purchaseKey(await cancel(), TEST_CHAIN));
       const s = store(offer(5n * M));
       await s.refresh();
       expect(await s.confirm()).toBe(true);
@@ -582,7 +611,7 @@ describe("an account's offers on Ethereum", () => {
       const approving = store(offer(5n * M));
       await approving.refresh();
       expect(await approving.confirm()).toBe(true);
-      const cancelling = store(cancel());
+      const cancelling = store(await cancel());
       await cancelling.refresh();
       expect(await cancelling.confirm()).toBe(true);
     });
@@ -606,7 +635,7 @@ describe("an account's offers on Ethereum", () => {
     ])("should say that it leaves %s", async (_, purchase, set, left) => {
       scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
       allowance = set;
-      const s = store(purchase());
+      const s = store(await purchase());
       await s.refresh();
       expect(s.snapshot().review).toMatchObject({ allowanceLeft: left });
     });

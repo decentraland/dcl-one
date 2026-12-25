@@ -100,6 +100,10 @@ World aggregate discovery, upstream catalogue IDs, Genesis storage scopes and
 comms room-name contracts remain unchanged. The periodic catalogue job refreshes
 metadata; it does not own identity lifecycle.
 
+The join webhook of a player in a Genesis scene room reads the current bans and
+removes a banned wallet (`streaming::cast::refuse_on_join`), also when the room's
+metadata could not be written. World rooms are covered by the access sweep.
+
 Scene admin grants (`social.scene_admins`) use the same place: the world scene's
 UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
 redeploy of the same place keeps the admins, their stream key access and their
@@ -298,7 +302,8 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
 - The gateway's subdomain-prefix mapping sends `archipelago-ea-stats.<domain>` to `/archipelago-ea-stats/*` and `archipelago-ea-ws-connector.<domain>` to `/archipelago-ea-ws-connector/*`. Route both connector hosts and WebSockets to the primary. Additional host aliases require explicit proxy mappings. The complete standalone mounts sit outside shared path normalization and CORS; root content `/status` remains unchanged. Existing `/ws` and `/archipelago-ea-stats/ws` entrypoints remain, with `/archipelago-ea-ws-connector/ws` available at the connector mount. No public Pulse listener is added. Shared-root `/stats/*` aliases, including `/stats/health`, remain available at the root and are excluded from the standalone Stats mount. Optional WebSocket subprotocol names are echoed in offered order; they never select authentication or enable extended control fields.
 - Key separation: only the gatekeeper holds the LiveKit secret (the message router asks it for a token); the dormant relay implementation requires a room-authority answer and has no production activation; the multiplayer controller holds the authoritative key and no LiveKit secret; scene pods hold no key, only their pod identity token in the supervisor container.
 - Configured legacy ownership uses `ARCHIPELAGO_CONTROL_V4_AUDIENCE`. Pulse accepts that audience or `PULSE_V4_AUDIENCE` for its shared NATS control-position bridge; conflicting values fail startup. Neither setting enables public V4 authentication.
-- `DENY_LIST_URL` (or upstream's name `DENYLIST_JSON_URL`) is required in production; `NODE_POSTURE=mirror` defaults it to `https://config.decentraland.org/denylist.json`. Unset, the node warns at start and runs with the list off.
+- `DENY_LIST_URL` (or upstream's name `DENYLIST_JSON_URL`) is required in production; `NODE_POSTURE=mirror` defaults it to `https://config.decentraland.org/denylist.json`. Unset, the node warns at start and runs with only the operator's entries.
+- The operator's own entries on the wallet deny list win over the fetched one: an added wallet is denied and a removed one admitted. Removing a wallet that only the operator added deletes that entry; removing any other exempts it, until it is added again. Explore keeps them (`explore_api.denylist_users_local`) and reloads its in-memory copy on every serving replica; `serve` hands it to the gatekeeper through `interfaces::DenyListEntries`.
 - Wallet checks share an immutable deny set cached for five minutes. Concurrent readers share one refresh. A failed refresh keeps the previous set, if any, and delays retries for another five minutes.
 - After a platform ban, an operator block or a connection write recording a banned device, the writer sends a post-commit hint. The connector reads both authorities in batches for all connected wallets, including v4 and idle sockets. It rechecks candidates through admission with up to 20 concurrent checks. A kick still requests LiveKit removal. Pulse continues to read its own address list through `GET /bans`.
 - `BAN_SWEEP_INTERVAL_MS` (CLI `--ban-sweep-interval-ms`, default 30,000 ms) sets the recovery delay after a check finishes. Recovery covers missed hints, older writers, direct SQL changes and sockets registered during a check. A device ban committed during a connection upsert can also escape both immediate checks. Startup and listener reconnection trigger checks. The jobs panel reports progress and errors under `comms-connected-bans`. A failed batch lookup still lets candidates from the other authority proceed to admission. `JOBS_FIRST_PASS_NOW` has no effect on this observer. A burst leaves one extra pass pending, with at least one second before an early restart. Shutdown drains the active pass within the shared job deadline.
@@ -694,6 +699,22 @@ Actual source verifier captures and real socket replays cover 81
 combinations. The Bevy Social client, the Unity explorer and
 `social-rpc-client-js` sign `/`.
 
+One `/social-rpc` socket holds at most 8 ports and 32 open streams, and one
+account runs at most 32 unary calls at once over all its sockets on a process;
+`DestroyPort`, a stream that ended and a finished call make room again. One
+more of any is answered at once with a `RemoteError` of code 6. It is not made
+to wait: the socket's stream acknowledgements come behind it on the same
+connection. `social_rpc_limit_refusals_total` counts the refusals
+([metrics](../metrics/social.md)). A subscription is a stream, not a call: the
+known clients hold six, and at most twelve while they open each one again. A
+stream counts from its request, before the client acknowledges its opening. It
+ends when its procedure does, when the client closes it (a `StreamMessage` with
+`closed`), with its port and with its socket. A call that started runs to its
+end when the socket closes, and counts for the account until then. At most 32
+frames of a socket wait for its receiver and 32 for the server loop, which
+every socket shares and which never waits; past them the socket is not read
+until one is handled.
+
 A fleet configures the same `NATS_URL` on every Serve process. A single Serve process may opt into brokerless local messaging with `SERVE_STANDALONE=true`. Brokerless startup requires `ARCHIPELAGO_CONTROL_V4_AUDIENCE` to be unset.
 
 When the shared bus is enabled, Social registers its event subscription before
@@ -749,7 +770,14 @@ Delivery remains transient and at most once, as Redis pub/sub in
 A disconnect may lose hints; the existing broker reconnects and restores its
 subscriptions. There is no per-event retry, forced client closure, sequence ledger,
 or promise to replay missed bus updates. Private rings are derived from current pending state. A new friend-connectivity subscription starts
-with online friends only; community connectivity starts with live events.
+with online friends only; community connectivity starts with live events. A replica
+announces an OFFLINE for every wallet its topology held, its ONLINE announced or not,
+because a first list may have shown it, and an ONLINE again for a wallet that left and
+came back. Each status goes to the wallets subscribed on that replica only; the queries
+take the list of them from a wallet's second page of 256 on.
+A status whose page failed is tried again after every other wallet had its turn.
+After a batch in which all pages failed the worker waits 250 ms, doubled each time up
+to 5 s; a change of the online wallets ends a wait early, but not its first half.
 
 Community START facts are Social-owned rows in
 `social.community_voice_notifications`: the exact case-sensitive raw key, canonical
@@ -871,6 +899,10 @@ SQL transaction ends. Short transactions lock wallet before assignment/intent ro
 there is no NATS or SFU await while SQL locks are held. The primary's island subscriber
 dispatches Pulse takeover cleanup. The holder of the `comms-livekit-ban-removal` lease
 processes queued moderation removals, including those enqueued by connected-wallet ban checks.
+One claim of a removal reads rooms for about two seconds (four when its cause names them) and
+saves its place. A platform ban or
+operator block keeps the rooms it could not read for a retry and goes on with the others. An
+operator block is stored in the same transaction as its removal.
 Every island removal, including connector and moderation enforcement, uses this same
 wallet safety with real operation/intent provenance; enforcement never fabricates a Pulse
 operation or completion. Lift/delete/claim expiry and room closure do not delete hazards.

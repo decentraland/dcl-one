@@ -1,6 +1,8 @@
 import { afterEach, beforeEach } from "vitest";
-import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { parseAbi } from "viem";
+import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 
+export const signedMarket = [...MARKETPLACE_ABI, ...parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"])] as const;
 export const emptyOrder = [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n];
 export const earlierPolygon = "0x02080031b45a3c67d338dd4a2cc309d28756a160";
 export const emptyBooks = Object.fromEntries([...Object.values(LEGACY_MARKETPLACE).flatMap((book) => book ? [book.address] : []), earlierPolygon]

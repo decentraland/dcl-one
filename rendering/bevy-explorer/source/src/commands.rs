@@ -195,7 +195,8 @@ pub fn set_fps(mut input: ConsoleCommand<FpsCommand>, mut config: ResMut<AppConf
 
 /// set graphics for this session only, without saving them: `fps <n>`, `grass <off|low|mid|high>`,
 /// `render_scale <0.25-1>` (below the player setting's 50% floor, see
-/// `MIN_HOST_RENDER_SCALE`); without a value, that one goes back to the player's setting
+/// `MIN_HOST_RENDER_SCALE`), or on web `run_in_background <true|false>`. Omit the value to
+/// restore the player's setting.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/session_graphics")]
 pub struct SessionGraphicsCommand {
@@ -221,6 +222,11 @@ pub fn session_graphics(
                     .map(ConfigValue::FpsTarget)
             }),
         ),
+        #[cfg(target_arch = "wasm32")]
+        "run_in_background" => (
+            ConfigField::RunInBackground,
+            value.map(|v| v.parse().ok().map(ConfigValue::RunInBackground)),
+        ),
         "grass" => (
             ConfigField::Grass,
             value.map(|v| parse_grass(v).map(ConfigValue::ParcelGrass)),
@@ -235,9 +241,12 @@ pub fn session_graphics(
             }),
         ),
         other => {
-            input.reply_failed(format!(
-                "unknown setting {other}: use fps, grass or render_scale"
-            ));
+            let choices = if cfg!(target_arch = "wasm32") {
+                "fps, grass, render_scale or run_in_background"
+            } else {
+                "fps, grass or render_scale"
+            };
+            input.reply_failed(format!("unknown setting {other}: use {choices}"));
             return;
         }
     };

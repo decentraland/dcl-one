@@ -21,7 +21,8 @@ import { walletLoginFailure } from './walletLoginError'
 import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
-import type { FatalError } from '@explorer-core/features/error/fatalError'
+import { preferFatalError, type FatalError } from '@explorer-core/features/error/fatalError'
+import { createStartupWatch, type StartupState } from '@explorer-core/engine/startupWatch'
 import { createLoadingProgress } from '@explorer-core/features/session/loadingProgress'
 import { MOCK_HOLD_LOADING_PROGRESS, mockHold } from '@explorer-core/engine/mockBridge'
 import { useConnectivity } from './useConnectivity'
@@ -231,8 +232,7 @@ function memberProfiles(members: CommunityMember[]): Parameters<typeof seedProfi
   return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName, nameColor: m.nameColor }))
 }
 
-// The engine's clock starts at 10:00 (crates/visuals/src/day_night.rs start_clock).
-// A fallback only: the engine reports the time of day while the menu is open.
+// A fallback only, until the engine first reports the time of day while the menu is open.
 const SKYBOX_START_HOURS = 10
 
 const NEARBY_VOICE_RESTRICTION = 'Nearby voice disabled'
@@ -804,7 +804,7 @@ export interface SkyboxState {
   /** The sky follows the engine's day cycle; the slider is locked while on. Turning it on puts the
    *  sky back at the time the cycle has reached, not at the hour the slider was left on. */
   progressing: boolean
-  /** The scene the player stands in holds the time of day: the menu shows it and changes nothing. */
+  /** The scene the player stands in, or the realm, holds the time of day: the menu shows it and changes nothing. */
   sceneLocked: boolean
   setHours: (hours: number) => void
   setProgressing: (on: boolean) => void
@@ -1530,8 +1530,8 @@ export interface EngineSession {
   /** The loading screen's tips the feature flags list; null until the engine answers, and when
    *  the flags list none (the built-in tips show). */
   loadingTips: LoadingTipAudiences | null
-  /** Fatal engine error → full-screen error popup. 'launch' = boot panic (fatal), 'runtime' =
-   *  post-launch crash bridged from the engine watchdog (dismissable). null when healthy. */
+  /** Fatal engine error → full-screen error popup. 'launch' = the engine did not start (fatal),
+   *  'runtime' = post-launch crash bridged from the engine watchdog (dismissable). null when healthy. */
   fatalError: FatalError | null
   /** Reload the whole page (error-popup action). */
   reload: () => void
@@ -1714,12 +1714,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the login footer bar. The engine's own loader is hidden (hideLoader=1).
   const [loadProgress, setLoadProgress] = useState(0)
   const [loadStep, setLoadStep] = useState<string | null>(null)
-  // Fatal engine error → full-screen popup. 'launch' = boot panic (fatal, no dismiss); 'runtime' =
-  // post-launch crash bridged from the engine watchdog (can be a false positive → dismissable).
+  // Fatal engine error → full-screen popup. 'launch' = the engine did not start (fatal, no
+  // dismiss); 'runtime' = post-launch crash bridged from the engine watchdog (can be a false
+  // positive → dismissable).
   // ?simerror=1 (or =launch, =realm) seeds a sample so each surface can be iterated without a real
   // panic — 'realm' matters in mock, where the driver has no launch and the ?realm= pre-flight
   // (below) is skipped entirely.
-  const [fatalError, setFatalError] = useState<FatalError | null>(() => {
+  const [raisedError, setFatalError] = useState<FatalError | null>(() => {
     const sim = new URLSearchParams(location.search).get('simerror')
     if (sim == null) return null
     if (sim === 'realm') return { message: 'The world "noexiste.dcl.eth" doesn\'t exist. (simulated)', source: 'realm' }
@@ -1728,6 +1729,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       source: sim === 'launch' ? 'launch' : 'runtime'
     }
   })
+  // The engine's start-up passed a limit (startupWatch): shown as its failure for as long as it lasts.
+  // Kept apart from the errors above, so one it covers is back once the engine gets going.
+  const [startupStall, setStartupStall] = useState<string | null>(null)
+  const fatalError = useMemo(
+    () => (startupStall == null ? raisedError : preferFatalError(raisedError, { message: startupStall, source: 'launch' })),
+    [raisedError, startupStall]
+  )
 
   // Past login → waiting for the world.
   const [submitted, setSubmitted] = useState(false)
@@ -1845,10 +1853,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // a cancelled attempt's eventual resolution (the promise settles after loginCancel).
   const [auth, setAuth] = useState<{ code: string | null } | null>(null)
   const authAttempt = useRef(0)
-  // Stops the post-launch boot-panic poll once the world is reached (so it can't mislabel a benign
-  // post-boot panic as a launch failure). The timer id is kept so it's cancelled on unmount.
+  // Ends the start-up watch's look-out for a panic once the world is reached (so it can't mislabel a
+  // benign post-boot panic as a launch failure).
   const bootPollStop = useRef(false)
-  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Native parcel pick: the engine can only teleport an existing player (there's no boot-at-position
   // when the engine is already running), so the pick is held until playerReady — or sent at once if
   // the player already spawned (see the no-launch pick path).
@@ -2754,10 +2761,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // the engine and the world itself are fine, so it opens as an ordinary dialog (issue #1233).
           // With the HUD hidden (?hud=0, or a substituted ui scene) there are no panels to explain.
           if (bootMode().hideHud) break
-          setFatalError((prev) => prev ?? {
-            message: 'The HUD could not reach the explorer bridge, so panels may stay empty. Restarting usually fixes it.',
-            source: 'bridge'
-          })
+          setFatalError((prev) =>
+            preferFatalError(prev, {
+              message: 'The HUD could not reach the explorer bridge, so panels may stay empty. Restarting usually fixes it.',
+              source: 'bridge'
+            })
+          )
           break
         case 'profile': {
           if (profileSubmit.current && (!msg.profile || msg.profile.address.toLowerCase() === profileSubmit.current.address)) break
@@ -3633,7 +3642,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Watch engine boot: the engine autostarts on mount, so poll until it can take commands, then stop.
+  // Watch engine boot: the engine autostarts on mount, so poll until it can take commands, then
+  // until the launched engine draws its first frame (where the driver tells it) and is past the
+  // moment its set-up can still panic. A start-up that fails or stalls shows the start-up error
+  // (startupWatch), never a bar left up; a stall's goes again if the engine moves after all.
   // Drivers without an engine (mock/tests) report ready immediately.
   useEffect(() => {
     const driver = driverRef.current
@@ -3643,23 +3655,48 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setLoadProgress(100)
       return
     }
-    if (driver.engineReady()) {
-      setEngineReady(true)
-      setLoadProgress(100)
-      return
-    }
-    const id = setInterval(() => {
+    const watch = createStartupWatch()
+    let ready = false
+    // false once there is nothing left to watch
+    const poll = (): boolean => {
       const d = driverRef.current
-      setLoadProgress(d?.loadProgress?.() ?? 0)
-      setLoadStep(d?.loadStep?.() ?? null)
-      if (d?.engineReady?.() === true) {
+      if (d == null) return false
+      if (!ready && d.engineReady?.() === true) {
+        ready = true
         setEngineReady(true)
         setLoadProgress(100)
         setLoadStep(null)
-        clearInterval(id)
+      } else if (!ready) {
+        setLoadProgress(d.loadProgress?.() ?? 0)
+        setLoadStep(d.loadStep?.() ?? null)
       }
+      const state: StartupState = {
+        failure: d.bootFailure?.() ?? null,
+        panic: d.enginePanic?.()?.message ?? null,
+        reports: d.loadReports?.() ?? 0,
+        progress: d.loadProgress?.() ?? 0,
+        step: d.loadStep?.() ?? null,
+        ready,
+        launched: launchedRef.current,
+        firstFrame: d.engineFirstFrame?.(),
+        inWorld: bootPollStop.current,
+        visible: document.visibilityState !== 'hidden'
+      }
+      const trouble = watch.check(state, Date.now())
+      if (trouble != null && 'failure' in trouble) {
+        setFatalError((prev) => preferFatalError(prev, { message: trouble.failure, source: 'launch' }))
+        return false
+      }
+      setStartupStall(trouble?.stall ?? null)
+      return !watch.settled(state)
+    }
+    if (!poll()) return
+    const id = setInterval(() => {
+      if (!poll()) clearInterval(id)
     }, 200)
     return () => clearInterval(id)
+    // launchedRef and bootPollStop are read at each poll
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Runtime engine crashes (heartbeat stall) are detected by the bundle's watchdog and surfaced to us
@@ -3672,7 +3709,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       __onScenePolicyMissing?: (message: string) => void
     }
     w.__onEngineCrash = (message) => {
-      setFatalError((prev) => prev ?? { message: message || 'The engine stopped responding.', source: 'runtime' })
+      setFatalError((prev) => preferFatalError(prev, { message: message || 'The engine stopped responding.', source: 'runtime' }))
     }
     w.__onScenePolicyMissing = (message) => showToast(message, { tone: 'error' })
     return () => {
@@ -3680,9 +3717,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       delete w.__onScenePolicyMissing
     }
   }, [])
-
-  // Cancel the boot-panic poll on unmount — the one self-scheduling timer in this hook.
-  useEffect(() => () => { if (pollTimer.current) clearTimeout(pollTimer.current) }, [])
 
   // On world-entry, pull the profile (top-bar chip) and notifications (so the unread badge
   // shows immediately, not only after the panel is first opened). Marked fetched once.
@@ -4808,11 +4842,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       })
   }, [])
 
-  // Boots the engine (once per page) and watches the boot for a panic. False when launch threw.
+  // Boots the engine (once per page; true when it runs already). False when it panicked before its
+  // launch or launch threw; a panic that surfaces a moment after it returned is the start-up watch's
+  // to report (the boot poll above).
   const launchEngine = useCallback(
     (driver: NonNullable<typeof driverRef.current>, realm: string, position?: string, host?: LaunchHostOptions): boolean => {
+      // A sign-in retried to a link's destination finds the engine running, and a panic stashed since
+      // its launch did not end it.
+      if (launchedRef.current) return true
       bootPollStop.current = false
-      driver.clearEnginePanic?.() // start clean so the boot poll only sees THIS launch's panic
+      // Nothing of the engine's ran before its start-up, so a panic stashed by now is the start-up's:
+      // the render worker can panic after the last poll. There is no engine left to launch.
+      const stashed = driver.enginePanic?.()?.message
+      if (stashed != null) {
+        setFatalError((prev) => preferFatalError(prev, { message: stashed, source: 'launch' }))
+        setBusy(false)
+        return false
+      }
       try {
         driver.launch?.(realm, position, host)
       } catch (e) {
@@ -4825,22 +4871,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         return false
       }
       launchedRef.current = true
-      // A boot panic can also surface a frame or two AFTER launch() returns (async wasm init / OnceCell)
-      // — launch() returns normally, so poll the panic hook during boot and raise it as a FATAL 'launch'
-      // error, not the dismissable 'runtime' crash the heartbeat watchdog would otherwise mislabel it as.
-      // Stops on world-entry (bootPollStop) or after the window elapses.
-      let polls = 0
-      const pollPanic = (): void => {
-        if (bootPollStop.current) return
-        const panic = driverRef.current?.enginePanic?.()?.message
-        if (panic != null) {
-          setFatalError((prev) => prev ?? { message: panic, source: 'launch' })
-          driverRef.current?.clearEnginePanic?.()
-          return
-        }
-        if (++polls < 24) pollTimer.current = setTimeout(pollPanic, 250) // ~6s boot window
-      }
-      pollTimer.current = setTimeout(pollPanic, 250)
       return true
     },
     []
@@ -5064,7 +5094,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (result === 'ok') pickDestination(dest)
           else {
             urlDestination.current = null
-            setFatalError({ message: realmCheckMessage(dest.realm, result), source: 'realm' })
+            // a crash stays: the picker this dialog leads to has no engine behind it
+            setFatalError((prev) => preferFatalError(prev, { message: realmCheckMessage(dest.realm, result), source: 'realm' }))
             // a /hud_login's sign-in never ran: answered with that, its stored sign-in put back,
             // and it never runs later from the picker the dismissed dialog leads to (a person's
             // own link sign-in does), so the HUD goes back to its start page
@@ -6315,16 +6346,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [phase, busy, welcomeSaving, hudLoginTick, pickDestination, settleHudLogin])
 
   // A pending /hud_login is answered at once with the error (the launch and realm-check failures
-  // have answered theirs by the time this runs). Only a failed launch leaves no engine to answer
-  // the sign-in, so only then does its stored sign-in go back here: a boot panic the poll reports
-  // after launch() returned (a launch that throws has put it back already). The bridge's dialog
-  // leaves the world running, and the watchdog's stall may pass, so the engine can still land or
-  // refuse the sign-in, and its answer decides (runPendingLogin).
+  // have answered theirs by the time this runs). Only a failed start-up leaves no engine to answer
+  // the sign-in, so only then does its stored sign-in go back here: a boot that failed before any
+  // launch, or a panic the poll reports after launch() returned (a launch that did not go through
+  // has put it back already). The bridge's dialog leaves the world running, and the watchdog's stall
+  // may pass, so the engine can still land or refuse the sign-in, and its answer decides
+  // (runPendingLogin). So may the start-up's stall.
   useEffect(() => {
     if (fatalError == null) return
-    if (fatalError.source === 'launch') restoreHudSignIn()
+    if (raisedError?.source === 'launch') restoreHudSignIn()
     settleHudLogin(new Error(fatalError.message))
-  }, [fatalError, settleHudLogin, restoreHudSignIn])
+  }, [fatalError, raisedError, settleHudLogin, restoreHudSignIn])
 
   // The shell's question before the page goes (apps/bevy-explorer/src/play/shell/mount.ts) is for
   // a session (the start screen has none to lose), and only for a player who turned it on in

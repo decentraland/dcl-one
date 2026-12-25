@@ -19,13 +19,15 @@ import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/mo
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { useResource } from "../../land/useResource";
+import { REPORTED_LINE } from "../../detail/reportedToken";
 import { useTradesOnEthereum } from "../emailTrading";
 import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
-import { pageRecords } from "../ethereum/records";
+import { pageRecords, recordsOf } from "../ethereum/records";
 import { rivalOf } from "../ethereum/resolve";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { purchaseKey, venueState } from "../ethereum/venue";
+import { tokenReported } from "../lib/reported";
 import { acceptablePrice, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, prepareAcceptance } from "../purchase/bids";
 import { heldOfferAccept, offerKey, reserveOfferAccept, tokenKey, type OfferReservation } from "../store/cancelledOffers";
 import { AllowMarketplace } from "./AllowMarketplace";
@@ -61,7 +63,11 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, env?: Et
   if (offer.kind === "ended") return { ...read, allowed: false, ended: { cause: offer.cause } };
   if (offer.kind === "live") return { ...read, allowed: true, ended: null };
   // Its permission is asked for only when it is all the offer lacks.
-  if (offer.kind === "unknown" && offer.needs === "permission") return { ...read, allowed: false, ended: null };
+  if (offer.kind === "unknown" && offer.needs === "permission") {
+    // The permission has a fee of its own, and the sale would be refused after it.
+    const reported = await tokenReported(token);
+    return { ...read, allowed: false, ended: reported ? { cause: "reported" } : null };
+  }
   throw new Error("the offer couldn't be read");
 }
 
@@ -121,6 +127,7 @@ const ENDED: Partial<Record<string, ReactNode>> = {
   "offer-ended": "This offer is no longer available. Nothing was sent.",
   "bidder-short": "The buyer can't pay this offer right now. Nothing was sent.",
   moved: "This isn't in your account anymore. Nothing was sent.",
+  reported: REPORTED_LINE,
 };
 
 /** Whether reading it again would say the same. */
@@ -135,6 +142,9 @@ function whyNot(error: unknown): ReactNode {
   return "We couldn't check this offer. Try again in a moment.";
 }
 
+/** The dialog each lock is open in: one closed meanwhile doesn't let go what another took over. */
+const openIn = new WeakMap<OfferReservation, object>();
+
 function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & { reviewed: Send<"acceptOffer">; moved: boolean; capable: boolean }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -145,25 +155,43 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   const name = tokenName(token);
   const price = acceptablePrice(bid);
   const collectionName = useCollectionName(bid.contractAddress);
-  const { view, done, under, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "accept", done: "sold", feeTestId: "shop-accept-fee", onClose, env });
+  const { view, done, under, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "accept", done: "sold", feeTestId: "shop-accept-fee", onClose, env, onConfirmFee: () => void follow(view.confirmFee) });
 
   // No other offer on this token is accepted from this page while this one may still go through.
   const hold = useRef<OfferReservation | null>(null);
   const out = view.busy || view.mustStayOpen || view.send?.kind === "sending" || view.send?.kind === "unconfirmed";
   const latest = useRef(out);
+  const closed = useRef(false);
   latest.current = out;
   // Waiting for its new fee it sent nothing, and confirming that fee sends it: the lock stays until the dialog closes.
   const feeMoved = useRef(false);
   feeMoved.current = view.send?.kind === "fee-moved";
+  const [self] = useState(() => ({}));
   const letGo = () => {
     hold.current?.release();
     hold.current = null;
   };
   const failed = view.send?.kind === "failed";
+  /** Confirms it, or its new fee, and lets the lock go if nothing went. */
+  const follow = (confirm: () => Promise<boolean>) => {
+    const key = purchaseKey(reviewed.purchase, token.chainId as EthereumChainId);
+    const since = Date.now();
+    void confirm().finally(() => {
+      // Nothing went: the review is there again. Closed meanwhile, only a record of the try says that it may have gone.
+      const went = closed.current ? recordsOf((env?.records ?? pageRecords).show(account ?? ""), key).some((r) => r.sentAt >= since) : latest.current || feeMoved.current;
+      if (!went && !(closed.current && hold.current && openIn.has(hold.current))) letGo();
+    });
+  };
   useEffect(() => {
     // Opened again while its acceptance may still go through: this dialog ends the lock the earlier one left.
     hold.current ??= heldOfferAccept(tokenKey(token), offerKey(bid));
-    return () => void (latest.current || letGo());
+    if (hold.current) openIn.set(hold.current, self);
+    closed.current = false;
+    return () => {
+      closed.current = true;
+      if (hold.current && openIn.get(hold.current) === self) openIn.delete(hold.current);
+      if (!latest.current) letGo();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -182,7 +210,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   if (done)
     return (
       <DialogShell title="Offer accepted!" titleIcon={<GeneralVerified size={32} />} subject={name} testId="shop-accept" busy={false} onClose={onClose} phase="done" status={`Offer accepted. ${name} is on its way to its new owner.`}>
-        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name}${price === null ? "" : ` for ${formatMana(price, { group: true })} MANA`}. Any fees and royalties came out of that amount before it reached your wallet.`}>
+        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name}${price === null ? "" : ` for ${formatMana(price, { group: true })} MANA`}. Any fees and royalties came out of that amount before it reached your account.`}>
           <DialogCtas stack>
             {view.txUrl ? (
               <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
@@ -219,10 +247,8 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   const confirm = () => {
     hold.current ??= reserveOfferAccept(tokenKey(token), { offer: offerKey(bid), purchase: purchaseKey(reviewed.purchase, token.chainId as EthereumChainId) });
     if (!hold.current) return setTaken(true);
-    void view.confirm().finally(() => {
-      // Nothing went: the review is there again.
-      if (!latest.current && !feeMoved.current) letGo();
-    });
+    openIn.set(hold.current, self);
+    follow(view.confirm);
   };
   return (
     <DialogShell {...shell} busy={view.busy} tall>

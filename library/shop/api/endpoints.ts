@@ -51,6 +51,7 @@ export const ENDPOINTS = {
   contracts: mk("GET", "/v1/contracts"),
   owners: mk("GET", "/v1/owners"),
   topOwners: mk("GET", "/v1/owners/top"),
+  reportedToken: e("GET", "/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}", null),
   sales: mk("GET", "/v1/sales"),
   salesSummary: mk("GET", "/v1/sales/summary"),
   salesRoyalties: mk("GET", "/v1/sales/royalties"),
@@ -120,11 +121,6 @@ export const ENDPOINTS = {
   creditAuthorizationCharge: e("GET", "/v1/credit-authorizations/{salt}", "/credits/credits/authorize/{salt}", "signed"),
   authorizePublication: e("POST", "/v1/credit-authorizations/publication", "/credits/credits/authorize-publication", "signed"),
 
-  manaTopup: e("POST", "/v1/credit-topups/mana", "/credits/topup/mana", "signed"),
-  manaTopupQuote: e("GET", "/v1/credit-topups/mana/quote", "/credits/topup/mana/quote"),
-  manaTopupConfig: e("GET", "/v1/credit-topups/mana/config", "/transactions-api/v1/payments/config"),
-  manaTopupNonce: e("GET", "/v1/credit-topups/mana/nonce/{address}", "/transactions-api/v1/payments/nonce/{address}"),
-  manaTopupBalance: e("GET", "/v1/credit-topups/mana/balance/{address}", "/transactions-api/v1/payments/balance/{address}"),
 
   iapQuote: e("POST", "/v1/iap/quote", "/credits/credits/iap/quote", "signed"),
   iapRegister: e("POST", "/v1/iap/register", "/credits/credits/iap/register", "signed"),

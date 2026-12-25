@@ -128,6 +128,7 @@ mod rates;
 mod read_route;
 pub mod readers;
 pub mod rentals;
+pub mod reported_tokens;
 pub mod royalty_notices;
 pub mod sale_fold;
 pub(crate) mod sale_history;
@@ -1435,6 +1436,10 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/accounts", get(accounts::get_accounts))
         .route("/v1/owners", get(owners::get_owners))
         .route("/v1/owners/top", get(owners::get_top_owners))
+        .route(
+            reported_tokens::PATH,
+            get(reported_tokens::get_reported_token),
+        )
         .route("/v1/catalog", get(catalog::get_catalog_v1))
         .route("/v2/catalog", get(catalog::get_catalog_v2))
         .route("/v3/catalog/shop", get(shop::get_shop_catalog))
@@ -1548,15 +1553,30 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/indexes", get(get_index_status))
         .route("/v1/mana/transfers", get(mana_transfers::history))
         .route("/v1/admin/moderation/flags", get(admin::list_flags))
-        .route("/v1/federation/bid", post(federation::place_bid))
-        .route("/v1/federation/bid/cancel", post(federation::cancel_bid))
-        .route("/v1/federation/bid/accept", post(federation::accept_bid))
-        .route("/v1/federation/order", post(federation::create_order))
+        .route(
+            "/v1/federation/bid",
+            post(federation::place_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/bid/cancel",
+            post(federation::cancel_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/bid/accept",
+            post(federation::accept_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/order",
+            post(federation::create_order).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
         .route(
             "/v1/federation/order/cancel",
-            post(federation::cancel_order),
+            post(federation::cancel_order).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
         )
-        .route("/v1/federation/trade", post(federation::record_trade))
+        .route(
+            "/v1/federation/trade",
+            post(federation::record_trade).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
         .route("/v1/federation/bids", get(federation::list_bids))
         .route("/v1/federation/orders", get(federation::list_orders))
         .route("/v1/federation/trades", get(federation::list_trades))

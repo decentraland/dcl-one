@@ -26,15 +26,21 @@ use crate::evm::signer::{DirectSigner, Rebroadcast, ReceiptOutcome, SignedTx};
 /// released hashes: if one mined successfully after all, that buy is
 /// recorded again (`sent`) and returned for the caller to settle, and
 /// nothing new is signed. One that reverted spent nothing, so it is bought
-/// again.
+/// again. `mined` is a released hash the caller already read as confirmed:
+/// it is recorded without another look, which a node behind could miss.
 pub(crate) async fn send_recorded_buy(
     state: &SharedState,
     signer: &DirectSigner,
     key: &str,
     claimed_at: NaiveDateTime,
+    mined: Option<String>,
     call: BrokerCall,
 ) -> Result<String, ApiError> {
-    let sent = match mined_released_tx(state, signer, key).await {
+    let released = match mined {
+        Some(tx) => Ok(Some((tx, ReceiptOutcome::Confirmed))),
+        None => mined_released_tx(state, signer, key).await,
+    };
+    let sent = match released {
         Ok(Some((mined, ReceiptOutcome::Confirmed))) => {
             restore_mined_buy(state, key, claimed_at, &mined)
                 .await
@@ -80,6 +86,43 @@ pub(crate) async fn mined_released_tx(
         &format!("broker buy {key}"),
     )
     .await
+}
+
+/// The transactions of the key, released or recorded, that no receipt shows
+/// reverted. A send follows its record, so when this is read after the
+/// registrar answered that the NAME is taken, one of them registered it if
+/// this key did. An RPC error is returned.
+pub(crate) async fn unreverted_txs(
+    state: &SharedState,
+    signer: &DirectSigner,
+    key: &str,
+) -> Result<Vec<String>, ApiError> {
+    let hashes: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT array_remove(array_append(released_tx_hashes, tx_hash), NULL) \
+         FROM shop.broker_purchases WHERE idempotency_key = $1",
+    )
+    .bind(key)
+    .fetch_optional(&state.pool)
+    .await?;
+    let mut unreverted = Vec::new();
+    for hash in hashes.unwrap_or_default() {
+        if signer.fetch_receipt_once(&hash).await?.0 != ReceiptOutcome::Reverted {
+            unreverted.push(hash);
+        }
+    }
+    Ok(unreverted)
+}
+
+/// Whether the key's claim, kept from before a send followed its record, names
+/// no transaction: it may have sent one.
+pub(crate) async fn sent_unrecorded(state: &SharedState, key: &str) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.broker_purchases \
+         WHERE idempotency_key = $1 AND NOT write_ahead AND tx_hash IS NULL)",
+    )
+    .bind(key)
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 /// Records a released buy that mined after all back on its re-armed claim,

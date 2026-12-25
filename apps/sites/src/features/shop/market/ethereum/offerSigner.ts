@@ -1,4 +1,4 @@
-// Signs an offer on a token on Ethereum, or the listing of one, with an email account's in-app wallet: the only typed data
+// Signs an offer on a token on Ethereum, or the listing of one for sale or for rent, with an email account's in-app wallet: the only typed data
 // that wallet signs there.
 // The everyday check (`managed-typed-data.ts`) takes Polygon alone, so a plain request never gets here. It is the account's
 // confirmed bid or listing, checked again by the signer against this build's chain. The review, the switches and the account's wallet
@@ -9,9 +9,9 @@
 import { recoverTypedDataAddress, type Hex } from "viem";
 
 import { checkEthereumBid } from "@shop/market/lib/ethereumBid";
-import { checkEthereumListing } from "@shop/market/lib/ethereumListing";
+import { checkEthereumListing, checkEthereumRental } from "@shop/market/lib/ethereumListing";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
-import type { BidIntent, ListingIntent } from "@shop/market/lib/signingIntent";
+import type { BidIntent, ListingIntent, RentalIntent } from "@shop/market/lib/signingIntent";
 import { ReviewEndedError } from "@shop/model/review";
 import { DeadlineError, withDeadline } from "./deadline";
 import { SendRefusedError, SIGNER_DEADLINE_MS } from "./sender";
@@ -27,7 +27,7 @@ export type OfferSignerDeps = {
 
 /** `live` is the confirmation (the screen's review): false once it has ended. */
 export function createOfferSigner(deps: OfferSignerDeps) {
-  return async function signOffer(account: string, typedData: unknown, intent: BidIntent | ListingIntent, live: () => boolean): Promise<string> {
+  return async function signOffer(account: string, typedData: unknown, intent: BidIntent | ListingIntent | RentalIntent, live: () => boolean): Promise<string> {
     const self = account.toLowerCase();
     const stillAllowed = () => {
       if (!live()) throw new ReviewEndedError();
@@ -35,6 +35,7 @@ export function createOfferSigner(deps: OfferSignerDeps) {
     };
     stillAllowed();
     if (intent.kind === "listing") checkEthereumListing(intent, typedData, deps.buildChainId());
+    else if (intent.kind === "rentalListing") checkEthereumRental(intent, typedData, deps.buildChainId());
     else checkEthereumBid(intent, typedData, deps.buildChainId());
     if (intent.account.toLowerCase() !== self) throw new SendRefusedError("intent");
     let signature: string | null;

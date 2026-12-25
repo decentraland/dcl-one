@@ -14,6 +14,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import type { MyAsset } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { WalletAccountChangedError } from "../../market/lib/tx";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { issueTokens } from "./issue";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../../market/testing";
@@ -116,6 +117,17 @@ describe("creator sales (coupons)", () => {
     expect(signer.toLowerCase()).toBe(wallet.address);
   });
 
+  it("asks for no discount once the wallet moves while the signature indexes are read", async () => {
+    for (const named of [true, false]) {
+      const wallet = fakeWallet();
+      const account = named ? wallet.address : undefined;
+      const readIndexes = async () => ((wallet.address = BOOK.reseller), { contractSignatureIndex: 0, signerSignatureIndex: 1 });
+      const sale = createCollectionSale({ review: reviewAttempt(), provider: wallet, account, chainId: CHAIN.POLYGON, collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + DAY }, { now: () => NOW, readIndexes });
+      await expect(sale).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+      expect(wallet.signed).toHaveLength(0);
+    }
+  });
+
   it("refuses terms the contract or the product would refuse before signing", () => {
     const base = { collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + DAY };
     const problem = (terms: object) => {
@@ -155,6 +167,8 @@ describe("creator sales (coupons)", () => {
       state: null,
       status: "active",
     };
+    await expect(endSale({ review: reviewAttempt(), provider: wallet, sale: { ...sale, signer: BOOK.reseller }, wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    expect(wallet.sent).toHaveLength(0);
     await endSale({ review: reviewAttempt(), provider: wallet, sale, wait: noWait });
     expect(wallet.sent[0]!.to).toBe(COUPON_MANAGERS.v2[CHAIN.POLYGON]!.address);
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe(selectors.CouponManager!.functions[Object.keys(selectors.CouponManager!.functions).find((k) => k.startsWith("cancelSignature("))!]);
@@ -346,7 +360,10 @@ describe("listing import is restricted to eligible primary inventory", () => {
       }
     });
 
-    it("when a wallet that pays its own gas declines", async () => {
+    it.each([
+      ["when a wallet that pays its own gas declines", no],
+      ["when the page refused before that wallet got it", new WalletAccountChangedError()],
+    ])("%s", async (_what, refusal) => {
       const wallet = fakeWallet({ chainId: 1 });
       const market = latestOffChainMarketplace(CHAIN.ETHEREUM);
       restore = fakeChain({ contracts: { [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
@@ -354,10 +371,10 @@ describe("listing import is restricted to eligible primary inventory", () => {
       const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address, received: [{ ...old.received[0]!, contractAddress: manaToken(CHAIN.ETHEREUM).address }] } } }) }]);
       const { setShopClient } = await import("@shop/api/document-client");
       setShopClient(shop.client);
-      wallet.failNext("eth_sendTransaction", no);
+      wallet.failNext("eth_sendTransaction", refusal);
       const steps: string[] = [];
       try {
-        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(no);
+        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(refusal);
       } finally {
         setShopClient(null);
       }
@@ -431,6 +448,33 @@ describe("listing import is restricted to eligible primary inventory", () => {
     } finally {
       setShopClient(null);
     }
+  });
+
+  it.each<[string, boolean]>([
+    ["lets the Shop sell the collection", false],
+    ["signs the new listing", true],
+  ])("an import %s from no other account than the one that confirmed it", async (_what, minter) => {
+    const wallet = fakeWallet();
+    const seller = wallet.address;
+    const market = latestOffChainMarketplace(CHAIN.POLYGON);
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n }, [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? minter : 0n) } } });
+    const old = await classicOrder(wallet);
+    const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) }]);
+    let relayed = 0;
+    globalThis.fetch = (async () => (relayed++, new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` })))) as typeof fetch;
+    wallet.signed.length = 0;
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (relayed > 0 && request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+    const { setShopClient } = await import("@shop/api/document-client");
+    setShopClient(shop.client);
+    try {
+      await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, account: seller, wait: noWait })).rejects.toMatchObject({ name: "RelistFailedError", original: { name: "WalletAccountChangedError" } });
+    } finally {
+      setShopClient(null);
+    }
+    // The old listing's cancellation, and nothing after it.
+    expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
   });
 
   it("postListingWithRetry retries only the conflict and stops when aborted", async () => {
@@ -830,6 +874,19 @@ describe("capabilities and caches", () => {
 
 describe("an email account's in-app signer in the creator's store, which pays no fee", () => {
   const relayDown = async () => new Response(JSON.stringify(null), { status: 502 });
+
+  it("never pays from another account than the one that confirmed the copies, once the relay sends nothing", async () => {
+    const wallet = fakeWallet();
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    let relayed = 0;
+    globalThis.fetch = async () => (relayed++, new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 }));
+    const account = wallet.address;
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (relayed > 0 && request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+    await expect(issueTokens({ provider: wallet, review: reviewAttempt(), account, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
+  });
 
   it("issues copies through the relay only: when the relay sends nothing, the wallet is never asked to send it", async () => {
     const wallet = fakeWallet();

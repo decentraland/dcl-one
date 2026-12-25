@@ -3602,3 +3602,122 @@ async fn shutdown_settles_all_selected_targets_independently_of_due_maintenance_
     h.subscriber.stop().await;
     assert_eq!(fence.0.load(Ordering::SeqCst), 256);
 }
+
+struct SeededFence {
+    binding: crate::interfaces::PulseGenerationBinding,
+    seeded: Mutex<Vec<String>>,
+    refused: AtomicBool,
+}
+#[async_trait]
+impl AssignmentFence for SeededFence {
+    async fn lock_selected(
+        &self,
+        _: &PeerClusterSnapshot,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        Err(crate::gatekeeper::admission::cluster::fence::FenceError::Unavailable)
+    }
+    async fn lock_realm(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        Err(crate::gatekeeper::admission::cluster::fence::FenceError::Unavailable)
+    }
+    fn requires_generation(&self) -> bool {
+        true
+    }
+    async fn generation_binding(&self) -> Option<crate::interfaces::PulseGenerationBinding> {
+        Some(self.binding.clone())
+    }
+    async fn complete_generation_view(
+        &self,
+        _: &crate::interfaces::PulseGenerationBinding,
+    ) -> bool {
+        true
+    }
+    async fn recover_selected_target(
+        &self,
+        _: &crate::interfaces::PulseGenerationBinding,
+        target: &crate::protocol::bus::selection_view::SelectionTarget,
+    ) -> bool {
+        self.seeded.lock().push(target.wallet.clone());
+        !self.refused.load(Ordering::SeqCst)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_seeds_each_view_once_and_leaves_announcing_to_reconciliation() {
+    use crate::protocol::bus::selection_view::{SelectionTarget, SelectionView, ViewRequest};
+    let binding = crate::interfaces::PulseGenerationBinding {
+        audience: "fixture".into(),
+        epoch: 1,
+        source_incarnation: uuid::Uuid::new_v4().to_string(),
+    };
+    // Two pages, seeded in three rounds.
+    let targets: Vec<_> = (1..=300)
+        .map(|index| SelectionTarget {
+            wallet: format!("0x{index:040x}"),
+            session: SESSION_A.into(),
+            assignment_version: 1,
+        })
+        .collect();
+    let new_view = || SelectionView::new(binding.clone(), 1, targets.clone()).unwrap();
+    let fence = Arc::new(SeededFence {
+        binding: binding.clone(),
+        seeded: Mutex::default(),
+        refused: AtomicBool::new(true),
+    });
+    let h = harness_with_fence(config(), Some(fence.clone()));
+    let view = Arc::new(Mutex::new(new_view()));
+    let other_requests = Arc::new(AtomicUsize::new(0));
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let (served, others) = (view.clone(), other_requests.clone());
+    let second_pages = downloads.clone();
+    h.bus.respond_to_requests(Arc::new(move |subject, payload| {
+        let Some(request) = ViewRequest::decode(subject, payload) else {
+            others.fetch_add(1, Ordering::SeqCst);
+            return Err(RequestError::TimedOut);
+        };
+        if request.offset > 0 {
+            second_pages.fetch_add(1, Ordering::SeqCst);
+        }
+        served
+            .lock()
+            .page(&request)
+            .and_then(|page| page.encode())
+            .ok_or(RequestError::Invalid)
+    }));
+    let subscriber = h.subscriber.clone();
+    let discovery = tokio::spawn(async move { subscriber.recover_selection_views().await });
+
+    // A view with a target left out is seeded again.
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    assert!(fence.seeded.lock().len() > targets.len());
+    fence.refused.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    fence.seeded.lock().clear();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(fence.seeded.lock().len(), 0, "the same view seeds once");
+    assert_eq!(
+        downloads.load(Ordering::SeqCst),
+        1,
+        "and is downloaded once"
+    );
+
+    *view.lock() = new_view();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(fence.seeded.lock().len(), targets.len());
+    assert_eq!(downloads.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        other_requests.load(Ordering::SeqCst),
+        0,
+        "a healthy player is not checked again by discovery"
+    );
+    discovery.abort();
+}

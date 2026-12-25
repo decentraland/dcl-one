@@ -46,9 +46,11 @@ export type ShopEthereumCompleteSteps =
  * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
  * never sends a token to (`decentraland-contract`), it is an Estate with no parcels (`estate-empty`) or with other ones
  * than were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
- * For a listing taken down: someone bought it before (`bought`).
+ * For a listing taken down: someone bought it before (`bought`), or rented it (`rented`), which also keeps a LAND from being
+ * claimed back.
  * For an offer the account accepts: it was taken, cancelled or ran out (`offer-ended`), or who made it can't pay it now
  * (`bidder-short`).
+ * For any sale: its token was reported as stolen (`reported`).
  */
 export type ShopEthereumRefusal =
   | 'sold'
@@ -63,8 +65,10 @@ export type ShopEthereumRefusal =
   | 'estate-changed'
   | 'record-moved'
   | 'bought'
+  | 'rented'
   | 'offer-ended'
   | 'bidder-short'
+  | 'reported'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -78,6 +82,8 @@ export type ShopEthereumSendState =
       confirmedMax: bigint
       fee: { likely: bigint; max: bigint }
       ethBalance: bigint
+      /** Confirming it takes the place of an earlier send of the item, which the network lost and which can still go through. */
+      replaces?: true
     }
   /**
    * `reverted`: a step reached Ethereum and was turned down; its fee is spent, the MANA isn't. `dropped`: another
@@ -96,10 +102,10 @@ export type ShopEthereumSendState =
 
 /**
  * What is being sent: a purchase, the approval an offer needs, the approval of the open offers alone, the cancellation of
- * an offer, a token to another account, a listing of the account's taken down, the permission a sale needs, or an offer
- * accepted.
+ * an offer, a token to another account, a listing of the account's taken down, the permission a sale needs, an offer
+ * accepted, or a LAND of the account's claimed back after a rental.
  */
-export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist' | 'allow' | 'accept'
+export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back'
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -202,21 +208,35 @@ const TITLE = {
     unconfirmed: 'Not confirmed yet',
     complete: 'Marketplace allowed'
   },
+  'allow-rentals': {
+    sending: 'Allowing the Rentals contract',
+    'fee-moved': 'The network fee went up',
+    failed: "The Rentals contract wasn't allowed",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'Rentals contract allowed'
+  },
   accept: {
     sending: 'Accepting the offer',
     'fee-moved': 'The network fee went up',
     failed: "The offer wasn't accepted",
     unconfirmed: 'Not confirmed yet',
     complete: 'Offer accepted!'
+  },
+  'take-back': {
+    sending: 'Claiming your LAND back',
+    'fee-moved': 'The network fee went up',
+    failed: "Your LAND wasn't claimed back",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'LAND claimed back'
   }
 } as const
 
 /** What is sent, inside a sentence. */
-const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the permission', accept: 'your acceptance' } as const
+const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the permission', 'allow-rentals': 'the permission', accept: 'your acceptance', 'take-back': 'the claim' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace allowed', accept: 'Offer accepted' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Allowing the marketplace', accept: 'Accepting the offer' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Permission turned down', accept: 'Acceptance turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace allowed', 'allow-rentals': 'Rentals contract allowed', accept: 'Offer accepted', 'take-back': 'Claimed back' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Allowing the marketplace', 'allow-rentals': 'Allowing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Permission turned down', 'allow-rentals': 'Permission turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent
@@ -273,8 +293,10 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   'estate-changed': "This Estate's parcels changed since you reviewed it",
   'record-moved': 'Control of the NAME changed after it was handed over',
   bought: 'Someone already bought it',
+  rented: 'Someone rented it',
   'offer-ended': 'This offer is no longer available',
-  'bidder-short': "The buyer can't pay this offer right now"
+  'bidder-short': "The buyer can't pay this offer right now",
+  reported: 'This item was reported as stolen'
 }
 
 const TURNED_DOWN_LEAD = {
@@ -284,7 +306,9 @@ const TURNED_DOWN_LEAD = {
   transfer: "The network turned the transfer down, so it didn't go to that address.",
   unlist: "The network turned the removal down, so your listing wasn't removed.",
   allow: "The network turned the permission down, so the marketplace can't move your items.",
-  accept: "The network turned the sale down, so the item wasn't sold."
+  'allow-rentals': "The network turned the permission down, so your LAND can't be listed for rent yet.",
+  accept: "The network turned the sale down, so the item wasn't sold.",
+  'take-back': "The network turned the claim down, so your LAND is still in the Rentals contract."
 } as const
 
 /**
@@ -377,6 +401,9 @@ function failedLead(
   const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
+
+const REPLACES =
+  "An earlier sale or transfer of this item hasn't shown up on the network. Confirming this fee replaces it, but the earlier one could still go through instead."
 
 /** What an earlier try that the network lost leaves open. */
 const canStillGo = (stillOut: readonly string[]) => `What you sent before to ${stillOut.join(' and to ')} can still go through.`
@@ -472,7 +499,7 @@ function Body({
         <Status>
           {sentSome
             ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.${half && purpose !== 'purchase' ? ` ${OFFERS_LEFT}` : ''}`
-            : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. ${stillOut.length > 0 ? `This try wasn't sent. ${canStillGo(stillOut)}` : 'Nothing was sent and nothing was charged.'}`}
+            : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. ${stillOut.length > 0 ? `This try wasn't sent. ${canStillGo(stillOut)}` : state.replaces ? `This try wasn't sent. ${REPLACES}` : 'Nothing was sent and nothing was charged.'}`}
         </Status>
         {sentSome ? <Steps steps={state.steps} /> : null}
         <dl className={dialog.box}>
@@ -629,22 +656,28 @@ function Body({
 /** Where a purchase on Ethereum stands once it was confirmed. */
 export function ShopEthereumSend({ state, onClose, returnFocusRef, ...body }: ShopEthereumSendProps) {
   const { onMyItems } = body
-  // The purchase complete ends as the others do, its two buttons side by side under the rest.
+  // The purchase complete ends as the others do, its two buttons side by side under the rest, stacked on a phone.
+  const shopping = (
+    <Button key="shopping" size="lg" onClick={onClose}>
+      Continue shopping
+    </Button>
+  )
   const actions =
-    state.kind === 'complete' ? (
-      <>
-        {onMyItems ? (
-          <Button size="lg" variant="secondary" onClick={onMyItems}>
-            My items
-          </Button>
-        ) : null}
-        <Button size="lg" onClick={onClose}>
-          Continue shopping
-        </Button>
-      </>
-    ) : undefined
+    state.kind !== 'complete'
+      ? undefined
+      : onMyItems
+        ? ({
+            actions: [
+              <Button key="items" size="lg" variant="secondary" onClick={onMyItems}>
+                My items
+              </Button>,
+              shopping
+            ],
+            actionsLayout: 'stack-on-phone'
+          } as const)
+        : { actions: shopping }
   return (
-    <Modal layout="titled" title={TITLE[body.purpose ?? 'purchase'][state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} actions={actions}>
+    <Modal layout="titled" title={TITLE[body.purpose ?? 'purchase'][state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} {...actions}>
       <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
         <Body state={state} onClose={onClose} {...body} />
       </div>
