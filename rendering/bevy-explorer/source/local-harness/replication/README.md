@@ -156,9 +156,10 @@ metric read at it are then left empty. A hole of 0.75 s or more is a hold, a lin
 nothing while the player runs on: the lag is fitted outside it and the catch-up after it, and the row
 adds how long the ghost froze (`freeze_s`), how fast it was drawn after the release (`rel_peak`,
 `rel_dv_max`), how long it ran faster than the player (`rel_fast_s`), how late it arrived
-(`rel_late_s`) and how far it ran back or past (`rel_back_cm`, `rel_over_cm`). A hold sets its
-corrections and tier changes off once, so they are also counted per hold (`corr025_per_hold`,
-`tier_per_hold`), which no length of the recording changes.
+(`rel_late_s`) and how far it ran back or past (`rel_back_cm`, `rel_over_cm`). Several holds in one
+run count each, one ending where the next starts; a hold with time undrawn in it gives none of those
+numbers. A hold sets its corrections and tier changes off once, so they are also counted per hold
+(`corr025_per_hold`, `tier_per_hold`), which no length of the recording changes.
 
 Time in which the observer rendered frames without drawing the player, to the end of its recording and from
 5 s after both record, is left out of every metric and reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
@@ -229,7 +230,9 @@ uv run local-harness/replication/replication_metrics.py <headed run>... --min-fp
 uv run local-harness/replication/replication_metrics.py <layer's run>... --reference reference.json
 ```
 
-A run's case is its mark's label up to `#`, or without marks the file name up to `__`. The check prints
+A run's case is its mark's label up to `#`, or without marks the file name up to `__`; the rest of the
+name, but a trailing `_s<seed>`, must be the same in each recording of a case, so a self replica's
+scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. The check prints
 a line per case and metric and exits 1 when a metric disagrees or more of the layer's repeats or holds lack it, and 3
 when a case is not in the reference or has too few runs to decide any metric, when the reference lacks a
 value the layer has, when an input gave no window to measure or stopped early (under 80 % of the reference
