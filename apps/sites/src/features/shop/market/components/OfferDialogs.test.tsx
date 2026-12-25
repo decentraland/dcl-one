@@ -108,10 +108,11 @@ async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<
 }
 
 /** `client`: the page's query cache, kept across dialogs; a new one by default. */
-function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, walletKind: "web3" | "managed" = "web3", client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, walletKind: "web3" | "managed" = "web3", client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), web3Usable = true) {
   const host = (signer: string): ShopWalletHost => ({
     identity: { signer, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
     walletKind,
+    web3Usable,
     provider: () => wallet,
   });
   const page = (signer: string) => (
@@ -434,6 +435,15 @@ describe("AcceptOfferDialog", () => {
     });
   });
 
+  it("should say that nothing was sent when the wallet can't be read, with its marketplace's permission already in place", async () => {
+    const { wallet, locked } = await review();
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (request.method === "eth_accounts" ? Promise.reject(new Error("The wallet didn't answer.")) : answer(request));
+    await accept();
+    expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. We couldn't check this offer, so nothing was sent. Try again in a moment.");
+    expect([posts, wallet.sent.length, locked()]).toEqual([0, 0, false]);
+  });
+
   describe("the permission its marketplace asks for", () => {
     const ASKS = "Your wallet will first ask you to let it transfer all your tokens in this collection until you revoke that permission.";
     const MAY = "If you haven't approved it, you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.";
@@ -569,11 +579,11 @@ describe("AcceptOfferDialog", () => {
 
 describe("CancelOfferDialog", () => {
   const asset = { name: "Neon Jacket", category: "wearable", image: "", rarity: "epic", issuedId: "12" };
-  async function review({ over = {}, managed = false, walletKind = managed ? "managed" : "web3", row, wait = noWait }: { over?: Partial<Trade> | null; managed?: boolean; walletKind?: "web3" | "managed"; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid; wait?: WaitOptions } = {}) {
+  async function review({ over = {}, managed = false, walletKind = managed ? "managed" : "web3", web3Usable, row, wait = noWait }: { over?: Partial<Trade> | null; managed?: boolean; walletKind?: "web3" | "managed"; web3Usable?: boolean; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid; wait?: WaitOptions } = {}) {
     const wallet = fakeWallet();
     const bid = row ? row(wallet) : await signedOffer(wallet, over);
     const onClose = vi.fn();
-    mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={wait} />, walletKind);
+    mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={wait} />, walletKind, undefined, web3Usable);
     // Whether the page holds this offer's Cancel back: a cancellation is on its way, or went out, or may have.
     const locked = () => isOfferCancelLocked(offerKey(bid));
     return { wallet, onClose, locked, key: offerKey(bid) };
@@ -811,10 +821,10 @@ describe("CancelOfferDialog", () => {
 
   it.each<[string, boolean, "web3" | "managed", string]>([
     ["say that the wallet is on another account, and not that its owner said no", false, "web3", ANOTHER_ACCOUNT],
-    ["say it to a browser wallet that cancels only through the relay too", true, "web3", ANOTHER_ACCOUNT],
+    ["say it to a browser wallet whose sign-in this site didn't record too", true, "web3", ANOTHER_ACCOUNT],
     ["ask an email account for no switch of wallet", true, "managed", "This account isn't the one that made the offer."],
   ])("should %s", async (_what, managed, walletKind, why) => {
-    const { wallet, locked } = await review({ managed, walletKind });
+    const { wallet, locked } = await review({ managed, walletKind, web3Usable: walletKind === "managed" || !managed });
     answersAsAnother(wallet);
     await cancel();
     expect((await screen.findByRole("alert")).textContent).toBe(`We couldn't cancel this offer. ${why}`);

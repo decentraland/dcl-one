@@ -146,6 +146,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               await ensureMinter({
                 provider,
                 review,
+                account: account ?? undefined,
                 contractAddress: item.contractAddress,
                 chainId,
                 beforeEnable: () => {
@@ -180,6 +181,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               const trade = await createPrimaryUsdPeggedListing({
                 provider: intentProvider(provider, confirmed, () => review.live()),
                 review,
+                account: account ?? undefined,
                 item: { contractAddress: item.contractAddress, itemId: item.blockchainItemId, chainId },
                 usdCents: value * CENTS_PER_CREDIT,
                 uses: item.remainingSupply,

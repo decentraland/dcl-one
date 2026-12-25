@@ -916,6 +916,28 @@ describe("Place a bid: MANA only", () => {
   });
 });
 
+it("an offer on Ethereum whose wallet moves once an earlier approval was cleared says both, and approves nothing for the other account", async () => {
+  vi.mocked(reportShopFailure).mockClear();
+  const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+  restoreChain = fakeChain({
+    contracts: {
+      [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: (fn) => (fn === "balanceOf" ? 10n ** 20n : fn === "allowance" ? 10n ** 18n : 0n) },
+      [latestOffChainMarketplace(CHAIN.ETHEREUM).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+    },
+  });
+  const answer = wallet.request.bind(wallet);
+  vi.spyOn(wallet, "request").mockImplementation(async (args) => (wallet.sent.length > 0 && args.method === "eth_accounts" ? [BOOK.reseller] : answer(args)));
+  const onEthereum = nftRow({ tokenId: "77", name: "Glow Visor", owner: BOOK.reseller, chainId: CHAIN.ETHEREUM });
+  mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, host: { provider: () => wallet }, routes: [nfts([onEthereum]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }] });
+  fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: SEND }));
+  expect((await screen.findByText(/^Your earlier MANA authorization was cleared/)).textContent).toMatch(/^Your earlier MANA authorization was cleared, and the new one didn't go through\. Nothing else was sent\. .* Your wallet is on another account than the one you're signed in with\. Switch it back, or sign in with it\.$/);
+  expect([wallet.sent.length, wallet.signed.length]).toEqual([1, 0]);
+  await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+  expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "account_changed" });
+});
+
 describe("An offer goes out only as typed, funded and allowed", () => {
   const listed = nftRow({ tokenId: "77", itemId: "7", name: "Glow Visor", owner: BOOK.reseller });
   const TOKEN = `/shop/token/${BOOK.collection}/77`;

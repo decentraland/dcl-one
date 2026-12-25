@@ -1537,6 +1537,60 @@ describe("Discounts, issuance and the listing import", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  describe("when the signer moves to another account and the page isn't told", () => {
+    const ANOTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
+    const collection = { contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted" as const, remainingSupply: 1 }] };
+    let moved = false;
+    beforeEach(() => void (moved = false));
+    const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+    /** The press that writes, with the signer already on the other account. */
+    const confirm = async (name: string) => {
+      const button = await screen.findByRole("button", { name });
+      moved = true;
+      fireEvent.click(button);
+    };
+    const sell = async (button: string) => {
+      fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+      await confirm(button);
+    };
+    const issue = async () => {
+      fireEvent.change(screen.getByPlaceholderText("0x…"), { target: { value: BOOK.reseller } });
+      await confirm("Issue");
+    };
+    const discount = async () => {
+      await press("Review");
+      await confirm("Start");
+    };
+
+    it.each<[string, React.ReactNode, () => Promise<void>, "web3" | "managed", string]>([
+      ["putting an item on sale", <PrimaryListModal item={publishable} onClose={() => {}} />, () => sell("Put on sale"), "web3", ANOTHER_ACCOUNT],
+      ["letting the Shop sell a collection", <PrimaryListModal item={publishable} onClose={() => {}} />, () => sell("Enable & put on sale"), "web3", ANOTHER_ACCOUNT],
+      ["starting a discount", <SellerDiscountModal collection={collection} onClose={() => {}} />, discount, "web3", ANOTHER_ACCOUNT],
+      ["issuing copies", <IssueModal item={publishable} onClose={() => {}} />, issue, "web3", ANOTHER_ACCOUNT],
+      ["issuing copies with an email account", <IssueModal item={publishable} onClose={() => {}} />, issue, "managed", "Your sign-in changed before this was sent, so it wasn't. Try again."],
+    ])("%s asks it for nothing, and says so", async (what, dialog, write, walletKind, says) => {
+      if (what === "letting the Shop sell a collection") {
+        restoreChain?.();
+        restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+      }
+      const wallet = fakeWallet();
+      const provider = { request: (args: { method: string }) => (moved && args.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : wallet.request(args as never)) };
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <StoryShell who={walletKind === "managed" ? "web2" : "web3"} wallet={wallet} host={{ walletKind, provider: () => provider as never }}>
+              {dialog}
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await write();
+      expect(await screen.findByText(says)).toHaveRole("alert");
+      expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
+    });
+  });
+
   it("issuing copies checks addresses and the remaining supply before any prompt", async () => {
     await renderAlone(<IssueModal item={publishable} onClose={() => {}} />);
     const address = screen.getByPlaceholderText("0x…");
@@ -1626,7 +1680,8 @@ describe("an email account's own store, signed in-app: everything there is gasle
       wallet.address,
       async (typed) => {
         signed.push(String((typed as { primaryType?: unknown }).primaryType));
-        return `0x${"1".repeat(130)}`;
+        // Signed by the account itself: the relay is handed nothing that another one signed.
+        return (await wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, JSON.stringify(typed, (_key, value: unknown) => (typeof value === "bigint" ? value.toString() : value))] })) as string;
       },
       managedTypedDataCheck(() => factories),
     );
