@@ -77,16 +77,16 @@ def write_trace(directory, frames, band=lambda t: 0):
         'replies': {'aWallet': WALLET}}), encoding='utf-8')
 
 
-def write_recording(path, frames, band=lambda t: {'farTier': False}, clock=None):
+def write_recording(path, frames, band=lambda t: {'farTier': False}, clock=None, delay=0.2):
     """The same trajectory as one self-replica recording, on the frame start clock 1000 s on. `band(t)` is the
-    ghost's `interval` or, in older recordings, its `farTier`; `clock`, the header's."""
+    ghost's `interval` or, in older recordings, its `farTier`; `clock`, the header's; `delay`, its `d`, s, none when None."""
     lines = [{'type': 'header', 'format': 'dcl-self-replica/2', 'net': {'profile': 'custom'}, 'clock': clock}]
     for (k, t, (ax, az), g), dt in zip(frames, dts(frames)):
         frame = {'type': 'frame', 'i': k, 't': t + 1000.0, 'dt': dt, 'ghost': None,
                  'player': {'pos': [ax, 0.0, az], 'yaw': 0.0, 'grounded': True}}
         if g:
             frame['ghost'] = {'pos': [g['pos'][0], 0.0, g['pos'][1]],
-                              'play': {'d': 0.2, 'extrapolating': g['extrap'], **band(t),
+                              'play': {**({} if delay is None else {'d': delay}), 'extrapolating': g['extrap'], **band(t),
                                        'correction': g['corr']}}
         lines.append(frame)
     write_jsonl(path, lines)
@@ -125,6 +125,19 @@ class ReplicationMetricsTest(unittest.TestCase):
         write_trace(self.dir / 'trace', frames)
         A, B, segments = rm.from_trace(self.dir / 'trace')
         self.assertEqual(A['t'], [t + 1000.0 for _, t, _, _ in frames])
+
+    def test_one_late_frame_alone_in_the_last_two_seconds_tilts_no_clock(self):
+        # the trace's last frame opens a 2 s of its own and is stamped 60 ms late: a line through it put the
+        # observer's frames up to 16 ms early by the end, so the lag measured 184 ms
+        frames = trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0))[:12 * FPS + 1]
+        write_trace(self.dir / 'trace', frames)
+        path = self.dir / 'trace/b.jsonl'
+        rows = [json.loads(x) for x in path.read_text(encoding='utf-8').splitlines()]
+        rows[-1]['w'] += 60.0
+        write_jsonl(path, rows)
+        (_, m), = rm.measure(rm.from_trace(self.dir / 'trace'))
+        self.assertAlmostEqual(m['lag_ms'], 200, delta=1)
+        self.assertLess(m['pos_p95_cm'], 3.1)
 
     def test_an_observer_below_40_fps_keeps_its_steady_motion(self):
         frames = [f for f in trajectory(hitch=(0, 0)) if f[0] % 2 == 0]  # 32 fps: every frame over 25 ms
@@ -411,6 +424,20 @@ class ReplicationMetricsTest(unittest.TestCase):
         # A ran straight on through that second and the 0.2 s a velocity change reaches back after it
         self.assertAlmostEqual(seen[0]['steady_s'] - seen[1]['steady_s'], 1.2, delta=0.05)
 
+    def test_tier_changes_count_over_the_time_drawn(self):
+        # A's band flips every 0.5 s; the observer draws nothing for 3 s, in which it sees no flip
+        def band(t):
+            return {'interval': 0.2 if int(2 * t) % 2 else 0.1}
+
+        whole = trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0))
+        rates = []
+        for name, frames in (('whole', whole), ('gone', [(k, t, a, None if 4.0 < t < 7.0 else b) for k, t, a, b in whole])):
+            write_recording(self.dir / f'{name}.jsonl', frames, band=band)
+            (_, m), = rm.measure(rm.from_recording(self.dir / f'{name}.jsonl'))
+            rates.append(m['tier_pm'])
+        self.assertAlmostEqual(rates[0], 120, delta=6)
+        self.assertAlmostEqual(rates[1], rates[0], delta=0.1 * rates[0])
+
     def test_a_player_drawn_late_or_never_again_is_undrawn_until_the_recording_ends(self):
         def share(name, drawn):
             frames = [(k, t, a, b if drawn(t) else None) for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))]
@@ -691,6 +718,49 @@ class HoldTest(unittest.TestCase):
         self.assertAlmostEqual(m['rel_over_cm'], 20, delta=1)
         self.assertAlmostEqual(m['rel_back_cm'], 50, delta=1)
 
+    def test_each_hold_of_one_run_counts(self):
+        # A runs 4 m/s from 2 to 17 s and the link holds for 2 s from 4.2 and from 10.2 s; B catches up at 8 m/s in
+        # between and never stands there. The second hold's catch-up entered the lag fit when only the first counted
+        def x(t):
+            return 4.0 * min(max(t - 2.0, 0.0), 15.0)
+
+        frames, bx = [], 0.0
+        for k in range(20 * FPS):
+            t = k / FPS
+            hold = next((s for s in (4.2, 10.2) if s <= t < s + 2.0), None)
+            bx = min(x(t - 0.2), x(hold) if hold else bx + 8.0 / FPS)
+            c = 0.3 if any(0.0 <= t - s - 2.0 < 0.2 for s in (4.2, 10.2)) else 0.0
+            frames.append((k, t, (x(t), 0.0), {'pos': (bx, 0.0), 'extrap': hold is not None, 'corr': c}))
+        m = self.measure(frames)
+        self.assertEqual((m['holds'], m['corr025_per_hold']), (2, 1.0))
+        self.assertAlmostEqual(m['lag_ms'], 200, delta=2)
+        self.assertAlmostEqual(m['freeze_s'], 1.7, delta=0.05)
+
+    def test_a_hold_with_time_undrawn_has_no_numbers_of_its_own(self):
+        # a line drawn across the 1.2 s undrawn would read as the observer moving out of its freeze
+        m = self.measure([(k, t, a, None if 4.1 < t < 5.3 else b) for k, t, a, b in held()])
+        self.assertEqual(m['holds'], 1)
+        for f in rm.PAUSE:
+            self.assertTrue(math.isnan(m[f]), (f, m[f]))
+
+    def test_holds_are_found_alike_with_and_without_the_observers_delay(self):
+        # A stops 0.6 s into the hold: drawn 0.2 s late, it runs for 0.8 s of it, a hold; read at no lag, 0.6 s
+        def x(t):
+            return 4.0 * min(max(t - 2.0, 0.0), 1.8)
+
+        frames = []
+        for k in range(12 * FPS):
+            t = k / FPS
+            bx = min(x(t - 0.2), x(3.2)) if t < 5.2 else min(x(t - 0.2), x(3.2) + 12.0 * (t - 5.2))
+            frames.append((k, t, (x(t), 0.0), {'pos': (bx, 0.0), 'extrap': 3.2 <= t < 5.2, 'corr': 0.0}))
+        seen = []
+        for delay in (0.2, None):
+            write_recording(self.dir / 'custom__run.jsonl', frames, delay=delay)
+            (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+            seen.append((m['holds'], m['freeze_s']))
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0][0], 1)
+
     def test_a_short_hole_is_no_hold(self):
         m = self.measure(held(secs=0.7))
         self.assertEqual(m['holds'], 0)
@@ -738,6 +808,11 @@ class ReferenceTest(unittest.TestCase):
         self.assertLess(min(own), max(own))
         self.assertEqual(c['values']['pos_p95_cm_med'], sorted(own)[2])
         self.assertIsNone(c['values']['freeze_s'])
+        # the spread position is held to comes from the runs' own values
+        mean = sum(own) / len(own)
+        sd = math.sqrt(sum((x - mean) ** 2 for x in own) / (len(own) - 1))
+        self.assertAlmostEqual(rm.read_reference(self.ref)['clean']['sd']['pos_p95_cm'], sd)
+        self.assertNotIn('sd', c['values'])
 
     def test_a_layer_like_the_reference_agrees(self):
         code, rows = self.check(self.layer('same'))
@@ -836,9 +911,11 @@ class ReferenceTest(unittest.TestCase):
         # whole but for its format, whose position was read at the grid step beside the lag
         old = json.loads(self.ref.read_text(encoding='utf-8')) | {'format': 'dcl-replication-reference/1'}
         (self.dir / 'old.json').write_text(json.dumps(old), encoding='utf-8')
+        # whole but for its format, whose holds, tier changes and live clock were read before their fixes
+        (self.dir / 'old2.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/2'}), encoding='utf-8')
         for path, ref in (('trace', self.ref), ('nowhere', self.ref), ('cut.jsonl.gz', self.ref),
                           ('corrupt.jsonl.gz', self.ref), (good, 'nowhere.json'), (good, 'text.json'),
-                          (good, 'bare.json'), (good, 'old.json')):
+                          (good, 'bare.json'), (good, 'old.json'), (good, 'old2.json')):
             with self.subTest(path=path, ref=ref):
                 self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.dir / ref)], rm.cli)[0], 2)
 
@@ -991,6 +1068,20 @@ class ReferenceTest(unittest.TestCase):
         cases = json.loads((SCRIPT.parent / 'cases.json').read_text(encoding='utf-8'))['cases']
         long = {c['name'] for c in cases if 'hold' in c and c['hold']['ms'] >= 1000 * rm.HOLD}
         self.assertEqual(long, set(rm.PAUSE_CASES))
+
+    def test_a_matrixs_scenarios_are_no_repeats_of_one_case(self):
+        # six scenarios of one condition, one of them drawn 300 ms later: as repeats of `clean` they passed
+        directory = self.dir / 'matrix'
+        directory.mkdir()
+        for i, scenario in enumerate(('startstop', 'reverse', 'turn90', 'zigzag', 'turn-stop', 'cold-start')):
+            write_recording(directory / f'clean__{scenario}.jsonl', [
+                (k, t, a, b and {**b, 'pos': player(t - (0.5 if i == 1 else 0.2))})
+                for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))])
+        for options in (('--reference', str(self.ref)), ('--write-reference', str(self.dir / 'm.json'), '--sha', 'client=abc')):
+            with self.subTest(option=options[0]):
+                with self.assertRaisesRegex(SystemExit, 'clean: its recordings play 6 different things'):
+                    run_cli([str(directory), *options])
+                self.assertEqual(run_cli([str(directory), *options], rm.cli)[0], 2)
 
     def test_a_constant_lag_shift_is_given_or_fitted(self):
         directory = self.dir / 'shifted'
@@ -1254,8 +1345,6 @@ class AgreeTest(unittest.TestCase):
     TABLE = [
         ('dv_p99_steady', None, 1.0, 1.4), ('dv_p99_steady', None, 6.0, 1.8),
         ('jumps04_pm', None, 20.0, 8.0), ('jumps04_pm', None, 100.0, 20.0),
-        ('pos_p95_cm', None, 8.0, 4.0), ('pos_p95_cm', None, 18.0, 6.3),
-        ('pos_p50_cm', None, 2.0, 0.6), ('pos_p50_cm', None, 10.0, 2.0),
         ('hole300_pm', None, 2.0, 2.5), ('hole300_pm', None, 10.0, 4.5),
         ('hole300_pm', 'n3', 4.0, 4.0), ('hole300_pm', 'n3', 10.0, 7.0),
         ('hole_max_ms_med', None, 100.0, 80.0), ('hole_max_ms_med', None, 400.0, 180.0),
@@ -1388,13 +1477,30 @@ class AgreeTest(unittest.TestCase):
         self.check('disconnect_share', None, 1.0, 1.0, True)
         self.check('disconnect_share', None, 1.0, 0.8, False)
 
+    def test_position_is_held_to_the_spread_of_the_references_own_runs(self):
+        # one rule on every case, as wide as its runs spread: z s sqrt(1/m + 1/n), at least the floor
+        for case in ('clean', 'n3', 'mobile-4g-both', 'pause-2.0'):
+            for metric, floor, z in (('pos_p50_cm', 0.3, 2.5), ('pos_p95_cm', 1.4, 3.0)):
+                for s, m, n in ((2.0, 5, 5), (2.0, 20, 26), (40.0, 5, 8), (0.01, 5, 5)):
+                    with self.subTest(case=case, metric=metric, s=s, m=m, n=n):
+                        tol = max(floor, z * s * math.sqrt(1 / m + 1 / n))
+                        headed = {'n': n, metric: 10.0, 'sd': {metric: s}}
+                        r = rm.agree({'n': m, metric: 10.0 + tol}, headed, case)[metric]
+                        self.assertEqual((r['ok'], round(r['tol'], 9)), (True, round(tol, 9)))
+                        self.assertIs(rm.agree({'n': m, metric: 10.0 - tol * 1.01 - 0.001}, headed, case)[metric]['ok'], False)
+        # a lossy link's 40 cm spread allows what a clean link's 2 cm does not
+        self.assertIs(rm.agree({'n': 20, 'pos_p95_cm': 60.0}, {'n': 8, 'pos_p95_cm': 30.0, 'sd': {'pos_p95_cm': 40.0}},
+                               'n3')['pos_p95_cm']['ok'], True)
+        self.assertIs(rm.agree({'n': 20, 'pos_p95_cm': 16.0}, {'n': 26, 'pos_p95_cm': 12.0, 'sd': {'pos_p95_cm': 2.0}},
+                               'clean')['pos_p95_cm']['ok'], False)
+        r = rm.agree(a_cell(pos_p50_cm=4.0), a_cell(pos_p50_cm=4.0))['pos_p50_cm']
+        self.assertEqual((r['ok'], r['why']), (None, 'no spread in the reference'))
+
     def test_diagnostics_few_runs_and_missing_values_never_decide(self):
-        r = self.check('pos_p95_cm', 'mobile-4g-both', 50.0, 200.0, None)
+        r = self.check('back_max_cm_med', None, 30.0, 300.0, None)
         self.assertEqual(r['why'], 'diagnostic')
         self.assertLess(r['margin'], 0)
-        self.assertEqual(self.check('back_max_cm_med', None, 30.0, 300.0, None)['why'], 'diagnostic')
-        for metric, case in (('pos_p95_cm', 'dl-burst'), ('pos_p95_cm', 'n3'), ('pos_p95_cm', 'j30-up-far'),
-                             ('stop_over_max_cm_med', 'n3'), ('stop_over_max_cm_med', 'mobile-4g-both')):
+        for metric, case in (('stop_over_max_cm_med', 'n3'), ('stop_over_max_cm_med', 'mobile-4g-both')):
             with self.subTest(metric=metric, case=case):
                 self.assertEqual(self.check(metric, case, 10.0, 100.0, None)['why'], 'diagnostic')
         r = self.check('hole_max_ms_med', None, 300.0, 607.0, None, n=rm.MIN_RUNS)

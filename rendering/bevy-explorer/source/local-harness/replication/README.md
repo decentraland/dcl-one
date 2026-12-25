@@ -175,9 +175,10 @@ metric read at it are then left empty. A hole of 0.75 s or more is a hold, a lin
 nothing while the player runs on: the lag is fitted outside it and the catch-up after it, and the row
 adds how long the ghost froze (`freeze_s`), how fast it was drawn after the release (`rel_peak`,
 `rel_dv_max`), how long it ran faster than the player (`rel_fast_s`), how late it arrived
-(`rel_late_s`) and how far it ran back or past (`rel_back_cm`, `rel_over_cm`). A hold sets its
-corrections and tier changes off once, so they are also counted per hold (`corr025_per_hold`,
-`tier_per_hold`), which no length of the recording changes.
+(`rel_late_s`) and how far it ran back or past (`rel_back_cm`, `rel_over_cm`). Several holds in one
+run count each, one ending where the next starts; a hold with time undrawn in it gives none of those
+numbers. A hold sets its corrections and tier changes off once, so they are also counted per hold
+(`corr025_per_hold`, `tier_per_hold`), which no length of the recording changes.
 
 Time in which the observer rendered frames without drawing the player, to the end of its recording and from
 5 s after both record, is left out of every metric and reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
@@ -202,14 +203,19 @@ on those links compare with a wider tolerance.
 `agree(layer, headed, case, shift, layer_name=...)` in the script tests a layer's cell against the headed
 two-client reference of the same case and build. Its thresholds, the `AGREE` table, come from the
 reference's run-to-run spread: each floor is the noise of the quietest case or the metric's quantum,
-and each fraction lies just above the worst noise of the median over the cases.
+and each fraction lies just above the worst noise of the median over the cases. Position is held to the
+spread of the case's own reference runs: s is the standard deviation of their own values, n how many
+have one and m how many of the layer's runs do. A cell of m runs, pooled, falls by chance within
+2.5 s √(1/m + 1/n) of the reference's P50 and 3 s √(1/m + 1/n) of its P95 on every case of three live
+references but one (bootstrapped for m = 5 and 20, at the 95th percentile), where a fraction of the
+value was tighter than a lossy link's spread and looser than a clean one's.
 
 | Metric | Compared | Agrees when the difference is at most |
 |---|---|---|
 | Δv P99 steady | pooled | max(1.4 m/s, 30 %); 45 % on `wifi-spike` and `dl-burst`, where a few loss episodes make it |
 | Jumps per min | pooled | max(8, 20 %); a headless observer's on `n3` and `dl-burst`, max(8, 35 %) |
-| Position P95 | pooled | max(4 cm, 35 %); only reported on `mobile-4g-both`, `j30-up-far`, `dl-burst` and `n3`, where corrections and losses decide it |
-| Position P50 | pooled | max(0.6 cm, 20 %) |
+| Position P95 | pooled | max(1.4 cm, 3 s √(1/m + 1/n)), on every case |
+| Position P50 | pooled | max(0.3 cm, 2.5 s √(1/m + 1/n)), on every case |
 | Lag | median of runs | 17 ms, after the layer's constant shift when one is given; `--lag-shift fit` takes the median of its differences over cases |
 | Holes ≥ 0.3 s per min | pooled | 0 if the reference has none, else max(2.5, 45 %); max(4, 70 %) on `n3` |
 | Longest hole | median of runs | max(80 ms, 45 %), deciding only with ten runs on each side |
@@ -266,7 +272,9 @@ uv run local-harness/replication/replication_metrics.py <headed run>... --min-fp
 uv run local-harness/replication/replication_metrics.py <layer's run>... --reference reference.json
 ```
 
-A run's case is its mark's label up to `#`, or without marks the file name up to `__`. The check prints
+A run's case is its mark's label up to `#`, or without marks the file name up to `__`; the rest of the
+name, but a trailing `_s<seed>`, must be the same in each recording of a case, so a self replica's
+scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. The check prints
 a line per case and metric and exits 1 when a metric disagrees or more of the layer's repeats or holds lack it, and 3
 when a case is not in the reference or has too few runs to decide any metric, when the reference lacks a
 value the layer has, when an input gave no window to measure or stopped early (under 80 % of the reference

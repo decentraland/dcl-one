@@ -18,8 +18,9 @@ either format:
                 `band` is A's measured delta interval, s (a float, negative before it is measured), or in older
                 traces its far tier flag (an integer, 0 or 1, -1 unknown). Each frame is placed at its
                 start on the wall clock: `t` plus the lower envelope of `w - t` (a line through the minima
-                of each 2 s), so the end-of-frame stamp's processing time adds no noise. `meta.json`'s
-                `marks` (`w`, ms) split the run into segments: `k=<label>` to `k=<label>:done` (or `done`).
+                of each 2 s, but a last one under 1 s long, where one late frame would tilt the line), so the
+                end-of-frame stamp's processing time adds no noise. `meta.json`'s `marks` (`w`, ms) split
+                the run into segments: `k=<label>` to `k=<label>:done` (or `done`).
   live pair     a dir (or a dir with `rec/`) holding two `dcl-self-replica/2` recordings, one by each client
                 (`a.jsonl`, the client that moves, and `b.jsonl`, the observer; under other names, the client
                 that moves is the one whose own player travels farther). In each, `player` is the client's
@@ -112,11 +113,14 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  stayed connected, and then still draws A with the delay of the case before. A delay left over
                  within one band, as 40-70 ms more after a jittery link, still counts as the case's own start
 
-A hold is a hole (as `hole_pm`) of 0.75 s or more: the link delivered nothing while A ran on. It runs from the
-hole's start until B, moving again, next stands for 0.2 s (it has caught up); the lag is fitted on the rest. What
-is read at the lag still covers the whole window, so position P95 there is the distance B fell behind. Its own
-metrics run from the hole's start until A and B have both stood for 1 s, or to the window's end; a window's
-largest `rel_back_cm` and `rel_over_cm` count, of the others the median over its holds:
+A hold is a hole (as `hole_pm`) of 0.75 s or more: the link delivered nothing while A ran on. When B records no
+delay, A is read at a first lag here, fitted as `lag_ms` over B's frames that are not drawn past the newest state (0
+when that fit ends on either end of the search). A hold runs from the hole's start until B, moving again, next stands
+for 0.2 s (it has caught up) or the next hold starts; the lag is fitted on the rest. What is read at the lag still
+covers the whole window, so position P95 there is the distance B fell behind. Its own metrics run from the hole's
+start until A and B have both stood for 1 s, the next hold starts or the window ends; a hold with time undrawn in
+that span has none of them. A window's largest `rel_back_cm` and `rel_over_cm` count, of the others the median over
+its holds:
 
   holds          the holds in the window
   corr025_per_hold, tier_per_hold   the corrections of `corr025_pm` and the band changes of `tier_pm`, per hold: a hold
@@ -144,11 +148,13 @@ cells pool. `agree(layer cell, headed cell)` tests a layer against the headed re
 
 The reference file (`REFERENCE_FORMAT`) keeps the headed cells, one per case. An input's case is its segment's
 label up to `#` (the repeats of one case in one input are one run) or, without marks, the recording's file name
-up to `__`; `--alias <label>=<case>` names a label's case. `--min-fps <fps>` leaves out the runs whose observer
-drew fewer frames a second, over its start or after it, and lists them. The runs of a case are measured alike, all in
-two parts or all whole, as the reference's or, writing one, as most of the case's; the others are left out and listed.
+up to `__`, whose rest but a trailing `_s<seed>` must be the same in each recording of the case: a matrix's
+scenarios (`clean__reverse`, `clean__stops`) are no repeats of one case, and exit 2. `--alias <label>=<case>` names a
+label's case. `--min-fps <fps>` leaves out the runs whose observer drew fewer frames a second, over its start or after
+it, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
+writing one, as most of the case's; the others are left out and listed.
 
-  {"format": "dcl-replication-reference/2",
+  {"format": "dcl-replication-reference/3",
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
    "warmup_s": 25.0, "start_window_s": 50.0,                the start's length and the shortest window with one; a
                                                             file with others is refused
@@ -169,7 +175,7 @@ has a value of it (`share_with`; a repeat without one is left out of the pooled 
 not in the reference, no metric of it could be decided (too few runs), the reference's runs lack a value that the
 layer's have or neither has a lag, an input gave no window or stopped early (its
 shortest window under 80 % of the reference runs', 40 % on a pause), or a case of the reference has no input (`--subset`
-allows that); 2 when an input cannot be read; 0 otherwise. The `start_` metrics decide only with enough runs on a new
+allows that); 2 when an input cannot be read or a case's recordings play different things; 0 otherwise. The `start_` metrics decide only with enough runs on a new
 session on each side, and never make the code 3. Where the reference's cell has a start but fewer than five runs on a
 new session, each `start_` line reads `"why": "too little live data"` and `live_runs`, those runs: no pass, no failure
 and no margin, the cell and its window kept as they are. A case without any lag makes no reference. A metric decides only with enough runs on each side
@@ -185,6 +191,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import sys
 import traceback
 
@@ -309,7 +316,8 @@ def frame_clock(rows):
         while j < len(t) and t[j] - t[i] < 2.0:
             j += 1
         k = min(range(i, j), key=lambda m: off[m])
-        pts.append((t[k], off[k]))
+        if not (pts and j == len(t) and t[j - 1] - t[i] < 1.0):  # an almost empty last 2 s: one late frame would tilt it
+            pts.append((t[k], off[k]))
         i = j
     if len(pts) < 2:
         c = min(off)
@@ -657,6 +665,17 @@ def fine_lag(ax, az, bx, bz, moving, k, held):
     return s if mean_d(s) < mean_d(k) else float(k)
 
 
+def whole_lag(ax, az, bx, bz, moving, held):
+    """(k, mean distance) of the whole grid step k (0 <= k < LAG_STEPS) whose shift of A's path has the smallest mean
+    distance to B's drawing over the points where A, shifted, moves and `held` is off; None where no shift has 30."""
+    best = None
+    for k in range(LAG_STEPS):
+        d = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, len(ax)) if moving[i - k] and not held[i]]
+        if len(d) >= 30 and (best is None or sum(d) / len(d) < best[1]):
+            best = (k, sum(d) / len(d))
+    return best
+
+
 def motion_parts(speed, va, n):
     """Per grid point of A, the part of its motion Δv splits by (see the docstring): 'straight', 'after_stop',
     'after_turn', or None where A stands or the window does not reach back far enough to tell."""
@@ -718,13 +737,16 @@ def hole_runs(A, B, i0, i1, lag, gaps):
 def find_holds(A, B, i0, i1, t0, speed, speed_b, lag, gaps):
     """The holds of a window (see the docstring), in grid points: `start` and `end` of the hole; `caught`, where B
     next stands once it has moved again (the lag is fitted up to `start` and from `caught`); `rest`, where A and B
-    have both stood for REST; the window's end for either that does not come."""
+    have both stood for REST; the window's end for either that does not come. The next hold's start ends both."""
     n = len(speed)
     out = []
     for s, e, secs in hole_runs(A, B, i0, i1, lag, gaps):
         start, end = max(0, int((s - t0) / STEP)), min(n, math.ceil((e - t0) / STEP))
-        if secs < HOLD or (out and start < out[-1]['caught']):
+        if secs < HOLD:
             continue
+        if out:  # B, never standing between two holds of one run, catches up from the first until the second
+            out[-1]['caught'] = min(out[-1]['caught'], start)
+            out[-1]['rest'] = min(out[-1]['rest'], start)
         i = end
         while i < n and speed_b[i] < MOVING:
             i += 1
@@ -832,17 +854,21 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
     # the grid points at which B does not draw A, and those whose velocity change reaches back to one
     gaps = undrawn(B)
     gone, blurred = unseen(B, t0, n)
-    holds = find_holds(A, B, i0, i1, t0, speed, speed_b, percentile(delays, 50) / 1000 if delays else 0.0, gaps)
+    if delays:
+        hold_lag = percentile(delays, 50) / 1000
+    elif any(B['ex'][i] == 1 for i in range(i0, i1)):  # no delay recorded: a first lag over B's drawing of new states
+        past = [B['ex'][max(0, bisect.bisect_right(bt, q) - 1)] == 1 for q in g]
+        first = whole_lag(ax, az, bx, bz, moving, [a or b for a, b in zip(gone, past)])
+        hold_lag = first[0] * STEP if first and 0 < first[0] < LAG_STEPS - 1 else 0.0
+    else:
+        hold_lag = 0.0  # B records no drawing past the newest state: no hole, no hold
+    holds = find_holds(A, B, i0, i1, t0, speed, speed_b, hold_lag, gaps)
     held = list(gone)
     for h in holds:
         for i in range(h['start'], h['caught']):
             held[i] = True
 
-    best = None
-    for k in range(LAG_STEPS):
-        d = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, n) if moving[i - k] and not held[i]]
-        if len(d) >= 30 and (best is None or sum(d) / len(d) < best[1]):
-            best = (k, sum(d) / len(d))
+    best = whole_lag(ax, az, bx, bz, moving, held)
     if best is None and not holds and not (is_part and any(m and u for m, u in zip(moving, gone))):
         return None
     k = best[0] if best else LAG_STEPS - 1
@@ -978,11 +1004,15 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
         if any(B['ex'][i] >= 0 for i in range(i0, i1)) else 0.0
     undrawn_s = STEP * sum(gone)
     tiers = [(bt[i], B['far'][i]) for i in range(i0, i1) if B['far'][i] >= 0]
-    b_s = bt[i1 - 1] - bt[i0] - STEP * sum(1 for m in range(n) if gone[m] and bt[i0] < g[m] < bt[i1 - 1]) if i1 - i0 > 60 and any(number(B['corr'][i]) for i in range(i0, i1)) else 0.0
+    def drawn_s(lo, hi):  # the time from lo to hi in which B draws A
+        return hi - lo - STEP * sum(1 for m in range(n) if gone[m] and lo < g[m] < hi)
+
+    b_s = drawn_s(bt[i0], bt[i1 - 1]) if i1 - i0 > 60 and any(number(B['corr'][i]) for i in range(i0, i1)) else 0.0
 
     return {
         'runs': 1, 'secs': t1 - t0, 'window_s': t1 - t0, 'whole_s': t1 - t0, 'undrawn_s': undrawn_s, 'lags': [fine * STEP] if measured else [], 'errs': errs,
-        'holds': [pause(h, ax, az, bx, bz, va, speed, speed_b, vb) for h in holds],
+        'holds': [pause(h, ax, az, bx, bz, va, speed, speed_b, vb) if not any(gone[h['start']:h['rest']])
+                  else dict.fromkeys(PAUSE, math.nan) for h in holds],  # a line drawn across a gap is no motion
         'dvs': dvs, 'jumps': jumps,
         **{f'dvs_{p}': dv_parts[p] for p in PARTS},
         'steady_s': steady_s, 'hitch_s': hitch_s, 'back_n': back_n, 'run_s': run_s, 'back_max': back_max,
@@ -992,7 +1022,7 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
         'corr_n': corr_n if b_s else 0, 'b_s': b_s, 'corr_max': corr_max,
         'far_n': len(tiers), 'far_on': sum(1 for _, f in tiers if f == 1),
         'tier_flips': sum(1 for m in range(1, len(tiers)) if tiers[m][1] != tiers[m - 1][1]),
-        'tier_s': tiers[-1][0] - tiers[0][0] if len(tiers) > 60 else 0.0,
+        'tier_s': drawn_s(tiers[0][0], tiers[-1][0]) if len(tiers) > 60 else 0.0,
         'delays': delays, 'frames': len(dts), 'frame_s': sum(dts),
         'hitch_frames': sum(1 for x in dts if x > long_frame),
         'slow20_frames': sum(1 for x in dts if x > SLOW_FRAME),
@@ -1099,6 +1129,15 @@ def worst(values):
     return max((v for v in values if v == v), default=math.nan)
 
 
+def sd(values):
+    """The sample standard deviation of the values that are numbers; NaN for fewer than two."""
+    v = [x for x in values if x is not None and x == x]
+    if len(v) < 2:
+        return math.nan
+    mean = sum(v) / len(v)
+    return math.sqrt(sum((x - mean) ** 2 for x in v) / (len(v) - 1))
+
+
 def median(values):
     s = sorted(v for v in values if v == v)
     if not s:
@@ -1153,6 +1192,7 @@ def cell(raws, extra=None):
     out['stop_over_share20'] = sum(1 for v in overs if v > OVERSHOOT) / len(overs) if overs else math.nan
     out['b_frames20_runs'] = [r['b_frames20'] for r in runs]
     out['runs_with'] = {f: sum(1 for r in runs if r[f] == r[f]) for f in FIELDS}
+    out['sd'] = {f: sd([r[f] for r in runs]) for f in FIELDS}
     if raws:
         own = [r.get('shares') or shares([r]) for r in raws]
         out['share_with'] = {f: sum(s[f] for s in own) / len(own) for f in FIELDS}
@@ -1202,6 +1242,8 @@ class Rule:
     """How a layer's value of `metric` (a key of `cell`) must stand to the headed reference's:
     tol    |layer - headed| <= max(floor, frac * |headed|)
     zero   the same, except that a headed 0 asks for exactly 0
+    spread |layer - headed| <= max(floor, frac * s * sqrt(1/m + 1/n)): s is the standard deviation of the reference
+           runs' own values (`sd`), n how many of its runs have one and m how many of the layer's
     lag    |layer - headed - the layer's constant shift| <= floor
     exact  layer == headed (a binary outcome or a share of them)
     diag   compared for the record only, never fails
@@ -1242,9 +1284,13 @@ AGREE = (
     # with little jitter their jumps run lower by about that share
     Rule('jumps04_pm', 'tol', 8.0, 0.20, cases={('headless', c): {'frac': 0.35} for c in ('n3', 'dl-burst')},
          more=LOSS_EPISODES),
-    Rule('pos_p95_cm', 'tol', 4.0, 0.35,  # where corrections, resyncs or losses decide it, p50 compares instead
-         cases={c: {'kind': 'diag'} for c in ('mobile-4g-both', 'j30-up-far', 'dl-burst', 'n3')}),
-    Rule('pos_p50_cm', 'tol', 0.6, 0.20),
+    # position, pooled, by how far a cell of m runs falls from one of the reference's n by chance: the 95th percentile of
+    # that distance, bootstrapped for m = 5 and 20 on the 42 cases of three live references, lies within 2.5 s *
+    # sqrt(1/m + 1/n) for P50 on all of them and within 3 of it for P95 on all but platform-lift (3.7). One rule for every
+    # case, as wide as its own runs spread, where a fraction of the value was tighter than a lossy link's spread and
+    # looser than a clean one's. Each floor is that percentile on the best measured quiet case (clean, 26 runs; stairs, 10)
+    Rule('pos_p95_cm', 'spread', 1.4, 3.0),
+    Rule('pos_p50_cm', 'spread', 0.3, 2.5),
     Rule('lag_ms_med', 'lag', 17.0),
     Rule('hole300_pm', 'zero', 2.5, 0.45, cases={'n3': {'floor': 4.0, 'frac': 0.70}}),
     Rule('hole_max_ms_med', 'tol', 80.0, 0.45, runs=10),  # the median of five runs does not hold on lossy links
@@ -1339,6 +1385,13 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
             tol = 0.0
         elif kind == 'zero' and abs(hv) < EPS:
             tol = 0.0
+        elif kind == 'spread':
+            s = (headed.get('sd') or {}).get(field_of(rule.metric))
+            if s is None or s != s:
+                r['why'] = 'no spread in the reference'
+                continue
+            m, n = runs_with(layer, rule.metric), runs_with(headed, rule.metric)
+            tol = max(floor, frac * s * math.sqrt(1 / max(m, 1) + 1 / max(n, 1)))
         else:
             tol = max(floor, frac * abs(hv))
         r['tol'], r['margin'] = tol, tol - abs(diff)
@@ -1396,7 +1449,7 @@ def opens_in_band(B, t0, t1):
 # ----------------------------------------------------------------------------------------- the reference file
 
 # its number goes up when a metric's meaning changes: a file with the old values is refused, not compared
-REFERENCE_FORMAT = 'dcl-replication-reference/2'
+REFERENCE_FORMAT = 'dcl-replication-reference/3'
 NO_WINDOW = 'no window to measure'
 SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
@@ -1424,9 +1477,16 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
         label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
         return (aliases or {}).get(label, label)
 
-    by = {}
+    by, plays = {}, {}
     for name, segment, raw in windows:
         by.setdefault(case_of(name, segment), {}).setdefault(name, []).append(raw)
+        if segment == 'all':  # a matrix's scenarios of one condition are no repeats of one case: only the seed may differ
+            rest = input_name(name).partition('__')[2]
+            plays.setdefault(case_of(name, segment), set()).add(re.sub(r'_s\d+$', '', rest))
+    for case, played in sorted(plays.items()):
+        if len(played) > 1:
+            raise SystemExit(f"{case}: its recordings play {len(played)} different things ({', '.join(sorted(played))}); "
+                             f'the runs of a case differ only in their seed (`<case>__<what>_s<seed>`)')
     runs, dropped = {}, {}
     for name, segment in lost:
         case = case_of(name, segment)
@@ -1463,7 +1523,7 @@ def make_reference(runs, dropped, sha):
         if all(m['lag_ms'] != m['lag_ms'] for m in own):
             raise SystemExit(f'{case}: no run has a lag, so nothing could be compared with it')
         values = cell([raw for _, raw in named])
-        del values['runs_with']  # `runs` tells it
+        del values['runs_with'], values['sd']  # `runs` tells them
         spread = {}
         for f in FIELDS:
             v = [m[f] for m in own if m[f] == m[f]]
@@ -1483,7 +1543,8 @@ def read_reference(path):
         raise SystemExit(f"{path}: its start is {ref.get('warmup_s')} s of a window of {ref.get('start_window_s')} s "
                          f"or more, not {WARMUP} s of {START_WINDOW} s: write it anew")
     return {case: {'n': c['n'], **c['values'],
-                   'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS}}
+                   'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS},
+                   'sd': {f: sd([r.get(f) for r in c['runs']]) for f in FIELDS}}
             for case, c in ref['cases'].items()}
 
 
