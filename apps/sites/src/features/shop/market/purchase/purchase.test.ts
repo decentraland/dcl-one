@@ -324,7 +324,7 @@ describe("bids are MANA only", () => {
     ["add up to more than an approval carries", pages((wallet) => [mine("a", 5, { price: (2n ** 256n - 1n).toString() })(wallet), mine("b", 5)(wallet)])],
   ])("sends nothing when the other open bids %s", async (_, made) => {
     const placed = await place(none, 0n, { later: { made } });
-    expect(placed.error?.message).toMatch(/couldn't check your other offers. Nothing was sent/);
+    expect(placed.error?.message).toMatch(/couldn't check your other offers, so the offer wasn't sent/);
     nothingSent(placed);
   });
 

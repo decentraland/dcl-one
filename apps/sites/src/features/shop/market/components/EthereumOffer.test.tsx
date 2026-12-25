@@ -86,10 +86,10 @@ async function mount(over: Partial<BidSubject> = {}, { strict = false, ...props 
   return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => clock.now} /></MemoryRouter></QueryClientProvider>) };
 }
 const type = async (price = "80") => {
-  fireEvent.change(await screen.findByLabelText("Price"), { target: { value: price } });
+  fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: price } });
   await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
 };
-const sendButton = () => screen.getByRole("button", { name: /^(Offer|Send offer)/ });
+const sendButton = () => screen.getByRole("button", { name: "Send offer" });
 const send = async () => {
   await waitFor(() => expect(sendButton()).toBeEnabled());
   await act(async () => fireEvent.click(sendButton()));
@@ -183,7 +183,7 @@ describe("the wallet an offer is held to", () => {
     await mount();
     await type();
     await waitFor(() => expect(sendButton()).toBeEnabled());
-    const price = screen.getByLabelText<HTMLInputElement>("Price");
+    const price = screen.getByLabelText<HTMLInputElement>("Offer amount");
     price.focus();
     const focused = vi.spyOn(price, "focus");
     await act(async () => {
@@ -248,7 +248,7 @@ describe("the wallet an offer is held to", () => {
     await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
     expect(did.confirmWith).toHaveBeenCalledWith(pressed, REVIEW, expect.any(Function));
     if (again) {
-      expect(await screen.findByRole("button", { name: /^(Offer|Send offer)/ })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Send offer" })).toBeInTheDocument();
       expect(api.sign).not.toHaveBeenCalled();
       expect(api.post).not.toHaveBeenCalled();
     } else await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
@@ -285,7 +285,7 @@ describe("the wallet an offer is held to", () => {
 describe("EthereumOffer", () => {
   it("should last 7 days unless another date is picked, and say what ending it sooner costs", async () => {
     await mount();
-    expect(await screen.findByLabelText("Expiration Date")).toHaveValue(dateInputValue(NOW + 7 * 86_400_000));
+    expect(await screen.findByLabelText("Expiration date")).toHaveValue(dateInputValue(NOW + 7 * 86_400_000));
     expect(screen.getByText(/Offers last 7 days unless you pick another date/)).toHaveTextContent("Cancelling sooner costs a network fee.");
   });
 
@@ -328,7 +328,7 @@ describe("EthereumOffer", () => {
     expect(did.confirmWith).toHaveBeenCalledOnce();
     expect(api.sign).not.toHaveBeenCalled();
     expect(api.post).not.toHaveBeenCalled();
-    expect(await screen.findByLabelText("Price")).toHaveValue("80");
+    expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
   });
 
   it.each([
@@ -352,7 +352,7 @@ describe("EthereumOffer", () => {
     api.mine.mockResolvedValue({ results: [bid()], total: 1 });
     await mount();
     expect(await screen.findByText("You already have an offer on this")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Price")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Offer amount")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel it" }));
     expect(await screen.findByTestId("cancel-offer")).toHaveTextContent("120");
   });
@@ -431,7 +431,7 @@ describe("EthereumOffer", () => {
     did.refresh.mockClear();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
     expect(await screen.findByText("Your open offers changed, so the offer wasn't sent. Check the amounts and send it again.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Price")).toHaveValue("80");
+    expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
     expect(did.confirmFeeWith).not.toHaveBeenCalled();
     expect(did.refresh).toHaveBeenCalled();
   });
@@ -457,7 +457,7 @@ describe("EthereumOffer", () => {
   it("should last through the whole day chosen, which can't be today", async () => {
     await mount();
     await type();
-    const date = screen.getByLabelText("Expiration Date");
+    const date = screen.getByLabelText("Expiration date");
     fireEvent.change(date, { target: { value: dateInputValue(NOW) } });
     expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
@@ -529,7 +529,7 @@ describe("EthereumOffer", () => {
     await send();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
     expect(await screen.findByText("The offer is too low. The offer wasn't sent.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Price")).toBeInTheDocument();
+    expect(screen.getByLabelText("Offer amount")).toBeInTheDocument();
   });
 
   it("should say that the balance doesn't pay for every open offer, and send it anyway", async () => {
@@ -550,7 +550,7 @@ describe("EthereumOffer", () => {
     for (const name of ["Cancel it", /^(Offer|Send offer)/]) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     api.mine.mockResolvedValue({ results: [], total: 0 });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
-    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Offer amount")).toBeInTheDocument();
   });
 
   it("should say what the node refused", async () => {
@@ -625,8 +625,8 @@ describe("EthereumOffer", () => {
       api.nfts.mockResolvedValue({ data: [{ nft: { category: "estate", data: { estate: { size: 0, parcels: [], description: null } } } }] });
       const { unmount } = await mount({ target } as Partial<BidSubject>);
       expect(await screen.findByRole("alert")).toHaveTextContent("This Estate has no parcels");
-      expect(screen.queryByLabelText("Price")).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: /^(Offer|Send offer)/ })).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Offer amount")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Send offer" })).not.toBeInTheDocument();
       unmount();
       api.mine.mockResolvedValue({ results: [bid()], total: 1 });
       await mount({ target } as Partial<BidSubject>);

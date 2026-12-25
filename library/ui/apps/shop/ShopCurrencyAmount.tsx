@@ -12,17 +12,21 @@ import styles from './ShopCurrencyAmount.module.css'
 export function ShopCreditsAmount({
   credits,
   size = 14,
+  unit = 'visible',
   className = ''
 }: {
   credits: number
   size?: number
+  /** `hidden` where the mark alone says it: the unit is then for screen readers. */
+  unit?: 'visible' | 'hidden'
   className?: string
 }) {
   return (
     <span className={`${styles.root} ${className}`.trim()}>
       <ShopCreditMark size={size} />
       <span className={styles.value}>{formatCreditsFull(credits)}</span>
-      <span className={styles.unit}>{creditsUnit(credits)}</span>
+      {unit === 'hidden' ? ' ' : null}
+      <span className={unit === 'visible' ? styles.unit : styles.hiddenUnit}>{creditsUnit(credits)}</span>
     </span>
   )
 }
@@ -31,11 +35,14 @@ export function ShopManaAmount({
   wei,
   chainId,
   size = 14,
+  unit = 'visible',
   className = ''
 }: {
   wei: bigint
   chainId?: number
   size?: number
+  /** `hidden` where the mark, or the words beside it, say it: the unit is then for screen readers. */
+  unit?: 'visible' | 'hidden'
   className?: string
 }) {
   return (
@@ -49,8 +56,8 @@ export function ShopManaAmount({
       network={chainId !== undefined && isPolygon(chainId) ? 'polygon' : 'ethereum'}
       chainId={chainId}
       iconSize={size}
-      unit="visible"
-      unitClassName={styles.unit}
+      unit={unit}
+      unitClassName={unit === 'visible' ? styles.unit : undefined}
     />
   )
 }

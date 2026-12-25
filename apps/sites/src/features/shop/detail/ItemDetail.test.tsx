@@ -956,7 +956,7 @@ describe("the token route (one existing copy)", () => {
     it.each([true, false])("takes an offer from the buy section, the token on sale or not (%s)", async (onSale) => {
       await visit({ onSale });
       fireEvent.click(await screen.findByTestId("cta-make-offer"));
-      await screen.findByLabelText("Price");
+      await screen.findByLabelText("Offer amount");
       expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     });
 
@@ -965,7 +965,7 @@ describe("the token route (one existing copy)", () => {
       fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
       fireEvent.click(await screen.findByTestId("activity-make-offer"));
       // The dialog that says it is loading gives way to the one with the form.
-      await screen.findByLabelText("Price");
+      await screen.findByLabelText("Offer amount");
       const dialog = screen.getByRole("dialog", { name: "Make an offer" });
       expect(within(dialog).getByText(/Offers last 7 days unless you pick another date/)).toBeInTheDocument();
     });
