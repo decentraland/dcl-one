@@ -21,6 +21,12 @@
 //! the host read the way the HTTP client reads it. The old vhost answered at `rpc.<domain>/`; the
 //! router is mounted under `/rpc` and its `GET /` lists the configured
 //! networks the way the old nginx `= /` location did.
+//!
+//! Each process limits a request ([`relay::MAX_REQUEST_BYTES`]), the bytes of
+//! all requests in flight (`relay::MAX_HELD_BYTES`) and of those that wait for
+//! one upstream (`relay::MAX_UPSTREAM_HELD_BYTES`), and its open sockets
+//! ([`routes::MAX_SOCKETS`], [`routes::MAX_SOCKETS_PER_ADDRESS`]). A request's
+//! `params` stay the caller's text on the way to the upstream.
 
 pub mod admin;
 pub mod relay;
@@ -33,6 +39,8 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use serde_json::Value;
 use sqlx::PgPool;
+
+use crate::comms::archipelago::state::IpSlots;
 
 /// The networks the old binary read an upstream for, with the variable
 /// each came from; a network with no variable set is unsupported (never a
@@ -238,6 +246,14 @@ pub struct State {
     pub memo: RpcMemo,
     /// Per-element fallback forwards in flight across every request.
     pub fallback_slots: tokio::sync::Semaphore,
+    /// Request bytes the relay may still take (`State::hold`).
+    held_bytes: tokio::sync::Semaphore,
+    /// The same for the requests that wait for one upstream, by its URL
+    /// (`State::hold_for`): two networks can have the same one.
+    upstream_bytes: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    /// WebSockets the relay may still open.
+    sockets: Arc<tokio::sync::Semaphore>,
+    sockets_per_address: Arc<IpSlots>,
 }
 
 pub type Shared = Arc<State>;
@@ -285,6 +301,10 @@ impl State {
             pool,
             memo: RpcMemo::default(),
             fallback_slots: tokio::sync::Semaphore::new(relay::FALLBACK_SLOTS),
+            held_bytes: tokio::sync::Semaphore::new(relay::MAX_HELD_BYTES),
+            upstream_bytes: Mutex::default(),
+            sockets: Arc::new(tokio::sync::Semaphore::new(routes::MAX_SOCKETS)),
+            sockets_per_address: IpSlots::new(routes::MAX_SOCKETS_PER_ADDRESS),
         })
     }
 

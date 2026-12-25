@@ -2,26 +2,42 @@
 //! `GET /{network}` as the WebSocket upgrade (each text frame one payload,
 //! answered in order on the same socket), `GET /health`, and `GET /`, the
 //! networks index the old nginx vhost answered statically.
+//!
+//! While the relay holds all the request bytes it may, a `POST` is a 503 with
+//! `Retry-After`, and a payload on a socket gets a JSON-RPC error and the
+//! socket stays open. While it holds all it may for one upstream, a request
+//! for that one gets the JSON-RPC error over HTTP too.
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::body::HttpBody;
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::{Shared, relay};
+use crate::shared::client_ip::{client_ip, is_internal};
 
-/// The largest WebSocket message, matching the default HTTP body limit of
-/// the `POST` route.
-const MAX_WS_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+/// The most open sockets. The Explorer opens one for each running scene that
+/// reads the chain.
+pub const MAX_SOCKETS: usize = 2048;
+
+/// The most of them one client address holds: many players can share one.
+pub const MAX_SOCKETS_PER_ADDRESS: u32 = 256;
 
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/", get(index))
         .route("/health", get(|| async { "ok" }))
-        .route("/{network}", post(http_rpc).get(ws_upgrade))
+        .route(
+            "/{network}",
+            post(http_rpc)
+                .get(ws_upgrade)
+                .layer(DefaultBodyLimit::max(relay::MAX_REQUEST_BYTES)),
+        )
 }
 
 /// `{"mainnet": "<public_base>/mainnet", ...}` for every configured network.
@@ -35,23 +51,69 @@ async fn index(State(state): State<Shared>) -> Response {
     Json(Value::Object(networks)).into_response()
 }
 
+/// The refusal of a caller whose request was not read, so its id is not known.
+fn busy(status: StatusCode) -> Response {
+    let body = Json(relay::busy(RawValue::NULL));
+    (status, [(header::RETRY_AFTER, "1")], body).into_response()
+}
+
 async fn http_rpc(
     Path(network): Path<String>,
     State(state): State<Shared>,
-    Json(payload): Json<Value>,
+    request: Request,
 ) -> Response {
-    let resp = relay::handle_payload(&state, &network, payload).await;
-    (StatusCode::OK, Json(resp)).into_response()
+    // A body that does not say its size counts as the largest.
+    let size = request.body().size_hint().upper().unwrap_or(u64::MAX);
+    let Some(_held) = state.hold(size) else {
+        return busy(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    match Json::<Box<RawValue>>::from_request(request, &()).await {
+        Ok(Json(payload)) => {
+            Json(relay::handle_payload(&state, &network, &payload, size).await).into_response()
+        }
+        Err(refusal) => refusal.into_response(),
+    }
 }
 
 async fn ws_upgrade(
     Path(network): Path<String>,
     State(state): State<Shared>,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
-        .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, network))
+    // The server made this header the peer's address or a trusted proxy's word;
+    // an internal one names no client.
+    let client = client_ip(&headers);
+    let counted = client.parse().is_ok_and(|ip| !is_internal(ip));
+    let addresses = &state.sockets_per_address;
+    let Ok(share) = addresses.try_acquire(counted.then_some(client.as_str())) else {
+        dcl_metrics::ws::rejected("rpc_relay", "rate_limited");
+        return busy(StatusCode::TOO_MANY_REQUESTS);
+    };
+    let Ok(open) = state.sockets.clone().try_acquire_owned() else {
+        dcl_metrics::ws::rejected("rpc_relay", "capacity");
+        return busy(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    ws.max_message_size(relay::MAX_REQUEST_BYTES)
+        .max_frame_size(relay::MAX_REQUEST_BYTES)
+        .on_upgrade(move |socket| async move {
+            handle_socket(socket, state, network).await;
+            drop((open, share));
+        })
+}
+
+/// The answer to one message. The message and its share of the relay's bytes
+/// are let go once the answer is ready.
+async fn answer(state: &Shared, network: &str, text: Utf8Bytes) -> Value {
+    let payload = match serde_json::from_str::<&RawValue>(&text) {
+        Ok(payload) => payload,
+        Err(e) => return relay::parse_error(&e),
+    };
+    let size = text.len() as u64;
+    let Some(_held) = state.hold(size) else {
+        return relay::busy(payload);
+    };
+    relay::handle_payload(state, network, payload, size).await
 }
 
 async fn handle_socket(socket: WebSocket, state: Shared, network: String) {
@@ -61,10 +123,7 @@ async fn handle_socket(socket: WebSocket, state: Shared, network: String) {
         let Ok(msg) = incoming else { break };
         match msg {
             Message::Text(t) => {
-                let reply = match serde_json::from_str::<Value>(&t) {
-                    Ok(payload) => relay::handle_payload(&state, &network, payload).await,
-                    Err(e) => relay::parse_error(&e),
-                };
+                let reply = answer(&state, &network, t).await;
                 if socket
                     .send(Message::Text(reply.to_string().into()))
                     .await
@@ -165,6 +224,242 @@ mod tests {
             call(&app, "GET", "/health", None, None).await,
             (StatusCode::OK, Value::String("ok".into()))
         );
+    }
+
+    /// The size of the Shop's read of 1,500 parcels of an Estate
+    /// (`library/shop/land/estate.ts`).
+    const ESTATE_READ_BYTES: usize = 673_100;
+
+    fn post_of(body: String) -> Request<Body> {
+        Request::post("/polygon")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    fn call_of(bytes: usize) -> String {
+        let text = |data: &str| {
+            json!({"id": 1, "method": "eth_call", "params": [{"to": "0x1", "data": data}, "latest"]})
+                .to_string()
+        };
+        let data = "0".repeat(bytes - text("").len());
+        text(&data)
+    }
+
+    #[tokio::test]
+    async fn an_estate_read_is_relayed_and_a_body_over_the_limit_is_refused() {
+        let (url, upstream) = mock_upstream(true).await;
+        let app = crate::ops::rpc::router(test_state(&[("polygon", &url)]));
+        for (bytes, status) in [
+            (ESTATE_READ_BYTES, StatusCode::OK),
+            (relay::MAX_REQUEST_BYTES, StatusCode::OK),
+            (relay::MAX_REQUEST_BYTES + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let body = call_of(bytes);
+            assert_eq!(body.len(), bytes);
+            let response = app.clone().oneshot(post_of(body.clone())).await.unwrap();
+            assert_eq!(response.status(), status, "{bytes}");
+            if status == StatusCode::OK {
+                let sent = upstream.payloads.lock().unwrap().pop().unwrap();
+                assert!(sent == serde_json::from_str::<Value>(&body).unwrap());
+            }
+        }
+        assert_eq!(upstream.posts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_busy_relay_asks_to_retry_and_a_socket_stays_open() {
+        let (url, upstream) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &url)]);
+        let app = crate::ops::rpc::router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app.clone()).into_future());
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/polygon"))
+            .await
+            .unwrap();
+        let mut ask = async |payload: Value| {
+            let text = tokio_tungstenite::tungstenite::Message::text(payload.to_string());
+            ws.send(text).await.unwrap();
+            let reply = ws.next().await.unwrap().unwrap();
+            serde_json::from_str::<Value>(reply.to_text().unwrap()).unwrap()
+        };
+        let request = json!({"id": 1, "method": "eth_gasPrice"});
+
+        let free = u32::try_from(relay::MAX_HELD_BYTES).unwrap();
+        let held = state.held_bytes.try_acquire_many(free).unwrap();
+        let response = app
+            .clone()
+            .oneshot(post_of(request.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            (&body["id"], &body["error"]["code"]),
+            (&json!(null), &json!(-32005))
+        );
+        let reply = ask(json!([request, {"id": "b", "method": "eth_gasPrice"}])).await;
+        for (i, id) in [json!(1), json!("b")].iter().enumerate() {
+            assert_eq!(
+                (&reply[i]["id"], &reply[i]["error"]["code"]),
+                (id, &json!(-32005))
+            );
+        }
+        assert_eq!(ask(request.clone()).await["error"]["code"], json!(-32005));
+        assert_eq!(upstream.posts.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        drop(held);
+        assert_eq!(ask(request.clone()).await["id"], json!(1));
+        let response = app.oneshot(post_of(request.to_string())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(upstream.posts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(state.held_bytes.available_permits(), relay::MAX_HELD_BYTES);
+    }
+
+    /// The space around a request counts for its upstream as it does for the
+    /// relay, so a slow upstream leaves the others their room.
+    #[tokio::test]
+    async fn padding_counts_for_the_upstream_too() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", silent.local_addr().unwrap());
+        let (free, _upstream) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &url), ("mainnet", &free)]);
+        let app = crate::ops::rpc::router(state.clone());
+        let request = json!({"id": 1, "method": "eth_gasPrice"}).to_string();
+        let padded = request.clone() + &" ".repeat(relay::MAX_REQUEST_BYTES - request.len());
+        let share = relay::MAX_UPSTREAM_HELD_BYTES / relay::MAX_REQUEST_BYTES;
+        let mut waiting = tokio::task::JoinSet::new();
+        for i in 0..share {
+            if i % 2 == 0 {
+                let asked = app.clone().oneshot(post_of(padded.clone()));
+                waiting.spawn(async move { drop(asked.await) });
+            } else {
+                let (state, padded) = (state.clone(), Utf8Bytes::from(padded.as_str()));
+                waiting.spawn(async move { drop(answer(&state, "polygon", padded).await) });
+            }
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while state.hold_for(&url, 1).is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the upstream's share is taken");
+        let refused = answer(&state, "polygon", request.as_str().into()).await;
+        assert_eq!(refused["error"]["code"], json!(-32005));
+        let answered = answer(&state, "mainnet", request.as_str().into()).await;
+        assert_eq!(answered.get("error"), None, "{answered}");
+    }
+
+    /// A request counts while its upstream has not answered, and no longer once
+    /// it failed or its caller went away.
+    #[tokio::test]
+    async fn a_request_holds_its_bytes_until_it_ends() {
+        // Connections are accepted and never answered.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", silent.local_addr().unwrap());
+        let state = test_state(&[("polygon", &url), ("mainnet", "http://127.0.0.1:1/")]);
+        let app = crate::ops::rpc::router(state.clone());
+        let held = || relay::MAX_HELD_BYTES - state.held_bytes.available_permits();
+        for (bytes, counted) in [(200, 16 * 1024), (ESTATE_READ_BYTES, ESTATE_READ_BYTES)] {
+            let waiting = tokio::spawn(app.clone().oneshot(post_of(call_of(bytes))));
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while held() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(held(), counted);
+            waiting.abort();
+            assert!(waiting.await.unwrap_err().is_cancelled());
+            assert_eq!(held(), 0);
+        }
+        let request = json!({"id": 1, "method": "eth_gasPrice"});
+        let (status, out) = call(&app, "POST", "/mainnet", None, Some(request)).await;
+        assert_eq!(
+            (status, &out["error"]["code"]),
+            (StatusCode::OK, &json!(-32603))
+        );
+        assert_eq!(held(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_socket_over_the_limit_is_refused_until_another_closes() {
+        let (url, _upstream) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &url)]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, crate::ops::rpc::router(state.clone())).into_future());
+        let others = u32::try_from(MAX_SOCKETS - 1).unwrap();
+        let _others = state.sockets.try_acquire_many(others).unwrap();
+        let connect = || tokio_tungstenite::connect_async(format!("ws://{addr}/polygon"));
+        let (mut ws, _) = connect().await.unwrap();
+        let refused = connect().await.unwrap_err();
+        assert!(
+            matches!(&refused, tokio_tungstenite::tungstenite::Error::Http(response)
+                if response.status() == StatusCode::SERVICE_UNAVAILABLE
+                    && response.headers()[header::RETRY_AFTER] == "1"),
+            "{refused}"
+        );
+        ws.close(None).await.unwrap();
+        let freed =
+            tokio::time::timeout(std::time::Duration::from_secs(5), state.sockets.acquire());
+        drop(freed.await.unwrap());
+        assert!(connect().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_address_has_its_share_of_the_sockets() {
+        use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+
+        let (url, _upstream) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &url)]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, crate::ops::rpc::router(state.clone())).into_future());
+        let connect = async |address: &'static str| {
+            let mut request = format!("ws://{addr}/polygon")
+                .into_client_request()
+                .unwrap();
+            let address = axum::http::HeaderValue::from_static(address);
+            request.headers_mut().insert("x-real-ip", address);
+            match tokio_tungstenite::connect_async(request).await {
+                Ok((ws, _)) => Ok(ws),
+                Err(Error::Http(response)) => Err(response.status()),
+                Err(error) => panic!("{error}"),
+            }
+        };
+        let take = |address| {
+            let shares = &state.sockets_per_address;
+            shares.try_acquire(Some(address)).unwrap().unwrap()
+        };
+        let _others: Vec<_> = (1..MAX_SOCKETS_PER_ADDRESS)
+            .flat_map(|_| [take("203.0.113.7"), take("10.0.0.7")])
+            .collect();
+        let last = connect("203.0.113.7").await.unwrap();
+        assert_eq!(
+            connect("203.0.113.7").await.unwrap_err(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // An internal address names no client, so its sockets are not counted.
+        let mut open = Vec::new();
+        for address in ["203.0.113.8", "10.0.0.7", "10.0.0.7"] {
+            open.push(connect(address).await.unwrap());
+        }
+        drop(last);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while connect("203.0.113.7").await.is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -362,7 +657,20 @@ mod tests {
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/polygon"))
             .await
             .unwrap();
-        let oversized = " ".repeat(MAX_WS_MESSAGE_BYTES + 1);
+        let largest = call_of(relay::MAX_REQUEST_BYTES);
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            largest.into(),
+        ))
+        .await
+        .unwrap();
+        let reply = ws.next().await.unwrap().unwrap();
+        let reply: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(
+            (&reply["id"], reply.get("error")),
+            (&json!(1), None),
+            "{reply}"
+        );
+        let oversized = " ".repeat(relay::MAX_REQUEST_BYTES + 1);
         // The server may drop the socket while the frame is still being written.
         let _ = ws
             .send(tokio_tungstenite::tungstenite::Message::Text(
@@ -375,6 +683,6 @@ mod tests {
                 "an oversized message must not be answered"
             );
         }
-        assert_eq!(upstream.posts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(upstream.posts.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
