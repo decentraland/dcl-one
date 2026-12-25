@@ -927,7 +927,7 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
 
   it.each([
     ['its listing changed', { changed: true }, 'This listing changed'],
-    ['it was reported as stolen', { changed: true, reported: true }, 'This item was reported as stolen']
+    ['it was reported as stolen', { reported: true }, 'This item was reported as stolen']
   ])('should not confirm a new fee once %s', (_, over, title) => {
     const onConfirmFee = vi.fn()
     render(

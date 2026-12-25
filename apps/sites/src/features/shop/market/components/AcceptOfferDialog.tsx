@@ -363,10 +363,10 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       if (error instanceof OfferMismatchError || error instanceof OfferChangedError || error instanceof OfferClosedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       if (error instanceof TokenMovedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // An email account's operation that ended before a step was handed over: the in-app wallet or the page refused it. A step
-      // that went out, or may have, still says so.
+      // that went out, or may have, still says so. One a report ended says that.
       const stopped = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const end = resale !== null && stopped ? resaleEnded(resale) : null;
-      const why = end === "off" ? new EmailTradingOffError() : end === "date" ? new OfferClosedError(permissionGiven) : end === "review" ? new ReviewEndedError() : error;
+      const why = end === "off" ? new EmailTradingOffError() : end === "date" ? new OfferClosedError(permissionGiven) : end === "review" ? (reportedNow.current ? new ReportedTokenError() : new ReviewEndedError()) : error;
       const ended = managed ? emailAcceptFailure(why, step, token, permissionGiven) : acceptFailure(error, step, bid, token, permissionGiven);
       // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();

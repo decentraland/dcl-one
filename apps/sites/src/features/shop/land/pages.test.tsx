@@ -38,6 +38,7 @@ import { rentalsAbi } from "./rentals";
 import { fakeWallet, rentableReads, stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
 import { REPORTED_LINE } from "../detail/reportedToken";
+import * as reportedReads from "../market/lib/reported";
 import { resetSentRentalsForTests } from "./sentRentals";
 import { MapNotReadyError } from "./tiles";
 import { reportShopFailure } from "../market/lib/failureReport";
@@ -763,6 +764,8 @@ describe("/shop/lands", () => {
   });
 });
 
+// Spied on by the test of a report the page has not read yet.
+vi.mock("../market/lib/reported", { spy: true });
 const report = vi.hoisted(() => ({ reported: false, listeners: new Set<() => void>() }));
 vi.mock("../detail/reportedToken", async (original) => {
   const { useSyncExternalStore } = await import("react");
@@ -986,6 +989,19 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(within(dialog).getByRole("alert")).toHaveTextContent(REPORTED_LINE);
     expect(authorize).toBeDisabled();
     await act(async () => fireEvent.click(authorize));
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
+  it("asks for no permission to rent out a LAND reported since its page read it", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }] });
+    renderManage("web3", parcelResult(), {}, wallet);
+    fireEvent.click(await enabledButton("List for rent"));
+    const dialog = await screen.findByRole("dialog", { name: /^List for rent/ });
+    const authorize = await within(dialog).findByRole("button", { name: "Allow" });
+    const read = vi.spyOn(reportedReads, "refuseReported").mockRejectedValue(new reportedReads.ReportedTokenError());
+    onTestFinished(() => read.mockRestore());
+    await act(async () => fireEvent.click(authorize));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("This item was reported as stolen, so this can't be completed.");
     expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
   });
 

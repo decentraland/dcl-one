@@ -1246,6 +1246,23 @@ describe("a token reported as stolen", () => {
       setShopClient(null);
     }
   });
+
+  it("is never paid for: a purchase through a trade stops before its MANA approval", async () => {
+    const seller = fakeWallet({ key: `0x${"7".repeat(64)}` });
+    const wallet = fakeWallet();
+    restore = fakeChain({ contracts: { [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n }, [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n } } });
+    const shown = { contractAddress: BOOK.collection, tokenId: "42" };
+    const creation = await createManaListing({ review: reviewAttempt(), provider: seller, nft: { ...shown, chainId: CHAIN.POLYGON }, priceWei: manaFromWhole(1), expiresAtMs: Date.now() + 1000 });
+    const { setShopClient } = await import("@play/shop/api");
+    const { fakeShop } = await import("../testing");
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: true } } }) }]).client);
+    try {
+      await expect(buyTradeWithMana({ review: reviewAttempt(), provider: wallet, trade: { ...creation, id: "t", contract: MARKET }, token: shown, wait: noWait })).rejects.toBeInstanceOf(ReportedTokenError);
+      expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([0, 0, 0]);
+    } finally {
+      setShopClient(null);
+    }
+  });
 });
 
 describe("a legacy on-chain order", () => {

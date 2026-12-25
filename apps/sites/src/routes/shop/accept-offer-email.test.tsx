@@ -38,7 +38,7 @@ const originalFetch = globalThis.fetch;
 let restoreChain: () => void;
 let relayed: Hex[];
 /** What the relay answers a call; `accept` and `setApprovalForAll` by name. */
-let answer: (fn: string) => Response;
+let answer: (fn: string) => Response | Promise<Response>;
 let approved: boolean;
 /** What the bidder holds and lets the marketplace take, in MANA wei; `down`: the reads fail. */
 let funds: { balance: bigint; allowance: bigint; down?: boolean };
@@ -435,6 +435,21 @@ describe("when an email account accepts an offer on its wearable", () => {
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(why);
       expect(alert).toHaveTextContent(STAYS);
+      expect([relayedCalls(), signatures(page.wallet)]).toEqual([["setApprovalForAll"], 1]);
+    });
+
+    it("should stop after the permission when its page reads the token as reported, and say so", async () => {
+      approved = false;
+      let known = false;
+      const page = await open({ reported: () => known });
+      answer = async () => {
+        known = true;
+        act(() => invalidateShopQueries());
+        await screen.findByTestId("token-reported");
+        return sent();
+      };
+      press(await review());
+      expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
       expect([relayedCalls(), signatures(page.wallet)]).toEqual([["setApprovalForAll"], 1]);
     });
 
