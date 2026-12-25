@@ -1925,8 +1925,8 @@ Invariants:
   process writes them (see "File publication ledger workload").
 - **Outcomes.** A claimed archive already published (a bake of a tile above
   made it) is not baked: the row rests with no rest and its `failures`
-  unchanged. If the renderer cannot load the realm at startup (`impost`
-  exit 41), the worker releases the row for another try in 60 seconds without
+  unchanged. If the renderer cannot load the realm or its scene pointers
+  (`impost` exit 41), the worker releases the row for another try in 60 seconds without
   counting a failure, just as when the realm readiness check fails.
   A renderer that finds the realm's scenes give the tile another
   key than the one asked, or that writes another version (`impost` exit 40),

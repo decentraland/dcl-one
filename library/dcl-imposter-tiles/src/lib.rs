@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 /// The baker's requested key or version no longer matches. Keep these codes
 /// clear of low exit statuses used by the renderer's display wrapper.
 pub const STALE_KEY_EXIT: u8 = 40;
-/// The baker could not load its realm at startup.
+/// The baker could not load its realm or its scene pointers.
 pub const REALM_UNAVAILABLE_EXIT: u8 = 41;
 
 /// The key of a scene's own (level 0) imposters: the digest of its entity id. Never 0, which means

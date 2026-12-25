@@ -180,6 +180,7 @@ async fn a_content_server_that_lists_its_scenes_is_asked_once() {
 #[tokio::test]
 async fn an_unavailable_scene_index_falls_back_to_pointers() {
     let (address, realm) = serve(Realm {
+        config: json!({ "map": { "sizes": [{ "left": -4, "right": 1, "top": 5, "bottom": -4 }] } }),
         scenes: scenes(),
         list_unavailable: true,
         ..Default::default()

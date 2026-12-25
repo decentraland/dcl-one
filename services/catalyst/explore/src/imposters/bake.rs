@@ -66,8 +66,9 @@
 //! archive that was not there. A bake starts only once the realm
 //! answers `/about` with 200 (a bootstrapping node answers 503, and the
 //! renderer then never loads a scene); until then the tile is dropped
-//! without counting against it, and the next miss asks again. The same
-//! applies if the renderer itself cannot load the realm at boot.
+//! without counting against it, and the next miss asks again. A renderer
+//! that cannot load the realm or its pointers rests the key for 60 seconds
+//! without counting a tile failure.
 //! The renderer's output is drained into bounded memory tails; a failed bake
 //! carries those tails.
 
@@ -887,6 +888,7 @@ impl BakeQueue {
                     }
                     Err(e) if e.is::<RealmUnavailable>() => {
                         tracing::info!(tile = %tile.label(), "bake deferred, renderer could not load realm");
+                        self.rest_archive(archive, super::bake_rows::REALM_RETRY);
                     }
                     Err(e) if e.is::<StaleKey>() => {
                         tracing::info!(archive = %archive.rel(), "bake skipped, the realm's scenes give the tile another key");
@@ -1951,6 +1953,55 @@ mod tests {
         );
         cancel.cancel();
         worker.await.unwrap();
+    }
+
+    /// A failed content read after the readiness check returns the claim to
+    /// the queue without charging a failure or immediately starting a new bake.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_row_worker_defers_an_unavailable_realm() {
+        let dir = tempdir("bake-worker-unavailable");
+        let realm = ready_realm().await;
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let cfg = test_cfg(&write_script(
+            &dir.0,
+            "outage.sh",
+            &format!("exit {REALM_UNAVAILABLE_EXIT}"),
+        ));
+        let target = BakeTarget::shared(dir.0.join("bakes"), published);
+        let policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
+        let retry = policy.realm_retry;
+        let rows = MemoryBakeRows::shared();
+        let archive = asked(TileKey::new(0, 2, 4).unwrap());
+        assert!(
+            rows.enqueue(&realm, archive, false, 1)
+                .await
+                .unwrap()
+                .queued()
+        );
+        let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.worker(cancel.clone()));
+        assert!(
+            crate::shared::test_wait::until(async || {
+                rows.row(&archive) == Some((0, 1))
+                    && rows.snapshot(2).await.unwrap().queued == [archive.tile]
+            })
+            .await
+        );
+        cancel.cancel();
+        worker.await.unwrap();
+
+        assert!(rows.claim(retry).await.unwrap().is_none());
+        rows.advance(retry);
+        assert_eq!(rows.claim(retry).await.unwrap().unwrap().archive, archive);
     }
 
     /// A stale key rests without a failure. A new key for the same tile can queue at once.
@@ -3037,15 +3088,18 @@ exit 1"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_stale_file_bake_rests_only_its_key_for_the_realm_delay() {
+    async fn a_stale_or_unavailable_file_bake_rests_only_its_key_for_the_realm_delay() {
+        for code in [STALE_KEY_EXIT, REALM_UNAVAILABLE_EXIT] {
+            check_file_worker_delay(code).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn check_file_worker_delay(code: u8) {
         let dir = tempdir("bake-file-stale");
         let realm = ready_realm().await;
         let quarantine = Arc::new(Quarantine::load(dir.0.join("quarantine.json"), 1, 86400));
-        let cfg = test_cfg(&write_script(
-            &dir.0,
-            "stale.sh",
-            &format!("exit {STALE_KEY_EXIT}"),
-        ));
+        let cfg = test_cfg(&write_script(&dir.0, "defer.sh", &format!("exit {code}")));
         let queue = BakeQueue::new(cfg, BakeTarget::legacy(store(&dir)), quarantine.clone());
         let tile = asked(TileKey::new(0, 2, 4).unwrap());
         assert!(queue.enqueue(tile, &realm));
