@@ -536,6 +536,10 @@ impl VolumePanning<'_, '_> {
         for (transform, origin) in listeners {
             let sound_path = translation - origin;
             let distance = sound_path.length();
+            // nested transforms can put a sound infinitely far away, where it has no direction
+            if !distance.is_finite() {
+                continue;
+            }
             let volume = rolloff.gain(distance);
             // inside half a metre a sound has no side to speak of: its direction is a few
             // centimetres of movement, so it fades to the centre rather than flipping ears
@@ -1140,6 +1144,36 @@ mod tests {
                 "{:?}, global {}: volume {volume}, panning {panning}, expected {expected}",
                 emitter.rolloff,
                 emitter.global
+            );
+        }
+    }
+
+    /// Each transform of a scene is finite, but the place that nested ones add up to need not be:
+    /// a sound there is out of reach, not a gain that is no number.
+    #[test]
+    fn a_sound_infinitely_far_away_is_silent() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let camera = world
+            .spawn((GlobalTransform::IDENTITY, AudioReceiver::default()))
+            .id();
+        world.insert_resource(PrimaryCameraRes(camera));
+        let mut state = SystemState::<VolumePanning>::new(&mut world);
+        let pan = state.get(&world);
+        let parent = GlobalTransform::from_scale(Vec3::splat(1e30));
+        let at = parent.mul_transform(Transform::from_xyz(1e30, 0.0, 0.0));
+        assert_eq!(at.translation().x, f32::INFINITY);
+
+        let linear = Rolloff::Linear {
+            min_distance: 0.0,
+            max_distance: 60.0,
+        };
+        for rolloff in [Rolloff::Quadratic, Rolloff::InverseDistance, linear] {
+            assert_eq!(
+                pan.volume_and_panning(Some(rolloff), Some(&at), None),
+                (0.0, 0.5),
+                "{rolloff:?}"
             );
         }
     }

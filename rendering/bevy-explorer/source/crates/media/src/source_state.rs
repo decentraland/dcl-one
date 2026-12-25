@@ -279,7 +279,16 @@ pub fn init(
             MediaSourcePhase::Opening {
                 resume_position_seconds: None,
             },
-            MediaSourceCmd::AttachSource { media_id },
+            MediaSourceCmd::batch(vec![
+                match sound_route {
+                    SoundRoute::Pannable => MediaSourceCmd::LoadWithCors {
+                        media_id,
+                        with_cors: true,
+                    },
+                    _ => MediaSourceCmd::None,
+                },
+                MediaSourceCmd::AttachSource { media_id },
+            ]),
         ),
         MediaReopenPolicy::Never => (
             MediaSourcePhase::Open {
@@ -355,9 +364,11 @@ pub fn update(state: &mut MediaSourceState, msg: MediaSourceMsg) -> MediaSourceC
         MediaSourceMsg::SceneLoopingChanged { looping } => {
             MediaSourceCmd::SetLooping { media_id, looping }
         }
-        MediaSourceMsg::SceneVolumeChanged { volume } => {
+        // the element throws on any other
+        MediaSourceMsg::SceneVolumeChanged { volume } if volume.is_finite() => {
             MediaSourceCmd::SetVolume { media_id, volume }
         }
+        MediaSourceMsg::SceneVolumeChanged { .. } => MediaSourceCmd::None,
         MediaSourceMsg::ScenePanningChanged { panning } => {
             state.panning = Some(panning);
             match (state.sound_route, state.phase) {
@@ -1293,6 +1304,19 @@ mod tests {
         );
     }
 
+    /// The page's element throws on a volume that is not finite, which would end the task that
+    /// serves every scene's media.
+    #[test]
+    fn a_volume_that_is_not_finite_never_reaches_the_element() {
+        let mut state = playing();
+        for volume in [f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                update(&mut state, MediaSourceMsg::SceneVolumeChanged { volume }),
+                MediaSourceCmd::None
+            );
+        }
+    }
+
     fn pan(panning: f32) -> MediaSourceMsg {
         MediaSourceMsg::ScenePanningChanged { panning }
     }
@@ -1385,7 +1409,8 @@ mod tests {
     /// A video loads with CORS from the start: panning it takes no reload.
     #[test]
     fn a_source_loaded_with_cors_is_panned_as_it_plays() {
-        let (mut state, _) = init(ID, MediaReopenPolicy::Reopen, SoundRoute::Pannable);
+        let (mut state, cmd) = init(ID, MediaReopenPolicy::Reopen, SoundRoute::Pannable);
+        assert_eq!(cmd, MediaSourceCmd::Multi(vec![load(true), attach()]));
         update(&mut state, MediaSourceMsg::ScenePlayRequested);
         assert_eq!(update(&mut state, pan(0.2)), MediaSourceCmd::None);
         assert_eq!(

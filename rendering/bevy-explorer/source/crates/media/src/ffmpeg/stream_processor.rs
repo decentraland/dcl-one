@@ -193,13 +193,18 @@ pub fn process_streams(
                 trace!("Volume command.");
                 audio.set_volume(volume);
                 // the output's level does not wait for the next frame: a positioned player's can
-                // change faster than frames are due
-                continue;
+                // change faster than frames are due. A stopped one sends none, and reports its
+                // state below
+                if start_instant.is_some() {
+                    continue;
+                }
             }
             Ok(AVCommand::Panning(panning)) => {
                 trace!("Panning command.");
                 audio.set_panning(panning);
-                continue;
+                if start_instant.is_some() {
+                    continue;
+                }
             }
             Ok(AVCommand::Dispose) => {
                 trace!("Dispose stream.");
@@ -338,6 +343,54 @@ mod tests {
         fn clear(&mut self) {}
     }
 
+    /// An input that always has a packet to read.
+    struct Endless;
+
+    impl PacketIter for Endless {
+        fn is_eof(&self) -> bool {
+            false
+        }
+        fn try_next(&mut self) -> Option<(usize, Packet)> {
+            Some((0, Packet::empty()))
+        }
+        fn blocking_next(&mut self) -> Option<(usize, Packet)> {
+            self.try_next()
+        }
+        fn reset(&mut self) {}
+        fn seek_to(&mut self, _: f64) {}
+    }
+
+    /// A stream that a seek empties and its next packet fills again.
+    #[derive(Default)]
+    struct Refilled {
+        filled: bool,
+    }
+
+    impl FfmpegContext for Refilled {
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn stream_index(&self) -> Option<usize> {
+            Some(0)
+        }
+        fn buffered_time(&self) -> f64 {
+            if self.filled { BUFFER_TIME } else { 0.0 }
+        }
+        fn receive_packet(&mut self, _: Packet) -> Result<(), anyhow::Error> {
+            self.filled = true;
+            Ok(())
+        }
+        fn send_frame(&mut self) {}
+        fn set_start_frame(&mut self) {}
+        fn reset_start_frame(&mut self) {}
+        fn seconds_till_next_frame(&self) -> f64 {
+            0.0
+        }
+        fn clear(&mut self) {
+            self.filled = false;
+        }
+    }
+
     /// A long sound at full level on both channels.
     struct Tone;
 
@@ -403,6 +456,35 @@ mod tests {
         output.set_volume(0.25);
         output.set_panning(0.5);
         hear(0.25, 0.25);
+    }
+
+    /// A player loaded without playing is sent a seek and then its level, and nothing after: the
+    /// level is what reports it paused once the seek has buffered.
+    #[test]
+    fn a_level_sent_after_a_seek_reports_a_stopped_player_paused() {
+        for level in [AVCommand::Volume(0.5), AVCommand::Panning(0.5)] {
+            let case = format!("{level:?}");
+            let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+            for command in [
+                AVCommand::Pause,
+                AVCommand::Seek(0.0),
+                level,
+                AVCommand::Dispose,
+            ] {
+                sender.send(command).unwrap();
+            }
+            let (_handle, handle) = tokio::sync::oneshot::channel();
+            let (state, reported) = tokio::sync::watch::channel(VideoState::VsLoading);
+            process_streams(
+                Endless,
+                &mut [&mut Refilled::default()],
+                commands,
+                AudioOutput::new(handle),
+                state,
+            )
+            .unwrap();
+            assert_eq!(*reported.borrow(), VideoState::VsPaused, "{case}");
+        }
     }
 
     /// A positioned player's volume and panning can change on every rendered frame, faster than a

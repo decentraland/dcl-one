@@ -41,7 +41,7 @@ thread_local! {
     static MEDIA: RefCell<HashMap<MediaId, HostMedia>> = RefCell::new(HashMap::default());
     /// The event sender and render worker, set by [`media_host_main`].
     static PAGE: RefCell<Option<(UnboundedSender<MediaEvent>, Worker)>> = const { RefCell::new(None) };
-    /// Every sound the page mixes plays through this context ([`page_audio_context`]).
+    /// Scene sounds and panned scene media play through this context ([`page_audio_context`]).
     static AUDIO_CONTEXT: OnceCell<AudioContext> = const { OnceCell::new() };
 }
 
@@ -558,7 +558,9 @@ impl HostMedia {
             Some(_) => MediaReopenPolicy::Reopen,
             None => MediaReopenPolicy::Never,
         };
-        // `video_init` loads a video with CORS from the start
+        // a video's frames are read, which needs a CORS load: an audio stream loads without, so
+        // that one from a server without CORS headers still plays (one that is panned is loaded
+        // again with CORS)
         let sound_route = if has_video {
             SoundRoute::Pannable
         } else {
@@ -613,8 +615,6 @@ impl HostMedia {
             frames: Default::default(),
         };
 
-        // only a video's frames are read, which needs a CORS load: an audio stream from a server
-        // without CORS headers still plays (one that is panned is loaded again with CORS)
         if has_video {
             slf.video_init(id, video, events, render_worker);
         }
@@ -665,8 +665,6 @@ impl HostMedia {
         events: UnboundedSender<MediaEvent>,
         render_worker: Worker,
     ) {
-        video.set_cross_origin(Some("anonymous"));
-
         // video frame callback - no wasm_bindgen for this!
         let rvc_prop = Reflect::get(&video, &"requestVideoFrameCallback".into()).unwrap();
         if rvc_prop.is_undefined() {

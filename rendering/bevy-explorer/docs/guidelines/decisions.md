@@ -558,8 +558,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     only change.
   - A spatial player on an entity without a Transform is heard from its place in the scene, the
     scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
-  - A stereo sound pans as a balance: each side keeps its own channel, and the farther one fades.
-    unity-explorer narrows a stereo sound to a point first.
+  - A stereo sound pans as a balance: each side keeps its own channel, the farther one fades and
+    the nearer one rises, up to √2 with the sound fully to that side. unity-explorer narrows a
+    stereo sound to a point first.
   - Inside half a metre the sound fades to the centre, as every positioned sound here does.
   - On the web, panning needs the page's audio context, which plays a source loaded without CORS
     as silence. A video is loaded with CORS from the start. An audio stream is not, so that one
