@@ -23,7 +23,8 @@
 //!
 //! A decision on a World scene and a deployment of its World run one after the
 //! other. One on a retired scene is refused with a 409 while others stand on
-//! its parcels, and otherwise kept for the next scene there
+//! its parcels, and otherwise recorded: the next scene there takes the last
+//! decision, and an enable counts at the latest from the scene's retirement
 //! (`places::scene_identity`).
 //!
 //! Three rules are the old routes' (places e660fbc2):
@@ -239,17 +240,25 @@ pub(super) async fn resolve(
 
 /// Locks the World of the scene `id`, then the scene, in the order the World's
 /// deployments take them: a decision and a deployment run one after the other.
+/// A World without a row is locked last, by name.
 async fn lock_world_scene(conn: &mut PgConnection, id: &str) -> Result<(), ApiError> {
+    let mut unlocked: Option<String> = None;
     if let Ok(identity) = Uuid::parse_str(id) {
-        sqlx::query(
-            "SELECT 1 FROM worlds.worlds WHERE name = \
-             (SELECT world_name FROM explore.world_scene_place WHERE identity = $1) FOR SHARE",
+        let world: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT p.world_name, w.name FROM explore.world_scene_place p \
+             LEFT JOIN LATERAL (SELECT name FROM worlds.worlds WHERE name = p.world_name FOR SHARE) w ON true \
+             WHERE p.identity = $1",
         )
         .bind(identity)
-        .execute(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await?;
+        unlocked = world.and_then(|(world, row)| row.is_none().then_some(world));
     }
-    super::ranking::lock_world_scenes(conn, &[id.to_owned()]).await
+    super::ranking::lock_world_scenes(conn, &[id.to_owned()]).await?;
+    if let Some(world) = unlocked {
+        super::scene_identity::lock_carry(conn, &world).await?;
+    }
+    Ok(())
 }
 
 /// A 409 naming the scenes that stand on the parcels of the retired scene `id`.
@@ -691,6 +700,74 @@ mod tests {
                 assert_eq!(left, 0, "{case}, {decision:?}");
             }
         }
+    }
+
+    /// The same for a World whose row is gone: a decision on its retired scene
+    /// and the deployment that creates the World again wait for each other.
+    #[tokio::test]
+    async fn a_decision_and_the_deployment_of_a_removed_world_wait_for_each_other() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let disable = Decision::Disabled {
+            disabled: true,
+            reason: Some("moderation".into()),
+        };
+        let world = ["turns.dcl.eth".to_owned()];
+        let created = async || {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('turns.dcl.eth')")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let id = stand(&mut conn, "e1", &["0,0"]).await;
+        retire_orphans(&mut conn, &world).await.unwrap();
+        drop(conn);
+
+        // The deployment first: the decision is refused.
+        let mut tx = created().await;
+        let current = stand(&mut tx, "e2", &["0,0"]).await;
+        let deciding = tokio::spawn({
+            let (pool, id, disable) = (pool.clone(), id.clone(), disable.clone());
+            async move { apply(&pool, Target::Place(&id), &disable, "operator").await }
+        });
+        until_one_waits(&pool, "the decision waits for the deployment").await;
+        tx.commit().await.unwrap();
+        let refused = deciding.await.unwrap();
+        assert!(
+            matches!(&refused, Err(ApiError::Http { status: 409, message }) if message.contains(&current)),
+            "{refused:?}"
+        );
+
+        // The decision first: the deployment takes it.
+        let mut conn = pool.acquire().await.unwrap();
+        retire_orphans(&mut conn, &world).await.unwrap();
+        sqlx::query("DELETE FROM worlds.worlds")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+        let mut held = pool.begin().await.unwrap();
+        lock_world_scene(&mut held, &id).await.unwrap();
+        let mut tx = created().await;
+        let deploying = tokio::spawn(async move {
+            let id = stand(&mut tx, "e3", &["0,0"]).await;
+            tx.commit().await.unwrap();
+            id
+        });
+        until_one_waits(&pool, "the deployment waits for the decision").await;
+        sqlx::query("INSERT INTO explore.place_moderation (place_id, disabled, set_by, updated_at, disabled_at) VALUES ($1, true, 'operator', now(), now())")
+            .bind(&id)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+        let next = deploying.await.unwrap();
+        let overlay = overlay(&pool, &next).await.unwrap().unwrap();
+        assert_eq!(overlay["disabled"], json!(true));
     }
 
     /// A decision on an undeployed scene is taken while no scene stands on its

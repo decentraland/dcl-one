@@ -2109,7 +2109,9 @@ are random and unchanged. Retired identities keep their storage rows and are
 never bound to a deployment again. What an operator decided for one (its disable
 and content rating in `explore.place_moderation`) carries over, in the
 deployment's transaction, to the identity that takes one of its parcels: a new
-one, or a kept one that gains the parcel.
+one, or a kept one that gains the parcel. The last decision of a parcel wins. An
+enable counts at the latest from its scene's retirement, and one carried together
+with a newer rating counts from the rating's time in the next carry.
 
 A DCL NAME world's publish is authorized during validation, before its write
 transaction, and re-checked inside that transaction. After the transaction

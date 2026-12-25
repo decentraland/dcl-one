@@ -127,6 +127,18 @@ pub async fn assign(
     Ok(Some(minted))
 }
 
+/// Taken before a deployment reads the decisions to carry, and by a decision on
+/// a scene whose World has no row to lock: they run one after the other. Kept
+/// until the transaction ends. The retired scenes are not locked instead: a
+/// ranking run locks them and the active ones in one order.
+pub(super) async fn lock_carry(conn: &mut PgConnection, world: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('explore.carry:' || $1, 0))")
+        .bind(world)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Copies onto `identity` the disable and the content rating an operator
 /// decided last for the retired scenes that held `parcels` (all of a new
 /// identity's, only the gained ones of a kept one's), each on its own: of the
@@ -142,15 +154,17 @@ pub async fn assign(
 /// A rating older than the operator's rating of the whole world, timed the
 /// same way, does not carry over: a scene without one shows the world's.
 /// `set_by` and `updated_at` go together: the rating's when it is newer than
-/// the row the disable or enable comes from, else that row's. A field already
-/// decided for `identity` stays, however old, and so does its row's pair when
-/// it is newer.
+/// the disable or enable, else that one's, with the time it counts from. An
+/// enable carried with a newer rating therefore counts from the rating's time
+/// in the next carry. A field already decided for `identity` stays, however
+/// old, and so does its row's pair when it is newer.
 async fn carry_moderation(
     conn: &mut PgConnection,
     world: &str,
     identity: Uuid,
     parcels: &[String],
 ) -> Result<(), sqlx::Error> {
+    lock_carry(conn, world).await?;
     sqlx::query(
         "WITH own AS (SELECT disabled, content_rating FROM explore.place_moderation WHERE place_id = $1), \
          held AS ( \
@@ -185,8 +199,8 @@ async fn carry_moderation(
            FROM rating WHERE entity_type IS NOT NULL) \
          INSERT INTO explore.place_moderation AS m (place_id, disabled, content_rating, reason, set_by, updated_at, disabled_at) \
          SELECT $1, d.disabled, r.content_rating, d.reason, \
-                CASE WHEN r.rated_at > d.updated_at THEN r.rated_by ELSE COALESCE(d.set_by, r.rated_by) END, \
-                GREATEST(d.updated_at, r.rated_at), d.disabled_at \
+                CASE WHEN r.rated_at > d.decided_at THEN r.rated_by ELSE COALESCE(d.set_by, r.rated_by) END, \
+                GREATEST(d.decided_at, r.rated_at), d.disabled_at \
          FROM disable d FULL JOIN rating r ON true \
          ON CONFLICT (place_id) DO UPDATE SET \
            disabled = COALESCE(m.disabled, EXCLUDED.disabled), \
@@ -959,6 +973,42 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// An enable carried from a retired scene keeps the time it counts from, not
+    /// that of a later highlight there: a disable decided in between wins.
+    #[tokio::test]
+    async fn a_carried_enable_is_no_newer_than_it_was() {
+        use super::super::moderation::{Decision, Target, apply};
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let world = "carried.dcl.eth";
+        let first = stand(&pool, world, "e1", &["0,0", "0,1"]).await;
+        decide(&pool, first, Some(false), None).await;
+        undeploy(&pool, world).await;
+        let second = stand(&pool, world, "e2", &["0,0"]).await;
+        decide(&pool, second, Some(true), None).await;
+        undeploy(&pool, world).await;
+        let highlight = Decision::Highlighted(true);
+        let id = first.to_string();
+        let applied = apply(&pool, Target::Place(&id), &highlight, "operator").await;
+        assert!(applied.unwrap().is_some());
+
+        let third = stand(&pool, world, "e3", &["0,1"]).await;
+        assert_eq!(decided(&pool, third).await, Some((Some(false), None, None)));
+        assert_eq!(stand(&pool, world, "e4", &["0,1", "0,0"]).await, third);
+        undeploy(&pool, world).await;
+        let next = stand(&pool, world, "e5", &["0,0"]).await;
+        let disabled = Some((Some(true), Some("moderation".to_owned()), None));
+        assert_eq!(decided(&pool, next).await, disabled);
+    }
+
+    /// Retires every scene of `world`, as an undeploy does.
+    async fn undeploy(pool: &PgPool, world: &str) {
+        let mut conn = pool.acquire().await.unwrap();
+        let retired = retire_orphans(&mut conn, &[world.to_owned()]).await;
+        assert_eq!(retired.unwrap(), 1);
     }
 
     async fn stand(pool: &PgPool, world: &str, entity: &str, parcels: &[&str]) -> Uuid {
