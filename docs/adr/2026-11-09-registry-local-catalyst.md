@@ -1,6 +1,7 @@
 # Registry API over local Catalyst data and native conversion state
 
-- Status: Accepted
+- Status: Accepted; the reads without a metadata source are superseded by
+  [2026-12-25](2026-12-25-registry-local-reads.md)
 - Date: 2026-11-09
 
 The Registry surface is composed under `/asset-bundle-registry` in the existing
@@ -84,9 +85,8 @@ fragment, and startup refuses any other value, naming the variable.
   and receives no identity or path headers. Signed `GET /entities/status` calls
   therefore fail in this mode with the Registry's 400 `Invalid Auth Chain`;
   signed reads need the local runtime.
-- Empty, the island posture, answers `/entities/active` and `/entities/versions`
-  with `200 []`, `/denylist` with the node's own rows, and the other reads with 503,
-  except a world this node holds, whose manifest is still answered locally.
+- Empty, the island posture, answers every read from the node's own rows
+  ([2026-12-25](2026-12-25-registry-local-reads.md)).
 
 `GET /worlds/{world_name}/manifest` is answered by the worlds core for a world this
 node holds as its own, as Explore receives it through `WorldLayouts`: the occupied

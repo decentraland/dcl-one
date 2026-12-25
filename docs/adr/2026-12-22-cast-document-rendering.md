@@ -54,8 +54,10 @@ time. Linux applies a 1 GiB address-space limit and disables core dumps.
 Windows uses a job object with a 1 GiB process memory limit, a user-time
 limit and one process. Failure to install limits rejects the operation
 before parsing. Unix development hosts use their native resource limits.
-Their memory accounting can differ from Linux. Validate the limits and
-the service's total memory budget on the target image before deployment.
+Their memory accounting can differ from Linux. macOS refuses an
+address-space limit below what the process has already mapped, so its
+workers have no memory limit. Validate the limits and the service's total
+memory budget on the target image before deployment.
 
 This boundary contains parser crashes and limits work. It runs under the
 service identity and is not a filesystem or network sandbox. Revisit the

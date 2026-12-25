@@ -1389,7 +1389,11 @@ that cannot be published is served without being kept.
   `entity_id` (its unique key) whose `deleter_deployment` is null, or a
   `worlds.world_scenes` row by `entity_id` whose world (`worlds.worlds` by
   primary key) has no `blocked_since`, and whose id is not in
-  `content.denylist` (primary key). A held entity's `v<n>/<entityId>/…` and
+  `content.denylist` (primary key). A scene, wearable or emote replaced in the
+  last 7 days is held too while its successor has not both manifests, since the
+  Registry serves it meanwhile; its row must still be there, so where
+  `CONTENT_HISTORY_PRUNE_ENABLED` removes it after the prune's grace the hold
+  ends then. A held entity's `v<n>/<entityId>/…` and
   `LOD/…` keys are published as they are fetched, and a held entity's
   successful manifest publishes the files it lists, then stores the manifest
   in its row; a scene bundle (`v<n>/assets/…`) requested alone and every key
@@ -1544,7 +1548,8 @@ whatever a mount's attribute cache says.
   tombstone: no body, no digest, `retired_at` set. The same check allows no
   other mix: its live arm names `body IS NOT NULL AND sha256 IS NOT NULL`,
   since a comparison with NULL would pass. `assets` lists the shared bundles
-  the manifest names (`<version>/assets/<file>`, every file it lists); a
+  the manifest names (`<version>/assets/<file>`, or `<version>/<file>` before
+  v25, every file it lists but the `dcl` directory); a
   tombstone of a denied entity keeps it, any other tombstone has none.
   Every write sets the list, so a live row has none only when it was written
   outside the node (by hand); such a row counts as listing every bundle
@@ -15753,6 +15758,54 @@ an existing scalar value alone never marks the snapshot complete.
 Credential issuance has no per-place limit, as upstream; historical imports
 preserve creation times. Whether to bound it is open next work in the
 [streaming notification ADR](docs/adr/2026-11-21-streaming-notification-recipients.md).
+
+## Registry reads workload
+
+Without a metadata source the Registry (`explore/src/api/registry/local.rs`)
+reads the node's rows on each request, with no cache and no write. A read is
+one read-only transaction on one connection with `statement_timeout` 5 s; at
+most 16 run at once on a replica, and one that waits 2 s for its turn is
+answered 503.
+
+- **`POST /entities/active`, `/entities/versions`.** At most 10,000 distinct
+  pointers. The live entities by `content.active_pointers.pointer = ANY($1)`;
+  their manifests by primary key (`version` and `date` of each body are read
+  in SQL, never the file list); their LOD keys and failed conversions by
+  primary key. For the pointers no complete entity has, the replaced
+  deployments on them (`deployments_entity_pointers_index`) with both
+  manifests: each is followed forward along `deleter_deployment` by primary
+  key, at most 16 deployments, to a live one through none complete or
+  unpublished, and dropped when a newer deployment on any of its pointers is
+  either (the same index). On a testnet database (532 active scenes) 60
+  scenes' pointers took 15 ms, their fallbacks 23 ms, and the fallbacks of
+  2,148 pointers 89 ms, before any manifest was stored.
+- **With `world_name`.** The rows of the scenes the worlds area names, by
+  primary key, whatever the parcels asked. The parcels are compared in the
+  process: a world has up to 90,601, a scene as many, and the request may name
+  them all, which array overlap in SQL compares pair by pair.
+- **`GET /entities/status/{id}`.** `content.deployments` by `entity_id`, then
+  `worlds.world_scenes` by `entity_id`, then the pointer as above. No index
+  serves the second read: like the holding rule's ("File publication ledger
+  workload"), it scans the node's world scenes, thousands at most, for an id or
+  pointer the first misses, reachable without authentication and bounded by
+  the slots and the timeout.
+- **`GET /entities/status`.** One verified signer's deployments by
+  `deployer_address_lower_case`, live and replaced, and a scan of
+  `worlds.world_scenes` for `lower(deployer)`.
+- **`GET /queues/status`.** The unfinished conversions, through
+  `abgen_conversion_due_idx` and `abgen_conversion_verify_idx`.
+
+The leased `ab-cdn-store-active` job (`explore/src/api/ab_cdn/store_active.rs`)
+runs on such a node when request storing is on and a source is set. It selects
+active entities without both live manifests: every 2 minutes the newest 200 of
+the last day (`deployments_type_local_ts_idx`; 4 ms on that database), and
+every 6 hours all of them by `entity_id`, 50 at a time (31 ms a page with 2,485
+to find). Each costs a scan of the world scenes and one manifest probe per
+active entity read. It writes only through the manifests' own publication path,
+one entity at a time.
+
+The holding rule of `/ab-cdn` ("Asset-bundle manifests workload") also joins a
+replaced deployment to its successor by primary key.
 
 ## Asset-bundle conversion queue
 

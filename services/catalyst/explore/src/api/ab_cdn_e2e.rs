@@ -514,14 +514,15 @@ fn manifest(files: &[&str]) -> Vec<u8> {
         .unwrap()
 }
 
-/// A live content deployment of `entity`; `deleted` marks it overwritten.
+/// A live content deployment of `entity`; `deleted` marks it overwritten
+/// by a deployment that is gone too.
 async fn deploy(pool: &PgPool, entity: &str, deleted: bool) {
     sqlx::query(
         "INSERT INTO content.deployments \
            (id, deployer_address, version, entity_type, entity_id, entity_timestamp, \
             entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
          SELECT n, '0xaa', 'v3', 'scene', $1, now(), ARRAY['0,0'], now(), '[]', \
-                CASE WHEN $2 THEN n ELSE NULL END \
+                CASE WHEN $2 THEN -1 ELSE NULL END \
          FROM (SELECT coalesce(max(id), 0) + 1 AS n FROM content.deployments) next",
     )
     .bind(entity)
@@ -1194,7 +1195,7 @@ async fn the_holding_sweep_retires_what_the_node_stopped_holding_and_a_source_40
         }
     }
 
-    sqlx::query("UPDATE content.deployments SET deleter_deployment = id WHERE entity_id = $1")
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = -1 WHERE entity_id = $1")
         .bind(&left)
         .execute(&f.db.pool)
         .await
@@ -1522,5 +1523,86 @@ async fn a_replica_with_the_cdn_disabled_answers_404() {
     assert_eq!(body, b"asset-bundle CDN disabled on this node");
     assert_eq!(f.upstream.hits(&key), 0);
     drop(off);
+    f.teardown().await;
+}
+
+/// The job that stores active entities' manifests finds the ones no request
+/// asked for, a scene of the content catalogue and one of a world held here
+/// as its own; a file no source has yet is tried again by the next pass, and
+/// what is stored, unconverted, replaced or denied is left.
+#[tokio::test]
+async fn the_store_job_completes_the_active_entities_nobody_asked_for() {
+    use super::ab_cdn::store_active::testing::{missing, passes};
+    let Some(f) = Fleet::start().await else {
+        return;
+    };
+    let entities: Vec<String> = ["scene", "world", "later", "never", "old", "denied"]
+        .map(cid)
+        .into();
+    for (i, entity) in entities.iter().enumerate() {
+        if i == 1 {
+            world_scene(&f.db.pool, "held.dcl.eth", false, entity).await;
+        } else {
+            deploy(&f.db.pool, entity, i == 4).await;
+        }
+        if i != 4 {
+            sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id) VALUES ($1, $1)")
+                .bind(entity)
+                .execute(&f.db.pool)
+                .await
+                .unwrap();
+        }
+        if i == 3 {
+            continue;
+        }
+        for platform in ["mac", "windows"] {
+            let file = format!("{entity}_{platform}");
+            f.upstream.body(
+                &format!("manifest/{entity}_{platform}.json"),
+                &manifest(&[&file]),
+            );
+            if i != 2 {
+                f.upstream.body(&format!("v49/assets/{file}"), b"bundle");
+            }
+        }
+    }
+    world_scene(&f.db.pool, "blocked.dcl.eth", true, &cid("blocked")).await;
+    sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
+        .bind(&entities[5])
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let mut before = missing(&f.a.state).await;
+    before.sort();
+    let mut expected = entities[..4].to_vec();
+    expected.sort();
+    assert_eq!(before, expected);
+
+    assert_eq!(passes(&f.a.state, 1).await, (4, 0));
+    let mut left = missing(&f.a.state).await;
+    left.sort();
+    let mut expected = entities[2..4].to_vec();
+    expected.sort();
+    assert_eq!(left, expected);
+    for platform in ["mac", "windows"] {
+        let key = format!("v49/assets/{}_{platform}", entities[2]);
+        f.upstream.body(&key, b"bundle");
+    }
+    assert_eq!(passes(&f.b.state, 1).await, (2, 0));
+    assert_eq!(missing(&f.a.state).await, entities[3..4]);
+
+    // Entities that arrived long ago are the walk's.
+    sqlx::query("DELETE FROM ops.asset_bundle_manifests")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    for sql in [
+        "UPDATE content.deployments SET local_timestamp = now() - interval '9 days'",
+        "UPDATE worlds.world_scenes SET created_at = now() - interval '9 days'",
+    ] {
+        sqlx::query(sql).execute(&f.db.pool).await.unwrap();
+    }
+    assert!(missing(&f.a.state).await.is_empty());
+    assert_eq!(passes(&f.a.state, 1).await, (0, 6));
     f.teardown().await;
 }
