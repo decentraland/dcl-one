@@ -212,19 +212,29 @@ gaps for the same referrer. Reward images retain their IDs and historical snapsh
 No reward requests, retry state or deliveries are created; existing target reward execution
 fields are untouched.
 
-Legacy login state outside PostgreSQL is not imported. At cutover, in this order:
+The PostgreSQL steps do not read legacy login state outside PostgreSQL. At cutover, in this order:
 
 1. Drain: let the legacy login consumer empty its queue, then stop it and every other
    legacy referral writer. Undrained messages are lost: they carry no user signature to
    replay.
 2. Final import: run the `referral_progress` step, so grants made during the drain arrive.
-3. Merge login days: for each Redis set `referral:invited-user:<wallet>`, add its days to
-   `social.referral_progress.login_days` (a set union with the days this node already
-   counted), only where `tier_granted` is false and the status is not
-   `rejected_ip_match`. Skipped, those invitees count again from the node's own days.
+3. Export the JSON day arrays stored at Redis keys `referral:invited-user:<wallet>`
+   after the legacy writers stop. Write one JSONL record per wallet, with
+   `invited_user` holding the wallet and `login_days` its `YYYY-MM-DD` strings.
+   Run `python3 tooling/migration/migrate.py referral-login-days <export.jsonl>
+   --writers-stopped --dry-run`, then repeat without `--dry-run` to merge. The
+   target comes from `TARGET_DATABASE_URL`. The command unions dates with those
+   already held, only for pending or signed-up, ungranted referrals. Repeating it
+   is safe. It never creates referrals or grants a reward; invalid input fails
+   before any write, including dates after the command's UTC cutover date.
+   Completed, rejected and absent referrals stay unchanged.
 
 Before step 1 ends, the legacy consumer still grants. Keep `SOCIAL_WRITES_ENABLED` off until
-step 2: with it off, neither `client-login` nor the `/ws` handshake credits a login. With it on,
+step 3 completes: the final `referral_progress` import must finish and the saved login days
+must be merged before this node starts granting. This switch pauses all social
+writes, including friendships, communities and moderation; run steps 2 and 3 back
+to back. With it off, `client-login`, `/ws` and signed player scene/world admissions
+credit no login. With it on,
 a login for an invitee an earlier `referral_progress` import already brought in counts here,
 and the same invitee can be granted on both sides, with two accepted notifications and two
 reward requests. Invitees not yet imported have no progress row and are not counted.

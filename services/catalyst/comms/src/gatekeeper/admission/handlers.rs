@@ -110,6 +110,7 @@ pub async fn get_scene_adapter(
     switch: Option<axum::Extension<crate::writes::Switch>>,
     _body: Bytes,
 ) -> Result<Json<SceneAdapterResponse>, ApiError> {
+    let received_at = chrono::Utc::now().timestamp_millis();
     // upstream verifies in the handler and answers every refusal as one 401
     let sf = verify_scene_adapter_signed_fetch(
         &headers,
@@ -263,6 +264,9 @@ pub async fn get_scene_adapter(
         identity.clone(),
     )
     .await;
+    if record && let Some(logins) = state.login_credits.get() {
+        logins.credit_signed_fetch(identity.as_str(), &headers, received_at);
+    }
     Ok(Json(SceneAdapterResponse {
         adapter: build_adapter_url(&state.livekit.client_url, &token),
     }))

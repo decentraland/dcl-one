@@ -1702,6 +1702,193 @@ fn genesis_state(pool: PgPool) -> SharedState {
     Arc::new(state)
 }
 
+#[tokio::test]
+async fn scene_admission_credits_login_without_an_archipelago_socket() {
+    use crate::interfaces::test_support::RecordedLogins;
+
+    let Some(pool) = scratch().await else { return };
+    for primary in [false, true] {
+        let state = genesis_state(pool.clone());
+        let recorded = Arc::new(RecordedLogins::default());
+        let connector = crate::archipelago::build_state_for_role(
+            crate::archipelago::Settings::for_tests(),
+            state.clone(),
+            Some(recorded.clone()),
+            primary,
+            &crate::jobs::Jobs::new(),
+        )
+        .await
+        .unwrap();
+        let key = random_key();
+        let headers = signed(
+            &key,
+            "post",
+            "/get-scene-adapter",
+            &meta("main", "bafkreiscene", None),
+        )
+        .await;
+        let _ = handlers::get_scene_adapter(
+            State(state),
+            at("/get-scene-adapter"),
+            headers,
+            writes_on(),
+            axum::body::Bytes::new(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while recorded.0.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("successful signed scene admission must credit the login without /ws");
+        connector.logins.shutdown().await;
+        assert_eq!(recorded.0.lock().unwrap()[0].0, address_of(&key));
+    }
+}
+
+#[tokio::test]
+async fn refused_and_paused_scene_admissions_do_not_credit_logins() {
+    use crate::interfaces::test_support::RecordedLogins;
+    let Some(pool) = scratch().await else { return };
+    for (writes, banned, authenticated) in [
+        (false, false, true),
+        (true, true, true),
+        (true, false, false),
+    ] {
+        let mut state = comms_state(pool.clone(), Settings::for_tests());
+        state.scenes = Arc::new(DeployedGenesis::every_scene());
+        let key = random_key();
+        if banned {
+            state
+                .moderation
+                .create_ban(CreateBan {
+                    banned_address: Address::parse(&address_of(&key)).unwrap(),
+                    banned_by: wallet().as_str().into(),
+                    reason: "refused admission".into(),
+                    custom_message: None,
+                    banned_device_id: None,
+                    duration_ms: None,
+                })
+                .await
+                .unwrap();
+        }
+        let state = Arc::new(state);
+        let recorded = Arc::new(RecordedLogins::default());
+        let connector = crate::archipelago::build_state_for_role(
+            crate::archipelago::Settings::for_tests(),
+            state.clone(),
+            Some(recorded.clone()),
+            false,
+            &crate::jobs::Jobs::new(),
+        )
+        .await
+        .unwrap();
+        let headers = if authenticated {
+            signed(
+                &key,
+                "post",
+                "/get-scene-adapter",
+                &meta("main", "bafkreiscene", None),
+            )
+            .await
+        } else {
+            HeaderMap::new()
+        };
+        let result = handlers::get_scene_adapter(
+            State(state),
+            at("/get-scene-adapter"),
+            headers,
+            Some(axum::Extension(crate::writes::Switch(writes))),
+            axum::body::Bytes::new(),
+        )
+        .await;
+        assert_eq!(result.is_ok(), !banned && authenticated);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        connector.logins.shutdown().await;
+        assert!(recorded.0.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn world_admission_credits_login_without_an_archipelago_socket() {
+    use crate::interfaces::test_support::RecordedLogins;
+    use crate::rooms::ResolvedRoom;
+    use crate::world_identity::{RealmId, SceneId, WorldName};
+
+    let Some(pool) = scratch().await else { return };
+    let name = format!("referral-{}.dcl.eth", tag());
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES($1)")
+        .bind(&name)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let world = WorldName::parse(&name).unwrap();
+    let mut state = comms_state(pool, Settings::for_tests());
+    state.scenes = Arc::new(StubScenes {
+        room: Ok(ResolvedRoom {
+            realm: RealmId::World(world),
+            scene_id: Some(SceneId::parse("bafkreiscene").unwrap()),
+            deployment: None,
+            room: format!("world-scene-{name}"),
+        }),
+        ..Default::default()
+    });
+    let state = Arc::new(state);
+    state.presence.complete_empty_fixture();
+    let recorded = Arc::new(RecordedLogins::default());
+    let connector = crate::archipelago::build_state_for_role(
+        crate::archipelago::Settings::for_tests(),
+        state.clone(),
+        Some(recorded.clone()),
+        false,
+        &crate::jobs::Jobs::new(),
+    )
+    .await
+    .unwrap();
+    let app = super::admission::world_mint::router(state);
+    let key = random_key();
+    for (i, path) in [
+        format!("/worlds/{name}/comms"),
+        format!("/worlds/{name}/scenes/bafkreiscene/comms"),
+        format!("/get-comms-adapter/world-{name}"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let headers = signed(
+            &key,
+            "post",
+            path,
+            r#"{"signer":"dcl:explorer","intent":"dcl:explorer:comms-handshake"}"#,
+        )
+        .await;
+        let mut request = Request::post(path).body(Body::empty()).unwrap();
+        *request.headers_mut() = headers;
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::OK
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while recorded.0.lock().unwrap().len() < i + 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("successful world admission must credit the login without /ws");
+    }
+    connector.logins.shutdown().await;
+    assert!(
+        recorded
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(wallet, _)| wallet == &address_of(&key))
+    );
+}
+
 /// A two-scene resolver that rejects any request other than a parcel of this world.
 struct ParcelScenes {
     world: String,
