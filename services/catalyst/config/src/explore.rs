@@ -386,9 +386,9 @@ pub struct ImpostersConfig {
     #[arg(long, env = "BVIMPOSTERS_IMPOST_BIN")]
     pub bvimposters_impost_bin: Option<String>,
 
-    /// The bake queue's depth, clamped to 1..=2. With `IMPOSTERS_DIR` it is
-    /// the tiles queued or baking across the fleet (`ops.imposter_bakes`),
-    /// read by every replica with `IMPOSTERS_DIR`: the same on each.
+    /// The bake queue's depth, clamped to 1..=2. With `IMPOSTERS_DIR`, each
+    /// realm address has this many queued or baking tiles in each class
+    /// (first bakes and rebakes), shared by the replicas through `ops.imposter_bakes`.
     #[arg(long, env = "BVIMPOSTERS_BAKE_QUEUE_DEPTH", default_value_t = 1)]
     pub bvimposters_bake_queue_depth: u64,
 
