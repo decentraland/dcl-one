@@ -130,25 +130,43 @@ struct ByteBound<K, V> {
     max: usize,
     weigh: fn(&K, &V) -> usize,
     keeps_expired: bool,
-    next: AtomicU64,
     held: parking_lot::Mutex<Held<K>>,
 }
 
 /// What a map under a byte bound holds, oldest first: every entry lives as
 /// long as the others, so the first stored is the first to expire. Its lock is
-/// taken before a slot's, never after.
+/// taken before a slot's, never after, and held while an entry goes into its
+/// slot, so that every entry has its record here.
 struct Held<K> {
     bytes: usize,
+    /// The next record's `seq`; those of `stored` follow each other.
+    next: u64,
     stored: VecDeque<Stored<K>>,
 }
 
-/// One stored entry. One that was replaced, or evicted by the entry count,
-/// stays counted until its turn.
+/// One stored entry, counted until its turn: by its own size once the entry
+/// was replaced (it has no key then), in full when the entry count evicted it.
 struct Stored<K> {
-    key: K,
+    key: Option<K>,
     seq: u64,
     at: Instant,
     bytes: usize,
+}
+
+impl<K> Held<K> {
+    /// Takes a replaced entry out of the sum, and gives the bytes it held.
+    fn release(&mut self, seq: u64) -> usize {
+        let front = self.stored.front().map_or(0, |oldest| oldest.seq);
+        let record = seq
+            .checked_sub(front)
+            .and_then(|at| self.stored.get_mut(usize::try_from(at).ok()?));
+        let Some(record) = record else { return 0 };
+        record.key = None;
+        let freed = record.bytes - size_of::<Stored<K>>();
+        record.bytes -= freed;
+        self.bytes -= freed;
+        freed
+    }
 }
 
 /// An estimate of the heap a JSON tree holds, not the length of its text: the
@@ -230,7 +248,8 @@ where
             slot.flight = None;
         }
         self.flight.notify.notify_waiters();
-        self.cache.file(&self.key, None);
+        self.cache
+            .file(self.cache.held(&mut None), &self.key, None, None);
         self.cache.make_room(0);
     }
 }
@@ -282,9 +301,9 @@ where
                 max,
                 weigh,
                 keeps_expired: false,
-                next: AtomicU64::new(0),
                 held: parking_lot::Mutex::new(Held {
                     bytes: 0,
+                    next: 0,
                     stored: VecDeque::new(),
                 }),
             }),
@@ -353,16 +372,31 @@ where
         if !self.map.contains_key(&key) {
             self.make_room(1);
         }
-        let (entry, stored) = self.entry(&key, value);
-        self.map
-            .entry(key.clone())
-            .or_insert_with(Slot::empty)
-            .cached = entry;
-        self.file(&key, stored);
+        let (mut entry, stored) = self.entry(&key, value);
+        let held = self.held(&mut entry);
+        let old = std::mem::replace(
+            &mut self
+                .map
+                .entry(key.clone())
+                .or_insert_with(Slot::empty)
+                .cached,
+            entry,
+        );
+        self.file(held, &key, old, stored);
+    }
+
+    /// Under a byte bound, its lock, with `entry` numbered as the next record.
+    fn held(&self, entry: &mut Option<Entry<V>>) -> Option<parking_lot::MutexGuard<'_, Held<K>>> {
+        let held = self.max_bytes.as_ref()?.held.lock();
+        if let Some(entry) = entry {
+            entry.seq = held.next;
+        }
+        Some(held)
     }
 
     /// `value` as an entry of `key`, and under a byte bound its record, weighed
     /// before any lock is taken; neither when it is over the bound by itself.
+    /// [`Self::held`] and [`Self::file`] number them.
     fn entry(&self, key: &K, value: V) -> (Option<Entry<V>>, Option<Stored<K>>) {
         let at = Instant::now();
         let Some(bound) = &self.max_bytes else {
@@ -373,28 +407,38 @@ where
         if bytes > bound.max {
             return (None, None);
         }
-        let seq = bound.next.fetch_add(1, Ordering::Relaxed);
         let stored = Stored {
-            key: key.clone(),
-            seq,
+            key: Some(key.clone()),
+            seq: 0,
             at,
             bytes,
         };
-        (Some(Entry { at, seq, value }), Some(stored))
+        (Some(Entry { at, seq: 0, value }), Some(stored))
     }
 
-    /// Under a byte bound, counts the entry just stored under `key` and drops
-    /// the expired, then the oldest while over the bound; a key left with no
-    /// value and no fetch goes too. A key being fetched again loses its old
-    /// value and keeps its fetch.
-    fn file(&self, key: &K, stored: Option<Stored<K>>) {
-        let Some(bound) = &self.max_bytes else { return };
+    /// Under a byte bound, counts the entry just stored under `key` in place of
+    /// the `old` one and drops the expired, then the oldest while over the
+    /// bound; a key left with no value and no fetch goes too. A key being
+    /// fetched again loses its old value and keeps its fetch. `held` is
+    /// [`Self::held`], locked since before the entry went into its slot.
+    fn file(
+        &self,
+        held: Option<parking_lot::MutexGuard<'_, Held<K>>>,
+        key: &K,
+        old: Option<Entry<V>>,
+        stored: Option<Stored<K>>,
+    ) {
+        let (Some(bound), Some(mut held)) = (&self.max_bytes, held) else {
+            return;
+        };
         // Freed once the lock is released.
-        let (mut dropped, mut freed) = (Vec::new(), 0);
+        let mut dropped = Vec::new();
+        let mut freed = old.as_ref().map_or(0, |old| held.release(old.seq));
         let empty = |slot: &Slot<V>| slot.cached.is_none() && slot.flight.is_none();
-        let mut held = bound.held.lock();
         match stored {
-            Some(stored) => {
+            Some(mut stored) => {
+                stored.seq = held.next;
+                held.next += 1;
                 held.bytes += stored.bytes;
                 held.stored.push_back(stored);
             }
@@ -404,13 +448,14 @@ where
         }
         while let Some(oldest) = held.stored.pop_front() {
             let kept = bound.keeps_expired || oldest.at.elapsed() < self.ttl;
-            if held.bytes <= bound.max && kept {
+            if held.bytes <= bound.max && kept && oldest.key.is_some() {
                 held.stored.push_front(oldest);
                 break;
             }
             held.bytes -= oldest.bytes;
+            let Some(key) = &oldest.key else { continue };
             let mut value = None;
-            let key = self.map.remove_if_mut(&oldest.key, |_, slot| {
+            let key = self.map.remove_if_mut(key, |_, slot| {
                 if slot.cached.as_ref().is_some_and(|e| e.seq == oldest.seq) {
                     value = slot.cached.take();
                     freed += oldest.bytes;
@@ -424,7 +469,7 @@ where
         if freed > FREED_HERE
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
-            runtime.spawn_blocking(move || drop(dropped));
+            runtime.spawn_blocking(move || drop((old, dropped)));
         }
     }
 
@@ -782,25 +827,26 @@ where
     /// Files a leader's result: a value is cached, unless it is over the byte
     /// bound by itself, and either way the slot is no longer in flight.
     fn settle<E>(&self, key: &K, flight: &Arc<InFlight<V>>, result: &Result<V, E>) {
-        let (entry, stored) = match result {
+        let (mut entry, stored) = match result {
             Ok(value) => self.entry(key, value.clone()),
             Err(_) => (None, None),
         };
         if let (Ok(value), None) = (result, &entry) {
             let _ = flight.unkept.set(value.clone());
         }
-        let stored = match self.map.get_mut(key) {
+        let held = self.held(&mut entry);
+        let (old, stored) = match self.map.get_mut(key) {
             Some(mut slot) if slot.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight)) => {
-                if result.is_ok() {
-                    slot.cached = entry;
-                }
                 slot.flight = None;
-                stored
+                let old = result
+                    .is_ok()
+                    .then(|| std::mem::replace(&mut slot.cached, entry));
+                (old.flatten(), stored)
             }
             // clear() may have removed this flight and installed a successor.
-            _ => None,
+            _ => (None, None),
         };
-        self.file(key, stored);
+        self.file(held, key, old, stored);
         self.make_room(0);
     }
 
@@ -1707,12 +1753,34 @@ mod tests {
             assert!(map.get_fresh(&k).is_some(), "{k}");
         }
         assert_eq!(map.eviction_passes.load(Ordering::Relaxed), 0);
+    }
 
-        // A key stored again counts twice only until its first entry's turn.
-        for _ in 0..50 {
-            map.insert(7, "x".repeat(1_000));
+    #[tokio::test(start_paused = true)]
+    async fn a_key_stored_again_takes_no_room_from_the_others() {
+        let map = ten_kilobytes(Duration::from_secs(60));
+        for k in 0..6 {
+            map.insert(k, "x".repeat(1_000));
         }
-        assert_eq!((map.len(), map.get_fresh(&7).is_some()), (1, true));
+        let full = map.bytes();
+        for _ in 0..20 {
+            map.insert(5, "x".repeat(1_000));
+            map.insert(4, "x".repeat(500));
+        }
+        let records = 40 * size_of::<Stored<u32>>();
+        assert_eq!((map.len(), map.bytes()), (6, full - 500 + records));
+
+        // A fetch replaces an expired value the same way.
+        let map = ten_kilobytes(Duration::from_secs(1)).keep_expired();
+        for k in 0..8 {
+            map.insert(k, "x".repeat(1_000));
+        }
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for k in (0..8).rev() {
+            let again = map.get_or_fetch(k, || async { Ok::<_, ()>("x".repeat(1_000)) });
+            again.await.unwrap();
+        }
+        assert!((0..8).all(|k| map.get_fresh(&k).is_some()));
+        assert_eq!(map.bytes(), 8 * (full / 6), "the replaced records are gone");
     }
 
     #[tokio::test(start_paused = true)]
