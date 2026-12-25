@@ -233,6 +233,7 @@ async fn a_world_goes_without_the_scenes_that_are_not_there() {
             "urn:decentraland:entity:removed",
             "urn:decentraland:entity:nomain",
             "urn:decentraland:entity:nocontent",
+            "urn:decentraland:entity:badversion",
             "urn:decentraland:entity:b",
             "urn:decentraland:entity:c",
         ] }),
@@ -245,6 +246,13 @@ async fn a_world_goes_without_the_scenes_that_are_not_there() {
                 (
                     StatusCode::OK,
                     r#"{"pointers":["1,1"],"content":[],"metadata":{"scene":{"base":"1,1","parcels":["1,1"]}}}"#,
+                ),
+            ),
+            (
+                "badversion",
+                (
+                    StatusCode::OK,
+                    r#"{"pointers":["1,1"],"content":[],"metadata":{"main":"a.js","runtimeVersion":7,"scene":{"base":"1,1","parcels":["1,1"]}}}"#,
                 ),
             ),
             (

@@ -125,6 +125,53 @@ struct SceneMeta {
     #[serde(rename = "main")]
     _main: String,
     scene: SceneParcels,
+    // Even optional fields can make the Explorer reject the whole scene.
+    // Keep the typed ones in sync with SceneMeta, leaving raw JSON fields alone.
+    #[serde(rename = "owner")]
+    _owner: Option<String>,
+    #[serde(rename = "display")]
+    _display: Option<SceneDisplay>,
+    #[serde(rename = "runtimeVersion")]
+    _runtime_version: Option<String>,
+    #[serde(rename = "spawnPoints")]
+    _spawn_points: Option<Vec<SpawnPoint>>,
+    #[serde(rename = "skyboxConfig")]
+    _skybox_config: Option<SkyboxConfig>,
+    #[serde(rename = "authoritativeMultiplayer")]
+    _authoritative_multiplayer: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SceneDisplay {
+    #[serde(rename = "title")]
+    _title: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SpawnPoint {
+    #[serde(rename = "name")]
+    _name: Option<String>,
+    #[serde(default, rename = "default")]
+    _default: bool,
+    #[serde(rename = "position")]
+    _position: SpawnPosition,
+}
+
+// All three axes are required, but the Explorer lets each have any JSON value.
+#[derive(Deserialize)]
+struct SpawnPosition {
+    #[serde(rename = "x")]
+    _x: serde::de::IgnoredAny,
+    #[serde(rename = "y")]
+    _y: serde::de::IgnoredAny,
+    #[serde(rename = "z")]
+    _z: serde::de::IgnoredAny,
+}
+
+#[derive(Deserialize)]
+struct SkyboxConfig {
+    #[serde(rename = "fixedTime")]
+    _fixed_time: Option<f32>,
 }
 
 #[derive(Deserialize)]

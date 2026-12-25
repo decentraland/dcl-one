@@ -873,6 +873,7 @@ impl BakeQueue {
                     }
                     Err(e) if e.is::<StaleKey>() => {
                         tracing::info!(archive = %archive.rel(), "bake skipped, the realm's scenes give the tile another key");
+                        self.record_baked(archive);
                     }
                     Ok(baked) => {
                         tracing::info!(tile = %tile.label(), count = baked.kept, degraded = baked.degraded, "bake harvested");
@@ -1931,8 +1932,7 @@ mod tests {
         worker.await.unwrap();
     }
 
-    /// A tile whose key went stale while it was queued is neither counted nor
-    /// rested: the next miss, with the new key, queues it at once.
+    /// A stale key rests without a failure. A new key for the same tile can queue at once.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_key_gone_stale_in_the_queue_leaves_the_tile_open() {
@@ -1962,7 +1962,7 @@ mod tests {
                     .await
                     .unwrap()
                     .queued(),
-                "no rest holds the tile"
+                "the previous key does not delay the next one"
             );
             assert!(
                 crate::shared::test_wait::until(async || {
@@ -1971,6 +1971,10 @@ mod tests {
                 })
                 .await
             );
+            assert!(matches!(
+                rows.enqueue(&realm, archive, false, 1).await.unwrap(),
+                crate::imposters::bake_rows::Enqueued::Resting(rest) if !rest.is_zero()
+            ));
         }
         cancel.cancel();
         worker.await.unwrap();

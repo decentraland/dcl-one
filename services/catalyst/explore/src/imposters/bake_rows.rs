@@ -1096,14 +1096,13 @@ impl RowBakes {
                         }
                     }
                     Err(e) if e.is::<bake::Cancelled>() => End::Release(Duration::ZERO),
-                    // Not the tile's failure: the key was the realm's when it
-                    // was queued, so a scene was deployed since. No rest: the
-                    // next miss has the new key, and one of the old is refused.
+                    // A redeployment changes the key. Rest only the stale key in case
+                    // the node and renderer still disagree on the realm's scenes.
                     Err(e) if e.is::<StaleKey>() => {
                         tracing::info!(archive = %archive.rel(), "bake not run, the realm's scenes give the tile another key");
                         End::Rest {
                             failures: claim.failures,
-                            rest: Duration::ZERO,
+                            rest: self.policy.cooldown,
                             error: Some(format!("{e:#}")),
                         }
                     }
