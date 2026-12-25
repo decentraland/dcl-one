@@ -418,6 +418,10 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
     // A failed metadata write does not hold back the join guard; each is retried.
     let metadata = write_room_metadata(state, receipt).await;
     let applied = apply_event(state, receipt, metadata.is_ok()).await;
+    if let (Err(_), Err(error)) = (&metadata, &applied) {
+        // The answer names the metadata error only.
+        tracing::warn!(event_id = event.id, %error, "webhook effects failed after the room metadata did");
+    }
     metadata.and(applied)
 }
 
