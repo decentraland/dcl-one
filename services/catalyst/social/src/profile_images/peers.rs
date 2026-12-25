@@ -34,7 +34,7 @@ use futures::stream::FuturesUnordered;
 use parking_lot::{Mutex, RwLock};
 
 use crate::auth::{HashV0Writer, HashV1Writer, is_canonical_cid};
-use crate::content::partial_deployments::MAX_ENTITY_FILE_SIZE_BYTES;
+use crate::content::entity_limits::MAX_ENTITY_FILE_BYTES;
 use crate::http::{
     CheckedRedirectClient, SendError, get_following_checked_redirects, read_body_capped,
 };
@@ -253,7 +253,7 @@ async fn is_file_of(mut resp: reqwest::Response, entity: &str) -> bool {
         match resp.chunk().await {
             Ok(Some(chunk)) => {
                 read += chunk.len();
-                if read > MAX_ENTITY_FILE_SIZE_BYTES {
+                if read > MAX_ENTITY_FILE_BYTES {
                     return false;
                 }
                 match &mut hasher {
