@@ -391,6 +391,40 @@ describe('a death from memory', () => {
     )
   })
 
+  it('is named by the error that said so after a panic the engine outlived, as soon as any error confirms a stall', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    console.error('panicked at src/lib.rs:5:9:\nindex out of bounds')
+    for (let i = 0; i < 20; i++) {
+      page.__engineHeartbeat?.()
+      tick()
+    }
+    page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker')
+    expect(ticksUntil(() => host.mock.calls.length > 0)).toBeLessThan(4)
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The page ran out of memory\.[^]*RangeError/), 'engine worker', 'memory')
+  })
+
+  it('is still named, with the error that said so, when a panic follows it', () => {
+    const host = stopsAfter(() => {
+      page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker')
+      console.error('panicked at src/lib.rs:5:9:\nthe worker is gone')
+    })
+    expect(host).toHaveBeenCalledExactlyOnceWith(
+      'The page ran out of memory.\n\nRangeError: Array buffer allocation failed\n\nthen (panic): panicked at src/lib.rs:5:9:\nthe worker is gone',
+      'engine worker',
+      'memory'
+    )
+  })
+
+  it('is named again when the player dismissed it and the engine stayed dead', () => {
+    const host = stopsAfter(() => page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker'))
+    page.__rearmCrashWatchdog?.()
+    ticksUntil(() => host.mock.calls.length > 1)
+    expect(host).toHaveBeenCalledTimes(2)
+    expect(host).toHaveBeenLastCalledWith(expect.stringMatching(/^The page ran out of memory\.\n\nRangeError/), 'engine worker', 'memory')
+  })
+
   it('leaves the crash to the error that came with it, when the one that said so was outlived', () => {
     const host = vi.fn()
     page.__onEngineCrash = host

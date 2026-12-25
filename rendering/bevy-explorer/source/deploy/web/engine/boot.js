@@ -165,21 +165,27 @@ publish()
 
   // A crash rarely says that memory caused it: a refused allocation aborts the engine as a bare
   // `unreachable`, and a texture the graphics card had no room for fails later, as invalid. So the
-  // cause is read from what came before. A panic names its own cause.
+  // cause is read from what came before.
   const MEMORY_ERROR = /out of memory|could not allocate memory|maximum memory size exceeded|array buffer allocation failed/i
   // wgpu's error for memory the graphics card refused, as the render worker logs it: the whole line's
   // shape, since another line's message can quote a scene's text. Kept for the page's life, dismissed
   // crash or not: the card's own errors never say it again.
   const GPU_REFUSAL = /^%cERROR%c [^%]*web_worker\.rs:\d+[^%]*%c\s*uncaptured wgpu error: OutOfMemory/
   let gpuRefused = false
-  /** Which memory ran out, for a crash that memory caused, or null for any other. `said` is what the
-   *  crash itself says, empty for an old error that is only the last one known. */
-  function memoryDeath(said, source) {
-    const says = MEMORY_ERROR.test(said)
-    if (source === 'gpu' || source === 'runtime') return says || gpuRefused ? 'The graphics card ran out of memory.' : null
-    if (says) return 'The page ran out of memory.'
-    // an old panic is not what stopped the engine now
-    if (source === 'panic' && said) return null
+  // What stopped the frames: the first panic, or error that says memory ran out, that they have not
+  // outlived. Whatever is recorded after it follows from it. Only a heartbeat ends it, so a crash the
+  // player dismissed keeps its cause while the engine stays dead.
+  let cause = null
+  const atTheStop = (e) => e != null && e.at >= lastBeat - 1000
+
+  const PAGE_RAN_OUT = 'The page ran out of memory.'
+  /** Which memory ran out, for a crash that memory caused, or null for any other. */
+  function memoryDeath(msg, source) {
+    if (source === 'gpu' || source === 'runtime') {
+      return gpuRefused || MEMORY_ERROR.test(msg) ? 'The graphics card ran out of memory.' : null
+    }
+    // a panic tells its own cause
+    if (atTheStop(cause)) return cause.saysMemory ? PAGE_RAN_OUT : null
     let bytes = 0
     try {
       bytes = engine_refused_allocation()
@@ -188,14 +194,18 @@ publish()
   }
 
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
-  // `said`: see memoryDeath.
-  function crash(err, source, latch, endsRun, said = errMessage(err)) {
+  function crash(err, source, latch, endsRun) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (shown || window.__engineExited) return
     shown = true
     if (latch) floodLatched = true
-    const ranOut = memoryDeath(said, source)
-    const msg = ranOut ? `${ranOut}\n\n${errMessage(err)}` : errMessage(err)
+    let msg = errMessage(err)
+    const ranOut = memoryDeath(msg, source)
+    if (ranOut === PAGE_RAN_OUT) {
+      if (!msg.includes(cause.text)) msg = `${cause.text}\n\nthen (${source || 'error'}): ${msg}`
+      source = cause.source
+    }
+    if (ranOut) msg = `${ranOut}\n\n${msg}`
     if (endsRun) endRun(endsRun)
     console.error('[crash watchdog]', source || 'error', err)
     try {
@@ -218,7 +228,6 @@ publish()
     shown = false
     floodLatched = false
     lastError = null
-    lastBeat = nowMs()
     missedTicks = 0
     recoverTicks = 0
     lastBeatCount = beatCount
@@ -227,25 +236,22 @@ publish()
   }
   window.__rearmCrashWatchdog = rearm
 
-  // Whether something at `at` belongs to the frames' stop, rather than being outlived by them.
-  const atTheStop = (at) => at >= lastBeat - 1000
-
   function recordError(err, source) {
     console.error('[engine error]', source || 'error', err)
+    const text = errMessage(err)
+    const saysMemory = MEMORY_ERROR.test(text)
+    if ((saysMemory || source === 'panic') && !atTheStop(cause)) {
+      cause = { text, saysMemory, source: source || 'error', at: nowMs() }
+    }
     // A panic is followed by the generic "unreachable" trap it causes (window 'error' /
-    // 'unhandledrejection'); keep the panic text as the crash reason and append later errors. So too
-    // for an error that says memory ran out, until the frames outlive it.
-    const saysMemory = lastError && MEMORY_ERROR.test(lastError.said) && atTheStop(lastError.saidAt)
-    if (lastError && source !== 'panic' && (lastError.source === 'panic' || saysMemory)) {
+    // 'unhandledrejection'); keep the panic text as the crash reason and append later errors.
+    if (lastError?.source === 'panic' && source !== 'panic') {
       if (lastError.appended++ < 5) {
-        lastError.err = `${errMessage(lastError.err)}\n\nthen (${source || 'error'}): ${errMessage(err)}`
+        lastError.err = `${errMessage(lastError.err)}\n\nthen (${source || 'error'}): ${text}`
       }
-      // the later error still confirms a stall, as it would alone
-      if (lastError.source !== 'panic') lastError.at = nowMs()
       return
     }
-    const at = nowMs()
-    lastError = { err, said: errMessage(err), saidAt: at, source: source || 'error', at, appended: 0 }
+    lastError = { err, source: source || 'error', at: nowMs(), appended: 0 }
   }
   window.reportEngineError = recordError
 
@@ -355,10 +361,10 @@ publish()
     }
     if (advanced) { missedTicks = 0; return }
     missedTicks++
-    const corroborated = lastError && atTheStop(lastError.at)
+    const corroborated = lastError && (atTheStop(lastError) || atTheStop(cause))
     if (missedTicks < (corroborated ? ERROR_CONFIRM_TICKS : HANG_TICKS)) return
     const hung = missedTicks >= HANG_TICKS ? 'watchdog' : null
-    if (lastError) crash(lastError.err, lastError.source, false, hung, atTheStop(lastError.saidAt) ? lastError.said : '')
+    if (lastError) crash(lastError.err, lastError.source, false, hung)
     else
       crash(
         `The engine stopped responding (no frames for ~${Math.round((missedTicks * WATCHDOG_MS) / 1000)}s). ` +
