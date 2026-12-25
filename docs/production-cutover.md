@@ -112,8 +112,10 @@ Also record a decision for:
   and hostname. Each is imported, kept running elsewhere or retired. Services
   that stay must still reach what they call after the switch, and must not
   depend on the account being closed.
-- **Upstreams.** List every setting that still names the source environment.
-  Each needs a replacement or an owner who keeps it running.
+- **Upstreams.** List every setting that still names the source environment,
+  including the defaults of `NODE_POSTURE=mirror`, which name hosts the target may
+  take over. After the switch such a setting makes the target read itself. Each one
+  needs an empty value, a replacement or an owner who keeps the host running.
 - **Asset-bundle conversion.** The converter must accept the target and stop
   treating its entities as owned by the old content server, or it refuses them
   once the hostname moves.
@@ -131,11 +133,14 @@ except for DNS and stopping the source.
 1. **First run:** find what fails. Add every manual fix to the script or
    the exception register.
 2. **Second run:** from a new clone and new source snapshots, with **no edits**.
-   Record the time of every step.
+   Record the time of every step, the comparison included.
 
 Set the announced freeze from the second run, plus time to fall back. Fix a slow
-step in the tool before the date. Check Badges first. Its last-tier lookup has
-no index in the staged table and dominated an earlier rehearsal.
+step in the tool before the date.
+
+Run the comparison of stage 4 right after the load, before anything else writes
+to the clone. Explain every table that differs in the exception register. In the freeze,
+only those tables may differ, in the same columns.
 
 Rehearse the abort as well: reopen the source from every step before the opening.
 Measure a point-in-time restore of the database.
@@ -161,8 +166,16 @@ renders against the pinned release.
    read-only by default and end its open sessions. A session can override that
    default, so it does not replace stopping the writers. Exclude the Credits
    chain processor, which must keep advancing.
-3. **Prove the freeze.** Take row counts and checksums twice, some minutes apart.
-   Any difference means a writer is still running.
+3. **Prove the freeze.** Take [fingerprints](../tooling/migration/README.md#checking-an-import)
+   twice, some minutes apart. A difference means that a writer is still running,
+   unless the rehearsal showed that the step's extract depends on the clock.
+
+   ```sh
+   python3 tooling/migration/migrate.py fingerprint social-service-ea events notifications-workers badges signatures-server places worlds-content-server comms-gatekeeper world-storage-service builder-server camera-reel-service marketplace-server marketplace-favorites-server shop-server > "$FINGERPRINTS_FILE"
+   ```
+
+   Credits is left out because its chain processor keeps running. Check that
+   its API, callbacks and checkout are stopped.
 4. **Fix the inputs.** Record the target's recovery point and take the final
    snapshots, including the referral days in Redis. Confirm on every target
    replica that `GET /writes` reports all six planes closed.
@@ -179,23 +192,54 @@ renders against the pinned release.
    ```
 
    Add `referral-server` only if a separate historical database was verified.
-   Then merge the Redis login days, copy badge art, community pictures and
-   posters from their staged directories, and apply World limits and
-   moderators. If a run stops, resume it. Do not add `--restart` or start
-   over without finding the cause.
-7. **Check.** Compare keys and row checksums per table with the frozen source,
-   run every `blobs --verify`, reconcile balances, and run the clone's parity
-   suite against the target. Only registered exceptions may differ.
-8. **Switch DNS** with writes still closed. Repeat the read checks through the
-   production hostname, from outside the network.
-9. **Open once.** Merge the approved change, which opens the six planes and
-   restores jobs and integrations. First check that no old delivery or reward is queued.
-   Then check `GET /writes` on every replica and through the gateway, and make one
-   real write per service.
+   If a run stops, resume it. Do not add `--restart` or start over without
+   finding the cause.
+7. **Compare before anything else writes.** Load each source again without
+   keeping it, and require equal tables except for those registered in the rehearsal:
 
-**Until step 9, aborting is simple:** point DNS back, restart the source's
-writers and keep the target closed. **After step 9 the target holds new user
+   ```sh
+   for source in social-service-ea events notifications-workers badges signatures-server places worlds-content-server comms-gatekeeper world-storage-service builder-server marketplace-server marketplace-favorites-server shop-server; do
+     python3 tooling/migration/migrate.py run "$source" --dry-run --compare --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE" || echo "$source differs or failed"
+   done
+   ```
+
+   Take the fingerprints once more and compare them with step 3. The comparison
+   does not cover Camera, Credits balances or the rows a load skips. Check
+   those with their mapping's queries and the skip notices of the load.
+8. **Finish the data.** Merge the Redis login days, copy badge art, community
+   pictures and posters from their staged directories, and apply World limits
+   and moderators. Then run every `blobs --verify`, reconcile balances and run the
+   clone's parity suite against the target.
+9. **Switch DNS** with writes still closed. Repeat the read checks through the
+   production hostname, from outside the network.
+10. **Open once.** Merge the approved change, which opens the six planes and
+    restores jobs and integrations. First check that no old delivery or reward is queued.
+    Then check `GET /writes` on every replica and through the gateway, and make one
+    real write per service.
+
+**Until step 10, aborting is simple:** point DNS back, restart the source's
+writers and keep the target closed. **After step 10 the target holds new user
 data.** Fix forward. Returning to the source then needs a reconciliation plan.
+
+### Who does what
+
+Name one person per row, and a substitute, before the second rehearsal.
+
+| Role | Decides or does |
+| --- | --- |
+| Lead | Calls each step, keeps the log, decides to go on or abort |
+| Source operator | Stops and restarts the source's writers, queues and callbacks |
+| Importer operator | Runs the commands and reads the comparisons |
+| Reviewer | Merges the approved change after checking live state |
+| Payments owner | Accepts Credits, Shop and rental balances |
+| QA | Runs the parity suite and the first real writes |
+
+### Log of the freeze
+
+Keep it in private. For each step write the planned and real time, who ran it,
+its result and the link to its output. Abort when a step passes the
+time limit set from the rehearsal, a table differs without a registered reason, a
+fingerprint changes or a balance does not reconcile.
 
 ## 5. Afterwards
 
@@ -212,8 +256,6 @@ These do not exist yet. Until they do, the rehearsal scripts must cover them.
 
 | Change | What it removes |
 | --- | --- |
-| Index the staged tiers in the Badges progress load | The slowest known step |
-| A `compare` command for keys and row checksums, source against target | Hand-written checks per source, and undetected deletions |
 | A reviewed exception file for scene moderation | A partial load outside the importer when one record has no link |
 | A command that merges referral days from a private export | A one-off script on live reward data |
 | One parity suite that takes two hostnames | Gaps found by users after opening |

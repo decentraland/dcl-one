@@ -591,9 +591,8 @@ batches. After a failure, check what committed before [resuming](#resume-final-v
 
 For groups A–C, a dry run stages whole extracts on disk, then loads them in
 one transaction and rolls it back. Reducing `--batch-size` has no effect on
-this path. The Badges progress load looks up tiers in an unindexed temporary
-table, so its time grows quickly. For a large table, omit `badges` from group A
-and run `python3 tooling/migration/migrate.py run badges --dry-run` separately.
+this path. After an import, add `--compare` to
+[check the target against the source](../tooling/migration/README.md#checking-an-import).
 Camera uses bounded batches even during rehearsal.
 
 **Group A. Social, Events, Notifications, Badges and Signatures** can start after
