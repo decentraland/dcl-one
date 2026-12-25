@@ -4,9 +4,9 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
-const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, buying: null as unknown }));
+const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, buying: null as unknown, funding: null as unknown }));
 vi.mock("../ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: () => s.view }));
-vi.mock("../../mana/useEthereumFunding", () => ({ useEthereumFunding: () => ({ dialog: s.buying, onBuyEth: undefined, onItsWay: { mana: false, eth: false } }) }));
+vi.mock("../../mana/useEthereumFunding", () => ({ useEthereumFunding: (options: unknown) => ((s.funding = options), { dialog: s.buying, onBuyEth: undefined, onItsWay: { mana: false, eth: false } }) }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT }) }));
 
 const { AllowMarketplace } = await import("./AllowMarketplace");
@@ -24,6 +24,16 @@ describe("AllowMarketplace", () => {
     render(<AllowMarketplace token={token} reviewed={reviewed} title="Sell item" blocked={<p>blocked</p>} onAllowed={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByText(shown)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+  });
+
+  it.each([
+    ["no new order once it is stopped", <p key="blocked">blocked</p>, true],
+    ["one while it isn't", null, false],
+  ])("should let ETH be bought with %s", (_, blocked, stopped) => {
+    s.buying = null;
+    s.view = { funds: "checking", review: null, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, refresh: vi.fn(async () => false) };
+    render(<AllowMarketplace token={token} reviewed={reviewed} title="Sell item" blocked={blocked} onAllowed={vi.fn()} onClose={vi.fn()} />);
+    expect(s.funding).toMatchObject({ stopped });
   });
 
   describe("and its review is read again while it is checked", () => {

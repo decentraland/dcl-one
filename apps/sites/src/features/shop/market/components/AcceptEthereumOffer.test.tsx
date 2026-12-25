@@ -8,7 +8,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown, wallet: null as unknown, reported: false, rival: null as { hash: string; earlierTransfer: boolean } | null, asked: [] as unknown[] }));
+const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown, wallet: null as unknown, reported: false, rival: null as { hash: string; earlierTransfer: boolean } | null, asked: [] as unknown[], funding: null as unknown }));
 vi.mock("../ethereum/resolve", async (original) => ({ ...(await original<object>()), rivalOf: async (_chain: number, _account: string, records: unknown[], purchase: string) => ((s.asked = [records, purchase]), s.rival) }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.on, holdWallet: () => {}, ethereumWalletNow: () => s.wallet }));
 vi.mock("../emailTrading", async (original) => ({ ...(await original<object>()), useTradesOnEthereum: () => s.on }));
@@ -16,6 +16,10 @@ vi.mock("../ethereum/useEthereumPurchase", async (original) => ({
   ...(await original<object>()),
   useEthereumPurchase: (purchase: { action: { name: string } }) => (s.seen.push(purchase), s.views[purchase.action.name]),
 }));
+vi.mock("../../mana/useEthereumFunding", async (original) => {
+  const real = await original<typeof import("../../mana/useEthereumFunding")>();
+  return { useEthereumFunding: (options: Parameters<typeof real.useEthereumFunding>[0]) => ((s.funding = options), real.useEthereumFunding(options)) };
+});
 vi.mock("../ethereum/chain", async (original) => ({ ...(await original<object>()), headBlock: async () => 100n }));
 vi.mock("../ethereum/persisted", () => ({ persistedEthereumSend: () => s.sent }));
 vi.mock("../ethereum/venue", async (original) => ({ ...(await original<object>()), venueState: async (venue: { action: { name: string } }) => s.states[venue.action.name] }));
@@ -479,6 +483,15 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.views.acceptOffer = view({ review: null, send: { kind: "unconfirmed" } });
     open(await offer());
     expect(await screen.findByRole("dialog", { name: "Not confirmed yet" })).toBeInTheDocument();
+  });
+
+  it("should let no new ETH be bought for the sale once the token is reported", async () => {
+    const { again } = open(await offer());
+    await screen.findByTestId("shop-accept-confirm");
+    expect(s.funding).toMatchObject({ stopped: false });
+    told = true;
+    again();
+    expect(s.funding).toMatchObject({ stopped: true });
   });
 
   it("should follow one sent from this page once its offer can't be accepted any more", async () => {
