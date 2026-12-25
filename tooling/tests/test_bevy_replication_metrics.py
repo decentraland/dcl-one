@@ -778,6 +778,11 @@ class ReferenceTest(unittest.TestCase):
         self.assertLess(min(own), max(own))
         self.assertEqual(c['values']['pos_p95_cm_med'], sorted(own)[2])
         self.assertIsNone(c['values']['freeze_s'])
+        # the spread position is held to comes from the runs' own values
+        mean = sum(own) / len(own)
+        sd = math.sqrt(sum((x - mean) ** 2 for x in own) / (len(own) - 1))
+        self.assertAlmostEqual(rm.read_reference(self.ref)['clean']['sd']['pos_p95_cm'], sd)
+        self.assertNotIn('sd', c['values'])
 
     def test_a_layer_like_the_reference_agrees(self):
         code, rows = self.check(self.layer('same'))
@@ -1078,8 +1083,6 @@ class AgreeTest(unittest.TestCase):
     TABLE = [
         ('dv_p99_steady', None, 1.0, 1.4), ('dv_p99_steady', None, 6.0, 1.8),
         ('jumps04_pm', None, 20.0, 8.0), ('jumps04_pm', None, 100.0, 20.0),
-        ('pos_p95_cm', None, 8.0, 4.0), ('pos_p95_cm', None, 18.0, 6.3),
-        ('pos_p50_cm', None, 2.0, 0.6), ('pos_p50_cm', None, 10.0, 2.0),
         ('hole300_pm', None, 2.0, 2.5), ('hole300_pm', None, 10.0, 4.5),
         ('hole300_pm', 'n3', 4.0, 4.0), ('hole300_pm', 'n3', 10.0, 7.0),
         ('hole_max_ms_med', None, 100.0, 80.0), ('hole_max_ms_med', None, 400.0, 180.0),
@@ -1195,13 +1198,30 @@ class AgreeTest(unittest.TestCase):
         self.check('disconnect_share', None, 1.0, 1.0, True)
         self.check('disconnect_share', None, 1.0, 0.8, False)
 
+    def test_position_is_held_to_the_spread_of_the_references_own_runs(self):
+        # one rule on every case, as wide as its runs spread: z s sqrt(1/m + 1/n), at least the floor
+        for case in ('clean', 'n3', 'mobile-4g-both', 'pause-2.0'):
+            for metric, floor, z in (('pos_p50_cm', 0.3, 2.5), ('pos_p95_cm', 1.4, 3.0)):
+                for s, m, n in ((2.0, 5, 5), (2.0, 20, 26), (40.0, 5, 8), (0.01, 5, 5)):
+                    with self.subTest(case=case, metric=metric, s=s, m=m, n=n):
+                        tol = max(floor, z * s * math.sqrt(1 / m + 1 / n))
+                        headed = {'n': n, metric: 10.0, 'sd': {metric: s}}
+                        r = rm.agree({'n': m, metric: 10.0 + tol}, headed, case)[metric]
+                        self.assertEqual((r['ok'], round(r['tol'], 9)), (True, round(tol, 9)))
+                        self.assertIs(rm.agree({'n': m, metric: 10.0 - tol * 1.01 - 0.001}, headed, case)[metric]['ok'], False)
+        # a lossy link's 40 cm spread allows what a clean link's 2 cm does not
+        self.assertIs(rm.agree({'n': 20, 'pos_p95_cm': 60.0}, {'n': 8, 'pos_p95_cm': 30.0, 'sd': {'pos_p95_cm': 40.0}},
+                               'n3')['pos_p95_cm']['ok'], True)
+        self.assertIs(rm.agree({'n': 20, 'pos_p95_cm': 16.0}, {'n': 26, 'pos_p95_cm': 12.0, 'sd': {'pos_p95_cm': 2.0}},
+                               'clean')['pos_p95_cm']['ok'], False)
+        r = rm.agree(a_cell(pos_p50_cm=4.0), a_cell(pos_p50_cm=4.0))['pos_p50_cm']
+        self.assertEqual((r['ok'], r['why']), (None, 'no spread in the reference'))
+
     def test_diagnostics_few_runs_and_missing_values_never_decide(self):
-        r = self.check('pos_p95_cm', 'mobile-4g-both', 50.0, 200.0, None)
+        r = self.check('back_max_cm_med', None, 30.0, 300.0, None)
         self.assertEqual(r['why'], 'diagnostic')
         self.assertLess(r['margin'], 0)
-        self.assertEqual(self.check('back_max_cm_med', None, 30.0, 300.0, None)['why'], 'diagnostic')
-        for metric, case in (('pos_p95_cm', 'dl-burst'), ('pos_p95_cm', 'n3'), ('pos_p95_cm', 'j30-up-far'),
-                             ('stop_over_max_cm_med', 'n3'), ('stop_over_max_cm_med', 'mobile-4g-both')):
+        for metric, case in (('stop_over_max_cm_med', 'n3'), ('stop_over_max_cm_med', 'mobile-4g-both')):
             with self.subTest(metric=metric, case=case):
                 self.assertEqual(self.check(metric, case, 10.0, 100.0, None)['why'], 'diagnostic')
         r = self.check('hole_max_ms_med', None, 300.0, 607.0, None, n=rm.MIN_RUNS)

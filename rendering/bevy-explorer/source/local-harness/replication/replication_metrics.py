@@ -1053,6 +1053,15 @@ def worst(values):
     return max((v for v in values if v == v), default=math.nan)
 
 
+def sd(values):
+    """The sample standard deviation of the values that are numbers; NaN for fewer than two."""
+    v = [x for x in values if x is not None and x == x]
+    if len(v) < 2:
+        return math.nan
+    mean = sum(v) / len(v)
+    return math.sqrt(sum((x - mean) ** 2 for x in v) / (len(v) - 1))
+
+
 def median(values):
     s = sorted(v for v in values if v == v)
     if not s:
@@ -1098,6 +1107,7 @@ def cell(raws, extra=None):
     out['stop_over_share20'] = sum(1 for v in overs if v > OVERSHOOT) / len(overs) if overs else math.nan
     out['b_frames20_runs'] = [r['b_frames20'] for r in runs]
     out['runs_with'] = {f: sum(1 for r in runs if r[f] == r[f]) for f in FIELDS}
+    out['sd'] = {f: sd([r[f] for r in runs]) for f in FIELDS}
     if raws:
         own = [r.get('shares') or shares([r]) for r in raws]
         out['share_with'] = {f: sum(s[f] for s in own) / len(own) for f in FIELDS}
@@ -1136,6 +1146,8 @@ class Rule:
     """How a layer's value of `metric` (a key of `cell`) must stand to the headed reference's:
     tol    |layer - headed| <= max(floor, frac * |headed|)
     zero   the same, except that a headed 0 asks for exactly 0
+    spread |layer - headed| <= max(floor, frac * s * sqrt(1/m + 1/n)): s is the standard deviation of the reference
+           runs' own values (`sd`), n how many of its runs have one and m how many of the layer's
     lag    |layer - headed - the layer's constant shift| <= floor
     exact  layer == headed (a binary outcome or a share of them)
     diag   compared for the record only, never fails
@@ -1167,9 +1179,13 @@ AGREE = (
     # headless observers draw fewer frames over 20 ms than headed ones (see b_frames20), so on the lossy links
     # with little jitter their jumps run lower by about that share
     Rule('jumps04_pm', 'tol', 8.0, 0.20, cases={('headless', c): {'frac': 0.35} for c in ('n3', 'dl-burst')}),
-    Rule('pos_p95_cm', 'tol', 4.0, 0.35,  # where corrections, resyncs or losses decide it, p50 compares instead
-         cases={c: {'kind': 'diag'} for c in ('mobile-4g-both', 'j30-up-far', 'dl-burst', 'n3')}),
-    Rule('pos_p50_cm', 'tol', 0.6, 0.20),
+    # position, pooled, by how far a cell of m runs falls from one of the reference's n by chance: the 95th percentile of
+    # that distance, bootstrapped for m = 5 and 20 on the 42 cases of three live references, lies within 2.5 s *
+    # sqrt(1/m + 1/n) for P50 on all of them and within 3 of it for P95 on all but platform-lift (3.7). One rule for every
+    # case, as wide as its own runs spread, where a fraction of the value was tighter than a lossy link's spread and
+    # looser than a clean one's. Each floor is that percentile on the best measured quiet case (clean, 26 runs; stairs, 10)
+    Rule('pos_p95_cm', 'spread', 1.4, 3.0),
+    Rule('pos_p50_cm', 'spread', 0.3, 2.5),
     Rule('lag_ms_med', 'lag', 17.0),
     Rule('hole300_pm', 'zero', 2.5, 0.45, cases={'n3': {'floor': 4.0, 'frac': 0.70}}),
     Rule('hole_max_ms_med', 'tol', 80.0, 0.45, runs=10),  # the median of five runs does not hold on lossy links
@@ -1239,6 +1255,13 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
             tol = 0.0
         elif kind == 'zero' and abs(hv) < EPS:
             tol = 0.0
+        elif kind == 'spread':
+            s = (headed.get('sd') or {}).get(field_of(rule.metric))
+            if s is None or s != s:
+                r['why'] = 'no spread in the reference'
+                continue
+            m, n = runs_with(layer, rule.metric), runs_with(headed, rule.metric)
+            tol = max(floor, frac * s * math.sqrt(1 / max(m, 1) + 1 / max(n, 1)))
         else:
             tol = max(floor, frac * abs(hv))
         r['tol'], r['margin'] = tol, tol - abs(diff)
@@ -1347,7 +1370,7 @@ def make_reference(runs, dropped, sha):
         if all(m['lag_ms'] != m['lag_ms'] for m in own):
             raise SystemExit(f'{case}: no run has a lag, so nothing could be compared with it')
         values = cell([raw for _, raw in named])
-        del values['runs_with']  # `runs` tells it
+        del values['runs_with'], values['sd']  # `runs` tells them
         spread = {}
         for f in FIELDS:
             v = [m[f] for m in own if m[f] == m[f]]
@@ -1363,7 +1386,8 @@ def read_reference(path):
     if obj(ref).get('format') != REFERENCE_FORMAT:
         raise SystemExit(f'{path}: not a {REFERENCE_FORMAT} file; write it again from its recordings')
     return {case: {'n': c['n'], **c['values'],
-                   'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS}}
+                   'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS},
+                   'sd': {f: sd([r.get(f) for r in c['runs']]) for f in FIELDS}}
             for case, c in ref['cases'].items()}
 
 
