@@ -81,11 +81,17 @@ pub fn media_host_main(render_worker: Worker) {
     wasm_bindgen_futures::spawn_local(async move {
         while let Some(command) = commands_rx.next().await {
             match command {
-                HostCommand::Create { id, url, has_video } => {
+                HostCommand::Create {
+                    id,
+                    url,
+                    has_video,
+                    spatial,
+                } => {
                     let media = HostMedia::new(
                         id,
                         url,
                         has_video,
+                        spatial,
                         events_tx.clone(),
                         render_worker.clone(),
                     );
@@ -194,7 +200,7 @@ pub fn adopt_video_element(id: MediaId, element: HtmlVideoElement) {
     };
     insert(
         id,
-        HostMedia::from_element(id, element, None, true, events, render_worker),
+        HostMedia::from_element(id, element, None, true, false, events, render_worker),
     );
     // No scene command plays an adopted element, and the `autoplay` attribute alone does not
     // start every detached element: play it here, so a refusal is retried on the next gesture.
@@ -292,14 +298,13 @@ fn execute(cmd: MediaSourceCmd) {
             }
             return;
         }
-        MediaSourceCmd::AttachSource { media_id }
+        MediaSourceCmd::AttachSource { media_id, .. }
         | MediaSourceCmd::DetachSource { media_id }
         | MediaSourceCmd::StartPlayback { media_id }
         | MediaSourceCmd::PausePlayback { media_id }
         | MediaSourceCmd::SeekTo { media_id, .. }
         | MediaSourceCmd::SetLooping { media_id, .. }
         | MediaSourceCmd::SetVolume { media_id, .. }
-        | MediaSourceCmd::LoadWithCors { media_id, .. }
         | MediaSourceCmd::SetPanning { media_id, .. }
         | MediaSourceCmd::ClearScreen { media_id }
         | MediaSourceCmd::ScheduleReopen { media_id, .. } => media_id,
@@ -312,8 +317,9 @@ fn execute(cmd: MediaSourceCmd) {
         return;
     };
     match cmd {
-        MediaSourceCmd::AttachSource { .. } => {
-            debug!("media {media_id}: attaching the source");
+        MediaSourceCmd::AttachSource { with_cors, .. } => {
+            debug!("media {media_id}: attaching the source, with CORS: {with_cors}");
+            media.set_cross_origin(with_cors.then_some("anonymous"));
             // the browser plays HLS natively
             if let Some(url) = url {
                 media.set_src(&url);
@@ -330,9 +336,6 @@ fn execute(cmd: MediaSourceCmd) {
         } => media.set_current_time(position_seconds),
         MediaSourceCmd::SetLooping { looping, .. } => media.set_loop(looping),
         MediaSourceCmd::SetVolume { volume, .. } => media.set_volume(volume.clamp(0.0, 1.0) as f64),
-        MediaSourceCmd::LoadWithCors { with_cors, .. } => {
-            media.set_cross_origin(with_cors.then_some("anonymous"));
-        }
         MediaSourceCmd::SetPanning { panning, .. } => set_panning(media_id, panning),
         MediaSourceCmd::ClearScreen { .. } => clear_screen(media_id),
         MediaSourceCmd::ScheduleReopen {
@@ -532,6 +535,7 @@ impl HostMedia {
         id: MediaId,
         url: Option<String>,
         has_video: bool,
+        spatial: bool,
         events: UnboundedSender<MediaEvent>,
         render_worker: Worker,
     ) -> (Self, MediaSourceCmd) {
@@ -541,7 +545,7 @@ impl HostMedia {
             .unwrap()
             .dyn_into::<HtmlVideoElement>()
             .unwrap();
-        Self::from_element(id, video, url, has_video, events, render_worker)
+        Self::from_element(id, video, url, has_video, spatial, events, render_worker)
     }
 
     /// The element `video` as media `id`, and the command that opens it.
@@ -550,6 +554,7 @@ impl HostMedia {
         video: HtmlVideoElement,
         url: Option<String>,
         has_video: bool,
+        spatial: bool,
         events: UnboundedSender<MediaEvent>,
         render_worker: Worker,
     ) -> (Self, MediaSourceCmd) {
@@ -563,6 +568,8 @@ impl HostMedia {
         // again with CORS)
         let sound_route = if has_video {
             SoundRoute::Pannable
+        } else if spatial {
+            SoundRoute::Requested
         } else {
             SoundRoute::Direct
         };

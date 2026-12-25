@@ -80,13 +80,17 @@ impl Plugin for VideoPlayerPlugin {
 fn new_audio_stream_source(
     trigger: Trigger<OnInsert, <AudioStream as AVPlayer>::Source>,
     mut commands: Commands,
-    av_players: Query<(&<AudioStream as AVPlayer>::Source, &ContainerEntity)>,
+    av_players: Query<(
+        &AudioStream,
+        &<AudioStream as AVPlayer>::Source,
+        &ContainerEntity,
+    )>,
     scenes: Query<&RendererSceneContext>,
     ipfs: Res<IpfsResource>,
 ) {
     let entity = trigger.target();
 
-    let (source, container_entity) = av_players
+    let (av_player, source, container_entity) = av_players
         .get(entity)
         .unwrap_or_else(|e| panic!("new_audio_stream_source query failed: {e}"));
     let Ok(context) = scenes.get(container_entity.root) else {
@@ -105,6 +109,7 @@ fn new_audio_stream_source(
             None,
             true,
             false,
+            av_player.rolloff().is_some(),
         ),
     };
 
@@ -178,6 +183,8 @@ fn new_video_player_source(
             context.hash.to_string(),
             Some(image.clone()),
             true,
+            false,
+            // every video is loaded with CORS
             false,
         ),
     };

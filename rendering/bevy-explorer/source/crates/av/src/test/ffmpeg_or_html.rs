@@ -1248,6 +1248,7 @@ pub(super) fn test_stalled_source_shutdown() {
         Some(Handle::default()),
         true,
         false,
+        false,
     );
     app.world_mut().spawn(sinks);
     let deadline = Instant::now() + Duration::from_secs(5);

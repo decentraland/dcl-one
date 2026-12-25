@@ -112,6 +112,7 @@ pub enum MediaSourceCmd {
     Multi(Vec<MediaSourceCmd>),
     AttachSource {
         media_id: MediaId,
+        with_cors: bool,
     },
     DetachSource {
         media_id: MediaId,
@@ -133,11 +134,6 @@ pub enum MediaSourceCmd {
     SetVolume {
         media_id: MediaId,
         volume: f32,
-    },
-    /// Whether the next [`MediaSourceCmd::AttachSource`] loads the source with CORS.
-    LoadWithCors {
-        media_id: MediaId,
-        with_cors: bool,
     },
     /// Only for a source loaded with CORS: the page's audio context plays any other as silence,
     /// and an element it took over never plays on its own again.
@@ -188,7 +184,7 @@ pub enum MediaReopenPolicy {
 pub enum SoundRoute {
     /// Loaded without CORS, so that a server that sends no CORS headers is heard too.
     Direct,
-    /// Loading again with CORS, for its first panning.
+    /// Loaded with CORS for its panning, which its server may refuse: not known yet.
     Requested,
     /// Loaded with CORS.
     Pannable,
@@ -279,16 +275,7 @@ pub fn init(
             MediaSourcePhase::Opening {
                 resume_position_seconds: None,
             },
-            MediaSourceCmd::batch(vec![
-                match sound_route {
-                    SoundRoute::Pannable => MediaSourceCmd::LoadWithCors {
-                        media_id,
-                        with_cors: true,
-                    },
-                    _ => MediaSourceCmd::None,
-                },
-                MediaSourceCmd::AttachSource { media_id },
-            ]),
+            attach_source(media_id, sound_route),
         ),
         MediaReopenPolicy::Never => (
             MediaSourcePhase::Open {
@@ -322,7 +309,7 @@ pub fn update(state: &mut MediaSourceState, msg: MediaSourceMsg) -> MediaSourceC
             match state.phase {
                 MediaSourcePhase::Open { .. } if awaits_cors(state) => {
                     state.sound_route = SoundRoute::Requested;
-                    load_again(state, true)
+                    load_again(state)
                 }
                 // a `play()` before `canplay` is how some browsers start buffering
                 MediaSourcePhase::Opening { .. } | MediaSourcePhase::Open { .. } => {
@@ -389,7 +376,7 @@ pub fn update(state: &mut MediaSourceState, msg: MediaSourceMsg) -> MediaSourceC
                 }
                 (SoundRoute::Direct, _) => {
                     state.sound_route = SoundRoute::Requested;
-                    load_again(state, true)
+                    load_again(state)
                 }
                 (SoundRoute::Pannable, MediaSourcePhase::Open { .. }) => {
                     MediaSourceCmd::SetPanning { media_id, panning }
@@ -449,7 +436,7 @@ fn element_observed(
             if state.sound_route == SoundRoute::Requested =>
         {
             state.sound_route = SoundRoute::Refused;
-            load_again(state, false)
+            load_again(state)
         }
         (ElementObservation::Failed(kind), _) if reopens => fail(state, kind, snapshot),
         // a source without a url reports its failure as the element's state
@@ -558,9 +545,20 @@ fn awaits_cors(state: &MediaSourceState) -> bool {
         && state.reopen_policy == MediaReopenPolicy::Reopen
 }
 
-/// Loads the source again with or without CORS, from where it was unless it is live. A failed one
+/// Opens the source as its route needs.
+fn attach_source(media_id: MediaId, sound_route: SoundRoute) -> MediaSourceCmd {
+    MediaSourceCmd::AttachSource {
+        media_id,
+        with_cors: match sound_route {
+            SoundRoute::Requested | SoundRoute::Pannable => true,
+            SoundRoute::Direct | SoundRoute::Refused => false,
+        },
+    }
+}
+
+/// Loads the source again as its route needs, from where it was unless it is live. A failed one
 /// takes the change at its next reopen.
-fn load_again(state: &mut MediaSourceState, with_cors: bool) -> MediaSourceCmd {
+fn load_again(state: &mut MediaSourceState) -> MediaSourceCmd {
     let media_id = state.media_id;
     let resume_position_seconds = match state.phase {
         MediaSourcePhase::Opening {
@@ -575,10 +573,7 @@ fn load_again(state: &mut MediaSourceState, with_cors: bool) -> MediaSourceCmd {
             && last_position_seconds > 0.0)
             .then_some(last_position_seconds),
         MediaSourcePhase::Failed { .. } | MediaSourcePhase::GaveUp => {
-            return MediaSourceCmd::LoadWithCors {
-                media_id,
-                with_cors,
-            };
+            return MediaSourceCmd::None;
         }
     };
     state.phase = MediaSourcePhase::Opening {
@@ -588,14 +583,7 @@ fn load_again(state: &mut MediaSourceState, with_cors: bool) -> MediaSourceCmd {
         ScenePlaybackIntent::Play => MediaSourceCmd::StartPlayback { media_id },
         ScenePlaybackIntent::Pause => MediaSourceCmd::None,
     };
-    MediaSourceCmd::batch(vec![
-        MediaSourceCmd::LoadWithCors {
-            media_id,
-            with_cors,
-        },
-        MediaSourceCmd::AttachSource { media_id },
-        play,
-    ])
+    MediaSourceCmd::batch(vec![attach_source(media_id, state.sound_route), play])
 }
 
 /// Counts the failure, then detaches the source until its reopen, or gives up.
@@ -614,15 +602,9 @@ fn fail(
         _ => None,
     };
     // the load with CORS may have failed for a passing reason: the reopen tries it again
-    let load_with_cors = if state.sound_route == SoundRoute::Refused || awaits_cors(state) {
+    if state.sound_route == SoundRoute::Refused || awaits_cors(state) {
         state.sound_route = SoundRoute::Requested;
-        MediaSourceCmd::LoadWithCors {
-            media_id,
-            with_cors: true,
-        }
-    } else {
-        MediaSourceCmd::None
-    };
+    }
     let resume_position_seconds = match state.stream_kind {
         MediaStreamKind::Live => None,
         MediaStreamKind::OnDemand => pending_resume
@@ -635,9 +617,8 @@ fn fail(
                 reopen_timer: ReopenTimer::Pending,
                 resume_position_seconds,
             };
-            MediaSourceCmd::batch(vec![
+            MediaSourceCmd::Multi(vec![
                 MediaSourceCmd::DetachSource { media_id },
-                load_with_cors,
                 MediaSourceCmd::ScheduleReopen {
                     media_id,
                     delay,
@@ -664,7 +645,7 @@ fn reopen(state: &mut MediaSourceState, resume_position_seconds: Option<f64>) ->
         resume_position_seconds,
     };
     MediaSourceCmd::Multi(vec![
-        MediaSourceCmd::AttachSource { media_id },
+        attach_source(media_id, state.sound_route),
         MediaSourceCmd::StartPlayback { media_id },
     ])
 }
@@ -744,13 +725,16 @@ mod tests {
         ])
     }
 
-    fn attach() -> MediaSourceCmd {
-        MediaSourceCmd::AttachSource { media_id: ID }
+    fn attach(with_cors: bool) -> MediaSourceCmd {
+        MediaSourceCmd::AttachSource {
+            media_id: ID,
+            with_cors,
+        }
     }
 
-    fn reopened() -> MediaSourceCmd {
+    fn reopened(with_cors: bool) -> MediaSourceCmd {
         MediaSourceCmd::Multi(vec![
-            MediaSourceCmd::AttachSource { media_id: ID },
+            attach(with_cors),
             MediaSourceCmd::StartPlayback { media_id: ID },
         ])
     }
@@ -790,7 +774,7 @@ mod tests {
     fn init_attaches_a_url_source_and_reports_loading() {
         let (state, cmd) = init(ID, MediaReopenPolicy::Reopen, SoundRoute::Direct);
         assert_eq!(state.media_id(), ID);
-        assert_eq!(cmd, attach());
+        assert_eq!(cmd, attach(false));
         assert_eq!(video_state(&state), VideoState::VsLoading);
     }
 
@@ -862,7 +846,7 @@ mod tests {
                 &mut state,
                 MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
             ),
-            reopened()
+            reopened(false)
         );
         assert_eq!(video_state(&state), VideoState::VsLoading);
         assert_eq!(view(&state).retry_status.next_delay, None);
@@ -889,7 +873,7 @@ mod tests {
                 &mut state,
                 MediaSourceMsg::ReopenTimerFired { failure_count: 2 }
             ),
-            reopened()
+            reopened(false)
         );
     }
 
@@ -910,7 +894,7 @@ mod tests {
         );
         assert_eq!(
             update(&mut state, MediaSourceMsg::ScenePlayRequested),
-            reopened()
+            reopened(false)
         );
         assert_eq!(video_state(&state), VideoState::VsLoading);
     }
@@ -931,7 +915,7 @@ mod tests {
                 &mut state,
                 MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
             ),
-            reopened()
+            reopened(false)
         );
     }
 
@@ -1359,7 +1343,7 @@ mod tests {
         assert_eq!(video_state(&state), VideoState::VsPaused);
         assert_eq!(
             update(&mut state, MediaSourceMsg::ScenePlayRequested),
-            MediaSourceCmd::Multi(vec![load(true), attach(), play()])
+            MediaSourceCmd::Multi(vec![attach(true), play()])
         );
         assert_eq!(
             update(
@@ -1390,7 +1374,7 @@ mod tests {
         assert_eq!(video_state(&state), VideoState::VsNone);
         assert_eq!(
             update(&mut state, MediaSourceMsg::ScenePlayRequested),
-            MediaSourceCmd::Multi(vec![load(true), attach(), play()])
+            MediaSourceCmd::Multi(vec![attach(true), play()])
         );
         assert_eq!(
             update(
@@ -1411,13 +1395,20 @@ mod tests {
             update(&mut state, failed(0.0)),
             MediaSourceCmd::Multi(vec![
                 MediaSourceCmd::DetachSource { media_id: ID },
-                load(true),
                 MediaSourceCmd::ScheduleReopen {
                     media_id: ID,
                     delay: FIRST,
                     failure_count: 1,
                 },
             ])
+        );
+        update(
+            &mut state,
+            MediaSourceMsg::ReopenTimerFired { failure_count: 1 },
+        );
+        assert_eq!(
+            update(&mut state, MediaSourceMsg::ScenePlayRequested),
+            reopened(true)
         );
     }
 
@@ -1429,13 +1420,6 @@ mod tests {
         MediaSourceCmd::SetPanning {
             media_id: ID,
             panning,
-        }
-    }
-
-    fn load(with_cors: bool) -> MediaSourceCmd {
-        MediaSourceCmd::LoadWithCors {
-            media_id: ID,
-            with_cors,
         }
     }
 
@@ -1451,7 +1435,7 @@ mod tests {
         play_for(&mut state, 0.0, Duration::from_secs(12));
         assert_eq!(
             update(&mut state, pan(0.2)),
-            MediaSourceCmd::Multi(vec![load(true), attach(), play()])
+            MediaSourceCmd::Multi(vec![attach(true), play()])
         );
         assert_eq!(video_state(&state), VideoState::VsLoading);
         // a change while it loads waits for it
@@ -1479,10 +1463,7 @@ mod tests {
     #[test]
     fn a_paused_source_panned_while_opening_does_not_start() {
         let (mut state, _) = init(ID, MediaReopenPolicy::Reopen, SoundRoute::Direct);
-        assert_eq!(
-            update(&mut state, pan(1.0)),
-            MediaSourceCmd::Multi(vec![load(true), attach()])
-        );
+        assert_eq!(update(&mut state, pan(1.0)), attach(true));
         assert_eq!(
             update(
                 &mut state,
@@ -1514,7 +1495,7 @@ mod tests {
     #[test]
     fn a_source_loaded_with_cors_is_panned_as_it_plays() {
         let (mut state, cmd) = init(ID, MediaReopenPolicy::Reopen, SoundRoute::Pannable);
-        assert_eq!(cmd, MediaSourceCmd::Multi(vec![load(true), attach()]));
+        assert_eq!(cmd, attach(true));
         update(&mut state, MediaSourceMsg::ScenePlayRequested);
         assert_eq!(update(&mut state, pan(0.2)), MediaSourceCmd::None);
         assert_eq!(
@@ -1527,6 +1508,26 @@ mod tests {
         assert_eq!(update(&mut state, pan(0.3)), panned(0.3));
     }
 
+    /// A stream that is spatial from its start opens once, with CORS, and still plays when its
+    /// server refuses.
+    #[test]
+    fn a_source_spatial_from_its_start_opens_once_with_cors() {
+        let open = || {
+            let (mut state, cmd) = init(ID, MediaReopenPolicy::Reopen, SoundRoute::Requested);
+            assert_eq!(cmd, attach(true));
+            assert_eq!(update(&mut state, pan(0.2)), MediaSourceCmd::None);
+            state
+        };
+        assert_eq!(
+            update(
+                &mut open(),
+                observed(ElementObservation::BecamePlayable, snapshot(0.0))
+            ),
+            panned(0.2)
+        );
+        assert_eq!(update(&mut open(), failed(0.0)), attach(false));
+    }
+
     /// A server without CORS headers is heard unpanned, and its refusal counts as no failure.
     #[test]
     fn a_source_refused_with_cors_plays_without_panning() {
@@ -1534,7 +1535,7 @@ mod tests {
         update(&mut state, pan(0.2));
         assert_eq!(
             update(&mut state, failed(0.0)),
-            MediaSourceCmd::Multi(vec![load(false), attach(), play()])
+            MediaSourceCmd::Multi(vec![attach(false), play()])
         );
         // not known yet: the server may be down
         assert!(!view(&state).retry_status.panning_refused);
@@ -1566,7 +1567,6 @@ mod tests {
             update(&mut state, failed(3.0)),
             MediaSourceCmd::Multi(vec![
                 MediaSourceCmd::DetachSource { media_id: ID },
-                load(true),
                 MediaSourceCmd::ScheduleReopen {
                     media_id: ID,
                     delay: FIRST,
@@ -1574,9 +1574,12 @@ mod tests {
                 },
             ])
         );
-        update(
-            &mut state,
-            MediaSourceMsg::ReopenTimerFired { failure_count: 1 },
+        assert_eq!(
+            update(
+                &mut state,
+                MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
+            ),
+            reopened(true)
         );
         assert_eq!(
             update(
@@ -1606,7 +1609,6 @@ mod tests {
             update(&mut state, failed(0.0)),
             MediaSourceCmd::Multi(vec![
                 MediaSourceCmd::DetachSource { media_id: ID },
-                load(true),
                 MediaSourceCmd::ScheduleReopen {
                     media_id: ID,
                     delay: FIRST,
@@ -1619,7 +1621,7 @@ mod tests {
                 &mut state,
                 MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
             ),
-            reopened()
+            reopened(true)
         );
         assert_eq!(
             update(
@@ -1636,13 +1638,13 @@ mod tests {
     fn a_failed_source_is_loaded_with_cors_at_its_reopen() {
         let mut state = playing();
         update(&mut state, failed(0.0));
-        assert_eq!(update(&mut state, pan(0.2)), load(true));
+        assert_eq!(update(&mut state, pan(0.2)), MediaSourceCmd::None);
         assert_eq!(
             update(
                 &mut state,
                 MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
             ),
-            reopened()
+            reopened(true)
         );
     }
 

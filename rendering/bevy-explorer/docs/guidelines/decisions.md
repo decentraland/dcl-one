@@ -562,13 +562,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the nearer one rises, up to √2 with the sound fully to that side. unity-explorer narrows a
     stereo sound to a point first.
   - Inside half a metre the sound fades to the centre, as every positioned sound here does.
+  - Its listeners are those of an AudioSource: the user's camera and any scene's TextureCamera with
+    a volume, each on the entity's camera layers. So a spatial player whose layers leave out the
+    default one is silent to the user, and a camera beside it holds it at its full volume.
   - On the web, panning needs the page's audio context, which plays a source loaded without CORS
-    as silence. A video is loaded with CORS from the start. An audio stream is not, so that one
-    from a server without CORS headers is heard: it is loaded again with CORS when it is first
-    spatial, from the same position (a paused one when it next plays), and one whose server refuses plays with its distance fade
-    and no panning (`panningRefused` in `/media_state`), and is tried with CORS again when it
-    reopens after a failure. Don't load every stream with CORS: those servers' streams would
-    fall silent.
+    as silence. A video, and an audio stream that is spatial when it is created, load with CORS
+    from the start. Don't load every stream with CORS: one whose server sends no CORS headers
+    would fall silent.
+    - A stream made spatial later is loaded again with CORS, from the same position. A paused or
+      ended one is loaded again when it next plays.
+    - When the load with CORS fails, the stream plays without it, with its distance fade and no
+      panning (`panningRefused` in `/media_state`). That includes a server that sends CORS headers
+      only to a request with an `Origin` and says so in no `Vary`, when the browser answers from
+      its copy of the first load.
+    - CORS is tried again when the stream reopens after a failure.
   - A LiveKit stream is never spatial, as in unity-explorer: a scene's screens share its track.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote

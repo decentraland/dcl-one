@@ -30,11 +30,13 @@ use crate::{AVCommand, MediaId, MediaRetryStatus, VideoData, VideoInfo};
 #[derive(Debug)]
 pub enum HostCommand {
     /// A `<video>` element for `url`; `None` creates one without a source (a placeholder that
-    /// never plays). Only with `has_video` are its frames read (which needs a CORS load).
+    /// never plays). Only with `has_video` are its frames read (which needs a CORS load); a
+    /// `spatial` one is loaded with CORS to be panned.
     Create {
         id: MediaId,
         url: Option<String>,
         has_video: bool,
+        spatial: bool,
     },
     Command(MediaId, AVCommand),
     Drop(MediaId),
@@ -153,14 +155,15 @@ impl AvSource {
 
 /// Plays `url` in a page element whose frames are copied into `image`: the web counterpart of
 /// native's ffmpeg thread, driven by `commands` and reporting on `video`. `None` opens a
-/// placeholder that never plays. Without `has_video` (an audio stream) no frames are read.
-/// Returns the source's reopen state.
+/// placeholder that never plays. Without `has_video` (an audio stream) no frames are read. One that is
+/// not `spatial` yet is loaded again when it is first panned. Returns the source's reopen state.
 pub fn spawn_av(
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     video: tokio::sync::mpsc::Sender<VideoData>,
     state_sender: tokio::sync::watch::Sender<VideoState>,
     url: Option<String>,
     has_video: bool,
+    spatial: bool,
     image: Option<&Handle<Image>>,
 ) -> tokio::sync::watch::Receiver<MediaRetryStatus> {
     let (retry_sender, retry_receiver) = tokio::sync::watch::channel(MediaRetryStatus::default());
@@ -169,6 +172,7 @@ pub fn spawn_av(
         id: source.id,
         url,
         has_video,
+        spatial,
     });
     NEW_SOURCES.lock_ignore_poison().push(source);
     retry_receiver

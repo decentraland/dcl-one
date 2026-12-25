@@ -50,6 +50,7 @@ pub fn av_sinks<T: AVPlayer>(
     image: Option<Handle<Image>>,
     playing: bool,
     repeat: bool,
+    #[cfg_attr(not(feature = "html"), expect(unused_variables))] spatial: bool,
 ) -> AVSinks<T> {
     let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);
@@ -85,6 +86,7 @@ pub fn av_sinks<T: AVPlayer>(
             state_sender,
             Some(url),
             T::HAS_VIDEO,
+            spatial,
             image.as_ref(),
         )
     };
@@ -220,6 +222,7 @@ pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> 
         state_sender,
         None,
         T::HAS_VIDEO,
+        false,
         image.as_ref(),
     );
     #[cfg(not(feature = "html"))]
