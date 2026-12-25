@@ -14,6 +14,7 @@ use bevy::{
     prelude::*,
     render::{
         mesh::{
+            morph::MeshMorphWeights,
             skinning::{SkinnedMesh, SkinnedMeshBounds, SkinnedMeshInverseBindposes},
             MeshAabb, MeshTag,
         },
@@ -135,7 +136,7 @@ use common::runtime_analytics::AvatarLoadStage;
 use common::{
     asset_cache::{clean_asset_cache, AssetCache},
     structs::{AppConfig, AttachPoints, Clips, EmoteCommand, EmoteMask, PrimaryUser},
-    util::{SceneSpawnerPlus, TryPushChildrenEx},
+    util::{drop_orphaned_morph_weights, SceneSpawnerPlus, TryPushChildrenEx},
 };
 #[cfg(feature = "explorer")]
 use common::{
@@ -1991,6 +1992,7 @@ fn process_avatar(
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&Mesh3d>,
         Option<&AnimationPlayer>,
+        Has<MeshMorphWeights>,
     )>,
     named_ents: Query<&Name>,
     mut skins: Query<&mut SkinnedMesh>,
@@ -2086,12 +2088,16 @@ fn process_avatar(
 
         // hide and colour the base model
         for scene_ent in scene_spawner.iter_instance_entities(loaded_avatar.body_instance) {
-            let Ok((mut vis, parent, maybe_h_mat, maybe_h_mesh, maybe_player)) =
+            let Ok((mut vis, parent, maybe_h_mat, maybe_h_mesh, maybe_player, has_weights)) =
                 instance_ents.get_mut(scene_ent)
             else {
                 continue;
             };
 
+            if has_weights {
+                let mesh = maybe_h_mesh.and_then(|handle| meshes.get(handle));
+                drop_orphaned_morph_weights(&mut commands, scene_ent, mesh);
+            }
             if maybe_player.is_some() {
                 commands.entity(scene_ent).remove::<AnimationPlayer>();
             }
@@ -2436,12 +2442,16 @@ fn process_avatar(
             let mut wearable_armature_to_despawn = HashSet::new();
 
             for scene_ent in scene_spawner.iter_instance_entities(*instance) {
-                let Ok((_, parent, maybe_h_mat, maybe_h_mesh, maybe_player)) =
+                let Ok((_, parent, maybe_h_mat, maybe_h_mesh, maybe_player, has_weights)) =
                     instance_ents.get_mut(scene_ent)
                 else {
                     continue;
                 };
 
+                if has_weights {
+                    let mesh = maybe_h_mesh.and_then(|handle| meshes.get(handle));
+                    drop_orphaned_morph_weights(&mut commands, scene_ent, mesh);
+                }
                 if maybe_player.is_some() {
                     commands.entity(scene_ent).remove::<AnimationPlayer>();
                 }

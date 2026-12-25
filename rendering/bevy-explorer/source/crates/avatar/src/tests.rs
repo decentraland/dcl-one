@@ -782,6 +782,68 @@ fn a_wearable_that_asks_for_its_vertex_colours_keeps_them() {
     );
 }
 
+/// The glTF loader gives every primitive weights even when only `valid` has readable targets.
+pub(super) fn add_morph_weights(app: &mut App, valid: &str) {
+    use bevy::{
+        asset::RenderAssetTransferPriority,
+        render::mesh::morph::{MorphAttributes, MorphTargetImage},
+    };
+
+    app.register_type::<MeshMorphWeights>();
+    let world = app.world_mut();
+    let image = MorphTargetImage::new(
+        [(0..3).map(|_| MorphAttributes::new(Vec3::Y, Vec3::ZERO, Vec3::ZERO))].into_iter(),
+        3,
+        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetTransferPriority::default(),
+    )
+    .unwrap();
+    let image = world.get_resource_or_init::<Assets<Image>>().add(image.0);
+    world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+        for (_, scene) in world.resource_mut::<Assets<Scene>>().iter_mut() {
+            let scene = &mut scene.world;
+            let mut primitives = scene.query_filtered::<Entity, With<Mesh3d>>();
+            for primitive in primitives.iter(scene).collect::<Vec<_>>() {
+                let mut entity = scene.entity_mut(primitive);
+                entity.insert(MeshMorphWeights::new(vec![0.5]).unwrap());
+                if entity.get::<Name>().unwrap().as_str() == valid {
+                    let mut mesh = meshes.get(entity.get::<Mesh3d>().unwrap()).unwrap().clone();
+                    mesh.set_morph_targets(image.clone());
+                    entity.insert(Mesh3d(meshes.add(mesh)));
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn rebuilt_body_and_wearable_keep_morph_weights_only_with_targets() {
+    for valid in ["Body", "Hat"] {
+        let (mut app, _) = built_avatar(false, false, true);
+        add_morph_weights(&mut app, valid);
+        // Rebuild the same outfit with its meshes already uploaded.
+        let world = app.world_mut();
+        world
+            .query::<&mut AvatarSelection>()
+            .single_mut(world)
+            .unwrap()
+            .disable_dither = true;
+        world.run_system_once(update_render_avatar).unwrap();
+        world.run_system_once(spawn_scenes).unwrap();
+        app.update();
+        app.world_mut().run_system_once(process_avatar).unwrap();
+
+        for entity in body_and_hat(&mut app) {
+            let mesh = app.world().entity(entity);
+            assert!(mesh.contains::<SkinnedMesh>());
+            assert_eq!(
+                mesh.get::<MeshMorphWeights>().map(|w| w.weights()),
+                (mesh.get::<Name>().unwrap().as_str() == valid).then_some(&[0.5][..]),
+            );
+        }
+    }
+}
+
 #[test]
 fn a_bone_is_scaled_below_its_avatar_whatever_scales_the_avatar() {
     let mut world = World::new();
