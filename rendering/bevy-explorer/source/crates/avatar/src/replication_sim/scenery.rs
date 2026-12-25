@@ -93,7 +93,8 @@ fn engine_turn(turn: [f32; 4]) -> Quat {
 }
 
 impl Platform {
-    /// Where the platform's box is `t` seconds past the start of a loop.
+    /// Where the platform's box is `t` seconds past the start of a loop, as the engine's tween of
+    /// the scene moves it along each leg.
     fn at(&self, t: f64) -> Transform {
         let mut ms = (t * 1000.0).rem_euclid(self.every_ms);
         let mut legs = self.legs.iter().peekable();
@@ -102,7 +103,11 @@ impl Platform {
                 let share = (ms / leg.ms).min(1.0) as f32;
                 let turn = engine_turn(leg.turn_from).slerp(engine_turn(leg.turn_to), share);
                 return Transform {
-                    translation: engine_place(leg.from).lerp(engine_place(leg.to), share),
+                    translation: tween::moved_to(
+                        engine_place(leg.from),
+                        engine_place(leg.to),
+                        share,
+                    ),
                     rotation: turn,
                     scale: Vec3::from(self.size),
                 };

@@ -665,6 +665,21 @@ mod tests {
         }
     }
 
+    /// A platform that waits between its legs stands exactly where it is, as the engine's tween
+    /// holds a scene's, so the player on it is carried at no velocity at all: the lift, from the
+    /// player's stop on it to its first leg up. A velocity of a few millimetres a second would go
+    /// out as the wire's least nonzero one, and an observer would measure a delay of zero from it.
+    #[test]
+    fn a_waiting_platform_carries_its_rider_at_no_velocity() {
+        let (lift, at) = on_scenery("platform-lift");
+        let waits = &lift.frames[at("ride", 0.2)..at("ride", 1.2)];
+        assert!(waits.iter().all(|f| f.ground.is_some()), "on the lift");
+        for frame in waits {
+            assert_eq!(frame.carry, Vec3::ZERO, "{frame:?}");
+            assert_eq!(frame.vel, Vec3::ZERO, "{frame:?}");
+        }
+    }
+
     /// The source steps onto the platforms, goes where they take it with no velocity of its own,
     /// sends the velocity they carry it at, and steps off: the level one 20 m north and back, the
     /// lift 6 m up and down, the turning one a turn about its centre.
@@ -703,14 +718,14 @@ mod tests {
         assert!(turning.frames.last().unwrap().ground.is_none());
     }
 
-    /// A player who sets out on a moving platform does so between the frames, and moves for a part of
-    /// the frame; the platform moves for the whole of it, at its own velocity.
+    /// A player who sets out on a moving platform on its client's own clock, whose frames are of
+    /// lengths of their own, is carried at the platform's own velocity over each of them.
     #[test]
     fn a_platform_keeps_its_velocity_as_the_player_sets_out() {
         let (walk, at) = on_scenery("platform-walk");
         let (from, to) = (at("walk-with", 0.0), at("walk-against2", 0.7));
         for seed in 1..=20 {
-            let frames = &walk.pressed(seed).frames[from..=to];
+            let frames = &crate::replication_sim::rig::on_live_clock(&walk, seed).frames[from..=to];
             for frame in frames {
                 assert!(
                     (frame.carry - Vec3::NEG_Z * 2.0).length() < 0.02,
@@ -1004,7 +1019,9 @@ mod tests {
     /// state it reads. Over ten seeds the rig's web client keeps a margin of 140 ms or more at
     /// the median before each hole (150 ms on these seeds, the live client's 154 ms; it falls below
     /// 140 ms with its receipts on its playback's clock or stamped at their arrival), and no hole
-    /// outlasts the stall (217 and 267 ms at the median and the 90th percentile).
+    /// outlasts the stall by an observer's frame (217 and 267 ms at the median and the 90th
+    /// percentile): a stall that starts as the newest state runs out leaves a hole of its length
+    /// and the frame that draws the state that ends it.
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
         let (scenario, net) =
@@ -1034,7 +1051,7 @@ mod tests {
         margins.sort_by(f64::total_cmp);
         let margin = margins[margins.len() / 2];
         assert!(
-            longest < 301.0 && margin >= 140.0,
+            longest < 300.0 + 1000.0 / 60.0 && margin >= 140.0,
             "longest hole {longest:.0} ms, margin {margin:.0} ms at the median (live \
              {LIVE_MARGIN_MS} ms); holes (ms/margin ms): {report}"
         );

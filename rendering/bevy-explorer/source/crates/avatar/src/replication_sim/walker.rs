@@ -210,6 +210,8 @@ pub(super) struct Walker {
     asked: Vec3,
     /// How far ahead the cast onto the tread is placed for the next frame.
     tread_at: f32,
+    /// When the platforms were placed last, seconds.
+    placed_at: f64,
 }
 
 impl Walker {
@@ -262,6 +264,7 @@ impl Walker {
             aloft: None,
             asked: Vec3::ZERO,
             tread_at: 0.0,
+            placed_at: t,
         }
     }
 
@@ -586,9 +589,8 @@ impl Walker {
         self.run(ask, yaw, t, dt, across)
     }
 
-    /// The engine's frame: the platforms move to where they are at `t`, then the player. A player
-    /// who sets out between the frames moves for `dt` of it, less than the whole frame that the
-    /// platforms move for and their scene's tick takes.
+    /// The engine's frame of `dt` seconds: the platforms move to where they are at `t`, their
+    /// scene's tick taking the time since they moved last, then the player.
     fn run(&mut self, ask: Vec3, yaw: f32, t: f64, dt: f32, asked: f32) -> Stepped {
         let world = &mut self.world;
         world
@@ -601,7 +603,12 @@ impl Walker {
             .get_mut::<RendererSceneContext>(self.placed.scene)
             .expect("the scene's context");
         context.last_update_frame = frame;
-        context.last_update_dt = SOURCE_FRAME;
+        context.last_update_dt = if t > self.placed_at {
+            t - self.placed_at
+        } else {
+            SOURCE_FRAME
+        };
+        self.placed_at = t;
         let mut movement = world
             .get_mut::<ActivePlayerComponent<AvatarMovement>>(self.player)
             .expect("the player's movement");
