@@ -37,7 +37,9 @@ pub(super) use crate::chain_index::runtime::{ScanRange, ScanWidth};
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
-use crate::chain_index::runtime::walker::{VerifiedWindow, check_coverage, read_window};
+use crate::chain_index::runtime::walker::{
+    VerifiedWindow, check_coverage, check_end_evidence, read_window, window_times,
+};
 
 /// One positional UNNEST parameter per field. Text and JSON borrow the
 /// event payload until SQLx encodes the column. Keep NULLs in their slots.
@@ -701,7 +703,10 @@ impl Spent {
     ) -> anyhow::Result<BlockHeader> {
         let after = source.header(block).await?;
         self.read(after.requests);
-        anyhow::ensure!(before.same_block(&after.value), "chain changed {operation}");
+        anyhow::ensure!(
+            before.number == block && before.same_block(&after.value),
+            "chain changed {operation}"
+        );
         if !after.value.hash.eq_ignore_ascii_case(stored) {
             return Err(Diverged {
                 block,
@@ -784,8 +789,32 @@ impl<'a> Backfill<'a> {
         self.spent.window(&window);
         self.source.lane_read();
         check_coverage(from, to, window.reached, &window.logs)?;
-        let times = self.source.block_times(&window.logs).await?;
-        self.spent.read(times.requests);
+        // Only a populated end has log evidence to compare. A cursor
+        // witness at the same height already supplies the needed header.
+        let end_log = window
+            .logs
+            .last()
+            .is_some_and(|log| u64::try_from(log_position(log).0) == Ok(window.reached));
+        let times = if end_log {
+            let read;
+            let end = match &bracket {
+                Some(((height, _), opening)) if *height == window.reached => opening,
+                _ => {
+                    read = self.source.header(window.reached).await?;
+                    self.spent.read(read.requests);
+                    &read.value
+                }
+            };
+            anyhow::ensure!(end.number == window.reached, "backfill end header mismatch");
+            let times = window_times(self.source, &window.logs, end).await?;
+            self.spent.read(times.requests);
+            check_end_evidence(&window.logs, &times.value, end)?;
+            times
+        } else {
+            let times = self.source.block_times(&window.logs).await?;
+            self.spent.read(times.requests);
+            times
+        };
         if let Some((cursor, before)) = bracket {
             self.opening = Some(
                 self.spent
