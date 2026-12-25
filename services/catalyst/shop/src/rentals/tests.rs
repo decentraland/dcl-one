@@ -620,6 +620,10 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         .unwrap();
     assert_eq!(repaired.created_at, 1_600_000_000);
 
+    let mut wakes = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    wakes.listen("catalyst_jobs").await.unwrap();
     let (status, _, out) = send(
         app(),
         "POST",
@@ -629,6 +633,15 @@ async fn create_refresh_and_list_from_the_published_land_index() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{out}");
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(5), wakes.recv())
+        .await
+        .expect("a new listing wakes the map")
+        .unwrap();
+    assert_eq!(
+        wake.payload(),
+        crate::shared::notifications::wake::MAP_INPUTS
+    );
+    drop(wakes);
     assert_eq!(out["ok"], true);
     let listing = &out["data"];
     assert_eq!(listing["nftId"], format!("{LAND}-{token}"));

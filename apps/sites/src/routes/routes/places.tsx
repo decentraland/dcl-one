@@ -267,7 +267,7 @@ type ExplorerProps = { loaderSid?: string; loaderPlatform?: DetectedPlatform; un
 function CardDetail(props: Pick<ComponentProps<typeof JumpInModal>, "place" | "onClose" | "onJumpIn">) {
   const { identity, isConnected } = useAuth();
   const viewer = usePlaceDetailViewer(isConnected ? identity : null, props.place.id);
-  return <JumpInModal {...props} labels={MODAL_LABELS} viewerActions={viewer} />;
+  return <JumpInModal {...props} showMobileBackLabel labels={MODAL_LABELS} viewerActions={viewer} />;
 }
 
 function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }: ExplorerProps) {

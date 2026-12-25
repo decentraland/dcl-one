@@ -39,13 +39,21 @@ async fn retire_beside_local(pool: &PgPool, name: &str) -> Result<u64> {
 }
 
 /// Who holds `world`'s name as this node's own owner lookup says ([`Policy::current_owner`]),
-/// asked only when an owner marked a setting of the row here: the source's `/permissions` owner
-/// is the source's stored copy and trails a sale by up to its owner job's interval. `None`
-/// (no policy, no answer, nobody) keeps every mark ([`mirror_keeps_local`]).
-async fn name_holder(pool: &PgPool, owners: Option<&Policy>, world: &WorldName) -> Option<Address> {
+/// asked only when the answer can matter: an owner marked a setting of the row here, or the row
+/// stores an owner, whose grants end when the name has another holder
+/// ([`replace_mirrored_access`]). The source's `/permissions` owner is the source's stored copy
+/// and trails a sale by up to its owner job's interval. `None` (no policy, no answer, nobody)
+/// keeps every mark ([`mirror_keeps_local`]) and the stored owner; a pass that could not ask
+/// leaves the stored owner to the next pass that can.
+pub(crate) async fn name_holder(
+    pool: &PgPool,
+    owners: Option<&Policy>,
+    world: &WorldName,
+) -> Option<Address> {
     let owners = owners?;
-    let marked: bool = sqlx::query_scalar(
-        "SELECT access_set_here OR settings_set_here FROM worlds.worlds WHERE name = $1",
+    let asked: bool = sqlx::query_scalar(
+        "SELECT access_set_here OR settings_set_here OR owner IS NOT NULL \
+         FROM worlds.worlds WHERE name = $1",
     )
     .bind(world.key())
     .fetch_optional(pool)
@@ -53,13 +61,13 @@ async fn name_holder(pool: &PgPool, owners: Option<&Policy>, world: &WorldName) 
     .ok()
     .flatten()
     .unwrap_or(false);
-    if !marked {
+    if !asked {
         return None;
     }
     match owners.current_owner(world).await {
         Ok(holder) => holder,
         Err(e) => {
-            tracing::warn!(%world, error = ?e, "name holder unknown; the marks set here are kept");
+            tracing::warn!(%world, error = ?e, "name holder unknown; the marks set here and the stored owner are kept");
             None
         }
     }

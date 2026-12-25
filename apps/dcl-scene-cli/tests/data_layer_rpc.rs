@@ -227,33 +227,17 @@ async fn data_layer_rpc_edit_saves_composite_and_reloads() {
     let client = reqwest::Client::new();
     wait_for_about(&base, &client).await;
     eprintln!("phase: server up on {base}");
-    // The data-layer upgrade wants the run's capability token; the landing
-    // page hands it to a same-origin navigation on a loopback host.
-    let token = {
-        let html = client
-            .get(format!("{base}/"))
-            .header("accept", "text/html")
-            .header("sec-fetch-mode", "navigate")
-            .header("sec-fetch-dest", "document")
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        let marker = "<meta name=\"dcl-scene-cli-token\" content=\"";
-        let at = html
-            .find(marker)
-            .expect("the landing page carries the token")
-            + marker.len();
-        html[at..][..html[at..].find('"').unwrap()].to_string()
-    };
+    // The data-layer upgrade wants the run's capability token; a program of
+    // this user reads it where the preview left it in the project.
+    let token = dcl_scene_cli::preview_token::for_base(&scene, &base)
+        .expect("the preview leaves its token in the project's .dcl-one");
 
     let has_ui = scene
         .join("node_modules/@dcl/inspector/public/index.html")
         .is_file();
     let index = client
         .get(format!("{base}/inspector/"))
+        .header("authorization", format!("Bearer {token}"))
         .send()
         .await
         .unwrap();

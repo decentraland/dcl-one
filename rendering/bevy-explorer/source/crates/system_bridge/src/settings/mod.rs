@@ -235,6 +235,8 @@ impl Plugin for SettingBridgePlugin {
         }
 
         add_enum_setting::<FpsTargetSetting>(app, &mut settings, &mut schedule, &config);
+        #[cfg(target_arch = "wasm32")]
+        add_enum_setting::<frame_rate::RunInBackground>(app, &mut settings, &mut schedule, &config);
         if vsync_setting::AVAILABLE {
             add_enum_setting::<vsync_setting::VsyncSetting>(
                 app,
@@ -747,6 +749,30 @@ mod tests {
         assert!(!info.disabled);
         assert_eq!(info.value, high);
         assert_eq!(config.graphics.dof, DofSetting::High);
+    }
+
+    #[test]
+    fn background_override_preserves_the_player_setting() {
+        use common::structs::{ConfigField, ConfigValue};
+        use frame_rate::RunInBackground;
+
+        let mut config = AppConfig::default();
+        let mut settings = Settings {
+            settings: Vec::new(),
+        };
+        settings.add_enum_setting::<RunInBackground>(&config);
+        assert_eq!(settings.get()[0].value, 0.0);
+        settings
+            .set_value(&mut config, &RunInBackground::title(), 1.0)
+            .unwrap();
+        config.override_for_run(ConfigValue::RunInBackground(false));
+        config.override_for_run(ConfigValue::RunInBackground(false));
+        assert!(RunInBackground::is_disabled(&config));
+        assert!(!config.graphics.run_in_background);
+        assert!(config.saved().graphics.run_in_background);
+        config.end_override(ConfigField::RunInBackground);
+        assert!(config.graphics.run_in_background);
+        assert!(!RunInBackground::is_disabled(&config));
     }
 
     #[test]
