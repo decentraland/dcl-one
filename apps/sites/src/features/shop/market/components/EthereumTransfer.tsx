@@ -177,7 +177,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
       </DialogShell>
     );
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" forTransfer={name} onRetry={() => void view.refresh()} onClose={onClose} />;
-  if (view.waitsForAnother && nothingSent)
+  // A try whose fee moved before anything of it went is behind the other send too (read again as an order of ETH ends):
+  // the notice says so, with that send's link and Check again, in place of a fee it couldn't send.
+  if (view.waitsForAnother && nothingWent)
     return (
       <ShopEthereumNotice
         reason={view.waitsForAnother.earlierTransfer ? "earlier-transfer" : "waits"}

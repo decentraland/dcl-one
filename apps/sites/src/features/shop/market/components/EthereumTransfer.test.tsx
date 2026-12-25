@@ -595,6 +595,35 @@ describe("an email account's transfer on Ethereum", () => {
       expect(await screen.findByRole("dialog", { name: "An earlier transfer of pepin.dcl.eth may still go through" })).toBeInTheDocument();
     });
 
+    it.each([
+      ["a NAME", "ens", [{ step: "record", state: "waiting" }, { step: "transfer", state: "waiting" }]],
+      ["an Estate", "estate", [{ step: "transfer", state: "waiting" }]],
+    ] as const)("should say so, with its link and Check again, when %s's new fee of this opening is read again behind another send", async (_, category, steps) => {
+      const feeMoved = { kind: "fee-moved", steps, confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 0n } as const;
+      const fingerprint = `0x${"f0".repeat(32)}` as const;
+      if (category === "estate") {
+        const before = { ...estateHook };
+        Object.assign(estateHook, { ready: true, empty: null, retry: null, fingerprint: async () => fingerprint });
+        onTestFinished(() => void Object.assign(estateHook, before));
+      }
+      const dialog = open({ category });
+      const review = await toReview();
+      if (category === "estate") await waitFor(() => expect(lastPurchase()).toMatchObject({ fingerprint }));
+      fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+      show({ review: null, send: feeMoved });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+      // An order of ETH ends and reads it again, behind another token's transfer: the store keeps the new fee as its send.
+      show({ review: null, send: feeMoved, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false } });
+      dialog.rerender();
+      expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
+    });
+
     it("should not say that nothing was sent once this try's record went: what that leaves is said instead, with no new try while it waits", async () => {
       show({
         review: null,
