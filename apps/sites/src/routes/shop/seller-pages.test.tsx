@@ -1589,6 +1589,42 @@ describe("Discounts, issuance and the listing import", () => {
       expect(await screen.findByText(says)).toHaveRole("alert");
       expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
     });
+
+    it.each<["web3" | "managed", string]>([
+      ["web3", ANOTHER_ACCOUNT],
+      ["managed", "Your sign-in changed before the last step was sent. Try again."],
+    ])("says of the listing alone that it wasn't sent once the collection's approval went out, and doesn't ask for that again (%s)", async (walletKind, says) => {
+      let ready = false;
+      restoreChain?.();
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? ready : 0n) } } });
+      let relayed = 0;
+      const before = globalThis.fetch;
+      globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        if (!String(url).endsWith("/v1/transactions")) return before(url, init);
+        relayed++;
+        ready = moved = true;
+        return new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` }));
+      }) as typeof fetch;
+      const wallet = fakeWallet();
+      const provider = { request: (args: { method: string }) => (moved && args.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : wallet.request(args as never)) };
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who={walletKind === "managed" ? "web2" : "web3"} wallet={wallet} host={{ walletKind, provider: () => provider as never }}>
+              <PrimaryListModal item={publishable} onClose={() => {}} />
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+      await press("Enable & put on sale");
+      expect(await screen.findByText(says)).toHaveRole("alert");
+      expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
+      await press("Put on sale");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Put on sale" })).toBeEnabled());
+      expect(screen.getByRole("alert")).toHaveTextContent(walletKind === "managed" ? "Your sign-in changed before this was sent, so it wasn't. Try again." : ANOTHER_ACCOUNT);
+      expect([relayed, wallet.signed.length]).toEqual([1, 1]);
+    });
   });
 
   it("issuing copies checks addresses and the remaining supply before any prompt", async () => {

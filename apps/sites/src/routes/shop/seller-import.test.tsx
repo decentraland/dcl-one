@@ -129,6 +129,14 @@ describe("the listing import keeps its outcome until the creator closes it", () 
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("tells the import which account confirmed it", async () => {
+    importable([listing("o1", "Neon Jacket")]);
+    vi.mocked(importListing).mockResolvedValueOnce(undefined as never);
+    fireEvent.click(within(await mount()).getByRole("button", { name: "List 1 item" }));
+    await waitFor(() => expect(importListing).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(importListing).mock.calls[0]![2]).toMatchObject({ account: fakeWallet().address });
+  });
+
   it("keeps a failed row and a listed one when the refresh drops the failed row and another remains", async () => {
     importable([listing("o1", "Neon Jacket"), listing("o2", "Cyber Boots")], [listing("o3", "Laser Visor")]);
     vi.mocked(importListing).mockRejectedValueOnce(new RelistFailedError(new Error("relay down"))).mockResolvedValueOnce(undefined as never);
