@@ -286,6 +286,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   return (
     <ShopEthereumChecks
       subject={subject}
+      reported={reported}
       funds={purchase === null ? "checking" : view.funds}
       address={account ?? undefined}
       onBuyMana={funding.onBuyMana}

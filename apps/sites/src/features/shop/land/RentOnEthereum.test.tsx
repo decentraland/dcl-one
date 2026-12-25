@@ -60,6 +60,8 @@ let answer: () => { status?: number; body: unknown };
 let restore: () => void;
 /** What the node answers of a report when it is asked before a paid step. */
 let stolen = false;
+/** Runs as it is asked. */
+let whileAsked = () => {};
 
 function manage(result = parcelResult({ owner: OWNER }), answers: Record<string, Answer> = {}) {
   setThirdwebSession({ token: "example-session-1", address: OWNER });
@@ -106,11 +108,12 @@ beforeEach(() => {
   answer = () => ({ status: 201, body: { ok: true, data: rentalListing({ status: "open" }) } });
   primeRemoteFlags(ON);
   restore = marketplaceOn();
-  setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported: stolen } }) } } as unknown as ShopClient);
+  setShopClient({ market: { reportedToken: async () => (whileAsked(), { ok: true, data: { reported: stolen } }) } } as unknown as ShopClient);
 });
 afterEach(() => {
   report.reported = false;
   stolen = false;
+  whileAsked = () => {};
   setShopClient(null);
   vi.restoreAllMocks();
   restore();
@@ -249,6 +252,22 @@ describe("when an email account puts its LAND up for rent", () => {
     if (text) expect(await screen.findByText(text)).toBeInTheDocument();
     else await waitFor(() => expect(confirm).toHaveBeenCalled());
     expect(confirm).toHaveBeenCalledTimes(paid);
+  });
+
+  it("should pay for no permission when the chosen day starts while the report is read", async () => {
+    s.allowed = false;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    whileAsked = () => void vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
+    fireEvent.click(allow);
+    expect(await screen.findByLabelText("Expiration date")).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("should keep a permission on its way on screen when the switch goes off, and ask for none after it", async () => {

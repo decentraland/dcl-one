@@ -33,7 +33,7 @@ type Token = Parameters<typeof tokenName>[0] & Parameters<typeof TokenAsset>[0][
 export function AllowMarketplace({ token, reviewed, title, blocked = null, beforeAllow, onAllowed, onClose, env }: {
   token: Token;
   /** The same object while it is the same permission. */
-  reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission } | { name: "allowRentals"; args: RentalsPermission }; item: { name: string; kind: string } } };
+  reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission } | { name: "allowRentals"; args: RentalsPermission }; /** What it is asked for. */ token: { contractAddress: string; tokenId: string }; item: { name: string; kind: string } } };
   /** What it is the first step of. */
   title: string;
   /** What takes its place while it can't be asked for; never one already on its way. */

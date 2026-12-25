@@ -123,10 +123,11 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
         kind: "action" as const,
         chainId,
         action: { name: "allowRentals" as const, args: { owner: (lessor ?? "").toLowerCase(), collection } },
+        token: { contractAddress, tokenId },
         item: { name, kind: asset.category === "estate" ? "Estate" : "LAND", image: asset.image || undefined },
       },
     }),
-    [chainId, lessor, collection, name, asset.category, asset.image],
+    [chainId, lessor, collection, contractAddress, tokenId, name, asset.category, asset.image],
   );
 
   const terms = useMemo(() => {
@@ -200,13 +201,13 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
   async function stillNeeded(): Promise<boolean> {
     try {
       const { mayMove } = await look(lessor!);
-      // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
+      if (!mayMove) await refuseReported(asset);
+      // After every read: the chosen day can start during any of them. On the chosen day the form takes a later date: back to it before the permission's fee is paid.
       if (!dateAfterToday(expiresAt, now())) {
         setStage({ kind: "form" });
         return false;
       }
-      if (!mayMove) await refuseReported(asset);
-      else setStage({ kind: "review" });
+      if (mayMove) setStage({ kind: "review" });
       return !mayMove;
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });

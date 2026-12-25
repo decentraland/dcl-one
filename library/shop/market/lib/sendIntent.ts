@@ -108,8 +108,11 @@ export type EthereumVenue =
    * record is theirs already.
    */
   | { kind: "transfer"; contract: string; tokenId: bigint; to: string; fingerprint: Hex | null; record: boolean }
-  /** What `ethereumActions.ts` lists, by name, with what its review showed. */
-  | { kind: "action"; action: EthereumAction };
+  /**
+   * What `ethereumActions.ts` lists, by name, with what its review showed. `token`: what a permission is given for, which its
+   * call doesn't name; none for an action whose call says what it moves.
+   */
+  | { kind: "action"; action: EthereumAction; token?: { contract: string; tokenId: bigint } };
 
 /** Whether `venue` hands a NAME's ENS record over before the NAME. */
 export const handsRecord = (venue: EthereumVenue): venue is Extract<EthereumVenue, { kind: "transfer" }> => venue.kind === "transfer" && venue.record;

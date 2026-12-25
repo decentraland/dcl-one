@@ -103,6 +103,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         kind: "action" as const,
         chainId,
         action: { name: "allowSales" as const, args: { owner: (seller ?? "").toLowerCase(), collection, marketplace } },
+        token: { contractAddress: token.contractAddress, tokenId: token.tokenId },
         item: { name, kind: tokenKind(token), image: token.image || undefined },
       },
     }),
@@ -184,17 +185,16 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   async function stillNeeded(): Promise<boolean> {
     try {
       const mayMove = await standing(seller!);
-      if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
       if (mayMove) qc.setQueryData(approvalKey, true);
+      else await refuseReported(token);
+      // After every read: the date can pass during any of them.
+      if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
       // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
       if (!dateAfterToday(expiresAt, now())) {
         setStage({ kind: "form" });
         return false;
       }
-      if (!mayMove) {
-        await refuseReported(token);
-        return true;
-      }
+      if (!mayMove) return true;
       setStage({ kind: "review" });
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });

@@ -62,6 +62,28 @@ describe('ShopEthereumChecks', () => {
     expect(row('MANA on Ethereum')).toHaveTextContent('120 needed · you have 40')
   })
 
+  it('should open only the order on its way once the token was reported as stolen', () => {
+    const onBuyEth = vi.fn()
+    render(
+      <ShopEthereumChecks
+        subject="This LAND"
+        reported
+        funds={funds({ mana: { needed: 120n * MANA, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 0n } })}
+        onContinue={noop}
+        onBuyMana={noop}
+        onBuyEth={onBuyEth}
+        onItsWay={{ eth: true }}
+        address="0x0000000000000000000000000000000000000001"
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('This item was reported as stolen')
+    fireEvent.click(screen.getByRole('button', { name: 'View status' }))
+    expect(onBuyEth).toHaveBeenCalledOnce()
+    for (const name of ['Buy MANA', 'Copy address', 'Continue']) expect(screen.queryByRole('button', { name })).toBeNull()
+  })
+
   it('should offer Try again on a read that failed, never Ready', () => {
     const onRetry = vi.fn()
     render(

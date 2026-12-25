@@ -197,9 +197,9 @@ export function createEthereumSender(deps: SenderDeps) {
       }
       // The sale this step is for, not only the sale itself: a MANA approval would be paid for one that is then refused.
       const sale = stepCall(intent, "buy");
-      // An offer has no call of its own: its approval is for the token it names.
-      const offered = intent.venue.kind === "offer" ? intent.venue.token : undefined;
-      const reported = sale ? await sellsReported({ chainId, ...sale }) : offered ? await tokenReported({ chainId, contractAddress: offered.contract, tokenId: offered.tokenId.toString() }) : false;
+      // No call names the token an offer's approval, or a permission to sell or rent, is for: its venue does.
+      const named = intent.venue.kind === "offer" || intent.venue.kind === "action" ? intent.venue.token : undefined;
+      const reported = named ? await tokenReported({ chainId, contractAddress: named.contract, tokenId: named.tokenId.toString() }) : sale ? await sellsReported({ chainId, ...sale }) : false;
       if (reported) throw new SendRefusedError("simulation", "reported");
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;

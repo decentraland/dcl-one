@@ -39,7 +39,7 @@ import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenKi
 import { useEthereumAction } from "./useEthereumAction";
 
 type Send<N extends EthereumAction["name"]> = { purchase: { kind: "action"; chainId: number; action: Extract<EthereumAction, { name: N }>; item: { name: string; kind: string; image?: string } } };
-type Read = { accept: Send<"acceptOffer">; allow: Send<"allowSales">; allowed: boolean; ended: { cause: ShopEthereumRefusal | null } | null; /** A transfer of the token that may still go through: this waits for it. */ behind?: { txUrl: string | null } };
+type Read = { accept: Send<"acceptOffer">; allow: { purchase: Send<"allowSales">["purchase"] & { token: { contractAddress: string; tokenId: string } } }; allowed: boolean; ended: { cause: ShopEthereumRefusal | null } | null; /** A transfer of the token that may still go through: this waits for it. */ behind?: { txUrl: string | null } };
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -51,7 +51,7 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, env?: Et
   const { accept, allow } = await prepareAcceptance(bid, token, account);
   const chainId = token.chainId as EthereumChainId;
   const item = { name: tokenName(token), kind: tokenKind(token), image: token.image || undefined };
-  const read = { accept: { purchase: { kind: "action" as const, chainId, action: accept, item } }, allow: { purchase: { kind: "action" as const, chainId, action: allow, item } } };
+  const read = { accept: { purchase: { kind: "action" as const, chainId, action: accept, item } }, allow: { purchase: { kind: "action" as const, chainId, action: allow, token: { contractAddress: token.contractAddress, tokenId: token.tokenId }, item } } };
   // One this browser sent already is followed to its end, whatever the chain says of the offer since.
   const sent = persistedEthereumSend(account, read.accept.purchase, chainId, env?.records);
   if (sent?.some((record) => record.outcome === undefined || record.outcome === "success")) return { ...read, allowed: true, ended: null };
