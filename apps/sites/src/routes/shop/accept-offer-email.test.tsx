@@ -236,6 +236,17 @@ describe("when an email account accepts an offer on its wearable", () => {
     nothing(wallet);
   });
 
+  it("should stop the review once its page reads the token as reported", async () => {
+    let known = false;
+    const { wallet } = await open({ reported: () => known });
+    await review();
+    known = true;
+    act(() => invalidateShopQueries());
+    expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+    expect(screen.queryByRole("button", { name: "Accept offer" })).toBeNull();
+    nothing(wallet);
+  });
+
   it("should ask for no permission when what the buyer can pay can't be read", async () => {
     approved = false;
     funds.down = true;

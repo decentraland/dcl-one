@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { reportedText } from "@shop/checkout/lib/errors";
 import { fetchToken } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -33,6 +34,7 @@ import { ethereumWalletNow, holdWallet } from "../../market/ethereum/capability"
 import { SendRefusedError } from "../../market/ethereum/sender";
 import { liveTradeId } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
+import { refuseReported } from "../../market/lib/reported";
 import { createManaListing, hasApproval } from "../../market/lib/trades";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type ListingRef } from "../../market/purchase/ownListing";
@@ -60,6 +62,8 @@ const NOT_NOW = "Selling from this account isn't available right now.";
 /** Why nothing was listed. `sent`: the signed listing had been handed to the Shop, which refused it. */
 function whyNot(error: unknown, sent: boolean): string {
   if (error instanceof ListingStoppedError) return `${error.message} ${NOTHING}`;
+  const reported = reportedText(error);
+  if (reported) return `${reported} ${NOTHING}`;
   if (error instanceof EstateCheckError) return `${error.why} ${NOTHING}`;
   if (sent) return `${legacyConflict(error) ? "This item still has an on-chain listing." : "The Shop didn't accept the listing."} ${NOTHING}`;
   if (error instanceof SendRefusedError && error.reason === "capability") return `Your sign-in changed, or selling from this account isn't available right now. ${NOTHING}`;
@@ -187,7 +191,10 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         setStage({ kind: "form" });
         return false;
       }
-      if (!mayMove) return true;
+      if (!mayMove) {
+        await refuseReported(token);
+        return true;
+      }
       setStage({ kind: "review" });
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });

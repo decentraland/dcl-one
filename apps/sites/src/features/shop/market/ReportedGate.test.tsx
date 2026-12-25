@@ -20,12 +20,12 @@ function Form() {
   );
 }
 
-const open = (reported: boolean | null, held?: Promise<void>) =>
+const open = (reported: boolean | null, held?: Promise<void>, id = TOKEN_ID) =>
   render(
     <ShopHarness
       session="web3"
       path="/shop/token/:contractAddress/:tokenId/sell"
-      entry={`/shop/token/${COLLECTION}/${TOKEN_ID}/sell`}
+      entry={`/shop/token/${COLLECTION}/${id}/sell`}
       client={catalogClient("ok", { [`/v1/reported-tokens/137/${COLLECTION}/${TOKEN_ID}`]: async () => (await held, { ok: true, data: { reported } }) })}
     >
       <ReportedGate>
@@ -42,6 +42,11 @@ describe("a page that sells, rents or offers, opened by its link", () => {
     expect(await screen.findByTestId("token-reported")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
     expect(screen.queryByText("The sell form")).toBeNull();
     expect(screen.getByRole("button", { name: "Back to the item" })).toBeInTheDocument();
+  });
+
+  it("says so for a link that writes the token's id with zeros before it", async () => {
+    open(true, undefined, `00${TOKEN_ID}`);
+    expect(await screen.findByTestId("token-reported")).toBeInTheDocument();
   });
 
   it.each([

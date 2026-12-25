@@ -853,7 +853,8 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
 
   it.each([
     ['history', 'Allow site data for this page, free up storage, or use another browser.'],
-    ['changed', 'Close this and review it again.']
+    ['changed', 'Close this and review it again.'],
+    ['reported', "It can't be bought, sold or rented here."]
   ] as const)('should say what to do and offer no way to confirm when it is blocked by %s', (blocked, text) => {
     const onConfirm = vi.fn()
     const onClose = vi.fn()
@@ -924,17 +925,20 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
-  it('should not confirm a new fee once the listing changed', () => {
+  it.each([
+    ['its listing changed', { changed: true }, 'This listing changed'],
+    ['it was reported as stolen', { changed: true, reported: true }, 'This item was reported as stolen']
+  ])('should not confirm a new fee once %s', (_, over, title) => {
     const onConfirmFee = vi.fn()
     render(
       <ShopEthereumSend
-        changed
+        {...over}
         state={{ kind: 'fee-moved', steps: [{ step: 'buy', state: 'waiting' }], confirmedMax: micro(3800), fee: { likely: micro(4000), max: micro(6000) }, ethBalance: micro(21000) }}
         onConfirmFee={onConfirmFee}
         onClose={noop}
       />
     )
-    expect(screen.getByRole('alert')).toHaveTextContent('This listing changed')
+    expect(screen.getByRole('alert')).toHaveTextContent(title)
     expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Confirm the new fee' }))
     expect(onConfirmFee).not.toHaveBeenCalled()

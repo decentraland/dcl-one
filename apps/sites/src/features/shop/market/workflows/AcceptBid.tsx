@@ -256,8 +256,8 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </>
           )}
         </section>
-        {reviewing?.sends ? <AcceptEthereumOffer key={reviewing.bid.id} token={token} bid={reviewing.bid} onClose={() => open(null)} /> : null}
-        {reviewing && !reviewing.sends ? <AcceptOfferDialog key={reviewing.bid.id} token={token} bid={reviewing.bid} onClose={() => open(null)} /> : null}
+        {reviewing?.sends ? <AcceptEthereumOffer key={reviewing.bid.id} token={token} bid={reviewing.bid} reported={reported} onClose={() => open(null)} /> : null}
+        {reviewing && !reviewing.sends ? <AcceptOfferDialog key={reviewing.bid.id} token={token} bid={reviewing.bid} reported={reported} onClose={() => open(null)} /> : null}
         {cancelling && pays(cancelling) ? <CancelEthereumOffer key={cancelling.id} bid={cancelling} item={{ name: tokenName(token), kind: tokenKind(token) }} onClose={() => setCancelling(null)} /> : null}
         {cancelling && !pays(cancelling) ? <CancelOfferDialog key={cancelling.id} asset={token} bid={cancelling} managed={relaysOnly && cancelsByRelay(cancelling)} onClose={() => setCancelling(null)} /> : null}
       </div>

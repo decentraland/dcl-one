@@ -15,6 +15,7 @@ import type { Hex } from "viem";
 import { fetchNftResult, landData } from "@shop/land/api";
 import { landNetwork } from "@shop/land/contracts";
 import { daysByPeriod, isRentalOpen, PERIOD_LABEL, PERIOD_OPTIONS, RENTAL_MIN_PRICE_MANA, type PeriodOption } from "@shop/land/rentalTerms";
+import { reportedText } from "@shop/checkout/lib/errors";
 import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { RENTAL_COST_CEILING } from "@shop/market/lib/rentalIntent";
@@ -37,6 +38,7 @@ import { headBlock } from "../market/ethereum/chain";
 import { REPORTED_LINE } from "../detail/reportedToken";
 import { SendRefusedError } from "../market/ethereum/sender";
 import { rentedAssetAt } from "../market/ethereum/venue";
+import { refuseReported } from "../market/lib/reported";
 import { readContract } from "../market/lib/rpc";
 import { hasApproval } from "../market/lib/trades";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
@@ -66,6 +68,8 @@ const alreadyListed = (error: unknown) => isShopApiError(error) && error.status 
 /** Why nothing was listed. `sent`: the signed listing had been handed to the Shop, which refused it. */
 function whyNot(error: unknown, sent: boolean): string {
   if (error instanceof RentalStoppedError) return `${error.message} ${NOTHING}`;
+  const reported = reportedText(error);
+  if (reported) return `${reported} ${NOTHING}`;
   if (sent) return `${alreadyListed(error) ? ALREADY : "The Shop didn't accept the listing."} ${NOTHING}`;
   if (error instanceof SendRefusedError && error.reason === "capability") return `Your sign-in changed, or listing from this account isn't available right now. ${NOTHING}`;
   return `Try again in a moment. ${NOTHING}`;
@@ -201,7 +205,8 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
         setStage({ kind: "form" });
         return false;
       }
-      if (mayMove) setStage({ kind: "review" });
+      if (!mayMove) await refuseReported(asset);
+      else setStage({ kind: "review" });
       return !mayMove;
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });

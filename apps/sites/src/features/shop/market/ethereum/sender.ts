@@ -195,7 +195,9 @@ export function createEthereumSender(deps: SenderDeps) {
         const allowance = await readable(() => onceBlockIsThere(() => callAt(chainId, block, { address: ethereumMana(chainId), abi: ERC20_ABI, functionName: "allowance", args: [self as Hex, tx.to as Hex] }), deps.sleep));
         if ((allowance as bigint) > intent.venue.manaCap) throw new SendRefusedError("intent");
       }
-      if (await sellsReported({ chainId, to: tx.to, data: tx.data })) throw new SendRefusedError("simulation", "reported");
+      // The sale this step is for, not only the sale itself: a MANA approval would be paid for one that is then refused.
+      const sale = stepCall(intent, "buy");
+      if (sale && (await sellsReported({ chainId, ...sale }))) throw new SendRefusedError("simulation", "reported");
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {

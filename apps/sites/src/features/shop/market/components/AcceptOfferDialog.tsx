@@ -9,12 +9,12 @@ import { Alert, InputWebCreatorTools, ShopContractLink, ShopManaMark } from "@dc
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
+import { ERROR_COPY, friendlyError, relayLimitText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -93,7 +93,7 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
   if (error instanceof OfferClosedError) return gone("Offer no longer available", permissionGiven ? "The offer ended before it could be accepted." : "It expired or was withdrawn before you confirmed. Nothing was sent.");
   if (error instanceof BidderShortError) return gone("Offer can't be accepted", `The buyer can't pay this offer right now${permissionGiven ? ", so it wasn't accepted." : ". Nothing was sent."}`);
   if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", `It has conditions the Shop can't meet. ${unsent}`);
-  if (error instanceof ReportedTokenError) return gone("Offer can't be accepted", REPORTED_LINE);
+  if (reportedText(error) === ERROR_COPY.reported) return gone("Offer can't be accepted", REPORTED_LINE);
   if (error instanceof OfferUnsupportedError) return gone("Offer can't be accepted", error.message);
   if (error instanceof OfferChangedError || error instanceof OfferMismatchError) return gone("This offer changed", "It isn't the offer you reviewed anymore, so it wasn't accepted.");
   const failed = (message: ReactNode, retry = true): Phase => ({ kind: "error", retry, message: <>{message}{stays}</> });
@@ -134,7 +134,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
     };
   if (error instanceof OfferConditionsError) return { kind: "gone", title: "Offer can't be accepted", message: "It has conditions the Shop can't meet. No wallet request was sent." };
   if (error instanceof OfferMismatchError) return { kind: "gone", title: "This offer changed", message: error.message };
-  if (error instanceof ReportedTokenError) return { kind: "gone", title: "Offer can't be accepted", message: REPORTED_LINE };
+  if (reportedText(error) === ERROR_COPY.reported) return { kind: "gone", title: "Offer can't be accepted", message: REPORTED_LINE };
   const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message });
   // It starts in a moment: a later try may find it in effect.
   if (error instanceof OfferNotYetEffectiveError) return failed("We couldn't check this offer, so nothing was sent. Try again in a moment.");
@@ -225,7 +225,7 @@ function useAcceptBlock(token: TokenRecord, bid: Bid, moved: boolean, managed: b
  * for the page's life when it went out, or may have (the network confirmed it, is still confirming it, or the answer was
  * lost), and ends when nothing was sent.
  */
-export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenRecord; bid: Bid; onClose: () => void; wait?: WaitOptions }) {
+export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait }: { token: TokenRecord; bid: Bid; /** Reported as stolen: nothing more is asked for, and what went out is still followed. */ reported?: boolean; onClose: () => void; wait?: WaitOptions }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
@@ -236,7 +236,9 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
   const provider = useShopProvider({ managed });
   const [openedAs] = useState(account);
   const moved = account !== openedAs;
-  const attempts = useReviewAttempts(moved);
+  const attempts = useReviewAttempts(moved || reported);
+  const reportedNow = useRef(reported);
+  reportedNow.current = reported;
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [typed, setTyped] = useState("");
   const { prepared, again } = usePreparedOffer(managed && !moved, bid, openedAs);
@@ -244,6 +246,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
   const signerBlock = useAcceptBlock(token, bid, moved, managed, emailTradingStopped(relaysOnly, trading, token));
   const block: Block | null =
     signerBlock ??
+    (reported ? { text: REPORTED_LINE } : null) ??
     (managed && prepared.kind === "refused"
       ? { text: refusedText(prepared.error) }
       : managed && prepared.kind === "unread"
@@ -342,7 +345,9 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
       forgetSold(qc, openedAs, token);
       // The permission may have been given on the way: the next offer on this collection reads it again.
       void qc.invalidateQueries({ queryKey: approvalKey });
-    } catch (error) {
+    } catch (thrown) {
+      // The report ended the confirmation, not the owner.
+      const error = thrown instanceof ReviewEndedError && reportedNow.current ? new ReportedTokenError() : thrown;
       // What the permission covers is said before it is asked for.
       if (error instanceof ApprovalNotShownError) {
         hold.release();

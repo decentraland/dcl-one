@@ -203,6 +203,14 @@ describe("EthereumPay", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("This listing changed");
     });
 
+    it("should say a token reported meanwhile was, not that its listing changed", () => {
+      const { update } = mount();
+      toReview();
+      update({ gone: true, reported: true });
+      expect(screen.getByRole("alert")).toHaveTextContent("This item was reported as stolenIt can't be bought, sold or rented here.");
+      expect(screen.queryByRole("button", { name: "Authorize and buy" })).not.toBeInTheDocument();
+    });
+
     it("should go on with a trade whose price in MANA moved with the rate", async () => {
       const listing = { ...LISTING, tradeId: "trade-1", price: 1n as ManaWei, quoted: (120n * MANA) as ManaWei };
       const checks = { uses: 1, expiration: 2_000_000_000_000, effective: 0, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] };

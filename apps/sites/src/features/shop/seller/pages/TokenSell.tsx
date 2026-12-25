@@ -56,6 +56,7 @@ import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTra
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
+import { refuseReported } from "../../market/lib/reported";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../../market/lib/tx";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
@@ -453,6 +454,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // show the same token when another order has appeared in the meantime.
       const recheck = async () => {
         if (!dateOpen()) throw new ListingDatePassedError();
+        // The permission, or taking a listing down, would be paid for a sale that is then refused.
+        await refuseReported(token);
         await checkToken();
         const old = await readCurrent();
         // An email account goes on only over the listing it reviewed: another one, or another signature under its id, is a

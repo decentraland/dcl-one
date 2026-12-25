@@ -28,6 +28,8 @@ vi.mock("./rentals", async (original) => ({ ...(await original<object>()), readR
 vi.mock("../market/lib/trades", async (original) => ({ ...(await original<object>()), hasApproval: async () => { if (s.unread) throw new Error("no answer"); return s.allowed; } }));
 vi.mock("../market/lib/rpc", async (original) => ({ ...(await original<object>()), readContract: async () => s.owner }));
 
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { RentalListing } from "@shop/land/rentalTerms";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
@@ -56,6 +58,8 @@ const sign = vi.fn(async (typed: unknown): Promise<string | null> => key.signTyp
 let posted: Record<string, unknown>[];
 let answer: () => { status?: number; body: unknown };
 let restore: () => void;
+/** What the node answers of a report when it is asked before a paid step. */
+let stolen = false;
 
 function manage(result = parcelResult({ owner: OWNER }), answers: Record<string, Answer> = {}) {
   setThirdwebSession({ token: "example-session-1", address: OWNER });
@@ -102,9 +106,12 @@ beforeEach(() => {
   answer = () => ({ status: 201, body: { ok: true, data: rentalListing({ status: "open" }) } });
   primeRemoteFlags(ON);
   restore = marketplaceOn();
+  setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported: stolen } }) } } as unknown as ShopClient);
 });
 afterEach(() => {
   report.reported = false;
+  stolen = false;
+  setShopClient(null);
   vi.restoreAllMocks();
   restore();
   primeRemoteFlags(null);
@@ -212,6 +219,7 @@ describe("when an email account puts its LAND up for rent", () => {
     ["it left the account", () => (s.owner = TENANT), /isn't in your account anymore\. Nothing was listed\./],
     ["it is rented", () => (s.held = { ...s.held, lessor: OWNER, until: NOW + 60n }), /or it's rented\. Nothing was listed\./],
     ["the contract is allowed already", () => (s.allowed = true), /It can be rented for 7 days or 30 days/],
+    ["it was reported as stolen", () => (stolen = true), /This item was reported as stolen, so this can't be completed\. Nothing was listed\./],
   ])("should pay for no permission when %s since", async (_, change, text) => {
     s.allowed = false;
     manage();

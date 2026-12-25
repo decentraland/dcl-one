@@ -984,6 +984,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const authorize = await within(dialog).findByRole("button", { name: "Allow" });
     act(() => setReported(true));
     expect(within(dialog).getByRole("alert")).toHaveTextContent(REPORTED_LINE);
+    expect(authorize).toBeDisabled();
     await act(async () => fireEvent.click(authorize));
     expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
   });
