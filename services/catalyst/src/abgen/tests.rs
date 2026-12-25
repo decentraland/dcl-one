@@ -1275,12 +1275,12 @@ async fn a_converted_result_is_published_with_its_files() {
     assert!(published_all, "both manifests stored");
     assert!(!published.contains(&manifest), "a manifest is no file");
     assert_eq!(
-        published.read("v1/assets/a_mac").await.unwrap().as_deref(),
+        published.read("v49/assets/a_mac").await.unwrap().as_deref(),
         Some(&b"bundle a"[..])
     );
     assert_eq!(
         published
-            .read("v1/assets/a_windows")
+            .read("v49/assets/a_windows")
             .await
             .unwrap()
             .as_deref(),
@@ -1288,7 +1288,7 @@ async fn a_converted_result_is_published_with_its_files() {
     );
     assert!(
         published
-            .recorded("v1/assets/a_mac")
+            .recorded("v49/assets/a_mac")
             .await
             .unwrap()
             .is_some()
@@ -1302,7 +1302,7 @@ async fn a_converted_result_is_published_with_its_files() {
             "{entity} is not held"
         );
     }
-    assert!(!published.contains("v1/assets/b_mac"));
+    assert!(!published.contains("v49/assets/b_mac"));
 }
 
 /// An entity denied after its files were placed and before its manifest is
@@ -1349,12 +1349,12 @@ async fn a_result_denied_during_its_publication_is_not_published() {
         )
         .await;
     assert!(
-        !published.contains("v1/assets/c_mac"),
+        !published.contains("v49/assets/c_mac"),
         "the bundle it placed is retired again"
     );
     assert!(
         published
-            .recorded("v1/assets/c_mac")
+            .recorded("v49/assets/c_mac")
             .await
             .unwrap()
             .is_none(),
@@ -1931,7 +1931,7 @@ async fn an_unreadable_result_waits_inside_the_limit_and_fails_past_it() {
     sent(&pool, &inside, 1, 170).await;
     sent(&pool, &past, 1, 190).await;
     for entity in [&inside, &past] {
-        cdn.answer(entity, "mac", 200, r#"{"version":"v1","files":[]}"#);
+        cdn.answer(entity, "mac", 200, r#"{"version":"v49","files":[]}"#);
     }
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     worker.verify_due(&CancellationToken::new()).await.unwrap();
@@ -2171,7 +2171,7 @@ async fn a_manifest_without_an_exit_code_is_no_answer_and_the_address_is_checked
         "bafynocode",
         "mac",
         200,
-        r#"{"version":"v1","files":["dcl"]}"#,
+        r#"{"version":"v49","files":["dcl"]}"#,
     );
     assert!(matches!(
         reader.seen("bafynocode", now()).await,
@@ -2330,9 +2330,9 @@ async fn a_result_with_a_listed_file_unavailable_publishes_no_manifest() {
     let cdn = cdn::fake::Fake::start().await;
     let (failing, missing) = (cid("bafyfailing"), cid("bafymissing"));
     cdn.publish_listing(&failing, "mac", &[("ok_mac", "ok"), ("bad_mac", "bad")]);
-    cdn.object("v1/assets/bad_mac", 500, "");
+    cdn.object("v49/assets/bad_mac", 500, "");
     cdn.publish_listing(&missing, "mac", &[("ok2_mac", "ok2"), ("lost_mac", "lost")]);
-    cdn.object("v1/assets/lost_mac", 404, "");
+    cdn.object("v49/assets/lost_mac", 404, "");
     let reader = reader_of(&cdn.origin);
     for entity in [&failing, &missing] {
         let key = format!("manifest/{entity}_mac.json");
@@ -2348,10 +2348,10 @@ async fn a_result_with_a_listed_file_unavailable_publishes_no_manifest() {
             .await;
         assert!(!stored(&pool, &key).await, "{key}");
     }
-    assert!(published.contains("v1/assets/ok_mac"));
-    assert!(published.contains("v1/assets/ok2_mac"));
-    assert!(!published.contains("v1/assets/bad_mac"));
-    assert!(!published.contains("v1/assets/lost_mac"));
+    assert!(published.contains("v49/assets/ok_mac"));
+    assert!(published.contains("v49/assets/ok2_mac"));
+    assert!(!published.contains("v49/assets/bad_mac"));
+    assert!(!published.contains("v49/assets/lost_mac"));
     assert!(
         cdn.accepted_encodings().iter().all(|e| e == "identity"),
         "{:?}",
@@ -2437,7 +2437,7 @@ async fn a_result_file_cut_short_oversized_or_compressed_is_not_published() {
         let entity = cid(prefix);
         let file = format!("{prefix}_mac");
         let manifest =
-            serde_json::json!({ "version": "v1", "files": [file], "exitCode": 0 }).to_string();
+            serde_json::json!({ "version": "v49", "files": [file], "exitCode": 0 }).to_string();
         answers.insert(
             format!("/manifest/{entity}_mac.json"),
             raw_ok(
@@ -2446,7 +2446,7 @@ async fn a_result_file_cut_short_oversized_or_compressed_is_not_published() {
             ),
         );
         answers.insert(
-            format!("/v1/assets/{file}"),
+            format!("/v49/assets/{file}"),
             raw_ok(headers, body.as_bytes()),
         );
         entities.push((entity, file));
@@ -2466,7 +2466,7 @@ async fn a_result_file_cut_short_oversized_or_compressed_is_not_published() {
             )
             .await;
         assert!(!stored(&pool, &key).await, "{key}");
-        let rel = format!("v1/assets/{file}");
+        let rel = format!("v49/assets/{file}");
         assert!(!published.contains(&rel), "{rel}");
         assert!(published.recorded(&rel).await.unwrap().is_none(), "{rel}");
     }
@@ -2474,7 +2474,7 @@ async fn a_result_file_cut_short_oversized_or_compressed_is_not_published() {
     assert!(
         heads
             .iter()
-            .any(|head| head.contains(&format!("/v1/assets/{}", entities[0].1))),
+            .any(|head| head.contains(&format!("/v49/assets/{}", entities[0].1))),
         "the files were asked for"
     );
     assert!(
@@ -2509,7 +2509,7 @@ async fn a_result_whose_holding_cannot_be_read_is_not_published() {
         .await;
     assert_eq!(cdn.hits(), 0);
     assert!(!stored(&pool, &key).await);
-    assert!(!published.contains("v1/assets/u_mac"));
+    assert!(!published.contains("v49/assets/u_mac"));
 }
 
 /// An entity that stops being held between the turn's check and a later key
@@ -2562,7 +2562,7 @@ async fn a_result_retired_during_its_publication_stays_retired() {
     let cdn = cdn::fake::Fake::start().await;
     let entity = cid("bafyretired");
     let key = format!("manifest/{entity}_mac.json");
-    let old = serde_json::json!({ "version": "v1", "files": ["old_mac"], "exitCode": 0 });
+    let old = serde_json::json!({ "version": "v49", "files": ["old_mac"], "exitCode": 0 });
     let table = manifests(&pool);
     table
         .put(
@@ -2575,7 +2575,7 @@ async fn a_result_retired_during_its_publication_stays_retired() {
         .await
         .unwrap();
     cdn.publish_listing(&entity, "mac", &[("late_mac", "late")]);
-    cdn.delay("v1/assets/late_mac", Duration::from_secs(2));
+    cdn.delay("v49/assets/late_mac", Duration::from_secs(2));
     let task = {
         let (published, reader, key, entity, pool) = (
             published.clone(),
@@ -2598,7 +2598,7 @@ async fn a_result_retired_during_its_publication_stays_retired() {
         })
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        while cdn.hits_of("v1/assets/late_mac") == 0 {
+        while cdn.hits_of("v49/assets/late_mac") == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2622,7 +2622,7 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
     let cdn = cdn::fake::Fake::start().await;
     let (slow, fast) = (cid("bafyslow"), cid("bafyfast"));
     cdn.publish_listing(&slow, "mac", &[("slow_mac", "s")]);
-    cdn.delay("v1/assets/slow_mac", Duration::from_secs(30));
+    cdn.delay("v49/assets/slow_mac", Duration::from_secs(30));
     cdn.publish_listing(&fast, "mac", &[("fast_mac", "f")]);
     // Each entity gets the deadline, the fast one included: room for a loaded runner.
     let reader = reader_of(&cdn.origin).with_publication_deadline(Duration::from_secs(2));
@@ -2645,7 +2645,7 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
     };
     let slow_task = spawn(&slow);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while cdn.hits_of("v1/assets/slow_mac") == 0 {
+        while cdn.hits_of("v49/assets/slow_mac") == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2662,7 +2662,7 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
         .unwrap();
     assert!(stored(&pool, &format!("manifest/{fast}_mac.json")).await);
     assert!(!stored(&pool, &format!("manifest/{slow}_mac.json")).await);
-    assert!(!published.contains("v1/assets/slow_mac"));
+    assert!(!published.contains("v49/assets/slow_mac"));
 }
 
 /// The subscription wakes the job once it listens and at a scene or world
@@ -3054,7 +3054,7 @@ async fn a_verification_overtaken_by_a_resend_changes_and_publishes_nothing() {
     );
     for platform in ["mac", "windows"] {
         assert!(!stored(&pool, &format!("manifest/{stale}_{platform}.json")).await);
-        assert!(!published.contains(&format!("v1/assets/stale_{platform}")));
+        assert!(!published.contains(&format!("v49/assets/stale_{platform}")));
     }
 }
 
