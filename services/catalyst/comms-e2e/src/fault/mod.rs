@@ -540,9 +540,11 @@ impl FaultLink {
     }
 
     /// UDP: blocks the path of `direction` for `lasts`, starting `after` from now, on top of its
-    /// profile. As in a stall of the profile, a packet on its way that would arrive meanwhile
-    /// arrives at the end, and one sent meanwhile sets out then. The direction needs a [`Fault::Path`]; setting its fault again ends the hold for
-    /// packets that come later.
+    /// profile. A packet sent meanwhile, or still waiting for the profile's bottleneck, sets out
+    /// as the hold ends. Unlike a stall of the profile, which the path knows in advance, the hold
+    /// starts on command, as a relay's does: a packet already on its way arrives when it is due,
+    /// even meanwhile. The direction needs a [`Fault::Path`]; setting its fault again ends the
+    /// hold for packets that come later.
     pub fn hold(&self, direction: Direction, after: Duration, lasts: Duration) -> Result<()> {
         if self.kind != Kind::Udp {
             bail!("only a UDP link can hold a path");
