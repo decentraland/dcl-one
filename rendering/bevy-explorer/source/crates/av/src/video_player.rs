@@ -306,20 +306,21 @@ fn update_av_volume<T: AVPlayer>(
         let (volume, panning) = if containing_scenes.contains(&scene.root) {
             let (gain, panning) = pan.volume_and_panning(rolloff, transform, layers);
             (
-                config.volume() * audio_settings.streaming() * gain,
-                Some(panning),
+                // the gains of several listeners add up
+                config.volume() * audio_settings.streaming() * gain.min(1.0),
+                panning,
             )
         } else {
-            (0.0, None)
+            (0.0, 0.5)
         };
-        // sent from the first time the player is spatial: panning a sound can cost the backend a
-        // reload, which one that is heard the same everywhere never needs
-        if let Some(panning) = panning.filter(|_| rolloff.is_some() || sinks.sent_panning.is_some())
+        // sent from the first time the player is spatial, in the user's scene or not: panning a
+        // sound can cost the backend a reload, which is over before the user walks in, and which
+        // a player that is heard the same everywhere never needs
+        if (rolloff.is_some() || sinks.sent_panning.is_some())
+            && sinks.sent_panning != Some(panning)
         {
-            if sinks.sent_panning != Some(panning) {
-                sinks.sent_panning = Some(panning);
-                sinks.send_command(AVCommand::Panning(panning)).report();
-            }
+            sinks.sent_panning = Some(panning);
+            sinks.send_command(AVCommand::Panning(panning)).report();
         }
         if sinks.sent_volume != Some(volume) {
             sinks.sent_volume = Some(volume);
@@ -1145,8 +1146,8 @@ mod spatial_tests {
         pans_to_its_side::<VideoPlayer>();
     }
 
-    /// Outside the player's scene a spatial player is silent, and is not panned until the user is
-    /// back in it.
+    /// Outside the user's scene a spatial player is silent. The backend is told that it is spatial
+    /// all the same, so that a reload it costs is over before the user walks in.
     #[test]
     fn a_spatial_player_is_silent_outside_its_scene() {
         let mut setup = Setup::new::<VideoPlayer>(
@@ -1158,7 +1159,26 @@ mod spatial_tests {
         );
         setup.app.insert_resource(PortableScenes::default());
         let sent = setup.frame();
-        assert!(matches!(sent[..], [AVCommand::Volume(0.0)]), "{sent:?}");
+        assert!(
+            matches!(sent[..], [AVCommand::Panning(0.5), AVCommand::Volume(0.0)]),
+            "{sent:?}"
+        );
+    }
+
+    /// A scene's camera can listen beside the user's: a player near both is no louder than full.
+    #[test]
+    fn a_player_near_two_listeners_plays_at_full_volume() {
+        let spatial = Spatial {
+            spatial: Some(true),
+            min: Some(10.0),
+            ..Default::default()
+        };
+        let mut setup = Setup::new::<VideoPlayer>(spatial, Vec3::NEG_Z * 5.0);
+        setup
+            .app
+            .world_mut()
+            .spawn((GlobalTransform::IDENTITY, AudioReceiver::default()));
+        assert_volume(setup.volume(), 0.5, "beside two listeners");
     }
 
     /// A player that never was spatial is sent its volume once, wherever it is.

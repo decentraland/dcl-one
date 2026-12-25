@@ -544,7 +544,14 @@ impl VolumePanning<'_, '_> {
             // inside half a metre a sound has no side to speak of: its direction is a few
             // centimetres of movement, so it fades to the centre rather than flipping ears
             let side = if distance > f32::EPSILON {
-                transform.right().dot(sound_path / distance) * (distance / CENTRED_WITHIN).min(1.0)
+                // zero for a listener scaled to nothing, which has no direction either
+                let right = transform
+                    .affine()
+                    .transform_vector3(Vec3::X)
+                    .normalize_or_zero();
+                // two rounded unit vectors can come to more than 1
+                right.dot(sound_path / distance).clamp(-1.0, 1.0)
+                    * (distance / CENTRED_WITHIN).min(1.0)
             } else {
                 0.0
             };
@@ -1176,6 +1183,48 @@ mod tests {
                 "{rolloff:?}"
             );
         }
+    }
+
+    /// The mixers take the square root of the panning and of what it leaves of 1: rounding must
+    /// not take a sound directly to one side past either end, however the listener is turned.
+    #[test]
+    fn a_sound_directly_to_one_side_is_panned_no_further_than_that_side() {
+        for turn in 0..2000 {
+            let turn = turn as f32;
+            let listener = GlobalTransform::from(
+                Transform::from_xyz(turn * 0.37, 1.6, turn * -0.73).with_rotation(
+                    bevy::math::Quat::from_euler(
+                        bevy::math::EulerRot::YXZ,
+                        turn * 0.137,
+                        (turn * 0.071).sin(),
+                        0.0,
+                    ),
+                ),
+            );
+            for (side, expected) in [(-1.0, 0.0), (1.0, 1.0)] {
+                let at = listener.transform_point(Vec3::X * side * (1.0 + turn * 0.01));
+                let origin = listener.translation();
+                let (_, panning) =
+                    VolumePanning::mix(at, Rolloff::Quadratic, [(&listener, origin)].into_iter());
+                assert!(
+                    (0.0..=1.0).contains(&panning) && (panning - expected).abs() < 1e-3,
+                    "turn {turn}, side {side}: {panning}"
+                );
+            }
+        }
+    }
+
+    /// A listener shrunk to nothing, such as a scene's camera on a tiny entity, has no right side.
+    #[test]
+    fn a_listener_without_a_direction_hears_a_centred_sound() {
+        let listener = GlobalTransform::from_scale(Vec3::splat(1e-30));
+        let (volume, panning) = VolumePanning::mix(
+            Vec3::X * 15.0,
+            Rolloff::Quadratic,
+            [(&listener, Vec3::ZERO)].into_iter(),
+        );
+        assert!((volume - 0.64).abs() < 1e-5, "{volume}");
+        assert_eq!(panning, 0.5);
     }
 
     /// A listening player with the camera 5 m behind it, and the voice system state over them.

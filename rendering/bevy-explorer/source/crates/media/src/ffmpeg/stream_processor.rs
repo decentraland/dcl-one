@@ -152,6 +152,7 @@ pub fn process_streams(
                 for stream in streams.iter() {
                     info!("stream: {}", stream.buffered_time());
                 }
+                watch_send_if_modified(&state_sender, VideoState::VsPaused);
             }
         }
 
@@ -391,6 +392,60 @@ mod tests {
         }
     }
 
+    /// An input of this many packets.
+    struct Packets(usize);
+
+    impl PacketIter for Packets {
+        fn is_eof(&self) -> bool {
+            self.0 == 0
+        }
+        fn try_next(&mut self) -> Option<(usize, Packet)> {
+            self.0 = self.0.checked_sub(1)?;
+            Some((0, Packet::empty()))
+        }
+        fn blocking_next(&mut self) -> Option<(usize, Packet)> {
+            self.try_next()
+        }
+        fn reset(&mut self) {}
+        fn seek_to(&mut self, _: f64) {}
+    }
+
+    /// A stream of one frame a packet, whose player goes away as the last frame is sent.
+    struct LastFrames {
+        buffered: bool,
+        to_send: usize,
+        player: Option<tokio::sync::mpsc::UnboundedSender<AVCommand>>,
+    }
+
+    impl FfmpegContext for LastFrames {
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn stream_index(&self) -> Option<usize> {
+            Some(0)
+        }
+        fn buffered_time(&self) -> f64 {
+            if self.buffered { BUFFER_TIME } else { 0.0 }
+        }
+        fn receive_packet(&mut self, _: Packet) -> Result<(), anyhow::Error> {
+            self.buffered = true;
+            Ok(())
+        }
+        fn send_frame(&mut self) {
+            self.buffered = false;
+            self.to_send -= 1;
+            if self.to_send == 0 {
+                self.player = None;
+            }
+        }
+        fn set_start_frame(&mut self) {}
+        fn reset_start_frame(&mut self) {}
+        fn seconds_till_next_frame(&self) -> f64 {
+            0.0
+        }
+        fn clear(&mut self) {}
+    }
+
     /// A long sound at full level on both channels.
     struct Tone;
 
@@ -485,6 +540,30 @@ mod tests {
             .unwrap();
             assert_eq!(*reported.borrow(), VideoState::VsPaused, "{case}");
         }
+    }
+
+    /// A source that ends reports it without waiting for another command.
+    #[test]
+    fn a_finished_source_reports_itself_paused() {
+        let (player, commands) = tokio::sync::mpsc::unbounded_channel();
+        player.send(AVCommand::Play).unwrap();
+        let mut frames = LastFrames {
+            buffered: false,
+            to_send: 2,
+            player: Some(player),
+        };
+        let (_handle, handle) = tokio::sync::oneshot::channel();
+        let (state, reported) = tokio::sync::watch::channel(VideoState::VsLoading);
+        process_streams(
+            Packets(2),
+            &mut [&mut frames],
+            commands,
+            AudioOutput::new(handle),
+            state,
+        )
+        .unwrap();
+        assert_eq!(frames.to_send, 0);
+        assert_eq!(*reported.borrow(), VideoState::VsPaused);
     }
 
     /// A positioned player's volume and panning can change on every rendered frame, faster than a
