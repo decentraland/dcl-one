@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use catalyst_comms_e2e::engine::{Ctx, expect_or};
-use catalyst_comms_e2e::fault::{Direction, Fate, Fault, FaultLink, windows};
+use catalyst_comms_e2e::fault::{Direction, Fate, Fault, FaultLink, Jitter, LinkProfile, windows};
 use catalyst_comms_e2e::pulse::{ConnectOptions, HandshakeOptions, HandshakeOutcome, PulseBot};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -1594,4 +1594,253 @@ async fn a_delay_too_long_for_the_clock_does_not_stop_the_relay() {
     .await
     .unwrap();
     assert_eq!(read_some(&mut stream, QUIET).await, None);
+}
+
+/// Sends `count` one-byte datagrams 2 ms apart and gives the bytes that came back, with when.
+async fn echoes(client: &UdpSocket, count: u8) -> Vec<(Duration, u8)> {
+    let started = std::time::Instant::now();
+    for index in 0..count {
+        client.send(&[index]).await.unwrap();
+        tokio::time::sleep(ms(2)).await;
+    }
+    let mut back = Vec::new();
+    while let Some(echo) = receive(client, ms(700)).await {
+        back.push((started.elapsed(), echoed_byte(&echo)));
+    }
+    back
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_path_carries_out_its_profile_on_real_packets() {
+    let ctx = ctx("udp-path");
+    let (server, _seen) = udp_echo().await;
+    let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+        .await
+        .unwrap();
+    let client = udp_client(&link).await;
+    let up = |profile| link.set(Direction::Uplink, Fault::Path(profile));
+    let jittered = |jitter| LinkProfile {
+        delay_ms: 60.0,
+        jitter_ms: 50.0,
+        jitter,
+        ..LinkProfile::default()
+    };
+
+    up(jittered(Jitter::Fifo));
+    let back = echoes(&client, 100).await;
+    let order: Vec<u8> = back.iter().map(|(_, index)| *index).collect();
+    assert_eq!(order, (0..100).collect::<Vec<u8>>());
+    assert!(back[0].0 >= ms(10), "{:?}", back[0]);
+
+    up(jittered(Jitter::Uniform));
+    let back = echoes(&client, 100).await;
+    let mut order: Vec<u8> = back.iter().map(|(_, index)| *index).collect();
+    assert!(order.windows(2).any(|pair| pair[0] > pair[1]));
+    order.sort_unstable();
+    assert_eq!(order, (0..100).collect::<Vec<u8>>());
+
+    // every fate but the loss is an arrival, and a duplicate arrives twice
+    let (dropped, noted) = (
+        link.counters().dropped,
+        link.history(Direction::Uplink).len(),
+    );
+    up(LinkProfile {
+        loss_pct: 20.0,
+        duplicate_pct: 20.0,
+        ..LinkProfile::default()
+    });
+    let back = echoes(&client, 100).await;
+    let lost = usize::try_from(link.counters().dropped - dropped).unwrap();
+    let mut order: Vec<u8> = back.iter().map(|(_, index)| *index).collect();
+    order.dedup();
+    assert_eq!(order.len() + lost, 100);
+    assert!(lost > 0 && back.len() > order.len(), "{lost} lost");
+    let history = link.history(Direction::Uplink);
+    let noted_lost = history[noted..]
+        .iter()
+        .filter(|seen| seen.fate == Fate::Lost)
+        .count();
+    assert_eq!(noted_lost, lost);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hold_keeps_packets_and_lets_them_go_together() {
+    let ctx = ctx("udp-hold");
+    let (server, _seen) = udp_echo().await;
+    let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+        .await
+        .unwrap();
+    let client = udp_client(&link).await;
+    let refused = link.hold(Direction::Uplink, Duration::ZERO, ms(100));
+    assert!(refused.unwrap_err().to_string().contains("Fault::Path"));
+
+    link.set(Direction::Uplink, Fault::Path(LinkProfile::default()));
+    let dropped = link.counters().dropped;
+    // it starts 100 ms from now: what is sent before that passes at once
+    link.hold(Direction::Uplink, ms(100), ms(500)).unwrap();
+    let set = std::time::Instant::now();
+    client.send(&[0]).await.unwrap();
+    assert!(receive(&client, SOON).await.is_some());
+    let first = set.elapsed();
+    tokio::time::sleep(ms(150)).await;
+    for index in 1..=20u8 {
+        client.send(&[index]).await.unwrap();
+    }
+    let mut back = Vec::new();
+    while back.len() < 20 {
+        let echo = receive(&client, SOON).await.expect("a hold loses nothing");
+        back.push((set.elapsed(), echoed_byte(&echo)));
+    }
+    assert!(
+        first < ms(600),
+        "sent before the hold, back after {first:?}"
+    );
+    assert!(back[0].0 >= ms(595), "{back:?}");
+    assert!(back[19].0 - back[0].0 < ms(300), "not together: {back:?}");
+    let order: Vec<u8> = back.iter().map(|(_, index)| *index).collect();
+    assert_eq!(order, (1..=20).collect::<Vec<u8>>());
+
+    // what a queue kept goes on over a path set after it
+    link.set(Direction::Uplink, Fault::Queue { limit: 10 });
+    client.send(b"kept").await.unwrap();
+    assert_eq!(receive(&client, QUIET).await, None);
+    link.set(Direction::Uplink, Fault::Path(LinkProfile::default()));
+    assert_eq!(
+        receive(&client, SOON).await.as_deref(),
+        Some(&b"echo:kept"[..])
+    );
+    assert_eq!(link.counters().dropped, dropped);
+}
+
+/// As the live relay does, a hold blocks what reaches the link once it has started: a packet
+/// already on its way arrives when it is due, even inside the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hold_lets_what_is_on_its_way_arrive_on_time() {
+    let ctx = ctx("udp-hold-on-its-way");
+    let (server, _seen) = udp_echo().await;
+    let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+        .await
+        .unwrap();
+    let client = udp_client(&link).await;
+    link.set(
+        Direction::Uplink,
+        Fault::Path(LinkProfile {
+            delay_ms: 300.0,
+            ..LinkProfile::default()
+        }),
+    );
+    let set = std::time::Instant::now();
+    client.send(&[0]).await.unwrap();
+    link.hold(Direction::Uplink, ms(50), ms(1000)).unwrap();
+    tokio::time::sleep(ms(100)).await;
+    client.send(&[1]).await.unwrap();
+    let echo = receive(&client, SOON).await.expect("a hold loses nothing");
+    let first = set.elapsed();
+    assert_eq!(echoed_byte(&echo), 0);
+    assert!(first < ms(800), "on its way, back after {first:?}");
+    let echo = receive(&client, SOON).await.expect("a hold loses nothing");
+    let second = set.elapsed();
+    assert_eq!(echoed_byte(&echo), 1);
+    // sent in the hold, it sets out as the hold ends, 1050 ms after the set, and takes its delay
+    assert!(
+        second >= ms(1345),
+        "sent in the hold, back after {second:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packets_on_a_path_are_lost_with_their_flow() {
+    let ctx = ctx("udp-path-flow");
+    for direction in [Direction::Uplink, Direction::Downlink] {
+        for half_open in [true, false] {
+            let (server, mut seen) = udp_echo().await;
+            let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+                .await
+                .unwrap();
+            let client = udp_client(&link).await;
+            seen.recv().await.unwrap();
+            link.set(
+                direction,
+                Fault::Path(LinkProfile {
+                    delay_ms: 500.0,
+                    ..LinkProfile::default()
+                }),
+            );
+            let before = link.counters();
+            client.send(b"on its way").await.unwrap();
+            expect_or(&ctx, "the path took the packet", SOON, || {
+                (link.counters().delayed > before.delayed)
+                    .then_some(())
+                    .ok_or_else(String::new)
+            })
+            .await
+            .unwrap();
+            if half_open {
+                link.half_open();
+            } else {
+                link.cut();
+            }
+            assert_eq!(receive(&client, ms(1000)).await, None);
+            let heard = seen.try_recv().is_ok();
+            assert_eq!(
+                heard,
+                direction == Direction::Downlink,
+                "{direction:?}, half-open {half_open}: the server heard it"
+            );
+            assert_eq!(link.counters().dropped, before.dropped + 1);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[should_panic(expected = "delay_ms -1 is not a time")]
+async fn a_path_that_means_nothing_is_refused_when_it_is_set() {
+    let ctx = ctx("udp-path-refused");
+    let link = FaultLink::udp(
+        &ctx,
+        "link",
+        ANY.parse().unwrap(),
+        "127.0.0.1:9".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    link.set(
+        Direction::Uplink,
+        Fault::Path(LinkProfile {
+            delay_ms: -1.0,
+            ..LinkProfile::default()
+        }),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packets_on_a_path_do_not_hold_the_port_after_the_link_is_dropped() {
+    let ctx = ctx("udp-path-port");
+    let (server, _seen) = udp_echo().await;
+    let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+        .await
+        .unwrap();
+    let client = udp_client(&link).await;
+    link.set(
+        Direction::Both,
+        Fault::Path(LinkProfile {
+            delay_ms: 60_000.0,
+            ..LinkProfile::default()
+        }),
+    );
+    let before = link.counters().delayed;
+    client.send(b"held").await.unwrap();
+    expect_or(&ctx, "the path took the packet", SOON, || {
+        (link.counters().delayed > before)
+            .then_some(())
+            .ok_or_else(String::new)
+    })
+    .await
+    .unwrap();
+    let address = link.address();
+    drop(link);
+    let again = FaultLink::udp(&ctx, "again", address, server)
+        .await
+        .unwrap();
+    assert_eq!(again.address(), address);
 }

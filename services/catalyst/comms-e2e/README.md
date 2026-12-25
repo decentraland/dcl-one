@@ -14,7 +14,8 @@ running two clients did.
 | Part | What it is |
 |---|---|
 | Protocol bots (`pulse`, `archipelago`, `gatekeeper`, `livekit`) | Thin clients. They sign, connect and send whatever a scenario tells them to, valid or not, and keep a view of what the server told them. They have no policy of their own: no reconnect, no pacing, no backoff. |
-| Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
+| Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), give it the conditions of a real network (`Path`, see [Networks](#networks)) and hold that path on command (`hold`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
+| Cases (`cases`) | Reads the shared case file: networks, movement scripts and references by name. |
 | Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots observe it in protocol scenarios; the replication benchmarks pair two explorers. |
 | Oracles (`oracle`, `livekit::RoomService`) | The servers' own word: Prometheus metrics, the statistics routes, LiveKit's room service. |
 | Engine (`engine`) | Runs scenarios, repeats races with seeds, waits on conditions with deadlines, and reports. |
@@ -328,6 +329,41 @@ the problems it guards. Three rules keep scenarios worth having:
 
 The crate's own tests need no stack: they start a Pulse server in the test process
 (`tests/support`) and run the Pulse scenarios, the bots and the fault link against it.
+
+## Networks
+
+`Fault::Path` takes a `LinkProfile`: the conditions of one direction, with the names and meanings
+of a hop in the shared case file (`local-harness/replication/cases.json` in the explorer's
+workspace). `Cases::load` reads that file from a path it is given, and `Cases::case` finds a case
+by name. An unknown field, an unknown case and conditions that mean nothing are errors that say
+what is wrong.
+
+| Field | What it does |
+|---|---|
+| `delay_ms`, `jitter_ms` | Each packet's delay, off by the jitter. |
+| `jitter` | `uniform` (the default): up to `jitter_ms` either way, and packets overtake each other. `fifo`: the same draw, and none overtakes. `nr`: a Gaussian of that standard deviation cut at three, and none overtakes. |
+| `loss_pct`, `burst` | The share lost, and the mean number of packets a loss lasts (Gilbert-Elliott). |
+| `reorder_pct`, `reorder_ms` | The share held back that much longer, so later packets overtake them. |
+| `duplicate_pct` | The share that crosses twice, each copy with a delay of its own. |
+| `tail` | `pct` of the packets take a further exponential delay of `mean_ms`, cut at `max_ms`. |
+| `stall` | The path is blocked for `ms`, first at `at_ms` (without it, at a drawn point of the first period), again every `every_ms` give or take `spread_ms`. |
+| `rate_kbps`, `queue_ms` | A bottleneck that passes packets one after another at this rate, IP and UDP headers counted. A packet that would wait longer than `queue_ms` for it is lost. |
+
+A stall and a `hold` lose nothing. A packet sent meanwhile, or still waiting for the bottleneck,
+sets out as the block ends and takes its delay. A stall, which the profile places in advance, also
+keeps a packet on its way that would arrive meanwhile until it ends, and a packet waits again for a
+stall that has begun by the time it would arrive. A `hold` starts on command, as a relay's does:
+what is on its way when it starts arrives when it is due, even meanwhile. So a block delays a
+packet by no more than its own length, and reorders nothing by itself. A path loses what is on it for a flow that is half-opened or cut, as a
+`Queue` does. `Fault::Stall` is the other thing, an outage
+that drops what it gets. The two directions draw from streams of their own, and a profile draws the
+same fates for the same seed whatever passed before it was set. Conditions count from the moment
+the profile is set, and its packets may overtake those sent under the profile before, whatever the
+jitter; `hold` starts a given time after the call.
+
+`tests/fixtures/link_conformance.json` holds the loss, burst, reordering and delays that a set of
+profiles must show, and what a stream shows under repeated holds, computed from these definitions. The relay's model is tested against it on a
+virtual clock, and another model of the same profiles can read the same file.
 
 ## Limits
 
