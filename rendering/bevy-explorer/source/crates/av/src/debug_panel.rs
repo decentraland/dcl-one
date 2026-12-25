@@ -68,6 +68,7 @@ fn media_state(
         Has<InScene>,
         Has<ShouldBePlaying<VideoPlayer>>,
         Has<EngineVideo>,
+        Has<Stream>,
     )>,
     audio: Query<(
         Entity,
@@ -101,7 +102,7 @@ fn media_state(
         json!({"type":kind, "entity":entity.id.to_string(), "scene":scenes.get(entity.root).ok().map(|ctx| &ctx.title),
                "inScene":here, "requested":config.playing(), "scheduled":scheduled, "volume":config.volume(), "loop":config.r#loop(), "rate":config.playback_rate()})
     };
-    for (_ent, player, entity, here, scheduled, engine) in &video {
+    for (_ent, player, entity, here, scheduled, engine, live) in &video {
         if Some(entity.root) == parcel && !engine {
             parcel_video += 1;
             parcel_external += usize::from(is_external(player.url()));
@@ -111,7 +112,8 @@ fn media_state(
         item["source"] = json!(source_label(player.url()));
         #[cfg(any(feature = "ffmpeg", feature = "html"))]
         add_sink(&mut item, video_sinks.get(_ent).ok(), &images);
-        item["spatial"] = spatial_row(player.rolloff());
+        // a LiveKit stream is never spatial, whatever its fields say
+        item["spatial"] = spatial_row(player.rolloff().filter(|_| !live));
         if let Ok(receiver) = receivers.get(_ent) {
             item["lastPlaybackState"] = json!(receiver.state.borrow().as_str_name());
             #[cfg(any(feature = "ffmpeg", feature = "html"))]

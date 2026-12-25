@@ -146,7 +146,10 @@ impl<T: AVPlayer> AVSinks<T> {
     ) -> Result<(), tokio::sync::mpsc::error::SendError<AVCommand>> {
         match &self.command_sender {
             Some(sender) => match sender.send(command) {
-                Err(tokio::sync::mpsc::error::SendError(AVCommand::Dispose)) => Ok(()),
+                // a backend whose source failed has ended, and levels follow the user's steps
+                Err(tokio::sync::mpsc::error::SendError(
+                    AVCommand::Dispose | AVCommand::Volume(_) | AVCommand::Panning(_),
+                )) => Ok(()),
                 result => result,
             },
             None => Ok(()),

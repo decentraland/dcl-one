@@ -144,12 +144,14 @@ pub fn process_streams(
                     stream.reset_start_frame();
                 }
                 continue;
-            } else if streams.iter().all(|ctx| ctx.buffered_time() == 0.0) {
+            } else if streams.iter().all(|ctx| ctx.buffered_time() == 0.0)
+                // once: each command to a finished source comes by here
+                && start_instant.take().is_some()
+            {
                 info!("eof");
                 for stream in streams.iter() {
                     info!("stream: {}", stream.buffered_time());
                 }
-                start_instant = None;
             }
         }
 

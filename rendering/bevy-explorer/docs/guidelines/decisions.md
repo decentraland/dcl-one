@@ -565,8 +565,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     as silence. A video is loaded with CORS from the start. An audio stream is not, so that one
     from a server without CORS headers is heard: it is loaded again with CORS when it is first
     spatial, from the same position, and one whose server refuses plays with its distance fade
-    and no panning (`panningRefused` in `/media_state`). Don't load every stream with CORS: those
-    servers' streams would fall silent.
+    and no panning (`panningRefused` in `/media_state`), and is tried with CORS again when it
+    reopens after a failure. Don't load every stream with CORS: those servers' streams would
+    fall silent.
   - A LiveKit stream is never spatial, as in unity-explorer: a scene's screens share its track.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote

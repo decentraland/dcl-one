@@ -160,6 +160,12 @@ pub fn page_audio_context() -> AudioContext {
     })
 }
 
+/// The page's per-channel gains for a sound at `volume` and `panning`: kira's own pan law, so a
+/// web sound plays as loud and as far to one side as the native mixer plays it.
+pub fn channel_gains(volume: f32, panning: f32) -> kira::Frame {
+    kira::Frame::from_mono(volume).panned(panning)
+}
+
 fn resume_on_gesture(context: AudioContext) {
     on_page_gesture(move || {
         if matches!(
@@ -413,7 +419,7 @@ impl Panner {
     }
 
     fn set(&self, panning: f32) {
-        let gains = kira::Frame::from_mono(1.0).panned(panning);
+        let gains = channel_gains(1.0, panning);
         self.left.gain().set_value(gains.left);
         self.right.gain().set_value(gains.right);
     }
@@ -641,7 +647,7 @@ impl HostMedia {
             warn!("media {id}: {error}; failure {}", status.failures);
         }
         if status.panning_refused && !self.reported.retry_status.panning_refused {
-            info!("media {id}: its server sends no CORS headers; it plays without panning");
+            info!("media {id}: it could not be loaded with CORS; it plays without panning");
         }
         if current.retry_status != self.reported.retry_status {
             let _ = self.events.unbounded_send(MediaEvent::Retry {

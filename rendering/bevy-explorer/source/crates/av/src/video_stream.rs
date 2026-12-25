@@ -279,4 +279,16 @@ mod tests {
         assert!(sinks.send_command(AVCommand::Pause).is_err());
         sinks.send_command(AVCommand::Dispose).unwrap();
     }
+
+    /// A backend ends by itself when its source cannot be opened, and a spatial player's levels
+    /// go on changing with every step of the user.
+    #[test]
+    fn a_closed_backend_takes_level_changes_quietly() {
+        let mut sinks = noop_sinks::<VideoPlayer>(String::new(), None);
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        sinks.command_sender = Some(sender);
+        drop(receiver);
+        sinks.send_command(AVCommand::Volume(0.5)).unwrap();
+        sinks.send_command(AVCommand::Panning(0.5)).unwrap();
+    }
 }

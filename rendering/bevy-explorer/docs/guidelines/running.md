@@ -753,7 +753,7 @@ State, in every build:
   volume, the Streaming Volume and its distance gain; 0 outside its scene) and `appliedPanning`
   the last panning, 0 (left) to 1 (right), null for a player that has never been spatial.
   `spatial` holds a spatial player's `minDistance` and `maxDistance`, else null. On the web each
-  row also carries `panningRefused` (the source's server allows no CORS load, so it plays
+  row also carries `panningRefused` (the source could not be loaded with CORS, so it plays
   unpanned) and the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
   source was created), `retryDelaySeconds` (the wait before the scheduled one, else null),

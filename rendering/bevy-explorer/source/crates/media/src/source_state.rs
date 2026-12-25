@@ -192,7 +192,7 @@ pub enum SoundRoute {
     Requested,
     /// Loaded with CORS.
     Pannable,
-    /// The server refused the CORS load: loaded without it and never panned.
+    /// The CORS load failed: loaded without it and not panned, until a reopen tries CORS again.
     Refused,
 }
 
@@ -579,11 +579,8 @@ fn fail(
         } => resume_position_seconds,
         _ => None,
     };
-    // both loads failed, so the one with CORS proved nothing about the server: the reopen tries
-    // it again
-    let retry_cors = if matches!(state.phase, MediaSourcePhase::Opening { .. })
-        && state.sound_route == SoundRoute::Refused
-    {
+    // the load with CORS may have failed for a passing reason: the reopen tries it again
+    let retry_cors = if state.sound_route == SoundRoute::Refused {
         state.sound_route = SoundRoute::Requested;
         MediaSourceCmd::LoadWithCors {
             media_id,
@@ -657,7 +654,9 @@ pub fn view(state: &MediaSourceState) -> MediaSourceView {
             next_delay,
             gave_up: state.phase == MediaSourcePhase::GaveUp,
             last_error: state.last_failure.map(MediaFailureKind::label),
-            panning_refused: state.sound_route == SoundRoute::Refused,
+            // while it opens, the source itself may be what fails
+            panning_refused: state.sound_route == SoundRoute::Refused
+                && matches!(state.phase, MediaSourcePhase::Open { .. }),
         },
     }
 }
@@ -1408,6 +1407,8 @@ mod tests {
             update(&mut state, failed(0.0)),
             MediaSourceCmd::Multi(vec![load(false), attach(), play()])
         );
+        // not known yet: the server may be down
+        assert!(!view(&state).retry_status.panning_refused);
         assert_eq!(
             update(
                 &mut state,
@@ -1419,6 +1420,50 @@ mod tests {
         let status = view(&state).retry_status;
         assert!(status.panning_refused);
         assert_eq!(status.failures, 0);
+    }
+
+    /// The load with CORS can fail for a passing reason, so a source that played without it is
+    /// tried with it again when it reopens.
+    #[test]
+    fn a_source_refused_once_tries_cors_again_at_a_later_reopen() {
+        let mut state = playing();
+        update(&mut state, pan(0.2));
+        update(&mut state, failed(0.0));
+        update(
+            &mut state,
+            observed(ElementObservation::BecamePlayable, snapshot(0.0)),
+        );
+        assert_eq!(
+            update(&mut state, failed(3.0)),
+            MediaSourceCmd::Multi(vec![
+                MediaSourceCmd::DetachSource { media_id: ID },
+                load(true),
+                MediaSourceCmd::ScheduleReopen {
+                    media_id: ID,
+                    delay: FIRST,
+                    failure_count: 1,
+                },
+            ])
+        );
+        update(
+            &mut state,
+            MediaSourceMsg::ReopenTimerFired { failure_count: 1 },
+        );
+        assert_eq!(
+            update(
+                &mut state,
+                observed(ElementObservation::BecamePlayable, snapshot(0.0))
+            ),
+            MediaSourceCmd::Multi(vec![
+                MediaSourceCmd::SeekTo {
+                    media_id: ID,
+                    position_seconds: 3.0
+                },
+                panned(0.2),
+                play(),
+            ])
+        );
+        assert!(!view(&state).retry_status.panning_refused);
     }
 
     /// When the source is down, the load without CORS fails too: that failure is counted, and the
