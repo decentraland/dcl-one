@@ -49,6 +49,7 @@ import type { ChainId } from "@shop/model/chain";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import type { TxLook } from "../market/components/useTxWatch";
 import { lookAt } from "../market/purchase/lookAtPurchase";
+import { ReportedTokenError, sellsReported } from "../market/lib/reported";
 import { readContract as readMarketContract } from "../market/lib/rpc";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -310,6 +311,7 @@ export class RentedFirstError extends Error {
 
 async function send(input: TxInput, data: Hex): Promise<string> {
   const rentals = landNetwork(input.asset.chainId).rentals;
+  if (await sellsReported({ chainId: input.asset.chainId, to: rentals, data })) throw new ReportedTokenError();
   input.onStage?.("awaiting-confirmation");
   // Its chain and account reads are bounded: a wallet that stops answering, such as a sleeping WalletConnect session, ends
   // the send with nothing asked.

@@ -268,6 +268,28 @@ describe('ShopActivityOffers', () => {
     expect(screen.getByTestId('activity-make-offer')).toHaveAttribute('href', '/shop/item/0xc0/1/bid')
   })
 
+  it('should only show the offers when no new one can be made', () => {
+    const offers = (rows: { key: string; bidder: string; mana: ReturnType<typeof mana>; expires: string }[]) => (
+      <ShopActivityOffers
+        rows={rows}
+        loaded
+        sort="highest"
+        onSort={() => undefined}
+        network="polygon"
+        {...paging}
+        {...routing}
+        total={rows.length}
+      />
+    )
+    const view = render(offers([]))
+    expect(screen.getByText('There are no offers yet')).toBeInTheDocument()
+    expect(screen.queryByText(/Be the first one/)).toBeNull()
+    expect(screen.queryByTestId('activity-make-offer')).toBeNull()
+    view.rerender(offers([{ key: 'b1', bidder: SELLER, mana: mana(2), expires: 'in 3 days' }]))
+    expect(screen.getByTestId('activity-offer')).toBeInTheDocument()
+    expect(screen.queryByTestId('activity-make-offer')).toBeNull()
+  })
+
   it('should draw placeholder rows under the column titles while the offers have not answered', () => {
     render(
       <ShopActivityOffers
@@ -382,6 +404,15 @@ describe('ShopLatestSales', () => {
     expect(second).toHaveTextContent('2 MANA on Polygon')
   })
 
+  it('should show a price with two decimals at most, and keep the exact amount in its title', () => {
+    const exact = 64_080_587_747_150_816_867n as ManaWei
+    render(<ShopLatestSales rows={[{ ...sale, mana: exact }]} total={1} failed={null} {...paging} {...routing} />)
+    const row = screen.getByTestId('sale-row')
+    expect(row).toHaveTextContent('64.09')
+    expect(row).not.toHaveTextContent('64.0805')
+    expect(within(row).getAllByTitle('64.080587747150816867 MANA').length).toBeGreaterThan(0)
+  })
+
   it("should draw a dash for a price it can't read, and count by the page's own size", () => {
     render(
       <ShopLatestSales
@@ -479,13 +510,24 @@ describe('ShopUserCell', () => {
 describe('ShopItemActivity', () => {
   it('should draw only the tabs it is given', () => {
     render(
-      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['owners']}>
+      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['listings', 'owners']}>
         <p>owners</p>
       </ShopItemActivity>
     )
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Owners'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Listings', 'Owners'])
   })
 
+  it('should title the block with a tab that stands alone, as there is nothing to switch to', () => {
+    render(
+      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['owners']}>
+        <p>rows</p>
+      </ShopItemActivity>
+    )
+    expect(screen.getByRole('heading', { level: 2, name: 'Owners' })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Owners' })).getByText('rows')).toBeInTheDocument()
+    expect(screen.queryByRole('tab')).toBeNull()
+    expect(screen.queryByRole('tabpanel')).toBeNull()
+  })
 
   it('should give each block its own tab and panel ids, so two blocks never point at each other', () => {
     render(

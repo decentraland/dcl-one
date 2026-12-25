@@ -22,6 +22,7 @@ import type { Bid } from "@shop/market/lib/api";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { refuseReported } from "../lib/reported";
 import { readContract } from "../lib/rpc";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { signedInAs } from "@/data/lib/auth/typed-data";
@@ -55,6 +56,8 @@ export async function placeBid(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
+  /** The bidder who confirmed it: a wallet on another account approves and signs nothing. The wallet's own when absent. */
+  account?: string;
   target: BidTarget;
   priceWei: bigint;
   expiresAtMs: number;
@@ -72,6 +75,7 @@ export async function placeBid(opts: {
     const trade = await createBidTrade({
       provider: opts.provider,
       review: opts.review,
+      account: opts.account,
       asset: opts.target,
       priceWei: opts.priceWei,
       expiresAtMs: opts.expiresAtMs,
@@ -82,7 +86,7 @@ export async function placeBid(opts: {
   };
   if (!isPolygon(chainId)) {
     opts.onPhase?.("approving");
-    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei, onStep: (step) => opts.onPhase?.(step === "clear" ? "clearing" : "approving") });
+    await ensureManaAllowance({ ...approval, provider: opts.provider, owner: opts.account, amount: opts.priceWei, onStep: (step) => opts.onPhase?.(step === "clear" ? "clearing" : "approving") });
     return publish();
   }
   const { terms } = opts;
@@ -116,23 +120,30 @@ export class OfferMismatchError extends Error {
   }
 }
 
+/** What the bidder reads when their offer can't be confirmed as the one they signed. */
+export const OFFER_UNCONFIRMED_TEXT = "We couldn't confirm that this is the offer you signed. Refresh to check it again.";
+
 /**
  * The signed offer isn't the one its row shows any more (another amount, date, token or signature under the same id), or
- * can't be shown exactly: found while its cancellation is prepared, before anything is confirmed or asked of the wallet.
+ * can't be shown exactly or checked: found while its cancellation is prepared, before anything is confirmed or asked of the
+ * wallet. It doesn't say that nothing was sent: an earlier cancellation may have gone out before the page was reloaded.
  */
 export class OfferChangedError extends Error {
   override name = "OfferChangedError";
   constructor() {
-    super("This offer changed since this page loaded. Refresh to see it as it is now.");
+    super(OFFER_UNCONFIRMED_TEXT);
   }
 }
 
-/** The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. */
+/**
+ * The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. The message is
+ * for who cancels it: it doesn't say that nothing was sent, since an earlier cancellation may have closed it.
+ */
 export class OfferClosedError extends Error {
   override name = "OfferClosedError";
   /** `permissionAnswered`: the wallet signed or sent the Marketplace's permission in this attempt, before the offer ran out. */
   constructor(readonly permissionAnswered = false) {
-    super("This offer isn't open any more, so nothing was sent.");
+    super("This offer isn't open any more, so there's nothing left to cancel.");
   }
 }
 
@@ -361,7 +372,7 @@ export async function acceptBid(opts: {
     const permission = confirmIntent({ kind: "operatorGrant", account: opts.account, chainId: bid.chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address });
     await guardStep(
       intentProvider(opts.provider, permission, () => review.live()),
-      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask }).catch(pendingIsThePermission)),
+      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, beforeAsk: () => refuseReported(token), onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );
     if (closed()) throw expired();
@@ -517,7 +528,10 @@ export async function acceptPreparedOffer(opts: {
         wait,
         account,
         shown: opts.approvalShown,
-        beforeAsk: recheck,
+        beforeAsk: async () => {
+          await refuseReported({ chainId, contractAddress: bid.contractAddress, tokenId: String(bid.tokenId) });
+          await recheck();
+        },
         onAsk: () => {
           asked = true;
           opts.onStep("approve");
@@ -571,16 +585,16 @@ function isOffersTrade(trade: Trade, bid: Bid): boolean {
 }
 
 /**
- * Whether `trade` is exactly the signed offer `bid` shows `account`, its bidder, on a Polygon chain: the one MANA amount the
- * row shows, the token or item, the date, who gets it and an Estate's fingerprint, at the marketplace the row names, signed
- * by `account` for that marketplace. An email account's in-app wallet cancels only such a trade, as nobody is asked
- * again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
+ * Whether `trade` is exactly the signed offer `bid` shows `account`, its bidder: the one amount the row shows, in its
+ * currency, the token or item, the date, who gets it and an Estate's fingerprint, at the marketplace the row names,
+ * signed by `account` for that marketplace. An email account's in-app wallet cancels only such a trade, as nobody is
+ * asked again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
  */
 async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<boolean> {
   const shown = signedPrice(bid);
   const [paid, ...morePaid] = trade.sent;
   const [given, ...moreGiven] = trade.received;
-  if (!isPolygon(trade.chainId) || !isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
+  if (!isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
   if (!paid || morePaid.length > 0 || paid.assetType !== priceAsset(bid) || parseManaWei(paid.amount) !== shown) return false;
   if (!given || moreGiven.length > 0) return false;
   // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
@@ -594,7 +608,7 @@ async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<bo
 }
 
 /**
- * An email account's cancellation of its signed offer on Polygon, prepared as its dialog opens, before anything is
+ * An email account's cancellation of its signed offer, prepared as its dialog opens, before anything is
  * confirmed: the trade read and matched to exactly the row shown (`isExactOffer`), frozen. That trade is what the account
  * confirms, and the only one its in-app wallet then cancels. Throws `OfferClosedError` when the offer is gone,
  * `OfferChangedError` when it isn't the row's, and the read's own error when it can't be read.
@@ -625,7 +639,7 @@ export async function cancelBid(opts: {
 }): Promise<string> {
   const { bid } = opts;
   const bidder = await bounded(walletAccount(opts.provider), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
-  if (bidder !== bid.bidder.toLowerCase()) throw new Error("Only the account that placed this bid can cancel it.");
+  if (bidder !== bid.bidder.toLowerCase()) throw new WalletAccountChangedError();
   if (isBidTrade(bid)) {
     const trade =
       opts.reviewed ??
@@ -635,9 +649,9 @@ export async function cancelBid(opts: {
     if (!isOffersTrade(trade, bid)) throw new OfferMismatchError();
     return guardStep(opts.provider, (to) => cancelTrade({ ...to, review: opts.review, trade, mode: opts.mode, wait: opts.wait }), opts.onAnswered);
   }
-  if (opts.mode === "gasless-only") throw new Error("This bid can only be cancelled from a web3 wallet.");
+  if (opts.mode === "gasless-only") throw new OfferMismatchError();
   const bidContract = LEGACY_BID[bid.chainId]?.address;
-  if (!bidContract || !bid.tokenId) throw new Error("This bid cannot be cancelled from the Shop: it names no Bid contract.");
+  if (!bidContract || !bid.tokenId) throw new OfferMismatchError();
   if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
   // The contract cancels whichever offer the bidder holds on the token: it has to be this one now. One that takes its place after
   // this read can't be told apart.
@@ -675,7 +689,7 @@ export function bidUsd(bid: Pick<Bid, "price" | "priceInUsd">): bigint | null {
 }
 
 /** The amount its trade signs, in the asset `priceAsset` says. */
-const signedPrice = (bid: Bid): bigint | null => (bid.priceInUsd ? bidUsd(bid) : bidPrice(bid));
+const signedPrice = (bid: Bid): bigint | null => parseManaWei(bid.price);
 const priceAsset = (bid: Bid) => (bid.priceInUsd ? TRADE_ASSET.USD_PEGGED_MANA : TRADE_ASSET.ERC20);
 
 /** What its owner gets for accepting a bid: null for one whose price can't be read, or is nothing. It can't be accepted. */

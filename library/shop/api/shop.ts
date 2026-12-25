@@ -96,6 +96,9 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       contracts: <T = DataTotal<Contract>>(query?: Q, o?: Opts) => get<T>(E.contracts, { query, ...o }),
       owners: <T = DataTotal<Owner>>(query?: Q, o?: Opts) => get<T>(E.owners, { query, ...o }),
       topOwners: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.topOwners, { query, ...o }),
+      /** Whether a token is reported as stolen: `reported` is null while the node can't tell. */
+      reportedToken: <T = { ok: true; data: { reported: boolean | null } }>(token: { chainId: number; contractAddress: string; tokenId: string }, o?: Opts) =>
+        get<T>(E.reportedToken, { params: token, ...o }),
       sales: <T = DataTotal<Sale>>(query?: Q, o?: Opts) => get<T>(E.sales, { query, ...o }),
       salesSummary: <T = SalesSummary>(query?: Q, o?: Opts) => get<T>(E.salesSummary, { query, ...o }),
       salesRoyalties: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.salesRoyalties, { query, ...o }),
