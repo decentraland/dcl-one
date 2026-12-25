@@ -342,6 +342,7 @@ impl Hop {
             start_spread_ms,
             spread_ms: stall.spread_ms,
             seed: 0,
+            on_command: false,
         }))
     }
 }
@@ -437,7 +438,7 @@ impl Case {
                 Ok(None) => return Err(fail("a hold its script has no step for".into())),
                 Err(_) => return Err(fail("a hold after a step of no set length".into())),
             };
-            let window = Some(link_sim::Stall::once(at, at + hold.ms));
+            let window = Some(link_sim::Stall::hold(at, at + hold.ms));
             match hold.hop {
                 HoldHop::Up if up.stall.is_none() => up.stall = window,
                 HoldHop::Down if observer.is_none() => observer = window,
@@ -534,7 +535,7 @@ mod tests {
         let net = find("pause-2.0").unwrap().net().unwrap();
         assert_eq!(
             net.sender_hop().stall,
-            Some(link_sim::Stall::once(3500.0, 5500.0))
+            Some(link_sim::Stall::hold(3500.0, 5500.0))
         );
         assert_eq!(net.observer_stall, None);
         let net = find("dl-burst").unwrap().net().unwrap().with_hosts(false);
@@ -542,6 +543,29 @@ mod tests {
         assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
         assert!(find("real-realm").unwrap().net().is_err());
         assert!(find("N9").is_some());
+    }
+
+    /// a case's hold starts on command, as the live relay's does: a send that reached the held hop
+    /// before it arrives on time, even inside it, and one sent in it sets out as it ends
+    #[test]
+    fn a_hold_leaves_what_is_on_its_way_on_time() {
+        let hop = find("pause-1.0").unwrap().net_cell().unwrap().sender_hop();
+        let hold = hop.stall.unwrap();
+        let mut link = link_sim::Link::new(hop, 1);
+        let (before, inside) = (hold.at_ms - 10.0, hold.at_ms + 10.0);
+        link.send(before, link_sim::Delivery::Unreliable, 0);
+        link.send(inside, link_sim::Delivery::Unreliable, 1);
+        let delivered = link.deliver(f64::INFINITY);
+        assert_eq!(delivered.len(), 2, "{delivered:?}");
+        assert!(
+            (delivered[0].0 - before - 40.0).abs() < 1e-6,
+            "{delivered:?}"
+        );
+        let released = hold.at_ms + hold.ms + 40.0;
+        assert!(
+            (0.0..1.2).contains(&(delivered[1].0 - released)),
+            "{delivered:?}"
+        );
     }
 
     /// a stall from a random point of its period, repeated a spread off it, is the link model's
@@ -555,6 +579,7 @@ mod tests {
             start_spread_ms,
             spread_ms,
             seed: 0,
+            on_command: false,
         };
         let wifi = find("wifi-spike").unwrap().net().unwrap();
         assert_eq!(

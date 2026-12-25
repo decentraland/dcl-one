@@ -44,7 +44,8 @@ the recording's `.meta.json`. A field the file does not define fails the parse.
 
 A stall loses nothing: a packet on its way that would arrive meanwhile arrives as the stall ends, and one
 sent meanwhile sets out then and takes its delay, as on the live relay. It lets them out one right behind
-the other. An outage that loses packets is another fault, and no case has one. A script's step presses
+the other. A `hold` starts on command, as the live relay starts one: a packet that reached the relay
+before it arrives when it is due, even inside it. An outage that loses packets is another fault, and no case has one. A script's step presses
 `keys`, taps one (down for the file's `tap_ms`, which every layer reads), waits `ms`, plays steps `during` it, or moves the
 player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at
 one speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its

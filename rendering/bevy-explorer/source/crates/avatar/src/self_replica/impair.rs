@@ -692,7 +692,7 @@ mod tests {
         let net = from_now(&pause, 10_000.0);
         assert_eq!(
             net.sender_hop().stall,
-            Some(Stall::once(13_500.0, 14_500.0))
+            Some(Stall::hold(13_500.0, 14_500.0))
         );
     }
 

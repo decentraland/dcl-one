@@ -123,9 +123,9 @@ pub struct LinkSpec {
     pub duplicate: f64,
     pub bottleneck: Option<Bottleneck>,
     /// The path is blocked for a while: a send on its way that would arrive then arrives as the
-    /// stall ends, and one made then sets out at its end and takes its delay from there. Either
-    /// waits again for a repeat it would arrive in. A stall lets out what it held one send behind
-    /// the other ([`STALL_DRAIN_MS`]).
+    /// stall ends, unless the stall is a hold ([`Stall::on_command`]), and one made then sets out
+    /// at its end and takes its delay from there. Either waits again for a repeat it would arrive
+    /// in. A stall lets out what it held one send behind the other ([`STALL_DRAIN_MS`]).
     pub stall: Option<Stall>,
     /// The end host's own timing under the network: when a send leaves it for the path.
     pub host: Option<HostPath>,
@@ -159,6 +159,11 @@ pub struct Stall {
     /// The seed of the draws that place the stalls. The links of one connection share it, so
     /// they stall together.
     pub seed: u64,
+    /// A hold, started on command as the live tools' relay starts one: it blocks only the sends
+    /// that reach its place in the path once it has started, and those already past that place
+    /// arrive when they are due, even inside it. The relay knows a stall of set or drawn times in
+    /// advance and holds the sends on their way into it as well, as a stall without this does.
+    pub on_command: bool,
 }
 
 /// The shortest time between the end of one stall and the start of the next when a spread places
@@ -181,6 +186,15 @@ impl Stall {
             start_spread_ms: 0.0,
             spread_ms: 0.0,
             seed: 0,
+            on_command: false,
+        }
+    }
+
+    /// The path held on command from `at_ms` to `end_ms` ([`Self::on_command`]).
+    pub const fn hold(at_ms: f64, end_ms: f64) -> Self {
+        Self {
+            on_command: true,
+            ..Self::once(at_ms, end_ms)
         }
     }
 
@@ -676,7 +690,12 @@ impl<T> Link<T> {
             delay += self.spec.reorder_delay_ms();
         }
         let set_out_ms = self.pass_stalls(left_ms);
-        let arrival = self.pass_stalls(set_out_ms + delay);
+        // a hold lets what was past its place when it started arrive when it is due
+        let arrival = if self.spec.stall.is_some_and(|stall| stall.on_command) {
+            set_out_ms + delay
+        } else {
+            self.pass_stalls(set_out_ms + delay)
+        };
         // A reordered send is overtaken: the sends behind it wait neither for it nor, on its
         // account, for each other.
         if self.spec.jitter_shape.keeps_order() && !reordered {
@@ -1370,6 +1389,26 @@ mod tests {
         }
     }
 
+    /// a hold lets a send that was past its place when it started arrive when it is due, inside
+    /// it too, and holds one sent in it as a stall does
+    #[test]
+    fn a_hold_lets_what_is_on_its_way_arrive_on_time() {
+        let spec = LinkSpec {
+            stall: Some(Stall::hold(100.0, 600.0)),
+            ..LinkSpec::delay(20.0)
+        };
+        let mut link = Link::new(spec, 2);
+        for (sent, n) in [(70.0, 0), (85.0, 1), (590.0, 2), (600.0, 3)] {
+            link.send(sent, Delivery::Unreliable, n);
+        }
+        let delivered = link.deliver(f64::INFINITY);
+        assert!(delivered.iter().map(|(_, n)| *n).eq(0..4), "{delivered:?}");
+        for ((at, n), expected) in delivered.iter().zip([90.0, 105.0, 620.0, 620.0]) {
+            let late = if *n < 2 { 1e-6 } else { 1.2 };
+            assert!((0.0..late).contains(&(at - expected)), "send {n}: {at}");
+        }
+    }
+
     /// a path ahead of a stall delays a stream but leaves the hole the stall makes in it as it
     /// is: a send reaches the stall the path's delay after it is made. Ten sends a second across a
     /// 300 ms stall on a 20 ms hop behind a 64 ms path arrive with the gaps they have without the
@@ -1973,6 +2012,7 @@ mod tests {
         start_spread_ms: 8000.0,
         spread_ms: 4000.0,
         seed: 7,
+        on_command: false,
     };
 
     fn stalls_of(stall: Stall, link_seed: u64, until_ms: f64) -> Vec<(f64, f64)> {
