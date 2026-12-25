@@ -530,6 +530,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const trade = await createManaListing({
         provider: intentProvider(provider, confirmed, () => review.live()),
         review,
+        account,
         nft: { contractAddress: token.contractAddress, tokenId: token.tokenId, chainId },
         priceWei: amount,
         expiresAtMs,

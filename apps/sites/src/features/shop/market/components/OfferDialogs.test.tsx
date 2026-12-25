@@ -128,6 +128,12 @@ function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, w
     show: (next: React.ReactNode) => rerender(<QueryClientProvider client={client}><MemoryRouter><ShopWalletProvider host={host(wallet.address)}>{next}</ShopWalletProvider></MemoryRouter></QueryClientProvider>),
   };
 }
+/** Once `moved` says so, the wallet answers as another account, though the page still shows the one signed in. */
+const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>, moved = () => true) => {
+  const answer = wallet.request.bind(wallet);
+  wallet.request = (request) => (moved() && (request.method === "eth_accounts" || request.method === "eth_requestAccounts") ? Promise.resolve([BOOK.reseller]) : answer(request));
+};
+const ANOTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
 const buttons = () => within(screen.getByRole("dialog")).getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"));
 
 describe("AcceptOfferDialog", () => {
@@ -385,6 +391,40 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual([0, 0, 0, false]);
     });
 
+    it.each<[string, number]>([
+      ["before the permission", 0],
+      ["once the permission went out", 1],
+    ])("should say that the wallet moved to another account %s, and accept nothing", async (_when, after) => {
+      const { wallet, locked } = await review();
+      answersAsAnother(wallet, () => posts >= after);
+      await accept();
+      expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${ANOTHER_ACCOUNT}`);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+      expect([posts, wallet.sent.length, locked()]).toEqual([after, 0, false]);
+    });
+
+    it.each<[string, string, number, string]>([
+      ["that nothing was sent when the wallet can't be read before the permission", "eth_accounts", 0, "We couldn't check this offer, so nothing was sent. Try again in a moment."],
+      ["that nothing was sent when the wallet fails as it is asked for the permission", "eth_signTypedData_v4", 0, "We couldn't check this offer, so nothing was sent. Try again in a moment."],
+      ["no such thing when it can't be read once the permission went out", "eth_accounts", 1, "We couldn't check this offer. Try again in a moment."],
+    ])("should say %s", async (_what, method, after, says) => {
+      const { wallet, locked } = await review();
+      const answer = wallet.request.bind(wallet);
+      wallet.request = (request) => (posts >= after && request.method === method ? Promise.reject(new Error("The wallet didn't answer.")) : answer(request));
+      await accept();
+      expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${says}`);
+      expect([posts, wallet.sent.length, locked()]).toEqual([after, 0, false]);
+    });
+
+    it("should offer no other try once the acceptance may have gone out after the permission", async () => {
+      const { wallet, locked } = await review();
+      wallet.failNext("eth_sendTransaction", new Error("The wallet closed the connection."));
+      await accept();
+      expect(await screen.findByTestId("shop-accept-unknown")).not.toHaveTextContent("We couldn't check this offer");
+      expect(buttons()).toEqual(["Close", "Close"]);
+      expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, true]);
+    });
+
     it("should read a decline of the acceptance as one, after the permission went through", async () => {
       const { wallet } = await review();
       wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
@@ -529,11 +569,11 @@ describe("AcceptOfferDialog", () => {
 
 describe("CancelOfferDialog", () => {
   const asset = { name: "Neon Jacket", category: "wearable", image: "", rarity: "epic", issuedId: "12" };
-  async function review({ over = {}, managed = false, row, wait = noWait }: { over?: Partial<Trade> | null; managed?: boolean; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid; wait?: WaitOptions } = {}) {
+  async function review({ over = {}, managed = false, walletKind = managed ? "managed" : "web3", row, wait = noWait }: { over?: Partial<Trade> | null; managed?: boolean; walletKind?: "web3" | "managed"; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid; wait?: WaitOptions } = {}) {
     const wallet = fakeWallet();
     const bid = row ? row(wallet) : await signedOffer(wallet, over);
     const onClose = vi.fn();
-    mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={wait} />, managed ? "managed" : "web3");
+    mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={wait} />, walletKind);
     // Whether the page holds this offer's Cancel back: a cancellation is on its way, or went out, or may have.
     const locked = () => isOfferCancelLocked(offerKey(bid));
     return { wallet, onClose, locked, key: offerKey(bid) };
@@ -769,17 +809,28 @@ describe("CancelOfferDialog", () => {
     expect([posts, wallet.sent.length, locked()]).toEqual([0, 0, false]);
   });
 
-  it.each<[string, boolean, string]>([
-    ["say that the wallet is on another account, and not that its owner said no", false, "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."],
-    ["ask an email account for no switch of wallet", true, "This account isn't the one that made the offer."],
-  ])("should %s", async (_what, managed, why) => {
-    const { wallet, locked } = await review({ managed });
-    const answer = wallet.request.bind(wallet);
-    wallet.request = (request) => (request.method === "eth_accounts" || request.method === "eth_requestAccounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+  it.each<[string, boolean, "web3" | "managed", string]>([
+    ["say that the wallet is on another account, and not that its owner said no", false, "web3", ANOTHER_ACCOUNT],
+    ["say it to a browser wallet that cancels only through the relay too", true, "web3", ANOTHER_ACCOUNT],
+    ["ask an email account for no switch of wallet", true, "managed", "This account isn't the one that made the offer."],
+  ])("should %s", async (_what, managed, walletKind, why) => {
+    const { wallet, locked } = await review({ managed, walletKind });
+    answersAsAnother(wallet);
     await cancel();
     expect((await screen.findByRole("alert")).textContent).toBe(`We couldn't cancel this offer. ${why}`);
     expect(buttons()).toEqual(["Close", "Cancel", "Try again"]);
     expect([posts, wallet.sent.length, wallet.signed.length, locked()]).toEqual([0, 0, 0, false]);
+  });
+});
+
+describe("CancelOfferDialog of an offer that the signed-in account didn't make", () => {
+  it("should say so, and ask for no switch of wallet", async () => {
+    const wallet = fakeWallet();
+    const bid = await signedOffer(bidderWallet());
+    mount(wallet, <CancelOfferDialog bid={bid} asset={{ name: "Neon Jacket", category: "wearable", image: "", rarity: "epic", issuedId: "12" }} managed={false} onClose={vi.fn()} wait={noWait} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel offer" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't cancel this offer. This account isn't the one that made the offer.");
+    expect([posts, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
   });
 });
 

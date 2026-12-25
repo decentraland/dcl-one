@@ -55,6 +55,8 @@ export async function placeBid(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
+  /** The bidder who confirmed it: a wallet on another account approves and signs nothing. The wallet's own when absent. */
+  account?: string;
   target: BidTarget;
   priceWei: bigint;
   expiresAtMs: number;
@@ -72,6 +74,7 @@ export async function placeBid(opts: {
     const trade = await createBidTrade({
       provider: opts.provider,
       review: opts.review,
+      account: opts.account,
       asset: opts.target,
       priceWei: opts.priceWei,
       expiresAtMs: opts.expiresAtMs,
@@ -82,7 +85,7 @@ export async function placeBid(opts: {
   };
   if (!isPolygon(chainId)) {
     opts.onPhase?.("approving");
-    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei, onStep: (step) => opts.onPhase?.(step === "clear" ? "clearing" : "approving") });
+    await ensureManaAllowance({ ...approval, provider: opts.provider, owner: opts.account, amount: opts.priceWei, onStep: (step) => opts.onPhase?.(step === "clear" ? "clearing" : "approving") });
     return publish();
   }
   const { terms } = opts;
