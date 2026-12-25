@@ -16002,8 +16002,8 @@ Invariants:
   manifest's write (one more read of the rule per platform), so an entity
   that stopped being held while its files were fetched has no later
   manifest written. A manifest retired after its generation was read stays
-  retired. A manifest that lists no files, or
-  whose files cannot all be read, is not stored; a failed publication writes nothing
+  retired. A manifest whose files cannot all be read
+  is not stored, and one that lists none is stored as it is; a failed publication writes nothing
   to `ops.abgen_conversion`, is logged and is not retried (the route can still
   publish the entity's manifest when its upstream or the same CDN serves it). It adds, per converted entity, the
   listed files' reads from the CDN: tens a day.

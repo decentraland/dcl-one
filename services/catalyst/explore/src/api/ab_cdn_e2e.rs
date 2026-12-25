@@ -660,6 +660,39 @@ async fn a_held_entity_published_on_one_replica_is_served_by_the_other_from_the_
     f.teardown().await;
 }
 
+/// The manifest of an entity with nothing to convert lists no files. A request
+/// stores it, another replica serves it with the sources failing, and a later
+/// conversion that has files replaces it.
+#[tokio::test]
+async fn a_manifest_without_files_is_stored_and_served_until_a_conversion_has_some() {
+    let Some(f) = Fleet::start().await else {
+        return;
+    };
+    let entity = cid("nothing");
+    deploy(&f.db.pool, &entity, false).await;
+    let key = format!("manifest/{entity}_mac.json");
+    let body = manifest(&[]);
+    f.upstream.body(&key, &body);
+    assert_eq!(f.a.get(&key).await.0, StatusCode::OK);
+    f.settled().await;
+    f.assert_stored(&key, &body).await;
+
+    f.upstream.set(&key, Answer::Status(500));
+    let (status, headers, got) = f.b.get(&key).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(got, body);
+    assert_eq!(headers["x-ab-cdn-source"], "published");
+
+    let converted = manifest(&["laterbundle_mac"]);
+    f.upstream.body(&key, &converted);
+    f.upstream.body("v49/assets/laterbundle_mac", b"later");
+    f.expire(&key);
+    assert_eq!(f.a.get(&key).await.2, converted);
+    f.settled().await;
+    f.assert_stored(&key, &converted).await;
+    f.teardown().await;
+}
+
 /// HEAD on a cold held key reads the whole body upstream and publishes it,
 /// as a GET does.
 #[tokio::test]
@@ -801,7 +834,8 @@ async fn a_manifest_past_its_lifetime_asks_both_sources_and_a_404_retires_nothin
 
 /// A failed manifest upstream hides neither the good one of the conversion
 /// results, which is served and stored, nor the stored row once the results
-/// fail too. With neither, the failure itself is served and nothing stored.
+/// fail too. With neither, the failure itself is served and nothing stored,
+/// until the results have a success, one with no files included.
 #[tokio::test]
 async fn a_failed_manifest_upstream_hides_no_good_one() {
     let Some(f) = Fleet::start().await else {
@@ -854,6 +888,11 @@ async fn a_failed_manifest_upstream_hides_no_good_one() {
     assert_eq!(f.results.hits(&key), asked, "kept in memory meanwhile");
     f.settled().await;
     assert!(f.manifest_row(&key).await.is_none());
+    f.results.body(&key, &manifest(&[]));
+    f.expire(&key);
+    assert_eq!(f.a.get(&key).await.2, manifest(&[]));
+    f.settled().await;
+    f.assert_stored(&key, &manifest(&[])).await;
     f.teardown().await;
 }
 
@@ -1590,18 +1629,20 @@ async fn a_replica_with_the_cdn_disabled_answers_404() {
 
 /// The job that stores active entities' manifests finds the ones no request
 /// asked for, a scene of the content catalogue and one of a world held here
-/// as its own, whose manifests upstream are of a failed conversion; a file no
-/// source has yet is tried again by the next pass, and what is stored,
-/// unconverted, replaced or denied is left.
+/// as its own, whose manifests upstream are of a failed conversion, and one
+/// whose conversion made no files; a file no source has yet is tried again by
+/// the next pass, and what is stored, unconverted, replaced or denied is left.
 #[tokio::test]
 async fn the_store_job_completes_the_active_entities_nobody_asked_for() {
     use super::ab_cdn::store_active::testing::{missing, passes};
     let Some(f) = Fleet::start().await else {
         return;
     };
-    let entities: Vec<String> = ["scene", "world", "later", "never", "old", "denied"]
-        .map(cid)
-        .into();
+    let entities: Vec<String> = [
+        "scene", "world", "later", "never", "old", "denied", "nothing",
+    ]
+    .map(cid)
+    .into();
     for (i, entity) in entities.iter().enumerate() {
         if i == 1 {
             world_scene(&f.db.pool, "held.dcl.eth", false, entity).await;
@@ -1619,8 +1660,12 @@ async fn the_store_job_completes_the_active_entities_nobody_asked_for() {
             continue;
         }
         for platform in ["mac", "windows"] {
-            let file = format!("{entity}_{platform}");
             let key = format!("manifest/{entity}_{platform}.json");
+            if i == 6 {
+                f.upstream.body(&key, &manifest(&[]));
+                continue;
+            }
+            let file = format!("{entity}_{platform}");
             if i == 1 {
                 f.upstream.body(&key, &failure());
                 f.results.body(&key, &manifest(&[&file]));
@@ -1641,10 +1686,11 @@ async fn the_store_job_completes_the_active_entities_nobody_asked_for() {
     let mut before = missing(&f.a.state).await;
     before.sort();
     let mut expected = entities[..4].to_vec();
+    expected.push(entities[6].clone());
     expected.sort();
     assert_eq!(before, expected);
 
-    assert_eq!(passes(&f.a.state, 1).await, (4, 0));
+    assert_eq!(passes(&f.a.state, 1).await, (6, 0));
     let mut left = missing(&f.a.state).await;
     left.sort();
     let mut expected = entities[2..4].to_vec();
@@ -1669,6 +1715,6 @@ async fn the_store_job_completes_the_active_entities_nobody_asked_for() {
         sqlx::query(sql).execute(&f.db.pool).await.unwrap();
     }
     assert!(missing(&f.a.state).await.is_empty());
-    assert_eq!(passes(&f.a.state, 1).await, (0, 6));
+    assert_eq!(passes(&f.a.state, 1).await, (0, 8));
     f.teardown().await;
 }

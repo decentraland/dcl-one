@@ -53,9 +53,12 @@ whose publication failed. It runs only without a metadata source, and not with
 `AB_CDN_STORE_ON_REQUEST=false`.
 
 A stored manifest means every file it lists is published, so the bundle store
-must accept what the producer wrote. Two rules follow from the 25,974 files the
-manifests of a test network's active entities list, all found under them:
+must accept what the producer wrote. Three rules follow. The last two come from
+the 25,974 files the manifests of a test network's active entities list, all
+found under them:
 
+- A success that lists no files is stored. The producer writes it for an entity
+  with nothing to convert, and the Registry serves that entity as converted.
 - `dcl` is a directory the converter lists among the files; it is skipped.
 - Bundles before v25 are at `v<n>/<file>`, not under `assets/` or the entity.
   They are recorded and retired as the shared bundles they are.
