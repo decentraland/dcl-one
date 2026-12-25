@@ -84,8 +84,9 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  before to 0.8 s after the stop at the lag; the largest over the stops. A stop the window ends
                  less than 1 s after, or less than 0.8 s after at the lag (a recording with under about 2.2 s
                  of standing after it), counts in `stops_cut` instead, however little of its stand is left.
-                 Where either side has such a stop, a stop overshoot the values present pass is undecided, one
-                 they fail still fails
+                 A's moving again within those 0.8 s ends the reading 0.1 s before it does. Where either side
+                 has a cut stop, a stop overshoot is undecided unless it fails with each cut run at the value
+                 most in its favour (at least what its stops read, 0 without one, at most without limit)
   hole_pm, hole300_pm, hole_max_ms   runs of B's frames drawn past the newest state (two of them at most 25 ms
                  apart, or 1.5 of B's median frame time, are one when either reaches 0.3 s: a fresh frame inside a
                  stall; a joined hole joins no third) that start while A,
@@ -120,8 +121,9 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  within one band, as 40-70 ms more after a jittery link, still counts as the case's own start
 
 A hold is a hole (as `hole_pm`) of 0.75 s or more, holes up to 0.25 s apart that B did not move between counting as
-one (a fresh frame inside a stall): the link delivered nothing while A ran on. When B records no
-delay, A is read at a first lag here, fitted as `lag_ms` over B's frames that are not drawn past the newest state (0
+one (a fresh frame inside a stall): the link delivered nothing while A ran on. Its length is A's running until A first
+slows below 1 m/s, so a stall in which A turns back through standing still is a hold only if A ran 0.75 s before. When
+B records no delay, A is read at a first lag here, fitted as `lag_ms` over B's frames that are not drawn past the newest state (0
 when that fit ends on either end of the search). A hold runs from the hole's start until B, moving again, next stands
 for 0.2 s (it has caught up) or the next hold starts; the lag is fitted on the rest. What is read at the lag still
 covers the whole window, so position P95 there is the distance B fell behind. Its own metrics run from the hole's
@@ -748,15 +750,21 @@ def hole_runs(A, B, i0, i1, lag, gaps):
     # frame apart, each drawn on one frame, make no one long hole of a steady run
     dts = [B['dt'][i] for i in range(i0, i1) if B['dt'][i] > 0]
     join = max(JOIN_HOLE, 1.5 * percentile(dts, 50)) if dts else JOIN_HOLE
-    joined, was_joined = [], False
-    for h in out:
-        if joined and not was_joined and h[0] - joined[-1][1] <= join + 1e-9 and                 max(h[1] - h[0], joined[-1][1] - joined[-1][0]) >= JOIN_LONG - 1e-9:
-            s0, e0, before = joined.pop()  # the fresh frame's own time counts where A still runs after it
-            joined.append((s0, h[1], before + (h[0] - e0 if h[2] else 0.0) + h[2]))
-            was_joined = True
+    def joins(a, b):  # b follows a across one fresh frame, and one of them is long enough to be a stall
+        return b[0] - a[1] <= join + 1e-9 and max(a[1] - a[0], b[1] - b[0]) >= JOIN_LONG - 1e-9
+
+    joined, i = [], 0
+    while i < len(out):
+        h = out[i]
+        # a short hole just before a stall leaves the join to the stall's own two parts
+        if i + 1 < len(out) and joins(h, out[i + 1]) and not (
+                h[1] - h[0] < JOIN_LONG and i + 2 < len(out) and joins(out[i + 1], out[i + 2])):
+            nxt = out[i + 1]  # the fresh frame's own time counts where A still runs after it
+            joined.append((h[0], nxt[1], h[2] + (nxt[0] - h[1] if nxt[2] else 0.0) + nxt[2]))
+            i += 2
         else:
             joined.append(h)
-            was_joined = False
+            i += 1
     return joined
 
 
@@ -1010,14 +1018,18 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
             jj = j - 1
             while jj > 0 and speed[jj] < 2.0 and j - jj < 40:
                 jj -= 1
-            if speed[jj] >= 2.0 and va[jj] is not None and (j >= n - 60 or j + k + 48 > n - 1):
+            # A moving again within the 0.8 s ends the reading 0.1 s before it does, at the lag: a B whose delay
+            # fell a little since the lag fit draws A's restart early, which is no overshoot
+            again = next((m for m in range(j + 24, min(n, j + 49)) if speed[m] >= 0.2), None)
+            end = j + 48 if again is None else again - 1 - VEL
+            if speed[jj] >= 2.0 and va[jj] is not None and (j >= n - 60 or end + k > n - 1):
                 cut += 1  # a stop the window ends too soon after to read its overshoot, at the lag too
             elif speed[jj] >= 2.0 and va[jj] is not None:
                 ux, uz = va[jj][0] / speed[jj], va[jj][1] / speed[jj]
                 # A's farthest point along that direction, from the start of the 0.1 s whose velocity is jj's,
                 # so that A's own slide back (down a slope) after the stop counts as no overshoot of B's
-                rest = max(ax[m] * ux + az[m] * uz for m in range(max(0, jj - VEL), min(n - 1, j + 48) + 1))
-                lo, hi = j + k - 18, min(n - 1, j + k + 48)
+                rest = max(ax[m] * ux + az[m] * uz for m in range(max(0, jj - VEL), min(n - 1, end) + 1))
+                lo, hi = j + k - 18, min(n - 1, end + k)
                 if lo > 0 and not any(gone[lo:hi + 1]):
                     overs.append(max(0.0, max(bx[m] * ux + bz[m] * uz - rest for m in range(lo, hi + 1))))
             j += 24
@@ -1226,7 +1238,8 @@ def cell(raws, extra=None, names=None):
     """One case on one layer over its runs (each a `window_raw`): `n`, the runs; each of `FIELDS` pooled over
     every run's values and seconds, and as `<field>_med`, the median of the runs' own; `stop_over_share20`, the
     share of the runs with stops whose largest overshoot passes 20 cm; `b_frames20_runs`, each run's share of
-    observer frames longer than 20 ms, the covariate of its jumps; `runs_with`, per field, how many runs have a
+    observer frames longer than 20 ms, the covariate of its jumps; `stop_runs`, each run's (`stop_over_max_cm`,
+    `stops_cut`); `runs_with`, per field, how many runs have a
     value of it; `share_with`, per field, the mean of the runs' `shares`; `sd`, per field, the standard deviation of
     the runs' own values; `lone`, per field of a `spread` rule, the run (of `names`) without which that is least, that
     deviation and the pooled value without it; `split`, whether the runs have a start; `fresh`, how many of them
@@ -1242,6 +1255,7 @@ def cell(raws, extra=None, names=None):
     overs = [r['stop_over_max_cm'] for r in runs if r['stop_over_max_cm'] == r['stop_over_max_cm']]
     out['stop_over_share20'] = sum(1 for v in overs if v > OVERSHOOT) / len(overs) if overs else math.nan
     out['b_frames20_runs'] = [r['b_frames20'] for r in runs]
+    out['stop_runs'] = [(r['stop_over_max_cm'], r['stops_cut']) for r in runs]
     out['runs_with'] = {f: sum(1 for r in runs if r[f] == r[f]) for f in FIELDS}
     out['sd'] = {f: sd([r[f] for r in runs]) for f in FIELDS}
     out['lone'] = {}
@@ -1605,7 +1619,10 @@ def make_reference(runs, dropped, sha):
         if all(m['lag_ms'] != m['lag_ms'] for m in own):
             raise SystemExit(f'{case}: no run has a lag, so nothing could be compared with it')
         values = cell([raw for _, raw in named], names=[name for name, _ in named])
-        for k in ('runs_with', 'sd'):  # `runs` tells them
+        if values.get('stops_cut'):
+            print(f"{case}: {values['stops_cut']} stops too near the recording's end to read their overshoot; a recording "
+                  f'needs {STOP_STAND} s of standing after its last stop, more at a lag past 0.2 s', file=sys.stderr)
+        for k in ('runs_with', 'sd', 'stop_runs'):  # `runs` tells them
             del values[k]
         spread = {}
         for f in FIELDS:
@@ -1629,9 +1646,41 @@ def read_reference(path):
     return {case: {'n': c['n'], **c['values'],
                    'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS},
                    'sd': {f: sd([r.get(f) for r in c['runs']]) for f in FIELDS},
+                   'stop_runs': [(r.get('stop_over_max_cm'), r.get('stops_cut')) for r in c['runs']],
                    'plays': set(c.get('plays') or ())}
             for case, c in ref['cases'].items()}
 
+
+
+def stop_bounds(c, metric):
+    """(least, most) a cell's `metric` of the stop overshoot could be had its cut stops been read: a run with a cut
+    stop overshoots at least as far as its stops read say (0 without one) and at most without limit."""
+    lo, hi = [], []
+    for v, cut in c.get('stop_runs') or ():
+        v = math.nan if v is None else v
+        if cut:
+            lo.append(v if v == v else 0.0)
+            hi.append(math.inf)
+        elif v == v:
+            lo.append(v)
+            hi.append(v)
+    if metric == 'stop_over_share20':
+        return tuple(sum(1 for x in xs if x > OVERSHOOT) / len(xs) if xs else math.nan for xs in (lo, hi))
+    return median(lo), median(hi)
+
+
+def could_pass(layer, headed, rule, case, layer_name=None):
+    """Whether the stop overshoot `rule` reads could agree once the stops cut on either side were read."""
+    kind, floor, frac = rule.at(case, layer_name)
+    (llo, lhi), (hlo, hhi) = stop_bounds(layer, rule.metric), stop_bounds(headed, rule.metric)
+    if kind != 'tol' or any(x != x for x in (llo, lhi, hlo, hhi)):
+        return True
+
+    def tol(h):
+        return max(floor, frac * abs(h))
+
+    # the tolerance grows with the headed value: the layer passes somewhere unless it lies past both ends
+    return hhi + tol(hhi) >= llo - EPS and hlo - tol(hlo) <= lhi + EPS
 
 
 def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=False, runs=None):
@@ -1675,7 +1724,7 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
         # stops the recordings end too soon after to read: what they would have drawn is unknown on either side
         cut = (c.get('stops_cut') or 0, reference[case].get('stops_cut') or 0)
         cut_why = (f"{cut[0]} of the layer's and {cut[1]} of the reference's stops too near the recording's end to "
-                   f"read; a recording needs {STOP_STAND} s of standing after its last stop")
+                   f"read; a recording needs {STOP_STAND} s of standing after its last stop, more at a lag past 0.2 s")
         for rule in (r for r in AGREE if r.metric in verdicts):
             v = verdicts[rule.metric]
             start = rule.metric.startswith('start_')
@@ -1689,12 +1738,13 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 few = not enough
                 v.update(ok=None if few else False, why=f'n<{rule.needs(case)}: would fail' if few else
                          v['why'] if has[0] else 'missing in the layer')
-                # a cut stop leaves a value missing undecided, but not a failure the values present already decide
-                if not few and stop and not (has[0] and v['margin'] < -EPS):
+                # a cut stop leaves a failure undecided unless it fails whatever the cut stops would have read
+                if not few and stop and could_pass(c, reference[case], rule, case, layer):
                     v.update(ok=None, why=cut_why)
                     unjudged = True
-            elif stop and enough and (v['ok'] is True or not any(has)):
-                v.update(ok=None, why=cut_why)  # a pass, or no value on either side, without the stops cut off
+            elif stop and enough and (v['ok'] is True or not any(has) or
+                                      v['ok'] is False and could_pass(c, reference[case], rule, case, layer)):
+                v.update(ok=None, why=cut_why)  # a pass, no value on either side, or a failure the cut stops could undo
                 unjudged = True
             elif (v['ok'] is None and v['why'] != 'diagnostic' and rule.metric not in SESSION and not start
                   and enough and (any(has) or rule.metric == 'lag_ms_med')):

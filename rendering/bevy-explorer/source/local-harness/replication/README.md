@@ -184,8 +184,10 @@ numbers. A hold sets its corrections and tier changes off once, so they are also
 
 A stop's overshoot is read over 0.8 s after it, inside a window that ends 1 s before the recording:
 a recording needs about 2.2 s of standing after its last stop (more at a lag past 0.2 s), or that stop
-counts in `stops_cut`. Where either side has such a stop, a stop overshoot that the values present pass or
-that neither side has is undecided; one that they fail still disagrees.
+counts in `stops_cut`, and `--write-reference` names the cases that have one. Where either side has such a
+stop, a stop overshoot is undecided unless it disagrees with every cut run at the value most in its favour (at
+least what that run's stops read, 0 without one, and at most without limit). The player moving again within
+those 0.8 s ends the reading 0.1 s before it does.
 
 Time in which the observer rendered frames without drawing the player, to the end of its recording and from
 5 s after both record, is left out of every metric and reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
