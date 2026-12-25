@@ -915,6 +915,9 @@ pub fn update_materials(
                     },
                     extension: {
                         let mut extension = SceneBound::new(&bounds, config.graphics.oob);
+                        // A cached fallback stays incomplete even if another consumer
+                        // later repairs the file. A fresh material starts with a clean flag.
+                        extension.missing_source = mat.0.gltf.is_some() && base.is_none();
                         if defn.plain_emissive {
                             extension = extension.with_plain_emissive();
                         }
@@ -1072,6 +1075,7 @@ fn update_loading_materials(
                         let path = asset_server.get_path(h_texture);
                         warn!("{:?} removing missing texture {:?}", h_mat, path);
                         report_failed_face(&mut profiles, avatars.as_deref(), path.as_ref());
+                        mat.extension.missing_source = true;
                         *item = None;
                     }
                 }

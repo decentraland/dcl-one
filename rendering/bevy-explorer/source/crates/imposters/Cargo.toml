@@ -34,7 +34,7 @@ web-fs = { workspace = true }
 futures-lite = { workspace = true }
 
 [dev-dependencies]
-# a glTF container's value, for the failed-model test
+# glTF container and material values for the bake readiness tests
 dcl_component = { workspace = true }
 # the headless renderer, for the GPU shader test
 pipeline_test = { workspace = true }

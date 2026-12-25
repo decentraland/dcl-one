@@ -189,16 +189,14 @@ fn make_scene_oven(
             return;
         }
 
-        // first frame textures are all loaded; record the scene tick and let the
-        // scene tick a few more times so dynamic state can settle before capture
-        if !timed_out
-            && settle_tick
+        // A broken scene no longer ticks. Its assets can still load, but it cannot settle.
+        if !timed_out && !context.broken() {
+            if settle_tick
                 .as_ref()
                 .is_none_or(|(settle_hash, _)| hash != settle_hash)
-        {
-            *settle_tick = Some((hash.clone(), context.tick_number));
-        }
-        if !timed_out {
+            {
+                *settle_tick = Some((hash.clone(), context.tick_number));
+            }
             let ready_at = settle_tick.as_ref().unwrap().1;
             if context.tick_number < ready_at.saturating_add(SCENE_BAKE_SETTLE_TICKS) {
                 return;
@@ -245,7 +243,10 @@ fn make_scene_oven(
             processed_parcels: Vec::new(),
             baked_scene: BakedScene {
                 crc: scene_key(hash),
-                degraded: context.broken() || timed_out || failed.any(hash),
+                degraded: context.broken()
+                    || timed_out
+                    || failed.any(hash)
+                    || assets.has_fallback(*entity),
                 ..Default::default()
             },
         });
@@ -395,14 +396,26 @@ impl SceneAssets<'_, '_> {
         })
     }
 
-    fn any_texture_loads(&self, entity: Entity) -> bool {
+    // A repaired container can use the file again while another draw still
+    // has the material built without it. Check the actual draws once at capture.
+    fn has_fallback(&self, scene: Entity) -> bool {
+        self.children.iter_descendants(scene).any(|child| {
+            self.material(child)
+                .is_some_and(|mat| mat.extension.missing_source)
+        })
+    }
+
+    fn material(&self, entity: Entity) -> Option<&SceneMaterial> {
         self.mat_handles
             .get(entity)
             .ok()
             .and_then(|h_mat| self.materials.get(h_mat.id()))
-            .is_some_and(|mat| {
-                textures(mat).any(|h| self.asset_server.load_state(h.id()).is_loading())
-            })
+    }
+
+    fn any_texture_loads(&self, entity: Entity) -> bool {
+        self.material(entity).is_some_and(|mat| {
+            textures(mat).any(|h| self.asset_server.load_state(h.id()).is_loading())
+        })
     }
 }
 
@@ -1468,6 +1481,57 @@ mod test {
                 .unwrap();
             assert_eq!(found, loading, "{name}");
         }
+    }
+
+    #[test]
+    fn a_repaired_container_does_not_clear_a_material_fallback_on_the_same_file() {
+        use super::*;
+        use bevy::ecs::system::RunSystemOnce;
+        use dcl_component::proto_components::sdk::components::{
+            pb_material::GltfMaterial, PbGltfContainer, PbMaterial,
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<SceneMaterial>()
+            .init_asset::<Image>();
+        let world = app.world_mut();
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+        let make = |missing_source| {
+            let mut extension = scene_material::SceneBound::new_unbounded();
+            extension.missing_source = missing_source;
+            SceneMaterial {
+                base: StandardMaterial::default(),
+                extension,
+            }
+        };
+        let fallback = materials.add(make(true));
+        let complete = materials.add(make(false));
+        let model = world
+            .spawn((
+                GltfDefinition::from(PbGltfContainer {
+                    src: "kit.glb".into(),
+                    ..default()
+                }),
+                GltfProcessed::default(),
+            ))
+            .id();
+        let draw = world
+            .spawn((
+                PbMaterialComponent(PbMaterial {
+                    gltf: Some(GltfMaterial {
+                        gltf_src: "kit.glb".into(),
+                        name: "m".into(),
+                    }),
+                    material: None,
+                }),
+                MeshMaterial3d(fallback),
+            ))
+            .id();
+        let root = world.spawn_empty().add_children(&[model, draw]).id();
+        let state = move |assets: SceneAssets| (assets.loading(root), assets.has_fallback(root));
+        assert_eq!(world.run_system_once(state).unwrap(), (false, true));
+        world.entity_mut(draw).insert(MeshMaterial3d(complete));
+        assert_eq!(world.run_system_once(state).unwrap(), (false, false));
     }
 
     /// A file that failed marks its own scene, whatever asked for it, until it loads after all.

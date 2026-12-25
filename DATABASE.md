@@ -2003,7 +2003,7 @@ Invariants:
   is configuration.
 
 The table, its index and the sequence `ops.imposter_bake_claims` arrive
-through the additive object pass. Step `0145_imposter_bake_archives` gives a
+through the additive object pass. Step `0146_imposter_bake_archives` gives a
 table that predates them `version` and `key` with their check, and moves its
 primary key from the realm's tile to the archive
 (`services/catalyst/db/tests/imposter_bakes_upgrade.rs`); no reset. Both
