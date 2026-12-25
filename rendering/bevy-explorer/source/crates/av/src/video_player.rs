@@ -321,8 +321,9 @@ fn update_av_volume<T: AVPlayer>(
             (0.0, 0.5)
         };
         // sent from the first time the player is spatial, in the user's scene or not: panning a
-        // sound can cost the backend a reload, which is over before the user walks in, and which
-        // a player that is heard the same everywhere never needs
+        // sound can cost the backend a reload, which a player that is heard the same everywhere
+        // never needs. A source that is still opening reloads at once, before the user walks in;
+        // one that is open and paused, as outside the scene, reloads when it next plays
         if (rolloff.is_some() || sinks.sent_panning.is_some())
             && sinks.sent_panning != Some(panning)
         {
@@ -1154,7 +1155,7 @@ mod spatial_tests {
     }
 
     /// Outside the user's scene a spatial player is silent. The backend is told that it is spatial
-    /// all the same, so that a reload it costs is over before the user walks in.
+    /// all the same, so that a source that is still opening reloads before the user walks in.
     #[test]
     fn a_spatial_player_is_silent_outside_its_scene() {
         let mut setup = Setup::new::<VideoPlayer>(
