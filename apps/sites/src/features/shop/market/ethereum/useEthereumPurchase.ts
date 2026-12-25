@@ -26,13 +26,13 @@ export type EthereumPurchaseView = {
   refresh(): Promise<boolean>;
   review: Review | null;
   usd: ShopEthereumUsd;
-  confirm(): Promise<boolean>;
+  confirm(holds?: () => boolean): Promise<boolean>;
   /** `confirm`, held to the wallet the account had when it pressed, and to the review it saw (`EthereumPurchaseStore.confirmWith`). */
   confirmWith(wallet: EthereumWallet | null, reviewed?: Review | null, onUpdated?: () => void, holds?: () => boolean): Promise<boolean>;
   send: ShopEthereumSendState | null;
   /** For an offer's approval and a cancel: nothing is left to send. `send` is null meanwhile. */
   done: Done | null;
-  confirmFee(): Promise<boolean>;
+  confirmFee(holds?: () => boolean): Promise<boolean>;
   /** `confirmFee`, held to the wallet the account had when it pressed. */
   confirmFeeWith(wallet: EthereumWallet | null, holds?: () => boolean): Promise<boolean>;
   /**

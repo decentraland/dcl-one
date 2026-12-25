@@ -267,6 +267,17 @@ describe("EthereumPay", () => {
     expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "history");
   });
 
+  it("should stop the steps left once the page learns that the token is reported", () => {
+    show();
+    const { update } = mount();
+    toReview();
+    fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
+    const holds = did.confirm.mock.calls[0]![0] as () => boolean;
+    expect(holds()).toBe(true);
+    update({ reported: true });
+    expect(holds()).toBe(false);
+  });
+
   it("should look again for a purchase not confirmed yet, and try again only when the hook allows it", () => {
     show({ review: null, send: { kind: "unconfirmed" } });
     const { update } = mount();

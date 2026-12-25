@@ -223,14 +223,16 @@ export class EthereumPurchaseStore {
   /**
    * Takes the page's newer object for this same purchase: the listing's price, order, quote or fingerprint may have
    * changed. The next review is made from it, and so is one still being read; a review on screen, and what was confirmed,
-   * keep the one they were made from. An offer's amounts are the form's, so another one is read again at once: what was
-   * shown for the old one is neither shown nor confirmed any more.
+   * keep the one they were made from. An offer's amounts are the form's, and a permission is the same purchase for every
+   * token of its collection, so another offer, or the permission for another token, is read again at once: what was shown
+   * for the old one is neither shown nor confirmed any more.
    */
   adopt(purchase: EthereumPurchase): void {
-    const another = purchase.kind === "offer" && stringify(purchase) !== stringify(this.purchase);
+    const before = this.purchase;
+    const another = purchase.kind === "offer" ? stringify(purchase) !== stringify(before) : purchase.kind === "action" && before.kind === "action" && stringify(purchase.token) !== stringify(before.token);
     this.purchase = purchase;
     if (!another) return;
-    // A new fee waiting to be confirmed was for the old one, its token included: it goes even if the read below fails.
+    // A new fee waiting to be confirmed was for the old one: it goes even if the read below fails.
     if (this.pendingFee) {
       this.pendingFee = null;
       this.set({ send: null });
@@ -364,7 +366,7 @@ export class EthereumPurchaseStore {
   }
 
   /** Confirms what the review shows, with its fee as the ceiling, and starts sending. Answers whether it ended `done`. */
-  confirm = (): Promise<boolean> => this.confirmWith(this.walletNow());
+  confirm = (holds?: () => boolean): Promise<boolean> => this.confirmWith(this.walletNow(), undefined, undefined, holds);
 
   /**
    * `confirm`, held to `wallet`: the one the account had when it pressed, read by whoever pressed before reading anything
@@ -409,7 +411,7 @@ export class EthereumPurchaseStore {
   }
 
   /** After the fee moved: binds the new ceiling and sends the steps left. Answers whether it ended `done`. */
-  confirmFee = (): Promise<boolean> => this.confirmFeeWith(this.walletNow());
+  confirmFee = (holds?: () => boolean): Promise<boolean> => this.confirmFeeWith(this.walletNow(), holds);
 
   /** `confirmFee`, held to `wallet`, as `confirmWith` is. */
   confirmFeeWith = async (wallet: EthereumWallet | null, holds?: () => boolean): Promise<boolean> => {

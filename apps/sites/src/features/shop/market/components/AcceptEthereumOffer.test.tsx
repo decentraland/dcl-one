@@ -328,7 +328,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     const { confirm } = await atMovedFee();
     fireEvent.click(confirm);
     s.wallet = { wallet: "later" };
-    await waitFor(() => expect(did.confirmFee).toHaveBeenCalledExactlyOnceWith(pressed, undefined));
+    await waitFor(() => expect(did.confirmFee).toHaveBeenCalledExactlyOnceWith(pressed, expect.any(Function)));
   });
 
   it("should not ask for a permission's new fee once the switch goes off", async () => {
