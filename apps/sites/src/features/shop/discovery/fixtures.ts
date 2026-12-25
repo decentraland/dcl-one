@@ -298,7 +298,8 @@ export function catalogTransport(scenario: CatalogScenario = "ok", overrides: Ca
     if (scenario === "loading") return new Promise<never>(() => {});
     if (scenario === "error") return { status: 500, body: JSON.stringify({ error: "boom" }) };
     if (scenario === "outage") return { status: 503, body: OUTAGE_BODY };
-    const answer = answers[path];
+    // No token is reported unless a test says so: the path names the token, so it has no default of its own.
+    const answer = answers[path] ?? (path.startsWith("/v1/reported-tokens/") ? { ok: true, data: { reported: false } } : undefined);
     if (answer === undefined) return { status: 404, body: JSON.stringify({ error: `no fixture for ${path}` }) };
     if (scenario === "empty") return { status: 200, body: JSON.stringify(path.endsWith("/suggested") ? { data: [], personalized: false } : { data: [], total: 0 }) };
     // An answer may be a promise: a test holds a read open to see the page before it lands.

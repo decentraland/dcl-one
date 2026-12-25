@@ -6,6 +6,7 @@
 // USD-pegged resale order keeps settling in MANA at a current quote. The refusal comes BEFORE the old
 // listing is cancelled, so a refused import never leaves an item unlisted.
 
+import { RefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { frozenCopy } from "@shop/market/lib/intentProvider";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
@@ -182,8 +183,9 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
       try {
         return await provider.request(args);
       } catch (e) {
-        // The wallet's own answer to this very request, with no signature out: nothing was sent.
-        if (signatures === 0 && sends === 1 && declined(e)) on("not-sent");
+        // The wallet's own answer to this very request, or this page's before the wallet got it, with no signature out:
+        // nothing was sent.
+        if (signatures === 0 && sends === 1 && (declined(e) || e instanceof RefusedBeforeWallet)) on("not-sent");
         throw e;
       }
     }
@@ -312,6 +314,8 @@ export async function importListing(
     provider: Eip1193Provider;
     /** The seller's confirmation (`@shop/model/review`): read right before each wallet or relay action. */
     review: ReviewToken;
+    /** The account that confirmed it: a wallet on another one allows nothing and signs no listing. */
+    account?: string;
     cancelOld?: boolean;
     /** The old listing comes down through the relay only, never from the wallet: an email account's in-app signer pays no fee. */
     relayOnly?: boolean;
@@ -368,13 +372,14 @@ export async function importListing(
   }
   try {
     opts.onPhase?.({ step: "authorising" });
-    await ensureMinter({ provider: opts.provider, review: opts.review, contractAddress: item.contractAddress, chainId, wait: opts.wait });
+    await ensureMinter({ provider: opts.provider, review: opts.review, account: opts.account, contractAddress: item.contractAddress, chainId, wait: opts.wait });
     opts.onPhase?.({ step: "signing" });
     const now = (opts.now ?? Date.now)();
     const trade = await createPrimaryUsdPeggedListing(
       {
         provider: opts.provider,
         review: opts.review,
+        account: opts.account,
         item: { contractAddress: item.contractAddress, itemId: item.itemId, chainId },
         usdCents: priceCredits * CENTS_PER_CREDIT,
         uses: item.available,

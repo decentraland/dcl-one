@@ -374,7 +374,7 @@ fn content_cards(n: &mut usize) -> String {
 fn data_cards(n: &mut usize) -> String {
     card(
         "Credits",
-        "Grant, revoke and the claim block: the ledger records the signed-in wallet (OPS_WRITES_ENABLED).",
+        "Grant, revoke and the claim block: the ledger records the signed-in wallet (OPS_WRITES_ENABLED). A revoke answers in uncovered the credits already signed for open purchases that the balance left does not cover.",
         &[
             Form {
                 danger: true,
@@ -382,7 +382,7 @@ fn data_cards(n: &mut usize) -> String {
                 extras: &[Extra(
                     "Revoke",
                     "/admin/api/credits/revoke",
-                    "address,amount,reason",
+                    "address,amount,reason,idempotencyKey",
                     "Revoke these credits?",
                 )],
                 ..form(
@@ -392,7 +392,11 @@ fn data_cards(n: &mut usize) -> String {
                         ADDRESS,
                         Field("amount", "Amount", Input::Text("credits")),
                         REASON,
-                        Field("idempotencyKey", "Idempotency key", Input::Text("optional")),
+                        Field(
+                            "idempotencyKey",
+                            "Idempotency key",
+                            Input::Text("made when blank"),
+                        ),
                     ],
                 )
             },

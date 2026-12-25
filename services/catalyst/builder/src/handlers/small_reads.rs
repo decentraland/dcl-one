@@ -14,6 +14,7 @@ use crate::collections::listing::{ListQuery, PublishedAddresses};
 use crate::http::{ApiData, ApiError};
 use crate::items::minted::contents_answer;
 use crate::rarities::Rarity;
+use crate::shared::query_params::parse_int_js;
 
 const ADDRESSES_CACHE: &str = "public,max-age=300,s-maxage=300";
 
@@ -74,7 +75,7 @@ pub async fn get_item_contents(
         return Err(ApiError::bad_request(format!("Invalid address {address}"))
             .with_data(json!({ "contractAddress": address })));
     }
-    if crate::collections::listing::js_int(&id).is_none() {
+    if parse_int_js(&id).is_none() {
         return Err(ApiError::bad_request(format!("Invalid Item ID {id}"))
             .with_data(json!({ "itemId": id })));
     }

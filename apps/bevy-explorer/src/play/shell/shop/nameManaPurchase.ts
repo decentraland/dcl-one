@@ -9,7 +9,7 @@ import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { SHOP_EVENT, shopBusy, type ShopBuyNameRequest, type ShopOperationEvent, type ShopOperationState } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { checkNameEvidence, readNameOwnership, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
-import { type HashClaim, holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
+import { type HashClaim, holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, registeredName, type NameRecord } from './nameManaJournal'
 import type { DialogSlot, ShellPurchaseItem } from './purchase'
 
 type Evidence = Awaited<ReturnType<typeof checkNameEvidence>>
@@ -272,7 +272,13 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       ? `Your wallet answered with a transaction that belongs to another checkout (${last.ambiguous}). We can’t tell whether this request was sent${saved.released ? ', so you can’t start another checkout of this NAME here yet' : ''}.`
       : undefined
     if (saved.released) {
-      if (saved.ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(saved.ownership.height)}, this NAME was registered to your address.`
+      const ownership = saved.ownership
+      if (ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(ownership.height)}, this NAME was registered to your address.`
+      // An approval moves no MANA. A registration may have gone through and charged before the NAME moved on (its answer
+      // lost, or its transaction replaced), so whether it did isn't known here.
+      if (ownership && registeredName(saved)) return `At finalized Ethereum block ${BigInt(ownership.height)}, this NAME was registered to another address. ${last.step === 'approve'
+        ? 'Your MANA approval can still go through and cost gas, but it won’t take your MANA or get you this NAME.'
+        : `We can’t confirm whether your original registration went through. Check your wallet for a ${NAME_PRICE_WEI / 10n ** 18n} MANA charge and any gas fees.`}`
       if (journal.allowsWeb(saved)) return 'You can buy this NAME on the website. We keep following the original request here.'
       return ambiguous ?? 'You ended this checkout, but the original request can still go through. Until we know, you can’t start another checkout of this NAME here.'
     }
@@ -395,7 +401,8 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             : anotherSender ? 'Open this NAME in the Explorer tab that sent the wallet request, or check here after it saves the result.' : pendingMessage(saved, checked)
           // The ordinary wait, a bound transaction Ethereum hasn't finalized yet: the dialog's own words and spinner.
           const waiting = !unboundAnswer && !anotherSender && !saved.released && last.hash !== null && (checked === undefined || checked === 'unfinalized')
-          const exit = anotherSender || !basis ? undefined : !saved.released ? warn : journal.allowsWeb(saved) ? undefined : allowWeb
+          // Buy on web only while the NAME may still be bought: never once a finalized read found it registered.
+          const exit = anotherSender || !basis ? undefined : !saved.released ? warn : journal.allowsWeb(saved) || registeredName(saved) ? undefined : allowWeb
           ctx.slot.show(op, {
             step: 'namePending', ...(waiting ? {} : { message }),
             nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer, ...(last.step === 'approve' || saved.handoffs.length === 2 ? { total: 2 as const } : {}) },

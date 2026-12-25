@@ -140,6 +140,9 @@ function shopUiRoutes(): Map<string, Set<string>> {
   const quoteSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/mana/quote.rs"), "utf8");
   expect(quoteSource).toContain('pub const ROUTE: &str = "/v1/purchase-offers";');
   routes.set("POST /shop-api/v1/purchase-offers", new Set());
+  const reportedSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/market/reported_tokens.rs"), "utf8");
+  expect(reportedSource).toContain('pub const PATH: &str = "/v1/reported-tokens/{chain_id}/{contract}/{token_id}";');
+  routes.set(`GET ${norm("/shop-api/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}")}`, new Set());
   return routes;
 }
 

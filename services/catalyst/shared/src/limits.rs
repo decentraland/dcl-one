@@ -6,16 +6,20 @@
 //! ingest and listing writes (`market::federation`, `market::listings`); and
 //! [`KeyedLimiter`], the budget of work one client source may start before it
 //! is authenticated ([`preauth_keys`]: Shop's `/forward-blockchain` and every
-//! contract-wallet check, `eip1654_budget`). In-process state that follows the
-//! process's lifetime, never the database.
+//! contract-wallet check, `eip1654_budget`). [`ClientSlots`] bounds what one
+//! client has in progress at once instead (the presenter's Drive videos,
+//! Social's `/convert`). In-process state that follows the process's
+//! lifetime, never the database.
 
 use parking_lot::Mutex;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::net::{IpAddr, Ipv6Addr};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+
+use tokio::sync::Semaphore;
 
 pub const DEFAULT_MAX_BUCKETS: usize = 10_000;
 
@@ -442,6 +446,34 @@ pub fn preauth_keys(ip: &str) -> Vec<(String, u32)> {
     keys
 }
 
+/// The same number of slots for each client. A client is kept while one of its
+/// slots is held or waited for.
+pub struct ClientSlots {
+    per_client: usize,
+    clients: Mutex<HashMap<String, Weak<Semaphore>>>,
+}
+
+impl ClientSlots {
+    pub fn new(per_client: usize) -> Self {
+        Self {
+            per_client,
+            clients: Mutex::default(),
+        }
+    }
+
+    /// The slots of `client` ([`crate::client_ip::source_key`]).
+    pub fn of(&self, client: String) -> Arc<Semaphore> {
+        let mut clients = self.clients.lock();
+        clients.retain(|_, slots| slots.strong_count() != 0);
+        let slots = clients.entry(client).or_default();
+        slots.upgrade().unwrap_or_else(|| {
+            let client = Arc::new(Semaphore::new(self.per_client));
+            *slots = Arc::downgrade(&client);
+            client
+        })
+    }
+}
+
 struct KeyedBucket {
     tokens: f64,
     last: Instant,
@@ -523,6 +555,18 @@ impl KeyedLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn each_client_has_slots_of_its_own_until_it_uses_none() {
+        let slots = ClientSlots::new(1);
+        let held = slots.of("a".into()).try_acquire_owned().unwrap();
+        assert!(slots.of("a".into()).try_acquire_owned().is_err());
+        let other = slots.of("b".into()).try_acquire_owned().unwrap();
+        assert_eq!(slots.clients.lock().len(), 2);
+        drop((held, other));
+        assert!(slots.of("a".into()).try_acquire_owned().is_ok());
+        assert_eq!(slots.clients.lock().len(), 1, "an idle client is forgotten");
+    }
 
     fn spend_at<'a>(
         limiter: &'a RateLimiter,

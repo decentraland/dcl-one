@@ -7,6 +7,7 @@ import { useId, useState } from "react";
 
 import { Button, FieldError, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
@@ -35,6 +36,7 @@ export function IssueModal({
   const block = useWalletBlock("Issuing copies", { managed: true });
   const inApp = useSignsInApp();
   const relayOnly = useRelaysOnly();
+  const { account } = useShopWallet();
   const formId = useId();
   const [rows, setRows] = useState<IssueEntry[]>(() => (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
   const write = useWrite(false, { flow: "issue_copies", chainId });
@@ -97,7 +99,7 @@ export function IssueModal({
           e.preventDefault();
           if (!valid || write.busy) return;
           void write.run(inApp ? "Issuing the copies…" : "Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
-            const hash = await issueTokens({ provider, review, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId, relayOnly });
+            const hash = await issueTokens({ provider, review, account: account ?? undefined, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId, relayOnly });
             await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
             return hash;
           });
