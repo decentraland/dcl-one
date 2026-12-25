@@ -942,8 +942,8 @@ pub struct Net {
     pub pulse: LinkSpec,
     pub livekit: LinkSpec,
     /// Only the observer's hop stalls: everything sent to it while it stalls, in milliseconds of
-    /// the run, and everything on its way that would arrive then, leaves together at the stall's
-    /// end (see [`LinkSpec::stall`]).
+    /// the run, and everything on its way that would arrive then, leaves at the stall's end, one
+    /// behind the other (see [`LinkSpec::stall`]).
     pub observer_stall: Option<Stall>,
     /// Not the network's but the sender's: a client that renders only this many frames a second,
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
@@ -1128,7 +1128,7 @@ impl Net {
     /// of four on average (15 to 25 % over a few seconds).
     pub const N8: Net = Net::both("N8 congested Wi-Fi, 20% loss in bursts", CONGESTED_WIFI);
     /// N9, a mobile handover: N1's good link with the observer's hop out for 2 s every 10 s, from
-    /// 2 s in; what it holds leaves together at the end of each outage.
+    /// 2 s in; what it holds leaves at the end of each outage, one behind the other.
     pub const N9: Net = Net {
         observer_stall: Some(Stall::every(2000.0, 4000.0, 10_000.0)),
         ..Net::both(
