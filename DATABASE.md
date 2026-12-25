@@ -742,7 +742,7 @@ Normal intervals apply after draining.
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Each enabled domain registers its own named handler with the expiry dispatcher. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
 | `explore-event-recurrence` | Hourly, renew truncated local series ending within seven days. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
-| `opensea-cache-expiry` | On acquisition and hourly thereafter, documents resolved over 60 days ago | 50 batches of 1,000 |
+| `opensea-cache-expiry` | On acquisition and hourly thereafter, documents resolved over 60 days ago. `explore.opensea_nft` holds one document per token of this node's own LAND, Estates and issued items, and of any other token what `explore.opensea_network_kib` and `explore.opensea_kib` admit, each at most 256 KiB. | 50 batches of 1,000 |
 | `storage-handoff-pin-sweep` | Every ten minutes, expired blob handoff pins | 20 batches of 5,000 |
 | `translation-cache-prune` | Rows older than the configured translation TTL. Run every six hours, or resume after five minutes on reaching either budget. | 200 batches of 1,000 or 45 seconds |
 | `community-compliance-cache` | Hourly, expired model and input hash results | 1,000 rows |
@@ -984,6 +984,8 @@ Limits that spend here, by scope (the key in parentheses):
 | `explore.place_reports_wallet` (reporter) | 20 an hour | each place report, by either route, once its place is found |
 | `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
 | `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
+| `explore.opensea_network_kib` (client network, IPv6 by its /48) | 8 MiB a day, in KiB | each OpenSea document from CryptoKitties, a chain or the fallback, before it is stored, when the client's network is known; a refused one is served and not stored |
+| `explore.opensea_kib` (node) | 64 MiB a day, in KiB | the same document, after its network's spend, with the same outcome; a refusal refunds the network |
 | `builder.newsletter_email` (keccak-256 of the email) | 3 a day | each valid newsletter subscription, before it is forwarded |
 | `builder.newsletter_node` (node) | 1,000 an hour | the same subscription, after its email's spend |
 | `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
@@ -2002,7 +2004,7 @@ Invariants:
   is configuration.
 
 The table, its index and the sequence `ops.imposter_bake_claims` arrive
-through the additive object pass. Step `0146_imposter_bake_archives` gives a
+through the additive object pass. Step `0148_imposter_bake_archives` gives a
 table that predates them `version` and `key` with their check, and moves its
 primary key from the realm's tile to the archive
 (`services/catalyst/db/tests/imposter_bakes_upgrade.rs`); no reset. Both
@@ -6683,6 +6685,11 @@ recreated that physical room after a successful delete. The existing
 physical name. Expect growth with conversation count and monitor relation
 size. Deleting revision keys while delayed effects refer to them risks
 mistaking old work for the current revision.
+A kick deletes one member's row. Each wallet's join webhook in a community room
+reads its own row for that exact generation (one primary-key probe) and removes
+a participant without one.
+Credentials are answered only after the row commits, so a member who was not
+kicked, or who joined the chat again, has it.
 A generated intent stores its UUID in `room_id` and original community or call
 ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
 outside a transaction and successful completion removes only its own revision.
@@ -15365,7 +15372,9 @@ refresh and for each streaming notice (a Genesis place's base parcel, the
 place of a world key's scene or, for a world removal, of each active scene,
 with the grants a place removal ended at its `removed_at` on any scene of
 the world). Writes are rare:
-one row for `POST` or `DELETE /scene-admin`, and the place removal cleanup.
+one row for `POST` or `DELETE /scene-admin`, and the place removal cleanup. A
+`DELETE` also ends the presenter role the grant carried
+([presenter workload](#room-presenter-authority-and-projection-workload)).
 
 Invariants:
 
@@ -15431,13 +15440,14 @@ row for each `(place_id, banned_address)`, under a key stable across redeploys
 (`ResolvedRoom::ban_key`): `<world>:<base parcel>` for a world scene (above),
 the place of a Genesis scene, the canonical base parcel its admins use. A
 Genesis room name carries no deployment; `ResolvedRoom::resolve_ban_key` reads
-it for the relay and Cast checks, and refuses a room no deployment stands
-behind (an overwritten scene) instead of reading its entity id. The scene-state
-socket and its sweep read the key from the deployment they host.
+it for the relay, Cast and player join checks, and refuses a room no deployment
+stands behind (an overwritten scene) instead of reading its entity id. The
+scene-state socket and its sweep read the key from the deployment they host.
 
 Workload: one primary-key read for each scene join (`/get-scene-adapter`, a
-relay admission, a Cast watcher, a scene-state socket and its sweep) and
-moderation request; each Genesis relay admission and Cast watcher check adds
+relay admission, a Cast watcher, a player's join webhook in a Genesis scene
+room, a scene-state socket and its sweep) and moderation request; each Genesis
+relay admission, Cast watcher check and player's join webhook adds
 one resolver lookup of the deployment (`content.deployments` by entity id);
 one read of a
 place's rows for a room metadata refresh and a ban listing
@@ -15481,6 +15491,14 @@ Invariants:
   (`infra/containers/README.md`, "Scene admin upgrade").
 - A kick intent queued before the release names the entity id; the removal
   job reads its ban again on the scene's place (`legacy_ban_key`).
+- The join webhook of a wallet in a Genesis scene room reads the platform and
+  scene bans and the deny list as they are when it is processed, as
+  `/get-scene-adapter` does, and removes a banned wallet. A late, repeated or
+  superseded join reads the same current facts, so a lifted ban removes nobody.
+  A failed read keeps the effect pending. The check also runs when the room's
+  metadata could not be written, and only the effect that failed is retried. A room whose scene was replaced has no
+  scene ban key, so the platform's bans apply. World rooms are covered by the
+  access sweep (`revocation::sweep`).
 
 ## Scene screens
 
@@ -15604,8 +15622,9 @@ emits a best-effort hint after publication and readers recover on demand.
 ## Stream key notifications
 
 A Cast stream key (`social.scene_stream_access`) is stale when the scene of its
-room was deployed again or removed, or when its minter lost the place. The
-gatekeeper checks a key on each use and in its key job
+room was deployed again or removed, or when its minter lost the place. While
+that authority cannot be read, the lease document included, the key is kept and
+its use answers 503. The gatekeeper checks a key on each use and in its key job
 (`comms-streaming-key-recheck`: 20 keys each 600 s in place order, so every
 key in `ceil(keys / 20) * 10` minutes; its cursor moves with each key and
 lives in the process, and the expiry of keys is a job of its own). The shared
@@ -16346,6 +16365,19 @@ Invariants:
 - The release (back to `error`) is fenced on the buy's hash and on the dead
   look still being ten minutes old by the database clock, so a look that
   found the buy alive in between releases nothing.
+- A key belongs to the purchase it was first sent with (mode, registrar,
+  NAME, buyer and beneficiary): the claim re-arms a row only for the same
+  one, and another purchase under the key is a 409, which names the recorded
+  transaction if there is one. It advises a new key only when the row proves
+  that nothing was sent: `error`, `write_ahead`, and no transaction recorded
+  or released.
+- A buy is signed only after the registrar answered that the NAME is free
+  and no released hash read as confirmed. A released hash read as confirmed
+  is recorded again without another look.
+- A taken NAME is refused for good (422) only once every transaction of the
+  key, released or recorded, is read as reverted. While one has no receipt it
+  may be what registered the NAME, so the answer is a 504 that names it and
+  the row stays as it is.
 - The takeover of a `pending` claim with no recorded transaction compares
   `updated_at`, the claimant's own claim time, against the taking-over
   replica's clock; the claimant's record is fenced on that exact value, so
@@ -18308,13 +18340,39 @@ The workload is one indexed membership read for each recognized Cast command,
 an ordered presenter list for one room incarnation, a serialized edit to one
 identity or a bounded streamer set, and periodic complete projection/readback.
 `room_presenters` keeps original identity spelling, insertion order, enabled
-state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts and the
-participant SID observed for a webhook grant. Its primary key identifies the
+state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts, the
+participant SID observed for a webhook grant and `granted_by`, the other wallet that last gave the role by hand
+under that spelling (an earlier one is not kept; NULL for an automatic or a self-given role). Its primary key identifies the
 room, SID and identity; the partial expression index serves case-insensitive
 command membership for enabled facts. A manual demotion of a wallet ends its
 role in every spelling and leaves the tombstone under the lowercase one, which
 admissions use. SQL tombstones retain manual demotion against delayed effects. Only successful eligible promotions create grants;
 ordinary visitor/admin lookups create no disabled pending row.
+
+`DELETE /scene-admin` ends the presenter role of the removed admin in the scene's
+current room, in the transaction that ends the grant: it takes the room lock,
+disables the wallet's rows in any spelling and raises their edit revision, or
+writes a tombstone when there is none, so an admission that read the grant before
+cannot restore the role. The role stays when the wallet still manages the scene
+without the grant (a LAND owner, a lease holder), or when a `granted_by` of one
+of its spellings still manages it; both are read before the transaction, and an
+unreadable authority, the lease document included, refuses the removal. Under the
+lock, rows without a granter and rows whose granter was found not to manage the
+scene end; a role that a manager gives while the removal waits stays. This is
+one read of the wallet's rows and at most two writes for each removal, and for a
+wallet that presents one authority decision for itself and one for each distinct
+`granted_by` until one manages the scene. Step
+`0147_room_presenter_granter` adds `granted_by`, nullable and without a backfill:
+a role given by hand before it has no granter and ends with the grant. A manager
+can give it again. A binary from before the step neither writes nor clears the
+column: while its replicas drain, a role that one of them ends and gives again on
+admission keeps the granter it had.
+
+A manual edit reads its signer's grant (`social.scene_admins`, one primary-key
+read) before the authority decision and again under the room lock, and is refused
+when the grant ended in between, so a waiting edit cannot follow the removal. The
+second read takes no row lock: the removal holds that row while it waits for the
+room. LAND, lease and World authority are not read again.
 
 The per-room projection row holds the current observed SID, desired and applied
 revisions, retry time, verification time and a UUID claim with expiry. The due

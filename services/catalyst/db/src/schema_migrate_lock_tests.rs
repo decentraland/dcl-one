@@ -2305,10 +2305,11 @@ const MAIN_STEP_LOCKS: &str = r#"
 0145 credits.idempotency ACCESS EXCLUSIVE
 0145 credits.idempotency constraint idempotency_scope_check
 0145 credits.idempotency ACCESS EXCLUSIVE
-0146 ops.imposter_bakes ACCESS EXCLUSIVE
-0146 ops.imposter_bakes ACCESS EXCLUSIVE
-0146 ops.imposter_bakes constraint imposter_bakes_pkey
-0146 ops.imposter_bakes ACCESS EXCLUSIVE
-0146 ops.imposter_bakes constraint imposter_bakes_realm_check
-0146 ops.imposter_bakes ACCESS EXCLUSIVE
+0147 social.room_presenters ACCESS EXCLUSIVE
+0148 ops.imposter_bakes ACCESS EXCLUSIVE
+0148 ops.imposter_bakes ACCESS EXCLUSIVE
+0148 ops.imposter_bakes constraint imposter_bakes_pkey
+0148 ops.imposter_bakes ACCESS EXCLUSIVE
+0148 ops.imposter_bakes constraint imposter_bakes_realm_check
+0148 ops.imposter_bakes ACCESS EXCLUSIVE
 "#;

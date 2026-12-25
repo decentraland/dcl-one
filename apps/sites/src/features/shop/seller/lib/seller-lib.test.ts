@@ -14,6 +14,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import type { MyAsset } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { WalletAccountChangedError } from "../../market/lib/tx";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { issueTokens } from "./issue";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../../market/testing";
@@ -359,7 +360,10 @@ describe("listing import is restricted to eligible primary inventory", () => {
       }
     });
 
-    it("when a wallet that pays its own gas declines", async () => {
+    it.each([
+      ["when a wallet that pays its own gas declines", no],
+      ["when the page refused before that wallet got it", new WalletAccountChangedError()],
+    ])("%s", async (_what, refusal) => {
       const wallet = fakeWallet({ chainId: 1 });
       const market = latestOffChainMarketplace(CHAIN.ETHEREUM);
       restore = fakeChain({ contracts: { [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
@@ -367,10 +371,10 @@ describe("listing import is restricted to eligible primary inventory", () => {
       const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address, received: [{ ...old.received[0]!, contractAddress: manaToken(CHAIN.ETHEREUM).address }] } } }) }]);
       const { setShopClient } = await import("@shop/api/document-client");
       setShopClient(shop.client);
-      wallet.failNext("eth_sendTransaction", no);
+      wallet.failNext("eth_sendTransaction", refusal);
       const steps: string[] = [];
       try {
-        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(no);
+        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(refusal);
       } finally {
         setShopClient(null);
       }

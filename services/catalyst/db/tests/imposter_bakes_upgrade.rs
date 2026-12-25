@@ -2,7 +2,7 @@
 //! pass: a database without `ops.imposter_bakes` and its claims sequence
 //! ends as a fresh one does, with no step run. A queue of the earlier 32-bit
 //! keys gets its rows' archives (`version`, `key`) and their primary key from
-//! step 0146, the earlier rows kept as naming none.
+//! step 0148, the earlier rows kept as naming none.
 //! The configured DSN is used only to create and destroy this test's database.
 #![allow(clippy::unwrap_used, reason = "test support")]
 use catalyst_db::{MIGRATIONS_SQL, SCHEMA_SQL, schema_migrate};
@@ -194,7 +194,7 @@ async fn a_database_without_the_bake_queue_gets_it_from_the_object_pass() {
     db.close().await;
 }
 
-/// A queue of the earlier 32-bit keys takes step 0146: its rows stay, naming no
+/// A queue of the earlier 32-bit keys takes step 0148: its rows stay, naming no
 /// archive, two realms' rows of one tile included, and a row's realm may be an
 /// address of up to 255 characters.
 #[tokio::test]
@@ -213,7 +213,7 @@ async fn a_queue_of_the_earlier_keys_gains_the_archive_columns() {
          ALTER TABLE ops.imposter_bakes DROP CONSTRAINT imposter_bakes_realm_check;
          ALTER TABLE ops.imposter_bakes
              ADD CONSTRAINT imposter_bakes_realm_check CHECK (length(realm) BETWEEN 1 AND 63);
-         DELETE FROM meta.schema_steps WHERE step = '0146_imposter_bake_archives';
+         DELETE FROM meta.schema_steps WHERE step = '0148_imposter_bake_archives';
          INSERT INTO ops.imposter_bakes (realm, level, x, y)
              VALUES ('main', 0, 3, 4), ('other', 0, 3, 4);",
     )
@@ -223,7 +223,7 @@ async fn a_queue_of_the_earlier_keys_gains_the_archive_columns() {
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
         .await
         .unwrap();
-    assert_eq!(done.steps, ["0146_imposter_bake_archives"]);
+    assert_eq!(done.steps, ["0148_imposter_bake_archives"]);
     assert_eq!(
         count(
             pool,

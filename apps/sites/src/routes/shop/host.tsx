@@ -7,6 +7,7 @@ import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { ShopServicesProvider, useShopServices, type ShopServices } from "@/features/shop/checkout/services";
 import ShopChrome from "./frames/ShopChrome";
+import { accountWallet } from "@/features/shop/market/lib/accountWallet";
 import { ShopManaHeldProvider } from "@/features/shop/market/mana-held";
 import ShopCreditsChip from "./frames/ShopCreditsChip";
 import { ShopWalletProvider, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -40,6 +41,12 @@ const shopResale: ResaleAuthority = async (...args) => {
   return webShopResale(...args);
 };
 
+/** The browser wallet, for `account` alone (`accountWallet`). */
+function browserWalletOf(account: string) {
+  const wallet = browserProvider();
+  return wallet && accountWallet(wallet, account);
+}
+
 /** The wallet host for the Shop from sites' auth; the return destination is the page the buyer is on. */
 export function useSitesShopHost(): ShopWalletHost {
   const auth = useAuth();
@@ -59,8 +66,8 @@ export function useSitesShopHost(): ShopWalletHost {
       walletKind,
       // A managed login signs through its in-app signer: a thirdweb session or a Magic sign-in (as the in-world Shop's wallet).
       provider:
-        walletKind === "web3"
-          ? browserProvider
+        identity && walletKind === "web3"
+          ? () => browserWalletOf(identity.signer)
           : identity && managedSignerFor(identity.signer)
             ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend, shopEthereumOffer, shopResale)
             : null,

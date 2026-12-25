@@ -2769,7 +2769,7 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
         h.livekit.join(&scene.room, id, at);
     }
     for identity in [&untagged, &visitor] {
-        crate::gatekeeper::room_metadata::edit(&h.state, &scene.room, identity, true)
+        crate::gatekeeper::room_metadata::edit(&h.state, &scene.room, identity, true, None)
             .await
             .unwrap();
     }
@@ -3705,6 +3705,17 @@ async fn participant_joins(
     // Provider SIDs are unique across participants, not just this helper's sequence.
     let sid = format!("{sid}_{}", identity.rsplit(':').next().unwrap());
     h.livekit.join_session(room, identity, 100, &sid);
+    join_webhook(h, room, identity, attributes, &sid).await
+}
+
+/// Delivers the webhook of that join, again when it was delivered before.
+async fn join_webhook(
+    h: &Harness,
+    room: &str,
+    identity: &str,
+    attributes: Value,
+    sid: &str,
+) -> (StatusCode, bool) {
     let mut event_hash = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&(room, &sid, identity), &mut event_hash);
     let event_id = format!("EV_{:016x}", std::hash::Hasher::finish(&event_hash));
@@ -4694,6 +4705,398 @@ async fn removing_a_scene_admin_revokes_the_key_it_generated() {
     assert_eq!(recipients, expected);
 }
 
+/// Whether `key`'s wallet presents in `room`: what a presentation command asks,
+/// checked against the presenters the room's live metadata shows.
+async fn presents(h: &Harness, room: &str, key: &str) -> bool {
+    let wallet = address_of(key);
+    let sql =
+        crate::gatekeeper::room_metadata::is_presenter(&h.state.pool, room, "RM_cast", &wallet)
+            .await
+            .unwrap();
+    let shown = h.livekit.metadata(room)["presenters"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|one| *one == json!(wallet)));
+    assert_eq!(sql, shown, "{wallet}");
+    sql
+}
+
+/// `DELETE /scene-admin` ends the presenter role the admin got on joining or
+/// gave themselves, also for an admission still running. A role given by
+/// someone who still manages the scene stays, and a new grant works as before.
+#[tokio::test]
+async fn removing_a_scene_admin_ends_the_presenter_role_of_the_grant() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let policy = actor_policy(&pool, &[]);
+    let h = authority_harness(&pool, &room, policy).await;
+    let room = &scene.room;
+    seed_access(
+        &pool,
+        &scene.place_id,
+        Some(room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let [joined, itself, invited, orphaned, joining, gone, kept] =
+        std::array::from_fn(|_| random_key());
+    let all = [
+        &joined, &itself, &invited, &orphaned, &joining, &gone, &kept,
+    ];
+    for admin in all {
+        scene_admin(&h, KEY, "POST", &signed, admin).await;
+    }
+    let promote = async |by: &str, who: &str| {
+        let path = format!("/cast/presenters/{}", address_of(who));
+        let (status, body) = h.signed(by, "PUT", &path, &signed, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let join = async |who: &str| {
+        let wallet = Address::parse(&address_of(who)).unwrap();
+        crate::gatekeeper::streaming::cast::add_admin_presenter_on_join(
+            &h.state, room, &wallet, None,
+        )
+        .await
+        .unwrap()
+    };
+    for admin in [&joined, &invited, &kept] {
+        assert!(join(admin).await);
+    }
+    promote(&itself, &itself).await;
+    promote(&kept, &invited).await;
+    promote(&invited, &invited).await;
+    promote(&gone, &orphaned).await;
+    scene_admin(&h, KEY, "DELETE", &signed, &gone).await;
+    let capture = metadata::admission_revision(&h.state, room, &address_of(&joining))
+        .await
+        .unwrap()
+        .unwrap();
+    for (admin, stays) in [
+        (&joined, false),
+        (&itself, false),
+        (&orphaned, false),
+        (&invited, true),
+        (&joining, false),
+    ] {
+        scene_admin(&h, KEY, "DELETE", &signed, admin).await;
+        assert_eq!(
+            presents(&h, room, admin).await,
+            stays,
+            "{}",
+            address_of(admin)
+        );
+    }
+    metadata::finish_admission(&h.state, room, &address_of(&joining), &capture)
+        .await
+        .unwrap();
+    assert!(!presents(&h, room, &joining).await);
+    assert!(presents(&h, room, &kept).await);
+
+    assert!(!join(&joined).await);
+    scene_admin(&h, KEY, "POST", &signed, &joined).await;
+    assert!(join(&joined).await);
+    assert!(presents(&h, room, &joined).await);
+}
+
+/// A scene admin who also holds the parcel's lease still manages the scene
+/// without the grant, so they keep presenting.
+#[tokio::test]
+async fn a_removed_scene_admin_with_a_lease_keeps_presenting() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let holder = random_key();
+    let wallet = Address::parse(&address_of(&holder)).unwrap();
+    let (lease_url, lease_server) =
+        lease_document(&checksummed(wallet.as_str()), &scene.parcel).await;
+    let policy = actor_policy(&pool, &[]);
+    let h = harness_tuned(
+        pool.clone(),
+        Some(room),
+        StubPolicy::default(),
+        None,
+        |state| {
+            state.policy = Arc::new(policy);
+            state.settings.lease_authorizations_url = Some(lease_url);
+        },
+    )
+    .await;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(&scene.room), expires).await;
+    scene_admin(&h, KEY, "POST", &signed, &holder).await;
+    let add = crate::gatekeeper::streaming::cast::add_admin_presenter_on_join;
+    assert!(add(&h.state, &scene.room, &wallet, None).await.unwrap());
+    scene_admin(&h, KEY, "DELETE", &signed, &holder).await;
+    assert!(presents(&h, &scene.room, &holder).await);
+    lease_server.abort();
+}
+
+/// Two replicas of a scene on whose parcel `holder` has a lease: the first reads
+/// the lease document, the second cannot.
+async fn lease_replicas(
+    pool: &PgPool,
+    scene: &Scene,
+    room: &ResolvedRoom,
+    holder: &str,
+) -> ([Harness; 2], tokio::task::JoinHandle<()>) {
+    let (url, server) = lease_document(&address_of(holder), &scene.parcel).await;
+    let replica = async |url: String| {
+        let policy = actor_policy(pool, &[]);
+        let tune = |state: &mut CommsState| {
+            state.policy = Arc::new(policy);
+            state.settings.lease_authorizations_url = Some(url);
+        };
+        let (pool, room) = (pool.clone(), Some(room.clone()));
+        harness_tuned(pool, room, StubPolicy::default(), None, tune).await
+    };
+    let unread = "http://127.0.0.1:9/authorizations.json".to_owned();
+    ([replica(url).await, replica(unread).await], server)
+}
+
+/// The leases say whether the admin, or whoever gave the role by hand, still
+/// manages the scene. While they cannot be read the removal is refused and
+/// changes nothing. A holder without a grant promotes as before.
+#[tokio::test]
+async fn unread_leases_refuse_the_removal_of_an_admin_who_presents() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let (holder, invited) = (random_key(), random_key());
+    let ([h, unread], lease_server) = lease_replicas(&pool, &scene, &room, &holder).await;
+    let room = &scene.room;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(room), expires).await;
+    let promote = async |by: &str, who: &str| {
+        let path = format!("/cast/presenters/{}", address_of(who));
+        let (status, body) = h.signed(by, "PUT", &path, &signed, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let removal = async |h: &Harness, admin: &str| {
+        let body = json!({"admin": address_of(admin)});
+        h.signed(KEY, "DELETE", "/scene-admin", &signed, Some(body))
+            .await
+            .0
+    };
+    let mut answers = Vec::new();
+    for admin in [&holder, &invited] {
+        scene_admin(&h, KEY, "POST", &signed, admin).await;
+        promote(&holder, admin).await;
+        answers.push(removal(&unread, admin).await);
+        answers.push(removal(&h, admin).await);
+        assert!(presents(&h, room, admin).await, "{}", address_of(admin));
+    }
+    let (refused, removed) = (StatusCode::SERVICE_UNAVAILABLE, StatusCode::NO_CONTENT);
+    assert_eq!(answers, [refused, removed, refused, removed]);
+    lease_server.abort();
+}
+
+/// The key a removed admin generated is checked again, and stays while the
+/// leases that may keep it cannot be read.
+#[tokio::test]
+async fn unread_leases_keep_the_key_of_a_removed_admin() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let holder = random_key();
+    let ([h, unread], lease_server) = lease_replicas(&pool, &scene, &room, &holder).await;
+    scene_admin(&h, KEY, "POST", &signed, &holder).await;
+    let key = stream_link(&h, &holder, &signed).await;
+    scene_admin(&unread, KEY, "DELETE", &signed, &holder).await;
+    assert!(key_is_active(&pool, &key).await);
+    assert_eq!(streamer_token(&h, &key).await.0, StatusCode::OK);
+    lease_server.abort();
+}
+
+/// Two admins gave the role, each in another spelling of the wallet: it stays
+/// while either still manages the scene, whichever address sorts first.
+#[tokio::test]
+async fn a_role_two_admins_gave_stays_while_either_manages_the_scene() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(&scene.room), expires).await;
+    let mut stays = Vec::new();
+    for keeps in [Some(0), Some(1), None] {
+        let invited = random_key();
+        let mut givers = [random_key(), random_key()];
+        givers.sort_by_key(|key| address_of(key));
+        scene_admin(&h, KEY, "POST", &signed, &invited).await;
+        let wallet = address_of(&invited);
+        for (n, giver) in givers.iter().enumerate() {
+            scene_admin(&h, KEY, "POST", &signed, giver).await;
+            let spelling = if n == keeps.unwrap_or(0) {
+                wallet.clone()
+            } else {
+                format!("0x{}", wallet[2..].to_uppercase())
+            };
+            let path = format!("/cast/presenters/{spelling}");
+            let (status, body) = h.signed(giver, "PUT", &path, &signed, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        for (n, giver) in givers.iter().enumerate() {
+            if Some(n) != keeps {
+                scene_admin(&h, KEY, "DELETE", &signed, giver).await;
+            }
+        }
+        scene_admin(&h, KEY, "DELETE", &signed, &invited).await;
+        stays.push(presents(&h, &scene.room, &invited).await);
+    }
+    assert_eq!(stays, [true, true, false]);
+}
+
+/// Returns once a connection waits for a lock that `tx` holds.
+async fn somebody_waits_for(pool: &PgPool, tx: &mut sqlx::PgConnection) {
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(tx)
+        .await
+        .unwrap();
+    let waits =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))";
+    while !sqlx::query_scalar::<_, bool>(waits)
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// An admin's edit that waits for the room while their grant ends is refused as
+/// one that comes after: it neither gives nor takes a role.
+#[tokio::test]
+async fn an_edit_that_waits_while_its_signers_grant_ends_is_refused() {
+    use crate::gatekeeper::{room_metadata as metadata, webhook::durable};
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let place = room.deployment.as_ref().unwrap().place_key();
+    let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
+    let room = &scene.room;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(room), expires).await;
+    let [itself, by_hand, other, guest] = std::array::from_fn(|_| random_key());
+    let path = |who: &str| format!("/cast/presenters/{}", address_of(who));
+    let (status, body) = h.signed(KEY, "PUT", &path(&guest), &signed, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut answers = Vec::new();
+    for (admin, method, who) in [
+        (&itself, "PUT", &itself),
+        (&by_hand, "PUT", &other),
+        (&by_hand, "DELETE", &guest),
+    ] {
+        scene_admin(&h, KEY, "POST", &signed, admin).await;
+        // The room is held from here until the grant and its role have ended.
+        let mut tx = pool.begin().await.unwrap();
+        durable::lock_room(&mut tx, room).await.unwrap();
+        let path = path(who);
+        let edit = h.signed(admin, method, &path, &signed, None);
+        tokio::pin!(edit);
+        tokio::select! {
+            early = &mut edit => panic!("{method} did not wait for the room: {early:?}"),
+            () = somebody_waits_for(&pool, &mut tx) => {}
+        }
+        let wallet = Address::parse(&address_of(admin)).unwrap();
+        sqlx::query("UPDATE social.scene_admins SET active=false,removed_at=timezone('UTC',now()) WHERE place_id=$1 AND admin_address=$2")
+            .bind(&place)
+            .bind(&wallet)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let role = metadata::AdminRole {
+            room,
+            lapsed: Vec::new(),
+        };
+        metadata::end_admin_role_on(&mut tx, &role, &wallet)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let (status, _) = edit.await;
+        answers.push((method, status, presents(&h, room, who).await));
+    }
+    let refused = StatusCode::FORBIDDEN;
+    assert_eq!(
+        answers,
+        [
+            ("PUT", refused, false),
+            ("PUT", refused, false),
+            ("DELETE", refused, true)
+        ]
+    );
+}
+
+/// A role that a manager gives while the removal waits for the room stays, also
+/// when somebody who left the scene gave it before. One without a granter ends,
+/// and so does an admission that started before the removal.
+#[tokio::test]
+async fn a_role_given_while_the_removal_waits_for_the_room_stays() {
+    use crate::gatekeeper::{room_metadata as metadata, webhook::durable};
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, signed) = seeded_scene(&pool).await;
+    let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
+    let room = &scene.room;
+    let manager = Address::parse(&address_of(KEY)).unwrap();
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(room), expires).await;
+    let [gone, invited, regiven, itself, demoted] = std::array::from_fn(|_| random_key());
+    for admin in [&gone, &invited, &regiven, &itself, &demoted] {
+        scene_admin(&h, KEY, "POST", &signed, admin).await;
+    }
+    let path = format!("/cast/presenters/{}", address_of(&regiven));
+    let (status, body) = h.signed(&gone, "PUT", &path, &signed, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    scene_admin(&h, KEY, "DELETE", &signed, &gone).await;
+
+    let edit = "INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled,manual_revision,granted_by) VALUES($1,'RM_cast',$2,$3,1,$4) \
+                ON CONFLICT(room_name,room_sid,identity) DO UPDATE SET enabled=$3,manual_revision=room_presenters.manual_revision+1,granted_by=$4";
+    let mut stays = Vec::new();
+    for (admin, by) in [
+        (&invited, Some(&manager)),
+        (&regiven, Some(&manager)),
+        (&itself, None),
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        durable::lock_room(&mut tx, room).await.unwrap();
+        let body = json!({"admin": address_of(admin)});
+        let removal = h.signed(KEY, "DELETE", "/scene-admin", &signed, Some(body));
+        tokio::pin!(removal);
+        tokio::select! {
+            early = &mut removal => panic!("the removal did not wait for the room: {early:?}"),
+            () = somebody_waits_for(&pool, &mut tx) => {}
+        }
+        sqlx::query(edit)
+            .bind(room)
+            .bind(address_of(admin))
+            .bind(true)
+            .bind(by)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let (status, body) = removal.await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        stays.push(presents(&h, room, admin).await);
+    }
+    assert_eq!(stays, [true, true, false]);
+
+    // A role that ended may still name its granter.
+    let ended = address_of(&demoted);
+    sqlx::query(edit)
+        .bind(room)
+        .bind(&ended)
+        .bind(false)
+        .bind(&manager)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let capture = metadata::admission_revision(&h.state, room, &ended)
+        .await
+        .unwrap()
+        .unwrap();
+    scene_admin(&h, KEY, "DELETE", &signed, &demoted).await;
+    metadata::finish_admission(&h.state, room, &ended, &capture)
+        .await
+        .unwrap();
+    assert!(!presents(&h, room, &demoted).await);
+}
+
 /// LiveKit answers a delete only when the ingress worker stopped the push,
 /// which can take five seconds. The request that revokes does not wait for
 /// it: the cleanup runs in a task of its own. The publishers leave and the
@@ -5255,6 +5658,249 @@ async fn a_watcher_banned_since_its_token_is_refused_on_join() {
     }
 }
 
+// ── the join guard of a player ──
+
+/// The join of a Genesis scene room reads the current bans: a wallet banned from
+/// the scene or from the platform leaves, also on a repeated join. Anyone else
+/// stays, and so does a wallet whose ban ended before its join is processed.
+#[tokio::test]
+async fn a_player_banned_since_their_token_is_refused_on_join() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let key = room.ban_key().unwrap();
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
+    let players: Vec<Address> = (0..3)
+        .map(|_| Address::parse(&address_of(&random_key())).unwrap())
+        .collect();
+    let moderation = &h.state.moderation;
+    moderation
+        .create_ban(CreateBan {
+            banned_address: players[1].clone(),
+            banned_by: wallet().as_str().into(),
+            reason: "house rules".into(),
+            custom_message: None,
+            banned_device_id: None,
+            duration_ms: None,
+        })
+        .await
+        .unwrap();
+    moderation
+        .scene_ban(key.as_str(), &players[2], &wallet(), &[], "Scene", None)
+        .await
+        .unwrap();
+    for (player, stays) in players.iter().zip([true, false, false]) {
+        for sid in ["PA_a", "PA_b"] {
+            assert_eq!(
+                participant_joins(&h, &scene.room, player.as_str(), json!({}), sid).await,
+                (StatusCode::OK, stays),
+                "{player} {sid}"
+            );
+        }
+    }
+
+    moderation.lift_ban(&players[1], "moderator").await.unwrap();
+    moderation
+        .scene_unban(key.as_str(), &players[2], "Scene", None)
+        .await
+        .unwrap();
+    for player in &players {
+        assert_eq!(
+            participant_joins(&h, &scene.room, player.as_str(), json!({}), "PA_c").await,
+            (StatusCode::OK, true),
+            "{player}"
+        );
+    }
+}
+
+/// A scene this node no longer holds has no place to read scene bans under, so
+/// only the platform's bans apply there. Bans that cannot be read refuse
+/// nobody: the webhook fails and is processed again.
+#[tokio::test]
+async fn a_players_join_is_not_refused_without_a_ban_to_read() {
+    let Some(pool) = scratch().await else { return };
+    let player = Address::parse(&address_of(&random_key())).unwrap();
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let h = harness(
+        pool.clone(),
+        Some(room.clone()),
+        PermissionDecision::Allowed,
+        None,
+    )
+    .await;
+    let moderation = &h.state.moderation;
+    let old = genesis_scene();
+    moderation
+        .scene_ban(&old.id, &player, &wallet(), &[], "Scene", None)
+        .await
+        .unwrap();
+    let replaced = |sid| participant_joins(&h, &old.room, player.as_str(), json!({}), sid);
+    assert_eq!(replaced("PA_a").await, (StatusCode::OK, true));
+    moderation
+        .create_ban(CreateBan {
+            banned_address: player.clone(),
+            banned_by: wallet().as_str().into(),
+            reason: "house rules".into(),
+            custom_message: None,
+            banned_device_id: None,
+            duration_ms: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(replaced("PA_b").await, (StatusCode::OK, false));
+
+    let unread = crate::AuthorityNotEstablished::store_unavailable(
+        "social.user_bans",
+        &sqlx::Error::PoolTimedOut,
+    );
+    let bans = Some(StubBanStatus(Err(unread)));
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, bans).await;
+    let (status, stays) =
+        participant_joins(&h, &scene.room, player.as_str(), json!({}), "PA_a").await;
+    assert_eq!((status, stays), (StatusCode::SERVICE_UNAVAILABLE, true));
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.livekit_webhook_effects f JOIN social.livekit_webhook_events e USING(event_id) \
+         WHERE f.effect='cast_join' AND NOT f.completed AND e.payload->>'room'=$1",
+    )
+    .bind(&scene.room)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, 1);
+}
+
+/// A join is checked also when the room's metadata cannot be written, and each
+/// of the two that failed is retried: nobody is removed twice, and a streamer
+/// becomes a presenter only after the metadata.
+#[tokio::test]
+async fn a_join_is_checked_while_the_rooms_metadata_cannot_be_written() {
+    let Some(pool) = scratch().await else { return };
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let key = room.ban_key().unwrap();
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
+    let room = &scene.room;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(room), expires).await;
+    let [banned, retried, guest] = std::array::from_fn(|_| address_of(&random_key()));
+    for player in [&banned, &retried] {
+        let player = Address::parse(player).unwrap();
+        h.state
+            .moderation
+            .scene_ban(key.as_str(), &player, &wallet(), &[], "Scene", None)
+            .await
+            .unwrap();
+    }
+    let streamer = format!("stream:{}:{}", scene.place_id, Uuid::new_v4());
+    let streams = async || {
+        let presenters = crate::gatekeeper::room_metadata::list(&pool, room, "RM_cast").await;
+        presenters.unwrap().contains(&streamer)
+    };
+    let (failed, done) = (StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK);
+
+    h.livekit.fail_metadata.store(true, Ordering::SeqCst);
+    for (identity, stays) in [(&banned, false), (&guest, true), (&streamer, true)] {
+        let joined = participant_joins(&h, room, identity, json!({}), "PA_a").await;
+        assert_eq!(joined, (failed, stays), "{identity}");
+    }
+    h.livekit.fail_participants.store(true, Ordering::SeqCst);
+    let joined = participant_joins(&h, room, &retried, json!({}), "PA_a").await;
+    assert_eq!(joined, (failed, true));
+    assert!(!streams().await);
+
+    h.livekit.fail_metadata.store(false, Ordering::SeqCst);
+    h.livekit.fail_participants.store(false, Ordering::SeqCst);
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE NOT completed AND session->>'room'=$1")
+        .bind(room)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (identity, stays) in [
+        (&banned, false),
+        (&retried, false),
+        (&guest, true),
+        (&streamer, true),
+    ] {
+        let sid = format!("PA_a_{}", identity.rsplit(':').next().unwrap());
+        let again = join_webhook(&h, room, identity, json!({}), &sid).await;
+        assert_eq!(again, (done, stays), "{identity}");
+    }
+    assert!(streams().await);
+    assert_eq!(*h.livekit.removed.lock(), [banned, retried]);
+}
+
+/// The join guard removes whoever has no seat in that exact room, as after a
+/// kick; a seated member stays, and so does a kicked one who joined the chat
+/// again.
+#[tokio::test]
+async fn a_community_voice_member_without_a_seat_is_refused_on_join() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let (moderator, member) = (random_key(), random_key());
+    let [moderator, member] =
+        [&moderator, &member].map(|key| Address::parse(&address_of(key)).unwrap());
+    for generations in [false, true] {
+        if generations {
+            sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let community = crate::CommunityId::from_uuid(Uuid::new_v4());
+        sqlx::query(
+            "INSERT INTO social.communities(id,name,owner_address) VALUES($1,'voice seats',$2)",
+        )
+        .bind(community)
+        .bind(&moderator)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let voice = &h.state.voice_db;
+        for (wallet, is_moderator) in [(&moderator, true), (&member, false)] {
+            voice
+                .join_user_to_community_room(community, wallet, is_moderator)
+                .await
+                .unwrap();
+        }
+        let room = voice.community_room(community).await.unwrap();
+        assert_eq!(room.contains(':'), generations);
+        for (wallet, sid) in [(&moderator, "PA_a"), (&member, "PA_a"), (&member, "PA_b")] {
+            assert_eq!(
+                participant_joins(&h, &room, wallet.as_str(), json!({}), sid).await,
+                (StatusCode::OK, true),
+                "{room} {sid}"
+            );
+        }
+
+        let target = axum::extract::Path((community.to_string(), member.as_str().to_owned()));
+        let _ = crate::gatekeeper::voice::community_kick_player(
+            axum::extract::State(h.state.clone()),
+            target,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            participant_joins(&h, &room, member.as_str(), json!({}), "PA_c").await,
+            (StatusCode::OK, false),
+            "{room}"
+        );
+        assert_eq!(
+            h.livekit.connected(&room),
+            vec![moderator.as_str().to_owned()]
+        );
+
+        voice
+            .join_user_to_community_room(community, &member, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            participant_joins(&h, &room, member.as_str(), json!({}), "PA_d").await,
+            (StatusCode::OK, true),
+            "{room}"
+        );
+    }
+}
+
 /// A platform-banned wallet holds no Cast authority: the presenter routes
 /// refuse a banned scene admin as the stream link does, before the admin
 /// decision, and change nothing.
@@ -5541,14 +6187,14 @@ async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
     *h.livekit.create_gate.lock() = Some(gate.clone());
     let (state, target) = (b.clone(), room.clone());
     let pending =
-        tokio::spawn(async move { metadata::edit(&state, &target, "second", true).await });
+        tokio::spawn(async move { metadata::edit(&state, &target, "second", true, None).await });
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         h.livekit.create_started.notified(),
     )
     .await
     .unwrap();
-    metadata::edit(&h.state, &room, "first", true)
+    metadata::edit(&h.state, &room, "first", true, None)
         .await
         .unwrap();
     gate.notify_one();
@@ -5558,7 +6204,9 @@ async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
     assert_eq!(facts, vec!["first", "seed"]);
     // The caller explicitly retries after the conflict against the new
     // revision. No stale observation may grant "second" on its own.
-    metadata::edit(&b, &room, "second", true).await.unwrap();
+    metadata::edit(&b, &room, "second", true, None)
+        .await
+        .unwrap();
     let mut facts = metadata::list(&second, &room, "RM_cast").await.unwrap();
     facts.sort();
     assert_eq!(facts, vec!["first", "second", "seed"]);
@@ -5642,7 +6290,7 @@ async fn failed_projection_retains_facts_and_captured_admin_lookup_cannot_undo_d
     h.livekit.set_metadata(&room, json!({"presenters":[]}));
     h.livekit.fail_metadata.store(true, Ordering::SeqCst);
     assert!(
-        metadata::edit(&h.state, &room, "presenter", true)
+        metadata::edit(&h.state, &room, "presenter", true, None)
             .await
             .is_err()
     );
@@ -5665,7 +6313,7 @@ async fn failed_projection_retains_facts_and_captured_admin_lookup_cannot_undo_d
         .await
         .unwrap()
         .unwrap();
-    metadata::edit(&h.state, &room, "presenter", false)
+    metadata::edit(&h.state, &room, "presenter", false, None)
         .await
         .unwrap();
     metadata::finish_admission(&h.state, &room, "presenter", &capture)
@@ -5736,7 +6384,7 @@ async fn manual_demotion_fences_admitted_and_physically_observed_pending_joins()
             .participant_states
             .lock()
             .insert("PA_B".into(), joining_state);
-        metadata::edit(&h.state, &room, &identity, false)
+        metadata::edit(&h.state, &room, &identity, false, None)
             .await
             .unwrap();
         let add = |mut ids: Vec<String>| {
@@ -6032,7 +6680,7 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
     *h.livekit.metadata_gate.lock() = Some(gate.clone());
     let state = h.state.clone();
     let room = scene.room.clone();
-    let old = tokio::spawn(async move { metadata::edit(&state, &room, "first", true).await });
+    let old = tokio::spawn(async move { metadata::edit(&state, &room, "first", true, None).await });
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
         h.livekit.metadata_started.notified(),
@@ -6078,7 +6726,7 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
     sqlx::query("UPDATE social.room_metadata_projection SET claim_until=now()-interval '1 second' WHERE room_name=$1")
         .bind(&scene.room).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
-    metadata::edit(&b, &scene.room, "second", true)
+    metadata::edit(&b, &scene.room, "second", true, None)
         .await
         .unwrap();
     let desired = h.livekit.metadata(&scene.room);
@@ -6138,10 +6786,10 @@ async fn presenter_order_and_automatic_pruning_do_not_accumulate_token_tombstone
     let room = format!("scene:preview:{}", tag());
     h.livekit
         .set_metadata(&room, json!({"presenters":["first","second"]}));
-    metadata::edit(&h.state, &room, "first", false)
+    metadata::edit(&h.state, &room, "first", false, None)
         .await
         .unwrap();
-    metadata::edit(&h.state, &room, "first", true)
+    metadata::edit(&h.state, &room, "first", true, None)
         .await
         .unwrap();
     assert_eq!(
@@ -6338,7 +6986,7 @@ async fn presenter_successor_rechecks_projection_and_session_after_active_observ
             h.livekit.join_session(&room, &identity, 101, "PA_B");
             presenter_join_receipt(&h.state, &room, &identity, "PA_B", Some("RM_B"), 101).await;
         } else {
-            metadata::edit(&h.state, &room, "later-edit", true)
+            metadata::edit(&h.state, &room, "later-edit", true, None)
                 .await
                 .unwrap();
         }
@@ -6386,7 +7034,7 @@ async fn unknown_live_read_capability_keeps_demotion_and_successor_pending() {
         .await
         .unwrap();
     assert_eq!(
-        metadata::edit(&h.state, &room, "retained", false)
+        metadata::edit(&h.state, &room, "retained", false, None)
             .await
             .unwrap_err()
             .code,
@@ -6440,8 +7088,10 @@ async fn credential_revocation_prunes_sql_with_missing_inventory_and_repairs_a_l
         .await
         .unwrap();
     seed_presenter_credential(&pool, &room, replacement).await;
-    metadata::edit(&h.state, &room, &kept, true).await.unwrap();
-    metadata::edit(&h.state, &room, &moderator, true)
+    metadata::edit(&h.state, &room, &kept, true, None)
+        .await
+        .unwrap();
+    metadata::edit(&h.state, &room, &moderator, true, None)
         .await
         .unwrap();
     h.livekit.join(&room, &old, 100);
@@ -6625,7 +7275,9 @@ async fn a_new_credential_grant_survives_an_older_cleanup_observation() {
         .await
         .unwrap();
     seed_presenter_credential(&pool, &room, new_id).await;
-    metadata::edit(&h.state, &room, &new, true).await.unwrap();
+    metadata::edit(&h.state, &room, &new, true, None)
+        .await
+        .unwrap();
     h.livekit.join(&room, &new, 101);
     gate.notify_one();
     cleanup.await.unwrap().unwrap();
@@ -6780,8 +7432,10 @@ async fn a_paused_publisher_join_cannot_restore_authority_after_cleanup_complete
     let target = room.clone();
     let publisher = identity.clone();
     let joined = tokio::spawn(async move {
-        streaming::cast::on_publisher_joined(&state, &target, &publisher, None, &proof, attempt)
-            .await
+        streaming::cast::on_publisher_joined(
+            &state, &target, &publisher, None, &proof, attempt, true,
+        )
+        .await
     });
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -6834,7 +7488,7 @@ async fn a_paused_publisher_join_cannot_restore_authority_after_cleanup_complete
         .bind(&event_id).bind(attempt).fetch_one(&pool).await.unwrap();
     assert!(terminal);
     assert_eq!(
-        metadata::edit(&h.state, &room, &identity, true)
+        metadata::edit(&h.state, &room, &identity, true, None)
             .await
             .unwrap_err()
             .code,
@@ -6891,7 +7545,7 @@ async fn initial_presenter_adoption_rejects_revoked_expired_and_wrong_room_crede
     );
     for denied in identities.iter().take(3) {
         assert_eq!(
-            metadata::edit(&h.state, &room, denied, true)
+            metadata::edit(&h.state, &room, denied, true, None)
                 .await
                 .unwrap_err()
                 .code,
@@ -6996,7 +7650,7 @@ async fn explicit_live_create_replaces_empty_room_without_participant_reader_or_
     let (status, old) = streamer_token(&h, &key).await;
     assert_eq!(status, StatusCode::OK, "{old}");
     let wallet = wallet().to_string();
-    metadata::edit(&h.state, &scene.room, &wallet, true)
+    metadata::edit(&h.state, &scene.room, &wallet, true, None)
         .await
         .unwrap();
     metadata::create_or_get(&h.state, &scene.room)
@@ -7176,7 +7830,7 @@ async fn credential_revoked_during_live_create_cannot_grant_presenter() {
     *h.livekit.create_gate.lock() = Some(gate.clone());
     let (state, target, publisher) = (h.state.clone(), room.clone(), identity.clone());
     let pending =
-        tokio::spawn(async move { metadata::edit(&state, &target, &publisher, true).await });
+        tokio::spawn(async move { metadata::edit(&state, &target, &publisher, true, None).await });
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         h.livekit.create_started.notified(),

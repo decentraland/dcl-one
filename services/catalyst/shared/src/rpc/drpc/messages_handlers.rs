@@ -16,7 +16,7 @@ use super::{
 use prost::Message;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{
-    Mutex,
+    Mutex, OwnedSemaphorePermit, Semaphore,
     mpsc::{self, UnboundedSender},
     oneshot::{Receiver as OneShotReceiver, Sender as OneShotSender, channel as oneshot_channel},
 };
@@ -33,10 +33,53 @@ struct InputFrame {
     payload: Option<Vec<u8>>,
 }
 
-#[derive(Default)]
+/// Unary calls one account runs at once over all its connections, those it has closed
+/// included. A stream is not a call: it stays open for the life of the connection.
+pub(super) const MAX_CALLS: usize = 32;
+/// Streams of every kind one connection holds open at once; a client uses six.
+const MAX_STREAMS: usize = 32;
+
 pub struct ServerMessagesHandler {
     pub streams_handler: Arc<StreamsHandler>,
     listeners: parking_lot::Mutex<HashMap<u32, mpsc::Sender<InputFrame>>>,
+    calls: Arc<Semaphore>,
+    streams: Arc<Semaphore>,
+    /// The signal that ends each open stream, by the port and number of its request.
+    stream_ends: parking_lot::Mutex<HashMap<(u32, u32), CancellationToken>>,
+}
+
+/// A stream's place among its connection's [`MAX_STREAMS`], held until its task is done.
+struct OpenStream {
+    messages: Arc<ServerMessagesHandler>,
+    key: (u32, u32),
+    ended: CancellationToken,
+    _place: OwnedSemaphorePermit,
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.ended.cancel();
+        let mut ends = self.messages.stream_ends.lock();
+        // A late cleanup must leave a replacement with the same key alone.
+        if ends
+            .get(&self.key)
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            ends.remove(&self.key);
+        }
+    }
+}
+
+impl Default for ServerMessagesHandler {
+    fn default() -> Self {
+        Self {
+            streams_handler: Arc::default(),
+            listeners: parking_lot::Mutex::default(),
+            calls: Arc::new(Semaphore::new(MAX_CALLS)),
+            streams: Arc::new(Semaphore::new(MAX_STREAMS)),
+            stream_ends: parking_lot::Mutex::default(),
+        }
+    }
 }
 
 impl ServerMessagesHandler {
@@ -44,20 +87,71 @@ impl ServerMessagesHandler {
         Self::default()
     }
 
+    /// A handler whose calls take their places from `calls`.
+    pub(super) fn with_calls(calls: Arc<Semaphore>) -> Self {
+        Self {
+            calls,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn disconnect(&self) {
         self.streams_handler.disconnected.cancel();
         self.listeners.lock().clear();
     }
 
-    /// Runs the handler in a spawned task, so requests are processed concurrently.
+    /// Refuses a stream past [`MAX_STREAMS`].
+    fn open_stream(
+        self: &Arc<Self>,
+        port_id: u32,
+        message_number: u32,
+    ) -> ServerResult<OpenStream> {
+        let Ok(place) = self.streams.clone().try_acquire_owned() else {
+            return Err(ServerResultError::External(ServerError::ConnectionLimit(
+                "streams",
+            )));
+        };
+        let key = (port_id, message_number);
+        let ended = self.streams_handler.disconnected.child_token();
+        if let Some(replaced) = self.stream_ends.lock().insert(key, ended.clone()) {
+            replaced.cancel();
+        }
+        Ok(OpenStream {
+            messages: self.clone(),
+            key,
+            ended,
+            _place: place,
+        })
+    }
+
+    /// Ends the streams of a destroyed port.
+    pub(super) fn end_port_streams(&self, port_id: u32) {
+        for ((port, _), ended) in &*self.stream_ends.lock() {
+            if *port == port_id {
+                ended.cancel();
+            }
+        }
+    }
+
+    /// Runs the handler in a spawned task, so requests are processed concurrently, and to its
+    /// end even when the connection closes. A call past [`MAX_CALLS`] is refused: one waiting
+    /// here would hold up the stream acknowledgements behind it.
     pub fn process_unary_request<T: Transport + ?Sized + 'static>(
         &self,
         transport: Arc<T>,
         message_number: u32,
         procedure_handler: UnaryResponse,
-    ) {
+    ) -> ServerResult<()> {
+        let call = self
+            .calls
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ServerResultError::External(ServerError::ConnectionLimit("calls")))?;
         tokio::spawn(async move {
-            match procedure_handler.await {
+            let result = procedure_handler.await;
+            // Before the answer, so the client that reads it can call again.
+            drop(call);
+            match result {
                 Ok(procedure_response) => {
                     let response = Response {
                         message_identifier: build_message_identifier(
@@ -86,6 +180,7 @@ impl ServerMessagesHandler {
                 }
             };
         });
+        Ok(())
     }
 
     /// Runs the handler in a spawned task, so requests are processed concurrently.
@@ -95,19 +190,30 @@ impl ServerMessagesHandler {
         message_number: u32,
         port_id: u32,
         procedure_handler: ServerStreamsResponse,
-    ) {
+    ) -> ServerResult<()> {
+        let stream = self.open_stream(port_id, message_number)?;
         tokio::spawn(async move {
-            self.serve_stream(transport, message_number, port_id, procedure_handler)
-                .await;
+            self.serve_stream(
+                transport,
+                message_number,
+                port_id,
+                procedure_handler,
+                &stream.ended,
+            )
+            .await;
         });
+        Ok(())
     }
 
+    /// `ended` stops the stream where it waits. A frame being sent is sent whole: a guarded
+    /// send that is dropped closes the connection.
     async fn serve_stream<T: Transport + ?Sized + 'static>(
         &self,
         transport: Arc<T>,
         message_number: u32,
         port_id: u32,
         procedure_handler: ServerStreamsResponse,
+        ended: &CancellationToken,
     ) {
         let closed = async {
             tokio::select! {
@@ -144,6 +250,7 @@ impl ServerMessagesHandler {
         let ack = tokio::select! {
             biased;
             _ = &mut closed => return,
+            _ = ended.cancelled() => return,
             ack = listener => ack.map(drop),
         };
         reservation.key = None;
@@ -154,6 +261,7 @@ impl ServerMessagesHandler {
         let setup = tokio::select! {
             biased;
             _ = &mut closed => return,
+            _ = ended.cancelled() => return,
             result = procedure_handler => result,
         };
         let generator = match setup {
@@ -166,7 +274,7 @@ impl ServerMessagesHandler {
         let result = tokio::select! {
             biased;
             _ = &mut closed => return,
-            result = self.streams_handler.send_streams_through_transport(transport.clone(), generator, port_id, message_number) => result,
+            result = self.streams_handler.send_stream_until(transport.clone(), generator, port_id, message_number, ended) => result,
         };
         if let Err(error) = result
             && !matches!(error, CommonError::TransportWasClosed)
@@ -188,14 +296,19 @@ impl ServerMessagesHandler {
         port_id: u32,
         client_stream_id: u32,
         procedure: impl FnOnce(Generator<Vec<u8>>) -> ClientStreamsResponse + Send + 'static,
-    ) {
+    ) -> ServerResult<()> {
         self.clone().with_client_input(
             transport.clone(),
             message_number,
             port_id,
             client_stream_id,
-            move |input| async move {
-                match procedure(input).await {
+            move |input, ended| async move {
+                let result = select! {
+                    biased;
+                    _ = ended.cancelled() => return,
+                    result = procedure(input) => result,
+                };
+                match result {
                     Ok(response) => {
                         self.send_response(transport, message_number, response)
                             .await
@@ -203,7 +316,7 @@ impl ServerMessagesHandler {
                     Err(error) => send_remote_error(transport, message_number, error).await,
                 }
             },
-        );
+        )
     }
 
     pub(super) fn process_bidir_streams_request<T: Transport + ?Sized + 'static>(
@@ -213,17 +326,17 @@ impl ServerMessagesHandler {
         port_id: u32,
         client_stream_id: u32,
         procedure: impl FnOnce(Generator<Vec<u8>>) -> BiStreamsResponse + Send + 'static,
-    ) {
+    ) -> ServerResult<()> {
         self.clone().with_client_input(
             transport.clone(),
             message_number,
             port_id,
             client_stream_id,
-            move |input| async move {
-                self.serve_stream(transport, message_number, port_id, procedure(input))
+            move |input, ended| async move {
+                self.serve_stream(transport, message_number, port_id, procedure(input), &ended)
                     .await;
             },
-        );
+        )
     }
 
     // Publish the listener before acknowledging the open. The client may send its
@@ -234,8 +347,9 @@ impl ServerMessagesHandler {
         message_number: u32,
         port_id: u32,
         id: u32,
-        handle: impl FnOnce(Generator<Vec<u8>>) -> F + Send + 'static,
-    ) {
+        handle: impl FnOnce(Generator<Vec<u8>>, CancellationToken) -> F + Send + 'static,
+    ) -> ServerResult<()> {
+        let stream = self.open_stream(port_id, message_number)?;
         // One outstanding data frame and a reserved slot for an ordered rejection.
         let (sender, mut frames) = mpsc::channel(2);
         self.listeners.lock().insert(id, sender);
@@ -245,7 +359,7 @@ impl ServerMessagesHandler {
                     .send(stream_ack(port_id, id, 0, false).encode_to_vec())
                     .await?;
                 let (input, source) = Generator::client_input();
-                let procedure = handle(input);
+                let procedure = handle(input, stream.ended.clone());
                 tokio::pin!(procedure);
                 let mut pending = None;
                 let finished = loop {
@@ -314,6 +428,7 @@ impl ServerMessagesHandler {
             drop(frames);
             self.forget_closed_input(id);
         });
+        Ok(())
     }
 
     fn forget_closed_input(&self, id: u32) {
@@ -343,7 +458,13 @@ impl ServerMessagesHandler {
             let mut listeners = self.listeners.lock();
             if message.closed {
                 // EOF follows every queued frame, even when the inbox is full.
-                listeners.remove(&message_number);
+                if listeners.remove(&message_number).is_none() {
+                    // Not an input: the client is done with a stream it was reading.
+                    let ends = self.stream_ends.lock();
+                    if let Some(ended) = ends.get(&(message.port_id, message_number)) {
+                        ended.cancel();
+                    }
+                }
                 return;
             }
             if let Some(listener) = listeners.get(&message_number) {
@@ -655,6 +776,13 @@ pub struct StreamsHandler {
     ack_listeners: parking_lot::Mutex<HashMap<AckKey, OneShotSender<Vec<u8>>>>,
 }
 
+async fn closed_or_ended<T: Transport + ?Sized>(transport: &T, ended: &CancellationToken) {
+    tokio::select! {
+        _ = ended.cancelled() => {}
+        _ = transport.wait_closed() => {}
+    }
+}
+
 // Synchronous short map lock makes cleanup cancellation-safe on every exit branch.
 struct AckReservation<'a> {
     handler: &'a StreamsHandler,
@@ -753,18 +881,38 @@ impl StreamsHandler {
     pub async fn send_streams_through_transport<T: Transport + ?Sized + 'static>(
         &self,
         transport: Arc<T>,
-        mut stream_generator: Generator<Vec<u8>>,
+        stream_generator: Generator<Vec<u8>>,
         port_id: u32,
         message_number: u32,
     ) -> Result<(), CommonError> {
+        self.send_stream_until(
+            transport,
+            stream_generator,
+            port_id,
+            message_number,
+            &self.disconnected,
+        )
+        .await
+    }
+
+    /// [`Self::send_streams_through_transport`] that also stops, without a closing frame, when
+    /// `ended` finds it waiting for an item or an acknowledgement.
+    async fn send_stream_until<T: Transport + ?Sized + 'static>(
+        &self,
+        transport: Arc<T>,
+        mut stream_generator: Generator<Vec<u8>>,
+        port_id: u32,
+        message_number: u32,
+        ended: &CancellationToken,
+    ) -> Result<(), CommonError> {
         if stream_generator.delivery_deadline().is_some() {
             return self
-                .send_bounded_stream(transport, stream_generator, port_id, message_number)
+                .send_bounded_stream(transport, stream_generator, port_id, message_number, ended)
                 .await;
         }
         let mut sequence_number = 0;
         let mut was_closed_by_peer = false;
-        let mut closed = transport.wait_closed();
+        let mut closed = std::pin::pin!(closed_or_ended(&*transport, ended));
         // Disconnect and producer shutdown can happen together. Only a live peer
         // needs a terminal frame when the producer finishes.
         while let Some(item) = tokio::select! {
@@ -859,6 +1007,7 @@ impl StreamsHandler {
         mut generator: Generator<Vec<u8>>,
         port_id: u32,
         message_number: u32,
+        ended: &CancellationToken,
     ) -> Result<(), CommonError> {
         use super::stream_protocol::DeliveryCompletion;
         use super::transport::GuardedSend;
@@ -876,7 +1025,7 @@ impl StreamsHandler {
             disconnected: self.disconnected.clone(),
         };
         let mut sequence = 0;
-        let mut closed = transport.wait_closed();
+        let mut closed = std::pin::pin!(closed_or_ended(&*transport, ended));
         while let Some(item) = tokio::select! {
             biased;
             _ = &mut closed => {
@@ -1189,6 +1338,9 @@ mod tests {
             _: crate::rpc::drpc::transport::GuardedDelivery,
         ) -> Result<crate::rpc::drpc::transport::GuardedSend, TransportError> {
             self.writes.send(bytes).unwrap();
+            if let Some(hold) = &self.hold_ack {
+                hold.notified().await;
+            }
             Ok(crate::rpc::drpc::transport::GuardedSend::Sent)
         }
 
@@ -1236,18 +1388,21 @@ mod tests {
             let handler = Arc::new(ServerMessagesHandler::new());
             let (writes, mut frames) = tokio::sync::mpsc::unbounded_channel();
             let (generator, _) = Generator::create();
-            handler.clone().process_server_streams_request(
-                Arc::new(RecordingTransport {
-                    writes,
-                    disconnected,
-                    closed: CancellationToken::new(),
-                    hold_ack: None,
-                    fail_open: false,
-                }),
-                7,
-                1,
-                Box::pin(async move { Ok(generator) }),
-            );
+            handler
+                .clone()
+                .process_server_streams_request(
+                    Arc::new(RecordingTransport {
+                        writes,
+                        disconnected,
+                        closed: CancellationToken::new(),
+                        hold_ack: None,
+                        fail_open: false,
+                    }),
+                    7,
+                    1,
+                    Box::pin(async move { Ok(generator) }),
+                )
+                .unwrap();
             let opening = frames.recv().await.unwrap();
             assert_eq!(
                 parse_header(&opening),
@@ -1281,12 +1436,15 @@ mod tests {
         let handler = Arc::new(ServerMessagesHandler::new());
         let (peer, transport) = MemoryTransport::create();
         let (generator, source) = Generator::create();
-        handler.clone().process_server_streams_request(
-            Arc::new(transport),
-            7,
-            1,
-            Box::pin(async move { Ok(generator) }),
-        );
+        handler
+            .clone()
+            .process_server_streams_request(
+                Arc::new(transport),
+                7,
+                1,
+                Box::pin(async move { Ok(generator) }),
+            )
+            .unwrap();
         peer.receive().await.unwrap();
         assert_eq!(handler.streams_handler.pending_ack_count(), 1);
         drop(peer);
@@ -1294,6 +1452,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(handler.streams_handler.pending_ack_count(), 0);
+        tokio::task::yield_now().await;
+        assert_eq!(handler.streams.available_permits(), MAX_STREAMS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_stream_sends_the_guarded_frame_it_began_and_then_ends() {
+        let handler = Arc::new(ServerMessagesHandler::new());
+        let (writes, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let transport = Arc::new(RecordingTransport {
+            writes,
+            disconnected: false,
+            closed: CancellationToken::new(),
+            hold_ack: Some(hold.clone()),
+            fail_open: false,
+        });
+        let (updates, source) = Generator::create();
+        source
+            .yield_guarded_for(
+                StreamMessage::default(),
+                Arc::new(|| Box::pin(async { Ok(true) })),
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap();
+        let updates = Generator::from_generator(updates, |update: StreamMessage| {
+            Some(update.encode_to_vec())
+        });
+        handler
+            .clone()
+            .process_server_streams_request(
+                transport.clone(),
+                7,
+                1,
+                Box::pin(async move { Ok(updates) }),
+            )
+            .unwrap();
+        frames.recv().await.unwrap();
+        handler.streams_handler.complete_test_ack(1, 7, 0, vec![]);
+        frames.recv().await.unwrap();
+        let close = StreamMessage {
+            port_id: 1,
+            closed: true,
+            ..Default::default()
+        };
+        handler.notify_new_client_stream(transport, 7, close.encode_to_vec());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(handler.streams.available_permits(), MAX_STREAMS - 1);
+
+        hold.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), source.closed())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(handler.streams.available_permits(), MAX_STREAMS);
+        assert_eq!(handler.streams_handler.pending_ack_count(), 0);
+        assert!(frames.try_recv().is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1302,16 +1517,19 @@ mod tests {
         let (peer, transport) = MemoryTransport::create();
         let (started, setup) = oneshot_channel();
         let (guard, released) = oneshot_channel::<()>();
-        handler.clone().process_server_streams_request(
-            Arc::new(transport),
-            7,
-            1,
-            Box::pin(async move {
-                let _guard = guard;
-                started.send(()).unwrap();
-                std::future::pending().await
-            }),
-        );
+        handler
+            .clone()
+            .process_server_streams_request(
+                Arc::new(transport),
+                7,
+                1,
+                Box::pin(async move {
+                    let _guard = guard;
+                    started.send(()).unwrap();
+                    std::future::pending().await
+                }),
+            )
+            .unwrap();
         peer.receive().await.unwrap();
         handler.streams_handler.complete_test_ack(1, 7, 0, vec![]);
         setup.await.unwrap();
@@ -1338,7 +1556,8 @@ mod tests {
                     paused.await.unwrap();
                     Ok(collect_input(input).await)
                 })
-            });
+            })
+            .unwrap();
         expect_input_ack(&peer, 0, false).await;
         send_input(&handler, &transport, 1);
         expect_input_ack(&peer, 1, false).await;
@@ -1348,7 +1567,9 @@ mod tests {
                 .await
                 .is_err()
         );
-        handler.process_unary_request(transport.clone(), 8, Box::pin(async { Ok(vec![]) }));
+        handler
+            .process_unary_request(transport.clone(), 8, Box::pin(async { Ok(vec![]) }))
+            .unwrap();
         let reply = receive_frame(&peer).await;
         assert_eq!(parse_header(&reply), Some((RpcMessageTypes::Response, 8)));
         resume.send(()).unwrap();
@@ -1428,7 +1649,8 @@ mod tests {
                 .clone()
                 .process_client_streams_request(transport.clone(), 7, 1, 3, |input| {
                     Box::pin(async move { Ok(collect_input(input).await) })
-                });
+                })
+                .unwrap();
             // Fill the inbox before the input task gets its first poll.
             send_input(&handler, &transport, 1);
             send_input(&handler, &transport, 2);
@@ -1462,7 +1684,8 @@ mod tests {
                     ready.await.unwrap();
                     Ok(vec![])
                 })
-            });
+            })
+            .unwrap();
         expect_input_ack(&peer, 0, false).await;
         send_input(&handler, &transport, 1);
         expect_input_ack(&peer, 1, false).await;
@@ -1493,7 +1716,8 @@ mod tests {
             .clone()
             .process_bidir_streams_request(transport.clone(), 7, 1, 3, |input| {
                 Box::pin(async move { Ok(input) })
-            });
+            })
+            .unwrap();
         let listener = handler.listeners.lock().get(&3).unwrap().clone();
         assert_eq!(
             parse_header(&peer.receive().await.unwrap()),
@@ -1529,6 +1753,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(handler.listeners.lock().is_empty());
         assert_eq!(handler.streams_handler.pending_ack_count(), 0);
+        assert_eq!(handler.streams.available_permits(), MAX_STREAMS);
         assert!(
             weak.upgrade().is_none(),
             "the input generator still owns the transport"
@@ -1551,7 +1776,8 @@ mod tests {
                 .clone()
                 .process_client_streams_request(transport, 7, 1, 3, |_| {
                     panic!("a failed open cannot start the procedure")
-                });
+                })
+                .unwrap();
             let open = frames.recv().await.unwrap();
             assert_eq!(parse_header(&open), Some((RpcMessageTypes::StreamAck, 3)));
             if !disconnected {
@@ -1587,7 +1813,8 @@ mod tests {
                     assert!(input.next().await.is_none());
                     Ok(payload)
                 })
-            });
+            })
+            .unwrap();
         frames.recv().await.unwrap();
         let data = StreamMessage {
             port_id: 1,
@@ -1626,7 +1853,8 @@ mod tests {
                 .clone()
                 .process_client_streams_request(transport.clone(), 7, 1, 3, |_| {
                     Box::pin(async { Ok(vec![7]) })
-                });
+                })
+                .unwrap();
             let item = StreamMessage {
                 port_id: 1,
                 sequence_id: 1,
@@ -1680,12 +1908,14 @@ mod tests {
             if bidi {
                 handler
                     .clone()
-                    .process_bidir_streams_request(transport, 7, 1, 3, |_| setup);
+                    .process_bidir_streams_request(transport, 7, 1, 3, |_| setup)
+                    .unwrap();
                 frames.recv().await.unwrap();
             } else {
                 handler
                     .clone()
-                    .process_server_streams_request(transport, 7, 1, setup);
+                    .process_server_streams_request(transport, 7, 1, setup)
+                    .unwrap();
             }
             frames.recv().await.unwrap();
             handler.streams_handler.complete_test_ack(1, 7, 0, vec![]);
@@ -1704,25 +1934,23 @@ mod tests {
         let (peer, transport) = MemoryTransport::create();
         let transport = Arc::new(transport);
         let (dropped, released) = oneshot_channel();
-        handler.clone().process_client_streams_request(
-            transport.clone(),
-            7,
-            1,
-            3,
-            move |mut input| {
+        handler
+            .clone()
+            .process_client_streams_request(transport.clone(), 7, 1, 3, move |mut input| {
                 Box::pin(async move {
                     assert!(input.next().await.is_none());
                     dropped.send(()).unwrap();
                     Ok(vec![])
                 })
-            },
-        );
+            })
+            .unwrap();
         peer.receive().await.unwrap();
         handler
             .clone()
             .process_client_streams_request(transport.clone(), 8, 1, 3, |mut input| {
                 Box::pin(async move { Ok(input.next().await.unwrap()) })
-            });
+            })
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), released)
             .await
             .unwrap()

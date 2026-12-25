@@ -25,6 +25,19 @@ impl Claim {
     }
 }
 
+/// A NAME buy claim, and whether the row under its key is this purchase: the
+/// same mode, registrar, NAME, buyer and beneficiary. True with no prior row.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct BrokerClaim {
+    #[sqlx(flatten)]
+    pub claim: Claim,
+    pub same_purchase: bool,
+    /// Nothing was ever sent under the key. Only [`prior_broker_purchase`]
+    /// reads it.
+    #[sqlx(default)]
+    pub nothing_sent: bool,
+}
+
 /// A NAME transfer claim with the database-clock stamp
 /// (`updated_at`) this call wrote, present when it claimed or re-armed the
 /// row. The claimant passes it as `claimed_at` to its record and failure
@@ -84,14 +97,14 @@ pub const BROKER_PENDING_TAKEOVER_SECS: u32 = 120;
 /// claim with no recorded `tx_hash` provably sent nothing. Only such a claim
 /// is re-armed: one marked `error` (its signing failed), or one left
 /// `pending` for [`BROKER_PENDING_TAKEOVER_SECS`] (its caller stopped before
-/// recording). A re-armed row takes this request's columns, so the row
-/// describes the transaction it will record. The claimant fences its writes
-/// on `updated_at = $now`.
+/// recording), and only for the same purchase. A re-armed row takes this
+/// request's price, so the row describes the transaction it will record. The
+/// claimant fences its writes on `updated_at = $now`.
 pub async fn claim_broker_purchase(
     pool: &PgPool,
     claim: &BrokerPurchaseClaim<'_>,
     now: NaiveDateTime,
-) -> Result<Claim, sqlx::Error> {
+) -> Result<BrokerClaim, sqlx::Error> {
     sqlx::query_as(
         "WITH claim AS (\
            INSERT INTO shop.broker_purchases \
@@ -102,16 +115,20 @@ pub async fn claim_broker_purchase(
            RETURNING id\
          ), rearm AS (\
            UPDATE shop.broker_purchases SET status = 'pending', updated_at = $13, \
-             collection = $2, item_id = $3, token_id = $4, buyer_address = $5, escrow_address = $6, \
-             price_wei = $7::numeric, chain_id = $8, mode = $9, trade_hashed_signature = $10, \
+             price_wei = $7::numeric, chain_id = $8, trade_hashed_signature = $10, \
              usd_amount_wei = $11::numeric, mana_usd_rate_wei = $12::numeric \
            WHERE idempotency_key = $1 AND write_ahead AND tx_hash IS NULL \
              AND (status = 'error' OR (status = 'pending' AND updated_at < $13 - make_interval(secs => $14))) \
              AND NOT EXISTS (SELECT 1 FROM claim) \
+             AND (mode, collection, item_id, token_id, buyer_address, escrow_address) \
+                 IS NOT DISTINCT FROM ($9, $2, $3, $4, $5, $6) \
            RETURNING id\
          ) \
          SELECT EXISTS (SELECT 1 FROM claim) AS claimed, EXISTS (SELECT 1 FROM rearm) AS rearmed, \
-                prior.status, prior.tx_hash \
+                prior.status, prior.tx_hash, \
+                prior.id IS NULL OR (prior.mode, prior.collection, prior.item_id, prior.token_id, \
+                                     prior.buyer_address, prior.escrow_address) \
+                    IS NOT DISTINCT FROM ($9, $2, $3, $4, $5, $6) AS same_purchase \
          FROM (SELECT 1) AS one \
          LEFT JOIN shop.broker_purchases AS prior ON prior.idempotency_key = $1",
     )
@@ -130,6 +147,34 @@ pub async fn claim_broker_purchase(
     .bind(now)
     .bind(f64::from(BROKER_PENDING_TAKEOVER_SECS))
     .fetch_one(pool)
+    .await
+}
+
+/// The row under the claim's key, if any, as [`claim_broker_purchase`] would
+/// answer it, without claiming anything. An `error` row proves that nothing
+/// was sent when it is `write_ahead` (a send follows its record) and holds no
+/// transaction, recorded or released.
+pub async fn prior_broker_purchase(
+    pool: &PgPool,
+    claim: &BrokerPurchaseClaim<'_>,
+) -> Result<Option<BrokerClaim>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT false AS claimed, false AS rearmed, status, tx_hash, \
+                (mode, collection, item_id, token_id, buyer_address, escrow_address) \
+                IS NOT DISTINCT FROM ($2, $3, $4, $5, $6, $7) AS same_purchase, \
+                status = 'error' AND write_ahead AND tx_hash IS NULL \
+                  AND released_tx_hashes IS NULL AS nothing_sent \
+         FROM shop.broker_purchases \
+         WHERE idempotency_key = $1",
+    )
+    .bind(claim.key)
+    .bind(claim.mode)
+    .bind(claim.collection)
+    .bind(claim.item_id)
+    .bind(claim.token_id)
+    .bind(claim.buyer_address)
+    .bind(claim.escrow_address)
+    .fetch_optional(pool)
     .await
 }
 

@@ -20,6 +20,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import { CHAIN, isPolygon, type ChainId } from "@shop/model/chain";
 import { friendlyError } from "@shop/checkout/lib/errors";
+import { inAppFailureText } from "../emailTrading";
 import { fakeChain, fakeWallet, noWait, type FakeWallet } from "../testing";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -561,8 +562,10 @@ describe("cancelling a listing", () => {
     const stranger = fakeWallet({ key: `0x${"5".repeat(64)}` });
     const refused = await cancelTrade({ review: reviewAttempt(), provider: stranger, trade, wait: noWait }).catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(WalletAccountChangedError);
-    // No wallet was asked: it never reads as its owner's no.
-    expect(friendlyError(refused, "Try again in a moment.")).toBe("Try again in a moment.");
+    // No wallet was asked: it never reads as its owner's no, nor as a wallet to unlock.
+    expect(friendlyError(refused, "Try again in a moment.")).toBe("Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.");
+    // An email account has no wallet to switch.
+    expect(inAppFailureText(refused, "Try again in a moment.")).toBe("Try again in a moment.");
   });
 });
 

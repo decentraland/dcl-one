@@ -156,7 +156,8 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0143_auth_outcome_receipts",
             "0144_builder_approval_history",
             "0145_credits_revoke_idempotency",
-            "0146_imposter_bake_archives",
+            "0147_room_presenter_granter",
+            "0148_imposter_bake_archives",
         ])
         .collect()
 }

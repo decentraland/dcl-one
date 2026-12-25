@@ -20,7 +20,7 @@ import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WalletAccountChangedError } from "../lib/tx";
 import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import "../market.css";
 
@@ -241,7 +241,7 @@ export function WriteStatus({ state }: { state: WriteState }) {
     );
   return (
     <p className="mk-write mk-write--failed" role="alert">
-      {state.error instanceof WalletAccountChangedError ? (inApp ? SIGN_IN_CHANGED : WALLET_ON_ANOTHER_ACCOUNT) : writeFailureText(state.error)}
+      {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error)}
     </p>
   );
 }

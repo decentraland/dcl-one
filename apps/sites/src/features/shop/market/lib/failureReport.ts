@@ -65,6 +65,7 @@ const KNOWN_ERRORS = new Set([
   "TxRevertedError",
   "TypeError",
   "WalletAccountChangedError",
+  "WalletUnreadError",
   "WrongNetworkError",
 ]);
 

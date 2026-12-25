@@ -185,7 +185,8 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
             if joined.rows_affected() == 0
                 && let Some(generation) = event_generation
             {
-                // A kick can remove one member while the room remains live.
+                // A kick can remove one member while the room remains live; the
+                // join guard (`streaming::cast::refuse_on_join`) handles that member.
                 // Only an absent generation can be retired. UUIDs are never reused.
                 let occupied: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT FROM social.community_voice_chat_users

@@ -20,12 +20,13 @@ import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } f
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import { acceptablePrice, acceptBid, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, type AcceptStep } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
+import { accountWallet } from "../lib/accountWallet";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/mana";
 import { MetaTransactionError, metaTransactionTypedData } from "../lib/metaTx";
 import { RpcError } from "../lib/rpc";
-import { APPROVAL_REVERTED, purchaseFailure, TxPendingError, TxRevertedError, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { APPROVAL_REVERTED, purchaseFailure, TxPendingError, TxRevertedError, WalletAccountChangedError, type WaitOptions, WALLET_ON_ANOTHER_ACCOUNT } from "../lib/tx";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { confirmIntent, intentProvider, registerBoundSigner, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
@@ -1516,6 +1517,18 @@ describe("a MANA approval still confirming", () => {
     expect(second).toMatchObject({ status: "rejected", reason: { name: "WalletAccountChangedError" } });
     expect(relayed).toHaveLength(1);
     expect(other.signed).toHaveLength(0);
+  });
+
+  it("a legacy order bought once the wallet is on another account asks that one nothing, with the wallet the Shop hands its pages", async () => {
+    const { provider, box } = switchable();
+    const buyer = box.current!.address;
+    const other = fakeWallet({ key: `0x${"9".repeat(64)}` });
+    box.current = other;
+    const order = { contractAddress: BOOK.collection, tokenId: "42", price: AMOUNT.toString(), chainId: CHAIN.POLYGON, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address };
+    const err = await executeLegacyOrder({ review: reviewAttempt(), provider: accountWallet(provider, buyer), order, wait: noWait }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ name: "WalletAccountChangedError", approvalSent: false });
+    expect([relayed.length, other.signed.length, other.sent.length]).toEqual([0, 0, 0]);
+    expect(purchaseFailure(err, null)).toEqual({ kind: "error", message: WALLET_ON_ANOTHER_ACCOUNT });
   });
 
   it("a legacy order whose wallet switched accounts after its approval went out sends no sale from the other account", async () => {

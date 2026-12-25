@@ -82,6 +82,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::abgen::FAMILIES,
         crate::presence::collector::FAMILIES,
         crate::shared::fleet_limit::FAMILIES,
+        crate::shared::rpc::drpc::server::FAMILIES,
         crate::storage::FAMILIES,
         crate::worlds::core::metrics::FAMILIES,
         crate::social::rpc::FAMILIES,
