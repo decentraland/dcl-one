@@ -216,7 +216,7 @@ pub struct SceneBound {
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
-    /// This material was built without its requested base or lost a texture.
+    /// The glTF file for the base failed to load or a failed texture was removed.
     /// A later file repair does not rebuild the material. Only the baker reads this flag.
     pub missing_source: bool,
 }

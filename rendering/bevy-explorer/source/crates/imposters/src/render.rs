@@ -17,6 +17,7 @@ use bevy::{
 };
 use boimp::{bake::ImposterBakeMaterialPlugin, render::Imposter, ImposterLoaderSettings};
 use common::{
+    asset_cache::{clean_asset_cache, AssetCache},
     sets::SceneSets,
     structs::{AppConfig, CurrentRealm, PrimaryCamera, PrimaryUser},
     util::{TaskCompat, TaskExt, TryPushChildrenEx},
@@ -52,13 +53,16 @@ impl Plugin for DclImposterRenderPlugin {
             ImposterBakeMaterialPlugin::<LitImposter>::default(),
         ))
         .init_resource::<BakingIngredients>()
-        .init_resource::<LitImposters>()
+        .init_resource::<AssetCache<AssetId<Imposter>, LitImposter>>()
         .insert_resource(ImposterTiling::Pending)
         .init_resource::<ImposterFocus>()
         .init_resource::<ImposterManagerData>()
         .init_asset_loader::<FloorImposterLoader>()
         .add_systems(Startup, setup)
-        .add_systems(PostUpdate, forget_lit_imposters)
+        .add_systems(
+            PostUpdate,
+            clean_asset_cache::<AssetId<Imposter>, LitImposter>,
+        )
         .add_systems(
             Update,
             (|mut manager: ImposterSpecManager| manager.start_tick()).in_set(SceneSets::Init),
@@ -74,43 +78,6 @@ impl Plugin for DclImposterRenderPlugin {
             (|mut manager: ImposterSpecManager| manager.end_tick())
                 .in_set(SceneSets::RestrictedActions),
         );
-    }
-}
-
-/// The material each loaded imposter is drawn with, shared by every mesh drawing it.
-#[derive(Resource, Default)]
-struct LitImposters(HashMap<AssetId<Imposter>, AssetId<LitImposter>>);
-
-impl LitImposters {
-    fn get(
-        &mut self,
-        imposter: &Handle<Imposter>,
-        imposters: &Assets<Imposter>,
-        lit: &mut Assets<LitImposter>,
-    ) -> Option<Handle<LitImposter>> {
-        if let Some(handle) = self
-            .0
-            .get(&imposter.id())
-            .and_then(|id| lit.get_strong_handle(*id))
-        {
-            return Some(handle);
-        }
-        let mut material = ImposterLight::material(imposters.get(imposter)?.clone());
-        material.extension.far_focus = 1;
-        let handle = lit.add(material);
-        self.0.insert(imposter.id(), handle.id());
-        Some(handle)
-    }
-}
-
-fn forget_lit_imposters(
-    mut events: EventReader<AssetEvent<Imposter>>,
-    mut lit: ResMut<LitImposters>,
-) {
-    for event in events.read() {
-        if let AssetEvent::Removed { id } = event {
-            lit.0.remove(id);
-        }
     }
 }
 
@@ -1148,7 +1115,7 @@ fn load_imposters(
     (imposters, mut lit, mut lit_imposters): (
         Res<Assets<Imposter>>,
         ResMut<Assets<LitImposter>>,
-        ResMut<LitImposters>,
+        ResMut<AssetCache<AssetId<Imposter>, LitImposter>>,
     ),
 ) {
     for (entity, base_imposter, maybe_substitute, maybe_error) in pending_imposters.iter() {
@@ -1227,7 +1194,12 @@ fn load_imposters(
                 let volume = maybe_imposter.and_then(|(imposter, spec)| {
                     let (transform, proxy) =
                         ImposterMesh::render_proxy(&spec, scene_imposter.level, base_imposter)?;
-                    let material = lit_imposters.get(&imposter, &imposters, &mut lit)?;
+                    let source = imposters.get(&imposter)?;
+                    let material = lit_imposters.get_or_add(imposter.id(), &mut lit, || {
+                        let mut material = ImposterLight::material(source.clone());
+                        material.extension.far_focus = 1;
+                        material
+                    });
                     Some((imposter, material, transform, proxy))
                 });
                 if let Some((imposter, material, transform, proxy)) = volume {

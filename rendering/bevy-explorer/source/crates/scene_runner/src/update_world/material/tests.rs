@@ -683,11 +683,23 @@ fn a_material_without_its_gltf_base_stays_incomplete_after_the_model_reloads() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(server.load_state(model.id()).is_loaded());
-    let second = app.world_mut().spawn((container(root), material)).id();
+    let second = app
+        .world_mut()
+        .spawn((container(root), material.clone()))
+        .id();
     app.update();
     assert_eq!(drawn(&app, entity).0, original);
     assert_eq!(drawn(&app, second).0, original);
     assert!(missing_source(&app, second));
+
+    // A different name misses the cache. The repaired file exists, but it
+    // has no such material. Reloading the same file cannot fix the name.
+    let mut other = material;
+    other.0.gltf.as_mut().unwrap().name = "absent".to_owned();
+    let unknown = app.world_mut().spawn((container(root), other)).id();
+    app.update();
+    assert_ne!(drawn(&app, unknown).0, original);
+    assert!(!missing_source(&app, unknown));
 }
 
 #[test]

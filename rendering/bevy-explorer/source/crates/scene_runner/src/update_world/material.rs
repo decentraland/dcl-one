@@ -21,7 +21,7 @@ use comms::profile::{ProfileCache, ProfileManager};
 use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
 
 use crate::{
-    gltf_resolver::GltfMaterialResolver,
+    gltf_resolver::{GltfLoadFailed, GltfMaterialResolver},
     renderer_context::RendererSceneContext,
     scene_spawn_slice::{mark_waiting, InstantiationBudget},
     update_scene::pointer_results::ResolveCursor,
@@ -773,6 +773,7 @@ pub fn update_materials(
             }
             None => {
                 let new_base;
+                let mut failed_base = false;
                 let base = if let Some(gltf_def) = mat.0.gltf.as_ref() {
                     if base.is_some_and(|b| b.gltf == gltf_def.gltf_src && b.name == gltf_def.name)
                     {
@@ -785,6 +786,7 @@ pub fn update_materials(
                         ) {
                             Err(e) => {
                                 warn!("base not found: {e:?}");
+                                failed_base = e.is::<GltfLoadFailed>();
                                 None
                             }
                             Ok(None) => {
@@ -917,7 +919,7 @@ pub fn update_materials(
                         let mut extension = SceneBound::new(&bounds, config.graphics.oob);
                         // A cached fallback stays incomplete even if another consumer
                         // later repairs the file. A fresh material starts with a clean flag.
-                        extension.missing_source = mat.0.gltf.is_some() && base.is_none();
+                        extension.missing_source = failed_base;
                         if defn.plain_emissive {
                             extension = extension.with_plain_emissive();
                         }

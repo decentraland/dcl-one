@@ -1271,8 +1271,9 @@ fn check_bake_state(
                     debug!("scene running!");
                     if current_imposter_scene.0.is_none() {
                         current_imposter_scene.0 = Some((pointer_result.clone(), false));
-                        ingredients.0.push((*parcel, 0));
                     }
+                    // Keep the tile out of the picker until its new spec can be read.
+                    ingredients.0.push((*parcel, 0));
                 }
             }
             ImposterToBake::Mip(parcel, level) => {
@@ -1398,6 +1399,84 @@ fn output_progress(
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn a_direct_level_zero_bake_is_not_picked_again_when_it_finishes() {
+        use super::*;
+        use crate::render::{spawn_imposters, ImposterFocus, ImposterManagerData};
+        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+        use ipfs::{IpfsIo, IpfsResource};
+        use scene_runner::{initialize_scene::CurrentSceneLoading, scene_lod::ImposterTiling};
+
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(IVec2::ZERO, IVec2::ZERO);
+        pointers.insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "only".into(),
+                urn: None,
+            },
+        );
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(IpfsResource {
+                inner: std::sync::Arc::new(IpfsIo::new(
+                    false,
+                    Box::new(MemoryAssetReader {
+                        root: Dir::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            })
+            .insert_resource(pointers)
+            .insert_resource(CurrentRealm {
+                address: "test".into(),
+                ..default()
+            })
+            .insert_resource(AppConfig {
+                scene_imposter_bake: SceneImposterBake::FullSpeed,
+                scene_imposter_distances: vec![32.0],
+                ..default()
+            })
+            .insert_resource(DclImposterPlugin {
+                zip_output: None,
+                download: false,
+                asked: Some((IVec2::ZERO, 0)),
+            })
+            .insert_resource(ImposterTiling::Pending)
+            .init_resource::<CurrentSceneLoading>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<ImposterFocus>()
+            .init_resource::<ImposterManagerData>()
+            .init_resource::<BakingIngredients>()
+            .init_resource::<CurrentImposterScene>()
+            .init_resource::<CurrentImposterImposter>()
+            .init_resource::<ImposterBakeList>()
+            .init_resource::<DebugInfo>()
+            .add_systems(
+                Update,
+                (spawn_imposters, check_bake_state, pick_imposter_to_bake).chain(),
+            );
+
+        // Enter the realm, pick the only missing tile, start its bake and let it run.
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(!app.world().resource::<ImposterBakeList>().is_empty());
+        // The oven has finished and removed the live scene. The missing tile
+        // must still be an ingredient when the picker runs in this same frame.
+        app.world_mut()
+            .resource_mut::<CurrentImposterScene>()
+            .0
+            .as_mut()
+            .unwrap()
+            .1 = true;
+        app.update();
+        assert!(app.world().resource::<ImposterBakeList>().is_empty());
+    }
+
     /// What a bake waits for. An image made here reads as not loaded for good.
     #[test]
     fn a_bake_waits_for_what_loads() {
