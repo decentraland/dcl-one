@@ -364,6 +364,47 @@ describe('a death from memory', () => {
     expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('index out of bounds'), 'panic')
   })
 
+  it('is named after a panic the engine outlived, which is not what stopped it', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    console.error('panicked at src/lib.rs:5:9:\nindex out of bounds')
+    for (let i = 0; i < 20; i++) {
+      page.__engineHeartbeat?.()
+      tick()
+    }
+    engine.refusedAllocation.mockReturnValue(4096)
+    page.reportEngineError?.('Uncaught RuntimeError: unreachable', 'engine worker')
+    ticksUntil(() => host.mock.calls.length > 0)
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('The engine ran out of memory'), 'panic', 'memory')
+  })
+
+  it('is still named when another error follows the one that said so', () => {
+    const host = stopsAfter(() => {
+      page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker')
+      page.reportEngineError?.('TypeError: Failed to fetch', 'unhandledrejection')
+    })
+    expect(host).toHaveBeenCalledExactlyOnceWith(
+      'The page ran out of memory.\n\nRangeError: Array buffer allocation failed\n\nthen (unhandledrejection): TypeError: Failed to fetch',
+      'engine worker',
+      'memory'
+    )
+  })
+
+  it('leaves the crash to the error that came with it, when the one that said so was outlived', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker')
+    for (let i = 0; i < 20; i++) {
+      page.__engineHeartbeat?.()
+      tick()
+    }
+    page.reportEngineError?.('TypeError: Failed to fetch', 'unhandledrejection')
+    ticksUntil(() => host.mock.calls.length > 0)
+    expect(host).toHaveBeenCalledExactlyOnceWith('TypeError: Failed to fetch', 'unhandledrejection')
+  })
+
   it('is named by a panic over a buffer the browser had no memory to map', () => {
     const refused = mappedBuffer(65536)
     const panic = `panicked at wgpu/src/backend/webgpu.rs:1:1:\ncalled \`Result::unwrap()\` on an \`Err\` value: ${refused}`
@@ -399,12 +440,34 @@ describe('a death from memory', () => {
   })
 
   // The page remembers a GPU refusal for good, so the case without one comes first.
-  const REFUSED_TEXTURE = '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:1 uncaptured wgpu error: OutOfMemory { source: "<WebGPU Error>" }'
+  const REFUSED_TEXTURE = '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:121%c uncaptured wgpu error: OutOfMemory { source: "<WebGPU Error>" }'
   const INVALID_TEXTURE =
-    '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:1 uncaptured wgpu error: Validation { description: "[Invalid Texture] is invalid due to a previous error." }'
+    '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:121%c uncaptured wgpu error: Validation { description: "[Invalid Texture] is invalid due to a previous error." }'
   const flood = (line: string) => {
     for (let i = 0; i < 30; i++) console.log(line)
   }
+
+  it.each([
+    '%cWARN%c crates/scene_runner/src/update_world/fonts.rs:557%c font `uncaptured wgpu error: OutOfMemory` is neither a scene file nor a family name',
+    '%cERROR%c crates/scene_runner/src/a.rs:1%c `web_worker.rs:121%c uncaptured wgpu error: OutOfMemory {` failed'
+  ])('is not claimed for a lost GPU device after a line that only quotes a refusal: %s', (line) => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    console.log(line)
+    console.error('[gpu fatal] the WebGPU device was lost')
+    expect(host).toHaveBeenCalledExactlyOnceWith('[gpu fatal] the WebGPU device was lost', 'gpu')
+  })
+
+  it("is the graphics card's when the lost device says so", () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    console.error('[gpu fatal] WebGPU device lost (unknown): out of memory')
+    expect(host).toHaveBeenCalledExactlyOnceWith(
+      'The graphics card ran out of memory.\n\n[gpu fatal] WebGPU device lost (unknown): out of memory',
+      'gpu',
+      'memory'
+    )
+  })
 
   it('is not claimed for a flood of GPU errors no refusal came before', () => {
     const host = vi.fn()

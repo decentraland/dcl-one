@@ -167,16 +167,19 @@ publish()
   // `unreachable`, and a texture the graphics card had no room for fails later, as invalid. So the
   // cause is read from what came before. A panic names its own cause.
   const MEMORY_ERROR = /out of memory|could not allocate memory|maximum memory size exceeded|array buffer allocation failed/i
-  // wgpu's error for memory the graphics card refused, as the render worker logs it. Kept for the
-  // page's life, dismissed crash or not: the card's own errors never say it again.
-  const GPU_REFUSAL = 'uncaptured wgpu error: OutOfMemory'
+  // wgpu's error for memory the graphics card refused, as the render worker logs it: the whole line's
+  // shape, since another line's message can quote a scene's text. Kept for the page's life, dismissed
+  // crash or not: the card's own errors never say it again.
+  const GPU_REFUSAL = /^%cERROR%c [^%]*web_worker\.rs:\d+[^%]*%c\s*uncaptured wgpu error: OutOfMemory/
   let gpuRefused = false
   /** Which memory ran out, for a crash that memory caused, or null for any other. `said` is what the
    *  crash itself says, empty for an old error that is only the last one known. */
   function memoryDeath(said, source) {
-    if (MEMORY_ERROR.test(said)) return 'The page ran out of memory.'
-    if (source === 'gpu' || source === 'runtime') return gpuRefused ? 'The graphics card ran out of memory.' : null
-    if (source === 'panic') return null
+    const says = MEMORY_ERROR.test(said)
+    if (source === 'gpu' || source === 'runtime') return says || gpuRefused ? 'The graphics card ran out of memory.' : null
+    if (says) return 'The page ran out of memory.'
+    // an old panic is not what stopped the engine now
+    if (source === 'panic' && said) return null
     let bytes = 0
     try {
       bytes = engine_refused_allocation()
@@ -224,17 +227,25 @@ publish()
   }
   window.__rearmCrashWatchdog = rearm
 
+  // Whether something at `at` belongs to the frames' stop, rather than being outlived by them.
+  const atTheStop = (at) => at >= lastBeat - 1000
+
   function recordError(err, source) {
     console.error('[engine error]', source || 'error', err)
     // A panic is followed by the generic "unreachable" trap it causes (window 'error' /
-    // 'unhandledrejection'); keep the panic text as the crash reason and append later errors.
-    if (lastError?.source === 'panic' && source !== 'panic') {
+    // 'unhandledrejection'); keep the panic text as the crash reason and append later errors. So too
+    // for an error that says memory ran out, until the frames outlive it.
+    const saysMemory = lastError && MEMORY_ERROR.test(lastError.said) && atTheStop(lastError.saidAt)
+    if (lastError && source !== 'panic' && (lastError.source === 'panic' || saysMemory)) {
       if (lastError.appended++ < 5) {
         lastError.err = `${errMessage(lastError.err)}\n\nthen (${source || 'error'}): ${errMessage(err)}`
       }
+      // the later error still confirms a stall, as it would alone
+      if (lastError.source !== 'panic') lastError.at = nowMs()
       return
     }
-    lastError = { err, said: errMessage(err), source: source || 'error', at: nowMs(), appended: 0 }
+    const at = nowMs()
+    lastError = { err, said: errMessage(err), saidAt: at, source: source || 'error', at, appended: 0 }
   }
   window.reportEngineError = recordError
 
@@ -294,7 +305,7 @@ publish()
     try {
       const first = arguments[0]
       if (typeof first === 'string') {
-        if (first.includes(GPU_REFUSAL)) gpuRefused = true
+        if (GPU_REFUSAL.test(first)) gpuRefused = true
         considerFatalRepeat(first)
       }
     } catch (_) {}
@@ -344,10 +355,10 @@ publish()
     }
     if (advanced) { missedTicks = 0; return }
     missedTicks++
-    const corroborated = lastError && lastError.at >= lastBeat - 1000
+    const corroborated = lastError && atTheStop(lastError.at)
     if (missedTicks < (corroborated ? ERROR_CONFIRM_TICKS : HANG_TICKS)) return
     const hung = missedTicks >= HANG_TICKS ? 'watchdog' : null
-    if (lastError) crash(lastError.err, lastError.source, false, hung, corroborated ? lastError.said : '')
+    if (lastError) crash(lastError.err, lastError.source, false, hung, atTheStop(lastError.saidAt) ? lastError.said : '')
     else
       crash(
         `The engine stopped responding (no frames for ~${Math.round((missedTicks * WATCHDOG_MS) / 1000)}s). ` +
