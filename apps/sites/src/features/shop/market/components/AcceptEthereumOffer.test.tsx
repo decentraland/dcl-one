@@ -494,6 +494,21 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(s.funding).toMatchObject({ stopped: true });
   });
 
+  it.each(["confirm", "confirmFee"] as const)("should stop the sale after %s once the page learns that the token is reported", async (which) => {
+    if (which === "confirmFee") s.views.acceptOffer = view({ review: null, send: { kind: "fee-moved", confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: ETH.balance, steps: [{ step: "accept", state: "waiting" }] } });
+    const { again } = open(await offer());
+    if (which === "confirm") {
+      await screen.findByTestId("shop-accept-confirm");
+      type("8");
+      fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    } else fireEvent.click(await screen.findByRole("button", { name: "Confirm the new fee" }));
+    const holds = did[which].mock.calls[0]![0] as () => boolean;
+    expect(holds()).toBe(true);
+    told = true;
+    again();
+    expect(holds()).toBe(false);
+  });
+
   it("should follow one sent from this page once its offer can't be accepted any more", async () => {
     const bid = await offer();
     const { unmount } = open(bid);
