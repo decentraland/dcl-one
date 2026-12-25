@@ -1,10 +1,10 @@
 {
  "through": {
-  "date": "2026-12-11",
+  "date": "2026-12-21",
   "note": "engine PRs reviewed by the code owner up to this date are in history.jsonl"
  },
  "baseline": {
-  "rules_tree": "db5b880a64a13f0425bbd4e4f9c7b8d9dbf104be",
+  "rules_tree": "ef451395a72618227dc5ddbc22d317ed49e7d087",
   "model": "claude-sonnet-5-5",
   "judged": [
    {
@@ -14,74 +14,19 @@
       "yes",
       "yes",
       "yes",
-      "partial",
       "yes",
-      "no",
+      "partial",
+      "partial",
       "no"
      ],
      [
       "partial",
+      "partial",
+      "yes",
       "yes",
       "partial",
-      "partial",
-      "no",
       "no",
       "no"
-     ]
-    ]
-   },
-   {
-    "pr": 472,
-    "runs": [
-     [
-      "yes",
-      "yes",
-      "yes",
-      "yes",
-      "no",
-      "no",
-      "no"
-     ],
-     [
-      "yes",
-      "no",
-      "yes",
-      "yes",
-      "no",
-      "no",
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 525,
-    "runs": [
-     [
-      "yes",
-      "no",
-      "partial"
-     ],
-     [
-      "partial",
-      "no",
-      "yes"
-     ]
-    ]
-   },
-   {
-    "pr": 563,
-    "runs": [
-     [
-      "no",
-      "partial",
-      "no",
-      "yes"
-     ],
-     [
-      "no",
-      "yes",
-      "partial",
-      "yes"
      ]
     ]
    },
@@ -90,134 +35,17 @@
     "runs": [
      [
       "partial",
-      "no",
+      "yes",
       "no",
       "yes",
       "no"
      ],
      [
       "partial",
-      "no",
-      "no",
-      "yes",
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 770,
-    "runs": [
-     [
-      "yes",
-      "partial",
-      "yes",
-      "partial",
-      "no",
-      "no",
-      "no"
-     ],
-     [
-      "partial",
-      "partial",
-      "partial",
-      "partial",
-      "no",
-      "no",
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 771,
-    "runs": [
-     [
-      "partial",
-      "no",
-      "yes",
-      "no"
-     ],
-     [
-      "yes",
-      "no",
-      "no",
-      "partial"
-     ]
-    ]
-   },
-   {
-    "pr": 902,
-    "runs": [
-     [
-      "partial"
-     ],
-     [
-      "yes"
-     ]
-    ]
-   },
-   {
-    "pr": 957,
-    "runs": [
-     [
-      "yes",
       "yes",
       "no",
       "partial",
       "no"
-     ],
-     [
-      "yes",
-      "no",
-      "no",
-      "no",
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 1802,
-    "runs": [
-     [
-      "no",
-      "no",
-      "yes"
-     ],
-     [
-      "no",
-      "no",
-      "yes"
-     ]
-    ]
-   },
-   {
-    "pr": 1803,
-    "runs": [
-     [
-      "yes",
-      "partial",
-      "no",
-      "no"
-     ],
-     [
-      "yes",
-      "partial",
-      "yes",
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 1937,
-    "runs": [
-     [
-      "partial",
-      "partial",
-      "no"
-     ],
-     [
-      "yes",
-      "no",
-      "partial"
      ]
     ]
    },
@@ -226,89 +54,21 @@
     "runs": [
      [
       "no",
-      "no",
-      "no",
       "yes",
-      "no",
       "partial",
-      "no"
-     ],
-     [
-      "no",
-      "no",
-      "no",
       "yes",
       "no",
       "no",
       "partial"
-     ]
-    ]
-   },
-   {
-    "pr": 2331,
-    "runs": [
-     [
-      "yes",
-      "no",
-      "no"
      ],
      [
+      "no",
+      "yes",
+      "partial",
       "yes",
       "no",
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 2444,
-    "runs": [
-     [
+      "no",
       "yes"
-     ],
-     [
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 3007,
-    "runs": [
-     [
-      "yes",
-      "yes",
-      "yes",
-      "partial",
-      "partial",
-      "yes",
-      "no",
-      "no",
-      "no",
-      "no"
-     ],
-     [
-      "partial",
-      "yes",
-      "yes",
-      "no",
-      "no",
-      "no",
-      "no",
-      "no",
-      "partial",
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 3220,
-    "runs": [
-     [
-      "yes",
-      "no"
-     ],
-     [
-      "yes",
-      "no"
      ]
     ]
    },
@@ -316,71 +76,15 @@
     "pr": 3744,
     "runs": [
      [
-      "no",
-      "no",
+      "partial",
+      "yes",
       "partial",
       "partial"
      ],
      [
       "partial",
-      "partial",
-      "partial",
-      "partial"
-     ]
-    ]
-   },
-   {
-    "pr": 3922,
-    "runs": [
-     [
-      "partial",
-      "no",
-      "no"
-     ],
-     [
-      "yes",
-      "no",
-      "no"
-     ]
-    ]
-   },
-   {
-    "pr": 3979,
-    "runs": [
-     [
-      "partial"
-     ],
-     [
-      "yes"
-     ]
-    ]
-   },
-   {
-    "pr": 3983,
-    "runs": [
-     [
-      "yes"
-     ],
-     [
-      "yes"
-     ]
-    ]
-   },
-   {
-    "pr": 4032,
-    "runs": [
-     [
-      "yes",
       "yes",
       "partial",
-      "yes",
-      "partial"
-     ],
-     [
-      "yes",
-      "yes",
-      "yes",
-      "no",
       "partial"
      ]
     ]
@@ -392,15 +96,60 @@
       "partial",
       "no",
       "yes",
+      "partial",
+      "yes"
+     ],
+     [
+      "partial",
+      "no",
       "yes",
+      "partial",
+      "yes"
+     ]
+    ]
+   },
+   {
+    "pr": 4763,
+    "runs": [
+     [
+      "yes",
+      "no",
+      "partial",
       "no"
      ],
      [
+      "yes",
+      "partial",
       "no",
+      "no"
+     ]
+    ]
+   },
+   {
+    "pr": 4765,
+    "runs": [
+     [
       "yes",
+      "partial",
+      "partial",
+      "yes"
+     ],
+     [
       "yes",
-      "yes",
-      "partial"
+      "partial",
+      "no",
+      "yes"
+     ]
+    ]
+   },
+   {
+    "pr": 5101,
+    "runs": [
+     [
+      "yes"
+     ],
+     [
+      "yes"
      ]
     ]
    }
@@ -416,7 +165,8 @@
    "blocking": [
     {
      "finding": "Raycast budget must not cap the system scene, portables or active scenes (movement-scene RS_AVATAR rays); cap only other scenes nearest then oldest, and drop the starved tier, deferred_since, player-f",
-     "duplicate": false
+     "duplicate": false,
+     "decision": true
     },
     {
      "finding": "Make the cap 10% of the target frame, read from frame_target_duration in run_scene_loop (stored on SceneUpdates) rather than a fixed 2 ms or a re-derived value",
@@ -424,7 +174,8 @@
     },
     {
      "finding": "Remove the RaycastBudgetSetting player setting; keep debug panel section plus a console override for e2e",
-     "duplicate": false
+     "duplicate": false,
+     "decision": true
     },
     {
      "finding": "Provide measured evidence (/raycast_stats from a real multi-scene area, impact on unrelated callers) as contributing.md requires for a shared budget",
@@ -576,7 +327,8 @@
     },
     {
      "finding": "Drop sea culling: one cheap quad, no fog so it pops, measured from camera so turning flips it; revert decisions.md entry",
-     "duplicate": false
+     "duplicate": false,
+     "decision": true
     },
     {
      "finding": "Remove text left over from the slider in tests, terrain.rs, decisions.md and wrong PR cross-references in the description",
@@ -822,7 +574,8 @@
     },
     {
      "finding": "Make throttling a player setting (Performance enum Off/Normal/High next to Scene Threads), Off for the imposter bake binary, replacing /scene_tick_rate_caps",
-     "duplicate": false
+     "duplicate": false,
+     "decision": true
     },
     {
      "finding": "Drop the backlog release (sent/delivered counters in comms, SceneMessagesDelivered, shared capacity constant); the aging tick key already makes held scenes tick again soon",
@@ -1015,7 +768,8 @@
     },
     {
      "finding": "Drop layer_ambient_setting, its test and decisions entry: the player's ambient setting must still reach the previews and the minimap",
-     "duplicate": false
+     "duplicate": false,
+     "decision": true
     },
     {
      "finding": "Remove the skinned-prop NoFrustumCulling and its test; emote-prop culling is decided in #3747",
@@ -1169,7 +923,8 @@
     },
     {
      "finding": "Mouse turns ~3x slower; measure Unity vs bevy mouse units side by side on Windows, macOS, web before shipping the new gain; keep old mouse speed until then",
-     "duplicate": false
+     "duplicate": false,
+     "decision": true
     }
    ],
    "areas": [
@@ -2407,6 +2162,256 @@
     "source/react-web",
     "source/react-web/bridge-scene"
    ]
+  },
+  {
+   "pr": 5218,
+   "title": "fix(explorer): release shadow views for point lights and spotlights outside the visible set",
+   "head": "d7b4d8126bce812ddd9e556c86c28bc14ab7b9ad",
+   "base": "d041f32578d3a6f895730026beb9e21b28af2955",
+   "areas": [
+    "patches",
+    "source"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 5197,
+   "title": "fix(explorer): stop retaining browser timing entries for WASM logs and spans",
+   "head": "076059185b0ef8ae02a63d709492cdedb194f3a8",
+   "base": "a9094775cb0b78b7c0a3fae472e8c3c834734861",
+   "areas": [
+    "source/src/logging"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 5117,
+   "title": "feat(comms): stamp Pulse states with the sender's time",
+   "head": "30bb5f68d9e675055ea859fcd17ee8f466e9f5a2",
+   "base": "9091bebd651f142dca06c278ed52000ed6282c0a",
+   "areas": [
+    "source/crates/avatar",
+    "source/crates/comms"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 5101,
+   "title": "perf(explorer): reduce glyph atlas memory for small text",
+   "head": "a9ccb1002e7a2d6215cfb0aeb89b4dba3debab05",
+   "base": "3b3eb2c3c471e3df5584025b039fda2ff8b77fa5",
+   "areas": [
+    "patches",
+    "source"
+   ],
+   "split": "held-out",
+   "blocking": [
+    {
+     "finding": "A small measured saving (at most 2.44 MiB of CPU memory in the busiest scene) does not justify carrying a second bevy_text patch and a new public bevy_image API that SDF text will make obsolete; close it.",
+     "duplicate": false,
+     "decision": true
+    }
+   ]
+  },
+  {
+   "pr": 5099,
+   "title": "fix(explorer): blend grass roots into the terrain",
+   "head": "31cb0f04443623fbdf38c2f020a5db92feab36fb",
+   "base": "d041f32578d3a6f895730026beb9e21b28af2955",
+   "areas": [
+    "source/crates/visuals"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 5055,
+   "title": "fix: update nixpkgs for Node.js 26.15.1",
+   "head": "69d261383aa1eebb15d3a31251bb2e637e53afb4",
+   "base": "9ab82eb8763c682d27fbd81416747b0c301ed9d4",
+   "areas": [
+    "source"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 5046,
+   "title": "perf(explorer): reuse bloom texture views across frames",
+   "head": "32aa4ba22f797cc7f5b2b6aa23adc03a9ee4f0c3",
+   "base": "94aa67e7cd4468acd122c33c58fe9cb153815ea2",
+   "areas": [
+    "patches",
+    "source"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4978,
+   "title": "fix(explorer): play an emote's sound again on every loop",
+   "head": "f36b4b1b8b49c84ae00e84181f43bc829176162d",
+   "base": "5129ad2c9aca1d93085fb90713690bc2c32cad9e",
+   "areas": [
+    "source/crates/av",
+    "source/crates/avatar",
+    "source/crates/common"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4977,
+   "title": "perf(profile-images): reuse Bevy across consecutive avatar renders",
+   "head": "70600bff60e84d4a3cdb3939374c12ca29061b2f",
+   "base": "113fe498c0fce70fa9994968470e0c7a69a7e444",
+   "areas": [
+    "source/src/bin"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4941,
+   "title": "fix(explorer): the movement scene keeps the glider open against walls and steep faces",
+   "head": "83b815ecd4341e3ce4dab363b2cf000019246687",
+   "base": "1aff9c7dddf4808274f2da125a0b5f451eae39a7",
+   "areas": [
+    "source/movement-scene"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4835,
+   "title": "feat(sdk): version player pushes and keep Physics 1.0 as the default",
+   "head": "d8b912321a17aa5b83a01b0c014d487340343aa7",
+   "base": "728ba3b0054757d58e867e33d1aacbbb7f296547",
+   "areas": [
+    "source/crates/user_input"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4815,
+   "title": "fix(explorer): spawn the new glTF when src changes before the old one spawns",
+   "head": "763a3c9dfaf61b4a8edaa0f6b60eb58b7d02fffe",
+   "base": "7027f7a639100f5661e07ab763c33c9e43ae4476",
+   "areas": [
+    "source/crates/scene_runner"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4812,
+   "title": "perf(explorer): skip native-only wireframe tracking on web",
+   "head": "dcd86e7e31a4103c28da2c594b9d7669c81d38d0",
+   "base": "038671283d5d039e4d9864483a10007bf2757168",
+   "areas": [
+    "source/crates/visuals"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4765,
+   "title": "perf(avatar): stagger remote pose sampling by camera distance",
+   "head": "8dd123f80b6deedc8ec995a55d0e47785fcc063a",
+   "base": "06ef8044c9e90b8db91053ed8523c5de31e2a9e0",
+   "areas": [
+    "source/crates/avatar"
+   ],
+   "split": "held-out",
+   "blocking": [
+    {
+     "finding": "Reduced remote pose rates look visibly jerky; land the stagger off by default as an option for a future CPU-side step-down, with a linked follow-up issue, not as a trial of a new default.",
+     "duplicate": false,
+     "decision": true
+    },
+    {
+     "finding": "Gain measured only at 1,000 drawn avatars; measure it on top of the foot and gaze limit at 20 and 100 avatars.",
+     "duplicate": false
+    },
+    {
+     "finding": "Metres to the primary camera are not apparent size: a scene texture camera filming a performer up close, or photo mode's 10 degree zoom, would show visible avatars animating at 8 Hz.",
+     "duplicate": false
+    },
+    {
+     "finding": "Build on the foot and gaze limit PR first; the camera-distance component moves here if that PR switches to a count.",
+     "duplicate": false
+    }
+   ]
+  },
+  {
+   "pr": 4763,
+   "title": "perf(avatar): limit remote foot placement and gaze by camera distance",
+   "head": "29b9ef4af5453d253a7f69ae0c618586db411284",
+   "base": "06ef8044c9e90b8db91053ed8523c5de31e2a9e0",
+   "areas": [
+    "source/crates/avatar"
+   ],
+   "split": "held-out",
+   "blocking": [
+    {
+     "finding": "A distance limit drops foot contact past 10 m for everyone even at the default 20 avatars; cap IK at a count of the nearest remote avatars (about 100, with slack at the edge) instead.",
+     "duplicate": false,
+     "decision": true
+    },
+    {
+     "finding": "Rank the nearest avatars with the existing `cutoff` in max_avatars.rs (as spring bones rank theirs) instead of a new distance rule.",
+     "duplicate": true
+    },
+    {
+     "finding": "Camera distance misjudges what is visible: photo mode's zoom and the drone view would drop foot contact on avatars that look close.",
+     "duplicate": false
+    },
+    {
+     "finding": "Re-run the 1,000-avatar benchmark with the cap and check the fade by eye.",
+     "duplicate": false
+    }
+   ]
+  },
+  {
+   "pr": 4718,
+   "title": "fix(explorer): blended emote prop meshes cast no shadow",
+   "head": "ddf9c33020ea6ea7dea8318b18b330ecd71a231e",
+   "base": "87d588bd342121dffffe3bd4ccf9349ce4c2cf5c",
+   "areas": [
+    "source/crates/avatar"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4663,
+   "title": "perf(bevy): skip unchanged skin matrix blocks after crowds leave",
+   "head": "8c4f22d0671184c8743bacd69b0050e08d1bade0",
+   "base": "e1659dc4ba919f210dba8f3ea1370283800471ac",
+   "areas": [
+    "patches",
+    "source"
+   ],
+   "split": "approved",
+   "blocking": []
+  },
+  {
+   "pr": 4661,
+   "title": "fix(explorer): hold a teleport inside the realm to its terrain",
+   "head": "236ed9b564ae0204dc355fb2075a83afb9b0c852",
+   "base": "7d78fd96243a76f28c2cc3ed2170a424f72fae5e",
+   "areas": [
+    "source/crates/restricted_actions",
+    "source/crates/scene_runner",
+    "source/crates/visuals",
+    "source/react-web"
+   ],
+   "split": "approved",
+   "blocking": []
   }
  ]
 }

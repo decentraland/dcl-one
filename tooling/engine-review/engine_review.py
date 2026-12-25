@@ -153,19 +153,20 @@ def cmd_score(a):
         if j['pr'] in stored and not any(v.startswith('main') for v in j['marks']):
             for i, m in enumerate(stored[j['pr']]['runs']):
                 j['marks'][f'main.{i + 1}'] = m
-    variants = sorted({v.split('.')[0] for j in judged for v in j['marks']})
-    print('| Variant | Duplicates found (held-out) | All blocking found by any review (held-out) | Approved PRs blocked |')
-    print('| --- | --- | --- | --- |')
+    variants = sorted({v.split('.')[0] for j in judged for v in list(j['marks']) + list(j.get('verdicts', {}))})
+    print('| Variant | Duplicates found (held-out) | Owner decisions raised (held-out) | All blocking found by any review (held-out) | Approved PRs blocked |')
+    print('| --- | --- | --- | --- | --- |')
     for v in variants:
-        dup = dup_all = hit = hit_all = blocked = approved = 0
+        dup = dup_all = hit = hit_all = blocked = approved = dec = dec_hit = 0
         for j in judged:
             case = cases.get(j['pr'])
+            if case and case['split'] == 'approved':
+                runs = [r for k, r in j.get('verdicts', {}).items() if k.split('.')[0] == v]
+                approved += bool(runs)
+                blocked += 'REQUEST_CHANGES' in runs
+                continue
             marks = merged(j['marks'], v)
             if not case or marks is None:
-                continue
-            if case['split'] == 'approved':
-                approved += 1
-                blocked += any(r == 'REQUEST_CHANGES' for k, r in j.get('verdicts', {}).items() if k.split('.')[0] == v)
                 continue
             if case['split'] != 'held-out':
                 continue
@@ -175,29 +176,37 @@ def cmd_score(a):
                 if f['duplicate']:
                     dup += 1
                     hit += m == 'yes'
-        pairs = pair_totals(cases, judged, v)
-        found = f'{min(pairs)} to {max(pairs)} of {dup} by pair' if len(pairs) > 1 else f'{hit} of {dup}'
-        print(f'| {v} | {found} | {hit_all} of {dup_all} | {blocked} of {approved} |')
+                if f.get('decision'):
+                    dec += 1
+                    dec_hit += m == 'yes'
+        found = by_pair(pair_totals(cases, judged, v), hit, dup)
+        raised = by_pair(pair_totals(cases, judged, v, 'decision'), dec_hit, dec)
+        print(f'| {v} | {found} | {raised} | {hit_all} of {dup_all} | {blocked} of {approved} |')
     if {'main', 'new'} <= set(variants):
-        verdict(cases, judged)
+        verdict(cases, judged, a.target)
 
 
-def dup_hits(case, marks):
-    return sum(1 for f, m in zip(case['blocking'], marks) if f['duplicate'] and m == 'yes')
+def by_pair(pairs, hits, total):
+    return f'{min(pairs)} to {max(pairs)} of {total} by pair' if len(pairs) > 1 else f'{hits} of {total}'
 
 
-def pair_totals(cases, judged, prefix):
-    """Duplicates found by each pair of a variant's reviews over the held-out cases every review covers."""
+def dup_hits(case, marks, key='duplicate'):
+    return sum(1 for f, m in zip(case['blocking'], marks) if f.get(key) and m == 'yes')
+
+
+def pair_totals(cases, judged, prefix, key='duplicate'):
+    """Duplicates (or owner decisions) found by each pair of a variant's reviews over the held-out cases every review covers."""
     held = [j for j in judged if cases.get(j['pr'], {}).get('split') == 'held-out']
     names = sorted({v for j in held for v in j['marks'] if v.split('.')[0] == prefix})
     names = [n for n in names if all(n in j['marks'] for j in held)]
-    return [sum(dup_hits(cases[j['pr']], merged({x: j['marks'][x], y: j['marks'][y]}, prefix)) for j in held)
+    return [sum(dup_hits(cases[j['pr']], merged({x: j['marks'][x], y: j['marks'][y]}, prefix), key) for j in held)
             for i, x in enumerate(names) for y in names[i + 1:]]
 
 
-def verdict(cases, judged):
-    new = pair_totals(cases, judged, 'new')
-    main = pair_totals(cases, judged, 'main')
+def verdict(cases, judged, target='duplicate'):
+    new = pair_totals(cases, judged, 'new', target)
+    main = pair_totals(cases, judged, 'main', target)
+    what = 'duplicates' if target == 'duplicate' else 'owner decisions'
     extra_blocks = 0
     for j in judged:
         if cases.get(j['pr'], {}).get('split') == 'approved':
@@ -210,7 +219,7 @@ def verdict(cases, judged):
     bar = max(main) + 1 if len(main) > 1 else main[0] + CHANCE
     ok = new[0] >= bar and extra_blocks <= 1
     print()
-    print(f'New finds {new[0]} duplicates; the current rules found {min(main)} to {max(main)} over {len(main)} pairs of '
+    print(f'New finds {new[0]} {what}; the current rules found {min(main)} to {max(main)} over {len(main)} pairs of '
           f'reviews; {extra_blocks:+d} approved PRs blocked. {"PASS" if ok else "FAIL"}: a change passes with at least '
           f'{bar} (more than the best pair of current reviews, or {CHANCE} more when there is one pair) and at most '
           f'1 more approved PR blocked.')
@@ -245,8 +254,10 @@ def cmd_baseline(a):
     held = held[:a.held_out]
     approved = sorted((c for c in exam['cases'] if c['split'] == 'approved'), key=lambda c: -c['pr'])[:a.approved]
     seed = a.seed if a.seed is not None else int(dt.date.today().strftime('%Y%m%d'))
+    if a.target == 'decision':
+        held, stored = [c for c in held if any(f.get('decision') for f in c['blocking'])], {}
     open_cases = [c for c in held if c['pr'] not in stored or any(
-        f['duplicate'] and any(r[i] != 'yes' for r in stored[c['pr']]['runs']) for i, f in enumerate(c['blocking']))]
+        f.get(a.target) and any(r[i] != 'yes' for r in stored[c['pr']]['runs']) for i, f in enumerate(c['blocking']))]
     first = sorted(random.Random(seed).sample(open_cases, min(FIRST, len(open_cases))), key=lambda c: -c['pr'])
     wanted = first if a.step == 1 else [c for c in held if c not in first] + approved
     todo = [c['pr'] for c in wanted if c['pr'] not in stored]
@@ -273,6 +284,7 @@ def main():
     c = s.add_parser('collect', help='engine PRs the code owner reviewed since a date, not yet in the history or exam')
     c.add_argument('--since', help='YYYY-MM-DD; defaults to the exam mark')
     k = s.add_parser('score', help='table of a judged exam run')
+    k.add_argument('--target', choices=('duplicate', 'decision'), default='duplicate', help='what the verdict counts: duplicates, or owner decisions raised')
     k.add_argument('judged', help='JSON list of {pr, marks: {"new.1": [yes|partial|no per blocking finding], ...}, verdicts: {"new.1": verdict, ...}}')
     b = s.add_parser('baseline', help='plan an exam run, reusing the current rules results when the rules on main have not changed')
     b.add_argument('--save', help='judged.json of a run: store the held-out reviews of one variant as the baseline')
@@ -285,6 +297,7 @@ def main():
     b.add_argument('--approved', type=int, default=5, help='approved cases to include, newest first')
     b.add_argument('--quick', action='store_true', help='one review per variant instead of two')
     b.add_argument('--step', type=int, choices=(1, 2), default=1, help='1: random held-out cases the current rules still miss a duplicate in; 2: the rest and the approved ones')
+    b.add_argument('--target', choices=('duplicate', 'decision'), default='duplicate', help='decision: plan on the held-out cases with an owner decision, every review live')
     b.add_argument('--seed', type=int, help='picks step 1; give step 2 the seed step 1 printed')
     a = p.parse_args()
     {'history': cmd_history, 'collect': cmd_collect, 'score': cmd_score, 'baseline': cmd_baseline}[a.cmd](a)
