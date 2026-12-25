@@ -18,6 +18,7 @@
 //! expiry apply to these world-name lookups.
 
 use crate::shared::casts::{count_u64, len_i64, saturating_i64};
+use crate::storage::gc::{self, GcError};
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
@@ -173,8 +174,10 @@ async fn lock_verdict(conn: &mut sqlx::PgConnection, hashes: &[String]) -> sqlx:
 /// Inside the write's transaction, after the row is rejected or gone:
 /// records `hashes` as withheld. A rejection withholds whatever else names
 /// them; a deletion skips those a non-rejected row, a content file or a
-/// builder upload still names. Returns the hashes it recorded. A qualifying rejection promotes an older
-/// deletion record; deletion can never downgrade a durable rejection.
+/// builder upload still names, and its caller leaves out the ones
+/// [`gc::pictures_among_on`] finds. Returns the hashes it recorded. A
+/// qualifying rejection promotes an older deletion record; deletion can
+/// never downgrade a durable rejection.
 async fn withhold(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     image_id: Uuid,
@@ -724,7 +727,7 @@ impl Database {
     /// One transaction: deletes the row (only the owner's when `owner` is
     /// given) and reports, from the same snapshot, the hashes it named and
     /// how many images the owner has left, then records the hashes nothing
-    /// else names in `withheld_blobs` (`WITHHELD_DELETED`). `None` is "no
+    /// else publishes in `withheld_blobs` (`WITHHELD_DELETED`). `None` is "no
     /// such image"; `deleted == false` is an ownership mismatch, with nothing
     /// removed. The blobs are never unlinked: the store is shared (module
     /// docs); the withheld record is what keeps them off every route.
@@ -733,7 +736,7 @@ impl Database {
         id: &str,
         owner: Option<&str>,
         now: NaiveDateTime,
-    ) -> Result<Option<DeletedImage>, sqlx::Error> {
+    ) -> Result<Option<DeletedImage>, GcError> {
         let Ok(id) = Uuid::parse_str(id) else {
             return Ok(None);
         };
@@ -758,18 +761,16 @@ impl Database {
         let Some((user_address, image_hash, thumbnail_hash, deleted, remaining)) = row else {
             return Ok(None);
         };
-        let withheld = if deleted {
-            withhold(
-                &mut tx,
-                id,
-                &hashes_of(&image_hash, &thumbnail_hash),
-                WITHHELD_DELETED,
-                now,
-            )
-            .await?
-        } else {
-            Vec::new()
-        };
+        let mut withheld = Vec::new();
+        if deleted {
+            let mut hashes = hashes_of(&image_hash, &thumbnail_hash);
+            // Before the hash locks: a review of the same bytes does not wait for it.
+            let published = gc::pictures_among_on(&mut tx, &hashes).await?;
+            hashes.retain(|hash| !published.contains(hash));
+            if !hashes.is_empty() {
+                withheld = withhold(&mut tx, id, &hashes, WITHHELD_DELETED, now).await?;
+            }
+        }
         tx.commit().await?;
         Ok(Some(DeletedImage {
             user_address,

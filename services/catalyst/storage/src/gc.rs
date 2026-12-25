@@ -400,6 +400,25 @@ pub const CONTENT_SOURCES: &[&str] = &[
     "shop.campaign_images.blob_cid",
 ];
 
+/// The [`CONTENT_SOURCES`] that publish a picture, so that the same bytes can also be a photo's.
+/// With the [`SCENE_FILE_TABLES`] they keep a deleted photo's bytes served
+/// ([`pictures_among_on`]); the test beside `catalog_is_complete` says why any other source does not.
+const PICTURE_SOURCES: &[&str] = &[
+    "content.content_files.content_hash",
+    "explore.satellite_region.blob_cid",
+    "explore.poster.blob_cid",
+    "worlds.worlds.thumbnail_hash",
+    "worlds.thumbnail_aliases.blob_cid",
+    "social.community_thumbnails.thumbnail_hash",
+    "social.profile_images.blob_cid",
+    "shop.outfit_thumbnails.blob_cid",
+    "shop.campaign_images.blob_cid",
+];
+
+/// The tables of the published World scenes, a replaced one until its eviction. Each has an index
+/// on the hashes of its `entity`'s files ([`pictures_sql`]).
+const SCENE_FILE_TABLES: [&str; 2] = ["worlds.world_scenes", "worlds.retired_world_scenes"];
+
 /// The columns that keep the item-files tree's copy alive: the upload record its writers
 /// (the Builder's item upload and video routes) commit beside the bytes, a draft's computed
 /// hash, and a picture the validator stored for a review. None keeps a public copy
@@ -1206,6 +1225,40 @@ pub async fn published_among_on(
     references_among(conn, pins, keys, false, ALL_ROWS).await
 }
 
+/// The keys among `keys` that published content other than a photo names. Private records,
+/// unfinished uploads and handoff pins do not count. Made for a photo's few keys: each one is
+/// looked up alone in the scenes' files, where [`published_among_on`] reads every list once.
+pub async fn pictures_among_on(
+    conn: &mut sqlx::PgConnection,
+    keys: &[String],
+) -> Result<HashSet<String>, GcError> {
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(pictures_sql()))
+        .bind(keys)
+        .fetch_all(conn)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// One statement over [`PICTURE_SOURCES`] and [`SCENE_FILE_TABLES`]. A scene's hashes are spelled
+/// as `worlds.world_scenes_file_hashes_idx` and its twin on the retired scenes index them.
+fn pictures_sql() -> String {
+    let columns = PICTURE_SOURCES.iter().map(|source| {
+        let (table, column) = split_source(source);
+        let live = reference_predicate(None, source);
+        format!("SELECT DISTINCT {column} FROM {table} WHERE {column} = ANY($1){live}")
+    });
+    let scenes = SCENE_FILE_TABLES.iter().map(|table| {
+        format!(
+            "SELECT key FROM unnest($1::text[]) key WHERE EXISTS (SELECT 1 FROM {table} \
+             WHERE jsonb_path_query_array(entity, '$.content[*].hash') @> to_jsonb(ARRAY[key]))"
+        )
+    });
+    columns
+        .chain(scenes)
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+}
+
 async fn references_among(
     conn: &mut sqlx::PgConnection,
     pins: Pins<'_>,
@@ -1967,6 +2020,151 @@ mod tests {
                 .expect("every source statement runs against the schema");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every content source keeps a deleted photo's bytes served, or has a reason not to.
+    #[test]
+    fn a_source_keeps_a_deleted_photo_served_or_says_why_not() {
+        const DOCUMENT: &str = "an entity document or a list of them, never a picture";
+        const UNFINISHED: &str = "an upload that is not published yet";
+        const PRIVATE: &str = "a private record";
+        let asked_scenes = SCENE_FILE_TABLES.map(|table| format!("{table}.entity"));
+        let left_out = [
+            ("content.deployments.entity_id", DOCUMENT),
+            ("content.active_pointers.entity_id", DOCUMENT),
+            ("content.local_entities.entity_id", DOCUMENT),
+            ("content.snapshots.hash", DOCUMENT),
+            ("content.failed_deployments.entity_id", DOCUMENT),
+            ("content.pending_deployments.entity_id", DOCUMENT),
+            ("content.pending_deployment_files.hash", UNFINISHED),
+            ("explore.world_manifest.blob_cid", "a JSON document"),
+            (
+                "worlds.federation_worlds.thumbnail_hash",
+                "a label a peer printed, whose bytes this node does not serve",
+            ),
+            ("worlds.world_scenes.entity_id", DOCUMENT),
+            ("worlds.retired_world_scenes.entity_id", DOCUMENT),
+            ("worlds.pending_scenes.entity_id", DOCUMENT),
+            ("worlds.pending_scene_files.hash", UNFINISHED),
+            ("worlds.pending_scenes.entity", UNFINISHED),
+            ("social.community_contents.cid", "the text of a post"),
+            ("social.player_report_evidence.content_hash", PRIVATE),
+            ("social.mls_commits.commit_cid", PRIVATE),
+            ("social.mls_commits.welcome_cid", PRIVATE),
+            ("social.mls_message_refs.ciphertext_cid", PRIVATE),
+            ("builder.items.content_hash", DOCUMENT),
+            ("builder.items.catalyst_content_hash", DOCUMENT),
+            (
+                "camera_reel.images.image_hash",
+                "the reel's own statement counts the photos that are not rejected",
+            ),
+            (
+                "camera_reel.images.thumbnail_hash",
+                "the reel's own statement counts the photos that are not rejected",
+            ),
+        ];
+        let mut classified: Vec<&str> = PICTURE_SOURCES
+            .iter()
+            .copied()
+            .chain(asked_scenes.iter().map(String::as_str))
+            .chain(left_out.iter().map(|(source, _)| *source))
+            .collect();
+        let mut sources = [CONTENT_SOURCES, JSON_SOURCES].concat();
+        classified.sort_unstable();
+        sources.sort_unstable();
+        assert_eq!(
+            classified, sources,
+            "add a new source to PICTURE_SOURCES, or here with the reason it is left out"
+        );
+    }
+
+    /// A deleted photo's files are looked up by index in the World scenes and the profile
+    /// pictures, also by the generic plan a kept statement gets. A scene index serves only the
+    /// expression it was built on.
+    #[tokio::test]
+    async fn a_deleted_photos_files_are_looked_up_by_index() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let lines = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (COSTS OFF, GENERIC_PLAN) {}",
+            pictures_sql()
+        )))
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        let line = |row| sqlx::Row::get::<String, _>(row, 0);
+        let plan = lines.iter().map(line).collect::<Vec<_>>().join("\n");
+        for index in [
+            "world_scenes_file_hashes_idx",
+            "retired_world_scenes_file_hashes_idx",
+            "profile_images_blob_cid_idx",
+        ] {
+            assert!(plan.contains(&format!(" {index}")), "{index}: {plan}");
+        }
+    }
+
+    /// A scene's document of any shape is stored, and names the hashes its file list holds as text.
+    #[tokio::test]
+    async fn a_scene_document_of_any_shape_is_indexed() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('shapes.dcl.eth')")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let keys = ["bare", "in-list", "7", "live", "retired"].map(String::from);
+        let documents = |named: &str| {
+            [
+                json!(null),
+                json!(7),
+                json!("bare"),
+                json!([]),
+                json!({}),
+                json!({ "content": null }),
+                json!({ "content": "bare" }),
+                json!({ "content": {} }),
+                json!({ "content": [null, 7, "bare", [], {}, { "file": "a" }, { "hash": null }, { "hash": 7 },
+                    { "hash": ["in-list"] }, { "file": "a", "hash": named }] }),
+            ]
+        };
+        for (n, document) in (0..).zip(documents("live")) {
+            sqlx::query(
+                "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+                 VALUES ('shapes.dcl.eth', $1, '[]', $2, '0x1', '{\"0,0\"}', 1)",
+            )
+            .bind(format!("live-{n}"))
+            .bind(document)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            pictures_among_on(&mut conn, &keys).await.unwrap(),
+            HashSet::from(["live".to_string()])
+        );
+        for (n, document) in (0..).zip(documents("retired")) {
+            sqlx::query(
+                "INSERT INTO worlds.retired_world_scenes (world_name, entity_id, entity, parcels) \
+                 VALUES ('shapes.dcl.eth', $1, $2, '{\"0,0\"}')",
+            )
+            .bind(format!("retired-{n}"))
+            .bind(document)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            pictures_among_on(&mut conn, &keys).await.unwrap(),
+            HashSet::from(["live".to_string(), "retired".to_string()])
+        );
     }
 
     /// Each column keeps one tree's copies: the Builder's upload records and draft hashes the

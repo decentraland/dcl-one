@@ -193,6 +193,14 @@ CREATE INDEX world_scenes_logs_permissions_decoded_idx ON worlds.world_scenes
     USING gin (worlds.logs_permissions_decoded((entity #> '{metadata,logsPermissions}')::text))
     WHERE mirror_source IS NULL;
 
+-- Whether a scene names a file (`storage::gc::pictures_among_on`), by the hashes
+-- of its document's `content` list. The path skips what is not there, so no
+-- document makes it fail. `fastupdate` is off: with entries in a pending list the
+-- planner reads every document instead.
+CREATE INDEX world_scenes_file_hashes_idx ON worlds.world_scenes
+    USING gin (jsonb_path_query_array(entity, '$.content[*].hash') jsonb_path_ops)
+    WITH (fastupdate = off);
+
 -- `GET /collaborator`: the live Genesis scenes listing the signer (partial on
 -- the predicate the query repeats; overwritten rows leave the index). Content
 -- stores the metadata as `{"v": metadata}`, so the array is at `v`.
