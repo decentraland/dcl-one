@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::broker::{
-    mined_released_tx, rebroadcast_recorded_buy, send_recorded_buy, unreverted_txs,
+    mined_released_tx, rebroadcast_recorded_buy, send_recorded_buy, sent_unrecorded, unreverted_txs,
 };
 use crate::checkout::calls::{
     PurchaseMode, build_mana_approve, build_name_mint, build_name_secondary, build_name_transfer,
@@ -236,12 +236,17 @@ pub async fn buy(
     if let Err(ApiError::PaymentRule(Refused(Refusal::NameTaken { .. }))) = &guarded {
         let own = unreverted_txs(&state, signer, &key).await?;
         if !own.is_empty() {
+            let own = own.join(", ");
+            tracing::error!(idempotency_key = %key, tx_hashes = %own, "the NAME is registered and the receipt of this key's own buy was not found; reconcile manually if a retry does not settle it");
             return Err(ApiError::RelayerTimeout(format!(
-                "the NAME is registered, maybe by this key's own transaction ({}), whose receipt \
-                 was not found; nothing was sent by this request. Retry to settle it, and check \
-                 that transaction before treating the buy as failed",
-                own.join(", ")
+                "the NAME is registered, maybe by this key's own transaction ({own}), whose \
+                 receipt was not found; nothing was sent by this request. Retry to settle it, and \
+                 check that transaction before treating the buy as failed; if it is never found, \
+                 reconcile manually"
             )));
+        }
+        if sent_unrecorded(&state, &key).await? {
+            return Err(unrecorded_buy(&key));
         }
     }
     guarded?;
@@ -301,6 +306,14 @@ fn own_claim(key: &str, prior: BrokerClaim) -> Result<Claim, ApiError> {
         "Idempotency-Key {key:?} belongs to another name buy (its mode, registrar, name, buyer or \
          beneficiary differs){recorded}; {advice}"
     )))
+}
+
+/// The answer for a claim that may have sent a transaction it does not name.
+fn unrecorded_buy(key: &str) -> ApiError {
+    ApiError::Conflict(format!(
+        "name buy {key:?} failed under a claim that did not record its transaction before \
+         sending; it may have been broadcast, so it is not bought again \u{2014} reconcile manually"
+    ))
 }
 
 async fn confirm_name_buy(
@@ -380,11 +393,7 @@ async fn resume_name_buy(
                     "name buy {key:?} is being re-armed by a concurrent request; retry"
                 )));
             }
-            Err(ApiError::Conflict(format!(
-                "name buy {key:?} failed under a claim that did not record its transaction \
-                 before sending; it may have been broadcast, so it is not bought again \u{2014} \
-                 reconcile manually"
-            )))
+            Err(unrecorded_buy(key))
         }
         "sent" => {
             let tx = tx_hash.ok_or_else(|| {

@@ -113,6 +113,18 @@ pub(crate) async fn unreverted_txs(
     Ok(unreverted)
 }
 
+/// Whether the key's claim, kept from before a send followed its record, names
+/// no transaction: it may have sent one.
+pub(crate) async fn sent_unrecorded(state: &SharedState, key: &str) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.broker_purchases \
+         WHERE idempotency_key = $1 AND NOT write_ahead AND tx_hash IS NULL)",
+    )
+    .bind(key)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
 /// Records a released buy that mined after all back on its re-armed claim,
 /// fenced like [`record_buy`]. It has a receipt and no bytes, so no dead
 /// look reads it; `recorded_at` is cleared, as the release left it.

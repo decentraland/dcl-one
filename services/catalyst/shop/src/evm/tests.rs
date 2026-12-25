@@ -6198,6 +6198,26 @@ async fn a_taken_name_is_refused_once_every_transaction_of_the_key_reverted() {
             .unwrap(),
         vec![recorded]
     );
+
+    // A claim from before a send followed its record may have sent one.
+    for (write_ahead, answer) in [(false, 409), (true, 422)] {
+        sqlx::query(
+            "UPDATE shop.broker_purchases SET status = 'error', tx_hash = NULL, write_ahead = $2 \
+             WHERE idempotency_key = $1",
+        )
+        .bind(&key)
+        .bind(write_ahead)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(status, answer, "{reply}");
+        assert_eq!(
+            reply.to_string().contains("reconcile manually"),
+            !write_ahead,
+            "{reply}"
+        );
+    }
     delete_key(&pool, "broker_purchases", &key).await;
 }
 
