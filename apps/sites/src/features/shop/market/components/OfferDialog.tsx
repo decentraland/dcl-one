@@ -291,14 +291,14 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         // The amounts on screen are read again before the buyer is told they changed.
         if (e instanceof OfferTermsChangedError) {
           await (relayed ? qc.fetchQuery({ ...termsRead, staleTime: 0 }) : qc.fetchQuery({ ...allowanceRead, staleTime: 0 })).catch(() => {});
-          throw inForm(authorized ? new Error("Your open offers or your MANA approval changed, so the offer wasn't sent. Check the amounts and send the offer again.", { cause: e }) : e);
+          throw inForm(authorized ? new Error("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.", { cause: e }) : e);
         }
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
         if (!(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: relayed ? termsRead.queryKey : allowanceRead.queryKey });
         const stays = authorized?.mana ?? (phases.includes("approving") && phases.at(-1) === "signing" ? mana : null);
-        if (declined(e) && stays !== null) throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${stays} MANA stays.`, { cause: e });
+        if (declined(e) && stays !== null) throw new Error(`You declined the offer in your wallet, so it wasn't sent. Your authorization for ${stays} MANA stays.`, { cause: e });
         if (part === "authorize" && isTxPending(e)) throw new Error(`Your MANA authorization is still confirming on ${chainLabel(chainId)}. Press Authorize again in a moment to check it.`, { cause: e });
-        if (authorized && (e as Error | null)?.message === ALLOWANCE_UNREAD) throw new Error("We couldn't read your MANA allowance, so the offer wasn't sent. Try again in a moment.", { cause: e });
+        if (authorized && (e as Error | null)?.message === ALLOWANCE_UNREAD) throw new Error("We couldn't read your MANA authorization, so the offer wasn't sent. Try again in a moment.", { cause: e });
         // An approval may have gone out before, so it isn't said that nothing was sent.
         if (inApp && e instanceof WalletAccountChangedError) throw new Error("Your sign-in changed before the offer was sent, so it wasn't. Try again.", { cause: e });
         // Moved right after an earlier approval was cleared: both are said, since no offer is covered until MANA is approved again.

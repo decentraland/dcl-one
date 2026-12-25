@@ -421,7 +421,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
             {takes ? (
               <Alert id={takesId} tone="info">
                 {takes.network === 'ethereum'
-                  ? `Up to ${takes.amount} MANA on Ethereum will leave your wallet only if the seller accepts your offer.`
+                  ? `Up to ${takes.amount} MANA on Ethereum will leave your account only if the seller accepts your offer.`
                   : `Up to ${takes.amount} MANA will leave your account only if the seller accepts your offer.`}
               </Alert>
             ) : null}

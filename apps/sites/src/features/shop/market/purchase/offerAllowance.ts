@@ -36,7 +36,7 @@ export type OfferTerms = Readonly<{
 export class OfferTermsChangedError extends Error {
   override name = "OfferTermsChangedError";
   constructor() {
-    super("Your open offers or your MANA approval changed, so nothing was sent. Check the amounts and send the offer again.");
+    super("Your open offers or your MANA authorization changed, so nothing was sent. Check the amounts and send the offer again.");
   }
 }
 

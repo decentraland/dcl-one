@@ -72,7 +72,7 @@ describe('when the offer dialog shows its form', () => {
     rerender(<ShopSendOffer item={ITEM} step={form({ price: '1000000.5', amount: '1,000,000.5', canSend: true })} onClose={() => {}} />)
     expect(send()).toHaveAccessibleDescription('Up to 1,000,000.5 MANA will leave your account only if the seller accepts your offer.')
     rerender(<ShopSendOffer item={ITEM} step={form({ network: 'ethereum', price: '500', amount: '500', canSend: true })} onClose={() => {}} />)
-    expect(send()).toHaveAccessibleDescription('Up to 500 MANA on Ethereum will leave your wallet only if the seller accepts your offer.')
+    expect(send()).toHaveAccessibleDescription('Up to 500 MANA on Ethereum will leave your account only if the seller accepts your offer.')
   })
 
   it('should leave that line out while the amount is not one it can offer', () => {

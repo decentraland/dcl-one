@@ -1003,7 +1003,7 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     const sign = await screen.findByRole("button", { name: "Sign offer" });
     allowed = 0n;
     fireEvent.click(sign);
-    expect(await screen.findByText("Your open offers or your MANA approval changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+    expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
   });
@@ -1543,7 +1543,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await waitFor(() => expect(send()).toBeEnabled());
         open = [100, 20];
         fireEvent.click(send());
-        expect(await screen.findByText(/Your open offers or your MANA approval changed, so nothing was sent/)).toBeInTheDocument();
+        expect(await screen.findByText(/Your open offers or your MANA authorization changed, so nothing was sent/)).toBeInTheDocument();
         expect(screen.getByText(APPROVES)).toHaveTextContent("200 MANA on Polygon: 80 for this offer and 120");
         m.untouched();
         fireEvent.click(send());
@@ -1631,7 +1631,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The approval for 180 MANA stays.")).toBeInTheDocument();
+        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. Your authorization for 180 MANA stays.")).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.posted).toHaveLength(0);
         // Reported as the user's own decline, not as an unknown failure.
@@ -1699,7 +1699,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["Authorize", "MetaTransaction", /declined|cancelled|rejected/i, 0],
-        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. The approval for 180 MANA stays.", 1],
+        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. Your authorization for 180 MANA stays.", 1],
       ] as const)("stays on its step when the wallet declines %s, and goes on with the next press", async (step, primaryType, says, out) => {
         const m = await start();
         const request = m.wallet.request.bind(m.wallet);
@@ -1743,7 +1743,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         const m = await authorized({ bids: bids((url) => others(...open).reply({ url, body: null, headers: {} })) });
         open = [100, 20];
         press("Sign offer");
-        expect(await screen.findByText("Your open offers or your MANA approval changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+        expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
         expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
@@ -1761,7 +1761,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         const m = await authorized({ allowance: () => (taken ? 0n : granted()) });
         taken = true;
         press("Sign offer");
-        expect(await screen.findByText(/MANA approval changed, so the offer wasn't sent/)).toBeInTheDocument();
+        expect(await screen.findByText(/MANA authorization changed, so the offer wasn't sent/)).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(signedKinds(m)).toEqual(["MetaTransaction"]);
       });
