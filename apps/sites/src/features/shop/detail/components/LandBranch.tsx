@@ -10,7 +10,7 @@
 // components/Table/{TableContainer,TableContent}/*.tsx; icons vendored from webapp/src/images into landbranch-assets/.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, CopyFeedback, Dropdown, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopActivityRentals, ShopLatestSales, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
+import { Alert, Button, CopyFeedback, Dropdown, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopActivityRentals, ShopLatestSales, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { REPORTED_LINE, useReportedToken } from "../reportedToken";
 import { Link, useNavigate, useHref, useLinkClickHandler } from "react-router";
@@ -307,13 +307,20 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
           {description?.trim() ? <Description text={description} /> : null}
           <LandAttributes result={result} land={land} owner={owner} heldByRentals={heldByRentals} tiles={tiles} footprint={footprint} coordinates={coordinates} />
           <hr className="shop-landpdp__divider" />
+          {reported ? (
+            <Alert tone="warning" data-testid="token-reported">
+              {REPORTED_LINE}
+            </Alert>
+          ) : null}
           <div className="shop-landtoken__action-box">
             <SaleRentBox result={result} land={land} reported={reported} account={account} onSignIn={onSignIn} onChanged={onChanged} />
           </div>
-          <p className="shop-landpdp__note">
-            <GeneralInfoButton size={16} aria-hidden="true" />
-            {reported ? REPORTED_LINE : hasNoLand(land) ? NO_LAND_LINE : "LAND can only be purchased with MANA on Ethereum."}
-          </p>
+          {reported ? null : (
+            <p className="shop-landpdp__note">
+              <GeneralInfoButton size={16} aria-hidden="true" />
+              {hasNoLand(land) ? NO_LAND_LINE : "LAND can only be purchased with MANA on Ethereum."}
+            </p>
+          )}
         </div>
       </div>
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />

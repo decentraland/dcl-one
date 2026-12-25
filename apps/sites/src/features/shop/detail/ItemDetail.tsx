@@ -8,7 +8,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -903,9 +903,9 @@ export default function ItemDetail() {
       </div>
     ) : null;
   const reportedNotice = reported ? (
-    <p role="status" data-testid="token-reported">
+    <Alert tone="warning" data-testid="token-reported">
       {REPORTED_LINE}
-    </p>
+    </Alert>
   ) : null;
   const stock = supply !== null && maxSupply ? { supply, max: maxSupply } : null;
   const siblings = collectionItemsQ.data?.items ?? [];

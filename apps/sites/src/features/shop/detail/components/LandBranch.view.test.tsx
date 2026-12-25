@@ -359,6 +359,8 @@ describe("the LAND page", () => {
     renderLand({ answers: { ...NO_ACTIVITY, [`/v1/reported-tokens/1/${BOOK.land}/77`]: { ok: true, data: { reported: true } } } });
     await waitFor(() => expect(screen.getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true"));
     expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(line);
+    expect(screen.getByTestId("token-reported")).toHaveTextContent(line);
+    expect(screen.getByTestId("token-reported")).toHaveAttribute("data-tone", "warning");
     expect(screen.queryByText("LAND can only be purchased with MANA on Ethereum.")).toBeNull();
   });
 

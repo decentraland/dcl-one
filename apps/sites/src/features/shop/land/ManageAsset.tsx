@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link, useParams } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Alert, Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -627,9 +627,9 @@ function RentBox({
 
 function ReportedNote() {
   return (
-    <div className="shop-land-note shop-land-note--warn" role="status" data-testid="token-reported">
-      <p>{REPORTED_LINE}</p>
-    </div>
+    <Alert tone="warning" data-testid="token-reported">
+      {REPORTED_LINE}
+    </Alert>
   );
 }
 
