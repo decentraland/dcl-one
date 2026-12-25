@@ -208,7 +208,10 @@ spread of the case's own reference runs: s is the standard deviation of their ow
 have one and m how many of the layer's runs do. A cell of m runs, pooled, falls by chance within
 2.5 s √(1/m + 1/n) of the reference's P50 and 3 s √(1/m + 1/n) of its P95 on every case of three live
 references but one (bootstrapped for m = 5 and 20, at the 95th percentile), where a fraction of the
-value was tighter than a lossy link's spread and looser than a clean one's.
+value was tighter than a lossy link's spread and looser than a clean one's. When one reference run holds
+most of s (without it s is under half) and the verdict with it differs from the one without it, the
+metric is left undecided and names that run: a broken run and a link whose tail one run of a few
+catches look alike there, and only more runs tell them apart.
 
 | Metric | Compared | Agrees when the difference is at most |
 |---|---|---|
@@ -423,6 +426,6 @@ of Δv and a disturbed start in the `start_` metrics alone, and checks each thre
 
 A live comparison of two builds decides only with at least five alternating boots per arm, ten for the jumps
 and Δv P99 on `n3`, `dl-burst` and `mobile-4g-both`. The
-arms differ when their pooled cells differ by more than the reference's run-to-run spread: Δv P99
-steady by max(1.4 m/s, 30 %), position P95 by max(4 cm, 35 %) or the lag by 17 ms. A smaller
+arms differ when their pooled cells differ by more than the reference's run-to-run spread, as the
+`AGREE` table under "Checks" sets it for Δv P99 steady, position P95 and the lag. A smaller
 difference is noise; Δv P50 and P95, which single episodes move less, stand beside it.
