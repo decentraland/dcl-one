@@ -6640,6 +6640,11 @@ recreated that physical room after a successful delete. The existing
 physical name. Expect growth with conversation count and monitor relation
 size. Deleting revision keys while delayed effects refer to them risks
 mistaking old work for the current revision.
+A kick deletes one member's row. Each wallet's join webhook in a community room
+reads its own row for that exact generation (one primary-key probe) and removes
+a participant without one.
+Credentials are answered only after the row commits, so a member who was not
+kicked, or who joined the chat again, has it.
 A generated intent stores its UUID in `room_id` and original community or call
 ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
 outside a transaction and successful completion removes only its own revision.
@@ -15322,7 +15327,9 @@ refresh and for each streaming notice (a Genesis place's base parcel, the
 place of a world key's scene or, for a world removal, of each active scene,
 with the grants a place removal ended at its `removed_at` on any scene of
 the world). Writes are rare:
-one row for `POST` or `DELETE /scene-admin`, and the place removal cleanup.
+one row for `POST` or `DELETE /scene-admin`, and the place removal cleanup. A
+`DELETE` also ends the presenter role the grant carried
+([presenter workload](#room-presenter-authority-and-projection-workload)).
 
 Invariants:
 
@@ -15388,13 +15395,14 @@ row for each `(place_id, banned_address)`, under a key stable across redeploys
 (`ResolvedRoom::ban_key`): `<world>:<base parcel>` for a world scene (above),
 the place of a Genesis scene, the canonical base parcel its admins use. A
 Genesis room name carries no deployment; `ResolvedRoom::resolve_ban_key` reads
-it for the relay and Cast checks, and refuses a room no deployment stands
-behind (an overwritten scene) instead of reading its entity id. The scene-state
-socket and its sweep read the key from the deployment they host.
+it for the relay, Cast and player join checks, and refuses a room no deployment
+stands behind (an overwritten scene) instead of reading its entity id. The
+scene-state socket and its sweep read the key from the deployment they host.
 
 Workload: one primary-key read for each scene join (`/get-scene-adapter`, a
-relay admission, a Cast watcher, a scene-state socket and its sweep) and
-moderation request; each Genesis relay admission and Cast watcher check adds
+relay admission, a Cast watcher, a player's join webhook in a Genesis scene
+room, a scene-state socket and its sweep) and moderation request; each Genesis
+relay admission, Cast watcher check and player's join webhook adds
 one resolver lookup of the deployment (`content.deployments` by entity id);
 one read of a
 place's rows for a room metadata refresh and a ban listing
@@ -15438,6 +15446,14 @@ Invariants:
   (`infra/containers/README.md`, "Scene admin upgrade").
 - A kick intent queued before the release names the entity id; the removal
   job reads its ban again on the scene's place (`legacy_ban_key`).
+- The join webhook of a wallet in a Genesis scene room reads the platform and
+  scene bans and the deny list as they are when it is processed, as
+  `/get-scene-adapter` does, and removes a banned wallet. A late, repeated or
+  superseded join reads the same current facts, so a lifted ban removes nobody.
+  A failed read keeps the effect pending. The check also runs when the room's
+  metadata could not be written, and only the effect that failed is retried. A room whose scene was replaced has no
+  scene ban key, so the platform's bans apply. World rooms are covered by the
+  access sweep (`revocation::sweep`).
 
 ## Scene screens
 
@@ -15561,8 +15577,9 @@ emits a best-effort hint after publication and readers recover on demand.
 ## Stream key notifications
 
 A Cast stream key (`social.scene_stream_access`) is stale when the scene of its
-room was deployed again or removed, or when its minter lost the place. The
-gatekeeper checks a key on each use and in its key job
+room was deployed again or removed, or when its minter lost the place. While
+that authority cannot be read, the lease document included, the key is kept and
+its use answers 503. The gatekeeper checks a key on each use and in its key job
 (`comms-streaming-key-recheck`: 20 keys each 600 s in place order, so every
 key in `ceil(keys / 20) * 10` minutes; its cursor moves with each key and
 lives in the process, and the expiry of keys is a job of its own). The shared
@@ -18265,13 +18282,39 @@ The workload is one indexed membership read for each recognized Cast command,
 an ordered presenter list for one room incarnation, a serialized edit to one
 identity or a bounded streamer set, and periodic complete projection/readback.
 `room_presenters` keeps original identity spelling, insertion order, enabled
-state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts and the
-participant SID observed for a webhook grant. Its primary key identifies the
+state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts, the
+participant SID observed for a webhook grant and `granted_by`, the other wallet that last gave the role by hand
+under that spelling (an earlier one is not kept; NULL for an automatic or a self-given role). Its primary key identifies the
 room, SID and identity; the partial expression index serves case-insensitive
 command membership for enabled facts. A manual demotion of a wallet ends its
 role in every spelling and leaves the tombstone under the lowercase one, which
 admissions use. SQL tombstones retain manual demotion against delayed effects. Only successful eligible promotions create grants;
 ordinary visitor/admin lookups create no disabled pending row.
+
+`DELETE /scene-admin` ends the presenter role of the removed admin in the scene's
+current room, in the transaction that ends the grant: it takes the room lock,
+disables the wallet's rows in any spelling and raises their edit revision, or
+writes a tombstone when there is none, so an admission that read the grant before
+cannot restore the role. The role stays when the wallet still manages the scene
+without the grant (a LAND owner, a lease holder), or when a `granted_by` of one
+of its spellings still manages it; both are read before the transaction, and an
+unreadable authority, the lease document included, refuses the removal. Under the
+lock, rows without a granter and rows whose granter was found not to manage the
+scene end; a role that a manager gives while the removal waits stays. This is
+one read of the wallet's rows and at most two writes for each removal, and for a
+wallet that presents one authority decision for itself and one for each distinct
+`granted_by` until one manages the scene. Step
+`0147_room_presenter_granter` adds `granted_by`, nullable and without a backfill:
+a role given by hand before it has no granter and ends with the grant. A manager
+can give it again. A binary from before the step neither writes nor clears the
+column: while its replicas drain, a role that one of them ends and gives again on
+admission keeps the granter it had.
+
+A manual edit reads its signer's grant (`social.scene_admins`, one primary-key
+read) before the authority decision and again under the room lock, and is refused
+when the grant ended in between, so a waiting edit cannot follow the removal. The
+second read takes no row lock: the removal holds that row while it waits for the
+room. LAND, lease and World authority are not read again.
 
 The per-room projection row holds the current observed SID, desired and applied
 revisions, retry time, verification time and a UUID claim with expiry. The due

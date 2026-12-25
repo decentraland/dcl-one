@@ -100,6 +100,10 @@ World aggregate discovery, upstream catalogue IDs, Genesis storage scopes and
 comms room-name contracts remain unchanged. The periodic catalogue job refreshes
 metadata; it does not own identity lifecycle.
 
+The join webhook of a player in a Genesis scene room reads the current bans and
+removes a banned wallet (`streaming::cast::refuse_on_join`), also when the room's
+metadata could not be written. World rooms are covered by the access sweep.
+
 Scene admin grants (`social.scene_admins`) use the same place: the world scene's
 UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
 redeploy of the same place keeps the admins, their stream key access and their

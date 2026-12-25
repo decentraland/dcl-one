@@ -2305,4 +2305,5 @@ const MAIN_STEP_LOCKS: &str = r#"
 0145 credits.idempotency ACCESS EXCLUSIVE
 0145 credits.idempotency constraint idempotency_scope_check
 0145 credits.idempotency ACCESS EXCLUSIVE
+0147 social.room_presenters ACCESS EXCLUSIVE
 "#;
