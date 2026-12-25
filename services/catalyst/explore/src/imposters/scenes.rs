@@ -6,8 +6,10 @@
 //!
 //! A realm's scenes are read as the Explorer reads them
 //! (`scene_runner::initialize_scene`):
-//! - a realm that lists its scenes in its about document (`scenesUrn`, a
-//!   World) has those, each on the parcels of its own scene.json;
+//! - a realm that lists scenes in its about document (`scenesUrn`, a World)
+//!   has those, or the ones of its `GET /scenes` when that counts another
+//!   number (a World's about names only its newest), each on the parcels of
+//!   its own scene.json;
 //! - else its content server lists every active scene at once
 //!   (`GET /entities/active/scenes`);
 //! - else, from a content server without that route, the scenes on a tile's
@@ -84,12 +86,52 @@ struct ActiveScene {
     pointers: Vec<String>,
 }
 
+/// `GET /scenes` of a World.
+#[derive(Deserialize)]
+struct WorldScenes {
+    scenes: Vec<WorldScene>,
+    total: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorldScene {
+    entity_id: String,
+}
+
 /// An entry of `POST /entities/active`, and an entity's own file, which does
-/// not carry its id.
+/// not carry its id. The Explorer reads none without `pointers` and `content`.
 #[derive(Deserialize)]
 struct Entity {
     id: Option<String>,
+    #[serde(rename = "pointers")]
+    _pointers: Vec<String>,
+    #[serde(rename = "content")]
+    _content: Vec<ContentFile>,
     metadata: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct ContentFile {
+    #[serde(rename = "file")]
+    _file: String,
+    #[serde(rename = "hash")]
+    _hash: String,
+}
+
+/// What the Explorer requires of a scene.json (`common::structs::SceneMeta`).
+#[derive(Deserialize)]
+struct SceneMeta {
+    #[serde(rename = "main")]
+    _main: String,
+    scene: SceneParcels,
+}
+
+#[derive(Deserialize)]
+struct SceneParcels {
+    #[serde(rename = "base")]
+    _base: String,
+    parcels: Vec<String>,
 }
 
 impl Entity {
@@ -98,10 +140,10 @@ impl Entity {
     fn parcels(&self) -> Vec<Parcel> {
         self.metadata
             .as_ref()
-            .and_then(|metadata| metadata.pointer("/scene/parcels")?.as_array())
+            .and_then(|metadata| SceneMeta::deserialize(metadata).ok())
             .into_iter()
-            .flatten()
-            .filter_map(|parcel| parse_parcel(parcel.as_str()?))
+            .flat_map(|meta| meta.scene.parcels)
+            .filter_map(|parcel| parse_parcel(&parcel))
             .collect()
     }
 }
@@ -223,6 +265,7 @@ impl RealmScenes {
             .content
             .map(|content| content.public_url.trim_end_matches('/').to_string());
         if let Some(urns) = config.scenes_urn.filter(|urns| !urns.is_empty()) {
+            let urns = self.world_scenes(address, urns).await?;
             return self.listed(&urns, content.as_deref()).await;
         }
         let server = config
@@ -313,10 +356,39 @@ impl RealmScenes {
         }))
     }
 
-    /// The scenes an about document lists, each read from where its urn says,
-    /// or from the realm's content server. One that names no entity, or whose
-    /// entity is not there or can't be parsed, is none of the realm's, as for
-    /// the Explorer; a server that doesn't answer leaves the realm unread.
+    /// The scenes of the World at `address`, whose about document lists
+    /// `urns`: the Explorer's `update_scene_urns`. Those of its `GET /scenes`,
+    /// on the first urn's server, when that counts another number; else, and
+    /// from a World without that route, `urns`.
+    async fn world_scenes(&self, address: &str, urns: Vec<String>) -> Result<Vec<String>> {
+        let request = self.http.get(format!("{address}/scenes"));
+        let found = match self.json::<WorldScenes>(request).await {
+            Ok(found) => found,
+            Err(e) if refused(&e) => {
+                tracing::debug!(%address, error = %format!("{e:#}"), "no scene list, its about document's is used");
+                return Ok(urns);
+            }
+            Err(e) => return Err(e),
+        };
+        if found.total == 0 || found.total == urns.len() {
+            return Ok(urns);
+        }
+        let Some((_, base)) = urns.first().and_then(|urn| parse_scene_urn(urn)) else {
+            return Ok(urns);
+        };
+        let query = base.map_or_else(String::new, |base| format!("?=&baseUrl={base}"));
+        Ok(found
+            .scenes
+            .iter()
+            .map(|scene| format!("urn:decentraland:entity:{}{query}", scene.entity_id))
+            .collect())
+    }
+
+    /// The scenes `urns` name, each read from where its urn says, or from the
+    /// realm's content server. One that names no entity, or whose entity is
+    /// refused or can't be parsed, is none of the realm's, as for the
+    /// Explorer; a server that doesn't answer leaves the realm unread. Of two
+    /// on one parcel the later has it.
     async fn listed(&self, urns: &[String], content: Option<&str>) -> Result<Scenes> {
         anyhow::ensure!(
             urns.len() <= MAX_LISTED_SCENES,
@@ -339,14 +411,14 @@ impl RealmScenes {
                     .await
                 {
                     Ok(entity) => anyhow::Ok(Some((scene_key(&id), entity.parcels()))),
-                    Err(e) if no_entity(&e) => {
+                    Err(e) if refused(&e) => {
                         tracing::debug!(%urn, error = %format!("{e:#}"), "listed scene skipped");
                         Ok(None)
                     }
                     Err(e) => Err(e),
                 }
             })
-            .buffer_unordered(REQUESTS_IN_FLIGHT)
+            .buffered(REQUESTS_IN_FLIGHT)
             .try_collect()
             .await?;
         Ok(Scenes::All {
@@ -412,12 +484,18 @@ impl RealmScenes {
     }
 }
 
-/// Whether reading an entity failed for good: it is not there, or is none.
-fn no_entity(error: &anyhow::Error) -> bool {
+/// Whether a read failed for good: the server refuses it, or what it answers
+/// is not what was asked for. Asking too often or too slowly may pass.
+fn refused(error: &anyhow::Error) -> bool {
     error.is::<serde_json::Error>()
         || error
             .downcast_ref::<reqwest::Error>()
-            .is_some_and(|e| e.status() == Some(StatusCode::NOT_FOUND))
+            .and_then(reqwest::Error::status)
+            .is_some_and(|status| {
+                status.is_client_error()
+                    && status != StatusCode::REQUEST_TIMEOUT
+                    && status != StatusCode::TOO_MANY_REQUESTS
+            })
 }
 
 /// The key `scenes` (the key of each parcel with one) give `tile`.

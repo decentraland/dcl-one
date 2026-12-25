@@ -50,9 +50,11 @@ and spellings that said which directory a request read.
   loads; a realm's bare name, or an address the table lacks, queues
   nothing.
 - **The node checks a key before it queues a bake.** It reads the realm's
-  scenes as the Explorer does: the list in a World's about document, else the
-  content server's `GET /entities/active/scenes`, else `POST /entities/active`
-  for the tile's parcels. A miss whose key those scenes don't give its tile
+  scenes as the Explorer does: a World's own list (its about document's, or
+  its `GET /scenes` when that counts another number, since the about names
+  only the newest scene), else the content server's
+  `GET /entities/active/scenes`, else `POST /entities/active` for the tile's
+  parcels. A miss whose key those scenes don't give its tile
   queues nothing. Scenes are held for a minute, and read again after 10
   seconds for a key they don't give, so a redeployed scene's new key is taken
   soon. A realm whose scenes cannot be read queues nothing.

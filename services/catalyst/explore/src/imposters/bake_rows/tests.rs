@@ -312,8 +312,11 @@ async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
         Enqueued::Present,
         "about to be baked for the first"
     );
+    // Also once its wait is over, until the baker comes to it.
     let deferred = a.claim(lease).await.unwrap().unwrap();
-    assert!(a.release(&deferred, hour).await.unwrap());
+    let moment = Duration::from_millis(1);
+    assert!(a.release(&deferred, moment).await.unwrap());
+    tokio::time::sleep(moment * 10).await;
     assert_eq!(
         b.enqueue(REALM, archive(1), false, 2).await.unwrap(),
         Enqueued::Present
@@ -323,12 +326,16 @@ async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
         Enqueued::Full,
         "the other's own depth"
     );
-    assert!(a.claim(lease).await.unwrap().is_none());
     assert!(
         b.enqueue("other", archive(1), false, 1)
             .await
             .unwrap()
             .queued()
+    );
+    assert_eq!(
+        a.enqueue(REALM, archive(1), false, 2).await.unwrap(),
+        Enqueued::Present,
+        "taken over once, not back and forth"
     );
     let taken = a.claim(lease).await.unwrap().unwrap();
     assert_eq!(

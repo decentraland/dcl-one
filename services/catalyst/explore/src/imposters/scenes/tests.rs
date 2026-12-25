@@ -16,6 +16,8 @@ pub(crate) struct Realm {
     pub(crate) scenes: Vec<(&'static str, Vec<&'static str>)>,
     /// Whether it has `GET /entities/active/scenes`.
     pub(crate) lists: bool,
+    /// What its `GET /scenes` answers, when it has the route.
+    pub(crate) world: Option<Value>,
     /// What it answers for an entity's file in place of it.
     pub(crate) broken: HashMap<&'static str, (StatusCode, &'static str)>,
     /// Each request it answered.
@@ -25,7 +27,12 @@ pub(crate) struct Realm {
 pub(crate) type Shared = Arc<Mutex<Realm>>;
 
 fn entity(id: &str, parcels: &[&str]) -> Value {
-    json!({ "id": id, "pointers": parcels, "metadata": { "scene": { "base": parcels[0], "parcels": parcels } } })
+    json!({
+        "id": id,
+        "pointers": parcels,
+        "content": [{ "file": "bin/index.js", "hash": "bafkreijs" }],
+        "metadata": { "main": "bin/index.js", "scene": { "base": parcels[0], "parcels": parcels } },
+    })
 }
 
 pub(crate) async fn serve(realm: Realm) -> (String, Shared) {
@@ -41,6 +48,14 @@ pub(crate) async fn serve(realm: Realm) -> (String, Shared) {
             "content": { "publicUrl": format!("{content}/content/") },
             "configurations": realm.config,
         }))
+    };
+    let world = |State(realm): State<Shared>| async move {
+        let mut realm = realm.lock();
+        realm.asked.push("scenes".into());
+        match &realm.world {
+            Some(scenes) => axum::Json(scenes.clone()).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
     };
     let list = |State(realm): State<Shared>, headers: HeaderMap| async move {
         let mut realm = realm.lock();
@@ -77,6 +92,9 @@ pub(crate) async fn serve(realm: Realm) -> (String, Shared) {
         axum::Json(found)
     };
     let contents = |State(realm): State<Shared>, Path(id): Path<String>| async move {
+        if id == "slow" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         let mut realm = realm.lock();
         realm.asked.push(format!("contents {id}"));
         if let Some(broken) = realm.broken.get(id.as_str()) {
@@ -95,6 +113,7 @@ pub(crate) async fn serve(realm: Realm) -> (String, Shared) {
     };
     let app = Router::new()
         .route("/about", get(about))
+        .route("/scenes", get(world))
         .route("/content/entities/active/scenes", get(list))
         .route("/content/entities/active", post(active))
         .route("/content/contents/{id}", get(contents))
@@ -211,11 +230,31 @@ async fn a_world_goes_without_the_scenes_that_are_not_there() {
             "urn:decentraland:entity:../b",
             "urn:decentraland:entity:gone",
             "urn:decentraland:entity:text",
+            "urn:decentraland:entity:removed",
+            "urn:decentraland:entity:nomain",
+            "urn:decentraland:entity:nocontent",
             "urn:decentraland:entity:b",
             "urn:decentraland:entity:c",
         ] }),
         scenes: scenes(),
-        broken: HashMap::from([("text", (StatusCode::OK, "no entity"))]),
+        broken: HashMap::from([
+            ("text", (StatusCode::OK, "no entity")),
+            ("removed", (StatusCode::GONE, "")),
+            (
+                "nomain",
+                (
+                    StatusCode::OK,
+                    r#"{"pointers":["1,1"],"content":[],"metadata":{"scene":{"base":"1,1","parcels":["1,1"]}}}"#,
+                ),
+            ),
+            (
+                "nocontent",
+                (
+                    StatusCode::OK,
+                    r#"{"pointers":["1,1"],"metadata":{"main":"a.js","scene":{"base":"1,1","parcels":["1,1"]}}}"#,
+                ),
+            ),
+        ]),
         ..Default::default()
     })
     .await;
@@ -230,6 +269,57 @@ async fn a_world_goes_without_the_scenes_that_are_not_there() {
             .give(&address, &archive(0, 1, 0, scene_key("a")))
             .await
             .is_err()
+    );
+}
+
+/// This repo's Worlds name only their newest scene in the about document; the
+/// Explorer takes the others from `GET /scenes`, on the same server.
+#[tokio::test]
+async fn a_world_has_the_scenes_its_list_counts() {
+    let (elsewhere, _) = serve(Realm {
+        scenes: scenes(),
+        ..Default::default()
+    })
+    .await;
+    let urn = format!("urn:decentraland:entity:c?=&baseUrl={elsewhere}/content/contents/");
+    let all = json!([{ "entityId": "c" }, { "entityId": "b" }, { "entityId": "a" }]);
+    let (address, _) = serve(Realm {
+        config: json!({ "scenesUrn": [&urn] }),
+        world: Some(json!({ "scenes": all, "total": 3 })),
+        ..Default::default()
+    })
+    .await;
+    gives_the_keys_of_its_scenes(&address).await;
+
+    // as many as the about document has: that one is kept
+    let (address, _) = serve(Realm {
+        config: json!({ "scenesUrn": [&urn] }),
+        world: Some(json!({ "scenes": [{ "entityId": "a" }], "total": 1 })),
+        ..Default::default()
+    })
+    .await;
+    let realm = RealmScenes::new();
+    let c = archive(0, -3, 5, scene_key("c"));
+    assert!(realm.give(&address, &c).await.unwrap());
+}
+
+/// The Explorer places listed scenes in order, however fast each answers.
+#[tokio::test]
+async fn the_later_of_two_listed_scenes_has_their_shared_parcel() {
+    let (address, realm) = serve(Realm {
+        config: json!({ "scenesUrn": ["urn:decentraland:entity:slow", "urn:decentraland:entity:b"] }),
+        scenes: vec![("slow", vec!["0,0"]), ("b", vec!["0,0"])],
+        ..Default::default()
+    })
+    .await;
+    let key = |id| archive(0, 0, 0, scene_key(id));
+    assert!(RealmScenes::new().give(&address, &key("b")).await.unwrap());
+    assert!(realm.lock().asked.contains(&"contents slow".to_string()));
+    assert!(
+        !RealmScenes::new()
+            .give(&address, &key("slow"))
+            .await
+            .unwrap()
     );
 }
 

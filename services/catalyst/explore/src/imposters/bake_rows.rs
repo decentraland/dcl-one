@@ -6,8 +6,8 @@
 //! and whose scenes the caller checked to give the tile that key (`scenes`).
 //! Realms with other scenes at one tile so ask for rows of their own, and
 //! realms with the same scenes share one, which a miss of another realm takes
-//! over while it waits for one that was not ready. A realm waits for one key of a tile:
-//! a miss of another replaces the row it has queued, in its place. Only rows of
+//! over once a bake has given it back because its realm was not ready. A realm waits for one
+//! key of a tile: a miss of another replaces the row it has queued, in its place. Only rows of
 //! the version this build's renderer writes (`BAKE_VERSION`) are claimed, and
 //! those of one version hold back no other: while a new version rolls out,
 //! each build bakes its own.
@@ -359,10 +359,10 @@ impl PgBakeRows {
         depth: usize,
     ) -> Result<Enqueued> {
         let tile = archive.tile;
-        let held: Option<(String, f64, bool)> = sqlx::query_as(
+        let held: Option<(String, f64, bool, bool)> = sqlx::query_as(
             "SELECT status, \
                     extract(epoch FROM not_before - timezone('UTC', now()))::float8, \
-                    realm = $6 \
+                    realm = $6, not_before > updated_at \
                FROM ops.imposter_bakes \
               WHERE version = $1 AND level = $2 AND x = $3 AND y = $4 AND key = $5",
         )
@@ -376,10 +376,11 @@ impl PgBakeRows {
         .await
         .with_context(|| format!("reading the bake row of {}", archive.rel()))?;
         match held {
-            // Given back by a bake whose realm was not ready: this one may be.
-            Some((status, wait, false)) if status == "queued" && wait > 0.0 => {}
+            // Due later than its last write: given back by a bake whose realm
+            // was not ready. This one may be.
+            Some((status, _, false, true)) if status == "queued" => {}
             Some((status, ..)) if status != "resting" => return Ok(Enqueued::Present),
-            Some((_, rest, _)) if rest > 0.0 => {
+            Some((_, rest, ..)) if rest > 0.0 => {
                 let rest = Duration::try_from_secs_f64(rest).unwrap_or(Duration::MAX);
                 return Ok(Enqueued::Resting(rest));
             }
@@ -449,7 +450,7 @@ impl PgBakeRows {
                       AND imposter_bakes.not_before <= timezone('UTC', now())) \
                   OR (imposter_bakes.status = 'queued' \
                       AND imposter_bakes.realm <> EXCLUDED.realm \
-                      AND imposter_bakes.not_before > timezone('UTC', now()))",
+                      AND imposter_bakes.not_before > imposter_bakes.updated_at)",
         )
         .bind(version_of(&archive))
         .bind(level_of(&tile))
@@ -1225,6 +1226,8 @@ mod memory {
         failures: u32,
         claims: i64,
         rebake: bool,
+        /// Given back to wait, so due later than it was last written.
+        deferred: bool,
         not_before: Instant,
         queued_at: Instant,
         /// Breaks ties of `queued_at`.
@@ -1327,10 +1330,8 @@ mod memory {
             let mut guard = self.rows.lock();
             let (rows, order, _) = &mut *guard;
             match rows.get(&archive) {
-                Some(row)
-                    if row.status == Status::Queued
-                        && row.realm != realm
-                        && row.not_before > now => {}
+                Some(row) if row.status == Status::Queued && row.realm != realm && row.deferred => {
+                }
                 Some(row) if row.status != Status::Resting => return Ok(Enqueued::Present),
                 Some(row) if row.not_before > now => {
                     return Ok(Enqueued::Resting(row.not_before - now));
@@ -1382,6 +1383,7 @@ mod memory {
                     failures,
                     claims,
                     rebake,
+                    deferred: false,
                     not_before: now,
                     queued_at: place.0,
                     order: place.1,
@@ -1463,6 +1465,7 @@ mod memory {
             match guard.0.get_mut(&claim.archive) {
                 Some(row) if row.status == Status::Baking && row.claims == claim.claims => {
                     row.status = Status::Queued;
+                    row.deferred = after > Duration::ZERO;
                     row.not_before = self.now() + after;
                     Ok(true)
                 }
@@ -1489,6 +1492,7 @@ mod memory {
                 if row.status == Status::Baking && row.not_before + BAKING_RETENTION <= now {
                     *order += 1;
                     row.status = Status::Queued;
+                    row.deferred = false;
                     row.queued_at = now;
                     row.not_before = now;
                     row.order = *order;
