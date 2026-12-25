@@ -152,7 +152,9 @@ script's docstring lists the fields it reads.
 
 The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall clocks disagree, is no
 measurement: the lag and every
-metric read at it are then left empty. A hole of 0.75 s or more is a hold, a link that delivers
+metric read at it are then left empty. One fresh frame inside a stall leaves it one hole when either side of
+it lasts 0.3 s or more; a joined hole joins no third, so that states arriving at their rate, each drawn on one
+frame, make no one long hole. A hole of 0.75 s or more is a hold, a link that delivers
 nothing while the player runs on: the lag is fitted outside it and the catch-up after it, and the row
 adds how long the ghost froze (`freeze_s`), how fast it was drawn after the release (`rel_peak`,
 `rel_dv_max`), how long it ran faster than the player (`rel_fast_s`), how late it arrived
@@ -162,8 +164,9 @@ numbers. A hold sets its corrections and tier changes off once, so they are also
 (`corr025_per_hold`, `tier_per_hold`), which no length of the recording changes.
 
 A stop's overshoot is read over 0.8 s after it, inside a window that ends 1 s before the recording:
-a recording needs about 2.2 s of standing after its last stop, or that stop counts in `stops_cut`
-and an overshoot missing for that reason is undecided rather than a disagreement.
+a recording needs about 2.2 s of standing after its last stop (more at a lag past 0.2 s), or that stop
+counts in `stops_cut`. Where either side has such a stop, a stop overshoot that the values present pass or
+that neither side has is undecided; one that they fail still disagrees.
 
 Time in which the observer rendered frames without drawing the player, to the end of its recording and from
 5 s after both record, is left out of every metric and reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording

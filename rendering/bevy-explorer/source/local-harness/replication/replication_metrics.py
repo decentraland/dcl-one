@@ -76,10 +76,13 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  the farthest B draws A past the farthest point A itself reaches along its last direction
                  (up to 0.8 s after the stop, so that A sliding back counts as no overshoot), from 0.3 s
                  before to 0.8 s after the stop at the lag; the largest over the stops. A stop the window ends
-                 less than 1 s after (a recording with under about 2.2 s of standing after it) counts in
-                 `stops_cut` instead; an overshoot missing for that reason is undecided, not a disagreement
+                 less than 1 s after, or less than 0.8 s after at the lag (a recording with under about 2.2 s
+                 of standing after it), counts in `stops_cut` instead, however little of its stand is left.
+                 Where either side has such a stop, a stop overshoot the values present pass is undecided, one
+                 they fail still fails
   hole_pm, hole300_pm, hole_max_ms   runs of B's frames drawn past the newest state (two of them at most 25 ms
-                 apart are one: a fresh frame inside a stall) that start while A,
+                 apart, or 1.5 of B's median frame time, are one when either reaches 0.3 s: a fresh frame inside a
+                 stall; a joined hole joins no third) that start while A,
                  B's median delay earlier (the lag when B records no delay), moves >= 1 m/s 0.05 s and
                  0.15 s in, cut where A slows below 1 m/s: >= 0.1 s and >= 0.3 s per minute of A's motion
                  (>= 1 m/s at the lag), and the longest
@@ -138,7 +141,7 @@ up to `__`, whose rest but a trailing `_s<seed>` must be the same in each record
 scenarios (`clean__reverse`, `clean__stops`) are no repeats of one case, and exit 2. `--alias <label>=<case>` names a label's case. `--min-fps <fps>` leaves out the runs whose observer
 drew fewer frames a second and lists them.
 
-  {"format": "dcl-replication-reference/3",
+  {"format": "dcl-replication-reference/4",
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
    "cases": {"<case>": {
      "n": 5,                                                 runs
@@ -185,7 +188,9 @@ SETTLE_WINDOW = 30.0   # in windows this long; a shorter one (a pause's repeat) 
 HITCH = 0.025          # an observer frame this long is a hitch, s (or 1.5 of its median frame time if longer)
 SLOW_FRAME = 0.020     # an observer frame longer than this counts in b_frames20, s
 LAG_STEPS = 54         # the lag is searched over 0 .. 0.9 s; a fit that ends on the last step is no measurement
-JOIN_HOLE = 0.025      # holes of B this close are one hole: one fresh frame inside a stall, s
+JOIN_HOLE = 0.025      # holes of B this close (or 1.5 of its median frame time if longer) are one hole, when one of
+                       # them reaches JOIN_LONG: one fresh frame inside a stall, s
+JOIN_LONG = 0.3        # s: shorter holes on both sides of a fresh frame are states arriving at their rate, no stall
 JOIN_GAP = 0.25        # holes of B this close, B not moving between them, are one hold, s
 HOLD = 0.75            # a hole of B this long is a hold: the lag is fitted outside it and its catch-up, s (longer
                        # than the holes of the lossy links, up to 0.7 s, so those keep all their motion)
@@ -502,11 +507,11 @@ def from_live_pair(run, pair):
 
 def from_recording(lines):
     """(A, B, segments) of a `dcl-self-replica/2` recording: its path or its objects."""
-    if isinstance(lines, (str, os.PathLike)):
-        if recording_header(lines).get('wallet'):  # its own player and the one it watches: no trajectory in common
-            raise SystemExit(f'{lines}: one client of a live pair; give the dir that holds both recordings')
-        lines = read_jsonl(lines)
-    lines = [d for d in lines if isinstance(d, dict)]
+    name = lines if isinstance(lines, (str, os.PathLike)) else 'a recording'
+    lines = [d for d in (read_jsonl(lines) if isinstance(lines, (str, os.PathLike)) else lines) if isinstance(d, dict)]
+    if next((d for d in lines if d.get('type') == 'header'), {}).get('wallet'):
+        # its own player and the one it watches: no trajectory in common
+        raise SystemExit(f'{name}: one client of a live pair; give the dir that holds both recordings')
     A, B = new_tracks()
 
     def flag(v):
@@ -681,12 +686,19 @@ def hole_runs(A, B, i0, i1, lag, gaps):
         if start is not None and (not on or i == i1 - 1):
             close(bt[start], bt[min(i if not on else i + 1, len(bt) - 1)])
             start = None
-    joined = []  # a fresh frame or two inside a hole leave it one hole
+    # one fresh frame inside a stall leaves it one hole; a joined hole joins no third, so that states arriving one a
+    # frame apart, each drawn on one frame, make no one long hole of a steady run
+    dts = [B['dt'][i] for i in range(i0, i1) if B['dt'][i] > 0]
+    join = max(JOIN_HOLE, 1.5 * percentile(dts, 50)) if dts else JOIN_HOLE
+    joined, was_joined = [], False
     for h in out:
-        if joined and h[0] - joined[-1][1] <= JOIN_HOLE + 1e-9:
-            s0, _, before = joined.pop()
-            h = (s0, h[1], before + h[2])
-        joined.append(h)
+        if joined and not was_joined and h[0] - joined[-1][1] <= join + 1e-9 and                 max(h[1] - h[0], joined[-1][1] - joined[-1][0]) >= JOIN_LONG - 1e-9:
+            s0, e0, before = joined.pop()  # the fresh frame's own time counts where A still runs after it
+            joined.append((s0, h[1], before + (h[0] - e0 if h[2] else 0.0) + h[2]))
+            was_joined = True
+        else:
+            joined.append(h)
+            was_joined = False
     return joined
 
 
@@ -921,13 +933,13 @@ def window_raw(A, B, t0, t1):
             back_cur = 0.0
 
     overs, cut, j = [], 0, 30
-    while measured and j < n - 24:
+    while measured and j < n:  # to the window's end: a stop with less than its 0.4 s of standing left counts as cut
         if speed[j - 1] >= 0.2 and speed[j] < 0.2 and all(s < 0.2 for s in speed[j:j + 24]):
             jj = j - 1
             while jj > 0 and speed[jj] < 2.0 and j - jj < 40:
                 jj -= 1
-            if speed[jj] >= 2.0 and va[jj] is not None and j >= n - 60:
-                cut += 1  # a stop the window ends too soon after to read its overshoot
+            if speed[jj] >= 2.0 and va[jj] is not None and (j >= n - 60 or j + k + 48 > n - 1):
+                cut += 1  # a stop the window ends too soon after to read its overshoot, at the lag too
             elif speed[jj] >= 2.0 and va[jj] is not None:
                 ux, uz = va[jj][0] / speed[jj], va[jj][1] / speed[jj]
                 # A's farthest point along that direction, from the start of the 0.1 s whose velocity is jj's,
@@ -1362,7 +1374,7 @@ def measure_raw(samples, lost=None):
 # ----------------------------------------------------------------------------------------- the reference file
 
 # its number goes up when a metric's meaning changes: a file with the old values is refused, not compared
-REFERENCE_FORMAT = 'dcl-replication-reference/3'
+REFERENCE_FORMAT = 'dcl-replication-reference/4'
 NO_WINDOW = 'no window to measure'
 SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
@@ -1495,17 +1507,26 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
             unjudged = True
             continue
         verdicts = agree(c, reference[case], case, shift_ms, layer_name=layer)
+        # stops the recordings end too soon after to read: what they would have drawn is unknown on either side
+        cut = (c.get('stops_cut') or 0, reference[case].get('stops_cut') or 0)
+        cut_why = (f"{cut[0]} of the layer's and {cut[1]} of the reference's stops too near the recording's end to "
+                   f"read; a recording needs {STOP_STAND} s of standing after its last stop")
         for rule in (r for r in AGREE if r.metric in verdicts):
             v = verdicts[rule.metric]
             has = [x is not None and x == x for x in (v['layer'], v['headed'])]
+            stop = field_of(rule.metric) == 'stop_over_max_cm' and any(cut) and rule.at(case, layer)[0] != 'diag'
+            enough = min(c['n'], reference[case]['n']) >= rule.runs
             if has[1] and rule.at(case, layer)[0] != 'diag' and (not has[0] or lacking(c, reference[case], rule.metric)):
-                few = min(c['n'], reference[case]['n']) < rule.runs
+                few = not enough
                 v.update(ok=None if few else False, why=f'n<{rule.runs}: would fail' if few else
                          v['why'] if has[0] else 'missing in the layer')
-                if not few and field_of(rule.metric) == 'stop_over_max_cm' and c.get('stops_cut'):
-                    v.update(ok=None, why=f"{c['stops_cut']} of the layer's stops too near the recording's end to read; "
-                                          f"a recording needs {STOP_STAND} s of standing after its last stop")
+                # a cut stop leaves a value missing undecided, but not a failure the values present already decide
+                if not few and stop and not (has[0] and v['margin'] < -EPS):
+                    v.update(ok=None, why=cut_why)
                     unjudged = True
+            elif stop and enough and (v['ok'] is True or not any(has)):
+                v.update(ok=None, why=cut_why)  # a pass, or no value on either side, without the stops cut off
+                unjudged = True
             elif (v['ok'] is None and v['why'] != 'diagnostic' and rule.at(case, layer)[0] != 'diag'
                   and rule.metric not in SESSION
                   and min(c['n'], reference[case]['n']) >= rule.runs and (any(has) or rule.metric == 'lag_ms_med')):
