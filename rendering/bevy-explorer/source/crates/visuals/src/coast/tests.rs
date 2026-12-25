@@ -220,3 +220,38 @@ fn cliffs_culled_beyond_distance() {
     // the longest distance builds no farther than CLIFF_RANGE
     assert_eq!(cliff_range(LandscapeDistance::MAX), CLIFF_RANGE);
 }
+
+/// The cliffs in reach of the player spawn in the frame the coast appears, and that frame's list of
+/// meshes that need a pipeline has them.
+#[test]
+fn cliffs_are_listed_for_pipelines_in_the_frame_they_spawn() {
+    use scene_runner::initialize_scene::ScenePointers;
+
+    let mut pointers = ScenePointers::default();
+    pointers.set_realm(IVec2::ZERO, IVec2::ZERO);
+    pointers.reset_terrain(false);
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        ImagePlugin::default(),
+    ))
+    .init_asset::<Shader>()
+    .init_asset::<Mesh>()
+    .init_asset::<StandardMaterial>()
+    .insert_resource(pointers)
+    .add_plugins((
+        crate::landscape_textures::LandscapeTexturesPlugin,
+        CoastPlugin,
+    ));
+    crate::terrain::add_surface_systems(&mut app);
+    pipeline_test::require_new_meshes_listed::<CliffMaterial>(&mut app);
+    app.world_mut()
+        .spawn((PrimaryUser::default(), GlobalTransform::default()));
+    app.world_mut()
+        .spawn((PrimaryCamera::default(), GlobalTransform::default()));
+    app.update();
+    let mut cliffs = app.world_mut().query::<&Cliff>();
+    assert!(cliffs.iter(app.world()).count() > 0);
+}

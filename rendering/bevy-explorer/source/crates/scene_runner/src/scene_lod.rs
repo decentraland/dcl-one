@@ -3575,6 +3575,17 @@ mod tests {
         assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Hidden));
     }
 
+    /// The copies draw in the frame the live scene leaves, so that frame's list of meshes that
+    /// need a pipeline has them.
+    #[test]
+    fn handoff_draws_are_listed_for_pipelines_in_the_frame_they_spawn() {
+        let (mut app, _) = handoff_app();
+        pipeline_test::require_new_meshes_listed::<SceneMaterial>(&mut app);
+        app.update();
+        walk_to(&mut app, -3);
+        assert_eq!(visible_buildings(&mut app), [Vec3::new(5., 1., -2.)]);
+    }
+
     #[test]
     fn handoff_survives_a_glance_away_during_an_active_load() {
         let (mut app, _) = handoff_app();

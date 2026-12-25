@@ -18,7 +18,7 @@ use scene_runner::initialize_scene::{PointerResult, ScenePointers};
 use super::{
     add_spawn_systems,
     layout::{TreeLayout, TreeLayoutLoader, TreeLayouts, GENESIS_LABEL, WORLDS_LABEL},
-    material::{Surface, SURFACES, TERRAIN_TEXTURE},
+    material::{Surface, TreeImpostor, SURFACES, TERRAIN_TEXTURE},
     prototypes::PROTOTYPES,
     tree_radius_parcels, LandscapeTreeAssets, Tree, ASSET_DIR, LAYOUT, SPAWN_BUDGET,
 };
@@ -656,6 +656,20 @@ fn trees_spawn_in_the_frame_the_pointer_resolves() {
     );
 }
 
+/// An impostor can be visible in the frame it spawns, so that frame's list of meshes that need a
+/// pipeline has it.
+#[test]
+fn impostors_are_listed_for_pipelines_in_the_frame_they_spawn() {
+    let mut app = open_land(12, Vec3::ZERO);
+    app.init_asset::<Mesh>().init_asset::<TreeImpostor>();
+    pipeline_test::require_new_meshes_listed::<TreeImpostor>(&mut app);
+    settle(&mut app);
+    let mut impostors = app
+        .world_mut()
+        .query_filtered::<(), With<MeshMaterial3d<TreeImpostor>>>();
+    assert!(impostors.iter(app.world()).count() > 0);
+}
+
 /// A parcel the realm resolves empty in its next PostUpdate.
 #[derive(Resource, Default)]
 struct Resolve(Option<IVec2>);
@@ -711,7 +725,7 @@ fn spawned_meshes_wear_the_surface_materials() {
     use bevy::render::{mesh::MeshAabb, primitives::Aabb};
 
     use super::{
-        dress_trees,
+        add_dress_system,
         material::{StoneMaterial, SurfaceMaterial, TreeMaterial, ALL_SURFACES},
         setup, wind_padding, TreeMaterials, TreeWind,
     };
@@ -743,8 +757,10 @@ fn spawned_meshes_wear_the_surface_materials() {
     .init_asset::<boimp::Imposter>()
     .init_asset::<super::material::TreeImpostor>()
     .init_resource::<TreeWind>()
-    .add_systems(Startup, setup)
-    .add_systems(PostUpdate, dress_trees);
+    .add_systems(Startup, setup);
+    add_dress_system(&mut app);
+    pipeline_test::require_new_meshes_listed::<TreeMaterial>(&mut app);
+    pipeline_test::require_new_meshes_listed::<StoneMaterial>(&mut app);
     app.finish();
     app.cleanup();
     app.update();

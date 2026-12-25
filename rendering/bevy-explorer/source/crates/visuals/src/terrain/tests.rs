@@ -397,6 +397,31 @@ fn the_ground_exists_only_while_the_landscape_is_shown() {
     assert_eq!(grounds(true), 1);
 }
 
+/// The ground is visible in the frame it spawns, so that frame's list of meshes that need a pipeline
+/// has it.
+#[test]
+fn the_ground_is_listed_for_pipelines_in_the_frame_it_spawns() {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        ImagePlugin::default(),
+    ))
+    .init_asset::<Shader>()
+    .init_asset::<Mesh>()
+    .init_asset::<StandardMaterial>()
+    .init_resource::<ScenePointers>()
+    .init_resource::<EngineMovementControl>()
+    .add_plugins((
+        crate::landscape_textures::LandscapeTexturesPlugin,
+        TerrainPlugin,
+    ));
+    pipeline_test::require_new_meshes_listed::<TerrainFlatMaterial>(&mut app);
+    app.update();
+    let mut grounds = app.world_mut().query::<&Ground>();
+    assert_eq!(grounds.iter(app.world()).count(), 1);
+}
+
 /// Ground that rises under the player is floored before collisions resolve. Pushing the player
 /// out of it instead would reach the movement scene as a launch velocity.
 #[test]

@@ -371,6 +371,7 @@ fn grass_spawns_in_the_frame_the_pointer_resolves() {
     let mut app = app(ParcelGrassSetting::High);
     app.init_resource::<Resolving>()
         .add_systems(PostUpdate, resolve.in_set(common::sets::RealmLifecycle));
+    pipeline_test::require_new_meshes_listed::<GrassMaterial>(&mut app);
     app.update();
     assert!(grass_parcels_of(&mut app).is_empty());
 

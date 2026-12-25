@@ -9,8 +9,8 @@ use std::f32::consts::SQRT_2;
 use bevy::{
     asset::{embedded_asset, embedded_path, RenderAssetUsages},
     pbr::{
-        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-        NotShadowCaster,
+        check_entities_needing_specialization, ExtendedMaterial, MaterialExtension,
+        MaterialExtensionKey, MaterialExtensionPipeline, NotShadowCaster,
     },
     platform::collections::HashSet,
     prelude::*,
@@ -99,7 +99,9 @@ pub(crate) fn add_parcel_systems(app: &mut App) {
         (update_parcels, build_parcels)
             .chain()
             .after(TerrainSet)
-            .after(RealmLifecycle),
+            .after(RealmLifecycle)
+            // the grass draws in the frame it spawns
+            .before(check_entities_needing_specialization::<GrassMaterial>),
     );
 }
 

@@ -11,10 +11,13 @@ use std::{
 
 use bevy::{
     app::PluginGroupBuilder,
-    asset::RenderAssetUsages,
+    asset::{AssetEvents, RenderAssetUsages},
     core_pipeline::prepass::{DepthPrepass, NormalPrepass},
     log::LogPlugin,
-    pbr::{environment_map::EnvironmentMapLight, PbrPlugin},
+    pbr::{
+        check_entities_needing_specialization, environment_map::EnvironmentMapLight,
+        EntitiesNeedingSpecialization, PbrPlugin,
+    },
     prelude::*,
     render::{
         camera::RenderTarget,
@@ -88,6 +91,37 @@ fn headless_plugins() -> PluginGroupBuilder {
             exit_condition: ExitCondition::DontExit,
             close_when_requested: false,
         })
+}
+
+/// Panics in a frame that gives a mesh the material `M` too late for that frame's list of meshes
+/// that need a pipeline. The render world panics on such a mesh if it is visible in that frame.
+/// For an app with no renderer: it adds the list as `MaterialPlugin<M>` does, unless that plugin is
+/// already in the app.
+pub fn require_new_meshes_listed<M: Material>(app: &mut App) {
+    if !app
+        .world()
+        .contains_resource::<EntitiesNeedingSpecialization<M>>()
+    {
+        app.init_resource::<EntitiesNeedingSpecialization<M>>()
+            .add_systems(
+                PostUpdate,
+                check_entities_needing_specialization::<M>.after(AssetEvents),
+            );
+    }
+    app.add_systems(
+        Last,
+        |new: Query<Entity, (With<Mesh3d>, Added<MeshMaterial3d<M>>)>,
+         listed: Res<EntitiesNeedingSpecialization<M>>| {
+            let missed = new.iter().filter(|mesh| !listed.contains(mesh)).count();
+            assert_eq!(
+                missed,
+                0,
+                "of {} meshes given {} this frame, not in its list",
+                new.iter().count(),
+                std::any::type_name::<M>()
+            );
+        },
+    );
 }
 
 /// A small image for a camera to render to.

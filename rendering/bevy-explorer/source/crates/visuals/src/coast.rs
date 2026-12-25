@@ -14,8 +14,8 @@ use std::collections::HashSet;
 use bevy::{
     asset::{embedded_asset, embedded_path, RenderAssetUsages},
     pbr::{
-        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-        NotShadowCaster, NotShadowReceiver,
+        check_entities_needing_specialization, ExtendedMaterial, MaterialExtension,
+        MaterialExtensionKey, MaterialExtensionPipeline, NotShadowCaster, NotShadowReceiver,
     },
     prelude::*,
     render::{
@@ -86,7 +86,9 @@ impl Plugin for CoastPlugin {
                 PostUpdate,
                 update
                     .after(TerrainSet)
-                    .before(PostUpdateSets::ColliderUpdate),
+                    .before(PostUpdateSets::ColliderUpdate)
+                    // the cliffs draw in the frame they spawn
+                    .before(check_entities_needing_specialization::<CliffMaterial>),
             );
     }
 }

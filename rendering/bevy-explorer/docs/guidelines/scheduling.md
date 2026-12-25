@@ -242,6 +242,14 @@ producer or `.after(PostUpdateSets::X)` as a consumer. If an ordering point is g
 missing, it is a new variant in the enum, placed in the chain, never a standalone `SystemSet`
 in a feature crate.
 
+A system that gives a mesh a `MeshMaterial3d<M>` in `PostUpdate` goes
+`.before(check_entities_needing_specialization::<M>)` (`bevy::pbr`), directly or through the
+system whose commands spawn the mesh. That check lists the meshes that need a pipeline this
+frame, and bevy orders it after its asset events only. A mesh that appears between the check and
+`CheckVisibility` is visible but not in the list, and the render world panics on it in
+`specialize_material_meshes`. Meshes from `Update` and `SpawnScene` are always in time.
+`pipeline_test::require_new_meshes_listed` makes a test fail on a mesh that is late.
+
 Outside the chain, `report_finished_clips` (`update_world/animation.rs`) runs after bevy's
 animation systems (`.after(anim_last_system!())`), where a clip's end is known in the frame it
 happens. It tells the scene, and reads no transform.
