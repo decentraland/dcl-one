@@ -130,9 +130,12 @@ pub async fn assign(
 /// Copies onto `identity` the disable and the content rating an operator
 /// decided last for the retired scenes that held `parcels` (all of a new
 /// identity's, only the gained ones of a kept one's), each on its own: of the
-/// last decision per parcel the newest, and a disable before an enable.
-/// `updated_at` is of the whole row, so a rating's own time and author come
-/// from its log row, if it has one, and a disable's time is `disabled_at`.
+/// last decision per parcel, whoever held it last, the newest, and a disable
+/// before an enable. `updated_at` is of the whole row, so a rating's own time
+/// and author come from its log row, if it has one, and a disable's time is
+/// `disabled_at`. An enable, and a rating without a log row, count at the
+/// latest from the scene's retirement: a decision on another field may have
+/// moved the row after it.
 /// That log row is the newest with the rating in force that is no later than
 /// the overlay row (a rating the scene did not take is logged too); its copy
 /// under `identity` keeps the time and the author for the next carry.
@@ -149,25 +152,24 @@ async fn carry_moderation(
     sqlx::query(
         "WITH own AS (SELECT disabled, content_rating FROM explore.place_moderation WHERE place_id = $1), \
          held AS ( \
-           SELECT x.parcel, p.updated_at AS retired_at, m.* \
+           SELECT x.parcel, p.updated_at AS retired_at, LEAST(m.updated_at, p.updated_at) AS decided_at, m.* \
            FROM explore.world_scene_place p CROSS JOIN LATERAL unnest(p.parcels) AS x(parcel) \
            JOIN explore.place_moderation m ON m.place_id = p.identity::text \
            WHERE p.world_name = $2 AND NOT p.active AND x.parcel = ANY($3::text[])), \
          disable AS ( \
            SELECT * FROM (SELECT DISTINCT ON (parcel) * FROM held WHERE disabled IS NOT NULL \
-                          ORDER BY parcel, retired_at DESC, disabled DESC) last \
+                          ORDER BY parcel, COALESCE(disabled_at, decided_at) DESC, retired_at DESC, disabled DESC) last \
            WHERE (SELECT disabled FROM own) IS NULL \
-           ORDER BY disabled DESC, COALESCE(disabled_at, updated_at) DESC LIMIT 1), \
+           ORDER BY disabled DESC, COALESCE(disabled_at, decided_at) DESC LIMIT 1), \
          rating AS ( \
-           SELECT last.content_rating, COALESCE(l.moderator, last.set_by) AS rated_by, COALESCE(l.created_at, last.updated_at) AS rated_at, \
+           SELECT h.content_rating, COALESCE(l.moderator, h.set_by) AS rated_by, COALESCE(l.created_at, h.decided_at) AS rated_at, \
                   l.entity_type, l.original_rating, l.comment \
-           FROM (SELECT DISTINCT ON (parcel) * FROM held WHERE content_rating IS NOT NULL \
-                 ORDER BY parcel, retired_at DESC, updated_at DESC) last \
+           FROM held h \
            LEFT JOIN LATERAL (SELECT * FROM explore.place_content_ratings \
-                              WHERE entity_id = last.place_id AND update_rating = last.content_rating AND created_at <= last.updated_at \
+                              WHERE entity_id = h.place_id AND update_rating = h.content_rating AND created_at <= h.updated_at \
                               ORDER BY created_at DESC LIMIT 1) l ON true \
-           WHERE (SELECT content_rating FROM own) IS NULL \
-           ORDER BY rated_at DESC LIMIT 1), \
+           WHERE h.content_rating IS NOT NULL AND (SELECT content_rating FROM own) IS NULL \
+           ORDER BY rated_at DESC, h.retired_at DESC LIMIT 1), \
          logged AS ( \
            INSERT INTO explore.place_content_ratings (id, entity_id, entity_type, original_rating, update_rating, moderator, comment, created_at) \
            SELECT gen_random_uuid(), $1, entity_type, original_rating, content_rating, rated_by, comment, rated_at \
@@ -634,6 +636,118 @@ mod tests {
                     "{case}, deployed again {again} times: expected {expected:?} of decision {named}, got {got:?} by {} at decision {step:?}",
                     row.3
                 ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// While no scene stands on a parcel, a decision on the older of its two
+    /// retired scenes is the last one there and carries over, and one on
+    /// another field of it does not lift the later scene's disable.
+    #[tokio::test]
+    async fn a_decision_on_the_older_of_two_retired_scenes_carries_over() {
+        use super::super::moderation::{Context, Decision, Target, apply_with};
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let rate = |code: &str| Decision::Rating(code.to_owned());
+        let disabled = |disabled: bool| Decision::Disabled {
+            disabled,
+            reason: disabled.then(|| "moderation".to_owned()),
+        };
+        // Each case: the decisions on the older scene, on the later one, then on
+        // one of them once both are retired, and what the next scene takes.
+        type Last = (usize, Decision);
+        type Case = (
+            &'static str,
+            [Option<Decision>; 2],
+            Last,
+            (Option<bool>, Option<&'static str>),
+        );
+        let cases: [Case; 6] = [
+            (
+                "the older one rated again",
+                [Some(rate("T")), None],
+                (0, rate("R")),
+                (None, Some("R")),
+            ),
+            (
+                "the later one rated again",
+                [Some(rate("T")), None],
+                (1, rate("R")),
+                (None, Some("R")),
+            ),
+            (
+                "the older one disabled, the later one enabled before",
+                [None, Some(disabled(false))],
+                (0, disabled(true)),
+                (Some(true), None),
+            ),
+            (
+                "the older one enabled",
+                [Some(disabled(true)), None],
+                (0, disabled(false)),
+                (Some(false), None),
+            ),
+            (
+                "the older, enabled one rated, the later one disabled before",
+                [Some(disabled(false)), Some(disabled(true))],
+                (0, rate("E")),
+                (Some(true), Some("E")),
+            ),
+            (
+                "the older, enabled one highlighted, the later one disabled before",
+                [Some(disabled(false)), Some(disabled(true))],
+                (0, Decision::Highlighted(true)),
+                (Some(true), None),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (n, (case, before, last, expected)) in cases.iter().enumerate() {
+            let world = format!("older{n}.dcl.eth");
+            let parcels = ["0,0".to_owned()];
+            let decide = async |scene: &str, decision: &Decision| {
+                // Decisions are kept to the millisecond.
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                apply_with(
+                    &pool,
+                    Target::Place(scene),
+                    decision,
+                    "operator",
+                    Context::default(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            };
+            let deploy = async |entity: &str| {
+                let mut conn = pool.acquire().await.unwrap();
+                let id = assign(&mut conn, &world, entity, &parcels).await;
+                id.unwrap().unwrap().to_string()
+            };
+            let mut scenes = Vec::new();
+            for (entity, decision) in ["e1", "e2"].iter().zip(before) {
+                let scene = deploy(entity).await;
+                if let Some(decision) = decision {
+                    decide(&scene, decision).await;
+                }
+                let mut conn = pool.acquire().await.unwrap();
+                let undeployed = retire_orphans(&mut conn, std::slice::from_ref(&world)).await;
+                assert_eq!(undeployed.unwrap(), 1);
+                scenes.push(scene);
+            }
+            decide(&scenes[last.0], &last.1).await;
+            let next = deploy("e3").await;
+            let got: (Option<bool>, Option<String>) = sqlx::query_as(
+                "SELECT disabled, content_rating FROM explore.place_moderation WHERE place_id = $1",
+            )
+            .bind(&next)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if (got.0, got.1.as_deref()) != *expected {
+                wrong.push(format!("{case}: expected {expected:?}, got {got:?}"));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
