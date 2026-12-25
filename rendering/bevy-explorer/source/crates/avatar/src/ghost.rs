@@ -350,12 +350,13 @@ fn dress_ghosts(
                 continue;
             };
             let name = name.to_lowercase();
+            let mesh_node = mesh_nodes.get(entity).ok();
             if name == "armature" {
                 armature = Some(entity);
-            } else if name.starts_with("avatar_") {
+            } else if crate::is_avatar_bone(&name, mesh_node.map(|(mesh, _)| mesh)) {
                 bones.push((entity, name));
             }
-            if let Ok((mesh, skinned)) = mesh_nodes.get(entity) {
+            if let Some((mesh, skinned)) = mesh_node {
                 commands
                     .entity(entity)
                     .try_remove::<MeshMaterial3d<StandardMaterial>>()
