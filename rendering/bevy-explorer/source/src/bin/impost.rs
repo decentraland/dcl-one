@@ -287,6 +287,8 @@ fn exit_when_stale(
 /// Exit once no tile is missing, or on an error that stops the realm loading.
 fn exit_when_done(
     missing: Query<&SceneImposter, (Without<RetryImposter>, Without<Children>)>,
+    retrying: Query<&SceneImposter, (With<RetryImposter>, Without<Children>)>,
+    mut downloads: Local<scene_runner::capture_assets::AssetWait>,
     realm: Res<CurrentRealm>,
     mut pointers: ResMut<ScenePointers>,
     expected: Res<ExpectedArchive>,
@@ -306,9 +308,8 @@ fn exit_when_done(
     }
 
     // A run asked for one archive is done once it is written and nothing is being baked; until
-    // then the bake goes on, however the tiles look meanwhile. Otherwise: a tile without scenes is
-    // ready with nothing to draw, so it never gains children, and a tile being baked
-    // (`RetryImposter`) is not missing, so its bake is waited for.
+    // then the bake goes on, however the tiles look meanwhile. In a manual run a tile without
+    // scenes is ready with nothing to draw, so it never gains children.
     let waiting = match &expected.0 {
         Some(archive) => !baking.is_empty() || !archive.is_file(),
         None => {
@@ -319,6 +320,22 @@ fn exit_when_done(
                     .any(|tile| pointers.crc(tile.parcel, tile.level) != Some(0))
         }
     };
+    // A childless retry can still be fetching a remote spec. Once the
+    // baker is otherwise idle, give those downloads the usual asset limit.
+    if !waiting
+        && expected.0.is_none()
+        && retrying
+            .iter()
+            .any(|tile| pointers.crc(tile.parcel, tile.level) != Some(0))
+    {
+        *done_frames = 0;
+        if downloads.is_over() {
+            error!("timed out waiting for imposter downloads");
+            exit.write(AppExit::error());
+        }
+        return;
+    }
+    *downloads = default();
     if waiting {
         *done_frames = 0;
         return;
@@ -335,6 +352,53 @@ fn exit_when_done(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_bake_does_not_finish_while_the_spec_downloads() {
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(IVec2::ZERO, IVec2::ZERO);
+        pointers.insert(
+            IVec2::ZERO,
+            scene_runner::initialize_scene::PointerResult::Exists {
+                hash: "only".into(),
+                urn: None,
+            },
+        );
+        let mut app = App::new();
+        app.add_event::<AppExit>()
+            .add_event::<AppError>()
+            .insert_resource(pointers)
+            .insert_resource(CurrentRealm {
+                address: "test".into(),
+                ..default()
+            })
+            .insert_resource(ExpectedArchive(None))
+            .init_resource::<ImposterBakeList>()
+            .add_systems(Update, exit_when_done);
+        let tile = app
+            .world_mut()
+            .spawn((
+                SceneImposter {
+                    parcel: IVec2::ZERO,
+                    level: 0,
+                    as_ingredient: false,
+                },
+                RetryImposter::default(),
+            ))
+            .id();
+        for _ in 0..12 {
+            app.update();
+            assert_eq!(app.should_exit(), None);
+        }
+        app.world_mut()
+            .entity_mut(tile)
+            .remove::<RetryImposter>()
+            .with_child(Transform::default());
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
+    }
 
     #[test]
     fn expect_key_names_a_tile_and_its_key() {

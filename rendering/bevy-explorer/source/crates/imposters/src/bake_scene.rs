@@ -1215,6 +1215,7 @@ pub struct CurrentImposterImposterDetail {
 }
 
 fn check_bake_state(
+    missing: Query<(Entity, &SceneImposter), (Without<RetryImposter>, Without<Children>)>,
     mut baking: ResMut<ImposterBakeList>,
     mut current_imposter_scene: ResMut<CurrentImposterScene>,
     mut current_imposter_imposter: ResMut<CurrentImposterImposter>,
@@ -1264,7 +1265,7 @@ fn check_bake_state(
                     // freshly-written spec from disk — clearing only `parcel`
                     // would leave the siblings stuck on their pre-bake
                     // `Missing` and render as holes.
-                    manager.clear_scene_mips(hash);
+                    manager.clear_scene_mips(hash, missing);
                     baking.0.pop();
                 } else {
                     // don't need to check for constituents, just go
@@ -1408,14 +1409,16 @@ mod test {
         use scene_runner::{initialize_scene::CurrentSceneLoading, scene_lod::ImposterTiling};
 
         let mut pointers = ScenePointers::default();
-        pointers.set_realm(IVec2::ZERO, IVec2::ZERO);
-        pointers.insert(
-            IVec2::ZERO,
-            PointerResult::Exists {
-                hash: "only".into(),
-                urn: None,
-            },
-        );
+        pointers.set_realm(IVec2::ZERO, IVec2::X);
+        for parcel in [IVec2::ZERO, IVec2::X] {
+            pointers.insert(
+                parcel,
+                PointerResult::Exists {
+                    hash: "only".into(),
+                    urn: None,
+                },
+            );
+        }
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .insert_resource(IpfsResource {
@@ -1443,7 +1446,7 @@ mod test {
             .insert_resource(DclImposterPlugin {
                 zip_output: None,
                 download: false,
-                asked: Some((IVec2::ZERO, 0)),
+                asked: None,
             })
             .insert_resource(ImposterTiling::Pending)
             .init_resource::<CurrentSceneLoading>()
@@ -1460,13 +1463,13 @@ mod test {
                 (spawn_imposters, check_bake_state, pick_imposter_to_bake).chain(),
             );
 
-        // Enter the realm, pick the only missing tile, start its bake and let it run.
+        // Enter the realm, pick one of two missing parcels, start its bake and let it run.
         for _ in 0..4 {
             app.update();
         }
         assert!(!app.world().resource::<ImposterBakeList>().is_empty());
-        // The oven has finished and removed the live scene. The missing tile
-        // must still be an ingredient when the picker runs in this same frame.
+        // The oven has finished and removed the live scene. The picker
+        // must skip both the picked tile and its sibling in the same frame.
         app.world_mut()
             .resource_mut::<CurrentImposterScene>()
             .0

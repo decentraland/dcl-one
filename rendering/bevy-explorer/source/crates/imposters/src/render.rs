@@ -589,15 +589,32 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
     /// `hash`. A scene bake writes a per-parcel mip-0 spec for its whole
     /// footprint, so the next `get_spec` for each of those parcels must
     /// re-read from disk rather than serving a pre-bake `Missing`.
-    pub(crate) fn clear_scene_mips(&mut self, hash: &str) {
-        let ImposterSpecManager { data, pointers, .. } = self;
-        data.mips.retain(|(parcel, level, _crc), _| {
-            *level != 0
-                || !matches!(
-                    pointers.get(parcel),
-                    Some(PointerResult::Exists { hash: h, .. }) if h == hash
-                )
-        });
+    pub(crate) fn clear_scene_mips<'a>(
+        &mut self,
+        hash: &str,
+        missing: impl IntoIterator<Item = (Entity, &'a SceneImposter)>,
+    ) {
+        let ImposterSpecManager {
+            data,
+            pointers,
+            commands,
+            ..
+        } = self;
+        let of_scene = |parcel: &IVec2| {
+            matches!(
+                pointers.get(parcel),
+                Some(PointerResult::Exists { hash: h, .. }) if h == hash
+            )
+        };
+        data.mips
+            .retain(|(parcel, level, _crc), _| *level != 0 || !of_scene(parcel));
+        // A sibling parcel may already have asked and found no spec. Wake
+        // its loader before the picker sees it as another missing scene.
+        for (entity, tile) in missing {
+            if tile.level == 0 && of_scene(&tile.parcel) {
+                commands.entity(entity).try_insert(RetryImposter::default());
+            }
+        }
     }
 
     fn start_tick(&mut self) {
@@ -1090,7 +1107,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct RetryImposter(LevelError);
 
 #[derive(Component)]
