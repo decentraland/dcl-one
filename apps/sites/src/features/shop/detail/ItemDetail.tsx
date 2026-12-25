@@ -14,6 +14,7 @@ import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { OfferEntry } from "../market/components/OfferEntry";
+import { UntilPressed } from "../market/ReportedGate";
 import { useEmailTrading, useTradesOnEthereum } from "../market/emailTrading";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
@@ -1317,7 +1318,11 @@ export default function ItemDetail() {
         />
       ) : null}
 
-      {offering && offerOn && !reported ? <OfferEntry contractAddress={contractAddress} on={offerOn} owned={owns} creator={current.creator || null} sendsOnEthereum={sendsOnEthereum} onClose={() => setOffering(false)} /> : null}
+      {offering && offerOn ? (
+        <UntilPressed ended={reported} instead={() => null}>
+          <OfferEntry contractAddress={contractAddress} on={offerOn} owned={owns} creator={current.creator || null} sendsOnEthereum={sendsOnEthereum} onClose={() => setOffering(false)} />
+        </UntilPressed>
+      ) : null}
 
       {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
           own sales table. */}

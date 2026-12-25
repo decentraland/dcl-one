@@ -18,21 +18,27 @@ export class ReportedTokenError extends Error {
   }
 }
 
+/** Whether the node says the token is reported; false when it can't tell or doesn't answer. */
+export async function tokenReported(token: { chainId: number; contractAddress: string; tokenId: string }): Promise<boolean> {
+  try {
+    const client = getDocumentShopClient(() => {
+      throw new Error("This page has no Shop client.");
+    });
+    const answer = await bounded(client.market.reportedToken({ chainId: token.chainId, contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId }), ANSWER_MS);
+    return answer.data.reported === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether the node says a token `call` sells is reported; false when it can't tell or doesn't answer. */
 export async function sellsReported(call: { chainId: number; to: string; data: string }): Promise<boolean> {
   const tokens = soldTokens(call.chainId, call.to, call.data);
-  const answers = await Promise.all(
-    tokens.map(async (token) => {
-      try {
-        const client = getDocumentShopClient(() => {
-          throw new Error("This page has no Shop client.");
-        });
-        const answer = await bounded(client.market.reportedToken({ chainId: call.chainId, contractAddress: token.contract.toLowerCase(), tokenId: token.tokenId.toString() }), ANSWER_MS);
-        return answer.data.reported === true;
-      } catch {
-        return false;
-      }
-    }),
-  );
+  const answers = await Promise.all(tokens.map((token) => tokenReported({ chainId: call.chainId, contractAddress: token.contract, tokenId: token.tokenId.toString() })));
   return answers.includes(true);
+}
+
+/** Before the marketplace's permission is asked for: it would be paid, and outlive a sale that is then refused. */
+export async function refuseReported(token: { chainId: number; contractAddress: string; tokenId: string }): Promise<void> {
+  if (await tokenReported(token)) throw new ReportedTokenError();
 }

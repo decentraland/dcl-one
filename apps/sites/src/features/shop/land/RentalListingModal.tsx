@@ -239,7 +239,7 @@ function RentalListingDialog({
   const title =
     step === "confirm" ? "Confirm listing" : step === "editConfirm" ? "Edit listing" : listForRentAgain ? "List for rent again" : editing ? "Edit listing" : "List for rent";
   // Between the removal and the signature the LAND isn't listed: it can be left so only once the signature didn't go through.
-  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem);
+  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem && !reported);
   const working =
     step === "authorize"
       ? "Confirm in your wallet…"
@@ -251,15 +251,21 @@ function RentalListingDialog({
   // Sent, and not known to have taken the listing down: nothing is left to do here.
   const stopped = step === "editConfirm" && removalHash !== null && !stepOneDone;
   const item = <TokenAsset token={{ name: asset.name, category, image: asset.image }} />;
-  const alert = reported ? (
-    <Alert tone="error" role="alert">
-      {REPORTED_LINE}
-    </Alert>
-  ) : problem ? (
-    <Alert tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>
-      {problem.text}
-    </Alert>
-  ) : null;
+  // Both, when both hold: the report doesn't hide how a removal already sent ended.
+  const alert = (
+    <>
+      {reported ? (
+        <Alert tone="error" role="alert">
+          {REPORTED_LINE}
+        </Alert>
+      ) : null}
+      {problem ? (
+        <Alert tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>
+          {problem.text}
+        </Alert>
+      ) : null}
+    </>
+  );
   const cancel = (
     <DialogButton variant="secondary" onClick={onClose}>
       Cancel

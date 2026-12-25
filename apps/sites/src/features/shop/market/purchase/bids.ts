@@ -22,6 +22,7 @@ import type { Bid } from "@shop/market/lib/api";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { refuseReported } from "../lib/reported";
 import { readContract } from "../lib/rpc";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { signedInAs } from "@/data/lib/auth/typed-data";
@@ -368,7 +369,7 @@ export async function acceptBid(opts: {
     const permission = confirmIntent({ kind: "operatorGrant", account: opts.account, chainId: bid.chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address });
     await guardStep(
       intentProvider(opts.provider, permission, () => review.live()),
-      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask }).catch(pendingIsThePermission)),
+      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, beforeAsk: () => refuseReported(token), onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );
     if (closed()) throw expired();
@@ -524,7 +525,10 @@ export async function acceptPreparedOffer(opts: {
         wait,
         account,
         shown: opts.approvalShown,
-        beforeAsk: recheck,
+        beforeAsk: async () => {
+          await refuseReported({ chainId, contractAddress: bid.contractAddress, tokenId: String(bid.tokenId) });
+          await recheck();
+        },
         onAsk: () => {
           asked = true;
           opts.onStep("approve");

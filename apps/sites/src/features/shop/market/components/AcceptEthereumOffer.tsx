@@ -19,6 +19,7 @@ import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/mo
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { useResource } from "../../land/useResource";
+import { REPORTED_LINE } from "../../detail/reportedToken";
 import { useTradesOnEthereum } from "../emailTrading";
 import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
@@ -26,6 +27,7 @@ import { pageRecords, recordsOf } from "../ethereum/records";
 import { rivalOf } from "../ethereum/resolve";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { purchaseKey, venueState } from "../ethereum/venue";
+import { tokenReported } from "../lib/reported";
 import { acceptablePrice, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, prepareAcceptance } from "../purchase/bids";
 import { heldOfferAccept, offerKey, reserveOfferAccept, tokenKey, type OfferReservation } from "../store/cancelledOffers";
 import { AllowMarketplace } from "./AllowMarketplace";
@@ -61,7 +63,11 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, env?: Et
   if (offer.kind === "ended") return { ...read, allowed: false, ended: { cause: offer.cause } };
   if (offer.kind === "live") return { ...read, allowed: true, ended: null };
   // Its permission is asked for only when it is all the offer lacks.
-  if (offer.kind === "unknown" && offer.needs === "permission") return { ...read, allowed: false, ended: null };
+  if (offer.kind === "unknown" && offer.needs === "permission") {
+    // The permission has a fee of its own, and the sale would be refused after it.
+    const reported = await tokenReported(token);
+    return { ...read, allowed: false, ended: reported ? { cause: "reported" } : null };
+  }
   throw new Error("the offer couldn't be read");
 }
 
@@ -121,6 +127,7 @@ const ENDED: Partial<Record<string, ReactNode>> = {
   "offer-ended": "This offer is no longer available. Nothing was sent.",
   "bidder-short": "The buyer can't pay this offer right now. Nothing was sent.",
   moved: "This isn't in your account anymore. Nothing was sent.",
+  reported: REPORTED_LINE,
 };
 
 /** Whether reading it again would say the same. */

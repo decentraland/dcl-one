@@ -12,6 +12,7 @@ import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { Bid } from "@shop/market/lib/api";
 import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { ReportedTokenError } from "../lib/reported";
 import { acceptTrade, createBidTrade, createManaListing, createUsdPeggedListing, ListingMismatchError, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
@@ -545,7 +546,7 @@ describe("bids are MANA only", () => {
      */
     async function accept(
       over: (trade: Trade) => unknown,
-      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound, signIn, onTradeRead }: { chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void; signIn?: (owner: string) => void; onTradeRead?: (owner: string) => void } = {},
+      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound, signIn, onTradeRead, reported = false }: { reported?: boolean; chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void; signIn?: (owner: string) => void; onTradeRead?: (owner: string) => void } = {},
     ) {
       const asked: string[] = [];
       relayed = [];
@@ -575,7 +576,7 @@ describe("bids are MANA only", () => {
       const trade: Trade = { ...signed, id: "t-9", contract: market };
       const { setShopClient } = await import("@play/shop/api");
       const { fakeShop } = await import("../testing");
-      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (onTradeRead?.(owner.address), over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (onTradeRead?.(owner.address), over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }, { method: "GET", path: /^\/v1\/reported-tokens\/\d+\/0x[0-9a-f]{40}\/105312$/, reply: () => ({ body: { ok: true, data: { reported } } }) }]).client);
       // Each request the owner's wallet is asked, as it starts.
       const provider: Eip1193Provider = { request: (request) => (onWallet?.(request.method), owner.request(request)) };
       // `bound`: a wallet with a bound entry, as the in-app one has, which only a confirmed operation reaches.
@@ -594,6 +595,18 @@ describe("bids are MANA only", () => {
       const done = await accept((t) => t);
       expect(done).not.toHaveProperty("error");
       expect([done.sends, done.acceptedOn]).toEqual([1, [NEWEST]]);
+    });
+
+    it.each([
+      ["without the permission, which is never asked for, on Polygon", [] as string[], CHAIN.POLYGON],
+      ["without the permission, which is never asked for, on Ethereum", [] as string[], CHAIN.ETHEREUM],
+      ["with the permission held", [NEWEST], CHAIN.POLYGON],
+    ] as const)("sends nothing for a token reported as stolen, %s", async (_, approved, chainId) => {
+      const steps: AcceptStep[] = [];
+      const refused = await accept((t) => t, { reported: true, approved: [...approved], chainId, steps });
+      expect((refused as { error?: unknown }).error).toBeInstanceOf(ReportedTokenError);
+      expect([refused.sends, refused.signs, refused.approvals]).toEqual([0, 0, []]);
+      expect(steps).not.toContain("approve");
     });
 
     it.each<[string, (t: Trade) => unknown]>([

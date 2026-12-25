@@ -1189,6 +1189,27 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
   };
   const approved = { abi: erc721Abi, name: "isApprovedForAll", answer: () => true };
 
+  it("says how a removal already sent ended when the LAND is reported meanwhile", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [approved], writes: [rentalsAbi], autoMine: false });
+    const editor = await openEdit(wallet);
+    act(() => setReported(true));
+    expect(await within(editor).findByText(/still confirming/)).toBeInTheDocument();
+    expect(within(editor).getByText(REPORTED_LINE)).toBeInTheDocument();
+    expect(within(editor).getByRole("link", { name: "View transaction" })).toBeInTheDocument();
+    expect(wallet.signed).toHaveLength(0);
+  });
+
+  it("can be closed once the earlier listing is down and the LAND was reported, with nothing signed", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [approved], writes: [rentalsAbi] });
+    const editor = await openEdit(wallet, { "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: rentalListing({ status: "cancelled" }) } } });
+    await within(editor).findByRole("button", { name: "Sign message" });
+    act(() => setReported(true));
+    expect(within(editor).getByText(REPORTED_LINE)).toBeInTheDocument();
+    fireEvent.click(within(editor).getAllByRole("button", { name: "Close" })[0]!);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Edit listing/ })).toBeNull());
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([1, 0]);
+  });
+
   it("offers a removal the network reverted again, on the way to an edited listing", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [approved], writes: [rentalsAbi], autoMine: false });
     const editor = await openEdit(wallet, {}, { ...timing, wait: { pollMs: 5, timeoutMs: 20_000 } });

@@ -591,6 +591,17 @@ describe("the LAND page", () => {
       expect(bidLinks()).toHaveLength(0);
     });
 
+    it.each([
+      ["its bidder can only cancel it", BIDDER, "Cancel"],
+      ["its owner can't accept it", RESELLER, null],
+    ] as const)("on a LAND reported as stolen: %s", async (_, account, left) => {
+      renderLand({ answers: { ...withBid, [`/v1/reported-tokens/1/${BOOK.land}/77`]: { ok: true, data: { reported: true } } }, account });
+      const activity = await screen.findByTestId("land-activity");
+      expect(await within(activity).findByText("Time Left")).toBeInTheDocument();
+      await screen.findAllByText("This item was reported as stolen. It can't be bought, sold or rented here.");
+      for (const name of ["Update", "Accept", "Cancel"]) expect(within(activity).queryAllByRole("link", { name })).toHaveLength(name === left ? 1 : 0);
+    });
+
     it("can be updated, and offers made, once the LAND is out of the Rentals contract", async () => {
       renderLand({ answers: withBid, account: BIDDER });
       const activity = await screen.findByTestId("land-activity");
