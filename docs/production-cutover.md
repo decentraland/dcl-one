@@ -40,6 +40,9 @@ three of them for Builder alone. Each cause has a rule here.
 Start the target with all six write planes, read-through, content-history
 pruning, storage collection and external deliveries **off**, and keep them off
 until stage 4. Run only the workers named here. Restrict access to operators.
+Content sync and the list mirrors are fleet jobs, so this stage needs
+`FLEET_JOBS_ENABLED=true` on one API process. Keep `BADGES_PROCESSOR_ENABLED=false`
+and every feed of a service that the import covers off. Stage 4 stops these jobs before the load.
 
 **Settle these before the first start.** They are cheap now and slow later.
 
@@ -67,7 +70,8 @@ until stage 4. Run only the workers named here. Restrict access to operators.
 | Chain and catalogue indexes | Index worker with every index the services read, including bids, curation committee, third-party registry, LAND and rentals | Each cursor has full history, is folded to its last block and has no quarantine |
 | Asset bundles | Fill the target's bundle store ([local registry reads](adr/2026-12-25-registry-local-reads.md)) and enable its converter | Every active entity that is complete at the source is stored |
 | Profile pictures | Copy the active profiles' pictures | Every picture the source has is stored |
-| Lists, flags and denylists | Configured mirrors | Stored values match the source |
+| Lists, flags and remote denylists | Configured mirrors | Stored values match the source |
+| The old content server's own denylist file | [`catalyst content import-denylist`](../tooling/migration/README.md#before-a-cutover-run), before the target serves any content. No mirror brings it: without it, content that an operator hid becomes public. | The command's counts match the file |
 
 A full index walk can take hours per network. Do not deploy a release over its
 first publication.
@@ -95,15 +99,15 @@ server can answer 200 for any path.
 | Referrals | Login consumer, API, reads that update viewed counts | A deployed source switch, plus the [Redis day merge](../tooling/migration/sources/social-service-ea/MAPPING.md#referral-state) |
 | Events, Places | API and schedulers | Records created or deleted during the copy |
 | Notifications | Producers and email workers | No undelivered message may be sent twice |
-| Badges | Processor | [Processor positions](../tooling/migration/sources/badges/MAPPING.md#processor-cutover) captured when it stops |
+| Badges | Processor | [Processor positions](../tooling/migration/sources/badges/MAPPING.md#processor-cutover) captured when it stops, and Polygon indexes current when they are seeded |
 | Worlds, World Storage | Deployments, settings and scene storage | Blocked names, limits and encryption key |
 | Scene moderation | Gatekeeper | The import refuses the whole step on one unlinked record. Scene owners must resolve each one |
 | Builder | API and uploads | Missing files, unnamed items, cheques without a collection |
 | Camera Reel | Uploads and deletions | Old photo URLs, file types and visibility |
 | Rentals, Marketplace, favorites | API and signed-order intake | Expired or foreign-chain orders. Indexes current on every network |
-| Shop | API and treasury jobs | Open refills or treasury movements |
+| Shop | API, treasury jobs and the events-notifier | Open refills or treasury movements. [Notice positions](../services/catalyst/docs/shop-notices.md#cutover-from-events-notifier) recorded when the notifier stops |
 | Credits | Checkout, callbacks, App Store, support tools. **Keep its chain processor running** | [Expired and pending payment intents](../tooling/migration/sources/credits-server/MAPPING.md#verify-expired-usd-intents) |
-| Genesis content | None. Sync follows it through the switch | Rejected entities. Decide when peers stop being followed |
+| Genesis content | Scene and profile deployments on the peers whose hostnames move | Rejected entities. How to refuse deployments there, and whether any other peer is followed afterwards |
 | Registry, bundles, pictures, map | None | Native reads equal the source for every active entity |
 
 Also record a decision for:
@@ -140,7 +144,11 @@ step in the tool before the date.
 
 Run the comparison of stage 4 right after the load, before anything else writes
 to the clone. Explain every table that differs in the exception register. In the freeze,
-only those tables may differ, in the same columns.
+only those tables may differ, in the same columns, and only the tables listed
+there may appear as `not compared`.
+
+The clone needs its own index worker. Seeding the Badges positions refuses an
+index that has not published in the last 30 minutes.
 
 Rehearse the abort as well: reopen the source from every step before the opening.
 Measure a point-in-time restore of the database.
@@ -153,8 +161,9 @@ operator, a reviewer and an owner for payments are available throughout.
 
 **The day before.** Stop Credits checkout more than 24 hours ahead. The import
 refuses orders started in the last 24 hours. Lower the DNS TTL. Run the file
-copies again. Confirm that the opening change is approved, still in draft and
-renders against the pinned release.
+copies again. Confirm that the change that stops the target's jobs (step 4) and the
+opening change (step 10) are approved, still in draft and render against the
+pinned release. Create a private directory for the outputs, `$FREEZE_DIR` below.
 
 **In the freeze:**
 
@@ -165,21 +174,43 @@ renders against the pinned release.
    writers and callbacks. As a backstop, set each service's database role to
    read-only by default and end its open sessions. A session can override that
    default, so it does not replace stopping the writers. Exclude the Credits
-   chain processor, which must keep advancing.
+   chain processor, which must keep advancing. Record what each stopped
+   producer had covered:
+   - **Badges:** let its queue drain, stop it, wait until the target's sync has the
+     last deployment, then run `cutover_positions.sql` on the target and work out
+     `LAST_COVERED_BLOCK` ([processor cutover](../tooling/migration/sources/badges/MAPPING.md#processor-cutover)).
+   - **Shop notices:** read the events-notifier's cursors after it stops.
 3. **Prove the freeze.** Take [fingerprints](../tooling/migration/README.md#checking-an-import)
-   twice, some minutes apart. A difference means that a writer is still running,
-   unless the rehearsal showed that the step's extract depends on the clock.
+   twice, some minutes apart. Here the `*_DATABASE_URL` variables must name the
+   **live source**: a snapshot never changes, so it cannot reveal a late writer. A
+   difference means that a writer is still running, except in
+   `social-service-ea/community_ranking_metrics`, which reads the clock.
 
    ```sh
-   python3 tooling/migration/migrate.py fingerprint social-service-ea events notifications-workers badges signatures-server places worlds-content-server comms-gatekeeper world-storage-service builder-server camera-reel-service marketplace-server marketplace-favorites-server shop-server > "$FINGERPRINTS_FILE"
+   fingerprints() {
+     python3 tooling/migration/migrate.py fingerprint social-service-ea events notifications-workers badges signatures-server places worlds-content-server comms-gatekeeper world-storage-service builder-server camera-reel-service marketplace-server marketplace-favorites-server shop-server > "$FREEZE_DIR/fingerprints-$1.tsv"
+   }
+   fingerprints 1
+   fingerprints 2    # some minutes later
+   diff "$FREEZE_DIR/fingerprints-1.tsv" "$FREEZE_DIR/fingerprints-2.tsv"
    ```
 
    Credits is left out because its chain processor keeps running. Check that
    its API, callbacks and checkout are stopped.
-4. **Fix the inputs.** Record the target's recovery point and take the final
-   snapshots, including the referral days in Redis. Confirm on every target
-   replica that `GET /writes` reports all six planes closed.
-5. **Copy the last files** with the same `blobs` commands.
+4. **Stop the target's jobs and fix the inputs.** Once sync has the last
+   deployment, set `FLEET_JOBS_ENABLED=false` on every API process, with
+   `FLEET_JOBS_STANDBY` unset. Otherwise the Events job, which runs every minute,
+   [creates reminders during the import](../services/catalyst/docs/events.md#activation-with-imported-event-history).
+   In the same change stop following the peers whose hostnames will move. Leave the
+   index worker running: `catalyst index` runs no Events job, and step 8 needs current
+   indexes. Then record the target's recovery point, take the final snapshots,
+   including the referral days in Redis, and confirm on every target replica that
+   `GET /writes` reports all six planes closed.
+5. **Copy the last files** with the same `blobs` commands, plus `--retry-missing`
+   for `builder-server` and `worlds-content-server`. Without it, a file that an
+   earlier pass recorded as missing is skipped even if it exists now, its item is
+   left out of the load, and step 7 cannot see it. Then compare
+   `dcl_migration.blob_missing` with the exception register.
 6. **Load everything** with the environment and arguments used in the rehearsal,
    including the node's storage settings, `FORUM_URL` and the Camera and Credits
    variables. Name the sources, so that an unset connection stops the run:
@@ -195,31 +226,44 @@ renders against the pinned release.
    If a run stops, resume it. Do not add `--restart` or start over without
    finding the cause.
 7. **Compare before anything else writes.** Load each source again without
-   keeping it, and require equal tables except for those registered in the rehearsal:
+   keeping it. Every source must exit 0, except for the tables registered in the
+   rehearsal. Read each output: an exit other than 0 can also be a load that failed.
 
    ```sh
    for source in social-service-ea events notifications-workers badges signatures-server places worlds-content-server comms-gatekeeper world-storage-service builder-server marketplace-server marketplace-favorites-server shop-server; do
-     python3 tooling/migration/migrate.py run "$source" --dry-run --compare --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE" || echo "$source differs or failed"
+     python3 tooling/migration/migrate.py run "$source" --dry-run --compare --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE" --target-worlds-blocked-names "$TARGET_WORLD_BLOCKED_NAMES_FILE" > "$FREEZE_DIR/compare-$source.log" 2>&1
+     echo "$source: exit $?"
    done
    ```
 
-   Take the fingerprints once more and compare them with step 3. The comparison
-   does not cover Camera, Credits balances or the rows a load skips. Check
-   those with their mapping's queries and the skip notices of the load.
-8. **Finish the data.** Merge the Redis login days, copy badge art, community
-   pictures and posters from their staged directories, and apply World limits
-   and moderators. Then run every `blobs --verify`, reconcile balances and run the
-   clone's parity suite against the target.
+   Take `fingerprints 3`, again from the live source, and compare it with the first. The
+   comparison does not cover Camera, Credits balances or the rows a load skips.
+   Check those with their mapping's queries and the skip notices of the load.
+8. **Finish the data**, with jobs still stopped:
+   - Merge the Redis login days, copy badge art, community pictures and posters
+     from their staged directories, and apply World limits and moderators.
+   - Import the final copy of the old content server's denylist file.
+   - Seed the Badges positions with `cutover.sql` and the values of step 2.
+     Without it the processor starts at the present and never counts what happened since the freeze.
+   - Move the Shop notices back with `catalyst shop notice-rewind`, first with
+     `--dry-run`.
+   - Run the [event-history checks](../services/catalyst/docs/events.md#activation-with-imported-event-history).
+     Jobs stay stopped until they pass.
+   - Run `blobs SOURCE --verify` for every copied source except `social-service-ea`,
+     which has none: check the counts its copy printed. Reconcile balances and run
+     the clone's parity suite against the target.
 9. **Switch DNS** with writes still closed. Repeat the read checks through the
    production hostname, from outside the network.
 10. **Open once.** Merge the approved change, which opens the six planes and
-    restores jobs and integrations. First check that no old delivery or reward is queued.
+    restores jobs and integrations, the badge processor included. First check that
+    no old delivery or reward is queued.
     Then check `GET /writes` on every replica and through the gateway, and make one
     real write per service.
 
-**Until step 10, aborting is simple:** point DNS back, restart the source's
-writers and keep the target closed. **After step 10 the target holds new user
-data.** Fix forward. Returning to the source then needs a reconciliation plan.
+**Until step 10, aborting is simple:** point DNS back, undo the read-only default
+of the source's database roles, restart its writers and keep the target closed.
+A writer restarted before that default is undone cannot write. **After step 10
+the target holds new user data.** Fix forward. Returning to the source then needs a reconciliation plan.
 
 ### Who does what
 
@@ -239,7 +283,8 @@ Name one person per row, and a substitute, before the second rehearsal.
 Keep it in private. For each step write the planned and real time, who ran it,
 its result and the link to its output. Abort when a step passes the
 time limit set from the rehearsal, a table differs without a registered reason, a
-fingerprint changes or a balance does not reconcile.
+fingerprint changes (other than the one step 3 excepts) or a balance does not
+reconcile.
 
 ## 5. Afterwards
 
