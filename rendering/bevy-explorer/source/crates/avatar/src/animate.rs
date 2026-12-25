@@ -2192,9 +2192,27 @@ enum Slot<'a> {
 /// can't drop nodes, and each keeps its clip loaded.
 const MAX_CLIP_NODES: usize = 16;
 
+/// Whether `urn` has a node in `graph` holding another clip than `clip`: the emote was registered
+/// again, whether or not it was playing then.
+fn clip_replaced(
+    nodes: &HashMap<String, (AnimationNodeIndex, f32)>,
+    urn: &str,
+    graphs: &Assets<AnimationGraph>,
+    graph: &AnimationGraphHandle,
+    clip: &Handle<AnimationClip>,
+) -> bool {
+    nodes.get(urn).is_some_and(|(ix, _)| {
+        graphs
+            .get(graph)
+            .and_then(|g| g.get(*ix))
+            .is_some_and(|node| !matches!(&node.node_type, AnimationNodeType::Clip(c) if c == clip))
+    })
+}
+
 /// `urn`'s clip node in the avatar graph, stamped as played at `now`. A new urn gets `clip` under
 /// `mask` on a new node or, at `MAX_CLIP_NODES`, on the least recently played node that's off the
-/// player. `None` if the graph isn't loaded.
+/// player; a known urn takes `clip` on its node when `replace` (an emote registered again).
+/// `None` if the graph isn't loaded.
 fn clip_node(
     nodes: &mut HashMap<String, (AnimationNodeIndex, f32)>,
     urn: &str,
@@ -2204,11 +2222,18 @@ fn clip_node(
     graph: &AnimationGraphHandle,
     clip: Handle<AnimationClip>,
     mask: AnimationMask,
+    replace: bool,
 ) -> Option<AnimationNodeIndex> {
     // look up by &str first — the entry api would allocate a String per call
     if let Some((ix, played)) = nodes.get_mut(urn) {
         *played = now;
-        return Some(*ix);
+        let ix = *ix;
+        if replace {
+            let node = graphs.get_mut(graph)?.get_mut(ix)?;
+            node.node_type = AnimationNodeType::Clip(clip);
+            node.mask = mask;
+        }
+        return Some(ix);
     }
 
     // only mutate the graph when it changes: `get_mut` re-threads it
@@ -2296,7 +2321,8 @@ struct Played {
 
 /// Play a slot for one frame: its clip on the avatar's player (started unless it's the one already
 /// running, and on a `restart`), with its loop, `speed` and `seek`, the prop clip alongside, and
-/// the sound due. `playback` gets the clip duration and end.
+/// the sound due. `playback` gets the clip duration and end. A known urn whose node holds another
+/// clip (the emote was registered again) takes the new clip and restarts once its sound is in.
 fn play_slot(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -2350,6 +2376,29 @@ fn play_slot(
     let Ok((mut player, transitions, clips, graph)) = players.get_mut(player_ent) else {
         return Err(Hold::NoPlayer);
     };
+    let nodes = match &slot {
+        Slot::FullBody { .. } => clips.as_ref().map(|clips| &clips.named),
+        Slot::UpperBody { clips, .. } => Some(&**clips),
+    };
+    let reload = match (nodes, graph) {
+        (Some(nodes), Some(graph)) => {
+            clip_replaced(nodes, playback.urn.as_str(), &params.graphs, graph, &clip)
+        }
+        _ => false,
+    };
+    if reload {
+        // the old clip runs on until the new one's sound is in, so clip and sound restart together
+        slot_sound(
+            emote,
+            params,
+            extras.get(&avatar),
+            true,
+            default_mark,
+            clip_duration,
+            playback.repeat,
+        )
+        .map_err(|_| Hold::Loading)?;
+    }
     let now = params.time.elapsed_secs();
     let (clip_ix, restart) = match &mut slot {
         Slot::FullBody { .. } => {
@@ -2366,6 +2415,7 @@ fn play_slot(
                         graph,
                         clip,
                         0,
+                        reload,
                     )
                 })
                 .unwrap_or(AnimationNodeIndex::new(u32::MAX as usize));
@@ -2373,7 +2423,7 @@ fn play_slot(
                 Some(transitions) => transitions.get_main_animation() == Some(clip_ix),
                 None => player.is_playing_animation(clip_ix),
             };
-            (clip_ix, playback.restart || !running)
+            (clip_ix, playback.restart || !running || reload)
         }
         Slot::UpperBody { clips, .. } => {
             let Some(clip_ix) = graph.and_then(|graph| {
@@ -2386,13 +2436,14 @@ fn play_slot(
                     graph,
                     clip,
                     LOWER_BODY_MASK,
+                    reload,
                 )
             }) else {
                 return Err(Hold::NoPlayer);
             };
             (
                 clip_ix,
-                playback.restart || !player.is_playing_animation(clip_ix),
+                playback.restart || !player.is_playing_animation(clip_ix) || reload,
             )
         }
     };
@@ -2581,8 +2632,29 @@ fn play_current_emote(
         ResMut<SceneDrivenAnimationFeedback>,
         Local<Option<SceneDrivenAnimationFeedbackState>>,
     ),
+    mut replaced: EventReader<CollectibleReplaced<Emote>>,
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
+
+    // An emote registered again (an edited builder draft) restarts on its new version where it
+    // plays, once `play_slot` finds its new clip. Its sound stops now; its prop stays up until the
+    // new version's shows.
+    for event in replaced.read() {
+        for (entity, active_emote, ..) in &q {
+            if active_emote.urn != event.urn {
+                continue;
+            }
+            if let Some(extras) = prev_spawned_extras.remove(&entity) {
+                retire_extras(
+                    &mut commands,
+                    &mut params.scene_spawner,
+                    &mut retiring_extras,
+                    entity,
+                    extras,
+                );
+            }
+        }
+    }
 
     for (
         entity,
@@ -2872,8 +2944,25 @@ fn play_masked_emote(
     mut params: PlayParams,
     // prop/audio for each avatar's rendered request
     mut spawned_extras: Local<HashMap<Entity, SpawnedExtras>>,
+    mut replaced: EventReader<CollectibleReplaced<Emote>>,
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
+
+    // a request whose emote was registered again restarts on its new version, once `play_slot`
+    // finds its new clip, with its own extras
+    for event in replaced.read() {
+        for (entity, masked, ..) in &q {
+            if masked
+                .request
+                .as_ref()
+                .is_some_and(|request| request.urn == event.urn)
+            {
+                if let Some(extras) = prev_spawned_extras.remove(&entity) {
+                    despawn_extras(&mut commands, &mut params.scene_spawner, extras);
+                }
+            }
+        }
+    }
 
     for (entity, mut masked, target_entity, children) in q.iter_mut() {
         let MaskedEmote {

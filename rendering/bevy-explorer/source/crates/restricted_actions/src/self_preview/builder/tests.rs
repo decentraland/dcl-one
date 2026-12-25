@@ -41,6 +41,7 @@ fn collection(items: Vec<PreviewItem>) -> PreviewCollection {
     PreviewCollection {
         collection_id: COLLECTION.to_owned(),
         items,
+        failed: None,
     }
 }
 
@@ -56,20 +57,13 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
         items: vec![item()],
         old_base: None,
         denied: false,
-        registrations: HashMap::new(),
+        registered: Vec::new(),
+        updates: 0,
         state,
         generation: 0,
         busy: false,
         recover_retry: None,
     }
-}
-
-fn kinds(entry: &Registered) -> Vec<(String, PreviewItemKind)> {
-    entry
-        .registrations
-        .iter()
-        .map(|(id, r)| (id.clone(), r.kind))
-        .collect()
 }
 
 fn check(collection: &PreviewCollection) -> Result<Vec<PreviewItem>, String> {
@@ -346,7 +340,7 @@ fn registration_puts_the_files_under_the_prefix_and_renewal_moves_them() {
     let mut drafts = system.get_mut(&mut world);
     let mut registered = entry(granted(), CollectionState::Registered, None);
     registered.items = vec![item(), emote()];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
     assert_eq!(registered.count(PreviewItemKind::Wearable), 1);
     assert_eq!(registered.count(PreviewItemKind::Emote), 1);
     assert!(drafts
@@ -371,14 +365,19 @@ fn an_unchanged_item_is_not_registered_again() {
     let mut drafts = system.get_mut(&mut world);
     let mut registered = entry(granted(), CollectionState::Registered, None);
     registered.items = vec![item()];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
     // moved where no registration points: registering again would bring it back
     assert_eq!(drafts.ipfs.rebase(&granted(), "moved"), 1);
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 0);
     registered.items[0].metadata = r#"{"name":"Cap"}"#.to_owned();
-    apply_items(&mut registered, API, &mut drafts, false);
-    assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1);
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
+    assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1, "the edit");
+    assert_eq!(
+        drafts.ipfs.rebase("moved", "moved"),
+        1,
+        "the version before it is kept"
+    );
     // told at the first registration and at the edit, not for the unchanged list
     assert_eq!(
         world
@@ -386,31 +385,6 @@ fn an_unchanged_item_is_not_registered_again() {
             .len(),
         2
     );
-}
-
-#[test]
-fn each_registration_reads_under_a_hash_of_its_own() {
-    let mut world = drafts_world();
-    let mut system = SystemState::<Drafts>::new(&mut world);
-    let mut drafts = system.get_mut(&mut world);
-    let mut registered = entry(granted(), CollectionState::Registered, None);
-    registered.items = vec![emote()];
-    apply_items(&mut registered, API, &mut drafts, false);
-    let first = registered.hash_of(EMOTE).unwrap().to_owned();
-    apply_items(&mut registered, API, &mut drafts, false);
-    assert_eq!(registered.hash_of(EMOTE), Some(first.as_str()), "kept");
-
-    // a recovery registers the same content: its GLB is asked for under a path no failed load holds
-    apply_items(&mut registered, API, &mut drafts, true);
-    let second = registered.hash_of(EMOTE).unwrap().to_owned();
-    assert_ne!(second, first, "the same content registered again");
-    let held = |hash: &str| bevy::tasks::block_on(drafts.ipfs.entity_definition(hash)).is_some();
-    assert!(!held(&first) && held(&second));
-
-    registered.items.clear();
-    apply_items(&mut registered, API, &mut drafts, false);
-    assert!(bevy::tasks::block_on(drafts.ipfs.entity_definition(&second)).is_none());
-    assert_eq!(registered.hash_of(EMOTE), None);
 }
 
 #[test]
@@ -424,8 +398,10 @@ fn the_answer_names_only_the_items_that_registered() {
         ..emote()
     };
     registered.items = vec![item(), unreadable];
-    apply_items(&mut registered, API, &mut drafts, false);
-    let PreviewCollectionResult::Registered { urns, smart } = registered.registered_answer() else {
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
+    let PreviewCollectionResult::Registered { urns, smart, .. } =
+        registered.registered_answer(Vec::new())
+    else {
         panic!("not registered");
     };
     assert_eq!(
@@ -451,15 +427,25 @@ fn the_answer_names_the_wearables_that_carry_a_scene() {
         ..emote()
     };
     registered.items = vec![item(), smart.clone(), emote_with_scene];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
     // kept unchanged on a repeat
-    apply_items(&mut registered, API, &mut drafts, false);
-    let PreviewCollectionResult::Registered { urns, smart: named } = registered.registered_answer()
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
+    let PreviewCollectionResult::Registered {
+        urns, smart: named, ..
+    } = registered.registered_answer(Vec::new())
     else {
         panic!("not registered");
     };
     assert_eq!(urns.len(), 3);
     assert_eq!(named, [smart.id]);
+}
+
+fn kinds(entry: &Registered) -> Vec<(PreviewItemKind, &str)> {
+    entry
+        .registered
+        .iter()
+        .map(|h| (h.kind, h.id.as_str()))
+        .collect()
 }
 
 #[test]
@@ -469,13 +455,10 @@ fn a_draft_missing_from_a_new_list_is_unregistered() {
     let mut drafts = system.get_mut(&mut world);
     let mut registered = entry(granted(), CollectionState::Registered, None);
     registered.items = vec![item(), emote()];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
     registered.items = vec![item()];
-    apply_items(&mut registered, API, &mut drafts, false);
-    assert_eq!(
-        kinds(&registered),
-        [(ITEM.to_owned(), PreviewItemKind::Wearable)]
-    );
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
+    assert_eq!(kinds(&registered), [(PreviewItemKind::Wearable, ITEM)]);
     assert_eq!(
         drafts.ipfs.rebase(&granted(), &granted()),
         1,
@@ -487,15 +470,12 @@ fn a_draft_missing_from_a_new_list_is_unregistered() {
         kind: PreviewItemKind::Emote,
         ..item()
     }];
-    apply_items(&mut registered, API, &mut drafts, false);
-    assert_eq!(
-        kinds(&registered),
-        [(ITEM.to_owned(), PreviewItemKind::Emote)]
-    );
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
+    assert_eq!(kinds(&registered), [(PreviewItemKind::Emote, ITEM)]);
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1);
     registered.items[0].metadata = "[]".to_owned();
-    apply_items(&mut registered, API, &mut drafts, false);
-    assert!(registered.registrations.is_empty());
+    apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
+    assert!(registered.registered.is_empty());
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 0);
 }
 
@@ -513,7 +493,7 @@ fn an_account_change_drops_every_grant_and_draft() {
         CollectionState::Registered,
         Some(grant(0)),
     ));
-    apply_items(&mut state.collections[0], API, &mut drafts, false);
+    apply_items(&mut state.collections[0], API, &mut drafts, |_| false, &[]);
     state.follow_account(Some(Address::repeat_byte(1)), &mut drafts);
     assert_eq!(
         state.collections[0].generation, 0,
@@ -528,7 +508,7 @@ fn an_account_change_drops_every_grant_and_draft() {
         dropped.generation, 1,
         "a task of the old account is dropped"
     );
-    assert!(dropped.items.is_empty() && dropped.registrations.is_empty());
+    assert!(dropped.items.is_empty() && dropped.registered.is_empty());
     let dead = dropped.base_url.clone();
     assert!(!dead.contains(TOKEN));
     assert_eq!(drafts.ipfs.rebase(&granted(), "x"), 0);
@@ -579,7 +559,7 @@ fn app(collection: Registered) -> App {
              mut drafts: Drafts,
              mut state: ResMut<PreviewCollections>| {
                 let mut collection = collection.0;
-                apply_items(&mut collection, API, &mut drafts, false);
+                apply_items(&mut collection, API, &mut drafts, |_| false, &[]);
                 state.collections.push(collection);
             },
             collection,
@@ -643,7 +623,7 @@ fn a_failed_early_renewal_keeps_the_grant_until_it_expires() {
     let kept = &state(&mut app).collections[0];
     assert_eq!(kept.state, CollectionState::Registered);
     assert_eq!(kept.base_url, granted());
-    assert_eq!(kept.registrations.len(), 1);
+    assert_eq!(kept.registered.len(), 1);
     let next = kept.grant.unwrap().renew_from - now;
     assert!((RENEW_RETRY - 5.0..=RENEW_RETRY).contains(&next), "{next}");
 
@@ -742,9 +722,8 @@ fn refusing_server() -> String {
 /// Reads the draft's model until the server has refused it.
 fn read_refused(app: &App) {
     let ipfs = app.world().resource::<IpfsResource>().inner.clone();
-    let hash = app.world().resource::<PreviewCollections>().collections[0]
-        .hash_of(ITEM)
-        .unwrap()
+    let hash = app.world().resource::<PreviewCollections>().collections[0].registered[0]
+        .hash()
         .to_owned();
     let path = std::path::PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
         hash,
@@ -828,7 +807,10 @@ fn recovery_tells_who_wears_a_draft_and_a_plain_renewal_does_not() {
 
 #[test]
 fn collections_without_a_grant_share_no_base() {
-    let ipfs = ipfs();
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let ipfs = (*drafts.ipfs).clone();
     let other = "1f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
     let mut state = PreviewCollections::default();
     for id in [COLLECTION, other] {
@@ -852,13 +834,49 @@ fn collections_without_a_grant_share_no_base() {
         state.fail(
             at,
             PreviewFailureReason::Clock,
-            &ipfs,
+            &mut drafts,
             &mut EventSenders::default(),
         );
     }
     assert_ne!(state.collections[0].base_url, state.collections[1].base_url);
     move_to(&mut state.collections[0], &ipfs, granted());
     assert_eq!(ipfs.rebase(&granted(), "x"), 1, "only its own files moved");
+}
+
+#[test]
+fn failing_a_collection_read_without_a_grant_leaves_the_others_files_in_place() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let ipfs = (*drafts.ipfs).clone();
+    let unsigned = builder_unsigned_base(API);
+    let other = "1f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+    let mut state = PreviewCollections::default();
+    for id in [COLLECTION, other] {
+        let mut entry = entry(unsigned.clone(), CollectionState::Unsigned, None);
+        entry.id = id.to_owned();
+        ipfs.add_collection(
+            id.to_owned(),
+            ContentMap(Default::default()),
+            Some(ipfs::IpfsModifier {
+                base_url: Some(unsigned.clone()),
+            }),
+            None,
+        );
+        state.collections.push(entry);
+    }
+    state.fail(
+        0,
+        PreviewFailureReason::Unavailable,
+        &mut drafts,
+        &mut EventSenders::default(),
+    );
+    assert_eq!(state.collections[1].state, CollectionState::Unsigned);
+    assert_eq!(
+        ipfs.rebase(&unsigned, "x"),
+        2,
+        "nothing moved off the shared base"
+    );
 }
 
 #[test]
@@ -877,7 +895,7 @@ fn an_account_switch_during_a_renewal_registers_nothing() {
     let entry = &state(&mut app).collections[0];
     assert_eq!(entry.state, CollectionState::Stale);
     assert_eq!(entry.grant, None);
-    assert!(entry.registrations.is_empty() && entry.items.is_empty());
+    assert!(entry.registered.is_empty() && entry.items.is_empty());
     let dead = entry.base_url.clone();
     let ipfs = app.world().resource::<IpfsResource>();
     for base in [granted(), another_grant().base_url, dead] {
@@ -946,6 +964,7 @@ fn a_repeat_while_the_grant_holds_signs_nothing() {
                 .map(|id| (id.to_owned(), builder_preview_urn(id)))
                 .into(),
             smart: Vec::new(),
+            dropped: Vec::new(),
         })
     );
     let state = app.world().resource::<PreviewCollections>();
@@ -970,21 +989,23 @@ fn diagnostics_hold_no_grant() {
             after_expiry: false,
         }),
     );
-    for (kind, id) in [
+    registered.registered = [
         (PreviewItemKind::Wearable, ITEM),
         (PreviewItemKind::Wearable, COLLECTION),
         (PreviewItemKind::Emote, EMOTE),
-    ] {
-        registered.registrations.insert(
-            id.to_owned(),
-            Registration {
-                kind,
-                fingerprint: 0,
-                hash: String::new(),
-                smart: false,
-            },
-        );
-    }
+    ]
+    .map(|(kind, id)| Held {
+        kind,
+        id: id.to_owned(),
+        print: 0,
+        hash: draft_hash(id),
+        retired: None,
+        failed: false,
+        missing_tries: 0,
+        smart: false,
+    })
+    .into();
+    registered.updates = 2;
     state.collections.push(registered);
     let mut session = session();
     session.0.builder_collections.push(ITEM.to_owned());
@@ -1000,6 +1021,7 @@ fn diagnostics_hold_no_grant() {
     let left = out["grantSecondsLeft"][COLLECTION].as_f64().unwrap();
     assert!((59.0..=61.0).contains(&left), "{left}");
     assert_eq!(out["clockOffset"], 0);
+    assert_eq!(out["draftUpdates"], 2);
 
     state.collections[0].state = CollectionState::Failed(PreviewFailureReason::WalletUnsupported);
     diagnostics(&state, &session, &mut out);
@@ -1054,4 +1076,388 @@ fn a_thumbnail_is_a_small_image_data_url() {
         None,
         "a file the item does not hold"
     );
+}
+
+fn told(world: &World) -> usize {
+    world
+        .resource::<Events<CollectibleReplaced<Wearable>>>()
+        .len()
+}
+
+/// Applies `entry`'s items in `world`; returns how many wearable changes were told so far.
+fn apply(
+    world: &mut World,
+    system: &mut SystemState<Drafts>,
+    entry: &mut Registered,
+    reread: bool,
+) -> usize {
+    let mut drafts = system.get_mut(world);
+    apply_items(entry, API, &mut drafts, |_| reread, &[]);
+    told(world)
+}
+
+fn edited(model: &str) -> PreviewItem {
+    let mut edited = item();
+    edited.contents[0].1 = model.to_owned();
+    edited
+}
+
+#[test]
+fn an_edited_item_moves_to_a_new_hash_and_keeps_the_previous_one_for_one_edit() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut entry = entry(granted(), CollectionState::Registered, None);
+    let ipfs = world.resource::<IpfsResource>().clone();
+    assert_eq!(apply(&mut world, &mut system, &mut entry, false), 1);
+    let first = entry.registered[0].hash().to_owned();
+    assert!(!first.ends_with(&format!("{:x}", fingerprint(&item()))));
+    assert_eq!(
+        apply(&mut world, &mut system, &mut entry, false),
+        1,
+        "an unchanged item is neither registered nor told"
+    );
+    assert_eq!(entry.registered[0].hash(), first);
+
+    entry.items = vec![edited("bafkreimodel2")];
+    assert_eq!(apply(&mut world, &mut system, &mut entry, false), 2);
+    let second = entry.registered[0].hash().to_owned();
+    assert_ne!(second, first);
+    assert_eq!(entry.registered[0].retired.as_ref(), Some(&first));
+    assert_eq!(ipfs.rebase(&granted(), &granted()), 2);
+
+    entry.items = vec![edited("bafkreimodel3")];
+    assert_eq!(apply(&mut world, &mut system, &mut entry, false), 3);
+    assert_eq!(entry.registered[0].retired.as_ref(), Some(&second));
+    assert_eq!(
+        ipfs.rebase(&granted(), &granted()),
+        2,
+        "the first version is gone"
+    );
+    assert_eq!(entry.updates, 2);
+    let current = entry.registered[0].hash().to_owned();
+    assert_eq!(
+        thumbnail_source(
+            &PreviewCollections {
+                collections: vec![entry],
+                ..Default::default()
+            },
+            ITEM
+        ),
+        Some((current, "thumbnail.png".to_owned())),
+        "the picture is read from the current version"
+    );
+}
+
+#[test]
+fn a_recovery_registers_under_a_new_hash_and_a_renewal_moves_every_version() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut entry = entry(granted(), CollectionState::Registered, None);
+    let ipfs = world.resource::<IpfsResource>().clone();
+    apply(&mut world, &mut system, &mut entry, false);
+    entry.items = vec![edited("bafkreimodel2")];
+    apply(&mut world, &mut system, &mut entry, false);
+    let before = entry.registered[0].hash().to_owned();
+    assert_eq!(apply(&mut world, &mut system, &mut entry, true), 3);
+    let hash = entry.registered[0].hash().to_owned();
+    assert_ne!(hash, before, "the same content is read under new paths");
+    assert_eq!(entry.registered[0].retired.as_ref(), Some(&before));
+    assert_eq!(entry.updates, 1, "a recovery is no update");
+
+    let renewed = granted().replace("AQBb", "AQBc");
+    move_to(&mut entry, &ipfs, renewed.clone());
+    assert_eq!(ipfs.rebase(&renewed, &renewed), 2, "live and retired");
+    assert_eq!(
+        entry.registered[0].hash(),
+        hash,
+        "a renewal changes no hash"
+    );
+}
+
+#[test]
+fn a_dropped_item_takes_both_versions_with_it() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut entry = entry(granted(), CollectionState::Registered, None);
+    let ipfs = world.resource::<IpfsResource>().clone();
+    apply(&mut world, &mut system, &mut entry, false);
+    entry.items = vec![edited("bafkreimodel2")];
+    apply(&mut world, &mut system, &mut entry, false);
+    entry.items.clear();
+    let mut drafts = system.get_mut(&mut world);
+    assert_eq!(
+        apply_items(&mut entry, API, &mut drafts, |_| false, &[]),
+        [builder_preview_urn(ITEM)]
+    );
+    assert_eq!(told(&world), 3);
+    assert!(entry.registered.is_empty());
+    assert_eq!(ipfs.rebase(&granted(), &granted()), 0);
+    assert_eq!(entry.updates, 2);
+}
+
+#[test]
+fn lost_access_takes_the_drafts_off_and_an_outage_keeps_them() {
+    for (reason, kept) in [
+        (PreviewFailureReason::Unavailable, true),
+        (PreviewFailureReason::Clock, true),
+        (PreviewFailureReason::NoAccess, false),
+        (PreviewFailureReason::NotFound, false),
+    ] {
+        let mut world = drafts_world();
+        let mut system = SystemState::<Drafts>::new(&mut world);
+        let mut state = PreviewCollections::default();
+        state
+            .collections
+            .push(entry(granted(), CollectionState::Registered, None));
+        apply(&mut world, &mut system, &mut state.collections[0], false);
+        let mut drafts = system.get_mut(&mut world);
+        state.fail(0, reason, &mut drafts, &mut EventSenders::default());
+        assert_eq!(
+            !state.collections[0].registered.is_empty(),
+            kept,
+            "{reason:?}"
+        );
+        assert_eq!(told(&world), if kept { 1 } else { 2 }, "{reason:?}");
+    }
+}
+
+#[test]
+fn an_edit_back_to_the_version_before_reads_under_a_new_hash() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut entry = entry(granted(), CollectionState::Registered, None);
+    let ipfs = world.resource::<IpfsResource>().clone();
+    apply(&mut world, &mut system, &mut entry, false);
+    let first = entry.registered[0].hash().to_owned();
+    entry.items = vec![edited("bafkreimodel2")];
+    apply(&mut world, &mut system, &mut entry, false);
+    let second = entry.registered[0].hash().to_owned();
+    entry.items = vec![item()];
+    apply(&mut world, &mut system, &mut entry, false);
+    assert!(![first.as_str(), second.as_str()].contains(&entry.registered[0].hash()));
+    assert_eq!(entry.registered[0].retired.as_ref(), Some(&second));
+    assert_eq!(
+        ipfs.rebase(&granted(), &granted()),
+        2,
+        "the current and the previous registration are held"
+    );
+}
+
+#[test]
+fn an_item_moved_to_another_previewed_collection_stays_registered() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut from = entry(granted(), CollectionState::Registered, None);
+    let ipfs = world.resource::<IpfsResource>().clone();
+    apply(&mut world, &mut system, &mut from, false);
+    let elsewhere = from.registered.clone();
+    from.items.clear();
+    let mut drafts = system.get_mut(&mut world);
+    assert!(apply_items(&mut from, API, &mut drafts, |_| false, &elsewhere).is_empty());
+    assert!(from.registered.is_empty());
+    assert_eq!(from.updates, 1);
+    assert_eq!(
+        ipfs.rebase(&granted(), &granted()),
+        1,
+        "the other collection's copy is kept"
+    );
+}
+
+/// the collection an item moved to registered it again: the one it left releases its own files
+#[test]
+fn an_item_moved_and_registered_again_elsewhere_releases_the_files_it_left() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut from = entry(granted(), CollectionState::Registered, None);
+    let mut to = entry(granted(), CollectionState::Registered, None);
+    to.id = "22222222-2222-4222-8222-222222222222".to_owned();
+    let ipfs = world.resource::<IpfsResource>().clone();
+    apply(&mut world, &mut system, &mut from, false);
+    apply(&mut world, &mut system, &mut to, false);
+    assert_eq!(ipfs.rebase(&granted(), &granted()), 2);
+    from.items.clear();
+    let mut drafts = system.get_mut(&mut world);
+    assert!(apply_items(&mut from, API, &mut drafts, |_| false, &to.registered).is_empty());
+    assert_eq!(
+        ipfs.rebase(&granted(), &granted()),
+        1,
+        "only the registration the urn reads is kept"
+    );
+}
+
+#[test]
+fn a_failed_listing_fails_the_collection_and_takes_its_drafts_out() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(600)),
+    ));
+    let (stream, mut events) = RpcStreamSender::channel();
+    app.world_mut()
+        .resource_mut::<EventSenders>()
+        .0
+        .push(stream);
+    let (sender, mut receiver) = RpcResultSender::channel();
+    let mut listing = collection(Vec::new());
+    listing.failed = Some(PreviewFailureReason::NoAccess);
+    app.world_mut()
+        .send_event(SystemApi::SetPreviewCollection(listing, sender));
+    app.update();
+    assert_eq!(
+        receiver.poll_once().unwrap().unwrap(),
+        Ok(PreviewCollectionResult::Failed {
+            reason: PreviewFailureReason::NoAccess
+        })
+    );
+    let state = state(&mut app);
+    assert_eq!(
+        state.collections[0].state,
+        CollectionState::Failed(PreviewFailureReason::NoAccess)
+    );
+    assert!(state.collections[0].grant.is_none());
+    assert_eq!(registered_items(&state), [0, 0]);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.dropped, [builder_preview_urn(ITEM)]);
+}
+
+#[test]
+fn a_repeat_reads_again_only_the_items_it_names() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut entry = entry(granted(), CollectionState::Registered, None);
+    let mut other = item();
+    other.id = "33333333-3333-4444-8555-666666666666".to_owned();
+    entry.items = vec![item(), other];
+    apply(&mut world, &mut system, &mut entry, false);
+    let before = told(&world);
+    let mut drafts = system.get_mut(&mut world);
+    apply_items(&mut entry, API, &mut drafts, |i| i.id == ITEM, &[]);
+    assert_eq!(told(&world), before + 1);
+}
+
+#[test]
+fn a_repeat_registers_an_unchanged_draft_again_only_after_one_of_its_files_was_missing() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(600)),
+    ));
+    let hash = |app: &mut App| state(app).collections[0].registered[0].hash().to_owned();
+    let repeat = |app: &mut App| {
+        let (sender, _) = RpcResultSender::channel();
+        app.world_mut().send_event(SystemApi::SetPreviewCollection(
+            collection(vec![item()]),
+            sender,
+        ));
+        app.update();
+    };
+    app.update();
+    app.world_mut().resource_mut::<Told>().0.clear();
+    let first = hash(&mut app);
+    repeat(&mut app);
+    assert_eq!(
+        hash(&mut app),
+        first,
+        "a running smart wearable keeps its scene"
+    );
+    assert!(
+        app.world().resource::<Told>().0.is_empty(),
+        "nothing restarts"
+    );
+
+    // a 404 under another base, or of a file the item doesn't name, is not its own
+    mark_missing(
+        &mut state(&mut app).collections,
+        &format!("{API}/v1/storage/preview/other/contents/bafkreimodel"),
+    );
+    mark_missing(
+        &mut state(&mut app).collections,
+        &format!("{}bafkreiother", granted()),
+    );
+    repeat(&mut app);
+    assert_eq!(hash(&mut app), first);
+
+    mark_missing(
+        &mut state(&mut app).collections,
+        &format!("{}bafkreimodel", granted()),
+    );
+    repeat(&mut app);
+    assert_ne!(hash(&mut app), first);
+    assert_eq!(
+        app.world().resource::<Told>().0,
+        [builder_preview_urn(ITEM)]
+    );
+}
+
+#[test]
+fn a_file_that_stays_missing_registers_an_unchanged_draft_again_only_a_few_times() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(600)),
+    ));
+    let hash = |app: &mut App| state(app).collections[0].registered[0].hash().to_owned();
+    let repeat = |app: &mut App, item: PreviewItem| {
+        let (sender, _) = RpcResultSender::channel();
+        app.world_mut().send_event(SystemApi::SetPreviewCollection(
+            collection(vec![item]),
+            sender,
+        ));
+        app.update();
+    };
+    let missing = |app: &mut App| {
+        mark_missing(
+            &mut state(app).collections,
+            &format!("{}bafkreimodel", granted()),
+        )
+    };
+    app.update();
+    for _ in 0..MISSING_TRIES {
+        let before = hash(&mut app);
+        missing(&mut app);
+        repeat(&mut app, item());
+        assert_ne!(hash(&mut app), before, "registered again");
+    }
+    let before = hash(&mut app);
+    missing(&mut app);
+    repeat(&mut app, item());
+    assert_eq!(hash(&mut app), before, "the wearer is left alone");
+
+    // an edit is a new version, with its own tries
+    let mut edited = item();
+    edited.metadata = edited.metadata.replace("Hat", "Edited");
+    repeat(&mut app, edited.clone());
+    let before = hash(&mut app);
+    missing(&mut app);
+    repeat(&mut app, edited);
+    assert_ne!(hash(&mut app), before);
+}
+
+#[test]
+fn a_failed_collection_does_not_keep_an_item_held_for_another() {
+    let held = |id: &str| Held {
+        kind: PreviewItemKind::Wearable,
+        id: id.to_owned(),
+        print: 0,
+        hash: draft_hash(id),
+        retired: None,
+        failed: false,
+        missing_tries: 0,
+        smart: false,
+    };
+    let mut failed = entry(
+        String::new(),
+        CollectionState::Failed(PreviewFailureReason::Unavailable),
+        None,
+    );
+    failed.registered = vec![held(ITEM)];
+    let mut live = entry(String::new(), CollectionState::Registered, None);
+    live.registered = vec![held(EMOTE)];
+    let current = entry(String::new(), CollectionState::Registered, None);
+    let collections = [failed, live, current];
+    let ids: Vec<_> = held_elsewhere(&collections, 2)
+        .into_iter()
+        .map(|h| h.id)
+        .collect();
+    assert_eq!(ids, vec![EMOTE.to_owned()]);
 }

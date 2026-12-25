@@ -2,7 +2,14 @@ import { expectConsoleOutput } from '@explorer-core/test/console'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
-import { SELF_PREVIEW_NOTICE, SELF_PREVIEW_TOAST, failureNotice } from '../../features/backpack/selfPreview'
+import {
+  SELF_PREVIEW_NOTICE,
+  SELF_PREVIEW_TOAST,
+  SELF_PREVIEW_UNREACHABLE,
+  SELF_PREVIEW_UNREACHABLE_TOAST,
+  SELF_PREVIEW_UPDATE_TOAST,
+  failureNotice
+} from '../../features/backpack/selfPreview'
 import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
 import { OUTFIT_FAILED_MESSAGE } from '../../features/session/useEngineSession'
 import { ToastHost, dismissToast } from '../../design'
@@ -17,6 +24,8 @@ function loading(h: Harness, visible: boolean): void {
 
 afterEach(() => {
   act(() => dismissToast(SELF_PREVIEW_TOAST))
+  act(() => dismissToast(SELF_PREVIEW_UPDATE_TOAST))
+  act(() => dismissToast(SELF_PREVIEW_UNREACHABLE_TOAST))
 })
 
 // DOMAIN: the self-preview session. A session launched to preview items saves nothing; the
@@ -44,6 +53,40 @@ describe('self preview domain', () => {
     expect(screen.getByText(SELF_PREVIEW_NOTICE)).toBeInTheDocument()
     await act(async () => h.session().logout())
     expect(screen.queryByText(SELF_PREVIEW_NOTICE)).toBeNull()
+  })
+
+  it('says what a refresh changed under one toast, and keeps saying the Builder is unreachable until it answers', async () => {
+    const h = renderSession()
+    render(<ToastHost />)
+    await enterAsGuest(h)
+    const update = (updated: string[], removed: string[], error?: 'unreachable'): void =>
+      act(() => h.driver.emit({ kind: 'selfPreviewUpdate', updated, removed, ...(error && { error }) }))
+    for (const [updated, removed, text] of [
+      [['Hat'], [], 'Preview updated: Hat'],
+      [['Hat', 'Cape'], [], 'Preview updated: 2 items'],
+      [['Hat'], ['Cape'], '2 items changed in the preview'],
+      [[], ['Cape'], 'Removed from the preview: Cape'],
+      [[], ['Hat', 'Cape'], '2 items removed from the preview']
+    ] as const) {
+      update([...updated], [...removed])
+      expect(screen.getByText(text)).toBeInTheDocument()
+    }
+    expect(screen.queryByText('Preview updated: Hat')).toBeNull()
+
+    vi.useFakeTimers()
+    try {
+      update([], [], 'unreachable')
+      expect(screen.getByText(SELF_PREVIEW_UNREACHABLE)).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(60_000))
+      expect(screen.getByText(SELF_PREVIEW_UNREACHABLE)).toBeInTheDocument()
+      // another collection's update keeps the notice
+      update(['Hat'], [])
+      expect(screen.getByText(SELF_PREVIEW_UNREACHABLE)).toBeInTheDocument()
+      update([], [])
+      expect(screen.queryByText(SELF_PREVIEW_UNREACHABLE)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says nothing outside a self-preview session', async () => {

@@ -10,8 +10,14 @@ import type { CatalogQueryRequest, Wearable } from '@explorer-core/engine/protoc
 
 export function registerCatalog(ctx: Ctx): void {
   let lastWearables: CatalogQueryRequest | null = null
+  // a resend keeps its request id, so an older answer finishing last would replace a newer one
+  let answers = 0
+  const latest = new Map<string, number>()
   const answer = async (msg: CatalogQueryRequest): Promise<void> => {
     if (msg.catalog === 'wearables') lastWearables = msg
+    const key = `${msg.catalog}:${msg.requestId}`
+    const run = ++answers
+    latest.set(key, run)
     const me = getPlayer()
     // A page that could not be read says so: an empty one would read as an empty category.
     const unread: { items: Wearable[]; total: number; failed: boolean } = { items: [], total: 0, failed: true }
@@ -34,6 +40,8 @@ export function registerCatalog(ctx: Ctx): void {
         page = { ...unread, failed: false }
       }
     }
+    if (latest.get(key) !== run) return
+    latest.delete(key)
     ctx.send({ kind: 'catalogPage', catalog: msg.catalog, items: page.items, total: page.total, failed: page.failed, requestId: msg.requestId })
   }
   ctx.on('catalogQuery', answer)

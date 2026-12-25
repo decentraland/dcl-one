@@ -3,6 +3,7 @@ import { config } from './config'
 import { track } from './analytics'
 import { openExternal, openProtocolLink } from './navigation'
 import { playUrl, siteUrl } from '../catalyst/bases'
+import { BUILDER_PREVIEW_CHANNEL, type BuilderPreviewNote } from '@play/shell/builderPreview'
 
 /** Where Preview in World opens: the web Explorer at `/play`, or the desktop client through its deep link. */
 export type PreviewTarget = 'web' | 'desktop'
@@ -128,4 +129,15 @@ export function previewCollectionFromDetail(collectionId: string, itemCount: num
       })
     )
     .finally(() => launching.delete(collectionId))
+}
+
+/**
+ * Tells a /play tab previewing `collectionId` in this browser that it changed, so it reloads the
+ * drafts now rather than at its next poll. Only a hint: the tab lists the collection itself.
+ */
+export function nudgeCollectionPreview(collectionId: string): void {
+  if (typeof BroadcastChannel === 'undefined') return
+  const channel = new BroadcastChannel(BUILDER_PREVIEW_CHANNEL)
+  channel.postMessage({ v: 1, collectionId: collectionId.toLowerCase() } satisfies BuilderPreviewNote)
+  channel.close()
 }

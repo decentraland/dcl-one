@@ -35,7 +35,15 @@ import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
 import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
 import { SCENE_BAN_NOTICE, SCENE_BAN_NOTICE_MS, SCENE_BAN_TOAST } from '../minimap/sceneBan'
-import { SELF_PREVIEW_INACTIVE, SELF_PREVIEW_NOTICE, SELF_PREVIEW_TOAST, type SelfPreviewState } from '../backpack/selfPreview'
+import {
+  SELF_PREVIEW_INACTIVE,
+  SELF_PREVIEW_NOTICE,
+  SELF_PREVIEW_TOAST,
+  SELF_PREVIEW_UNREACHABLE_TOAST,
+  SELF_PREVIEW_UPDATE_TOAST,
+  updateNotice,
+  type SelfPreviewState
+} from '../backpack/selfPreview'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline } from '../friends/FriendOnlineToasts'
@@ -3582,6 +3590,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           selfPreviewActive.current = msg.active
           setSelfPreview({ active: msg.active, failures: msg.failures })
           break
+        case 'selfPreviewUpdate': {
+          const notice = updateNotice(msg)
+          if (notice == null) dismissToast(SELF_PREVIEW_UNREACHABLE_TOAST)
+          else if (notice.error) showToast(notice.text, { key: SELF_PREVIEW_UNREACHABLE_TOAST, tone: 'error', duration: null, dismissible: true })
+          else showToast(notice.text, { key: SELF_PREVIEW_UPDATE_TOAST })
+          break
+        }
         case 'portables': {
           const before = portableStates.current
           portableStates.current = new Map(msg.portables.map((p) => [portableKey(p), p.state]))
@@ -6329,6 +6344,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       : loaderActive
         ? 'entering'
         : 'world'
+
+  // /create's note that a previewed collection changed, which the shell relays from its tab
+  useEffect(() => {
+    if (!inShell) return
+    return onShellMessage('bevy-shell:builder-preview', (m) => {
+      if (typeof m.collectionId === 'string') driverRef.current?.send({ kind: 'builderCollectionChanged', collectionId: m.collectionId })
+    })
+  }, [])
 
   // A self-preview session says it saves nothing once the world shows; the Backpack repeats it.
   const selfPreviewAnnounced = useRef(false)

@@ -98,6 +98,60 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   `/v1/storage/contents/` and never renewed. The bridge lists a collection's items before the
   engine checks access, so a 404 from that builder means it lacks the route, not the collection;
   from any other builder a 404 means the collection is not found.
+- **Draft changes are applied while the session runs.** The bridge lists each loaded collection
+  again every 10 seconds (30 above 100 items; a 429 doubles that, or waits as long as its
+  `Retry-After` asks, up to 60, and holds back a nudge
+  until it runs out, then lists as that nudge, as it does after a nudge whose own listing failed), on
+  the wall clock, so the first frame of a tab shown again lists at once, and a clock set back lists
+  at once too.
+  Refreshes run one at a time across collections. When /create refetches a collection's items
+  after a write it posts the collection id on the `dcl-builder-preview` `BroadcastChannel`; the
+  `/play` shell, a top-level page of the same origin, relays it to the app, which asks the bridge
+  to list that collection now. The note is only a hint: it carries no item data, and an id the
+  session did not launch with is ignored. Each item is compared with the version last handed over;
+  nothing changed tells the page nothing. A poll holds back an item naming a file hash no collection was
+  handed before until a second poll lists it the same way, since a save stores the item before its
+  files; a nudge, sent once the files are stored, applies at once, and one that comes before the
+  first load ends runs once it has. Every refresh hands the list to the engine, even when nothing
+  changed (a nudge also reads again a picture that could not be read): the engine registers again an unchanged item one of whose files answered 404 under the
+  collection's base, or the base it held before a grant renewal (read before its upload ended,
+  recorded by the same private-read tracker that records refused reads), at most three times per
+  version, so a healthy draft is not restarted or rebuilt and a file the builder never stored does
+  not rebuild its wearer on every poll. A change is handed to
+  the engine as the complete list again. The engine registers an
+  edited item under a new entity hash, as every registration, so every file gets a new asset path
+  and is read again, and keeps the previous version's files until the next registration, for a build still
+  reading them; a smart wearable whose hash changed restarts, unless the player stopped it, and
+  keeps its stored permission answers, which are kept under its scene id without the random part.
+- **An edited emote plays its new version.** The engine finds it by the clip on the urn's graph
+  node, so an emote edited while nothing plays it plays the new clip the next time. One playing
+  when its draft is registered again runs on its old clip, with its sound stopped, until the new
+  version and its sound are in, then restarts from the top on the new clip, prop and sound. A
+  full-body emote keeps its old prop up until the new one shows; an upper-body one drops it at
+  once.
+- **The engine decides which drafts come off.** The engine alone decides which drafts it takes out, and names their urns in its answer or its
+  failed event; the bridge takes exactly those off the look: off the open Backpack's unsaved look
+  and off the player, so Revert or a save in progress does not put them back. A deleted item, or one the engine no
+  longer keeps, is unregistered, unless another collection holds it, then taken off the look. A
+  refresh that drops an item first hands the engine its own additions, still holding what it drops,
+  then lists the other collections, so an item moved or swapped between two previewed collections
+  stays registered and worn; while one of them cannot be listed (in a backoff, or its listing
+  failed), the item stays until it can.
+- **Failures.** A listing answered 401, 403 or 404 again at least
+  one refresh interval after a first such answer, with no other answer between them, is handed to the
+  engine as the collection's failure, and no access and not found take the drafts out; a clock step
+  or a node outage also answers 401, so a single one is listed again. A listing that has not answered within 10 seconds counts as a failed
+  one, and that collection's deadline then doubles, up to 60 seconds, so a slow builder's answers
+  still apply, and halves again, down to 10, with each answer in time. A listing outage keeps refreshing; a collection the engine fails as unavailable keeps its drafts
+  and is no longer refreshed until the next Backpack or emote query loads it again, which loads
+  only the collections not loaded and leaves the others' refreshes as they are. Each applied change shows a 5-second HUD toast
+  naming the items ("Preview updated: …", "Removed from the preview: …", or "N items changed in the
+  preview" for both); three failed listings in
+  a row show a sticky error toast until a listing succeeds; it stays up when such a collection then
+  fails on an outage, and comes down when it is refused, since the builder answered. A changed or once-failed picture of an applied item is read at once, and the lists and the
+  equipped set are sent again when it arrives. Outside one browser (another profile or
+  device, or the native client) the poll alone applies changes, within 10 to 20 seconds, or 30 to 60
+  above 100 items.
 - A collection that cannot be listed or read is left out and the Backpack's notice adds a line
   saying so: no access, not found, the Builder could not be reached, the device's clock is off,
   or the wallet type cannot preview. The others still load.
@@ -150,7 +204,8 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   `BevyExplorerApi.getSelfPreview()` (`SelfPreviewOptions`); `setPreviewCollection` and
   `getSelfPreviewEventStream` and `getPreviewThumbnail` are answered to the system scene only.
   `/self_preview_state` and the debug panel's "Self preview" section report the session, each
-  collection's state and grant time left, the builder clock offset and private read counts, with
+  collection's state and grant time left, the drafts changed or dropped after their first
+  registration (`draftUpdates`), the builder clock offset and private read counts, with
   no grant or full URL; `/self_preview renew` signs every held grant again now.
 
 ## Feasibility and platform coverage
@@ -183,6 +238,15 @@ node hides it the engine uses the device's clock.
 | --- | --- |
 | Web and native | `cargo test -p wallet -p ipfs -p restricted_actions -p collectibles -p common`; the bridge tests (`bridgeBuilderPreview.test.ts`); the HUD tests (`hosted/selfPreview.test.tsx`); e2e `builder-preview` scenarios on native |
 
+Draft changes during a session:
+
+| Environment | Detection | Covered by |
+| --- | --- | --- |
+| Web `/play` under Sites, /create in the same browser | poll; the `BroadcastChannel` note relayed by the shell | the bridge tests; the play host's relay test (`builderPreviewRelay.test.ts`); the HUD tests (`hosted/builderPreviewNudge.test.tsx`, `hosted/selfPreview.test.tsx`); the /create sender's tests |
+| Web with `/play` on another origin, another profile or device | poll | the bridge tests |
+| Native desktop | poll, focused or not | `cargo test -p restricted_actions`; e2e `builder-preview` on native |
+| Headless scene server | not applicable: it registers no draft | |
+
 ## Alternatives
 
 - **Block only the Backpack's commit.** Scenes, the emote wheel and outfits save through other
@@ -194,6 +258,14 @@ node hides it the engine uses the device's clock.
   URL prefix covers every read under it.
 - **Take the draft's URN from the builder.** A draft keyed by its published URN would replace that
   item for every other avatar wearing it in the session.
+- **A push stream from the builder.** It would need a new server route and a connection per tab;
+  a poll of the existing listing plus a same-browser note covers the creator's loop.
+- **A separate unregister call.** The complete list already says what left; one call keeps the
+  engine's reconcile in one place.
+- **Reach the `/play` tab through `window.opener`.** /create opens it with `noopener`, and a note
+  through the shell needs no handle on another page.
+- **Apply a new file on its first sighting.** A poll can list an item between its save and its
+  files' upload; reading a file not stored yet would fail the item until its next edit.
 - **Accept the lists from a runtime link.** The session's guarantees are set at start; other
   lists mid-session would mix owned and preview state in one Backpack.
 

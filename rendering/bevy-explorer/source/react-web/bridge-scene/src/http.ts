@@ -4,7 +4,7 @@
 // it was served from), NOT the world realm the engine is connected to — so it can't be used
 // to locate the catalyst. Every service base comes from the ENGINE via
 // `BevyApi.getServiceUrls()`: its override, else its composition from the base domain.
-import { populationState, type PopulationState } from '@explorer-core/features/places/population'
+import { headerValue, populationState, type PopulationState } from '@explorer-core/features/places/population'
 import { BevyApi } from './bevy-api'
 
 /** The services the bridge calls, by their web param (crates/system_api_types/src/services.rs). */
@@ -45,10 +45,17 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly body: string,
-    statusText?: string
+    statusText?: string,
+    /** The answer's `Retry-After`, in milliseconds, when it gave one in seconds. */
+    readonly retryAfterMs?: number
   ) {
     super(`HTTP ${status}: ${statusText ?? body}`)
   }
+}
+
+function retryAfterMs(headers: unknown): number | undefined {
+  const value = headerValue(headers, 'retry-after')
+  return typeof value === 'string' && /^\d{1,6}$/.test(value.trim()) ? Number(value.trim()) * 1000 : undefined
 }
 
 // Catalyst/public GET. MUST go through the engine's kernelFetch, not the browser's fetch():
@@ -88,7 +95,7 @@ export async function signedBodyWithState<T>(
     },
     meta: META
   })
-  if (!result.ok) throw new HttpError(result.status, result.body, result.statusText)
+  if (!result.ok) throw new HttpError(result.status, result.body, result.statusText, retryAfterMs(result.headers))
   const population = populationState(result.headers)
   if (!result.body) return { body: undefined, population }
   return { body: JSON.parse(result.body) as T, population }

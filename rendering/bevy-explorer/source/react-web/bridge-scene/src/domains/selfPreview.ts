@@ -1,11 +1,13 @@
 // The self-preview session: launch lists of items the Backpack shows in place of the owned
 // catalogue, in a session that saves nothing.
-//   from: SystemApi.getSelfPreview (the launch options, checked by the engine at launch)
-//   to:   the page, as `selfPreview`; ./wearables and ./emotes read the URN lists and the builder
-//         collections (./builderPreview)
+//   from: SystemApi.getSelfPreview (the launch options, checked by the engine at launch); the page's
+//         builderCollectionChanged (/create saved a change, relayed by the shell)
+//   to:   the page, as `selfPreview` and `selfPreviewUpdate`; ./wearables and ./emotes read the URN
+//         lists and the builder collections (./builderPreview)
 import { BevyApi } from '../bevy-api'
-import { builderFailures, loadBuilderCollections, registerBuilderPreview, type BuilderSession } from './builderPreview'
+import { builderFailures, loadBuilderCollections, nudgeBuilderCollection, pollBuilderCollections, registerBuilderPreview, type BuilderSession } from './builderPreview'
 import type { Ctx } from '../bridge'
+import { throttleByDt } from '../system-helpers'
 import type { SelfPreviewOptions } from '@explorer-core/engine/generated'
 
 const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [], builderTrusted: false }
@@ -55,8 +57,18 @@ export function registerSelfPreview(ctx: Ctx): void {
     await loadBuilderCollections(options)
     ctx.send({ kind: 'selfPreview', active: options.active, failures: builderFailures() })
   }
-  registerBuilderPreview(() => {
-    send().catch((e: unknown) => console.error('[selfPreview] send failed', e))
+  registerBuilderPreview(
+    () => {
+      send().catch((e: unknown) => console.error('[selfPreview] send failed', e))
+    },
+    (update) => {
+      ctx.send({ kind: 'selfPreviewUpdate', ...update })
+    }
+  )
+  // each check reads the player and the watches; a listing is due every few seconds at most
+  ctx.push(throttleByDt(1, pollBuilderCollections))
+  ctx.on('builderCollectionChanged', (msg) => {
+    nudgeBuilderCollection(msg.collectionId)
   })
   ctx.on('hello', send)
   ctx.on('getSelfPreview', send)

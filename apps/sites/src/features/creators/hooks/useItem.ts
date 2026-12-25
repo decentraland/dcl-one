@@ -6,6 +6,7 @@ import { saveItem } from '@/data/lib/creators/builder'
 import { fetchCatalystContent } from '@/data/lib/creators/catalyst'
 import { buildResetItem } from '@/data/lib/creators/itemSync'
 import type { Item } from '@/data/lib/creators/items'
+import { nudgeCollectionPreview } from '@/data/lib/creators/explorer'
 import { invalidateCollectionItems } from './usePublishCollection'
 
 /** Moves a draft item into another draft collection: the same item save with a new collection id. */
@@ -22,6 +23,9 @@ export function useMoveItem(address: string | undefined) {
       void queryClient.invalidateQueries(privateDomain('collection-items-all'))
       void queryClient.invalidateQueries(privateDomain('collection'))
       void queryClient.invalidateQueries(privateDomain('collections'))
+      // the destination first, so a /play tab previewing both lists the item there before it leaves
+      nudgeCollectionPreview(collectionId)
+      if (item.collectionId) nudgeCollectionPreview(item.collectionId)
     },
     onError: (error, { item }) => track('bd_item_move_failed', { item_id: item.id, error: errorCode(error) })
   })

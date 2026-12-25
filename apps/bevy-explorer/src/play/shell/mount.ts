@@ -12,6 +12,7 @@ import { migratePrefs } from '@explorer-core/lib/prefs'
 import { currentLogin, request } from './login'
 import { framedByAnotherOrigin } from './framing'
 import { createShellKeyGuard } from './keyGuard'
+import { relayBuilderPreview } from './builderPreview'
 import { onInWorld } from '@explorer-core/shell/googleTag'
 import { PAGE_DIR } from '../lib/publicUrl'
 import { loadOnce } from '../lib/loadOnce'
@@ -147,6 +148,7 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
     })
     document.body.appendChild(f)
     frame = f
+    relayBuilderPreview((message) => f.contentWindow?.postMessage(message, location.origin))
     addEventListener('beforeunload', confirmLeave)
     dropAttributionParams([AUTH_RETURN_PARAM])
   }

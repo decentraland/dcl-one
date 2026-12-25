@@ -10,13 +10,19 @@ const POPULATION_STATE_HEADER = 'x-population-state'
 /** The state in a response's headers: a `Headers`, or the plain object a `Headers` becomes once serialized
  *  (the engine's fetch answer). */
 export function populationState(headers: unknown): PopulationState | null {
-  let value: unknown
-  if (headers != null && typeof (headers as { get?: unknown }).get === 'function') {
-    value = (headers as { get(name: string): unknown }).get(POPULATION_STATE_HEADER)
-  } else if (headers != null && typeof headers === 'object') {
-    value = Object.entries(headers).find(([name]) => name.toLowerCase() === POPULATION_STATE_HEADER)?.[1]
-  }
+  const value = headerValue(headers, POPULATION_STATE_HEADER)
   return value === 'fresh' || value === 'stale' || value === 'unavailable' ? value : null
+}
+
+/** The value of the lowercase header `name` in a `Headers` or its serialized plain object. */
+export function headerValue(headers: unknown, name: string): unknown {
+  if (headers != null && typeof (headers as { get?: unknown }).get === 'function') {
+    return (headers as { get(name: string): unknown }).get(name)
+  }
+  if (headers != null && typeof headers === 'object') {
+    return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]
+  }
+  return undefined
 }
 
 /** A live count as shown: unknown (`null`) when the response that carried it says the population is unavailable. */

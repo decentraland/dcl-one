@@ -6,7 +6,7 @@ use bevy::diagnostic::DiagnosticPath;
 use common::sync::{MutexExt, RwLockExt};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The most denied bases kept until the self-preview session takes them.
+/// The most denied bases, and missing files, kept until the self-preview session takes them.
 const MAX_DENIED: usize = 64;
 
 pub const PRIVATE_READS_OK: DiagnosticPath = DiagnosticPath::const_new("IPFS_PRIVATE_READS_OK");
@@ -18,6 +18,7 @@ pub(crate) struct PrivateRemotes {
     /// Each private prefix, with the base a scene is told for a file under it.
     prefixes: std::sync::RwLock<Vec<(String, String)>>,
     denied: std::sync::Mutex<Vec<String>>,
+    missing: std::sync::Mutex<Vec<String>>,
     ok: AtomicU64,
     refused: AtomicU64,
 }
@@ -67,6 +68,13 @@ impl PrivateRemotes {
             None => {
                 self.ok.fetch_add(1, Ordering::Relaxed);
             }
+            // read before its upload ended
+            Some(404) => {
+                let mut missing = self.missing.lock_ignore_poison();
+                if !missing.iter().any(|known| known == remote) && missing.len() < MAX_DENIED {
+                    missing.push(remote.to_owned());
+                }
+            }
             Some(401) => {
                 self.refused.fetch_add(1, Ordering::Relaxed);
                 // the files' base: the remote without its hash
@@ -85,6 +93,10 @@ impl PrivateRemotes {
 
     pub(crate) fn take_denied(&self) -> Vec<String> {
         std::mem::take(&mut self.denied.lock_ignore_poison())
+    }
+
+    pub(crate) fn take_missing(&self) -> Vec<String> {
+        std::mem::take(&mut self.missing.lock_ignore_poison())
     }
 
     /// Private reads since launch that were answered, and that were refused with a 401.
@@ -149,5 +161,17 @@ mod tests {
         assert!(remotes.take_denied().is_empty());
         assert_eq!(remotes.ok.load(Ordering::Relaxed), 1);
         assert_eq!(remotes.refused.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_404_reports_its_url_once_and_only_a_private_one() {
+        let remotes = remotes();
+        remotes.record(GRANTED, Some(404));
+        remotes.record(GRANTED, Some(404));
+        remotes.record(GRANTED, Some(500));
+        remotes.record("https://peer.example.test/contents/x", Some(404));
+        assert_eq!(remotes.take_missing(), [GRANTED]);
+        assert!(remotes.take_missing().is_empty());
+        assert!(remotes.take_denied().is_empty());
     }
 }

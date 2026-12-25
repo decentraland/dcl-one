@@ -228,6 +228,11 @@ pub struct PreviewCollection {
     /// One of the session's launch collection ids.
     pub collection_id: String,
     pub items: Vec<PreviewItem>,
+    /// The listing failed for this reason: the engine fails the collection, as it does a refused
+    /// renewal, instead of registering `items`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub failed: Option<PreviewFailureReason>,
 }
 
 /// Why the engine reads none of a collection's files.
@@ -255,9 +260,13 @@ pub enum PreviewFailureReason {
 pub enum PreviewCollectionResult {
     /// `urns` maps each item the engine kept, by id, to the urn it is equipped and listed by; an
     /// item it can't load is left out. `smart` names the kept wearables that carry a scene.
+    /// `dropped` names the urns it took out: whoever wears one takes it off. One another
+    /// collection still holds is kept, and not named.
     Registered {
         urns: std::collections::BTreeMap<String, String>,
         smart: Vec<String>,
+        #[serde(default)]
+        dropped: Vec<String>,
     },
     Failed {
         reason: PreviewFailureReason,
@@ -301,6 +310,9 @@ pub struct SelfPreviewEvent {
     pub kind: SelfPreviewEventKind,
     pub collection_id: String,
     pub reason: Option<PreviewFailureReason>,
+    /// The urns of the drafts the engine took out: whoever wears one takes it off.
+    #[serde(default)]
+    pub dropped: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, ts_rs::TS)]
