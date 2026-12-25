@@ -1244,6 +1244,7 @@ a.saleItem:focus-visible .saleName {
   text-decoration: underline;
 }
 
+
 /* ---- Discounts ---- */
 
 .discounts {
@@ -1578,6 +1579,7 @@ a.saleItem:focus-visible .saleName {
     flex: 1 1 100%;
     flex-wrap: wrap;
   }
+
 
   .title {
     font-size: 26px;
