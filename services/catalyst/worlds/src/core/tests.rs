@@ -862,12 +862,58 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     )
     .await;
 
+    let deployer_parcels = format!(
+        "/world/{w}/permissions/deployment/address/{}/parcels",
+        deployer.address.as_str()
+    );
+    let deployers = || {
+        Case::new("post", format!("/world/{w}/permissions/deployment/parcels"))
+            .json(&json!({ "parcels": ["0,0"] }))
+    };
+    assert_eq!(
+        expect(&f.app, Case::new("get", &deployer_parcels), 200).await,
+        json!({ "total": 0, "parcels": [] })
+    );
+    assert_eq!(
+        expect(&f.app, deployers(), 200).await,
+        json!({ "total": 1, "addresses": [deployer.address.as_str()] })
+    );
+    // A world of another owner, who keeps its NAME.
+    let (other, keeper) = (world_name(), Wallet::random());
+    f.names.set(&keeper.address, other.label());
+    grant_parcels(&f.pool, &other, &deployer.address, &[]).await;
+    sqlx::query("UPDATE worlds.worlds SET owner = $2 WHERE name = $1")
+        .bind(other.key())
+        .bind(&keeper.address)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let contributes = async || {
+        let case = Case::new("get", "/wallet/contribute").signed(&deployer);
+        let body = expect(&f.app, case.await, 200).await;
+        let domains = body["domains"].as_array().unwrap();
+        assert_eq!(body["count"], domains.len());
+        let names = domains.iter().map(|d| d["name"].as_str().unwrap().into());
+        names.collect::<std::collections::BTreeSet<String>>()
+    };
+    let both = std::collections::BTreeSet::from([world.key().into(), other.key().into()]);
+    assert_eq!(contributes().await, both);
+
     f.names.forget(&old.address);
     f.names.set(&new.address, world.label());
     f.market.graph.names.clear();
     f.market.graph.name_owner.clear();
 
     // Before any write records the new holder.
+    expect(&f.app, Case::new("get", &deployer_parcels), 404).await;
+    assert_eq!(
+        expect(&f.app, deployers(), 200).await,
+        json!({ "total": 0, "addresses": [] })
+    );
+    assert_eq!(
+        contributes().await,
+        std::collections::BTreeSet::from([other.key().into()])
+    );
     assert_eq!(
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(old.address.as_str())
@@ -944,6 +990,9 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     )
     .await;
     assert!(holds(Permission::Deployment, &deployer).await);
+    expect(&f.app, Case::new("get", &deployer_parcels), 200).await;
+    assert_eq!(expect(&f.app, deployers(), 200).await["total"], 1);
+    assert_eq!(contributes().await, both);
     assert_eq!(
         policy
             .world_grantees(&world, &parcels(&["0,0"]))
@@ -957,6 +1006,47 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
         200,
     )
     .await;
+}
+
+/// With the only blocking thread taken, a request that sets a secret waits
+/// for it to hash the secret.
+#[test]
+fn a_new_secret_is_hashed_on_a_blocking_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let Some(f) = fixture().await else { return };
+        let (world, owner) = (world_name(), Wallet::random());
+        f.names.set(&owner.address, world.label());
+        let request = Case::new(
+            "post",
+            format!("/world/{}/permissions/access", world.display()),
+        )
+        .signed_meta(
+            &owner,
+            &json!({ "type": "shared-secret", "secret": "MySecret" }).to_string(),
+        )
+        .await;
+        let started = std::time::Instant::now();
+        bcrypt::hash("MySecret", bcrypt::DEFAULT_COST).unwrap();
+        let hashing = started.elapsed();
+
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let taken = tokio::task::spawn_blocking(move || held.recv().ok());
+        let mut setting = std::pin::pin!(expect(&f.app, request, 204));
+        assert!(
+            tokio::time::timeout(hashing * 5, &mut setting)
+                .await
+                .is_err(),
+            "the secret was hashed on the async worker"
+        );
+        release.send(()).unwrap();
+        setting.await;
+        taken.await.unwrap();
+    });
 }
 
 /// A mirrored row that stores an owner and carries no "set here" mark
@@ -4866,8 +4956,20 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         Some("https://worlds.example"),
     )
     .await;
+    let scenes = async |world: &WorldName| {
+        let mut ids = super::manifest::registry_scenes(&f.state, world.display())
+            .await
+            .unwrap();
+        ids.sort();
+        ids
+    };
     let ours = layout(&own).await.expect("a world held here");
     assert_eq!(ours.total, 513);
+    assert_eq!(
+        scenes(&own).await,
+        ["denied", "kept"],
+        "the reader leaves out the denied scene"
+    );
     assert_eq!(
         ours.parcels,
         (-3..510).map(|i| format!("{i},0")).collect::<Vec<_>>(),
@@ -4896,6 +4998,7 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
     insert_scene(&f.pool, &blocked, "scene", &["0,0".to_string()], None).await;
     let refused = layout(&blocked).await.expect("a world held here");
     assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+    assert!(scenes(&blocked).await.is_empty());
 
     let banned = world_name();
     sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
@@ -4908,7 +5011,9 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         let _deny = DenyListed::seed(&f.state.names, vec![banned.label().to_string()]);
         let refused = layout(&banned).await.expect("answered, not forwarded");
         assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+        assert!(scenes(&banned).await.is_empty());
     }
+    assert_eq!(scenes(&banned).await, ["scene"]);
     assert_eq!(layout(&banned).await.unwrap().total, 1);
 
     let mirrored = world_name();
@@ -4928,6 +5033,7 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         Some("https://worlds.example"),
     )
     .await;
+    assert!(scenes(&mirrored).await.is_empty());
     assert!(
         super::manifest::registry_layout(&f.state, mirrored.display(), &denylist)
             .await

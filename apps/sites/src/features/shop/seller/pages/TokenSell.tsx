@@ -20,7 +20,7 @@ import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
-import { latestOffChainMarketplace, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceForTrade, marketplaceName } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
@@ -46,7 +46,7 @@ import {
 } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { ItemDetailRoute } from "../../detail/ItemDetail";
-import { listingLabel } from "../../market/components/AssetTile";
+import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
@@ -56,13 +56,13 @@ import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTra
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
-import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade } from "../../market/lib/trades";
+import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
-import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
-import { ActiveListings, useSellerListings } from "../components/ActiveListings";
+import { ActiveListings, UNREADABLE, useSellerListings, useSignedPrice } from "../components/ActiveListings";
 import { SellOnEthereum } from "../components/SellOnEthereum";
 import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
 import { type CancelledOrder, cancelledOrderConflict, legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
@@ -101,7 +101,7 @@ type Phase =
   /** A step before the listing is still confirming: nothing was listed. */
   | { kind: "pending"; step: "cancel" | "approve"; txHash: string; stillOn?: boolean }
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
-  | { kind: "unknown"; wait?: string; step: Step; stillOn?: boolean }
+  | { kind: "unknown"; wait?: string; step: Step; stillOn?: boolean; relayed?: boolean }
   | { kind: "changed" }
   /** `headline`: what failed, when it isn't the listing (a price change whose listing is still on). */
   | { kind: "error"; message: ReactNode; retry?: boolean; recovery?: RecoveryOrder; headline?: string }
@@ -185,7 +185,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   }
   if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash, stillOn };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn, relayed: error.relayed };
   const throttle = relayThrottleText(error);
   // An email account's relay sent nothing of a step before the listing on sale came down: it is still on, at its price.
   if (throttle) return relaysOnly && stillUp ? unchanged(throttle, true) : failed(throttle);
@@ -211,7 +211,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
  * Otherwise it may be: the permission couldn't be read.
  */
 function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; contract: string; asks: boolean }) {
-  const name = `Decentraland Marketplace ${marketplaceVersion({ contract, chainId }) ?? ""}`.trim();
+  const name = marketplaceName({ contract, chainId });
   return (
     <DialogHint testId="shop-sell-approval">
       Selling uses <ShopContractLink name={name} href={explorerAddressUrl(chainId, contract)} /> on {chainLabel(chainId)}.{" "}
@@ -247,6 +247,8 @@ function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean
   return signer;
 }
 
+const PRICE_UNREAD: Block = { title: "Price unavailable", text: "We couldn't read the price of this listing, so it can't be changed right now." };
+
 function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -262,9 +264,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const dead = (tradeId: string) => !liveTradeId(qc, tradeId);
   const [current] = useState(() => {
     const listing = listingOf(token, dead);
-    return listing === null ? null : { ...listing, price: token.listing?.price?.kind === "mana" ? token.listing.price.wei : null };
+    const listed = token.listing?.price;
+    return listing === null ? null : { ...listing, price: listed ? priceAmount(listed) : null };
   });
-  const [price, setPrice] = useState(() => (current?.price ? formatMana(current.price) : ""));
+  /** The price as typed: null until it is, or until the review keeps the one the form started with. */
+  const [typed, setPrice] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [recovering, setRecovering] = useState<RecoveryOrder>();
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
@@ -284,8 +288,23 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const row = replacesSigned ? active[0] : undefined;
   const { prepared, again } = usePreparedListing(row ?? null, token, account);
   const notShown = replacesSigned && (!row || parseManaWei(row.price) !== current.price || prepared.kind === "changed");
-  const preparing = replacesSigned && !notShown && (prepared.kind === "off" || prepared.kind === "reading");
-  const changed = phase.kind === "changed" || (editing && (notShown || isAnother(listingOf(token, dead), removed)));
+  // The rows carry an amount with no currency: the current price is the one the listing was signed at, in MANA or dollars.
+  const only = !relaysOnly && replaces && book.isSuccess && active.length === 1 ? active[0]! : null;
+  const another = only !== null && !sameListing(orderRef(only), current);
+  const readsPrice = only !== null && !another && current?.kind === "trade";
+  const read = useSignedPrice(readsPrice ? only : null);
+  const signed = replacesSigned ? (prepared.kind === "ready" ? tradePrice(prepared.listing.trade) : null) : readsPrice && read.data !== UNREADABLE ? (read.data ?? null) : null;
+  const unpriced = readsPrice && read.isError && !read.isFetching && !signed;
+  // Read, and it isn't the listing its row shows: it was taken down, sold, or is another one.
+  const notRead = readsPrice && read.isSuccess && !read.isFetching && !signed && read.data !== UNREADABLE;
+  // Read, and it is that listing, at a price the Shop can't tell.
+  const unreadable = readsPrice && read.data === UNREADABLE;
+  const preparing = (replacesSigned && !notShown && (prepared.kind === "off" || prepared.kind === "reading")) || (readsPrice && !signed && (read.isPending || read.isFetching));
+  const inUsd = signed?.kind === "usdPegged";
+  // A new price is in MANA: it starts from the current one only when that is in MANA too.
+  const startsAt = current?.kind === "order" ? current.price : signed?.kind === "mana" ? signed.wei : null;
+  const price = typed ?? (startsAt ? formatMana(startsAt as ManaWei) : "");
+  const changed = phase.kind === "changed" || (editing && (notShown || another || notRead || isAnother(listingOf(token, dead), removed)));
   const moved = useKeptScreen(keep, !editing);
   const attempts = useReviewAttempts(changed || moved);
   const chainId = token.chainId as ChainId;
@@ -296,12 +315,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
   const signer = useSellBlock(token, pays, managed, emailTradingStopped(relaysOnly, trading, token));
-  // An email account replaces only a signed listing in MANA, which the relay takes down with no fee.
+  // An email account replaces only a signed listing, which the relay takes down with no fee.
   const emailBlock: Block | null = !relaysOnly || !replaces ? null : classic ? {
     text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing, so its price can&apos;t be changed from this account.</>,
-  } : current.price === null ? {
-    text: <>The listing of {<TokenNameText token={token} />} isn&apos;t priced in MANA, so its price can&apos;t be changed from this account.</>,
-  } : null;
+  } : current.price === null ? PRICE_UNREAD : null;
+  const priceBlock: Block | null = unreadable ? PRICE_UNREAD : null;
   // The Marketplace's permission over the collection, read as the dialog opens: an email account is shown what it covers
   // before it is asked for, and asked for nothing it wasn't shown (`ensureApproval`'s `shown`).
   const marketplace = latestOffChainMarketplace(chainId);
@@ -317,9 +335,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // Held, the review says nothing of it. Missing, it says it will be asked for. Unread, or a read that failed, that it may.
   const notice = !managed ? null : needed ? "asks" : approval.isError ? "may" : approval.data === false ? "asks" : approval.data === true ? null : "may";
   const manage = () => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }));
-  const bookBlock: Block | null = book.isError || (replacesSigned && prepared.kind === "unread") ? {
+  const unread = unpriced || (replacesSigned && prepared.kind === "unread");
+  const bookBlock: Block | null = book.isError || unread ? {
     text: "We couldn't verify your active listings.",
-    action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton>,
+    action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : unpriced ? void read.refetch() : again())}>Try again</DialogButton>,
   } : multiple ? {
     text: "Remove the extra listings before changing the price.",
     action: <DialogButton variant="primary" onClick={manage}>Manage listings</DialogButton>,
@@ -337,7 +356,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "error", headline: "We couldn't change its price.", retry: true, message: <CancelRejectedText token={token} /> });
     }
   }
-  const block: Block | null = signer ?? emailBlock ?? held ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
+  const block: Block | null = signer ?? emailBlock ?? held ?? bookBlock ?? priceBlock ?? (estate.empty ? { text: estate.empty } : null);
   const network = manaNetworkOf(chainId);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
@@ -345,7 +364,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const expiresAtMs = dateInputMs(expiresAt);
   /** Whether the listing's date is still ahead, in the whole seconds the Marketplace holds. */
   const dateOpen = () => dateAhead(expiresAtMs, now());
-  const invalidDate = !Number.isFinite(expiresAtMs) || !dateOpen();
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const ready = book.isSuccess && !preparing && amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
@@ -401,6 +420,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       if (current.kind === "order") return { kind: "order", order } as const;
       const trade = await fetchOwnTrade(current.id, account, token);
       if (!trade || !sameAddress(trade.contract, order.marketplaceAddress)) throw new ListingChangedError();
+      // Still at the signed price reviewed, in its currency: the rows' amounts don't say which.
+      const still = tradePrice(trade);
+      if (!still || !signed || still.kind !== signed.kind || priceAmount(still) !== priceAmount(signed)) throw new ListingChangedError();
       return { kind: "trade", trade, order } as const;
     };
     try {
@@ -508,6 +530,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const trade = await createManaListing({
         provider: intentProvider(provider, confirmed, () => review.live()),
         review,
+        account,
         nft: { contractAddress: token.contractAddress, tokenId: token.tokenId, chainId },
         priceWei: amount,
         expiresAtMs,
@@ -556,14 +579,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const shownAmount = amount === null ? null : formatMana(amount, { group: true });
   const sellLabel = shownAmount !== null && fitsManaAction(shownAmount) ? <ShopManaAction action="Sell for" amount={shownAmount} network={network} /> : "Put up for sale";
   const heading = current ? "Edit price" : "Sell item";
+  // The step whose answer was lost was the relay's: no wallet's activity shows it.
+  const viaRelay = relaysOnly || (phase.kind === "unknown" && !!phase.relayed);
   const title: Record<Phase["kind"], string> = {
     form: heading,
     review: "Check the price",
     working: heading,
     pays: heading,
     pending: "Still confirming",
-    // An email account's permission that may not have gone through: nothing was listed, or changed, yet.
-    unknown: phase.kind === "unknown" && phase.step === "approve" && relaysOnly ? (replaces ? "Price not changed yet" : "Not listed yet") : (phase.kind === "unknown" && phase.step === "publish") || relaysOnly ? "Check your listing" : "Check your wallet",
+    // A relayed permission that may not have gone through: nothing was listed, or changed, yet.
+    unknown: phase.kind === "unknown" && phase.step === "approve" && viaRelay ? (replaces ? "Price not changed yet" : "Not listed yet") : (phase.kind === "unknown" && phase.step === "publish") || viaRelay ? "Check your listing" : "Check your wallet",
     changed: "This listing changed",
     error: "Oops! Something went wrong",
     done: "Your item is on sale!",
@@ -582,13 +607,20 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       The earlier listing was removed. Check My items for any other listings.
     </>
   ) : null;
-  const asset = <TokenAsset token={token} price={replaces ? listingLabel(token) : null} />;
+  // The catalogue doesn't say a signed listing's currency: its price shows only once its trade says it.
+  const label = !replaces ? null : classic || signed?.kind === "mana" ? listingLabel(token) : signed ? usdPrice(signed.usdWei) : preparing || book.isFetching ? "Checking price…" : "Price unavailable";
+  const asset = (
+    <>
+      <TokenAsset token={token} price={label} />
+      {inUsd ? <DialogHint testId="shop-sell-in-usd">{USD_PRICE_TEXT}</DialogHint> : null}
+    </>
+  );
 
-  const showOriginal = held && block === held && !held.removed && !multiple;
+  const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock));
   if (recovering) return <RemoveListing token={token} keep={keep} onClose={onClose} wait={wait} recovery={recovering} />;
   return (
     <DialogShell
-      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : title[phase.kind]}
+      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : (editing && block?.title) || title[phase.kind]}
       titleIcon={phase.kind === "done" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       testId="shop-sell"
@@ -631,7 +663,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             className={styles.form}
             onSubmit={(event) => {
               event.preventDefault();
-              if (ready) setPhase({ kind: "review" });
+              if (!ready) return;
+              setPrice(price);
+              setPhase({ kind: "review" });
             }}
           >
             <div className={styles.fields}>
@@ -669,8 +703,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
 
       {phase.kind === "review" && !block && !changed && amount !== null ? (
         <DialogBody testId="shop-sell-confirm">
-          {asset}
+          {inUsd ? <TokenAsset token={token} /> : asset}
           <dl className={styles.terms}>
+            {signed?.kind === "usdPegged" ? (
+              <div>
+                <dt className={styles.label}>Current price</dt>
+                <dd className={styles.price} data-testid="shop-sell-current">
+                  <span className={styles.priceValue}>{usdPrice(signed.usdWei)}</span>
+                </dd>
+              </div>
+            ) : null}
             <div>
               <dt className={styles.label}>{replaces ? "New price" : "Price"}</dt>
               <dd className={styles.price} data-testid="shop-sell-price">
@@ -777,17 +819,17 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             phase.step === "publish" ? (
               <>You signed the listing of {named}, and we couldn&apos;t tell whether it was published. Check whether it&apos;s on sale in My items before you list it again.</>
             ) : phase.step === "cancel" ? (
-              relaysOnly ? (
+              viaRelay ? (
                 <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check My items before you try again.</>
               ) : (
                 <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check your wallet&apos;s activity and My items before you try again.</>
               )
-            ) : relaysOnly && replaces ? (
+            ) : viaRelay && replaces ? (
               // The permission is asked for before the listing on sale is taken down: that one is still on.
               <>
                 We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Wait a few minutes before you try again.
               </>
-            ) : relaysOnly ? (
+            ) : viaRelay ? (
               <>
                 We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so {named} wasn&apos;t listed. Wait a few minutes before you try again.{gone}
               </>

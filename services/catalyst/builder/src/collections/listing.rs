@@ -48,6 +48,7 @@ use crate::access::{OnCommittee, Wallet};
 use crate::chain_state::{self, ReadView};
 use crate::http::ApiError;
 use crate::items::ItemsComponent;
+use crate::shared::query_params::parse_int_js;
 use crate::third_parties::provider;
 
 use super::{CollectionListingRowOut, CollectionRow, PUBLIC_LISTING, body_columns, project};
@@ -201,23 +202,6 @@ impl ListQuery {
     }
 }
 
-/// JavaScript's `parseInt(s, 10)`: leading whitespace, a sign, the leading
-/// digits; `None` when there are none. Saturates.
-pub(crate) fn js_int(s: &str) -> Option<i64> {
-    let s = s.trim_start();
-    let (negative, rest) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let value = digits.parse::<i64>().unwrap_or(i64::MAX);
-    Some(if negative { -value } else { value })
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Page {
     pub(crate) limit: i64,
@@ -231,9 +215,9 @@ pub(crate) struct Page {
 pub(crate) fn page(q: &ListQuery, cap: i64) -> Result<Page, ApiError> {
     let limit = q
         .non_empty("limit")?
-        .and_then(js_int)
+        .and_then(parse_int_js)
         .filter(|l| *l < UNPAGINATED_LIMIT);
-    let page = q.non_empty("page")?.and_then(js_int);
+    let page = q.non_empty("page")?.and_then(parse_int_js);
     if limit.is_some_and(|l| l < 0) || page.is_some_and(|p| p < 0) {
         return Err(ApiError::bad_request("Invalid pagination")
             .with_data(json!({ "page": q.all("page"), "limit": q.all("limit") })));
@@ -348,6 +332,16 @@ fn curation_condition(status: &str, review_flow: bool) -> String {
             "({ON_CHAIN_UNAPPROVED} AND ({st} = 'approved' OR ({NO_CURATION} AND {REVIEWED_ON_CHAIN})))"
         ),
     }
+}
+
+/// Whether the collection `$1` is in the committee's queue to review (the
+/// listing's `status=to_review`), from the chain copy as it stands.
+pub(crate) fn to_review(review_flow: bool) -> String {
+    format!(
+        "SELECT {} FROM {} WHERE c.id = $1",
+        curation_condition("to_review", review_flow),
+        chain_state::collections_as_copied()
+    )
 }
 
 /// A listing request, validated.

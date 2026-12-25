@@ -720,6 +720,52 @@ class ContentMigrationCases(harness.PostgresCase):
             '{"rejectionReasons": ["clipping"]}',
             "e0000000-0000-4000-8000-000000000006\tcollection.published\tcreator\t\t{}"])
 
+    def test_closed_approval_request_is_history_once_even_when_the_decision_arrives_late(self):
+        db = self.curated_world('content_builder_approval_history')
+        event = next(s for s in harness.migrate.load_source(harness.migrate.SOURCES / 'builder-server').steps
+                     if s.name == 'collection_event')
+        request = 'e0000000-0000-4000-8000-000000000001'
+        self.sql(db, f"""
+            CREATE TABLE collections (id uuid PRIMARY KEY, updated_at timestamp NOT NULL);
+            INSERT INTO collections VALUES ('{COLLECTION}', '2020-01-01');
+            CREATE TABLE collection_events (id uuid PRIMARY KEY, collection_id uuid, type text, actor text,
+                actor_address text, payload jsonb DEFAULT '{{}}', created_at timestamp);
+            INSERT INTO collection_events (id, collection_id, type, actor, payload, created_at) VALUES
+              ('{request}', '{COLLECTION}', 'review.approval_requested', 'system', '{{"wasApproved":true}}', '2020-01-02'),
+              (gen_random_uuid(), '{COLLECTION}', 'review.comment', 'creator', '{{}}', '2020-01-03'),
+              (gen_random_uuid(), '{self.MISSING}', 'review.approved', 'curator', '{{}}', '2020-01-04');
+        """)
+        extracted = f"SELECT changed_at FROM ({event.extract.read_text()}) e WHERE id = '{request}'"
+        self.assertEqual(self.sql(db, extracted).strip(), '')
+        env = {'BUILDER_SERVER_DATABASE_URL': self.url(db), 'TARGET_DATABASE_URL': self.url(db)}
+
+        def walk():
+            code, out = self.migrate('run', 'builder-server', '--step', 'collection_event',
+                                     '--batch-size', '1', sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, 0, out)
+
+        with patch.dict(os.environ, env):
+            walk()
+            self.assertEqual(self.sql(db, 'SELECT type FROM builder.collection_events;').strip(), 'review.comment')
+            self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
+                VALUES (gen_random_uuid(), '{COLLECTION}', 'review.rejected', 'curator',
+                        clock_timestamp() AT TIME ZONE 'UTC');""")
+            self.assertEqual(self.sql(db, f"""SELECT ({extracted}) = (SELECT created_at AT TIME ZONE 'UTC'
+                FROM collection_events WHERE type = 'review.rejected');""").strip(), 't')
+            for _ in range(2):
+                walk()
+                self.assertEqual(self.sql(db, """SELECT e.id, e.type, e.actor, e.payload, e.created_at
+                    FROM builder.collection_events e JOIN dcl_migration.builder_imported i
+                    ON i.step = 'collection_event' AND i.id = e.id::text
+                    WHERE e.type = 'review.approval_requested';""").strip(),
+                    f'{request}\treview.approval_requested\tsystem\t{{"wasApproved": true}}\t2020-01-02 00:00:00')
+                self.assertEqual(self.sql(db, """SELECT string_agg(type, ',' ORDER BY created_at)
+                    FROM builder.collection_events;""").strip(),
+                    'review.approval_requested,review.comment,review.rejected')
+        self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
+            VALUES (gen_random_uuid(), '{COLLECTION}', 'changes.submitted', 'creator', '2020-01-04');""")
+        self.assertEqual(self.sql(db, extracted).strip(), '')
+
     def test_when_importing_slot_cheques_it_should_keep_each_salt_once_for_its_collections_provider(self):
         db = self.curated_world('content_builder_slot_cheques')
         salt, other = '0x' + '12' * 32, '0x' + '34' * 32
@@ -1193,6 +1239,26 @@ class ContentMigrationCases(harness.PostgresCase):
                     self.assertNotEqual(code, 0, out)
                     self.assertIn(f'builder.items: 1 rows, first: {ITEM}', out + err.getvalue())
                     self.assertEqual(self.builder_digest(tgt), before)
+
+    def test_when_builder_rows_are_lost_the_comparison_should_report_them(self):
+        src, tgt = self.builder_source('builder_lost_src'), self.content_db('builder_lost_tgt')
+        node = self.builder_volume(tgt, 'builder_lost_node')
+        env = {'BUILDER_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
+               'FORUM_URL': 'https://forum.example.test'}
+        run = ('run', 'builder-server', '--storage-root', str(node))
+        tables = ('collections', 'items', 'collection_curations', 'item_curations', 'virtual_third_parties')
+        with unittest.mock.patch.dict(os.environ, env):
+            code, out = self.migrate(*run, sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, 0, out)
+            code, out = self.migrate(*run, '--dry-run', '--compare', sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, 0, out)
+            self.assertIn('builder.items: no load wrote to it, not compared (holds', out)
+            self.sql(tgt, 'SET session_replication_role = replica;\n'
+                          + ''.join(f'DELETE FROM builder.{t} WHERE ctid = (SELECT min(ctid) FROM builder.{t});\n' for t in tables))
+            code, out = self.migrate(*run, '--dry-run', '--compare', sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        for table in tables:
+            self.assertIn(f'builder.{table}: 1 missing', out)
 
     def builder_volume(self, tgt, name):
         """A node volume whose item-files tree holds the model `builder_source` names, recorded as copied."""

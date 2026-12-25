@@ -1840,6 +1840,79 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(self.count(tgt, 'app.things'), 0)
         self.assertEqual(self.sql(tgt, "SELECT to_regnamespace('dcl_migration') IS NULL;\n").strip(), 't')
 
+    def test_when_comparing_it_should_report_what_differs_and_write_nothing(self):
+        sources, src, tgt = self.toy()
+        compare = ('run', 'toy', '--dry-run', '--compare')
+        self.assertEqual(self.migrate('run', 'toy', sources_dir=sources)[0], 0)
+        code, out = self.migrate(*compare, sources_dir=sources)
+        self.assertEqual(code, 0, out)
+        self.assertIn('app.things: equal', out)
+        self.assertIn('app.tags: equal', out)
+        self.sql(tgt, "DELETE FROM app.things WHERE id <= 2;\nUPDATE app.things SET title = 'edited' WHERE id = 9;\n")
+        code, out = self.migrate(*compare, sources_dir=sources)
+        self.assertEqual(code, 1, out)
+        self.assertIn('app.things: 2 missing, 1 changed (title), 0 the load would remove', out)
+        self.assertIn('app.tags: equal', out)
+        self.assertEqual(self.sql(tgt, "SELECT count(*), count(*) FILTER (WHERE title = 'edited') FROM app.things;\n")
+                         .split(), ['248', '1'])
+
+    def test_when_comparing_a_table_no_load_wrote_it_should_say_so(self):
+        sources, src, tgt = self.toy()
+        silent = self.tmp / 'silent'
+        write_source(silent, files={**FILES, 'tags.load.sql': 'SELECT 1 FROM stage WHERE false;\n'})
+        compare = ('run', 'toy', '--dry-run', '--compare')
+        self.assertEqual(self.migrate('run', 'toy', sources_dir=sources)[0], 0)
+        code, out = self.migrate(*compare, sources_dir=silent)
+        self.assertEqual(code, 0, out)
+        self.assertIn('app.tags: no load wrote to it, not compared (holds 30 rows)', out)
+        self.sql(tgt, 'DELETE FROM app.tags;\n')
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, out = self.migrate(*compare, sources_dir=silent)
+        self.assertEqual(code, 1, out)
+        self.assertIn('toy/tags read 30 rows, but the target holds none', err.getvalue())
+        self.sql(src, 'DELETE FROM things;\nDELETE FROM tags;\n')
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, out = self.migrate(*compare, sources_dir=silent)
+        self.assertEqual(code, 1, out)
+        self.assertIn('no step read a row, so nothing was compared', err.getvalue())
+
+    def test_when_comparing_json_or_a_table_without_a_key_it_should_see_every_difference(self):
+        sources, _, tgt = self.toy()
+        self.sql(tgt, 'ALTER TABLE app.tags DROP CONSTRAINT tags_pkey;\nALTER TABLE app.things ADD COLUMN doc json;\n')
+        keyless = self.tmp / 'keyless'
+        write_source(keyless, files={
+            **FILES,
+            'things.load.sql': "INSERT INTO app.things (id, title, updated_at, doc)"
+                               " SELECT id, title, updated_at, '{\"b\": \"\\u0000\", \"a\": 1}' FROM stage"
+                               ' ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc;\n',
+            'tags.load.sql': 'DELETE FROM app.tags;\nINSERT INTO app.tags SELECT name, n FROM stage;\n'})
+        compare = ('run', 'toy', '--dry-run', '--compare')
+        self.assertEqual(self.migrate('run', 'toy', sources_dir=keyless)[0], 0)
+        code, out = self.migrate(*compare, sources_dir=keyless)
+        self.assertEqual(code, 0, out)
+        self.sql(tgt, "UPDATE app.things SET doc = '{\"a\": 1, \"b\": \"\\u0000\"}' WHERE id = 3;\n"
+                      "UPDATE app.tags SET n = 0 WHERE name = 't4';\n")
+        code, out = self.migrate(*compare, sources_dir=keyless)
+        self.assertEqual(code, 1, out)
+        self.assertIn('app.things: 0 missing, 1 changed (doc), 0 the load would remove', out)
+        self.assertIn('app.tags: 1 missing, 0 changed, 1 the load would remove', out)
+
+    def test_when_comparing_without_a_full_dry_run_it_should_refuse(self):
+        sources, _, _ = self.toy()
+        for flags in (['--compare'], ['--dry-run', '--compare', '--since', 'last']):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.migrate('run', 'toy', *flags, sources_dir=sources)[0], 1)
+
+    def test_when_a_source_row_changes_its_fingerprint_should_change(self):
+        sources, src, _ = self.toy()
+        first = self.migrate('fingerprint', 'toy', sources_dir=sources)
+        self.assertEqual(first[0], 0, first[1])
+        self.assertEqual(first, self.migrate('fingerprint', 'toy', sources_dir=sources))
+        self.sql(src, "UPDATE things SET title = 'late' WHERE id = 7;\n")
+        before, after = (out.splitlines() for out in (first[1], self.migrate('fingerprint', 'toy', sources_dir=sources)[1]))
+        self.assertNotEqual(before[0], after[0])
+        self.assertEqual(before[1], after[1])
+
     def test_when_dry_running_a_step_that_needs_an_earlier_one_it_should_see_its_rows(self):
         sources, _, tgt = self.toy()
         self.sql(tgt, 'ALTER TABLE app.tags ADD COLUMN thing int REFERENCES app.things (id);\n')

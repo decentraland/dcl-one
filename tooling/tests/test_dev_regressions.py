@@ -723,17 +723,23 @@ class InventoryTests(unittest.TestCase):
             self.assertIn("passing-fixture: ok. 1 passed; 0 failed", result.stdout)
             self.assertIn("::error title=Rust test binary failed::" + hanging, result.stdout)
 
-    def run_binary(self, directory, text, deadline, **env):
+    def run_binary(self, directory, text, deadline, runner=ROOT / "tooling/catalyst-test-binary.sh", **env):
         binary = directory / "fixture"
         binary.write_text("#!/bin/sh\n" + text)
         binary.chmod(0o755)
         environment = {**os.environ, "CATALYST_TEST_BINARY_TIMEOUT": deadline, **env}
         return subprocess.Popen(
-            [ROOT / "tooling/catalyst-test-binary.sh", binary, directory],
+            [runner, binary, directory],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+
+    # Per run, so that pgrep never finds the sleeps of another run on the same machine.
+    PASSING_DEADLINE, INTERRUPT_DEADLINE, EARLY_DEADLINE, EARLY_BINARY = (
+        f"{number}{os.getpid():07d}" for number in range(1, 5))
 
     def watchdog_sleeps(self, deadline):
         found = subprocess.run(["pgrep", "-fx", f"sleep {deadline}"], capture_output=True, text=True)
+        # 1 is "no match"; above that pgrep could not look, which must not read as nothing left behind.
+        self.assertIn(found.returncode, (0, 1), found.stderr)
         return found.stdout.split()
 
     def test_a_deadline_that_is_not_whole_seconds_refuses_to_run_the_binary(self):
@@ -766,19 +772,19 @@ class InventoryTests(unittest.TestCase):
 
     def test_a_passing_binary_leaves_no_watchdog_behind(self):
         with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
-            process = self.run_binary(Path(temporary), self.PASSING_FIXTURE, "7919")
+            process = self.run_binary(Path(temporary), self.PASSING_FIXTURE, self.PASSING_DEADLINE)
             out, err = process.communicate(timeout=30)
             self.assertEqual(process.returncode, 0, out + err)
-            self.assertEqual(self.watchdog_sleeps("7919"), [])
+            self.assertEqual(self.watchdog_sleeps(self.PASSING_DEADLINE), [])
 
     def test_an_interrupt_stops_the_binary_and_its_watchdog(self):
         with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
             directory = Path(temporary)
             pid_file = directory / "pid"
-            process = self.run_binary(directory, 'echo $$ > "$PID_FILE"\nexec sleep 60\n', "7907",
+            process = self.run_binary(directory, 'echo $$ > "$PID_FILE"\nexec sleep 60\n', self.INTERRUPT_DEADLINE,
                                       PID_FILE=str(pid_file))
             for _ in range(100):
-                if pid_file.exists() and pid_file.read_text().strip() and self.watchdog_sleeps("7907"):
+                if pid_file.exists() and pid_file.read_text().strip() and self.watchdog_sleeps(self.INTERRUPT_DEADLINE):
                     break
                 subprocess.run(["sleep", "0.1"])
             binary = int(pid_file.read_text())
@@ -788,7 +794,41 @@ class InventoryTests(unittest.TestCase):
             subprocess.run(["sleep", "0.2"])
             with self.assertRaises(ProcessLookupError):
                 os.kill(binary, 0)
-            self.assertEqual(self.watchdog_sleeps("7907"), [])
+            self.assertEqual(self.watchdog_sleeps(self.INTERRUPT_DEADLINE), [])
+
+    def test_a_signal_before_a_child_is_recorded_leaves_nothing_behind(self):
+        # A pause before each recorded pid holds open the window a fast binary or an early interrupt hits.
+        script = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
+        for pid in ("running=$!", "nap=$!", "watchdog=$!"):
+            for text, status in ((self.PASSING_FIXTURE, 0), (f"kill -TERM $PPID\nexec sleep {self.EARLY_BINARY}\n", 130)):
+                with self.subTest(pid=pid, status=status), tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
+                    directory = Path(temporary)
+                    runner = directory / "runner"
+                    self.assertEqual(script.count(pid), 1)
+                    runner.write_text(script.replace(pid, "sleep 0.3; " + pid))
+                    runner.chmod(0o755)
+                    process = self.run_binary(directory, text, self.EARLY_DEADLINE, runner=runner)
+                    out, err = process.communicate(timeout=30)
+                    left = self.watchdog_sleeps(self.EARLY_BINARY) + self.watchdog_sleeps(self.EARLY_DEADLINE)
+                    for sleep in left:
+                        os.kill(int(sleep), signal.SIGKILL)
+                    self.assertEqual((process.returncode, left), (status, []), out + err)
+                    self.assertEqual(list(directory.glob("*.pipe")), [])
+
+    def test_an_interrupt_before_the_binary_starts_leaves_no_pipe_behind(self):
+        script = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
+        create = '|| mkfifo "$alarm"\n'
+        self.assertEqual(script.count(create), 1)
+        with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
+            directory = Path(temporary)
+            runner = directory / "runner"
+            runner.write_text(script.replace(create, '|| { mkfifo "$alarm"; kill -TERM $$; }\n'))
+            runner.chmod(0o755)
+            process = self.run_binary(directory, f"exec sleep {self.EARLY_BINARY}\n", self.EARLY_DEADLINE, runner=runner)
+            out, err = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 130, out + err)
+            self.assertEqual(self.watchdog_sleeps(self.EARLY_BINARY) + self.watchdog_sleeps(self.EARLY_DEADLINE), [])
+            self.assertEqual(list(directory.glob("*.pipe")), [])
 
     def test_failing_binaries_outside_github_actions_print_no_annotations(self):
         with tempfile.TemporaryDirectory(prefix="failing-binaries-") as temporary:
@@ -1131,13 +1171,19 @@ class InventoryTests(unittest.TestCase):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()
         runner = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
         guard.validate_test_script(script, runner)
-        watchdog = """(nap=; trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$deadline" & nap=$!; wait "$nap"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &"""
-        interrupt = """trap '[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null; kill -9 "$running" 2>/dev/null; exit 130' INT TERM"""
-        for bad in [runner.replace(watchdog, ""),
+        sleeper = 'sleep "$deadline" > "$alarm" 2>/dev/null &'
+        watchdog = '(read -r _ < "$alarm" || :; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &'
+        disarm = """[ -z "$watchdog" ] || { kill -9 "$watchdog" "$nap" 2>/dev/null; wait "$watchdog" "$nap" 2>/dev/null; } || true"""
+        interrupt = "\ntrap interrupted INT TERM\n"
+        for bad in [runner.replace(sleeper, ""),
+                    runner.replace(watchdog, ""),
+                    runner.replace(disarm, ""),
+                    runner.replace('  kill -9 "$running" 2>/dev/null || true\n', ""),
                     runner.replace(watchdog, watchdog.replace("kill -9", "true")),
                     runner.replace('deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"', "deadline=0"),
                     runner.replace("*[!0-9]*)", "*[!0-9a-z]*)"),
-                    runner.replace(interrupt, ""),
+                    runner.replace(interrupt, "\n"),
+                    runner.replace('\n[ -z "$stop" ] || interrupted\n', "\n"),
                     runner.replace('"$binary" > "$log" 2>&1 &', '"$binary" > "$log" 2>&1'),
                     runner.replace('selected = sorted(names)[part - 1 :: total]', 'selected = sorted(names)[:1]'),
                     runner.replace('wait "$running" || status=$?', "status=0"),

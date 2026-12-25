@@ -47,10 +47,15 @@ peer, the contract-wallet budget counts nothing, and `/auth-api` skips its
 per-network cap and keeps only its global cap. The API also reads
 `x-original-path` only from a trusted peer, so behind an unlisted gateway every
 signed request on a path the gateway rewrote is refused with 401. The API logs
-one warning when an untrusted private peer forwards `X-Real-IP`, one when it
-forwards `x-original-path`, and `/auth-api` one the first time it sees an
-untrusted private or loopback peer. Missing or malformed X-Real-IP from a trusted peer
-fails closed. This API-side setting is separate from
+one warning when an untrusted private peer forwards `X-Real-IP` and one when it
+forwards `x-original-path`. Sign-ins, deployments, place reports and the
+transaction relay share two more, for a request whose address names no one
+client: one for an unlisted private or loopback peer, one for a trusted proxy
+that sends no public `X-Real-IP`. Each process logs each of them once, so one
+line can stand for all four. When a trusted peer's `X-Real-IP` is missing or
+malformed, a referral is refused with 400, sign-ins, deployments and `/contents`
+count against the peer, and place reports and the relay skip their per-client
+limit. This API-side setting is separate from
 `GATEWAY_TRUSTED_PROXY_CIDRS`, which controls the gateway's upstream CDN trust.
 Verify the deployed trust chain and client bucket separation before cutover:
 without it every client behind the gateway shares one `/contents` budget
@@ -61,12 +66,19 @@ one client (a trusted proxy's `X-Real-IP` or a public peer), its network. Behind
 an unlisted private gateway only the wallet limit applies, and fresh wallets cost
 nothing, so set `HTTP_TRUSTED_PROXY_CIDRS` to keep the per-network report limit.
 
+The token metadata resolver (`/opensea`) asks outside the node for at most 32
+tokens at once per process, 8 of them for one client network by the same rule
+and 16 for the networks of one IPv6 /48. Of the 64 MiB of their documents that
+it stores in a day, 8 MiB are for one IPv4 address or IPv6 /48; past that it
+serves them and stores none. Set `HTTP_TRUSTED_PROXY_CIDRS` so that it knows the
+networks.
+
 The transaction relay's per-client burst limit (`RATE_LIMIT_MAX_REQUESTS` per
 `RATE_LIMIT_WINDOW_MS`, 30 a minute by default) applies the same rule: only a
 public peer or a trusted proxy's public `X-Real-IP` names a client. Behind an
 unlisted private gateway, without a peer address, or when the trusted proxy
-forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
-the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
+forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies.
+The shared warning above names `HTTP_TRUSTED_PROXY_CIDRS`; a request without a peer address logs none.
 
 The relay groups IPv6 addresses by /64. Five /64s under one /48 can
 each use 30 requests in the same minute. A shared cap of 120 would
@@ -472,7 +484,9 @@ A service subdomain `<sub>.<domain>` reaches the APIs under `/<sub>`, except
 upstream host names served under another prefix: `abcdn` and `abgen-cdn` →
 `/ab-cdn`, `asset-bundle-registry-abgen` → `/asset-bundle-registry`,
 `rpc-social-service-ea` → `/social-rpc`, `market` → `/shop`, `storage` →
-`/world-storage`, `comms-gatekeeper-local` → `/comms-gatekeeper`; `peer` and
+`/world-storage`, `comms-gatekeeper-local` → `/comms-gatekeeper`,
+`dcl-name-stats` → `/worlds-content-server` (Creator Hub's `account-holdings`;
+its `/should-index` has no reader left and is not served); `peer` and
 `worlds` are the root. `gateway.<domain>/<sub>/...` uses the same table, and a
 path already under the target prefix is not prefixed twice. On `credits`, the
 paths credits-server itself serves under `/credits` (the bare `/credits`,

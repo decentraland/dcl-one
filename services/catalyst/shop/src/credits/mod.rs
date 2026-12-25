@@ -11,7 +11,7 @@
 //! `/credits/checkout`, `/credits/orders/{id}`,
 //! `/credits/authorize[/cancel]`, `/stripe/webhook`, `/apple/webhook`, `/credits/iap/{quote,register,verify}`, `/prices/quote`,
 //! `/seasons`, seasonal photo goals and `/captcha`, and
-//! the operator routes `/admin/credits/{grant,revoke}`,
+//! the operator routes `/admin/credits/revoke`,
 //! `/admin/users/{a}/block`, `/admin/packs[/{sku}]`, `/admin/purchases`,
 //! `/admin/ledger`, `/admin/reconcile`,
 //! `/admin/test-purchase-email` and
@@ -128,6 +128,8 @@ mod alerts_tests;
 mod daily_summary_tests;
 #[cfg(test)]
 mod dispute_restoration_tests;
+#[cfg(test)]
+mod fixtures;
 #[cfg(test)]
 mod iap_tests;
 #[cfg(test)]

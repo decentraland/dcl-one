@@ -1307,7 +1307,7 @@ mod list_sql_tests {
         let (sql, binds, _) = list_sql(&f, true);
         let viewer_idx = binds.len() + 2;
         assert!(
-            sql.contains(&format!("lower(uf.\"user\") = ${viewer_idx}")),
+            sql.contains(&format!("uf.\"user\" = ${viewer_idx}")),
             "{sql}"
         );
         assert!(

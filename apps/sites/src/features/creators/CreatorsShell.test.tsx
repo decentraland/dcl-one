@@ -4,6 +4,11 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
+
+import { useTranslation } from "@/data/lib/creators/intl";
+import es from "@/data/lib/creators/intl/es.json";
+
 import CreatorsShell, { type CreatorsPage } from "./CreatorsShell";
 
 vi.hoisted(() =>
@@ -20,7 +25,14 @@ const helpChat = vi.hoisted(() => vi.fn());
 vi.mock("./hooks/useHelpChat", () => ({ useHelpChat: helpChat }));
 vi.mock("./components/SubNav", () => ({ SubNav: () => <nav aria-label="Creators sections" /> }));
 vi.mock("./components/Toasts", () => ({ Toasts: () => null }));
-vi.mock("./components/CollectionsPage", () => ({ CollectionsPage: () => <h1>Collections</h1> }));
+vi.mock("./components/CollectionsPage", () => ({
+  CollectionsPage: () => (
+    <>
+      <h1>Collections</h1>
+      <p>{useTranslation().t("collections_page.new_collection")}</p>
+    </>
+  ),
+}));
 vi.mock("./components/ItemEditorPage", () => ({ ItemEditorPage: () => <h1>Item editor</h1> }));
 vi.mock("@/data/lib/shop/marketplace-access", () => ({ useMarketplaceHere: () => false }));
 
@@ -32,11 +44,13 @@ vi.mock("@/data/lib/creators/config", async (importOriginal) => ({
   },
 }));
 
-function renderShell(page: CreatorsPage) {
+function renderShell(page: CreatorsPage, locale: SitesLocale = "en") {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={["/create/collections"]}>
-        <CreatorsShell page={page} sid="s1" />
+        <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>
+          <CreatorsShell page={page} sid="s1" />
+        </SitesLocaleContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -78,6 +92,13 @@ describe("when a creators page with the site chrome opens", () => {
 
   it("should offer the help chat at its usual height", () => {
     expect(helpChat).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe("when the site is in another language", () => {
+  it("should show the page in that language", async () => {
+    renderShell("collections", "es");
+    expect(await screen.findByText(es.collections_page.new_collection)).toBeTruthy();
   });
 });
 

@@ -42,7 +42,8 @@ use super::readers::{self, Ttl, cached, int_of};
 use super::shop::{MAX_USD_WEI, SHOP_SORT_VALUES, ShopSortBy};
 use super::wire::{
     ApiError, ChainId, DataTotal, NETWORK_VALUES, NFT_CATEGORY_VALUES, Network, NftCategory,
-    Params, body_shapes_for_genders, clamp_first, clamp_skip, emote_play_mode_clause, fix_urn,
+    Params, PriceCurrency, body_shapes_for_genders, clamp_first, clamp_skip,
+    emote_play_mode_clause, fix_urn, mana_value_sql,
 };
 use super::{MarketplaceState, SharedState};
 
@@ -168,6 +169,9 @@ pub struct ItemFilters {
     pub ids: Vec<String>,
     pub sort_by: Option<ItemSortBy>,
     pub include_social_emotes: bool,
+    /// USD per MANA, for a `/v1` read that asks by price ([`asks_by_price`]):
+    /// the rate it compares USD-pegged orders at.
+    pub mana_rate: Option<String>,
     /// Exactly these items (network, contract, item ID), whatever else the
     /// filters say: a page's rows read again ([`sold_out_rows_read_live`]).
     pub(crate) keys: Vec<super::trending_sales::ItemKey>,
@@ -204,6 +208,7 @@ impl Default for ItemFilters {
             ids: Vec::new(),
             sort_by: None,
             include_social_emotes: true,
+            mana_rate: None,
             keys: Vec::new(),
         }
     }
@@ -361,6 +366,7 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<ItemFilters, ApiError
             .and_then(|s| ItemSortBy::parse(&s)),
         include_social_emotes: p.get_string("includeSocialEmotes", None).as_deref()
             != Some("false"),
+        mana_rate: None,
         keys: Vec::new(),
     })
 }
@@ -449,6 +455,10 @@ pub struct Item {
     pub item_id: String,
     pub rarity: String,
     pub price: String,
+    /// The unit of `price`; absent while nothing sells the item.
+    #[serde(rename = "priceCurrency", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub price_currency: Option<PriceCurrency>,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub available: i64,
     #[serde(rename = "isOnSale")]
@@ -705,10 +715,22 @@ fn build_item_winners_query(
     since: Option<chrono::NaiveDateTime>,
     keys: Option<&[super::trending_sales::ItemKey]>,
 ) -> (String, sqlx::postgres::PgArguments) {
+    build_ordered_offers_query(now, since, keys, |b| {
+        catalog_offer_order(&b.bind_string(rate.to_owned()))
+    })
+}
+
+/// The first open item order of every item key, in `order`.
+fn build_ordered_offers_query(
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+    keys: Option<&[super::trending_sales::ItemKey]>,
+    order: impl FnOnce(&mut Builder) -> String,
+) -> (String, sqlx::postgres::PgArguments) {
     let mut b = Builder::new();
     let now_p = b.bind_time(now);
     let since_p = b.bind_opt_time(since);
-    let rate_p = b.bind_string(rate.to_owned());
+    let order = order(&mut b);
     let trades = match keys {
         None => super::catalog::unified_trades_cte_for_listing(
             &now_p,
@@ -728,8 +750,7 @@ fn build_item_winners_query(
     b.push(&format!(
         "WITH {trades} SELECT DISTINCT ON (lower(u.network), u.contract_address_sent, u.item_id) {columns} \
          FROM unified_trades u WHERE u.type = 'public_item_order' \
-         ORDER BY lower(u.network), u.contract_address_sent, u.item_id, {order}",
-        order = catalog_offer_order(&rate_p),
+         ORDER BY lower(u.network), u.contract_address_sent, u.item_id, {order}"
     ));
     (b.sql, b.args)
 }
@@ -937,6 +958,18 @@ pub(crate) async fn read_item_winners(
     winners_of(conn, sql, args).await
 }
 
+/// The order each `/v1` row shows, its item's newest, read once for a read
+/// that asks by price.
+async fn read_newest_offers(
+    conn: &mut sqlx::PgConnection,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+) -> Result<ItemWinners, sqlx::Error> {
+    let (sql, args) =
+        build_ordered_offers_query(now, since, None, |_| NEWEST_OFFER_ORDER.to_owned());
+    winners_of(conn, sql, args).await
+}
+
 /// Where an items statement takes each item's open item order from.
 #[derive(Clone, Copy)]
 pub(crate) enum ItemOffers<'a> {
@@ -994,6 +1027,11 @@ async fn fetch_items(
     Ok(rows)
 }
 
+/// Whether a `/v1` read filters or sorts by price.
+fn asks_by_price(f: &ItemFilters) -> bool {
+    f.min_price.is_some() || f.max_price.is_some() || f.sort_by == Some(ItemSortBy::Cheapest)
+}
+
 /// Whether an item's open item order decides which items pass `f`.
 fn reads_trade(f: &ItemFilters, catalog: Option<&CatalogItemsParams>) -> bool {
     f.is_on_sale.is_some()
@@ -1008,7 +1046,9 @@ fn reads_trade(f: &ItemFilters, catalog: Option<&CatalogItemsParams>) -> bool {
 /// gives. Each filtered item's order is then read before the LIMIT, and
 /// [`ItemOffers::Winners`] reads them all once. The other pages stop at their
 /// LIMIT on an index after one lateral per row, and keep it. So does a
-/// key-fixed filter, which reaches at most [`key_fixed_rows`] items.
+/// key-fixed filter, which reaches at most [`key_fixed_rows`] items. A `/v1`
+/// read that asks by price takes them once too ([`read_newest_offers`]),
+/// except of one contract, whose items are fewer than the open orders.
 pub(crate) fn reads_winners(
     f: &ItemFilters,
     rate: Option<&str>,
@@ -1016,7 +1056,10 @@ pub(crate) fn reads_winners(
     count_only: bool,
 ) -> bool {
     let Some(catalog) = catalog.filter(|_| rate.is_some()) else {
-        return false;
+        return f.mana_rate.is_some()
+            && f.ids.is_empty()
+            && f.contract_addresses.len() != 1
+            && (reads_trade(f, None) || (!count_only && asks_by_price(f)));
     };
     let decides_order = || {
         matches!(
@@ -1233,13 +1276,27 @@ pub(crate) fn build_items_query_over(
         let p = b.bind_string(n.db_name().to_string());
         wheres.push(format!("items.network = {p}"));
     }
+    // Bound only where the statement names it: a total's text is the same
+    // under any sort, and a prepared statement fixes its parameters.
+    let sorts_by_price = !count_only
+        && f.sort_by == Some(ItemSortBy::Cheapest)
+        && (catalog.is_none() || rate.is_none());
+    let mana_rate = rate
+        .or(f.mana_rate.as_deref())
+        .filter(|_| f.min_price.is_some() || f.max_price.is_some() || sorts_by_price)
+        .map(|rate| b.bind_string(rate.to_owned()));
+    let offer_mana = mana_value_sql(
+        "ut.received_asset_type",
+        "ut.amount_received",
+        mana_rate.as_deref(),
+    );
     if let Some(mn) = &f.min_price {
         let p = b.bind_string(mn.clone());
-        wheres.push(format!("((items.search_is_store_minter = true AND items.price >= {p}::numeric) OR ({} AND ut.amount_received >= {p}::numeric))", v3_minter_expr()));
+        wheres.push(format!("((items.search_is_store_minter = true AND items.price >= {p}::numeric) OR ({} AND {offer_mana} >= {p}::numeric))", v3_minter_expr()));
     }
     if let Some(mx) = &f.max_price {
         let p = b.bind_string(mx.clone());
-        wheres.push(format!("((items.search_is_store_minter = true AND items.price <= {p}::numeric) OR ({} AND ut.amount_received <= {p}::numeric))", v3_minter_expr()));
+        wheres.push(format!("((items.search_is_store_minter = true AND items.price <= {p}::numeric) OR ({} AND {offer_mana} <= {p}::numeric))", v3_minter_expr()));
     }
     if f.emote_has_sound {
         wheres.push("items.emote_has_sound = true".to_string());
@@ -1295,6 +1352,12 @@ pub(crate) fn build_items_query_over(
             _ => None,
         }
     };
+    // The price `row_to_item` answers; what nothing sells goes last.
+    let cheapest = format!(
+        "ORDER BY CASE WHEN items.available > 0 THEN CASE WHEN ut.id IS NOT NULL AND {} THEN {offer_mana} \
+         WHEN items.search_is_store_minter THEN items.price END END ASC NULLS LAST, items.contract_address ASC, items.item_id ASC",
+        v3_minter_expr()
+    );
     let order_by = match (catalog, credits_expr.as_deref()) {
         _ if relevance.is_some() => {
             format!("ORDER BY {}, items.created_at DESC, items.contract_address ASC, items.item_id ASC", relevance.unwrap_or_default())
@@ -1310,7 +1373,7 @@ pub(crate) fn build_items_query_over(
             ItemSortBy::RecentlyReviewed => "ORDER BY items.reviewed_at DESC, items.contract_address ASC, items.item_id ASC",
             ItemSortBy::RecentlySold => "ORDER BY items.sold_at DESC, items.contract_address ASC, items.item_id ASC",
             ItemSortBy::Name => "ORDER BY items.name ASC, items.contract_address ASC, items.item_id ASC",
-            ItemSortBy::Cheapest => "ORDER BY items.price ASC, items.contract_address ASC, items.item_id ASC",
+            ItemSortBy::Cheapest => &cheapest,
             ItemSortBy::RecentlyListed => "ORDER BY COALESCE(to_timestamp(items.first_listed_at) AT TIME ZONE 'UTC', ut.created_at) DESC NULLS LAST, items.contract_address ASC, items.item_id ASC",
         }
         .to_string(),
@@ -1359,8 +1422,10 @@ pub(crate) fn build_items_query_over(
             && rate.is_none()
             && !reads_trade
             && f.search.is_none()
-            && f.sort_by != Some(ItemSortBy::RecentlyListed))
-    {
+            && !matches!(
+                f.sort_by,
+                Some(ItemSortBy::RecentlyListed | ItemSortBy::Cheapest)
+            )) {
         // Run only the joins that determine membership or order before LIMIT.
         // The network breaks ties between otherwise identical catalogue keys.
         let price_sort = catalog.is_some_and(|c| {
@@ -1415,7 +1480,7 @@ pub(crate) fn build_items_query_over(
                  items.emote_has_geometry, items.emote_outcome_type, items.description, \
                  COALESCE(to_timestamp(items.first_listed_at) AT TIME ZONE 'UTC', ut.created_at) AS first_listed_at, \
                  ut.beneficiary AS trade_beneficiary, ut.expires_at AS trade_expires_at, ut.trade_contract AS trade_contract, \
-                 ut.amount_received::text AS trade_price{credits_column} \
+                 ut.amount_received::text AS trade_price, ut.received_asset_type AS trade_asset_type{credits_column} \
           {from} {collection_join} {hydrate_offer} {tail}",
         v3 = v3_minter_expr()
     ));
@@ -1434,13 +1499,16 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> Item {
     let trade_id: Option<String> = r.get("trade_id");
     let has_trade = trade_id.is_some();
     let mut price = "0".to_string();
+    let mut price_currency = None;
     if available > 0 {
         if has_trade && v3_minter {
             price = r
                 .get::<Option<String>, _>("trade_price")
                 .unwrap_or_else(|| "0".to_string());
+            price_currency = Some(PriceCurrency::of(r.get("trade_asset_type")));
         } else if store_minter {
             price = r.get("price");
+            price_currency = Some(PriceCurrency::Mana);
         }
     }
     let beneficiary = r
@@ -1506,6 +1574,7 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> Item {
         item_id,
         rarity,
         price,
+        price_currency,
         available,
         is_on_sale: (store_minter || (has_trade && v3_minter)) && available > 0,
         creator: r.get("creator"),
@@ -1581,11 +1650,15 @@ pub(crate) async fn items_rows(
     });
     let page = whole.as_ref().unwrap_or(f);
     let (winners, stored) = match rate {
-        Some(rate) if reads_winners(page, Some(rate), catalog, false) => {
+        _ if !reads_winners(page, rate, catalog, false) => (None, false),
+        Some(rate) => {
             let (winners, stored) = winners_from_offers(&mut *conn, page, rate, now, since).await?;
             (Some(winners), stored)
         }
-        _ => (None, false),
+        None => (
+            Some(read_newest_offers(&mut *conn, now, since).await?),
+            false,
+        ),
     };
     let offers = |count_only: bool| match &winners {
         Some(winners) if reads_winners(f, rate, catalog, count_only) => {
@@ -1834,10 +1907,17 @@ pub async fn get_items(
     State(state): State<SharedState>,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let filters = match parse_filters(&pairs) {
+    let mut filters = match parse_filters(&pairs) {
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
+    // Before the read opens: no pool work waits while it holds a connection.
+    if asks_by_price(&filters) {
+        filters.mana_rate = match mana_usd_rate(&state).await {
+            Ok(rate) => Some(rate_to_numeric_string(rate)),
+            Err(refusal) => return refusal,
+        };
+    }
     let mut read = match priced_read(&state, filters.network).await {
         Ok(read) => read,
         Err(envelope) => return envelope,
@@ -2718,6 +2798,7 @@ mod tests {
             item_id: i.into(),
             rarity: "epic".into(),
             price: price.into(),
+            price_currency: None,
             available: 1,
             is_on_sale: on_sale,
             creator: String::new(),
@@ -2878,6 +2959,41 @@ mod tests {
             false,
             ItemOffers::Winners(&winners),
         );
+    }
+
+    /// The items route's statements are prepared by their text, so each binds
+    /// exactly the parameters it names, whatever the request asks for.
+    #[test]
+    fn an_items_statement_binds_only_what_it_names() {
+        use sqlx::Arguments;
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        for query in [
+            &[("first", "2")][..],
+            &[("sortBy", "cheapest")],
+            &[("isOnSale", "true"), ("sortBy", "cheapest")],
+            &[("minPrice", "1"), ("maxPrice", "2")],
+            &[("search", "hat"), ("sortBy", "cheapest")],
+        ] {
+            let mut f = parse_filters(&pairs(query)).unwrap();
+            f.mana_rate = asks_by_price(&f).then(|| "0.5".to_owned());
+            for count_only in [false, true] {
+                let (sql, args) = build_items_query(
+                    &f,
+                    &ServedItems::mainnets(),
+                    None,
+                    None,
+                    now,
+                    None,
+                    count_only,
+                );
+                let named = (1..=args.len() + 1)
+                    .take_while(|n| sql.contains(&format!("${n}")))
+                    .count();
+                assert_eq!(named, args.len(), "{query:?}, count {count_only}: {sql}");
+            }
+        }
     }
 
     /// [`fetch_items`] runs a statement that joins the winners, and only

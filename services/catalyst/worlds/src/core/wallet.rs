@@ -1,5 +1,5 @@
 //! The wallet routes of the worlds content server: `GET /wallet/contribute`
-//! (signed: the worlds the signer holds a deployment or streaming grant in)
+//! (signed: the worlds where a deployment or streaming grant of the signer stands)
 //! and `GET /wallet/{wallet}/stats` (the wallet's worlds, the space its DCL
 //! NAME worlds use, its storage allowance and its quota block).
 
@@ -11,12 +11,15 @@ use serde::Serialize;
 use sqlx::Row;
 
 use crate::auth::is_eth_address;
+use crate::comms::world_identity::WorldName;
+use crate::policy::{Policy, issued_by_holder};
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::SignedPath;
 
 use super::SharedState;
 use super::auth::{map_auth_error_api, require_verified};
 use super::http::ApiError;
+use super::owners::Unresolved;
 use super::quota;
 
 #[derive(Debug, Serialize)]
@@ -37,6 +40,31 @@ pub struct ContributableDomains {
     pub domains: Vec<ContributorDomain>,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub count: usize,
+}
+
+/// Leaves out the worlds whose grants ended (`Policy::grants_stand`). The list grants
+/// nothing, so a world whose holder is unknown stays in it.
+async fn leave_out_ended_grants(policy: &Policy, domains: &mut Vec<ContributorDomain>) {
+    let worlds: Vec<WorldName> = domains
+        .iter()
+        .filter(|domain| domain.owner.is_some())
+        .filter_map(|domain| WorldName::parse(&domain.name).ok())
+        .collect();
+    let mut holders = policy.shown_owners(&worlds).await;
+    let mut unresolved = Unresolved::of("wallet contribute");
+    domains.retain(|domain| {
+        let (Some(issuer), Ok(world)) = (&domain.owner, WorldName::parse(&domain.name)) else {
+            return true;
+        };
+        match holders.remove(world.key()) {
+            Some(Ok(holder)) => issued_by_holder(issuer, holder.as_ref()),
+            Some(Err(error)) => {
+                unresolved.add(&world, error);
+                true
+            }
+            None => true,
+        }
+    });
 }
 
 /// GET /wallet/contribute
@@ -75,7 +103,7 @@ pub async fn get_contributable_domains(
     .bind(auth.signer.as_str())
     .fetch_all(&state.pool)
     .await?;
-    let domains: Vec<ContributorDomain> = rows
+    let mut domains: Vec<ContributorDomain> = rows
         .iter()
         .map(|r| ContributorDomain {
             name: r.get("name"),
@@ -85,6 +113,7 @@ pub async fn get_contributable_domains(
             parcel_count: r.get("parcel_count"),
         })
         .collect();
+    leave_out_ended_grants(&state.policy, &mut domains).await;
     Ok(Json(ContributableDomains {
         count: domains.len(),
         domains,

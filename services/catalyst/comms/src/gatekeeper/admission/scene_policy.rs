@@ -530,6 +530,38 @@ pub async fn scene_manager_decision(
     }
 }
 
+/// [`scene_manager_decision`] for a caller that ends something of a wallet that
+/// is no manager: here an unreadable lease document stays undetermined too.
+pub async fn strict_scene_manager_decision(
+    state: &CommsState,
+    place: &PlaceLookup<'_>,
+    wallet: &Address,
+) -> PermissionDecision {
+    let decision = scene_manager_decision(state, place, wallet).await;
+    if !matches!(
+        decision,
+        PermissionDecision::Refused(AuthorityNotEstablished::RefusedLacksAuthority { .. })
+    ) {
+        return decision;
+    }
+    let Ok(Some(row)) = place.get().await else {
+        return decision;
+    };
+    if row.world {
+        return decision;
+    }
+    match try_get_lease_holders_for_parcels(state, &row.positions).await {
+        Ok(holders) if holders.contains(wallet.as_str()) => PermissionDecision::Allowed,
+        Ok(_) => decision,
+        Err(error) => {
+            PermissionDecision::Refused(AuthorityNotEstablished::UndeterminedStoreUnavailable {
+                store: "lease authorizations",
+                reason_for_operators: error.message,
+            })
+        }
+    }
+}
+
 /// Owners, admins, extra addresses and lease holders cannot be banned. A
 /// protection surface that cannot be read is answered apart from a genuine
 /// "not protected": 503, never "nobody is protected".

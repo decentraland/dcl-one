@@ -25,6 +25,7 @@ import { useGiftingAvailable } from '../gifting/useGifting'
 import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
 import { travelToPhoto } from '../gallery/reelActions'
 import { openWebShop } from '../shop/whereShopOpens'
+import { confirmOpenLink } from '../chat/chatLinkPrompts'
 
 const AVATAR_WAIT_MS = 5000
 
@@ -253,6 +254,7 @@ export function Passport({
       onUnblock={() => void confirmUnblock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('unblock', userId))}
       onBlock={() => void confirmBlock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('block', userId))}
       onReport={() => void reportUser(session.profile.data?.address, userId, session.openExternalUrl)}
+      onOpenLink={(url) => void confirmOpenLink(url, session.openExternalUrl)}
       onJump={
         !isSelf && canJumpToFriend(session.friends, userId)
           ? (a) => void jumpToFriend(session.map, a, 'passport').then((to) => to != null && onClose())

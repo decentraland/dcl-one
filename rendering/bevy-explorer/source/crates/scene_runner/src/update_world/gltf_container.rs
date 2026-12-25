@@ -32,7 +32,7 @@ use bevy::{
 use common::{
     anim_last_system,
     structs::{AppConfig, NoRenderApp, PrimaryUser},
-    util::{ModifyComponentExt, SceneSpawnerPlus},
+    util::{drop_orphaned_morph_weights, ModifyComponentExt, SceneSpawnerPlus},
 };
 use rapier3d_f64::prelude::*;
 
@@ -1510,9 +1510,8 @@ impl NodeProcessing<'_, '_> {
                 return Ok(());
             }
 
-            if has_morph_weights && !read_only_mesh_data.has_morph_targets() {
-                // the loader gives weights even when it could not read the mesh's targets
-                commands.entity(spawned_ent).remove::<MeshMorphWeights>();
+            if has_morph_weights {
+                drop_orphaned_morph_weights(commands, spawned_ent, Some(read_only_mesh_data));
             }
 
             let Some((mesh, data, converted)) = shared_meshes.get_or_convert(

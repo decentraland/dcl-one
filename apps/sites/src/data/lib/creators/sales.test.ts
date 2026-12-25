@@ -125,8 +125,8 @@ describe('price and date helpers', () => {
   it('converts whole credits to USD wei at ten cents a credit', () => {
     expect(creditsToUsdWei(1)).toBe('100000000000000000')
     expect(creditsToUsdWei(50)).toBe('5000000000000000000')
-    expect(formatCreditsAsUsd(50)).toBe('$5.00')
-    expect(formatCreditsAsUsd(1)).toBe('$0.10')
+    expect(formatCreditsAsUsd(50, 'en')).toBe('$5.00')
+    expect(formatCreditsAsUsd(1, 'en')).toBe('$0.10')
     expect(() => creditsToUsdWei(1.5)).toThrow(expect.objectContaining({ reason: 'generic' }))
   })
 
@@ -140,8 +140,20 @@ describe('price and date helpers', () => {
   })
 
   it('takes MANA amounts with up to two decimals, from 1 MANA up to the catalog ceiling', () => {
-    expect(sanitizeManaInput('1a.2.345')).toBe('1.23')
-    expect(sanitizeManaInput('.5')).toBe('.5')
+    expect(sanitizeManaInput('1a.2.345', 'en')).toBe('1.23')
+    expect(sanitizeManaInput('.5', 'en')).toBe('.5')
+    expect(sanitizeManaInput('1,250', 'en')).toBe('1250')
+    expect(sanitizeManaInput('12,50', 'es')).toBe('12.50')
+    expect(sanitizeManaInput('12.50', 'fr')).toBe('12.50')
+    expect(sanitizeManaInput('12.50', 'es')).toBe('12.50')
+    expect(sanitizeManaInput('12.500', 'es')).toBe('12500')
+    expect(sanitizeManaInput('1.250.000', 'es')).toBe('1250000')
+    expect(sanitizeManaInput('1.234,56', 'es')).toBe('1234.56')
+    expect(sanitizeManaInput('12.500', 'en')).toBe('12.50')
+    expect(sanitizeManaInput(' 12.500 ', 'es')).toBe('12500')
+    expect(sanitizeManaInput('0.500', 'es')).toBe('0.50')
+    expect(sanitizeManaInput('1,250.50', 'es')).toBe('1250.50')
+    expect(sanitizeManaInput('12,500.00', 'fr')).toBe('12500.00')
     expect(parseManaAmount('1.5')).toBe(1_500_000_000_000_000_000n)
     expect(parseManaAmount('.5')).toBe(500_000_000_000_000_000n)
     expect(parseManaAmount('')).toBeNull()
@@ -159,8 +171,8 @@ describe('price and date helpers', () => {
   })
 
   it('estimates the USD value of a MANA amount at a USD-wei-per-MANA rate', () => {
-    expect(formatManaAsUsd(10n ** 18n, 300_000_000_000_000_000n)).toBe('$0.30')
-    expect(formatManaAsUsd(2_500_000_000_000_000_000n, 300_000_000_000_000_000n)).toBe('$0.75')
+    expect(formatManaAsUsd(10n ** 18n, 300_000_000_000_000_000n, 'en')).toBe('$0.30')
+    expect(formatManaAsUsd(2_500_000_000_000_000_000n, 300_000_000_000_000_000n, 'en')).toBe('$0.75')
   })
 
   it('compares a new price against the listing it replaces', () => {

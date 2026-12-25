@@ -8,6 +8,15 @@ import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], held: {} as { lessor: string | null; until: bigint; index: bigint; time: bigint }, nonces: ["0", "1", "4"], allowed: true, unread: false, owner: "" }));
+const report = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = { reported: false, listeners, set: (reported: boolean) => ((state.reported = reported), listeners.forEach((tell) => tell())) };
+  return state;
+});
+vi.mock("../detail/reportedToken", async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  return { ...(await original<object>()), useReportedToken: () => useSyncExternalStore((l) => (report.listeners.add(l), () => void report.listeners.delete(l)), () => report.reported) };
+});
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
 vi.mock("../market/ethereum/useEthereumPurchase", async (original) => ({
   ...(await original<object>()),
@@ -28,10 +37,12 @@ import { tradingAllowed } from "../market/ethereum/defaultSender";
 import { createOfferSigner } from "../market/ethereum/offerSigner";
 import { TEST_KEY } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
+import { REPORTED_LINE } from "../detail/reportedToken";
 import { estateResult, NET, parcelResult, rentalListing, sampleTiles, TENANT } from "./fixtures";
 import ManageAsset from "./ManageAsset";
 import { stubClient, type Answer } from "./testkit";
 import { ShopHarness, testIdentity } from "./testkit-react";
+import { dateInputValue } from "../market/pages/tokenActionUi";
 
 const key = privateKeyToAccount(TEST_KEY);
 const OWNER = key.address.toLowerCase();
@@ -93,6 +104,7 @@ beforeEach(() => {
   restore = marketplaceOn();
 });
 afterEach(() => {
+  report.reported = false;
   vi.restoreAllMocks();
   restore();
   primeRemoteFlags(null);
@@ -100,6 +112,16 @@ afterEach(() => {
 });
 
 describe("when an email account puts its LAND up for rent", () => {
+  it("should sign nothing once the LAND reads as reported as stolen", async () => {
+    manage();
+    await fill();
+    await screen.findByTestId("shop-rent-out-confirm");
+    act(() => report.set(true));
+    expect(await screen.findByTestId("shop-rent-out-blocked")).toHaveTextContent(REPORTED_LINE);
+    expect(screen.queryByTestId("shop-rent-out-confirm")).toBeNull();
+    expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
+  });
+
   it("should sign and publish the listing reviewed, once, with nothing sent to the network", async () => {
     manage();
     await fill();
@@ -131,6 +153,45 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: then === "claims" ? "Claim Parcel" : "Remove listing" }));
     expect(screen.queryByText("Parcel 12,-4 is listed for rent.")).toBeNull();
+  });
+
+  it("should keep it listed through the whole day chosen, which can't be today", async () => {
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const date = await screen.findByLabelText("Expiration date");
+    const chosen = (date as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    fireEvent.change(date, { target: { value: dateInputValue(Date.now()) } });
+    expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(date, { target: { value: chosen } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await press();
+    await screen.findByTestId("shop-rent-out-done");
+    expect(posted).toEqual([expect.objectContaining({ expiration: new Date(`${chosen}T23:59:59`).getTime() })]);
+  });
+
+  it.each([
+    ["the permission is asked for", false, "Allow", false],
+    ["it is reviewed", true, "List for rent", false],
+    ["it is reviewed, drawn again since", true, "List for rent", true],
+  ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button, drawnAgain) => {
+    s.allowed = given;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const step = within(await screen.findByTestId(given ? "shop-rent-out-confirm" : "shop-allow-confirm"));
+    vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    if (drawnAgain) act(() => primeRemoteFlags({ ...ON }));
+    fireEvent.click(step.getByRole("button", { name: button }));
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
   });
 
   it("should ask for the missing permission first, for the Rentals contract, with its fee", async () => {

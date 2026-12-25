@@ -21,6 +21,7 @@ import { AllowanceShortError, DirectSaleHeldError, grantDirect, SaleAllowanceUnr
 import { directGrantKey, exactGrantLock } from "@shop/checkout/persistenceKeys";
 import { webLock } from "../../../../../web-core/web-lock";
 import { ASSET_TYPE, type SignedTrade } from "./encoding";
+import { RefusedBeforeWallet } from "../chain/wallet";
 import { acceptPayingMana, buyWithCreditsAndMana, mintPayingMana, SaleCancelledError } from "./mana";
 import type { RailContext } from "./rail";
 
@@ -738,6 +739,27 @@ describe("a sale on the other deployment's chain", () => {
     expect(managed.chain.calls).toHaveLength(0);
     expect(managed.wallet.requests).toHaveLength(0);
     expect(managed.relay.posts).toHaveLength(0);
+  });
+});
+
+describe("a Credits + MANA split its own wallet sends", () => {
+  it.each<[string, unknown, number]>([
+    ["the page refused it before the wallet got it", new RefusedBeforeWallet("Your wallet is on another account."), 0],
+    ["the wallet disconnected, and may have sent it", Object.assign(new Error("The wallet disconnected."), { code: 4900 }), 1],
+  ])("is held as maybe sent only when it may have gone out: %s", async (_what, error, held) => {
+    deployedOn(CHAIN.AMOY);
+    const manager = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
+    const credit = { id: `0x${"a1".repeat(32)}`, amount: MANA.toString(), availableAmount: MANA.toString(), expiresAt: 4_102_444_800, signature: `0x${"11".repeat(65)}` as Hex };
+    const web3 = rail({ chainId: CHAIN.POLYGON });
+    web3.chain.allowances.set(`${CHAIN.POLYGON}:${BUYER}:${manager}`, MANA);
+    const answer = web3.wallet.request.bind(web3.wallet);
+    web3.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
+      if (args.method === "eth_sendTransaction") throw error;
+      return answer(args as never);
+    }) as typeof web3.wallet.request;
+    const onUnobservable = vi.fn();
+    await expect(buyWithCreditsAndMana(web3.ctx, { trade: tradeOn(CHAIN.POLYGON, POLYGON_MARKET), credits: [credit], manaGapWei: MANA, onUnobservable })).rejects.toBe(error);
+    expect(onUnobservable).toHaveBeenCalledTimes(held);
   });
 });
 

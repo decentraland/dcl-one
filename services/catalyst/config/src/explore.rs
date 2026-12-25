@@ -119,8 +119,8 @@ pub struct ExploreConfig {
     )]
     pub places_base_url: String,
 
-    /// The Snapshot score API the favorite and like writes ask for the
-    /// signer's voting power (upstream's `fetchScore`, `Snapshot/utils.ts:90`);
+    /// The Snapshot score API the like writes ask for the signer's voting
+    /// power (upstream's `fetchScore`, `Snapshot/utils.ts:90`);
     /// a vote under 100 VP does not weigh in `like_rate`/`like_score`.
     /// Only a node with `DATA_WRITES_ENABLED` records local votes and asks
     /// this API; the mirror posture leaves those writes off by default.
@@ -215,7 +215,8 @@ pub struct ExploreConfig {
 
     /// Whether an `/ab-cdn` request stores what it fetched. Off, requests
     /// serve from the sources and the stored copies but write neither the
-    /// mount nor manifest rows: for when the conversion job is the only
+    /// mount nor manifest rows, and the job that stores active entities'
+    /// manifests does not run: for when the conversion job is the only
     /// publisher.
     #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_store_on_request: bool,
@@ -231,7 +232,7 @@ pub struct ExploreConfig {
     pub explorer_feature_flags_source_url: String,
 
     /// Base URL for entities, queue status and world layouts that cannot be
-    /// served locally. An explicit blank disables metadata forwarding.
+    /// served locally. An explicit blank answers them all from this node's own rows.
     #[arg(long, env = "EXPLORER_REGISTRY_METADATA_SOURCE_URL")]
     pub explorer_registry_metadata_source_url: Option<String>,
 

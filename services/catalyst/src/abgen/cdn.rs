@@ -352,7 +352,7 @@ pub(super) mod fake {
             };
             let app = axum::Router::new()
                 .route("/manifest/{name}", axum::routing::get(serve))
-                .route("/v1/{*rest}", axum::routing::get(serve_object))
+                .route("/v49/{*rest}", axum::routing::get(serve_object))
                 .with_state(fake.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -368,24 +368,24 @@ pub(super) mod fake {
                 entity_id,
                 platform,
                 200,
-                &serde_json::json!({ "version": "v1", "files": [], "exitCode": exit_code })
+                &serde_json::json!({ "version": "v49", "files": [], "exitCode": exit_code })
                     .to_string(),
             );
         }
 
         /// Serves a standing manifest for `entity_id` on `platform` listing `files`, and
-        /// each file under the scene lane, `v1/assets/<name>`.
+        /// each file under the scene lane, `v49/assets/<name>`.
         pub fn publish_listing(&self, entity_id: &str, platform: &str, files: &[(&str, &str)]) {
             let names: Vec<&str> = files.iter().map(|(name, _)| *name).collect();
             self.answer(
                 entity_id,
                 platform,
                 200,
-                &serde_json::json!({ "version": "v1", "files": names, "exitCode": 0 }).to_string(),
+                &serde_json::json!({ "version": "v49", "files": names, "exitCode": 0 }).to_string(),
             );
             for (name, body) in files {
                 self.objects.lock().insert(
-                    format!("v1/assets/{name}"),
+                    format!("v49/assets/{name}"),
                     (200, (*body).to_string(), None),
                 );
             }
@@ -410,7 +410,7 @@ pub(super) mod fake {
                 format!("{entity_id}_{platform}.json"),
                 (
                     200,
-                    serde_json::json!({ "version": "v1", "files": [], "exitCode": exit_code })
+                    serde_json::json!({ "version": "v49", "files": [], "exitCode": exit_code })
                         .to_string(),
                     Some(modified.to_string()),
                 ),
@@ -442,7 +442,7 @@ pub(super) mod fake {
             self.delays.lock().insert(name.to_string(), delay);
         }
 
-        /// Serves the object at the full key `key` (`v1/assets/<name>`).
+        /// Serves the object at the full key `key` (`v49/assets/<name>`).
         pub fn object(&self, key: &str, status: u16, body: &str) {
             self.objects
                 .lock()
@@ -455,7 +455,7 @@ pub(super) mod fake {
         Path(rest): Path<String>,
         request: HeaderMap,
     ) -> (StatusCode, HeaderMap, String) {
-        serve(State(fake), Path(format!("v1/{rest}")), request).await
+        serve(State(fake), Path(format!("v49/{rest}")), request).await
     }
 
     async fn serve(

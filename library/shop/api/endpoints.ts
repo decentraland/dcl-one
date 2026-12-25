@@ -51,6 +51,7 @@ export const ENDPOINTS = {
   contracts: mk("GET", "/v1/contracts"),
   owners: mk("GET", "/v1/owners"),
   topOwners: mk("GET", "/v1/owners/top"),
+  reportedToken: e("GET", "/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}", null),
   sales: mk("GET", "/v1/sales"),
   salesSummary: mk("GET", "/v1/sales/summary"),
   salesRoyalties: mk("GET", "/v1/sales/royalties"),
