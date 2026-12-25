@@ -251,8 +251,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         if (declined(e) && approves !== null && phases.includes("approving") && phases.at(-1) === "signing") {
           throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`, { cause: e });
         }
-        // The bid isn't signed for another account. An approval may have gone out before, so it isn't said that nothing was sent.
-        if (e instanceof WalletAccountChangedError) throw new Error(inApp ? "Your sign-in changed before the offer was sent, so it wasn't. Try again." : WALLET_ON_ANOTHER_ACCOUNT, { cause: e });
+        // An approval may have gone out before, so it isn't said that nothing was sent.
+        if (inApp && e instanceof WalletAccountChangedError) throw new Error("Your sign-in changed before the offer was sent, so it wasn't. Try again.", { cause: e });
         // Moved right after an earlier approval was cleared: both are said, since no offer is covered until MANA is approved again.
         if (e instanceof AllowanceClearedError && e.cause instanceof WalletAccountChangedError) throw new Error(`${e.message} ${WALLET_ON_ANOTHER_ACCOUNT}`, { cause: e });
         throw e;

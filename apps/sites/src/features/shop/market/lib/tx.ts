@@ -8,6 +8,8 @@
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, type Abi } from "viem";
 
+import { RefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
@@ -73,20 +75,20 @@ export const RELOAD_IF_CANCELLED = " If you cancelled it in your wallet, reload 
 export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";
 
 /** What someone reads when their wallet is on another account than their sign-in: only one of these two ends it. */
-export const WALLET_ON_ANOTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
+export const WALLET_ON_ANOTHER_ACCOUNT = ERROR_COPY.otherAccount;
 
 /**
  * The wallet is no longer on the account a write was decided for: that write was not signed or sent. `approvalSent`
  * says a MANA approval had already gone out for the purchase it stopped.
  */
-export class WalletAccountChangedError extends Error {
+export class WalletAccountChangedError extends RefusedBeforeWallet {
   override name = "WalletAccountChangedError";
   readonly approvalSent: boolean;
   constructor(opts: { approvalSent?: boolean } = {}) {
     super(
       opts.approvalSent
         ? "Your MANA approval went out, but your wallet then switched accounts, so the purchase stopped before it was sent and nothing was bought. Switch back to the account you started with and buy again."
-        : "Your wallet switched accounts during the purchase. Nothing was sent; switch back to the account you started with and try again.",
+        : WALLET_ON_ANOTHER_ACCOUNT,
     );
     this.approvalSent = !!opts.approvalSent;
   }
@@ -117,11 +119,12 @@ export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test
 
 /**
  * A wallet's answer to a send that says nothing went out: the owner's no, a request or an account it doesn't take (EIP-1193's
- * 4100 and 4200), no funds for the fee. Not a wallet that disconnected meanwhile (4900, 4901), which may have sent it.
+ * 4100 and 4200), no funds for the fee; or this page's own refusal, before the wallet was asked. Not a wallet that
+ * disconnected meanwhile (4900, 4901), which may have sent it.
  */
 export function walletRefused(e: unknown): boolean {
   const code = (e as { code?: unknown } | null)?.code;
-  return declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
+  return e instanceof RefusedBeforeWallet || declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
 }
 
 /**

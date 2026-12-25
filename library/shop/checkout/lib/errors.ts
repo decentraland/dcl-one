@@ -89,6 +89,7 @@ export function isInsufficient(e: unknown): boolean {
 
 export const ERROR_COPY = {
   rejected: "You cancelled the request in your wallet.",
+  otherAccount: "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.",
   walletUnauthorized: "Your wallet did not allow this request. Unlock it, reconnect this site and try again.",
   insufficient: `You don't have enough ${CURRENCY.name} for this purchase.`,
   soldOrRemoved: "This listing was sold or removed.",
@@ -108,6 +109,7 @@ export function friendlyError(e: unknown, fallback: string, opts: { sale?: boole
   const limit = relayLimitText(e);
   if (limit) return limit;
   if (isWrongNetworkError(e)) return wrongNetworkText(e.current, e.required);
+  if ((e as ErrLike | null)?.name === "WalletAccountChangedError") return ERROR_COPY.otherAccount;
   if (isWalletUnauthorizedError(e)) return ERROR_COPY.walletUnauthorized;
   if (opts.sale) {
     if (isInsufficient(e)) return ERROR_COPY.insufficient;
