@@ -2534,8 +2534,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     silences the local player's while the engine reports the avatar hidden
     (`AvatarMovementInfo.hidden`): the loops stop, and the one-shots, the steps', jumps', landings'
     and slide's with them, are not sent, so the clients that play the animation hear none of them
-    either. A glider still out when the avatar shows again fades its loops in. Blocking and banning
-    don't reach the loops either way: they play for the local player only, whom neither hides.
+    either. Each client decides from its own surroundings and permission whether an area hides an
+    avatar, so a player outside the area's scene, or one who denied the scene the permission, still
+    sees the avatar, and sees it silent. Muting the one-shots for each viewer would take the
+    avatar's hidden state on every client; it is not done. A glider still out when the avatar shows
+    again fades its loops in. Blocking and banning don't reach the loops either way: they play for
+    the local player only, whom neither hides.
 - **The glider's opening and closing sounds and the slide's play 8 dB under Unity's.** Every sound
   a scene lists in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps
   and landings; Unity plays the glider's and the slide's at 1.0. The engine knows a movement sound
