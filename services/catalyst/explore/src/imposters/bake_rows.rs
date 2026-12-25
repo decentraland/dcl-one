@@ -5,7 +5,8 @@
 //! missing request named (a URL of a realm in the table), which the bake loads
 //! and whose scenes the caller checked to give the tile that key (`scenes`).
 //! Realms with other scenes at one tile so ask for rows of their own, and
-//! realms with the same scenes share one. A realm waits for one key of a tile:
+//! realms with the same scenes share one, which a miss of another realm takes
+//! over while it waits for one that was not ready. A realm waits for one key of a tile:
 //! a miss of another replaces the row it has queued, in its place. Only rows of
 //! the version this build's renderer writes (`BAKE_VERSION`) are claimed, and
 //! those of one version hold back no other: while a new version rolls out,
@@ -358,9 +359,10 @@ impl PgBakeRows {
         depth: usize,
     ) -> Result<Enqueued> {
         let tile = archive.tile;
-        let held: Option<(String, f64)> = sqlx::query_as(
+        let held: Option<(String, f64, bool)> = sqlx::query_as(
             "SELECT status, \
-                    extract(epoch FROM not_before - timezone('UTC', now()))::float8 \
+                    extract(epoch FROM not_before - timezone('UTC', now()))::float8, \
+                    realm = $6 \
                FROM ops.imposter_bakes \
               WHERE version = $1 AND level = $2 AND x = $3 AND y = $4 AND key = $5",
         )
@@ -369,12 +371,15 @@ impl PgBakeRows {
         .bind(tile.x)
         .bind(tile.y)
         .bind(archive.hex())
+        .bind(realm)
         .fetch_optional(&mut **tx)
         .await
         .with_context(|| format!("reading the bake row of {}", archive.rel()))?;
         match held {
-            Some((status, _)) if status != "resting" => return Ok(Enqueued::Present),
-            Some((_, rest)) if rest > 0.0 => {
+            // Given back by a bake whose realm was not ready: this one may be.
+            Some((status, wait, false)) if status == "queued" && wait > 0.0 => {}
+            Some((status, ..)) if status != "resting" => return Ok(Enqueued::Present),
+            Some((_, rest, _)) if rest > 0.0 => {
                 let rest = Duration::try_from_secs_f64(rest).unwrap_or(Duration::MAX);
                 return Ok(Enqueued::Resting(rest));
             }
@@ -440,8 +445,11 @@ impl PgBakeRows {
                SET status = 'queued', realm = EXCLUDED.realm, rebake = EXCLUDED.rebake, \
                    queued_at = EXCLUDED.queued_at, \
                    not_before = timezone('UTC', now()), updated_at = timezone('UTC', now()) \
-               WHERE imposter_bakes.status = 'resting' \
-                 AND imposter_bakes.not_before <= timezone('UTC', now())",
+               WHERE (imposter_bakes.status = 'resting' \
+                      AND imposter_bakes.not_before <= timezone('UTC', now())) \
+                  OR (imposter_bakes.status = 'queued' \
+                      AND imposter_bakes.realm <> EXCLUDED.realm \
+                      AND imposter_bakes.not_before > timezone('UTC', now()))",
         )
         .bind(version_of(&archive))
         .bind(level_of(&tile))
@@ -1319,6 +1327,10 @@ mod memory {
             let mut guard = self.rows.lock();
             let (rows, order, _) = &mut *guard;
             match rows.get(&archive) {
+                Some(row)
+                    if row.status == Status::Queued
+                        && row.realm != realm
+                        && row.not_before > now => {}
                 Some(row) if row.status != Status::Resting => return Ok(Enqueued::Present),
                 Some(row) if row.not_before > now => {
                     return Ok(Enqueued::Resting(row.not_before - now));

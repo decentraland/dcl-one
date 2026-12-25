@@ -314,24 +314,37 @@ impl RealmScenes {
     }
 
     /// The scenes an about document lists, each read from where its urn says,
-    /// or from the realm's content server.
+    /// or from the realm's content server. One that names no entity, or whose
+    /// entity is not there or can't be parsed, is none of the realm's, as for
+    /// the Explorer; a server that doesn't answer leaves the realm unread.
     async fn listed(&self, urns: &[String], content: Option<&str>) -> Result<Scenes> {
         anyhow::ensure!(
             urns.len() <= MAX_LISTED_SCENES,
             "the realm lists {} scenes",
             urns.len()
         );
-        let scenes: Vec<(u128, Vec<Parcel>)> = futures::stream::iter(urns.to_vec())
+        let scenes: Vec<Option<(u128, Vec<Parcel>)>> = futures::stream::iter(urns.to_vec())
             .map(|urn| async move {
-                let (id, base) =
-                    parse_scene_urn(&urn).with_context(|| format!("{urn:?} names no scene"))?;
+                let Some((id, base)) = parse_scene_urn(&urn) else {
+                    tracing::debug!(%urn, "listed scene skipped, it names no entity");
+                    return Ok(None);
+                };
                 let base = match (base, content) {
                     (Some(base), _) => base,
                     (None, Some(content)) => format!("{content}/contents/"),
                     (None, None) => anyhow::bail!("{urn:?} names no server, nor does the realm"),
                 };
-                let entity: Entity = self.json(self.http.get(format!("{base}{id}"))).await?;
-                anyhow::Ok((scene_key(&id), entity.parcels()))
+                match self
+                    .json::<Entity>(self.http.get(format!("{base}{id}")))
+                    .await
+                {
+                    Ok(entity) => anyhow::Ok(Some((scene_key(&id), entity.parcels()))),
+                    Err(e) if no_entity(&e) => {
+                        tracing::debug!(%urn, error = %format!("{e:#}"), "listed scene skipped");
+                        Ok(None)
+                    }
+                    Err(e) => Err(e),
+                }
             })
             .buffer_unordered(REQUESTS_IN_FLIGHT)
             .try_collect()
@@ -339,6 +352,7 @@ impl RealmScenes {
         Ok(Scenes::All {
             keys: scenes
                 .into_iter()
+                .flatten()
                 .flat_map(|(key, parcels)| parcels.into_iter().map(move |parcel| (parcel, key)))
                 .collect(),
             listing: None,
@@ -396,6 +410,14 @@ impl RealmScenes {
             .with_context(|| format!("reading {url}"))?;
         serde_json::from_slice(&body).with_context(|| format!("parsing {url}"))
     }
+}
+
+/// Whether reading an entity failed for good: it is not there, or is none.
+fn no_entity(error: &anyhow::Error) -> bool {
+    error.is::<serde_json::Error>()
+        || error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|e| e.status() == Some(StatusCode::NOT_FOUND))
 }
 
 /// The key `scenes` (the key of each parcel with one) give `tile`.

@@ -1772,7 +1772,9 @@ Workload (expected, not measured):
   every 5 seconds whatever its request rate. An enqueue that finds the archive
   resting tells how long, and the replica does not ask for that archive again
   before then (it remembers at most 10,000 archives); one that finds it
-  queued or baking changes nothing. Neither pauses the replica's other
+  queued or baking changes nothing, unless it waits for a realm that was not
+  ready and another asks: the row is then queued for that one at once, under
+  its depth. Neither pauses the replica's other
   asks. An enqueue that finds the lock taken is tried once more 50 to 250
   ms later and then dropped, and the archive's next miss asks again.
 - **The class.** Before it asks, the replica reads whether the tile has an

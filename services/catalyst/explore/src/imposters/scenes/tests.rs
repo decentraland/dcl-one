@@ -16,6 +16,8 @@ pub(crate) struct Realm {
     pub(crate) scenes: Vec<(&'static str, Vec<&'static str>)>,
     /// Whether it has `GET /entities/active/scenes`.
     pub(crate) lists: bool,
+    /// What it answers for an entity's file in place of it.
+    pub(crate) broken: HashMap<&'static str, (StatusCode, &'static str)>,
     /// Each request it answered.
     pub(crate) asked: Vec<String>,
 }
@@ -77,6 +79,9 @@ pub(crate) async fn serve(realm: Realm) -> (String, Shared) {
     let contents = |State(realm): State<Shared>, Path(id): Path<String>| async move {
         let mut realm = realm.lock();
         realm.asked.push(format!("contents {id}"));
+        if let Some(broken) = realm.broken.get(id.as_str()) {
+            return broken.into_response();
+        }
         let found = realm.scenes.iter().find(|(scene, _)| *scene == id);
         let response: Response = match found {
             Some((id, parcels)) => {
@@ -184,7 +189,7 @@ async fn a_world_has_the_scenes_its_about_lists() {
     let (address, realm) = serve(Realm {
         config: json!({ "scenesUrn": [
             "urn:decentraland:entity:a",
-            "urn:decentraland:entity:../b",
+            "urn:decentraland:entity:b",
             format!("urn:decentraland:entity:c?=&baseUrl={elsewhere}/content/contents/"),
         ] }),
         scenes: all,
@@ -192,16 +197,40 @@ async fn a_world_has_the_scenes_its_about_lists() {
         ..Default::default()
     })
     .await;
-    // one that names no scene leaves the realm unread
+    gives_the_keys_of_its_scenes(&address).await;
+    assert!(!realm.lock().asked.contains(&"list".to_string()));
+}
+
+/// The Explorer goes without a listed scene it can't read, so a World with one
+/// still has its others. A server that fails may have the scene after all.
+#[tokio::test]
+async fn a_world_goes_without_the_scenes_that_are_not_there() {
+    let (address, realm) = serve(Realm {
+        config: json!({ "scenesUrn": [
+            "urn:decentraland:entity:a",
+            "urn:decentraland:entity:../b",
+            "urn:decentraland:entity:gone",
+            "urn:decentraland:entity:text",
+            "urn:decentraland:entity:b",
+            "urn:decentraland:entity:c",
+        ] }),
+        scenes: scenes(),
+        broken: HashMap::from([("text", (StatusCode::OK, "no entity"))]),
+        ..Default::default()
+    })
+    .await;
+    gives_the_keys_of_its_scenes(&address).await;
+
+    realm
+        .lock()
+        .broken
+        .insert("gone", (StatusCode::BAD_GATEWAY, ""));
     assert!(
         RealmScenes::new()
-            .give(&address, &archive(0, 0, 0, 1))
+            .give(&address, &archive(0, 1, 0, scene_key("a")))
             .await
             .is_err()
     );
-    realm.lock().config["scenesUrn"][1] = json!("urn:decentraland:entity:b");
-    gives_the_keys_of_its_scenes(&address).await;
-    assert!(!realm.lock().asked.contains(&"list".to_string()));
 }
 
 /// A scene deployed since is found for a key the held scenes don't give, but

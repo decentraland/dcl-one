@@ -227,7 +227,8 @@ async fn expiry_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
 /// another key of a tile it has queued replaces that row in its place; a
 /// baking, failed or rested archive holds back no other key of its tile;
 /// realms with other scenes at the tile have rows of their own, and realms with
-/// the same scenes share one. No miss under a baking tile of the realm is
+/// the same scenes share one, which passes to a realm that asks while another
+/// is not ready. No miss under a baking tile of the realm is
 /// queued.
 async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     let lease = Duration::from_secs(600);
@@ -298,6 +299,44 @@ async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
         "a rested row is queued for the realm that asks now"
     );
     assert!(a.rest(&again, 0, Duration::ZERO, None).await.unwrap());
+
+    // A realm that was not ready holds the bake back only for itself.
+    assert!(
+        a.enqueue(REALM, archive(1), false, 2)
+            .await
+            .unwrap()
+            .queued()
+    );
+    assert_eq!(
+        b.enqueue("other", archive(1), false, 2).await.unwrap(),
+        Enqueued::Present,
+        "about to be baked for the first"
+    );
+    let deferred = a.claim(lease).await.unwrap().unwrap();
+    assert!(a.release(&deferred, hour).await.unwrap());
+    assert_eq!(
+        b.enqueue(REALM, archive(1), false, 2).await.unwrap(),
+        Enqueued::Present
+    );
+    assert_eq!(
+        b.enqueue("other", archive(1), false, 0).await.unwrap(),
+        Enqueued::Full,
+        "the other's own depth"
+    );
+    assert!(a.claim(lease).await.unwrap().is_none());
+    assert!(
+        b.enqueue("other", archive(1), false, 1)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let taken = a.claim(lease).await.unwrap().unwrap();
+    assert_eq!(
+        (taken.archive, taken.realm.as_str()),
+        (archive(1), "other"),
+        "loaded from the realm that asked since"
+    );
+    assert!(a.rest(&taken, 0, Duration::ZERO, None).await.unwrap());
 
     // A level-2 tile at 0,4 covers the level-0 tiles 0..4 x 4..8.
     let above = ImposterKey::new(1, 2, 0, 4, KEY).unwrap();
