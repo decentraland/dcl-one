@@ -1072,6 +1072,20 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
   });
 
+  it("should sign no new price for another account once the earlier listing was removed", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+    await price("5");
+    wallet.signed.length = 0;
+    const answer = wallet.request.bind(wallet);
+    // The wallet moves once the relay has the cancellation.
+    wallet.request = (request) => (relayed.length > 0 && (request.method === "eth_accounts" || request.method === "eth_requestAccounts") ? Promise.resolve([BOOK.reseller]) : answer(request));
+    await sell("5");
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${ANOTHER_ACCOUNT} The earlier listing was removed.`);
+    expect([relayedCalls(), signatures(wallet), wallet.sent.length, posted.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0, 0]);
+  });
+
   it("a wallet that declines lists nothing, and can be asked again", async () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];

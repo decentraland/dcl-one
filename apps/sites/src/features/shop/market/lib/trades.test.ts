@@ -292,6 +292,20 @@ describe("signing listings and bids", () => {
     expect(signed).toHaveLength(3);
   });
 
+  it("signs a listing or a bid only for the account that confirmed it, whatever its case, and asks another nothing", async () => {
+    const wallet = fakeWallet();
+    const listed = (account?: string) => createManaListing({ review: reviewAttempt(), provider: wallet, account, nft: { contractAddress: COLLECTION, tokenId: "1", chainId: CHAIN.POLYGON }, priceWei: 1n, expiresAtMs: NOW + 1000 }, deps);
+    const offered = (account?: string) => createBidTrade({ review: reviewAttempt(), provider: wallet, account, asset: { contractAddress: COLLECTION, chainId: CHAIN.POLYGON, tokenId: "42" }, priceWei: 1n, expiresAtMs: NOW + 1000 }, deps);
+    const another = fakeWallet({ key: `0x${"7".repeat(64)}` }).address;
+    for (const make of [listed, offered]) {
+      await expect(make(another)).rejects.toBeInstanceOf(WalletAccountChangedError);
+      expect(wallet.signed).toHaveLength(0);
+      expect((await make(`0x${wallet.address.slice(2).toUpperCase()}`)).signer).toBe(wallet.address.toLowerCase());
+      expect((await make()).signer).toBe(wallet.address.toLowerCase());
+      wallet.signed.length = 0;
+    }
+  });
+
   it("refuses a zero price and a past expiration before asking the wallet", async () => {
     const wallet = fakeWallet();
     await expect(

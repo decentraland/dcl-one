@@ -270,12 +270,19 @@ async function sign(provider: Eip1193Provider, signer: string, built: Awaited<Re
   return { ...built.trade, signature };
 }
 
+/** The wallet's account, which signs a trade. `account`, the one that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
+async function signerFor(provider: Eip1193Provider, account: string | undefined): Promise<string> {
+  const signer = await walletAccount(provider);
+  if (account && signer !== account.toLowerCase()) throw new WalletAccountChangedError();
+  return signer;
+}
+
 export async function createManaListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; priceWei: bigint; expiresAtMs: number; fingerprint?: string },
+  opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; priceWei: bigint; expiresAtMs: number; fingerprint?: string },
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
   if (opts.priceWei <= 0n) throw new RangeError("A listing needs a positive MANA price");
-  const seller = await walletAccount(opts.provider);
+  const seller = await signerFor(opts.provider, opts.account);
   const built = await draft(
     seller,
     opts.nft.chainId,
@@ -354,6 +361,7 @@ export async function createBidTrade(
   opts: {
     provider: Eip1193Provider;
     review: ReviewToken;
+    account?: string;
     asset: { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
     priceWei: bigint;
     expiresAtMs: number;
@@ -362,7 +370,7 @@ export async function createBidTrade(
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
   if (opts.priceWei <= 0n) throw new RangeError("A bid needs a positive MANA amount");
-  const bidder = await walletAccount(opts.provider);
+  const bidder = await signerFor(opts.provider, opts.account);
   const received: TradeReceivedAsset =
     "tokenId" in opts.asset
       ? { assetType: TRADE_ASSET.ERC721, contractAddress: opts.asset.contractAddress, tokenId: opts.asset.tokenId, extra: opts.fingerprint ?? "", beneficiary: bidder }

@@ -1317,6 +1317,13 @@ describe("an Ethereum MANA allowance that is set but short", () => {
     expect(phases).toEqual(["approving", "clearing", "approving", "signing", "publishing"]);
   });
 
+  it("approves nothing for an offer whose bidder isn't the wallet's account", async () => {
+    const { wallet, provider, chain } = held(0n);
+    const offer = placeBid({ review: reviewAttempt(), provider, account: BOOK.reseller, target: { contractAddress: BOOK.land, chainId: CHAIN.ETHEREUM, tokenId: "42" }, priceWei: PRICE, expiresAtMs: Date.now() + 86_400_000, terms: null, wait: noWait });
+    await expect(offer).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect([chain.approved, wallet.sent.length, wallet.signed.length]).toEqual([[], 0, 0]);
+  });
+
   it.each([
     ["none is set", 0n, [PRICE]],
     ["it is enough", PRICE, []],

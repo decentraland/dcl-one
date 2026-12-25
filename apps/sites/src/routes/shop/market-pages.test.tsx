@@ -1475,6 +1475,26 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await waitFor(() => expect(send()).toBeEnabled());
       });
 
+      it.each<[string, "web3" | "managed", string]>([
+        ["says that the wallet is on another account", "web3", "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."],
+        ["asks an email account for no switch of wallet", "managed", "Your sign-in changed before the offer was sent, so it wasn't. Try again."],
+      ])("%s when it moves after the approval, and signs no offer", async (_, walletKind, says) => {
+        vi.mocked(reportShopFailure).mockClear();
+        const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
+        act(() => m.setHost({ walletKind }));
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => (relayed.length > 0 && /^eth_(requestA|a)ccounts$/.test(args.method) ? [BOOK.reseller] : request(args)));
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        expect(await screen.findByText(says)).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+        expect(m.wallet.signed.map((data) => (data as { primaryType: string }).primaryType)).toEqual(["MetaTransaction"]);
+        expect(m.posted).toHaveLength(0);
+        await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+        expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "account_changed" });
+      });
+
       it("says the approval stays when the offer after it is declined", async () => {
         vi.mocked(reportShopFailure).mockClear();
         const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
