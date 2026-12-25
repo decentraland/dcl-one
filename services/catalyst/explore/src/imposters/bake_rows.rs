@@ -81,8 +81,8 @@ const CLASS_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// nothing removes an archive, so the answer holds.
 const MAX_KNOWN_PUBLISHED: usize = 100_000;
 const MAX_ASKED: usize = 10_000;
-/// How long a tile waits for a realm whose `/about` is not a 200.
-const REALM_RETRY: Duration = Duration::from_secs(60);
+/// How long to wait for an unavailable realm or a stale view of its scenes.
+pub(super) const REALM_RETRY: Duration = Duration::from_secs(60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 const SWEEP_BATCH: i64 = 256;
 const SWEEP_MAX_BATCHES: usize = 16;
@@ -1102,7 +1102,7 @@ impl RowBakes {
                         tracing::info!(archive = %archive.rel(), "bake not run, the realm's scenes give the tile another key");
                         End::Rest {
                             failures: claim.failures,
-                            rest: self.policy.cooldown,
+                            rest: self.policy.realm_retry,
                             error: Some(format!("{e:#}")),
                         }
                     }

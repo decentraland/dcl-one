@@ -1882,7 +1882,7 @@ Invariants:
   says which, with the rest that remains. It deletes the realm's `queued` row
   of another key of the tile (kept when the enqueue then finds the depth
   taken). It looks for a `baking` row of the
-  realm whose tile covers the asked one (level at least the asked one's,
+  realm whose tile covers the asked one (level strictly above the asked one's,
   coordinates within `2^level`), and queues nothing when there is one. It
   counts the realm's `queued` and `baking` rows of the version (through
   `imposter_bakes_claim_idx`, whose few rows it filters by realm): all of
@@ -1922,8 +1922,8 @@ Invariants:
   made it) is not baked: the row rests with no rest and its `failures`
   unchanged. A renderer that finds the realm's scenes give the tile another
   key than the one asked, or that writes another version (`impost` exit 3),
-  bakes nothing. That archive key rests for the cooldown with its `failures`
-  unchanged. A new deployment's key can queue immediately. The cooldown
+  bakes nothing. That archive key rests for the realm retry interval (60 seconds)
+  with its `failures` unchanged. A new deployment's key can queue immediately. This
   limits repeated requests for the stale key if the node and the renderer
   disagree about which scenes the realm contains. A bake
   that made the archive asked for rests the row for the cooldown (600 seconds) with

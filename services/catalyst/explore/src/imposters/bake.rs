@@ -502,6 +502,7 @@ pub struct BakeQueue {
     wanted: PathBuf,
     inflight: PathBuf,
     notify: Notify,
+    /// Deadline for each recently baked or stale archive, independent of other keys.
     recent: parking_lot::Mutex<std::collections::HashMap<ImposterKey, std::time::Instant>>,
     /// Names this queue as the holder in the markers it takes.
     token: String,
@@ -755,15 +756,16 @@ impl BakeQueue {
         self.recent
             .lock()
             .get(archive)
-            .is_some_and(|at| at.elapsed() < BAKE_COOLDOWN)
+            .is_some_and(|until| *until > std::time::Instant::now())
     }
 
-    fn record_baked(&self, archive: ImposterKey) {
+    fn rest_archive(&self, archive: ImposterKey, duration: Duration) {
         let mut recent = self.recent.lock();
+        let now = std::time::Instant::now();
         if recent.len() >= MAX_RECENT_BAKES {
-            recent.retain(|_, at| at.elapsed() < BAKE_COOLDOWN);
+            recent.retain(|_, until| *until > now);
         }
-        recent.insert(archive, std::time::Instant::now());
+        recent.insert(archive, now + duration);
     }
 
     /// The worker, a fleet-wide job: it bakes in the process holding the
@@ -873,12 +875,12 @@ impl BakeQueue {
                     }
                     Err(e) if e.is::<StaleKey>() => {
                         tracing::info!(archive = %archive.rel(), "bake skipped, the realm's scenes give the tile another key");
-                        self.record_baked(archive);
+                        self.rest_archive(archive, super::bake_rows::REALM_RETRY);
                     }
                     Ok(baked) => {
                         tracing::info!(tile = %tile.label(), count = baked.kept, degraded = baked.degraded, "bake harvested");
                         self.quarantine.record_success(&archive);
-                        self.record_baked(archive);
+                        self.rest_archive(archive, BAKE_COOLDOWN);
                     }
                     Err(e) => {
                         tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake failed");
@@ -1950,6 +1952,7 @@ mod tests {
         let target = BakeTarget::shared(dir.0.join("bakes"), published);
         let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
         policy.poll = Duration::from_millis(20);
+        let retry = policy.realm_retry;
         let rows = MemoryBakeRows::shared();
         let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
         let cancel = CancellationToken::new();
@@ -1973,7 +1976,7 @@ mod tests {
             );
             assert!(matches!(
                 rows.enqueue(&realm, archive, false, 1).await.unwrap(),
-                crate::imposters::bake_rows::Enqueued::Resting(rest) if !rest.is_zero()
+                crate::imposters::bake_rows::Enqueued::Resting(rest) if !rest.is_zero() && rest <= retry
             ));
         }
         cancel.cancel();
@@ -3019,7 +3022,7 @@ exit 1"#,
         let queue = BakeQueue::new(cfg, BakeTarget::legacy(store), quarantine);
         let baked = TileKey::new(0, 0, 0).unwrap();
         let other = TileKey::new(0, 1, 0).unwrap();
-        queue.record_baked(asked(baked));
+        queue.rest_archive(asked(baked), BAKE_COOLDOWN);
         assert!(!queue.enqueue(asked(baked), TEST_REALM));
         assert!(queue.enqueue(asked(other), TEST_REALM));
     }

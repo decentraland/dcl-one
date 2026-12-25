@@ -473,7 +473,7 @@ replica. Without any entry, the table still names the node's own main realm
 realm's about document (`<PUBLIC_URL>`, `<PUBLIC_URL>/main`,
 `<PUBLIC_URL>/realm-provider-ea/main`, `<PUBLIC_URL>/realm-provider-ea`),
 which includes the `<origin>/realm-provider-ea/main/about` the web client
-names Genesis by, and the upstream's realm. An entry that names one of the
+names Genesis by. An entry that names one of the
 node's addresses takes the others into its realm.
 A miss whose `?realm=` is a URL of a realm in the table queues a bake that
 loads that URL; a miss naming a realm only by its name, an address the

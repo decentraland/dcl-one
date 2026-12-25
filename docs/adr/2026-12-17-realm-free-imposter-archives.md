@@ -64,7 +64,9 @@ and spellings that said which directory a request read.
   another key of a tile it has queued replaces the older one. The renderer
   is given the key (`impost --expect-key`): when the
   realm's scenes give the tile another key, or the renderer writes another
-  version, it bakes nothing, and the tile does not rest. It never downloads
+  version, it bakes nothing. Only the stale archive key rests for the realm
+  retry interval (60 seconds), without counting a failure. A new key for
+  the same tile can queue immediately. The renderer never downloads
   the tile it was asked for, only those below it. A claimed archive
   already published is not baked. The renderer downloads the tiles the node
   already holds and bakes only the missing ones.
