@@ -505,25 +505,19 @@ mod tests {
         assert_eq!(unset.explore.asset_bundles_dir, None);
         assert_eq!(unset.imposters.imposters_dir, None);
         assert_eq!(unset.imposters.imposter_bakes_dir, None);
+        let bundles = std::path::absolute("shared/asset-bundles").unwrap();
+        let imposters = std::path::absolute("shared/imposters").unwrap();
+        let bakes = std::path::absolute("local/scratch/imposter-bakes").unwrap();
         let set = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "postgres://x/y"),
-            ("ASSET_BUNDLES_DIR", "/shared/asset-bundles"),
-            ("IMPOSTERS_DIR", "/shared/imposters"),
-            ("IMPOSTER_BAKES_DIR", "/local/scratch/imposter-bakes"),
+            ("ASSET_BUNDLES_DIR", bundles.to_str().unwrap()),
+            ("IMPOSTERS_DIR", imposters.to_str().unwrap()),
+            ("IMPOSTER_BAKES_DIR", bakes.to_str().unwrap()),
         ])
         .unwrap();
-        assert_eq!(
-            set.explore.asset_bundles_dir.as_deref(),
-            Some(std::path::Path::new("/shared/asset-bundles"))
-        );
-        assert_eq!(
-            set.imposters.imposters_dir.as_deref(),
-            Some(std::path::Path::new("/shared/imposters"))
-        );
-        assert_eq!(
-            set.imposters.imposter_bakes_dir.as_deref(),
-            Some(std::path::Path::new("/local/scratch/imposter-bakes"))
-        );
+        assert_eq!(set.explore.asset_bundles_dir, Some(bundles));
+        assert_eq!(set.imposters.imposters_dir, Some(imposters));
+        assert_eq!(set.imposters.imposter_bakes_dir, Some(bakes));
         for name in ["ASSET_BUNDLES_DIR", "IMPOSTERS_DIR", "IMPOSTER_BAKES_DIR"] {
             assert!(
                 crate::config::Config::parse_env_for_tests([
