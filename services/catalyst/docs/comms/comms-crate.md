@@ -100,6 +100,10 @@ World aggregate discovery, upstream catalogue IDs, Genesis storage scopes and
 comms room-name contracts remain unchanged. The periodic catalogue job refreshes
 metadata; it does not own identity lifecycle.
 
+The join webhook of a player in a Genesis scene room reads the current bans and
+removes a banned wallet (`streaming::cast::refuse_on_join`), also when the room's
+metadata could not be written. World rooms are covered by the access sweep.
+
 Scene admin grants (`social.scene_admins`) use the same place: the world scene's
 UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
 redeploy of the same place keeps the admins, their stream key access and their
@@ -694,6 +698,22 @@ checked only after the source path answered 401; the source refuses it.
 Actual source verifier captures and real socket replays cover 81
 combinations. The Bevy Social client, the Unity explorer and
 `social-rpc-client-js` sign `/`.
+
+One `/social-rpc` socket holds at most 8 ports and 32 open streams, and one
+account runs at most 32 unary calls at once over all its sockets on a process;
+`DestroyPort`, a stream that ended and a finished call make room again. One
+more of any is answered at once with a `RemoteError` of code 6. It is not made
+to wait: the socket's stream acknowledgements come behind it on the same
+connection. `social_rpc_limit_refusals_total` counts the refusals
+([metrics](../metrics/social.md)). A subscription is a stream, not a call: the
+known clients hold six, and at most twelve while they open each one again. A
+stream counts from its request, before the client acknowledges its opening. It
+ends when its procedure does, when the client closes it (a `StreamMessage` with
+`closed`), with its port and with its socket. A call that started runs to its
+end when the socket closes, and counts for the account until then. At most 32
+frames of a socket wait for its receiver and 32 for the server loop, which
+every socket shares and which never waits; past them the socket is not read
+until one is handled.
 
 A fleet configures the same `NATS_URL` on every Serve process. A single Serve process may opt into brokerless local messaging with `SERVE_STANDALONE=true`. Brokerless startup requires `ARCHIPELAGO_CONTROL_V4_AUDIENCE` to be unset.
 

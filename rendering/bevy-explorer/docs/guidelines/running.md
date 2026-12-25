@@ -752,7 +752,11 @@ State, in every build:
   section's reading. On the web each row also carries the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
   source was created), `retryDelaySeconds` (the wait before the scheduled one, else null),
-  `retryGaveUp` and `lastError`.
+  `retryGaveUp` and `lastError`. `clips` lists the scene `AudioSource`s (`clipCount` of them):
+  each one's `entity`, `scene`, `clip`, what the scene asks (`requested`, `loop`), whether its
+  play has started (`playing`: kira has an instance natively, the page a graph on the web; a
+  queued play is not), its clip's `loadState` (`Loading`, `Loaded`, `Failed`) and the last
+  `AudioEvent` state the scene was sent (`lastEvent`, such as `MS_READY`).
 - `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, the shadows, render scale and bloom it
   lowered, the last frame, CPU and GPU medians (`gpuMs`, null when no frame had a GPU time), the display's
   frame time, the seconds left of the warm-up,

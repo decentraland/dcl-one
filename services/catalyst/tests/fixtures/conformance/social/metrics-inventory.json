@@ -326,14 +326,14 @@
       "candidate": [
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 231,
+          "line": 235,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
         },
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 237,
+          "line": 239,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -370,7 +370,7 @@
       "candidate": [
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 511,
+          "line": 522,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -893,7 +893,7 @@
         },
         {
           "path": "services/catalyst/shared/src/rpc/ws.rs",
-          "line": 512,
+          "line": 523,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": [

@@ -31,7 +31,7 @@ import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTra
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
-import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
@@ -151,7 +151,6 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
         </>
       ),
     );
-  if (error instanceof WalletAccountChangedError) return failed(WALLET_ON_ANOTHER_ACCOUNT);
   return failed(friendlyError(error, uncheckedText(permissionGiven)));
 }
 
