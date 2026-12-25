@@ -171,10 +171,15 @@ class NativeCacheKeyTest(unittest.TestCase):
     def test_the_scenes_cache_names_the_release_of_the_runner_image(self):
         # The key of rust-cache names the system and the architecture only. A cache from another
         # release holds bindings to that release's FFmpeg, and Cargo does not rebuild them.
-        before, step = (ROOT / '.github/workflows/bevy-explorer-scenes.yml').read_text().split(
+        before, engine, *others = (ROOT / '.github/workflows/bevy-explorer-scenes.yml').read_text().split(
             '- uses: Swatinem/rust-cache@')
         self.assertIn('          key: bevy-explorer-native-${{ steps.image.outputs.release }}',
-                      step.split('\n      - ', 1)[0].splitlines())
+                      engine.split('\n      - ', 1)[0].splitlines())
+        for step in others:
+            keys = [line for line in step.split('\n      - ', 1)[0].splitlines()
+                    if line.startswith('          key: ')]
+            self.assertEqual(len(keys), 1)
+            self.assertTrue(keys[0].endswith('-${{ steps.image.outputs.release }}'), keys[0])
         image = before.rsplit('\n      - ', 1)[-1]
         self.assertIn('id: image\n', image)
         self.assertIn('. /etc/os-release\n', image)

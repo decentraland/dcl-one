@@ -53,6 +53,19 @@ reference:
   It logs `raycast entity=<id>` the first time an entity's raycast answers and
   `raycast-storm complete` once all 200 have.
 
+## The audio scene
+
+`audio` analyses scene audio through the engine, after unity-explorer's AudioAnalysis playground
+(`Explorer/Assets/Plugins/NativeAudioAnalysis/Playground`), at parcel `216,0`: a looping 20 s
+tone (`assets/audio/tone_440_loop.mp3`) as an `AudioSource` in log mode and again in raw mode,
+the same tone streamed from the scene's content as an `AudioStream`, and a solid red video with
+the same tone (`assets/video/red_tone.mp4`) as a `VideoPlayer`, each with an `AudioAnalysis`
+driving an equaliser of eight band cubes and an amplitude cube, with the values on a label.
+`audio/generate-fixture.sh` writes both fixtures. A `pause / resume` box toggles the log clip and
+a `detach` box removes its analysis; the scene also pauses the log clip by itself at 12 s.
+`specs/visual/audio.test.ts` asserts the values through the engine on the standalone; the
+equalisers are for whoever reads the report's frame.
+
 ## The video scene
 
 `video`, parcel `0,26`, spawn at `(8, 0, 4)` facing the screens: the scene of
@@ -68,8 +81,8 @@ video plays at a time, the nearest: `recover` from the spawn, `broken` from `(11
 `video <name> state=<VideoState>` (`VS_PLAYING`, `VS_ERROR`, ...) on every state the engine
 reports. The spec's realm fails the files' first GETs.
 
-`bin/`, `node_modules/` and the other build outputs are ignored. The `.glb`, `.png`, `.jpg` and
-`.webm` assets are in Git LFS.
+`bin/`, `node_modules/` and the other build outputs are ignored. The `.glb`, `.png`, `.jpg`,
+`.mp4`, `.mp3` and `.webm` assets are in Git LFS.
 
 ## Placed colliders
 

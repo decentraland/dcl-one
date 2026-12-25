@@ -49,6 +49,7 @@ impl Plugin for AVPlayerPlugin {
         app.add_plugins(AudioSinkPlugin);
         app.add_plugins(AudioSourcePlugin);
         app.add_plugins(AudioSourcePluginImpl);
+        app.add_plugins(crate::audio_analysis::AudioAnalysisPlugin);
     }
 }
 
