@@ -747,7 +747,8 @@ pub struct MarketplaceState {
         crate::shared::cache::Coalesce<(String, owned_items::Publications), profiles::ProfileRead>,
     /// `(owner, category, includeDefinitions, publications)`: an answer
     /// read under another publication of the nft index is never served.
-    pub(crate) by_owner_cache: TtlMap<(String, String, bool, owned_items::Publications), Value>,
+    pub(crate) by_owner_cache:
+        TtlMap<(String, String, bool, owned_items::Publications), Arc<Value>>,
     pub(crate) contracts: contracts::Caches,
     /// The readers' memo, one map per freshness budget (`readers::Ttl`).
     pub readers: readers::Caches,
@@ -869,7 +870,9 @@ impl MarketplaceState {
             by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000).max_bytes(
                 BY_OWNER_CACHE_BYTES,
                 |(owner, category, ..), items| {
-                    2 * (owner.capacity() + category.capacity()) + json_bytes(items)
+                    2 * (owner.capacity() + category.capacity())
+                        + size_of::<Value>()
+                        + json_bytes(items)
                 },
             ),
             contracts: contracts::Caches::default(),

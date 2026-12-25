@@ -3429,7 +3429,7 @@ async fn ownership_memos_follow_the_index_publication() {
 
 /// One backpack entry answers every page and form of its query. It shares the
 /// base wearables with the others, so a wallet with nothing else holds less
-/// than one of them, and what is not an address holds no entry.
+/// than one of them, and so does what is not an address.
 #[tokio::test]
 async fn a_backpack_entry_answers_every_page_and_form_of_its_query() {
     let Some(OwnershipFixture {
@@ -3499,13 +3499,18 @@ async fn a_backpack_entry_answers_every_page_and_form_of_its_query() {
 
     let only_base =
         json!({ "elements": [female, eyes], "totalAmount": 2, "pageNum": 1, "pageSize": 100 });
-    assert_eq!(backpack("not-an-address", "").await, only_base);
-    assert_eq!(state.explorer_cache.len(), 1);
-    let before = state.explorer_cache.bytes();
-    let wallet = "0xbbbb000000000000000000000000000000000009";
-    assert_eq!(backpack(wallet, "").await, only_base);
-    let held = state.explorer_cache.bytes() - before;
-    assert!(held < crate::shared::cache::json_bytes(&eyes), "{held}");
+    for address in [
+        "0xbbbb000000000000000000000000000000000009",
+        "not-an-address",
+    ] {
+        let before = state.explorer_cache.bytes();
+        assert_eq!(backpack(address, "").await, only_base);
+        let held = state.explorer_cache.bytes() - before;
+        assert!(
+            held > 0 && held < crate::shared::cache::json_bytes(&eyes),
+            "{address}: {held}"
+        );
+    }
     db.drop().await;
 }
 

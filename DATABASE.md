@@ -3498,7 +3498,8 @@ entries (`TtlMap::max_bytes`):
 
 - An entry is weighed once, before the map is locked. The weight estimates the
   heap: for a JSON tree, its B-tree nodes, arrays and strings
-  (`cache::json_bytes`), not the length of its text.
+  (`cache::json_bytes`), not the length of its text. The key counts twice,
+  since the map and its queue each keep one.
 - Storing an entry drops the expired ones, then the oldest while the memo is
   over its bound. A memo that stores nothing keeps what it holds, within the
   bound.
@@ -3519,12 +3520,15 @@ entries (`TtlMap::max_bytes`):
 | | 60 s, 5 min | 16 MiB each |
 | | 10 min, 15 min | 32 MiB each |
 
-Together they hold at most 768 MiB in one process. Keep the sum well under
+Together they hold about 768 MiB at most in one process (measured, the heap is
+about 9% over the weight of backpacks and profiles). Keep the sum well under
 1 GiB when a bound changes or a memo joins, and each bound several times its
 largest ordinary entry. A backpack entry points at the one copy of the base
 wearables (`BaseWearable::item`), so it weighs what its owner holds beyond them.
 `get_stale` and `get_within` serve expired values, so a memo read through them
-takes no bound in bytes.
+takes no bound in bytes. The World index (`worlds/src/index.rs`), whose page is
+the whole index unless the caller asks for less, is one: it keeps 8 pages
+(8.4 MB each for 1,800 Worlds).
 
 ## Measurement and acceptance
 

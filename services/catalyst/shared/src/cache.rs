@@ -122,6 +122,9 @@ enum Decision<V> {
 
 const WAIT_RECHECK: Duration = Duration::from_millis(250);
 
+/// The most heap a store frees on its own thread (about 0.2 ms).
+const FREED_HERE: usize = 1 << 20;
+
 /// A map's bound in bytes ([`TtlMap::max_bytes`]).
 struct ByteBound<K, V> {
     max: usize,
@@ -374,7 +377,7 @@ where
     fn file(&self, key: &K, stored: Option<Stored<K>>) {
         let Some(bound) = &self.max_bytes else { return };
         // Freed once the lock is released.
-        let mut dropped = Vec::new();
+        let (mut dropped, mut freed) = (Vec::new(), 0);
         let empty = |slot: &Slot<V>| slot.cached.is_none() && slot.flight.is_none();
         let mut held = bound.held.lock();
         match stored {
@@ -395,9 +398,17 @@ where
             self.map.remove_if_mut(&oldest.key, |_, slot| {
                 if slot.cached.as_ref().is_some_and(|e| e.seq == oldest.seq) {
                     dropped.push(slot.cached.take());
+                    freed += oldest.bytes;
                 }
                 empty(slot)
             });
+        }
+        drop(held);
+        // After a quiet time that can be the whole map: not on a request's thread.
+        if freed > FREED_HERE
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn_blocking(move || drop(dropped));
         }
     }
 
@@ -1798,6 +1809,33 @@ mod tests {
         release.notify_one();
         assert_eq!(leader.await.as_deref(), Ok("new"));
         assert_eq!(waiter.await.as_deref(), Ok("new"));
+    }
+
+    #[tokio::test]
+    async fn a_store_that_frees_much_frees_it_on_another_thread() {
+        struct Freed(std::sync::mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Freed {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        for (bytes, elsewhere) in [(FREED_HERE, false), (FREED_HERE + 1, true)] {
+            let map: TtlMap<u32, (usize, Arc<Freed>)> = TtlMap::new(Duration::from_secs(60))
+                .max_bytes(2 * FREED_HERE, |_, (bytes, _)| *bytes);
+            let (freed, on) = std::sync::mpsc::channel();
+            // What the map adds to each entry makes up the difference.
+            let structs = {
+                map.insert(0, (0, Arc::new(Freed(std::sync::mpsc::channel().0))));
+                let structs = map.bytes();
+                map.clear();
+                structs
+            };
+            map.insert(1, (bytes - structs, Arc::new(Freed(freed))));
+            let other = Arc::new(Freed(std::sync::mpsc::channel().0));
+            map.insert(2, (2 * FREED_HERE - structs, other));
+            let on = on.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(on != std::thread::current().id(), elsewhere, "{bytes}");
+        }
     }
 
     #[test]

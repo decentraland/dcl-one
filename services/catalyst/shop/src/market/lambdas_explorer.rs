@@ -775,14 +775,8 @@ async fn explorer_items(
     let valid: Vec<&'static str> = valid_collection_types.to_vec();
     let compute =
         || compute_explorer_items(state, &addr_lc, copies.as_deref(), q, category, &valid);
-    // What is not an address owns nothing: its answer needs no entry.
-    let result = if owner_valid {
-        let cache = &state.explorer_cache;
-        cache.get_or_fetch_shared(cache_key, compute).await
-    } else {
-        compute().await
-    };
-    match result {
+    let backpack = state.explorer_cache.get_or_fetch_shared(cache_key, compute);
+    match backpack.await {
         Ok(items) => {
             let total = crate::market::casts::len_i64(items.len());
             let (start, end) = pagination.slice_range(items.len());

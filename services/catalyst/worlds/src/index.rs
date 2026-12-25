@@ -19,7 +19,9 @@ use crate::shared::cache::TtlMap;
 const MAX_INDEX_LIMIT: i64 = 10_000;
 /// The whole index is one wide scan; pages are served from a short memo with an ETag.
 const INDEX_MEMO_TTL: Duration = Duration::from_secs(30);
-const INDEX_MEMO_PAGES: usize = 256;
+/// The default page is the whole index: 8.4 MB for 1,800 worlds. A mirror asks
+/// for that one.
+const INDEX_MEMO_PAGES: usize = 8;
 
 struct IndexPage {
     generation: u64,

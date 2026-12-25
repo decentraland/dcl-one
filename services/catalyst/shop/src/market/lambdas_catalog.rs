@@ -52,15 +52,17 @@ pub struct Caches {
     /// `/lambdas/collections`, filed under the catalogue read it came from.
     collections: TtlMap<String, Value>,
     /// Catalogue pages, filed under their source and the read it came from.
-    catalog: TtlMap<String, Value>,
+    catalog: TtlMap<String, Arc<Value>>,
     /// The on-chain URN leg from the subgraphs, per query, while the mirror has no pass.
     catalog_urns: TtlMap<String, Arc<Vec<String>>>,
     base_wearables: TtlMap<(), Arc<Vec<BaseWearable>>>,
     /// `(address, publications)` -> the sanitized outfits entity, filed
     /// under the publications its ownership read observed, and when the
     /// networks it needed stop being fresh (a hit past it reads again).
-    outfits:
-        TtlMap<(String, super::owned_items::Publications), (Value, Option<chrono::NaiveDateTime>)>,
+    outfits: TtlMap<
+        (String, super::owned_items::Publications),
+        (Arc<Value>, Option<chrono::NaiveDateTime>),
+    >,
     /// `(address, publications)` -> the outfits read in flight: concurrent
     /// misses of one address under one publication share it.
     pub(super) outfit_flights: Coalesce<(String, super::owned_items::Publications), OutfitsRead>,
@@ -69,21 +71,23 @@ pub struct Caches {
 /// What one outfits read answers the callers that joined it: the outfits
 /// entity and what its ownership read observed, or `None` when it failed
 /// (a joiner then reads again; the failure answers only the read's caller).
-pub(super) type OutfitsRead = Option<(Value, Option<super::owned_items::Observed>)>;
+pub(super) type OutfitsRead = Option<(Arc<Value>, Option<super::owned_items::Observed>)>;
 
 impl Default for Caches {
     fn default() -> Self {
         Self {
             collections: TtlMap::bounded(COLLECTIONS_TTL, 4),
             catalog: TtlMap::bounded(CATALOG_TTL, 4096).max_bytes(CATALOG_BYTES, |key, page| {
-                2 * key.capacity() + json_bytes(page)
+                2 * key.capacity() + size_of::<Value>() + json_bytes(page)
             }),
             catalog_urns: TtlMap::bounded(CATALOG_TTL, 4096),
             base_wearables: TtlMap::bounded(BASE_WEARABLES_TTL, 1),
-            outfits: TtlMap::bounded(OUTFITS_TTL, 50_000)
-                .max_bytes(OUTFITS_BYTES, |(address, _), (outfits, _)| {
-                    2 * address.capacity() + json_bytes(outfits)
-                }),
+            outfits: TtlMap::bounded(OUTFITS_TTL, 50_000).max_bytes(
+                OUTFITS_BYTES,
+                |(address, _), (outfits, _)| {
+                    2 * address.capacity() + size_of::<Value>() + json_bytes(outfits)
+                },
+            ),
             outfit_flights: Coalesce::new(),
         }
     }
@@ -1075,7 +1079,7 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
                     return Err(lambdas_internal_error());
                 };
                 let next = urns.last().filter(|_| more);
-                Ok::<Value, Response>(json!({ "items": items, "next": next }))
+                Ok::<_, Response>(Arc::new(json!({ "items": items, "next": next })))
             };
             match key {
                 Some(key) => {
@@ -1237,11 +1241,11 @@ pub(super) async fn outfits_under(
     looked_up: super::owned_items::Publications,
 ) -> Response {
     let address = address.to_string();
-    let answer = |v: Value| {
+    let answer = |v: Arc<Value>| {
         if v.is_null() {
             not_found("Outfits not found")
         } else {
-            Json(v).into_response()
+            Json(&*v).into_response()
         }
     };
     let now = chrono::Utc::now().naive_utc();
@@ -1304,8 +1308,9 @@ pub(super) async fn fill_outfits(
     state: &MarketplaceState,
     address: &str,
     looked_up: super::owned_items::Publications,
-) -> Result<(Value, Option<super::owned_items::Observed>), Response> {
+) -> Result<(Arc<Value>, Option<super::owned_items::Observed>), Response> {
     let (v, observed) = read_outfits(state, address).await?;
+    let v = Arc::new(v);
     let key = observed.map_or(looked_up, |o| o.publications);
     let fresh_until = observed.and_then(|o| o.fresh_until);
     state
@@ -1907,7 +1912,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_catalogue_and_outfits_memos_count_what_they_keep() {
-        let (caches, page) = (Caches::default(), json!({ "items": "x".repeat(500) }));
+        let page = Arc::new(json!({ "items": "x".repeat(500) }));
+        let caches = Caches::default();
         caches.catalog.insert("key".into(), page.clone());
         let publications = super::super::owned_items::Publications::default();
         caches
