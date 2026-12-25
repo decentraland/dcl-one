@@ -264,6 +264,8 @@ async function draft(
 }
 
 async function sign(provider: Eip1193Provider, signer: string, built: Awaited<ReturnType<typeof draft>>, review: ReviewToken): Promise<TradeCreation> {
+  // The draft's wait: the wallet may have moved while the signature indexes were read.
+  await signerFor(provider, signer);
   const signature = await signTypedData(provider, signer, tradeTypedData(built.trade, built.marketplace), review);
   // The wallet's wait: a confirmation ended while it asked posts nothing.
   assertReviewLive(review);

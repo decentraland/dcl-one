@@ -116,6 +116,17 @@ describe("creator sales (coupons)", () => {
     expect(signer.toLowerCase()).toBe(wallet.address);
   });
 
+  it("asks for no discount once the wallet moves while the signature indexes are read", async () => {
+    for (const named of [true, false]) {
+      const wallet = fakeWallet();
+      const account = named ? wallet.address : undefined;
+      const readIndexes = async () => ((wallet.address = BOOK.reseller), { contractSignatureIndex: 0, signerSignatureIndex: 1 });
+      const sale = createCollectionSale({ review: reviewAttempt(), provider: wallet, account, chainId: CHAIN.POLYGON, collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + DAY }, { now: () => NOW, readIndexes });
+      await expect(sale).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+      expect(wallet.signed).toHaveLength(0);
+    }
+  });
+
   it("refuses terms the contract or the product would refuse before signing", () => {
     const base = { collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + DAY };
     const problem = (terms: object) => {

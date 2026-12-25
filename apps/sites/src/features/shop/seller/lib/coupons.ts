@@ -202,6 +202,8 @@ export async function createCollectionSale(
   };
   const discount = opts.discountPct * 10_000;
   const data = encodeCouponData(discount, collectionsRoot(collections));
+  // The indexes' wait: the wallet may have moved while they were read.
+  await signerFor(opts.provider, creator);
   const signature = await signTypedData(opts.provider, creator, {
     domain: couponDomain(opts.chainId, contracts),
     types: couponTypes(),
