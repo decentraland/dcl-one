@@ -69,10 +69,10 @@ test('a case the self replica cannot run is refused before a browser opens', () 
   }
   assert.equal(refusal('--profiles', 'n9', '--scenarios', 'jump-standing'), undefined)
   // the page reads a Pulse server as host:port and drops any other, so the run would go elsewhere
-  for (const server of ['https://127.0.0.1:7743', '127.0.0.1:7743/', 'user@127.0.0.1:7743', '127.0.0.1']) {
+  for (const server of ['https://127.0.0.1:7743', '127.0.0.1:7743/', 'user@127.0.0.1:7743', '127.0.0.1', '127.0.0.1:77433', '::1:7743']) {
     assert.match(refusal('--pulse', server) ?? '', /--pulse takes host:port/, server)
   }
-  assert.equal(refusal('--pulse', '127.0.0.1:7743'), undefined)
+  for (const server of ['127.0.0.1:7743', '[::1]:7743', 'pulse.example.com:443']) assert.equal(refusal('--pulse', server), undefined, server)
 })
 
 /** The commands a cell sends, from a console that answers as the engine does, on a clock with no waits. */
