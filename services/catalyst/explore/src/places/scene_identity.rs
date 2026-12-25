@@ -139,6 +139,8 @@ pub async fn assign(
 /// That log row is the newest with the rating in force that is no later than
 /// the overlay row (a rating the scene did not take is logged too); its copy
 /// under `identity` keeps the time and the author for the next carry.
+/// A rating older than the operator's rating of the whole world, timed the
+/// same way, does not carry over: a scene without one shows the world's.
 /// `set_by` and `updated_at` go together: the rating's when it is newer than
 /// the row the disable or enable comes from, else that row's. A field already
 /// decided for `identity` stays, however old, and so does its row's pair when
@@ -161,6 +163,12 @@ async fn carry_moderation(
                           ORDER BY parcel, COALESCE(disabled_at, decided_at) DESC, retired_at DESC, disabled DESC) last \
            WHERE (SELECT disabled FROM own) IS NULL \
            ORDER BY disabled DESC, COALESCE(disabled_at, decided_at) DESC LIMIT 1), \
+         world AS ( \
+           SELECT COALESCE(l.created_at, m.updated_at) AS rated_at FROM explore.place_moderation m \
+           LEFT JOIN LATERAL (SELECT created_at FROM explore.place_content_ratings \
+                              WHERE entity_id = m.place_id AND update_rating = m.content_rating AND created_at <= m.updated_at \
+                              ORDER BY created_at DESC LIMIT 1) l ON true \
+           WHERE m.place_id = $2 AND m.content_rating IS NOT NULL), \
          rating AS ( \
            SELECT h.content_rating, COALESCE(l.moderator, h.set_by) AS rated_by, COALESCE(l.created_at, h.decided_at) AS rated_at, \
                   l.entity_type, l.original_rating, l.comment \
@@ -169,6 +177,7 @@ async fn carry_moderation(
                               WHERE entity_id = h.place_id AND update_rating = h.content_rating AND created_at <= h.updated_at \
                               ORDER BY created_at DESC LIMIT 1) l ON true \
            WHERE h.content_rating IS NOT NULL AND (SELECT content_rating FROM own) IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM world WHERE rated_at > COALESCE(l.created_at, h.decided_at)) \
            ORDER BY rated_at DESC, h.retired_at DESC LIMIT 1), \
          logged AS ( \
            INSERT INTO explore.place_content_ratings (id, entity_id, entity_type, original_rating, update_rating, moderator, comment, created_at) \
@@ -748,6 +757,85 @@ mod tests {
             .unwrap();
             if (got.0, got.1.as_deref()) != *expected {
                 wrong.push(format!("{case}: expected {expected:?}, got {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Of a retired scene's rating and one of the whole world the newer holds,
+    /// for a kept scene that gains the parcel and for a new one. A highlight of
+    /// the world does not make its rating newer, and a disable carries anyway.
+    #[tokio::test]
+    async fn a_newer_rating_of_the_whole_world_is_not_hidden() {
+        use super::super::moderation::{Context, Decision, Target, apply_with};
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for (n, (world_last, kept)) in [(true, true), (true, false), (false, true), (false, false)]
+            .into_iter()
+            .enumerate()
+        {
+            let world = format!("rated{n}.dcl.eth");
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)",
+            )
+            .bind(&world)
+            .bind(serde_json::json!({"world": true, "world_name": world}))
+            .execute(&pool)
+            .await
+            .unwrap();
+            let decide = async |target: Target<'_>, decision: Decision| {
+                // Decisions are kept to the millisecond.
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                let ctx = Context::default();
+                let done = apply_with(&pool, target, &decision, "operator", ctx).await;
+                assert!(done.unwrap().unwrap().written, "{decision:?}");
+            };
+            let deploy = async |entity: &str, parcels: &[&str]| {
+                let parcels: Vec<String> = parcels.iter().map(|&p| p.to_owned()).collect();
+                let mut conn = pool.acquire().await.unwrap();
+                let id = assign(&mut conn, &world, entity, &parcels).await;
+                id.unwrap().unwrap().to_string()
+            };
+            let retired = deploy("e1", &["0,0"]).await;
+            let rate = |code: &str| Decision::Rating(code.to_owned());
+            if world_last {
+                decide(Target::Place(&retired), rate("T")).await;
+                decide(Target::World(&world), rate("R")).await;
+            } else {
+                decide(Target::World(&world), rate("R")).await;
+                decide(Target::Place(&retired), rate("T")).await;
+                decide(Target::World(&world), Decision::Highlighted(true)).await;
+            }
+            let disable = Decision::Disabled {
+                disabled: true,
+                reason: Some("moderation".to_owned()),
+            };
+            decide(Target::Place(&retired), disable).await;
+            let mut conn = pool.acquire().await.unwrap();
+            let undeployed = retire_orphans(&mut conn, std::slice::from_ref(&world)).await;
+            assert_eq!(undeployed.unwrap(), 1);
+            drop(conn);
+            let scene = if kept {
+                let scene = deploy("e2", &["0,1"]).await;
+                assert_eq!(deploy("e3", &["0,1", "0,0"]).await, scene);
+                scene
+            } else {
+                deploy("e2", &["0,0"]).await
+            };
+            let got: (Option<bool>, Option<String>) = sqlx::query_as(
+                "SELECT disabled, content_rating FROM explore.place_moderation WHERE place_id = $1",
+            )
+            .bind(&scene)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let expected = (Some(true), (!world_last).then(|| "T".to_owned()));
+            if got != expected {
+                wrong.push(format!(
+                    "world rated last {world_last}, kept scene {kept}: got {got:?}"
+                ));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
