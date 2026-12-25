@@ -1434,18 +1434,46 @@ def run_step(step, source_url, target_url, walk, checkpoint, *, batch_size, log,
                 return rows_total, summarize_tags(tag_totals)
 
 
+# The import records that make a load skip a row the node no longer holds, by the table they
+# record. `--compare` forgets those whose row is gone (`t` is that table), so the load reports it.
+SKIP_RECORDS = {
+    'builder.collections': ('builder_imported', "l.step = 'collection'", 't.id::text = l.id'),
+    'builder.items': ('builder_imported', "l.step = 'item'", 't.id::text = l.id'),
+    'builder.collection_curations': ('builder_imported', "l.step = 'collection_curation'", 't.id::text = l.id'),
+    'builder.item_curations': ('builder_imported', "l.step = 'item_curation'", 't.id::text = l.id'),
+    'builder.virtual_third_parties': ('builder_imported', "l.step = 'virtual_third_party'", 't.id = l.id'),
+    'credits.studio_operators': ('credit_studio_operator_loaded', 'true',
+                                 '(t.studio_id, t.address) = (l.studio_id, l.address)'),
+    'explore.event_profile_subscriptions': ('event_subscription_loaded', 'true',
+                                            "sha256(convert_to(t.endpoint, 'UTF8')) = l.endpoint_hash"),
+    'social.blocks': ('social_block_loaded', 'true',
+                      '(t.blocker_address, t.blocked_address) = (l.blocker_address, l.blocked_address)'),
+    'social.community_members': ('social_community_member_loaded', 'true',
+                                 '(t.community_id, t.member_address) = (l.community_id, l.member_address)'),
+    'social.community_posts': ('social_community_post_loaded', 'true', 't.id = l.id'),
+    'social.user_mutes': ('social_user_mute_loaded', 'true',
+                          '(t.muter_address, t.muted_address) = (l.muter_address, l.muted_address)'),
+    'social.user_settings': ('social_user_settings_loaded', 'true', 't.address = l.address'),
+    'worlds.world_permissions': ('world_permission_loaded', 'true',
+                                 '(t.world_name, t.permission, t.address) = (l.world_name, l.permission, l.address)'),
+}
+
 # Rows of every table the loads wrote, keyed by primary key (or the whole row without one). A row
-# with no key names a table, so one left empty is still compared.
+# with no key names a table, so one left empty is still compared. `json` columns are read as text,
+# which keeps their key order.
 COMPARE_COLLECT = """DO $compare$
-DECLARE t record; pk text;
+DECLARE t record; pk text; cols text;
 BEGIN
   FOR t IN {tables} LOOP
     SELECT string_agg(format('r.%I', a.attname), ', ' ORDER BY array_position(i.indkey::int2[], a.attnum)) INTO pk
     FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
     WHERE i.indrelid = t.tbl::regclass AND i.indisprimary;
+    SELECT string_agg(format(CASE WHEN atttypid = 'json'::regtype THEN '%1$I::text AS %1$I' ELSE '%1$I' END, attname),
+                      ', ' ORDER BY attnum) INTO cols
+    FROM pg_attribute WHERE attrelid = t.tbl::regclass AND attnum > 0 AND NOT attisdropped;
     EXECUTE format('INSERT INTO pg_temp.compare_{side} SELECT %L, NULL, NULL UNION ALL'
-                   ' SELECT %L, (%s)::text, to_jsonb(r) FROM %s r', t.tbl, t.tbl,
-                   coalesce('jsonb_build_array(' || pk || ')', 'to_jsonb(r)'), t.tbl);
+                   ' SELECT %L, (%s)::text, to_jsonb(r) FROM (SELECT %s FROM %s) r', t.tbl, t.tbl,
+                   coalesce('jsonb_build_array(' || pk || ')', 'to_jsonb(r)'), cols, t.tbl);
   END LOOP;
 END $compare$;"""
 
@@ -1464,8 +1492,16 @@ LEFT JOIN LATERAL (
 ORDER BY 2;"""
 
 
-def compare_script(rows):
-    """Compares the target before the loads (savepoint `loads`) with what they leave; `rows` is a scratch file."""
+def forget_missing_rows(targets):
+    """Statements that drop the import record of each row `targets` no longer hold."""
+    return [f'DELETE FROM dcl_migration.{record} l WHERE {of}'
+            f' AND NOT EXISTS (SELECT 1 FROM {target} t WHERE {same});'
+            for target, (record, of, same) in SKIP_RECORDS.items() if target in targets]
+
+
+def compare_script(rows, targets):
+    """Compares the target before the loads (savepoint `loads`) with what they leave; `rows` is a
+    scratch file. Counts the rows of each of `targets` that no load wrote."""
     touched = ("SELECT format('%I.%I', schemaname, relname) AS tbl FROM pg_stat_xact_user_tables"
                " WHERE n_tup_ins + n_tup_upd + n_tup_del > 0 AND schemaname <> 'dcl_migration'"
                " AND schemaname !~ '^pg_temp'")
@@ -1478,14 +1514,20 @@ def compare_script(rows):
             f'\\copy compare_after FROM {psql_path(rows)}',
             COMPARE_COLLECT.format(tables='SELECT DISTINCT tbl FROM pg_temp.compare_after', side='before'),
             'ANALYZE compare_after;', 'ANALYZE compare_before;',
-            COMPARE_REPORT]
+            COMPARE_REPORT,
+            *(f"SELECT '@@unwritten', {literal(t)}, (SELECT count(*) FROM {t})"
+              f' WHERE NOT EXISTS (SELECT 1 FROM compare_after WHERE tbl = {literal(t)});' for t in targets)]
 
 
-def report_comparison(out, log):
-    """Logs each written table; fails if one differs."""
-    differing = 0
+def report_comparison(out, log, read):
+    """Logs each table; `read` lists (step, its targets, the rows it read). Fails if a table differs,
+    if a step read rows and its targets hold none, or if no step read any."""
+    differing, held = 0, {}
     log('compared with the target:')
     for line in out.splitlines():
+        if line.startswith('@@unwritten\t'):
+            _, table, held[table] = line.split('\t')
+            log(f'  {table}: no load wrote to it, not compared (holds {held[table]} rows)')
         if not line.startswith('@@compare\t'):
             continue
         _, table, missing, changed, removed, names = line.split('\t')
@@ -1495,8 +1537,13 @@ def report_comparison(out, log):
         differing += 1
         log(f'  {table}: {missing} missing, {changed} changed{f" ({names})" if names else ""},'
             f' {removed} the load would remove')
-    if differing:
-        raise MigrationError(f'{differing} table(s) do not hold what the sources load')
+    problems = [f'{differing} table(s) do not hold what the sources load'] if differing else []
+    problems += [f'{step} read {rows} rows, but the target holds none and the load wrote none'
+                 for step, targets, rows in read if rows and targets and all(held.get(t) == '0' for t in targets)]
+    if not any(rows for _, _, rows in read):
+        problems.append('no step read a row, so nothing was compared')
+    if problems:
+        raise MigrationError('; '.join(problems))
 
 
 def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts(), compare=False):
@@ -1507,7 +1554,8 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts(), compare=
     with tempfile.TemporaryDirectory(prefix='dcl-migration-dry-', dir=work_dir) as tmp:
         lines = ['\\set ON_ERROR_STOP 1', 'BEGIN;', CHECKPOINT_DDL.strip()]
         if compare:
-            lines.append('SAVEPOINT loads;')
+            targets = sorted({t for step, _, _ in plans for t in step.targets})
+            lines += ['SAVEPOINT loads;', *forget_missing_rows(targets)]
         for index, (step, source_url, walk) in enumerate(plans):
             step = without_missing_source(step, source_url)
             data = Path(tmp) / f'{index}.tsv'
@@ -1530,12 +1578,12 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts(), compare=
                 'DROP TABLE stage;',
             ]
         if compare:
-            lines += compare_script(Path(tmp) / 'compare.tsv')
+            lines += compare_script(Path(tmp) / 'compare.tsv', targets)
         lines.append('ROLLBACK;')
         script = Path(tmp) / 'dry-run.sql'
         script.write_text('\n'.join(lines) + '\n')
         out = psql(target_url, None, stdin=subprocess.DEVNULL, extra=['-f', str(script)], options=timeouts.target)
-    segments, current = {}, None
+    segments, current, read = {}, None, []
     for line in out.splitlines():
         if line.startswith('@@step '):
             current = line.split(' ', 1)[1]
@@ -1545,9 +1593,10 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts(), compare=
     for step, _, walk in plans:
         key = f'{step.source}/{step.name}'
         rows, _, tags = parse_batch_output('\n'.join(segments.get(key, [])))
+        read.append((key, step.targets, rows))
         log(f'  {key}: {walk.reason}: {rows} rows ({summarize_tags(tags)}, rolled back)')
     if compare:
-        report_comparison(out, log)
+        report_comparison(out, log, read)
 
 
 # Financial state is imported only by explicitly naming its source. The
@@ -1699,6 +1748,8 @@ def cmd_fingerprint(args, sources):
     missing = [s.database_env for s in selected if not os.environ.get(s.database_env)]
     if missing:
         raise MigrationError(f'unset: {", ".join(missing)}')
+    if args.sources == ['all']:
+        print(f'not included, name them: {", ".join(sorted(EXCLUDED_FROM_ALL))}', file=sys.stderr)
     for source in selected:
         url = database_url(source.database_env)
         for step in source.steps:

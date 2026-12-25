@@ -428,33 +428,50 @@ Database errors are printed terse, without the failing row; `--verbose-errors`
 `fingerprint SOURCE...` reads only the source. It prints each step's row count
 and the SHA-256 of its extract in cursor order. Run it twice while a source is
 frozen: a line that differs means that something still writes there. An extract
-that depends on the clock can also differ, so read that step's SQL before
-looking for a writer.
+that reads the clock is no evidence: `social-service-ea/community_ranking_metrics`
+differs on every run, and four `credits-server` steps differ when something
+expires in between. `all` leaves out the same sources as `run all` and names
+them.
 
 `run SOURCE... --dry-run --compare` checks the target against the source by
 loading everything again. It ignores the checkpoints, runs the real loads in one
 transaction, compares each table they wrote by primary key and rolls back. Pass
-the same options as the import. Per table it prints:
+the same options as the import. Before loading it forgets, in that transaction,
+the import records whose row is gone, so a lost row is loaded again
+instead of being kept as deleted by the node. Per table it prints:
 
 - **missing**: rows the load would add, so the import lacks them;
 - **changed**: rows it would alter, with the names of the columns, never values;
-- **the load would remove**: rows it would delete.
+- **the load would remove**: rows it would delete;
+- **no load wrote to it, not compared**: a step names the table but wrote nothing.
+  Some loads write only what differs, so this can be correct. Check the row
+  count it prints and the load's notices.
+
+It exits 1 when a table differs, when a step read rows but its tables are empty
+and got none, or when no step read a row.
 
 It cannot see:
 
 - a source row that the extract or the load leaves out. The load's notices count some of them;
 - a target row whose source row is gone, unless the step reconciles deletions. A
   target loaded once from a frozen source has none;
-- a column the load keeps on purpose when the target's value is newer or greater;
+- a value the load keeps on purpose, because the target's is newer, greater or
+  no longer the one the import wrote;
 - how many times a row repeats in a table without a primary key;
 - blobs (`blobs --verify`) and Camera Reel, which it refuses.
 
 A table can differ without being wrong when a load or a trigger stamps the
 current time or queues work (`shop.trade_listing_dirty` does, after some
-`marketplace-server` loads). Compare once in a rehearsal, right after its
-import, and explain each such table there. The whole written tables are
-copied to `--work-dir` and to temporary tables on the target. Row locks last
-until the rollback. Run it on a clone or while the target's writes are closed.
+`marketplace-server` loads), or when a second load completes a document that the
+first stored as it came (`social.user_badge_progress.progress` gains an absent
+`steps`). Compare once in a rehearsal, right after its import, and explain each
+such table there. The whole written tables are copied to `--work-dir` and to
+temporary tables on the target.
+
+Run it on a clone or while every write to the target is closed. The rows are
+unlocked between the two reads, so a write in between shows as a difference. Each
+read covers all the written tables in one statement: raise `--statement-timeout`
+if the default 30 minutes is short.
 
 ## How a step runs
 
