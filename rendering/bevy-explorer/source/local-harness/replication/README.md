@@ -241,7 +241,7 @@ value was tighter than a lossy link's spread and looser than a clean one's.
 | On the start, the first 25 s of a window of 50 s or more: | | |
 | Jumps per min | pooled | max(16, 55 %) |
 | Δv P99 steady | pooled | max(1.5 m/s, 45 %); only reported on `home-wifi-both` |
-| Position P95 | pooled | max(5 cm, 35 %); only reported on `bloat-up`, `handover-obs`, `mobile-4g-both` and `u150-up` |
+| Position P95 | pooled | max(2.3 cm, 3 s √(1/m + 1/n)) over the runs on a new session, on every case |
 | Lag | median of runs | 17 ms, as above; only reported on `bloat-up` |
 | Back steps per min | pooled | max(7, 50 %) |
 | Largest stop overshoot | median of runs | max(4 cm, 50 %); only reported on `bloat-up` and `mobile-4g-both` |

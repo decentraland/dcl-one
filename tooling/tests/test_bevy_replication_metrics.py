@@ -1370,7 +1370,6 @@ class AgreeTest(unittest.TestCase):
         ('rel_over_cm_med', 'pause-1.0', 2.6, 4.0),
         ('start_jumps04_pm', None, 20.0, 16.0), ('start_jumps04_pm', None, 60.0, 33.0),
         ('start_dv_p99_steady', None, 0.5, 1.5), ('start_dv_p99_steady', None, 10.0, 4.5),
-        ('start_pos_p95_cm', None, 10.0, 5.0), ('start_pos_p95_cm', None, 40.0, 14.0),
         ('start_back_pm', None, 2.0, 7.0), ('start_back_pm', None, 20.0, 10.0),
         ('start_stop_over_max_cm_med', None, 2.0, 4.0), ('start_stop_over_max_cm_med', None, 20.0, 10.0),
         ('start_hole300_pm', None, 0.0, 3.5), ('start_hole300_pm', None, 10.0, 8.0),
@@ -1480,7 +1479,7 @@ class AgreeTest(unittest.TestCase):
     def test_position_is_held_to_the_spread_of_the_references_own_runs(self):
         # one rule on every case, as wide as its runs spread: z s sqrt(1/m + 1/n), at least the floor
         for case in ('clean', 'n3', 'mobile-4g-both', 'pause-2.0'):
-            for metric, floor, z in (('pos_p50_cm', 0.3, 2.5), ('pos_p95_cm', 1.4, 3.0)):
+            for metric, floor, z in (('pos_p50_cm', 0.3, 2.5), ('pos_p95_cm', 1.4, 3.0), ('start_pos_p95_cm', 2.3, 3.0)):
                 for s, m, n in ((2.0, 5, 5), (2.0, 20, 26), (40.0, 5, 8), (0.01, 5, 5)):
                     with self.subTest(case=case, metric=metric, s=s, m=m, n=n):
                         tol = max(floor, z * s * math.sqrt(1 / m + 1 / n))

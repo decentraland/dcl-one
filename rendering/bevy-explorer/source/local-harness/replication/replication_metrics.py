@@ -1322,11 +1322,12 @@ AGREE = (
     Rule('undrawn_share', 'tol', 0.002),  # no headed run leaves the player undrawn
     # the start, on a new Pulse session of the sender. Each tolerance covers the 95th percentile of the difference
     # between two pools of five drawn from four to seven headed runs of a case; where one run decides the value,
-    # it is only reported
+    # it is only reported. Position P95 follows the spread of the case's own runs, as after the start: bootstrapped as
+    # there on the 22 cases with starts of the three live references, that percentile lies within 2.8 s sqrt(1/m + 1/n)
+    # on every one; the floor is the one of clean (16 runs on a new session)
     Rule('start_jumps04_pm', 'tol', 16.0, 0.55),
     Rule('start_dv_p99_steady', 'tol', 1.5, 0.45, cases={'home-wifi-both': {'kind': 'diag'}}),
-    Rule('start_pos_p95_cm', 'tol', 5.0, 0.35,
-         cases={c: {'kind': 'diag'} for c in ('bloat-up', 'handover-obs', 'mobile-4g-both', 'u150-up')}),
+    Rule('start_pos_p95_cm', 'spread', 2.3, 3.0),
     Rule('start_lag_ms_med', 'lag', 17.0, cases={'bloat-up': {'kind': 'diag'}}),
     Rule('start_back_pm', 'tol', 7.0, 0.50),
     Rule('start_stop_over_max_cm_med', 'tol', 4.0, 0.50,
