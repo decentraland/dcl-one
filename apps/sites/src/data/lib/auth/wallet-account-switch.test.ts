@@ -32,6 +32,7 @@ let session: typeof import("./session");
 let signIn: typeof import("./signin-kind");
 let wallet: ReturnType<typeof provider>;
 let watch: typeof import("./wallet-account-switch").watchBrowserWalletAccount;
+let note: typeof import("./wallet-account-switch").noteWalletAccounts;
 let onChange: ReturnType<typeof vi.fn<Parameters<typeof watch>[1]>>;
 let stop: (() => void) | undefined;
 
@@ -43,7 +44,7 @@ beforeEach(async () => {
   vi.stubGlobal("ethereum", wallet);
   session = await import("./session");
   signIn = await import("./signin-kind");
-  watch = (await import("./wallet-account-switch")).watchBrowserWalletAccount;
+  ({ watchBrowserWalletAccount: watch, noteWalletAccounts: note } = await import("./wallet-account-switch"));
   onChange = vi.fn();
 });
 
@@ -152,10 +153,58 @@ describe("when the Sites session belongs to a browser wallet", () => {
     });
   });
 
+  describe("and it answers a page with another account, with no event before", () => {
+    it("should request sign-in once, however many times it answers so", () => {
+      note(wallet, [B]);
+      note(wallet, [B]);
+      expect(session.getIdentity()).toBeNull();
+      expect(onChange).toHaveBeenCalledExactlyOnceWith("sign-in");
+    });
+
+    it("should activate that account when it has a cached session", () => {
+      localStorage.setItem(`single-sign-on-${B}`, JSON.stringify(toShared(identity(B, 3 * 86_400_000), PUBLIC_KEY)));
+      note(wallet, [B]);
+      expect(session.getIdentity()?.signer).toBe(B);
+      expect(onChange).toHaveBeenCalledExactlyOnceWith("activated");
+    });
+  });
+
+  it.each([
+    ["the signed-in account", [A]],
+    ["no account, being locked", []],
+    ["nothing it can read", null],
+  ])("should leave the session alone when it answers a page with %s", (_what, answer) => {
+    note(wallet, answer);
+    expect(session.getIdentity()?.signer).toBe(A);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("should leave the page alone when it answers with the signed-in account after its session expired", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 30 * 86_400_000 });
+    try {
+      note(wallet, [A]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("should leave the session alone when it is another wallet that answers", () => {
+    note(provider(), [B]);
+    expect(session.getIdentity()?.signer).toBe(A);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   describe("and Sites stops watching the wallet", () => {
     beforeEach(() => {
       stop?.();
       stop = undefined;
+    });
+
+    it("should ignore what it answers a page", () => {
+      note(wallet, [B]);
+      expect(session.getIdentity()?.signer).toBe(A);
+      expect(onChange).not.toHaveBeenCalled();
     });
 
     it("should ignore events from the previous subscription", () => {
@@ -163,6 +212,32 @@ describe("when the Sites session belongs to a browser wallet", () => {
       expect(session.getIdentity()?.signer).toBe(A);
       expect(onChange).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("when the wallet has no events to listen to", () => {
+  const silent = {
+    "has none": () => ({ request: vi.fn<Eip1193Provider["request"]>().mockResolvedValue([A]) }),
+    "throws when they are read": () =>
+      Object.defineProperty({ request: vi.fn<Eip1193Provider["request"]>().mockResolvedValue([A]) }, "on", {
+        get() {
+          throw new Error("not available");
+        },
+      }) as Eip1193Provider,
+  };
+
+  it.each(Object.entries(silent))("should follow it from what it answers a page when it %s", async (_what, make) => {
+    const mute = make();
+    vi.stubGlobal("ethereum", mute);
+    signIn.recordSignIn(A, "web3", "injected");
+    session.setIdentity(identity(A));
+    stop = watch(window, onChange);
+    await vi.waitFor(() => expect(mute.request).toHaveBeenCalledWith({ method: "eth_accounts" }));
+    expect(onChange).not.toHaveBeenCalled();
+    note(mute, [B]);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("sign-in");
+    stop();
+    stop = undefined;
   });
 });
 
@@ -175,6 +250,7 @@ describe("when a WalletConnect session is active", () => {
 
   it("should ignore the injected wallet", () => {
     wallet.emit([B]);
+    note(wallet, [B]);
     expect(session.getIdentity()?.signer).toBe(A);
     expect(onChange).not.toHaveBeenCalled();
   });
@@ -228,6 +304,7 @@ describe("when the sign-in predates browser wallet tracking", () => {
 
     it("should leave the active session alone", () => {
       wallet.emit([B]);
+      note(wallet, [B]);
       expect(session.getIdentity()?.signer).toBe(A);
       expect(onChange).not.toHaveBeenCalled();
     });
