@@ -213,6 +213,19 @@ class ReplicationMetricsTest(unittest.TestCase):
                 self.assertEqual(m['stops'], 2)
                 self.assertAlmostEqual(m['stop_over_max_cm'], want, delta=0.3)
 
+    def test_a_stop_read_past_the_windows_end_at_the_lag_is_cut(self):
+        # A stops at 9 s and the recording stands 2.2 s on; drawn 0.7 s late, B's 0.3-0.8 s after the stop would be read
+        # past the window's end, so the stop is cut rather than read over what is left
+        def x(t):
+            return 4.0 * min(max(t - 2.0, 0.0), 7.0)
+
+        write_recording(self.dir / 'custom__run.jsonl', [
+            (k, k / FPS, (x(k / FPS), 0.0), {'pos': (x(k / FPS - 0.7), 0.0), 'extrap': False, 'corr': 0.0})
+            for k in range(int(11.2 * FPS))], delay=0.7)
+        (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+        self.assertAlmostEqual(m['lag_ms'], 700, delta=2)
+        self.assertEqual((m['stops'], m['stops_cut']), (0, 1))
+
     def test_the_lag_is_fitted_finer_than_a_frame(self):
         # B draws A a fixed delay late: on the 1/60 s grid alone each of these measured 200 or 217 ms
         for delay in (0.2, 0.203, 0.205, 0.2083, 0.211, 0.214):
@@ -400,7 +413,7 @@ class ReplicationMetricsTest(unittest.TestCase):
             keys = ('runs', 'secs', 'window_s', 'whole_s', 'undrawn_s', 'jumps', 'steady_s', 'hitch_s', 'back_n', 'run_s',
                     'back_straight_n', 'straight_s', 'back_stop_n', 'back_turn_n', 'a_run_s', 'ex_n', 'mov_n', 'corr_n',
                     'b_s', 'far_n', 'far_on', 'tier_flips', 'tier_s', 'frames', 'frame_s', 'hitch_frames',
-                    'slow20_frames')
+                    'slow20_frames', 'stops_cut')
             return {**zeros, **dict.fromkeys(keys, 0), 'runs': 1, 'secs': 30.0, 'steady_s': 30.0, 'jumps': jumps,
                     'whole_s': 30.0, 'fresh': True, 'start': start}
 
@@ -630,6 +643,8 @@ class LivePairTest(unittest.TestCase):
         write_pair(self.dir / 'pair', self.frames)
         with self.assertRaisesRegex(SystemExit, 'one client of a live pair'):
             rm.load(self.dir / 'pair/b.jsonl')
+        with self.assertRaisesRegex(SystemExit, 'one client of a live pair'):  # as the self-replica table passes it
+            rm.from_recording(list(rm.read_jsonl(self.dir / 'pair/b.jsonl')))
         write_pair(self.dir / 'other', self.frames, source='0x00000000000000000000000000000000000000ff')
         with self.assertRaisesRegex(SystemExit, 'records the peer'):
             rm.load(self.dir / 'other')
@@ -771,6 +786,58 @@ class HoldTest(unittest.TestCase):
                                   for k, t, a, b in held(secs=secs, corr=True, end=15)])
                 self.assertEqual((m['holds'], m['corr025_per_hold']), (1, 1.0))
                 self.assertAlmostEqual(m['freeze_s'], whole['freeze_s'], delta=0.02)
+
+    def test_a_fresh_frame_while_the_observer_runs_on_splits_no_hold_and_no_hole(self):
+        # B runs on 0.2 s past the last state, so it still moves when the fresh frame comes; the hole metrics see one
+        # hole too
+        for secs in (1.0, 2.0):
+            whole = self.measure(held(secs=secs, corr=True, end=15))
+            for at in (0.1, 0.2, 0.3, 0.4):
+                with self.subTest(secs=secs, at=at):
+                    m = self.measure([(k, t, a, {**b, 'extrap': b['extrap'] and k != int((3.2 + at) * FPS)})
+                                      for k, t, a, b in held(secs=secs, corr=True, end=15)])
+                    self.assertEqual(m['holds'], 1)
+                    for f in ('freeze_s', 'hole300_pm', 'hole_max_ms', 'corr025_per_hold'):
+                        self.assertAlmostEqual(m[f], whole[f], delta=0.02 if f == 'freeze_s' else 20, msg=f)
+
+    def test_a_fresh_frame_in_a_stall_seen_below_40_fps_splits_no_hole(self):
+        # at 32 fps one fresh frame lasts 31 ms, past the 25 ms that join holes at 60 fps
+        def slow(frames):
+            return [f for f in frames if f[0] % 2 == 0]
+
+        whole = self.measure(slow(held(secs=1.0, corr=True, end=15)))
+        m = self.measure(slow([(k, t, a, {**b, 'extrap': b['extrap'] and k != int((3.2 + 0.4) * FPS)})
+                               for k, t, a, b in held(secs=1.0, corr=True, end=15)]))
+        self.assertEqual((m['holds'], m['hole300_pm'], m['hole_max_ms']),
+                         (whole['holds'], whole['hole300_pm'], whole['hole_max_ms']))
+
+    def test_states_drawn_one_fresh_frame_each_make_no_hold(self):
+        # 10 states a second, B's playback just behind the newest: of every 0.1 s, one frame draws a fresh state and the
+        # rest run past it, while B draws A's jog exactly 70 ms late. Chained into one hole, that read as a hold
+        def x(t):
+            return 4.0 * min(max(t - 2.0, 0.0), 8.0)
+
+        frames = [(k, k / FPS, (x(k / FPS), 0.0), {'pos': (x(k / FPS - 0.07), 0.0), 'extrap': k % 6 != 0, 'corr': 0.0})
+                  for k in range(14 * FPS)]
+        write_recording(self.dir / 'custom__run.jsonl', frames, delay=0.07)
+        (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+        self.assertEqual((m['holds'], m['lag_ms'], m['pos_p95_cm'], m['hole300_pm'], m['dv_p99_steady']),
+                         (0, 70, 0.0, 0.0, 0.0))
+
+    def test_a_row_of_stalls_split_by_fresh_frames_is_no_one_hole(self):
+        # eight 0.4 s holes with one fresh frame between each two, while A jogs on: a joined hole joins no third, so they
+        # count as four holes of 0.3 s or more, where one 3.2 s stall counts one
+        def x(t):
+            return 4.0 * min(max(t - 2.0, 0.0), 8.0)
+
+        def holes(fresh):
+            return self.measure([(k, k / FPS, (x(k / FPS), 0.0),
+                                  {'pos': (x(k / FPS - 0.2), 0.0), 'extrap': 3.2 <= k / FPS < 6.4 and k not in fresh,
+                                   'corr': 0.0}) for k in range(14 * FPS)])['hole300_pm']
+
+        whole = holes(set())
+        self.assertGreater(whole, 0)
+        self.assertAlmostEqual(holes({int((3.2 + 0.4 * i) * FPS) for i in range(1, 8)}), 4 * whole, delta=0.01)
 
     def test_a_short_hole_is_no_hold(self):
         m = self.measure(held(secs=0.7))
@@ -924,9 +991,11 @@ class ReferenceTest(unittest.TestCase):
         (self.dir / 'old.json').write_text(json.dumps(old), encoding='utf-8')
         # whole but for its format, whose holds, tier changes and live clock were read before their fixes
         (self.dir / 'old2.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/2'}), encoding='utf-8')
+        # whole but for its format, whose holes split by a fresh frame counted twice
+        (self.dir / 'old3.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/3'}), encoding='utf-8')
         for path, ref in (('trace', self.ref), ('nowhere', self.ref), ('cut.jsonl.gz', self.ref),
                           ('corrupt.jsonl.gz', self.ref), (good, 'nowhere.json'), (good, 'text.json'),
-                          (good, 'bare.json'), (good, 'old.json'), (good, 'old2.json')):
+                          (good, 'bare.json'), (good, 'old.json'), (good, 'old2.json'), (good, 'old3.json')):
             with self.subTest(path=path, ref=ref):
                 self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.dir / ref)], rm.cli)[0], 2)
 
@@ -1000,6 +1069,69 @@ class ReferenceTest(unittest.TestCase):
         for seed in range(rm.MIN_RUNS):
             write_recording(directory / f'{case}__60fps_s{seed}.jsonl', held(**{'corr': True, 'end': 15, **kw}))
         return directory
+
+    def test_a_stop_too_near_the_recordings_end_is_undecided(self):
+        # A stops at 6 s; 2.0 s of standing after it leave its overshoot unread, which says so instead of failing
+        headed = self.pauses('headed-long')
+        run_cli([str(headed), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        code, rows = self.check(self.pauses('short-stand', end=8.0), options=('--subset',))
+        self.assertEqual(code, 3, rows)
+        for metric in ('stop_over_max_cm_med', 'stop_over_share20'):
+            self.assertIsNone(rows['pause-2.0', metric]['ok'])
+            self.assertRegex(rows['pause-2.0', metric]['why'], "^5 of the layer's and 0 of the reference's stops too near the recording's end")
+        m = rm.measure(rm.from_recording(self.dir / 'short-stand/pause-2.0__60fps_s0.jsonl'))[0][1]
+        self.assertEqual((m['stops'], m['stops_cut']), (0, 1))
+        # with 1.5 s of standing or less, under the 0.4 s a stop's stand is read over, it counts as cut all the same
+        for end in (7.5, 7.4):
+            with self.subTest(end=end):
+                code, rows = self.check(self.pauses(f'shorter-stand-{end}', end=end), options=('--subset',))
+                self.assertEqual(code, 3, rows)
+                self.assertIsNone(rows['pause-2.0', 'stop_over_max_cm_med']['ok'])
+                m = rm.measure(rm.from_recording(self.dir / f'shorter-stand-{end}/pause-2.0__60fps_s0.jsonl'))[0][1]
+                self.assertEqual((m['stops'], m['stops_cut']), (0, 1))
+
+    def stops(self, name, ends, over=0.0, legs=((2.0, 3.0), (7.0, 2.0))):
+        """A run per end (s): A jogs 4 m/s over `legs` ((start, secs)) and stops for good at 9 s, B drawing it 0.2 s
+        late and `over` m past its last stop for 0.3 s."""
+        def x(t):
+            return sum(4.0 * min(max(t - start, 0.0), secs) for start, secs in legs)
+
+        directory = self.dir / name
+        directory.mkdir()
+        for seed, end in enumerate(ends):
+            write_recording(directory / f'clean__60fps_s{seed}.jsonl', [
+                (k, k / FPS, (x(k / FPS), 0.0),
+                 {'pos': (x(k / FPS - 0.2) + (over * math.sin(math.pi * (k / FPS - 9.2) / 0.3)
+                                              if 9.2 <= k / FPS < 9.5 else 0.0), 0.0), 'extrap': False, 'corr': 0.0})
+                for k in range(int(end * FPS))])
+        return directory
+
+    def test_a_stop_cut_off_on_either_side_leaves_an_agreement_undecided(self):
+        # A stops twice; the layer overshoots the last stop by 40 cm, which it reads with 2.3 s of standing after it, as
+        # the reference does, but not with 2.1 or 2.0 s, while the first stop still gives a value
+        run_cli([str(self.stops('ref', [11.3] * 5)), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        for stand, want in ((2.3, 1), (2.1, 3), (2.0, 3)):
+            with self.subTest(stand=stand):
+                code, rows = self.check(self.stops(f'over-{stand}', [9.0 + stand] * 5, over=0.4))
+                self.assertEqual(code, want, rows)
+                for metric in ('stop_over_max_cm_med', 'stop_over_share20'):
+                    r = rows['clean', metric]
+                    if want == 1:
+                        self.assertIs(r['ok'], False, metric)
+                    else:
+                        self.assertIsNone(r['ok'], metric)
+                        self.assertRegex(r['why'], "^5 of the layer's and 0 of the reference's stops too near", metric)
+        # one stop, cut off on both sides: neither has a value, and the case is not judged on it
+        run_cli([str(self.stops('ref-one', [11.0] * 5, legs=((2.0, 7.0),))), '--write-reference', str(self.ref),
+                 '--sha', 'client=abc'])
+        code, rows = self.check(self.stops('over-one', [11.0] * 5, over=0.4, legs=((2.0, 7.0),)))
+        self.assertEqual(code, 3, rows)
+        self.assertRegex(rows['clean', 'stop_over_max_cm_med']['why'], "^5 of the layer's and 5 of the reference's")
+        # a failure the values present decide stays one: four runs overshoot by 1 m, the fifth's last stop is cut
+        run_cli([str(self.stops('ref-again', [11.3] * 5)), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        code, rows = self.check(self.stops('over-four', [11.3] * 4 + [11.0], over=1.0))
+        self.assertEqual(code, 1, rows)
+        self.assertIs(rows['clean', 'stop_over_max_cm_med']['ok'], False)
 
     def test_a_pause_is_judged_by_how_the_observer_freezes_and_catches_up(self):
         def verdicts(name, **kw):

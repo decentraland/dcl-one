@@ -171,7 +171,9 @@ a case is measured in two parts, a run too short for that is left out and named,
 
 The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall clocks disagree, is no
 measurement: the lag and every
-metric read at it are then left empty. A hole of 0.75 s or more is a hold, a link that delivers
+metric read at it are then left empty. One fresh frame inside a stall leaves it one hole when either side of
+it lasts 0.3 s or more; a joined hole joins no third, so that states arriving at their rate, each drawn on one
+frame, make no one long hole. A hole of 0.75 s or more is a hold, a link that delivers
 nothing while the player runs on: the lag is fitted outside it and the catch-up after it, and the row
 adds how long the ghost froze (`freeze_s`), how fast it was drawn after the release (`rel_peak`,
 `rel_dv_max`), how long it ran faster than the player (`rel_fast_s`), how late it arrived
@@ -179,6 +181,11 @@ adds how long the ghost froze (`freeze_s`), how fast it was drawn after the rele
 run count each, one ending where the next starts; a hold with time undrawn in it gives none of those
 numbers. A hold sets its corrections and tier changes off once, so they are also counted per hold
 (`corr025_per_hold`, `tier_per_hold`), which no length of the recording changes.
+
+A stop's overshoot is read over 0.8 s after it, inside a window that ends 1 s before the recording:
+a recording needs about 2.2 s of standing after its last stop (more at a lag past 0.2 s), or that stop
+counts in `stops_cut`. Where either side has such a stop, a stop overshoot that the values present pass or
+that neither side has is undecided; one that they fail still disagrees.
 
 Time in which the observer rendered frames without drawing the player, to the end of its recording and from
 5 s after both record, is left out of every metric and reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
@@ -403,7 +410,7 @@ To compare two builds live, run both arms alike, so that only the change differs
   native clients over ENet as well, as the desktop client ships too.
 - **At least five boots per arm, alternating.** Start a fresh pair of clients for each run,
   alternating the arms (main, PR, main, PR, …), and compare the arms' pooled cells
-  (`replication_metrics.py --cell`) by the thresholds under "Checks".
+  (`replication_metrics.py --cell`) by the `AGREE` thresholds in "The self replica" above.
 
 Not adopted, because the reference is a headed observer and samples use the frame's own clock:
 render-free clients as the reference, and the time the console returns a sample as its frame clock.
@@ -428,5 +435,5 @@ of Δv and a disturbed start in the `start_` metrics alone, and checks each thre
 A live comparison of two builds decides only with at least five alternating boots per arm, ten for the jumps
 and Δv P99 on `n3`, `dl-burst` and `mobile-4g-both`. The
 arms differ when their pooled cells differ by more than the reference's run-to-run spread, as the
-`AGREE` table under "Checks" sets it for Δv P99 steady, position P95 and the lag. A smaller
+`AGREE` table in "The self replica" sets it for Δv P99 steady, position P95 and the lag. A smaller
 difference is noise; Δv P50 and P95, which single episodes move less, stand beside it.
