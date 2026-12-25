@@ -58,9 +58,14 @@ fn dir_of(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
         .map(|dir| Path::new(WORKSPACE).join(dir))
 }
 
-/// Two frame times this close are one instant: the observer's frame times are summed frame by
-/// frame and the source's multiplied out.
-const SAME_INSTANT: f64 = 1e-9;
+/// The places of a second a frame's time is written to: a microsecond.
+const TIME_PLACES: i32 = 6;
+
+/// A frame time as it is written, in whole microseconds: a source frame and an observer frame that
+/// round to the same one are one instant, so no two lines of a dump share a time.
+fn instant(t: f64) -> i64 {
+    (t * 10f64.powi(TIME_PLACES)).round() as i64
+}
 
 fn hop(spec: &LinkSpec) -> Value {
     json!({ "oneWayMs": spec.one_way_ms, "pathMs": spec.server_path_ms(), "jitterMs": spec.jitter_ms })
@@ -151,7 +156,7 @@ pub(super) fn lines(
     while s < source.len() || o < observer.len() {
         let st = source.get(s).map_or(f64::INFINITY, |x| x.t);
         let ot = observer.get(o).map_or(f64::INFINITY, |x| x.t);
-        let (t, player, ghost_side, dt) = if (st - ot).abs() <= SAME_INSTANT {
+        let (t, player, ghost_side, dt) = if st.is_finite() && instant(st) == instant(ot) {
             let dt = ot - last_observer.unwrap_or(ot - 1.0 / frames.fps);
             let line = (
                 ot,
@@ -189,7 +194,7 @@ pub(super) fn lines(
             json!({
                 "type": "frame",
                 "i": lines.len() - 1,
-                "t": round(t, 6),
+                "t": round(t, TIME_PLACES),
                 "dt": round(dt, 6),
                 "player": player,
                 "ghost": ghost_side.map(ghost),

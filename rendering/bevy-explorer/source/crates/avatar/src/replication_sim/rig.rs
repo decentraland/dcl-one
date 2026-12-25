@@ -69,8 +69,9 @@ impl Display {
 }
 
 /// The displays of the source's client and of the observer's in the run of `seed`: `live` ones, or
-/// exact ones a frame of `SOURCE_FRAME` and of `fps`. The source's first frame is at zero, the
-/// observer's within its first period.
+/// exact ones a frame of `SOURCE_FRAME` and of `fps`. Each live one's first frame falls within its
+/// first period, as a live client's frames fall where they will against its keys and the other
+/// client's; an exact source's is at zero.
 fn displays(live: bool, fps: f64, seed: u64) -> (Display, Display) {
     let mut own = SeededDraws::mixed(seed, REFRESH_STREAM);
     let mut period = |nominal: f64| {
@@ -83,6 +84,7 @@ fn displays(live: bool, fps: f64, seed: u64) -> (Display, Display) {
     };
     let (source, observer) = (period(SOURCE_FRAME), period(1.0 / fps));
     let phase = if live { own.draw() } else { 1.0 };
+    let source_phase = if live { own.draw() } else { 0.0 };
     let display = |refresh, period, stream| Display {
         refresh,
         period,
@@ -90,9 +92,25 @@ fn displays(live: bool, fps: f64, seed: u64) -> (Display, Display) {
         draws: SeededDraws::mixed(seed, stream),
     };
     (
-        display(0.0, source, SENDER_CLOCK_STREAM),
+        display(source_phase * source, source, SENDER_CLOCK_STREAM),
         display(phase * observer, observer, OBSERVER_CLOCK_STREAM),
     )
+}
+
+/// The times of `display`'s frames from its next one, until one past `end`.
+fn frame_times(display: &mut Display, end: f64) -> Vec<f64> {
+    let mut times = vec![display.refresh];
+    while times.last().is_some_and(|t| *t <= end) {
+        times.push(display.next(None));
+    }
+    times
+}
+
+/// A key script as its client plays it in the run of `seed` ([`Scenario::on_clock`]): on the frame
+/// clock of that run's source display.
+pub(super) fn on_live_clock(scenario: &Scenario, seed: u64) -> Scenario {
+    let (mut source, _) = displays(true, 60.0, seed);
+    scenario.on_clock(&frame_times(&mut source, scenario.duration + TAIL))
 }
 
 /// When the observer renders its frames.
@@ -244,8 +262,6 @@ fn play(
     lose_stops: bool,
     sample_times: bool,
 ) -> (Recording, Probes) {
-    let pressed = scenario.live_frame_clock.then(|| scenario.pressed(seed));
-    let scenario = pressed.as_ref().unwrap_or(scenario);
     let mut tick_t = first_tick(seed);
     let mut sender = Sender::new(
         SOURCE_WALLET,
@@ -262,6 +278,12 @@ fn play(
     // its positions kept on the exact frames the observer jumps twice as often as a live one
     let (mut source_display, mut observer_display) =
         displays(scenario.live_frame_clock, frames.fps, seed);
+    // a key script's player moves by each frame of its client's clock, for that frame's length
+    let source_times = frame_times(&mut source_display, scenario.duration + TAIL);
+    let clocked = scenario
+        .live_frame_clock
+        .then(|| scenario.on_clock(&source_times));
+    let scenario = clocked.as_ref().unwrap_or(scenario);
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if !sample_times {
         loopback = loopback.without_sample_times();
@@ -276,7 +298,7 @@ fn play(
 
     let end = scenario.duration + TAIL;
     let mut source_i = 0usize;
-    let mut source_t: f64 = 0.0;
+    let mut source_t = source_times[0];
     let mut frame_t = observer_display.refresh;
     loop {
         let now = source_t.min(tick_t).min(frame_t);
@@ -309,7 +331,7 @@ fn play(
                 pair: None,
             });
             source_i += 1;
-            source_t = source_display.next(None);
+            source_t = source_times.get(source_i).copied().unwrap_or(f64::INFINITY);
         } else if now == tick_t {
             loopback.tick(now_ms);
             tick_t += TICK;
@@ -488,8 +510,9 @@ mod tests {
         );
     }
 
-    /// A live player sets out between the frames, so its runs rest on other points of the
-    /// 6.3 cm position grid, all over a step of it, where the scenario's own frames rest on one.
+    /// A live client's frames meet the keys at other moments in each run, so its runs rest on other
+    /// points of the 6.3 cm position grid, all over a step of it, where the scenario's own frames
+    /// rest on one.
     #[test]
     fn each_run_rests_at_its_own_point_of_the_grid() {
         let rests: Vec<f32> = (1..=20)
@@ -517,6 +540,38 @@ mod tests {
             quarters[((rest / step).rem_euclid(1.0) * 4.0) as usize] += 1;
         }
         assert!(quarters.iter().all(|n| *n >= 1), "{quarters:?}: {rests:?}");
+    }
+
+    /// A live client steps a leg from standing by whole frames, its first too (the live sessions
+    /// set out at 20 m/s² over the whole first frame), so over the runs the leg goes as far as on
+    /// the exact frames: its runs rest on either side of the exact frames' rest, less than a
+    /// frame's travel off, and a quarter of that at most off it on average. Steps of a part of a
+    /// frame would leave every run short of it, half a frame's travel on average.
+    #[test]
+    fn a_leg_from_standing_goes_as_far_as_on_the_exact_frames() {
+        let leg = one_leg(false);
+        let start = leg.frames[0].pos.z;
+        let exact = leg.frames.last().unwrap().pos.z - start;
+        let frame = (f64::from(leg.frames[60].vel.length()) * SOURCE_FRAME) as f32;
+        assert!(frame > 0.1, "a jog's frame: {frame} m");
+        let off: Vec<f32> = (1..=20)
+            .map(|seed| {
+                let recording = run(
+                    &leg,
+                    &Net::CLEAN,
+                    Frames::at(60.0),
+                    seed,
+                    &mut crate::replication_sim::current::CurrentReceiver::of(SOURCE_WALLET, &leg),
+                );
+                // farther along the leg, which goes north (-z), is positive
+                -(recording.source.last().unwrap().pos.z - start - exact)
+            })
+            .collect();
+        let mean = off.iter().sum::<f32>() / off.len() as f32;
+        assert!(off.iter().all(|off| off.abs() < frame), "{off:?}");
+        assert!(off.iter().any(|off| *off < 0.0), "{off:?}");
+        assert!(off.iter().any(|off| *off > 0.0), "{off:?}");
+        assert!(mean.abs() < frame / 4.0, "{mean} m on average: {off:?}");
     }
 
     /// The scene's clip comes a frame ahead of the velocity, as live clients send them: a start
@@ -549,26 +604,39 @@ mod tests {
         );
     }
 
-    /// Only the first frame of a leg is a part of one: a key that flips as the player moves flips
-    /// on a whole frame, so it goes on at 8 m/s, as the movement scene moves it.
+    /// A live client moves its player by each frame of its clock for the whole of that frame's
+    /// length, as the movement scene steps it: the first frame of a leg from standing too, and the
+    /// one its key flips on.
     #[test]
-    fn a_flipped_key_keeps_the_whole_frame() {
+    fn every_frame_moves_the_player_for_its_whole_length() {
         use crate::replication_sim::source::{Held, Key};
-        let legs = [Key::Right, Key::Left, Key::Right, Key::Left];
-        let held = (0..4)
-            .map(|leg| Held {
-                from: f64::from(leg),
-                to: f64::from(leg + 1),
-                keys: vec![legs[leg as usize]],
-                walk: false,
+        let legs = [
+            (0.5, Vec::new()),
+            (1.5, vec![Key::Right]),
+            (2.5, vec![Key::Left]),
+            (3.0, Vec::new()),
+            (4.0, vec![Key::Right]),
+            (5.0, Vec::new()),
+        ];
+        let held = legs
+            .iter()
+            .scan(0.0, |from, (to, keys)| {
+                let held = Held {
+                    from: *from,
+                    to: *to,
+                    keys: keys.clone(),
+                    walk: false,
+                };
+                *from = *to;
+                Some(held)
             })
             .collect();
         let scenario = Scenario::keys("a shuttle", held);
         for seed in 1..=20 {
-            let scenario = scenario.pressed(seed);
-            for pair in scenario.frames.windows(2).skip(60) {
+            let clocked = on_live_clock(&scenario, seed).clocked;
+            for pair in clocked.windows(2).skip(1) {
                 let moved = f64::from((pair[1].pos - pair[0].pos).length());
-                let whole = f64::from(pair[1].vel.length()) * SOURCE_FRAME;
+                let whole = f64::from(pair[1].vel.length()) * (pair[1].t - pair[0].t);
                 assert!((moved - whole).abs() < 1e-3, "seed {seed}: {:?}", pair[1]);
             }
         }
@@ -643,13 +711,14 @@ mod tests {
                 held(2.0, 4.0, Vec::new()),
             ],
         );
-        let stop = scenario
-            .frames
-            .iter()
-            .find(|f| f.t > 1.0 && f.vel == Vec3::ZERO)
-            .unwrap()
-            .t;
         for seed in 1..=5 {
+            // the stop on this run's own clock
+            let stop = on_live_clock(&scenario, seed)
+                .clocked
+                .iter()
+                .find(|f| f.t > 1.0 && f.vel == Vec3::ZERO)
+                .unwrap()
+                .t;
             let (recording, probes) = run_losing_stops(
                 &scenario,
                 &Net::CLEAN,
@@ -658,7 +727,8 @@ mod tests {
                 &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             assert_eq!(probes.stops_lost, 1, "seed {seed}");
-            // the player sets out between the frames, so each run rests at a point of its own
+            // the client's frames meet the keys at other moments, so each run rests at a point of
+            // its own
             let rest = recording.source.last().unwrap().pos;
             // the last frame the observer is off the stop
             let off = recording
