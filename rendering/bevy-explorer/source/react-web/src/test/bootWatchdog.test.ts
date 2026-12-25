@@ -63,6 +63,7 @@ const PANIC_LINE = 'panicked at src/lib.rs:5:9:\nconnect wss://h.example/r?acces
 const NOW = new Date(Date.UTC(2026, 9, 26, 13, 14, 15, 678))
 
 const realError = console.error
+const realLog = console.log
 const sent: Array<{ url: string; body: string }> = []
 let realStream: PageStream | undefined
 
@@ -104,6 +105,17 @@ function ownStream(take?: () => unknown) {
   return { stream, body, ended }
 }
 
+/** Loads the page's script, in place of the one before it. */
+async function loadPage() {
+  vi.resetModules()
+  vi.clearAllTimers()
+  // before the import: boot.js wraps both, and keeps what it found as the real ones
+  console.error = vi.fn()
+  console.log = realLog
+  // @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
+  await import('../../../deploy/web/engine/boot.js')
+}
+
 beforeAll(async () => {
   // before the import: the watchdog's interval starts as boot.js is evaluated
   vi.useFakeTimers()
@@ -115,16 +127,14 @@ beforeAll(async () => {
       return { status: 204 }
     })
   )
-  // before the import: boot.js wraps console.error, and keeps what it found as the real one
-  console.error = vi.fn()
-  // @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
-  await import('../../../deploy/web/engine/boot.js')
+  await loadPage()
   await vi.waitFor(() => expect(page.__perfStream).toBeDefined())
   realStream = page.__perfStream
 })
 
 afterAll(() => {
   console.error = realError
+  console.log = realLog
   vi.unstubAllGlobals()
   vi.useRealTimers()
   delete page.__bevyPerfStream
@@ -288,7 +298,61 @@ describe('a stall', () => {
   })
 })
 
+describe("the engine's own exit", () => {
+  it('stands the watchdog down without a benchmark stream: a manual autopilot run is no crash', () => {
+    delete page.__perfStream
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    page.__engineExit?.()
+    expect(page.__engineExited).toBe(true)
+    for (let i = 0; i < 20; i++) tick()
+    expect(host).not.toHaveBeenCalled()
+  })
+})
+
+// the stream boot.js made from `window.__bevyPerfStream`; it ends once, so the end is last
+describe('the stream the page set up', () => {
+  it('takes the panic block the engine hands over', () => {
+    const stream = realStream as Required<PageStream>
+    const panicked = vi.spyOn(stream, 'panicked').mockImplementation(() => undefined)
+    try {
+      page.__perfPanic?.(ENGINE_PANIC_BLOCK)
+      expect(panicked).toHaveBeenCalledExactlyOnceWith(ENGINE_PANIC_BLOCK)
+    } finally {
+      panicked.mockRestore()
+    }
+  })
+
+  it('takes what the engine still held, then ends with the crash in words of its own, over the wire', async () => {
+    engine.perfTake.mockReturnValue({ csv: 'held rows\r\n', log: 'held line\n' })
+    page.__perfStream = realStream
+    page.__perfAppend?.('log', 'handed over\n')
+    page.__perfAppend?.('csv', 'sent rows\r\n')
+    console.error('[gpu fatal] the WebGPU device was lost: wss://h.example/r?access_token=GPUSECRET')
+    await vi.waitFor(() => expect(sent.some((r) => r.url === '/__perf/run/end')).toBe(true))
+
+    expect(engine.perfTake).toHaveBeenCalledTimes(1)
+    const body = (path: string) => sent.filter((r) => r.url === path).map((r) => r.body).join('')
+    expect(body('/__perf/run/csv')).toBe('sent rows\r\nheld rows\r\n')
+    const log = body('/__perf/run/log')
+    expect(log.startsWith('handed over\nheld line\n')).toBe(true)
+    expect(log).toContain('PanicException: the GPU device was lost\nDebugLogReportHandler:LogExceptionInternal\n')
+    expect(log).not.toContain('GPUSECRET')
+    expect(log).not.toContain('[gpu fatal]')
+    expect(JSON.parse(body('/__perf/run/end'))).toEqual({
+      exitCode: 101,
+      csvBytes: 'sent rows\r\nheld rows\r\n'.length,
+      logBytes: log.length,
+      failed: false
+    })
+  })
+})
+
 describe('a death from memory', () => {
+  // the page remembers a refusal, or a lost device, for good
+  beforeEach(loadPage)
+
   /** What gpu_cache.js makes of Chrome's error for a buffer of `size` it could not map. */
   function mappedBuffer(size: number, state: object = {}): string {
     const device = {
@@ -475,6 +539,41 @@ describe('a death from memory', () => {
     expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The engine ran out of memory/), 'unhandledrejection', 'memory')
   })
 
+  it('is still shown when an error whose message is no string follows', () => {
+    const host = stopsAfter(() => {
+      page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker')
+      page.reportEngineError?.({ message: 500 }, 'unhandledrejection')
+    })
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The page ran out of memory\.[^]*RangeError[^]*500/), 'engine worker', 'memory')
+  })
+
+  it.each(['before', 'after'])('is not claimed for a lost GPU device the player dismissed, by a buffer refused %s it', (when) => {
+    const lost = () => console.error('[gpu fatal] the WebGPU device was lost')
+    const refused = () => console.error('panicked at webgpu.rs:2214:63:\nRangeError: createBuffer failed (out of memory)')
+    const host = stopsAfter(() => (when === 'before' ? [refused, lost] : [lost, refused]).forEach((happens) => happens()))
+    expect(host).toHaveBeenCalledExactlyOnceWith('[gpu fatal] the WebGPU device was lost', 'gpu')
+    page.__rearmCrashWatchdog?.()
+    ticksUntil(() => host.mock.calls.length > 1)
+    expect(host).toHaveBeenCalledTimes(2)
+    // no third argument: the cause
+    expect(host.mock.lastCall).toHaveLength(2)
+  })
+
+  it("is the graphics card's again when the player dismissed the lost device that said so", () => {
+    const host = stopsAfter(() => console.error('[gpu fatal] WebGPU device lost (unknown): out of memory'))
+    page.__rearmCrashWatchdog?.()
+    ticksUntil(() => host.mock.calls.length > 1)
+    expect(host).toHaveBeenLastCalledWith(expect.stringMatching(/^The graphics card ran out of memory\./), 'watchdog', 'memory')
+  })
+
+  it('is named by the error at the stop after more errors than are kept', () => {
+    const refused = () => page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker')
+    const host = stopsAfterBoth(() => {
+      for (let i = 0; i < 100; i++) refused()
+    }, refused)
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The page ran out of memory\./), 'engine worker', 'memory')
+  })
+
   it("is not claimed for a panic by the trap it ends in, after a refusal the engine survived", () => {
     engine.refusedAllocation.mockReturnValue(4096)
     const host = stopsAfter(() => {
@@ -532,7 +631,6 @@ describe('a death from memory', () => {
     expect(host).toHaveBeenCalledExactlyOnceWith('[gpu fatal] the WebGPU device was lost', 'gpu')
   })
 
-  // The page remembers a GPU refusal for good, so the case without one comes first.
   const REFUSED_TEXTURE = '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:121%c uncaptured wgpu error: OutOfMemory { source: "<WebGPU Error>" }'
   const INVALID_TEXTURE =
     '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:121%c uncaptured wgpu error: Validation { description: "[Invalid Texture] is invalid due to a previous error." }'
@@ -590,56 +688,5 @@ describe('a death from memory', () => {
     page.__rearmCrashWatchdog?.()
     console.error('[gpu fatal] the WebGPU device was lost')
     expect(host).toHaveBeenCalledExactlyOnceWith('The graphics card ran out of memory.\n\n[gpu fatal] the WebGPU device was lost', 'gpu', 'memory')
-  })
-})
-
-describe("the engine's own exit", () => {
-  it('stands the watchdog down without a benchmark stream: a manual autopilot run is no crash', () => {
-    delete page.__perfStream
-    const host = vi.fn()
-    page.__onEngineCrash = host
-    page.__engineHeartbeat?.()
-    page.__engineExit?.()
-    expect(page.__engineExited).toBe(true)
-    for (let i = 0; i < 20; i++) tick()
-    expect(host).not.toHaveBeenCalled()
-  })
-})
-
-// the stream boot.js made from `window.__bevyPerfStream`; it ends once, so the end is last
-describe('the stream the page set up', () => {
-  it('takes the panic block the engine hands over', () => {
-    const stream = realStream as Required<PageStream>
-    const panicked = vi.spyOn(stream, 'panicked').mockImplementation(() => undefined)
-    try {
-      page.__perfPanic?.(ENGINE_PANIC_BLOCK)
-      expect(panicked).toHaveBeenCalledExactlyOnceWith(ENGINE_PANIC_BLOCK)
-    } finally {
-      panicked.mockRestore()
-    }
-  })
-
-  it('takes what the engine still held, then ends with the crash in words of its own, over the wire', async () => {
-    engine.perfTake.mockReturnValue({ csv: 'held rows\r\n', log: 'held line\n' })
-    page.__perfStream = realStream
-    page.__perfAppend?.('log', 'handed over\n')
-    page.__perfAppend?.('csv', 'sent rows\r\n')
-    console.error('[gpu fatal] the WebGPU device was lost: wss://h.example/r?access_token=GPUSECRET')
-    await vi.waitFor(() => expect(sent.some((r) => r.url === '/__perf/run/end')).toBe(true))
-
-    expect(engine.perfTake).toHaveBeenCalledTimes(1)
-    const body = (path: string) => sent.filter((r) => r.url === path).map((r) => r.body).join('')
-    expect(body('/__perf/run/csv')).toBe('sent rows\r\nheld rows\r\n')
-    const log = body('/__perf/run/log')
-    expect(log.startsWith('handed over\nheld line\n')).toBe(true)
-    expect(log).toContain('PanicException: the GPU device was lost\nDebugLogReportHandler:LogExceptionInternal\n')
-    expect(log).not.toContain('GPUSECRET')
-    expect(log).not.toContain('[gpu fatal]')
-    expect(JSON.parse(body('/__perf/run/end'))).toEqual({
-      exitCode: 101,
-      csvBytes: 'sent rows\r\nheld rows\r\n'.length,
-      logBytes: log.length,
-      failed: false
-    })
   })
 })

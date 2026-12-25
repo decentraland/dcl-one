@@ -172,6 +172,8 @@ publish()
   // crash or not: the card's own errors never say it again.
   const GPU_REFUSAL = /^%cERROR%c [^%]*web_worker\.rs:\d+[^%]*%c\s*uncaptured wgpu error: OutOfMemory/
   let gpuRefused = false
+  // The line that told of a lost device. It explains every crash after it, a refused buffer's included.
+  let lostDevice = null
   const PAGE_RAN_OUT = 'The page ran out of memory.'
   /** The engine's refused allocation, if there was one, in words. */
   function engineRanOut() {
@@ -199,8 +201,9 @@ publish()
     if (latch) floodLatched = true
     let msg = errMessage(err)
     let ranOut = null
-    if (source === 'gpu' || source === 'runtime') {
-      if (gpuRefused || MEMORY_ERROR.test(msg)) ranOut = 'The graphics card ran out of memory.'
+    if (source === 'gpu') lostDevice ??= msg
+    if (lostDevice || source === 'runtime') {
+      if (gpuRefused || MEMORY_ERROR.test(lostDevice || msg)) ranOut = 'The graphics card ran out of memory.'
     } else {
       const cause = stopCause()
       // a panic that came first tells its own cause
@@ -249,7 +252,8 @@ publish()
     const ranOut = MEMORY_ERROR.test(text) ? PAGE_RAN_OUT : trapped ? engineRanOut() : null
     if (ranOut || source === 'panic') {
       causes = causes.filter(atTheStop)
-      if (causes.length < MAX_CAUSES) causes.push({ text, ranOut, source: source || 'error', at: nowMs() })
+      // a full list keeps the first and the newest
+      causes[Math.min(causes.length, MAX_CAUSES - 1)] = { text, ranOut, source: source || 'error', at: nowMs() }
     }
     // A panic is followed by the generic "unreachable" trap it causes (window 'error' /
     // 'unhandledrejection'); keep the panic text as the crash reason and append later errors.
@@ -574,7 +578,7 @@ window.__bevyExitFullscreen = () => {
 function errMessage(err) {
   if (!err) return 'Unknown error'
   if (typeof err === 'string') return err
-  return err.message || err.stack || String(err)
+  return String(err.message || err.stack || err)
 }
 
 // The engine did not start. The watchdog is not armed before the first heartbeat, so the host shows
