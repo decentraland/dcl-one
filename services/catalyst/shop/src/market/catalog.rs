@@ -21,7 +21,7 @@ use sqlx::Arguments;
 use sqlx::Row;
 use sqlx::postgres::PgArguments;
 
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 
 use super::catalogue::{self, CatalogueRead, Purpose};
 use super::chain_walk::ChainNet;
@@ -422,6 +422,47 @@ pub struct CatalogItem {
     pub picks: Option<PickStats>,
 }
 
+impl CatalogItem {
+    /// The heap the item holds beyond its struct: its texts, and an emote's
+    /// JSON tree.
+    fn heap_bytes(&self) -> usize {
+        let some = |text: &Option<String>| text.as_ref().map_or(0, String::capacity);
+        let texts = [
+            &self.id,
+            &self.item_id,
+            &self.name,
+            &self.thumbnail,
+            &self.url,
+            &self.urn,
+            &self.contract_address,
+            &self.rarity,
+            &self.creator,
+            &self.price,
+        ];
+        let optional = [
+            &self.beneficiary,
+            &self.trade_id,
+            &self.min_price,
+            &self.max_listing_price,
+            &self.min_listing_price,
+        ];
+        let data = match &self.data {
+            ItemData::Wearable { wearable } => {
+                let shapes = &wearable.body_shapes;
+                some(&wearable.description)
+                    + some(&wearable.category)
+                    + wearable.rarity.capacity()
+                    + shapes.capacity() * size_of::<String>()
+                    + shapes.iter().map(String::capacity).sum::<usize>()
+            }
+            ItemData::Emote { emote } => json_bytes(emote),
+        };
+        texts.map(String::capacity).iter().sum::<usize>()
+            + optional.map(some).iter().sum::<usize>()
+            + data
+    }
+}
+
 /// `{"data": [...], "total": N}` with the caller's picks folded in; only the
 /// items carrying picks are cloned off the cached page.
 pub struct CatalogPage {
@@ -472,6 +513,15 @@ pub struct Cache {
 }
 
 const CACHE_ENTRIES: usize = 256;
+/// The heap the pages may hold (`DATABASE.md`, "Response memo bounds"). Their
+/// keys, read from a request's URL, are small and bounded by [`CACHE_ENTRIES`].
+const PAGES_BYTES: usize = 64 << 20;
+
+fn page_bytes(page: &Page) -> usize {
+    let items = &page.0;
+    items.capacity() * size_of::<CatalogItem>()
+        + items.iter().map(CatalogItem::heap_bytes).sum::<usize>()
+}
 
 impl Cache {
     pub fn new(ttl: Duration) -> Self {
@@ -482,7 +532,8 @@ impl Cache {
         };
         Self {
             enabled: !ttl.is_zero(),
-            pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
+            pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES)
+                .max_bytes(PAGES_BYTES, |_, page| page_bytes(page)),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks_revision: std::sync::atomic::AtomicI64::new(0),
             next_pick_probe: tokio::sync::Mutex::new(tokio::time::Instant::now()),
@@ -4312,6 +4363,31 @@ mod tests {
         assert!(sql.contains("o.contract_address = ANY($"), "{sql}");
         let sql = page(&[("network", "MATIC"), ("isOnSale", "true")]);
         assert!(!sql.contains("o.contract_address = ANY("), "{sql}");
+    }
+
+    #[tokio::test]
+    async fn the_page_memo_counts_the_items_it_keeps() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let held = |name: &str, items: Vec<CatalogItem>| {
+            let before = cache.pages.bytes();
+            let key = (CatalogFilters::default(), name.to_owned(), None);
+            cache.pages.insert(key, Arc::new((items, 1)));
+            cache.pages.bytes() - before
+        };
+        let empty = held("a", Vec::new());
+        let (texts, data) = (54 + 13, 8 + size_of::<String>() + 8);
+        let wearable = size_of::<CatalogItem>() + texts + data;
+        assert_eq!(
+            held("b", vec![wearable_item(); 100]),
+            empty + 100 * wearable
+        );
+
+        let ItemData::Emote { emote } = emote_item().data else {
+            panic!("an emote's data");
+        };
+        assert!(
+            held("c", vec![emote_item()]) > empty + size_of::<CatalogItem>() + json_bytes(&emote)
+        );
     }
 
     #[tokio::test(start_paused = true)]

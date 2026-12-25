@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 
 use super::graph::{self, Network};
 use super::{MarketplaceState, Source, unavailable};
@@ -205,14 +205,22 @@ impl Kept {
     }
 }
 
+/// One budget's memo, holding at most `mebibytes` of heap (`DATABASE.md`,
+/// "Response memo bounds").
+fn memo(ttl: Ttl, mebibytes: usize) -> TtlMap<String, Arc<Value>> {
+    TtlMap::bounded(ttl.duration(), MAX_ENTRIES).max_bytes(mebibytes << 20, |key, value| {
+        2 * key.capacity() + size_of::<Value>() + json_bytes(value)
+    })
+}
+
 impl Default for Caches {
     fn default() -> Self {
         Self {
-            s30: TtlMap::bounded(Ttl::S30.duration(), MAX_ENTRIES),
-            s60: TtlMap::bounded(Ttl::S60.duration(), MAX_ENTRIES),
-            m5: TtlMap::bounded(Ttl::M5.duration(), MAX_ENTRIES),
-            m10: TtlMap::bounded(Ttl::M10.duration(), MAX_ENTRIES),
-            m15: TtlMap::bounded(Ttl::M15.duration(), MAX_ENTRIES),
+            s30: memo(Ttl::S30, 64),
+            s60: memo(Ttl::S60, 16),
+            m5: memo(Ttl::M5, 16),
+            m10: memo(Ttl::M10, 32),
+            m15: memo(Ttl::M15, 32),
             ranked_profile_reader: Arc::default(),
             ranked_profile_ready: tokio::sync::watch::Sender::new(()),
             ranked_profiles: TtlMap::bounded(Duration::from_secs(2), 64),
@@ -750,6 +758,16 @@ pub fn deferred(label: &'static str, message: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_memo_counts_what_it_keeps() {
+        let caches = Caches::default();
+        for ttl in [Ttl::S30, Ttl::S60, Ttl::M5, Ttl::M10, Ttl::M15] {
+            let memo = caches.map(ttl);
+            memo.insert("key".into(), Arc::new(json!({ "rows": "x".repeat(500) })));
+            assert!(memo.bytes() > 1_000, "{ttl:?}: {}", memo.bytes());
+        }
+    }
 
     fn protocol_error() -> sqlx::Error {
         sqlx::Error::Protocol("unexpected message".into())

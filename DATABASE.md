@@ -3490,6 +3490,42 @@ What keeps it sound, each rule guarded:
   is not counted and a 500 is not turned into the 503. No market code matches
   `57014` itself outside the job-side retries; a test holds that list.
 
+## Response memo bounds
+
+A process keeps its recent answers in `shared::cache::TtlMap`. The memos below
+hold whole documents or pages, so each has a bound in bytes beside its bound in
+entries (`TtlMap::max_bytes`):
+
+- An entry is weighed once, before the map is locked. The weight estimates the
+  heap: for a JSON tree, its B-tree nodes, arrays and strings
+  (`cache::json_bytes`), not the length of its text.
+- Storing an entry drops the expired ones, then the oldest while the memo is
+  over its bound. A memo that stores nothing keeps what it holds, within the
+  bound.
+- An answer over the whole bound reaches every request that waited on it and is
+  not kept.
+
+| Memo | Fresh for | Bound |
+| --- | --- | --- |
+| History pages, the snapshot list and the active scenes (`content`, `deployments_cache`) | 5 s | 64 MiB |
+| Explorer backpacks (`lambdas_explorer`) | 30 s | 128 MiB |
+| An owner's copies (`owned_items`) | 30 s | 64 MiB |
+| By-owner wearables and emotes (`by_owner_cache`) | 30 s | 128 MiB |
+| Profiles (`profile_cache`) | 10 s | 64 MiB |
+| Shop catalogue pages (`catalog`) | `MARKETPLACE_CATALOG_CACHE_TTL_SECS`, 30 s | 64 MiB |
+| Emote catalogue pages (`lambdas_catalog`) | 60 s | 64 MiB |
+| Outfits (`lambdas_catalog`) | 10 s | 32 MiB |
+| Marketplace readers (`readers`), one memo per freshness | 30 s | 64 MiB |
+| | 60 s, 5 min | 16 MiB each |
+| | 10 min, 15 min | 32 MiB each |
+
+Together they hold at most 768 MiB in one process. Keep the sum well under
+1 GiB when a bound changes or a memo joins, and each bound several times its
+largest ordinary entry. A backpack entry points at the one copy of the base
+wearables (`BaseWearable::item`), so it weighs what its owner holds beyond them.
+`get_stale` and `get_within` serve expired values, so a memo read through them
+takes no bound in bytes.
+
 ## Measurement and acceptance
 
 Use read-only PostgreSQL catalogue and statistics queries through psql for a
@@ -13205,7 +13241,8 @@ mirror rows. They also skip sharing in-flight responses. A mirror commits
 each page separately and its last complete pass stays unchanged across
 those commits, including a pagination restart. This costs a database read
 on repeat requests. Index-only reads can reuse responses keyed by each
-network's publication and projection generation.
+network's publication and projection generation. A publication files its own
+list of collection contracts, kept 30 s.
 
 **The creator directory** (`search::CREATOR_DIRECTORY_SQL`) is a display
 aggregate for creator search and suggest. It keeps its stated staleness (15

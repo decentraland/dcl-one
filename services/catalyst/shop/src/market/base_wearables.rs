@@ -2,11 +2,14 @@
 //! the old lambdas served, resolved to the active entities peer sync ingested.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::content::queries::{active_entity_docs_by_pointers, retain_non_denylisted};
+
+use super::lambdas_explorer::OwnedItem;
 
 pub const BASE_AVATARS_COLLECTION_ID: &str = "urn:decentraland:off-chain:base-avatars";
 
@@ -297,11 +300,9 @@ pub const BASE_WEARABLES: &[&str] = &[
 
 #[derive(Clone, Debug)]
 pub struct BaseWearable {
-    pub urn: String,
-    pub name: String,
-    pub category: String,
     pub english_name: Option<String>,
-    pub entity: Value,
+    /// The wearable as every backpack lists it, one copy for all of them.
+    pub item: Arc<OwnedItem>,
 }
 
 fn name_from_metadata(metadata: &Value, urn: &str) -> String {
@@ -373,11 +374,8 @@ fn base_wearables_from(by_pointer: &HashMap<String, Value>) -> Vec<BaseWearable>
             .to_string();
         let english_name = english_name_from_metadata(&metadata);
         out.push(BaseWearable {
-            urn: real_urn,
-            name,
-            category,
             english_name,
-            entity,
+            item: Arc::new(OwnedItem::base(real_urn, name, category, entity)),
         });
     }
     out
@@ -409,15 +407,15 @@ mod tests {
         let got = base_wearables_from(&by_pointer);
         assert_eq!(got.len(), 2);
         assert_eq!(
-            got[0].urn, "urn:decentraland:off-chain:base-avatars:BaseFemale",
+            got[0].item.urn, "urn:decentraland:off-chain:base-avatars:BaseFemale",
             "the list's spelling when the metadata has no id"
         );
-        assert_eq!(got[0].name, "Female");
+        assert_eq!(got[0].item.name, "Female");
         assert_eq!(
-            got[1].name, "eyes_00",
+            got[1].item.name, "eyes_00",
             "an empty name falls back to the urn's last part"
         );
         assert_eq!(got[1].english_name.as_deref(), Some("Eyes"));
-        assert_eq!(got[1].category, "eyes");
+        assert_eq!(got[1].item.category, "eyes");
     }
 }

@@ -20,7 +20,7 @@ use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
-use crate::shared::cache::{Coalesce, TtlMap};
+use crate::shared::cache::{Coalesce, TtlMap, json_bytes};
 use crate::shared::http_util::lambdas_internal_error;
 use crate::shared::query_params::{parse_int_js, parse_query_string, qs_get_array, qs_get_string};
 
@@ -41,6 +41,10 @@ const BASE_WEARABLES_TTL: Duration = Duration::from_secs(300);
 /// outfits entity; v2 keeps the profile memo's 10 s instead of a cross-module
 /// eviction, so a save shows up within ten seconds.
 const OUTFITS_TTL: Duration = Duration::from_secs(10);
+/// The heap the catalogue pages and the outfits may hold (`DATABASE.md`,
+/// "Response memo bounds").
+const CATALOG_BYTES: usize = 64 << 20;
+const OUTFITS_BYTES: usize = 32 << 20;
 const COLLECTIONS_PER_NETWORK: i64 = 1000;
 
 /// The catalogue's memo.
@@ -71,10 +75,15 @@ impl Default for Caches {
     fn default() -> Self {
         Self {
             collections: TtlMap::bounded(COLLECTIONS_TTL, 4),
-            catalog: TtlMap::bounded(CATALOG_TTL, 4096),
+            catalog: TtlMap::bounded(CATALOG_TTL, 4096).max_bytes(CATALOG_BYTES, |key, page| {
+                2 * key.capacity() + json_bytes(page)
+            }),
             catalog_urns: TtlMap::bounded(CATALOG_TTL, 4096),
             base_wearables: TtlMap::bounded(BASE_WEARABLES_TTL, 1),
-            outfits: TtlMap::bounded(OUTFITS_TTL, 50_000),
+            outfits: TtlMap::bounded(OUTFITS_TTL, 50_000)
+                .max_bytes(OUTFITS_BYTES, |(address, _), (outfits, _)| {
+                    2 * address.capacity() + json_bytes(outfits)
+                }),
             outfit_flights: Coalesce::new(),
         }
     }
@@ -863,8 +872,9 @@ fn filter_and_extract_base_wearables(
     let mut matched: Vec<&BaseWearable> = base
         .iter()
         .filter(|w| {
-            let lc_urn = w.urn.to_lowercase();
-            let haystack = w.english_name.as_deref().unwrap_or(&w.name).to_lowercase();
+            let lc_urn = w.item.urn.to_lowercase();
+            let name = w.english_name.as_deref().unwrap_or(&w.item.name);
+            let haystack = name.to_lowercase();
             last_id.as_ref().is_none_or(|lid| lc_urn > *lid)
                 && filters
                     .item_ids
@@ -875,7 +885,7 @@ fn filter_and_extract_base_wearables(
                     .as_ref()
                     .is_none_or(|t| haystack.contains(t.as_str()))
                 && (ext.categories.is_empty()
-                    || ext.categories.contains(&w.category.to_lowercase()))
+                    || ext.categories.contains(&w.item.category.to_lowercase()))
                 && ext.rarity.is_none()
                 && ext
                     .name
@@ -884,10 +894,10 @@ fn filter_and_extract_base_wearables(
         })
         .collect();
     // `localeCompare` of the lowercased urns (wearables-catalog-handler.ts:107).
-    matched.sort_by(|a, b| locale_cmp(&a.urn.to_lowercase(), &b.urn.to_lowercase()));
+    matched.sort_by(|a, b| locale_cmp(&a.item.urn.to_lowercase(), &b.item.urn.to_lowercase()));
     matched
         .into_iter()
-        .filter_map(|w| extract_wearable_definition(&w.entity, content_public_url))
+        .filter_map(|w| extract_wearable_definition(&w.item.entity, content_public_url))
         .take(max_results)
         .collect()
 }
@@ -1895,15 +1905,28 @@ mod tests {
         assert!(echoed.get("rarity").is_none() && echoed.get("orderBy").is_none());
     }
 
+    #[tokio::test]
+    async fn the_catalogue_and_outfits_memos_count_what_they_keep() {
+        let (caches, page) = (Caches::default(), json!({ "items": "x".repeat(500) }));
+        caches.catalog.insert("key".into(), page.clone());
+        let publications = super::super::owned_items::Publications::default();
+        caches
+            .outfits
+            .insert(("a".into(), publications), (page, None));
+        assert!(caches.catalog.bytes() > 1_000 && caches.outfits.bytes() > 1_000);
+    }
+
     #[test]
     fn a_rarity_filter_excludes_the_ungraded_base_tier() {
         let q = wearables_query("rarity=mythic", true).unwrap_or_else(|_| panic!("parse"));
         let base = BaseWearable {
-            urn: "urn:decentraland:off-chain:base-avatars:aviatorstyle".into(),
-            name: "aviatorstyle".into(),
             english_name: None,
-            category: "eyewear".into(),
-            entity: json!({}),
+            item: Arc::new(crate::market::lambdas_explorer::OwnedItem::base(
+                "urn:decentraland:off-chain:base-avatars:aviatorstyle".into(),
+                "aviatorstyle".into(),
+                "eyewear".into(),
+                json!({}),
+            )),
         };
         assert!(
             filter_and_extract_base_wearables(&[base], &q.filters, &None, 10, "http://x")
