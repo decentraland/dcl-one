@@ -146,6 +146,7 @@ explore = [
   "land_authz.index_cursor",
   "land_authz.token_right",
   "meta.projection_revisions",
+  "ops.abgen_conversion",
   "ops.asset_bundle_manifests",
   "ops.file_publications",
   "ops.imposter_bakes",
