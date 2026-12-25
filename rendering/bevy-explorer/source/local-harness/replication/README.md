@@ -31,8 +31,8 @@ over the first copy), `rate_kbps` with `queue_ms` (a bottleneck and the longest 
 queue; past it the send is dropped), `tail` (`pct`,
 `mean_ms`, `max_ms`) and `stall` (`ms`, `at_ms` from when the conditions take effect, `every_ms`,
 `spread_ms`). A stall without `at_ms` starts at a random point of its first period, and each
-repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
-of the stall before, as the live relay places them; the models draw those points from the run's
+repeat comes up to `spread_ms` either way from a period after the one before, and with a `spread_ms`
+never within 100 ms of the stall before, as the live relay places them; the models draw those points from the run's
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
 script's `hold` step. The rig, the self replica's recorder and the live runner record a case with a
 `hold` for the file's `after_hold_ms` past the end of its script, the player standing, so each sees

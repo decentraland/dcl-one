@@ -938,8 +938,7 @@ pub struct Net {
     pub name: &'static str,
     pub pulse: LinkSpec,
     pub livekit: LinkSpec,
-    /// Only the observer's hop stalls, in milliseconds of the run, and holds what is sent to it
-    /// or would arrive meanwhile ([`LinkSpec::stall`]).
+    /// Only the observer's hop stalls, in milliseconds of the run, as [`LinkSpec::stall`] says.
     pub observer_stall: Option<Stall>,
     /// Not the network's but the sender's: a client that renders only this many frames a second,
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
