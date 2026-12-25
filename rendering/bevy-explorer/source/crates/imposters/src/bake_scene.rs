@@ -453,7 +453,7 @@ fn bake_scene_imposters(
             let Some(region) = oven.unbaked_parcels.pop() else {
                 debug!("no regions left");
                 // Mip-0 layout: one parcel-keyed spec per parcel under
-                // `realms/<realm>/0/`, sharing the scene's CRC. We iterate
+                // the local realm cache, sharing the scene's key. We iterate
                 // every parcel we *processed* (not just those that ended up
                 // in `baked_scene.imposters`) so empty parcels also get a
                 // spec on disk. Without those, an empty parcel's runtime
@@ -1258,7 +1258,7 @@ fn check_bake_state(
                         panic!()
                     };
                     // The scene-level bake wrote per-parcel mip-0 specs under
-                    // `realms/<realm>/0/` for the scene's *whole* footprint
+                    // the local realm cache for the scene's *whole* footprint
                     // (including empties), not just the representative
                     // `parcel` we picked. Drop the cached level-0 resolution
                     // for all of them so the next get_spec re-reads each
@@ -1478,6 +1478,7 @@ mod test {
             .1 = true;
         app.update();
         assert!(app.world().resource::<ImposterBakeList>().is_empty());
+        crate::render::assert_sibling_loads(&mut app);
     }
 
     /// What a bake waits for. An image made here reads as not loaded for good.

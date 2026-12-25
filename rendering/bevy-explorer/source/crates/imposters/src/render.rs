@@ -612,7 +612,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
         // its loader before the picker sees it as another missing scene.
         for (entity, tile) in missing {
             if tile.level == 0 && of_scene(&tile.parcel) {
-                commands.entity(entity).try_insert(RetryImposter::default());
+                commands.entity(entity).try_insert(tile.retry());
             }
         }
     }
@@ -757,7 +757,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
         req: &SceneImposter,
         current_error: Option<LevelError>,
     ) -> ImposterState {
-        let parcel_count = (1 << req.level) * (1 << req.level);
+        let parcel_count = req.parcel_count();
 
         // subtract in float space: the ground-intersect focus origin can sit kilometres away or at
         // infinity (camera far from the player, looking at the horizon), and the i32 conversion
@@ -834,10 +834,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
 
         // not downloaded or not spawned, fallback to best available
         if req.as_ingredient {
-            // mirror the post-substitute fallback error so retries pass a non-zero
-            // current_error and the load actually fires in end_tick
-            let new_error = (6 - req.level) * (6 - req.level) * parcel_count;
-            return ImposterState::Pending(new_error);
+            return ImposterState::Pending(req.retry().0);
         }
 
         // check for previously despawned lower mip entities first
@@ -931,8 +928,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                 }
             }
         }
-        let new_error = (6 - req.level) * (6 - req.level) * parcel_count;
-        ImposterState::Pending(new_error)
+        ImposterState::Pending(req.retry().0)
     }
 
     fn end_tick(&mut self) {
@@ -1107,11 +1103,61 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
     }
 }
 
-#[derive(Component, Default)]
+#[derive(Component)]
 pub struct RetryImposter(LevelError);
+
+impl SceneImposter {
+    fn parcel_count(&self) -> usize {
+        1 << (2 * self.level)
+    }
+
+    /// A tile without a substitute starts with the full error for its footprint.
+    pub fn retry(&self) -> RetryImposter {
+        RetryImposter((6 - self.level).pow(2) * self.parcel_count())
+    }
+}
 
 #[derive(Component)]
 pub struct SubstituteImposter(SceneImposter);
+
+/// Feed the sibling a finished floor-only spec and run the real loader.
+#[cfg(test)]
+pub(crate) fn assert_sibling_loads(app: &mut App) {
+    use bevy::ecs::system::RunSystemOnce;
+
+    app.init_asset::<Mesh>()
+        .init_asset::<Imposter>()
+        .init_asset::<LitImposter>()
+        .init_asset::<FloorImposter>()
+        .init_resource::<FrameCount>()
+        .init_resource::<AssetCache<AssetId<Imposter>, LitImposter>>();
+    let world = app.world_mut();
+    world.run_system_once(setup).unwrap();
+    let tile = *world
+        .query_filtered::<&SceneImposter, With<RetryImposter>>()
+        .iter(world)
+        .find(|tile| !tile.as_ingredient)
+        .expect("the sibling must ask again");
+    let key = world
+        .resource_mut::<ScenePointers>()
+        .crc(tile.parcel, 0)
+        .unwrap();
+    world.resource_mut::<ImposterManagerData>().mips.insert(
+        (tile.parcel, 0, key),
+        ImposterSpecResolveState::Ready(BakedScene {
+            crc: key,
+            ..default()
+        }),
+    );
+    world.run_system_once(load_imposters).unwrap();
+    let requests = &world
+        .resource::<ImposterManagerData>()
+        .requested_loading_handles;
+    assert!(
+        requests[&tile].benefit > 0.0,
+        "end_tick skips zero-priority textures"
+    );
+}
 
 fn load_imposters(
     mut commands: Commands,
