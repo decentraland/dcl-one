@@ -713,6 +713,19 @@ mod tests {
         assert!(travelled > 25.0, "{travelled} m");
         let footer: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
         assert_eq!(footer["frames"], lines.len() - 2);
+        // one line for each instant: a reader may divide by the time step
+        let times: Vec<f64> = lines[1..lines.len() - 1]
+            .iter()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).unwrap()["t"]
+                    .as_f64()
+                    .unwrap()
+            })
+            .collect();
+        assert!(
+            times.windows(2).all(|pair| pair[1] > pair[0]),
+            "the frames' times increase"
+        );
     }
 
     /// A play with a hold runs on past its script for as long as the live runner records one, its
@@ -1296,6 +1309,7 @@ mod tests {
         let asked: Option<u64> = std::env::var("REPLICATION_SIM_SEEDS")
             .ok()
             .map(|s| s.parse().expect("REPLICATION_SIM_SEEDS is a count"));
+        assert_ne!(asked, Some(0), "REPLICATION_SIM_SEEDS: no seed to run");
         let only = env_list("REPLICATION_SIM_CASES");
         for name in only.iter().flatten() {
             assert!(
@@ -1306,6 +1320,12 @@ mod tests {
         let script = std::env::var("REPLICATION_SIM_SCRIPT")
             .ok()
             .filter(|s| !s.is_empty());
+        if let Some(script) = &script {
+            assert!(
+                script == GENESIS || link_cases::spec().scripts.contains_key(script),
+                "REPLICATION_SIM_SCRIPT: `{script}` is no key script of cases.json"
+            );
+        }
         let reference = std::env::var("REPLICATION_SIM_REFERENCE")
             .ok()
             .filter(|s| !s.is_empty());

@@ -242,7 +242,9 @@ const SCENE_TRANSITION: f32 = 0.2;
 const START_BLEND: f32 = 0.25;
 
 /// The gait a key script's keys ask of the movement scene: none without a direction key, the
-/// run while `Run` is held, else the walk while it is toggled on, else the jog.
+/// run while `Run` is held, else the walk while it is toggled on, else the jog. Its four are the
+/// movement blend's indices; `common::structs::MoveKind` starts with the same four but goes on to
+/// the jumps, falls and glides the fallback picks, which the blend has no index for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Gait {
     #[default]
@@ -1552,6 +1554,15 @@ impl Scenario {
 
 #[cfg(test)]
 mod tests {
+    /// The parcel's middle is the scene runner's for parcel 20,40.
+    #[test]
+    fn the_parcels_middle_is_the_scene_runners() {
+        assert_eq!(
+            super::PARCEL_MIDDLE,
+            scene_runner::parcel_to_vec3(bevy::math::IVec2::new(20, 40))
+        );
+    }
+
     use super::*;
 
     fn peak(s: &Scenario) -> f32 {
