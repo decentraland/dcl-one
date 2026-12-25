@@ -9,6 +9,7 @@ import { rarityMedia } from '../../../shop/discovery/lib/rarity'
 import { ShopCard, type ShopCardLinkComponent } from '../../components/ShopCard/ShopCard'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
+import { cardRarity } from './cardRarity'
 import styles from './ShopCollection.module.css'
 import detail from './ShopDetailBadges.module.css'
 
@@ -157,7 +158,7 @@ export function ShopCollectionMosaic({
           style={appearance === 'glow' ? undefined : { backgroundImage: rarityMedia(cell.rarity) }}
         >
           {appearance === 'glow' ? (
-            <ItemThumb layout="fill" rarity={(cell.rarity ?? undefined) as RarityTagRarity | undefined}>
+            <ItemThumb layout="fill" rarity={cardRarity(cell.rarity)}>
               {cell.picture}
             </ItemThumb>
           ) : (

@@ -44,6 +44,7 @@
     flex: none;
   }
 
+
   .icon {
     flex: none;
     width: 20px;
@@ -67,6 +68,29 @@
     gap: 2px;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  .root[data-control][data-stack] {
+    flex-wrap: wrap;
+  }
+
+  /* The least the message keeps before the control moves under it. */
+  .root[data-stack] .content {
+    flex-basis: 240px;
+  }
+
+  @media (max-width: 767px) {
+    .root[data-control][data-stack] {
+      align-items: flex-start;
+    }
+
+    .root[data-stack] .content {
+      flex-basis: 0;
+    }
+
+    .root[data-stack] .control {
+      flex: 1 0 100%;
+    }
   }
 
   .title {

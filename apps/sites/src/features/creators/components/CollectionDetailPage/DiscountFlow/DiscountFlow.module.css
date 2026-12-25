@@ -23,11 +23,6 @@
     padding-right: 16px;
   }
 
-  & span {
-    color: var(--dcl-neutrals-silver);
-    font-size: 12px;
-  }
-
   @media (max-width: 768px) {
     width: 100%;
     justify-content: space-between;
@@ -39,4 +34,9 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 10px;
+
+  & > span {
+    color: var(--dcl-neutrals-silver);
+    font-size: 12px;
+  }
 }

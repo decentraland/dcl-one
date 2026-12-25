@@ -292,6 +292,7 @@ export function ReviewFlow({
     <>
       <Alert
         tone={tone ?? 'info'}
+        stackControl
         icon={
           stage === ReviewStage.AUTOMATED_REVIEWING ? (
             <Spinner variant="light" size={20} data-testid="review-notice-spinner" aria-hidden />
