@@ -24,6 +24,7 @@ use image::{
     imageops::FilterType,
     AnimationDecoder, Frames, ImageDecoder, ImageError, ImageFormat, Limits, RgbaImage,
 };
+use tokio::sync::Semaphore;
 
 /// The extension of an NFT's media kind load: the first [`MEDIA_PREFIX_BYTES`] of its file.
 pub(crate) const MEDIA_KIND_EXTENSION: &str = "nftmedia";
@@ -203,12 +204,21 @@ impl NftAnimation {
 /// per-animation and total budgets.
 pub(crate) struct NftAnimationLoader {
     budget: AnimationBudget,
+    decodes: Arc<Semaphore>,
 }
 
 impl FromWorld for NftAnimationLoader {
     fn from_world(world: &mut World) -> Self {
         Self {
             budget: world.get_resource_or_init::<AnimationBudget>().clone(),
+            // one fewer than the pool's threads: its other work (collision shapes, glyphs) never
+            // queues behind every NFT of a gallery. The web counts its one worker as two
+            decodes: Arc::new(Semaphore::new(
+                AsyncComputeTaskPool::get()
+                    .thread_num()
+                    .saturating_sub(1)
+                    .max(1),
+            )),
         }
     }
 }
@@ -231,8 +241,7 @@ impl AssetLoader for NftAnimationLoader {
                 "larger than the animation source limit",
             ));
         }
-        let (frames, still) = AsyncComputeTaskPool::get()
-            .spawn(async move { decode_or_first_frame(&bytes, ANIMATION_FRAME_BUDGET) })
+        let (frames, still) = decode_in_turn(self.decodes.clone(), bytes)
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         // past the total budget it shows its first frame
@@ -259,6 +268,21 @@ impl AssetLoader for NftAnimationLoader {
     fn extensions(&self) -> &[&str] {
         &[ANIMATION_EXTENSION]
     }
+}
+
+/// Decodes on the async compute pool once `decodes` has a permit, held until the decode ends even
+/// if its load is dropped.
+async fn decode_in_turn(
+    decodes: Arc<Semaphore>,
+    bytes: Vec<u8>,
+) -> Result<(AnimatedFrames, Option<NotAnimated>), NotAnimated> {
+    let permit = decodes.acquire_owned().await;
+    AsyncComputeTaskPool::get()
+        .spawn(async move {
+            let _permit = permit;
+            decode_or_first_frame(&bytes, ANIMATION_FRAME_BUDGET)
+        })
+        .await
 }
 
 /// An image holding one frame, which later frames are copied into.
@@ -517,6 +541,7 @@ impl Drop for AnimationReservation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::tasks::{block_on, poll_once, TaskPool};
     use image::{codecs::gif::GifEncoder, Delay, Frame, Rgba};
 
     fn gif(frames: usize, side: u32, delay_ms: u32) -> Vec<u8> {
@@ -705,6 +730,42 @@ mod tests {
             decode_or_first_frame(b"\x89PNG\r\n\x1a\n", ANIMATION_FRAME_BUDGET),
             Err(NotAnimated::UnrecognisedFormat)
         ));
+    }
+
+    #[test]
+    fn a_decode_is_not_queued_before_its_turn() {
+        AsyncComputeTaskPool::get_or_init(TaskPool::new);
+        let decodes = Arc::new(Semaphore::new(1));
+        let running = decodes.clone().try_acquire_owned().unwrap();
+        let mut waiting = Box::pin(decode_in_turn(decodes.clone(), gif(2, 8, 100)));
+        assert!(block_on(poll_once(&mut waiting)).is_none());
+
+        // the pool gets to other work, and the waiting decode was not ahead of it
+        block_on(decode_in_turn(
+            Arc::new(Semaphore::new(1)),
+            gif(20, 256, 100),
+        ))
+        .unwrap();
+        assert!(block_on(poll_once(&mut waiting)).is_none());
+
+        drop(running);
+        assert_eq!(block_on(waiting).unwrap().0.len(), 2);
+        assert_eq!(decodes.available_permits(), 1);
+    }
+
+    #[test]
+    fn a_dropped_load_gives_its_turn_to_the_next() {
+        AsyncComputeTaskPool::get_or_init(TaskPool::new);
+        let decodes = Arc::new(Semaphore::new(1));
+        let running = decodes.clone().try_acquire_owned().unwrap();
+        let mut dropped = Box::pin(decode_in_turn(decodes.clone(), gif(2, 8, 100)));
+        let mut next = Box::pin(decode_in_turn(decodes, gif(3, 8, 100)));
+        assert!(block_on(poll_once(&mut dropped)).is_none());
+        assert!(block_on(poll_once(&mut next)).is_none());
+
+        drop(dropped);
+        drop(running);
+        assert_eq!(block_on(next).unwrap().0.len(), 3);
     }
 
     #[test]

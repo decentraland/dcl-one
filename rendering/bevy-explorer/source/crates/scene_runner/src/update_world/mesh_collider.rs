@@ -235,8 +235,8 @@ impl ColliderShapes {
         let Some(mesh_data) = main_world_mesh(meshes, mesh) else {
             return ShapeRequest::Unavailable;
         };
-        // the headless page has no pool worker: a build would run on this thread anyway, and one that
-        // panics would no longer stop the tick
+        // the headless page has no async-compute worker: a build would run on this thread anyway, and
+        // one that panics would no longer stop the tick
         let no_worker = cfg!(target_arch = "wasm32") && server_mode();
         let input = match collider_shape_input(mesh_data) {
             Some(input) if input.1.len() >= ASYNC_SHAPE_TRIANGLES && !no_worker => input,

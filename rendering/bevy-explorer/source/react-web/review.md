@@ -1380,7 +1380,8 @@ the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot
   (its `error` event), or that downloads and throws as it runs (`load` with `__bevyBootRan` not true).
 - **Initialisation**: a rejected `initEngine`, and a render or engine worker that reports it did not
   start (`{ __bevy_ready, error }`: the GPU refused, `engine_run` failing), is recorded by boot.js
-  (`window.__bevyBootFailure`) with the error's text.
+  (`window.__bevyBootFailure`) with the error's text. An async-compute worker that did not start
+  makes the engine panic on its first frame instead (`report_async_worker_lost`).
 - **Panic**: one before the first frame, or within `ENGINE_PANIC_WINDOW_MS` of the launch while the
   world is not reached, is shown as is, before the failure it causes. One stashed by the time of the
   launch stops the launch. One stashed later does not stop a sign-in retried on the running engine.
