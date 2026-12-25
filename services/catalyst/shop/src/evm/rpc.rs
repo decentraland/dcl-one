@@ -174,6 +174,7 @@ impl Rpc {
                 SendError::Refused(m) => {
                     RpcError::Transport(format!("{method}: endpoint refused: {m}"))
                 }
+                SendError::Unresolved(m) => RpcError::Transport(format!("{method}: {m}")),
                 SendError::Http(e) => RpcError::Transport(format!("{method}: {e}")),
             })?;
         let status = resp.status();

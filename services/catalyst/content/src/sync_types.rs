@@ -229,7 +229,7 @@ impl From<crate::http::SendError> for SyncError {
     fn from(e: crate::http::SendError) -> Self {
         match e {
             crate::http::SendError::Http(e) => Self::Http(e),
-            refused @ crate::http::SendError::Refused(_) => Self::Other(refused.to_string()),
+            unsent => Self::Other(unsent.to_string()),
         }
     }
 }

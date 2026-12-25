@@ -632,7 +632,7 @@ export async function cancelBid(opts: {
 }): Promise<string> {
   const { bid } = opts;
   const bidder = await bounded(walletAccount(opts.provider), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
-  if (bidder !== bid.bidder.toLowerCase()) throw new Error("Only the account that placed this bid can cancel it.");
+  if (bidder !== bid.bidder.toLowerCase()) throw new WalletAccountChangedError();
   if (isBidTrade(bid)) {
     const trade =
       opts.reviewed ??
@@ -642,9 +642,9 @@ export async function cancelBid(opts: {
     if (!isOffersTrade(trade, bid)) throw new OfferMismatchError();
     return guardStep(opts.provider, (to) => cancelTrade({ ...to, review: opts.review, trade, mode: opts.mode, wait: opts.wait }), opts.onAnswered);
   }
-  if (opts.mode === "gasless-only") throw new Error("This bid can only be cancelled from a web3 wallet.");
+  if (opts.mode === "gasless-only") throw new OfferMismatchError();
   const bidContract = LEGACY_BID[bid.chainId]?.address;
-  if (!bidContract || !bid.tokenId) throw new Error("This bid cannot be cancelled from the Shop: it names no Bid contract.");
+  if (!bidContract || !bid.tokenId) throw new OfferMismatchError();
   if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
   // The contract cancels whichever offer the bidder holds on the token: it has to be this one now. One that takes its place after
   // this read can't be told apart.

@@ -970,6 +970,9 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.translate_requests` (source address) | 120 a minute | each `POST /translate` with a valid body |
 | `social.translate_source_chars` (source address) | 100,000 characters an hour | the texts of a `POST /translate` the cache lacks, before they go to the engine, each as its characters plus 100 (an empty text included); refunded when the node's spend is refused |
 | `social.translate_node_chars` (node) | 5,000,000 characters a day | same, after the address's spend |
+| `social.email_confirmations_wallet` (wallet) | 5 an hour | each `PUT /notifications/set-email` that sends a confirmation mail; refunded when the mail was not sent |
+| `social.email_confirmations_email` (SHA-256 of the lower-cased email) | 3 an hour | the same mail, after the wallet's spend; a refusal refunds the wallet, and an unsent mail refunds both |
+| `social.email_confirmations_email_daily` (same) | 10 a day | the same mail, after both; a refusal refunds both, and an unsent mail all three |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
 | `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
@@ -998,6 +1001,13 @@ takes a connection, reads only the process's own buckets. The owner and pair
 spends and their refunds run on the connection the claim checked out, before its
 transaction opens and after it ends, so a claim waits for no second connection;
 a claim whose statement failed releases the connection and refunds in a task.
+
+The two confirmation budgets of an email address count every wallet that names
+it, so a request can get 429 although its own wallet spent nothing. This is an
+accepted cost of limiting what one address receives. A mail counts as unsent
+when the provider refused it, answered an error or was never reached, or when
+its code could not be stored. One without an answer may have been delivered and
+stays counted.
 
 A deployment holds its pointers with `fleet_limit::hold`, after the process's own
 windows admitted them. One statement reads which of the entity's rows are still
@@ -1046,8 +1056,9 @@ importer does not read or write it.
 ## Blob handoff pins workload
 
 A blob route (`GET /contents/{hash}`, the worlds mount, the item thumbnail and
-image routes, the Builder's `/v1/storage/contents/{hash}`) serves a file of a
-tree the collector unlinks from. On the shared mount a delete by another pod
+image routes, the Builder's `/v1/storage/contents/{hash}`, `/convert` for a
+stored original of more than 2 MiB) serves a file of a tree the collector
+unlinks from. On the shared mount a delete by another pod
 fails the next read of a descriptor already open (`ESTALE`), so a file must
 stay stored until the transfer's last byte. `ops.blob_handoff_pins` keeps it
 (`storage/src/gc/handoff.rs`). Invariants: no unlink check misses a pin
@@ -1068,7 +1079,7 @@ database clock.
   served often costs one write per process per window, not one per request.
 - **A stream pin** covers a larger body the node streams itself (a ranged GET,
   a node without the gateway alias, a file too large to hand over, a Builder
-  file). Its row lives 5 minutes; a row with at least 4 minutes left is reused.
+  file, a `/convert` original). Its row lives 5 minutes; a row with at least 4 minutes left is reused.
   The file is opened again under the pin. One task per process renews the rows
   of the bodies still alive every 60 s, in one statement: an `UPDATE` joined
   to `unnest` of the keys, in key order, that extends only rows with more
@@ -2158,7 +2169,10 @@ admitted under advisory locks (deployer, world, node budget); the per-world
 count and byte sums read `pending_scenes (world_name, created_at)`. The blob
 collector keeps every file a pending row names, and a leased job reclaims
 expired uploads under the exclusive store lock, unlinking only files a
-batch of that upload wrote (`pending_scene_files.written`). Local content
+batch of that upload wrote (`pending_scene_files.written`), in further holds
+for up to a minute a run when one doesn't reach them all; a hold that leaves
+files clears `written` on those it settled, so the next starts from the rest.
+Local content
 deploys (`POST /entities` and partial publication) and world scene deploys
 take that lock's shared side in their write transaction and re-check every
 file they name, so an unlink batch never removes a file such a deployment
@@ -2190,8 +2204,10 @@ uploads' `content.pending_deployments` rows and unlinks the files they wrote
 (`pending_deployment_files.written`) that no reference names in one
 transaction under the exclusive lock; an upload whose files one hold did not
 all settle keeps its row and clears `written` on those it settled, so the next
-run starts from the rest. It reads the world scenes' content
-lists before taking the lock and, under it, only the rows written since; a
+hold starts from the rest. A run takes further holds for them for up to a
+minute and leaves what remains to the next run. It reads the world scenes'
+content lists before a batch's first hold and, under the lock of each hold,
+only the rows written since; a
 lock still busy after 30 s ends the run, and uploads that wrote no file go
 without it. An upload a newer deployment overtook is released the same way
 within its request, which takes the lock only if it is free and otherwise

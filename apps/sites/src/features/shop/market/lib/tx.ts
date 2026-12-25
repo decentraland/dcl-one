@@ -73,6 +73,9 @@ export const RELOAD_IF_CANCELLED = " If you cancelled it in your wallet, reload 
 /** A buy dialog's answer when the MANA approval reverted: the sale was never sent. */
 export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";
 
+/** What someone reads when their wallet is on another account than their sign-in: only one of these two ends it. */
+export const WALLET_ON_ANOTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
+
 /**
  * The wallet is no longer on the account a write was decided for: that write was not signed or sent. `approvalSent`
  * says a MANA approval had already gone out for the purchase it stopped.
@@ -94,9 +97,9 @@ export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
 
-/** The wallet declined (4001), or said so in words (EIP-1193 wallets vary). */
+/** The wallet declined (4001, or ethers' ACTION_REJECTED), or said so in words (EIP-1193 wallets vary). */
 export function declined(e: unknown): boolean {
-  if (isUserRejection(e)) return true;
+  if (isUserRejection(e) || (e as { code?: unknown } | null)?.code === "ACTION_REJECTED") return true;
   return /user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
 }
 

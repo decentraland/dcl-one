@@ -665,6 +665,7 @@ describe("CancelOfferDialog", () => {
 
   it.each<[string, unknown, string]>([
     ["its owner said no", Object.assign(new Error("User rejected the request."), { code: 4001 }), "You cancelled the request in your wallet."],
+    ["its owner said no, in ethers' words", Object.assign(new Error("Denied."), { code: "ACTION_REJECTED" }), "You cancelled the request in your wallet."],
     ["it can't pay the fee", new Error("insufficient funds for gas * price + value"), "You don't have enough POL for the network fee."],
   ])("should say that the offer wasn't cancelled, and offer another try, when the wallet sent nothing because %s", async (_why, error, says) => {
     relay = refused;
@@ -707,10 +708,11 @@ describe("CancelOfferDialog", () => {
     const bid = await signedOffer(wallet, { id: "t-2" });
     const onClose = vi.fn();
     const read = vi.fn(async (_list: string) => []);
+    // The keys of the offers a token received, of an account's and of its authorization, whole.
     function Page() {
-      useQuery({ queryKey: ["bids-by-asset"], queryFn: () => read("bids-by-asset") });
-      useQuery({ queryKey: ["bids-by-address"], queryFn: () => read("bids-by-address") });
-      useQuery({ queryKey: ["open-offers"], queryFn: () => read("open-offers") });
+      useQuery({ queryKey: ["bids-by-asset", BOOK.collection, "42", "recently_offered"], queryFn: () => read("bids-by-asset") });
+      useQuery({ queryKey: ["bids-by-address", wallet.address], queryFn: () => read("bids-by-address") });
+      useQuery({ queryKey: ["open-offers", CHAIN.POLYGON, wallet.address], queryFn: () => read("open-offers") });
       return null;
     }
     mount(wallet, <><Page /><CancelOfferDialog bid={bid} asset={asset} managed={false} onClose={onClose} wait={noWait} /></>);
@@ -755,11 +757,29 @@ describe("CancelOfferDialog", () => {
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
   });
 
-  it("should send nothing for a legacy offer that names another contract", async () => {
-    const { wallet } = await review({ row: (w) => ({ ...LEGACY_BID_ROW, bidder: w.address, bidAddress: BOOK.creator }) });
+  it.each<[string, Partial<Bid>]>([
+    ["names another contract", { bidAddress: BOOK.creator }],
+    ["names no id on chain", { blockchainId: undefined }],
+    ["names no token", { tokenId: undefined }],
+  ])("should send nothing for a legacy offer that %s, and offer nothing that would read the same", async (_what, over) => {
+    const { wallet, locked } = await review({ row: (w) => ({ ...LEGACY_BID_ROW, bidder: w.address, ...over }) });
     await cancel();
-    expect((await screen.findByRole("alert")).textContent).toBe(UNCONFIRMED);
-    expect(wallet.sent).toHaveLength(0);
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't check this offer. It can't be cancelled from here.");
+    expect(buttons()).toEqual(["Close", "Close"]);
+    expect([posts, wallet.sent.length, locked()]).toEqual([0, 0, false]);
+  });
+
+  it.each<[string, boolean, string]>([
+    ["say that the wallet is on another account, and not that its owner said no", false, "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."],
+    ["ask an email account for no switch of wallet", true, "This account isn't the one that made the offer."],
+  ])("should %s", async (_what, managed, why) => {
+    const { wallet, locked } = await review({ managed });
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (request.method === "eth_accounts" || request.method === "eth_requestAccounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+    await cancel();
+    expect((await screen.findByRole("alert")).textContent).toBe(`We couldn't cancel this offer. ${why}`);
+    expect(buttons()).toEqual(["Close", "Cancel", "Try again"]);
+    expect([posts, wallet.sent.length, wallet.signed.length, locked()]).toEqual([0, 0, 0, false]);
   });
 });
 

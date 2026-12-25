@@ -1,7 +1,8 @@
 -- One row per trade with every asset inlined, so a trade's head and assets
 -- land in one batch. Hex and addresses are lowercased as the node's insert
 -- paths store them (keccak of the decoded bytes is case-blind); `checks` is
--- copied as stored. `extra` follows the mirror's convention: '' / '0x' -> ''.
+-- copied as stored. `extra` follows the mirror's convention: '' / '0x' -> '';
+-- so does `beneficiary`, which only a received asset has.
 -- `trade_digest` (the V3 cancellation key upstream stored at creation) is
 -- copied lowercase when it is a 32-byte hex value, else NULL: the node's
 -- trade-events fold verifies it against the signature, or rebuilds it.
@@ -27,7 +28,7 @@ JOIN LATERAL (
                'direction', ta.direction::text,
                'asset_type', ta.asset_type,
                'contract_address', lower(ta.contract_address),
-               'beneficiary', NULLIF(lower(ta.beneficiary), ''),
+               'beneficiary', CASE WHEN ta.direction = 'received' THEN NULLIF(lower(ta.beneficiary), '') END,
                'extra', CASE WHEN ta.extra IS NULL OR ta.extra IN ('', '0x') THEN '' ELSE ta.extra END,
                'amount', e20.amount::text,
                'token_id', e721.token_id,
