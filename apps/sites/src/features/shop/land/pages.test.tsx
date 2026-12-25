@@ -964,6 +964,16 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(await enabledButton("Claim Parcel")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /List for rent/ })).toBeNull();
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Sell" })).toBeNull();
+  });
+
+  it("offers a reported NAME no sale", async () => {
+    setReported(true);
+    renderManage("web3", nameResult(), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    await screen.findByTestId("token-reported");
+    expect(screen.getByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Sell" })).toBeNull();
+    expect(screen.queryByText(/sell/)).toBeNull();
   });
 
   it("asks nothing of the wallet from a rental dialog opened before the report was read", async () => {

@@ -110,8 +110,8 @@ export default function ManageAsset(props: ManageAssetProps) {
   const sendsHere = useSendsOnEthereum(asset.data?.nft);
   const tradesHere = useTradesOnEthereum(asset.data?.nft ?? null);
   const accountKind = useShopAccountKind();
-  // The node refuses to sell or rent out a reported LAND; taking a listing down, claiming it back and transferring it stay.
-  const reported = useReportedToken(land && asset.data ? asset.data.nft : null);
+  // The node refuses to sell or rent out a reported token; taking a listing down, claiming it back and transferring it stay.
+  const reported = useReportedToken(asset.data?.nft ?? null);
   const now = (props.now ?? Date.now)();
   const canTransact = !!wallet.provider && !!wallet.signer;
   // A dialog goes with its wallet, and doesn't come back by itself: a new one wouldn't know what that one sent.
@@ -192,7 +192,7 @@ export default function ManageAsset(props: ManageAssetProps) {
     );
   }
 
-  if (!land) return <NonLandManage result={result} tokenHref={tokenHref} />;
+  if (!land) return <NonLandManage result={result} tokenHref={tokenHref} reported={reported} />;
 
   const owner = { chainId: result.nft.chainId, contractAddress, tokenId, owner: result.nft.owner };
   const account = wallet.account;
@@ -334,11 +334,7 @@ export default function ManageAsset(props: ManageAssetProps) {
         </div>
       ) : null}
 
-      {reported ? (
-        <div className="shop-land-note shop-land-note--warn" role="status" data-testid="token-reported">
-          <p>{REPORTED_LINE}</p>
-        </div>
-      ) : null}
+      {reported ? <ReportedNote /> : null}
 
       <div className="shop-land-detail">
         <div className="shop-land-detail__aside">
@@ -377,62 +373,66 @@ export default function ManageAsset(props: ManageAssetProps) {
             {d.kind === "estate" || d.kind === "parcel" ? <p className="shop-land-page__sub">{d.description || "No description"}</p> : null}
           </section>
 
-          <section className="shop-land-box" aria-labelledby="shop-land-sell">
-            <div className="shop-land-box__head">
-              <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
-              {olderSale && !locked ? null : (sendsHere || reported) && order && !locked ? (
-                <Button size="sm" variant="secondary" href={`${tokenHref}/cancel`}>
-                  Remove listing
-                </Button>
-              ) : reported && !locked ? null : locked || (sendsHere && !tradesHere) ? (
-                <Button size="sm" disabled title={locked ? `Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.` : "Listing it for sale needs a web3 wallet."}>
-                  {order ? "Edit listing" : "List for sale"}
-                </Button>
-              ) : (
-                <Button size="sm" href={`${tokenHref}/sell`}>
-                  {order ? "Edit listing" : "List for sale"}
-                </Button>
-              )}
-            </div>
-            {order ? (
-              <div className="shop-land-box__cols">
-                <div className="shop-land-box__col">
-                  <span>Price</span>
-                  <Mana wei={order.price} />
-                </div>
-                <div className="shop-land-box__col">
-                  <span>Expiration date</span>
-                  <span>{dateText(epochMs(order.expiresAt))}</span>
-                </div>
+          {reported && !order ? null : (
+            <section className="shop-land-box" aria-labelledby="shop-land-sell">
+              <div className="shop-land-box__head">
+                <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
+                {olderSale && !locked ? null : (sendsHere || reported) && order && !locked ? (
+                  <Button size="sm" variant="secondary" href={`${tokenHref}/cancel`}>
+                    Remove listing
+                  </Button>
+                ) : locked || (sendsHere && !tradesHere) ? (
+                  <Button size="sm" disabled title={locked ? `Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.` : "Listing it for sale needs a web3 wallet."}>
+                    {order ? "Edit listing" : "List for sale"}
+                  </Button>
+                ) : (
+                  <Button size="sm" href={`${tokenHref}/sell`}>
+                    {order ? "Edit listing" : "List for sale"}
+                  </Button>
+                )}
               </div>
-            ) : null}
-            {olderSale ? <p className="shop-land-page__sub">It&apos;s on sale with an older kind of listing, so it can&apos;t be removed from this account.</p> : null}
-          </section>
+              {order ? (
+                <div className="shop-land-box__cols">
+                  <div className="shop-land-box__col">
+                    <span>Price</span>
+                    <Mana wei={order.price} />
+                  </div>
+                  <div className="shop-land-box__col">
+                    <span>Expiration date</span>
+                    <span>{dateText(epochMs(order.expiresAt))}</span>
+                  </div>
+                </div>
+              ) : null}
+              {olderSale ? <p className="shop-land-page__sub">It&apos;s on sale with an older kind of listing, so it can&apos;t be removed from this account.</p> : null}
+            </section>
+          )}
 
-          <RentBox
-            rental={rental}
-            earlier={isRentalOpen(rental) && !sameAddress(rental?.lessor, account)}
-            assetWord={assetWord}
-            claimable={claimable}
-            now={now}
-            tokenHref={tokenHref}
-            disabled={!!waiting || (!sendsHere && (!canTransact || wrongNetwork))}
-            onRemove={
-              sendsHere
-                ? () => rental && openByEmail({ kind: "remove", rental })
-                : reported
-                  ? (event) => rental && openDialog({ kind: "remove", rental, openRentalId }, event.currentTarget)
-                  : undefined
-            }
-            removeDisabled={!sendsHere && (!!waiting || !canTransact || wrongNetwork)}
-            lists={!reported && (!sendsHere || tradesHere)}
-            onList={(event) => {
-              if (!sendsHere) return openDialog({ kind: "list", again: listAgain, rental: isRentalOpen(rental) || listAgain ? rental : null, openRentalId }, event.currentTarget);
-              setNotice(null);
-              setRenting(true);
-            }}
-            onClaim={(event) => rental && (sendsHere ? openByEmail({ kind: "claim", rental }) : openDialog({ kind: "claim", rental, openRentalId }, event.currentTarget))}
-          />
+          {reported && !rental ? null : (
+            <RentBox
+              rental={rental}
+              earlier={isRentalOpen(rental) && !sameAddress(rental?.lessor, account)}
+              assetWord={assetWord}
+              claimable={claimable}
+              now={now}
+              tokenHref={tokenHref}
+              disabled={!!waiting || (!sendsHere && (!canTransact || wrongNetwork))}
+              onRemove={
+                sendsHere
+                  ? () => rental && openByEmail({ kind: "remove", rental })
+                  : reported
+                    ? (event) => rental && openDialog({ kind: "remove", rental, openRentalId }, event.currentTarget)
+                    : undefined
+              }
+              removeDisabled={!sendsHere && (!!waiting || !canTransact || wrongNetwork)}
+              lists={!reported && (!sendsHere || tradesHere)}
+              onList={(event) => {
+                if (!sendsHere) return openDialog({ kind: "list", again: listAgain, rental: isRentalOpen(rental) || listAgain ? rental : null, openRentalId }, event.currentTarget);
+                setNotice(null);
+                setRenting(true);
+              }}
+              onClaim={(event) => rental && (sendsHere ? openByEmail({ kind: "claim", rental }) : openDialog({ kind: "claim", rental, openRentalId }, event.currentTarget))}
+            />
+          )}
 
           {d.kind === "estate" ? <EstateParcels parcels={d.parcels} total={d.size} /> : null}
           <RentalHistory contractAddress={contractAddress} tokenId={tokenId} client={props.client} />
@@ -625,27 +625,38 @@ function RentBox({
   );
 }
 
-function NonLandManage({ result, tokenHref }: { result: NftResult; tokenHref: string }) {
+function ReportedNote() {
+  return (
+    <div className="shop-land-note shop-land-note--warn" role="status" data-testid="token-reported">
+      <p>{REPORTED_LINE}</p>
+    </div>
+  );
+}
+
+function NonLandManage({ result, tokenHref, reported }: { result: NftResult; tokenHref: string; reported: boolean }) {
   const d = landData(result);
   return (
     <div className="shop-land-page">
       <Link className="shop-land-back" to={tokenHref}>
         ← Back to {result.nft.name}
       </Link>
+      {reported ? <ReportedNote /> : null}
       <section className="shop-land-box">
         <h1>{result.nft.name}</h1>
         {d.kind === "name" ? (
           <>
             <p className="shop-land-page__sub">
-              A NAME's World, its scenes and the LAND it points to are managed in the Creator Hub. You can sell or transfer it from the Shop.
+              A NAME's World, its scenes and the LAND it points to are managed in the Creator Hub. You can {reported ? "" : "sell or "}transfer it from the Shop.
             </p>
             <div className="shop-land-actions">
               <Button size="md" href={CREATOR_HUB_HREF}>
                 Open in Creator Hub
               </Button>
-              <Button size="md" variant="secondary" href={`${tokenHref}/sell`}>
-                Sell
-              </Button>
+              {reported ? null : (
+                <Button size="md" variant="secondary" href={`${tokenHref}/sell`}>
+                  Sell
+                </Button>
+              )}
               <Button size="md" variant="secondary" href={`${tokenHref}/transfer`}>
                 Transfer
               </Button>
@@ -653,9 +664,11 @@ function NonLandManage({ result, tokenHref }: { result: NftResult; tokenHref: st
           </>
         ) : (
           <div className="shop-land-actions">
-            <Button size="md" href={`${tokenHref}/sell`}>
-              Sell
-            </Button>
+            {reported ? null : (
+              <Button size="md" href={`${tokenHref}/sell`}>
+                Sell
+              </Button>
+            )}
             <Button size="md" variant="secondary" href={`${tokenHref}/transfer`}>
               Transfer
             </Button>
