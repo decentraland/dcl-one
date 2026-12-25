@@ -150,6 +150,10 @@ struct Meta {
     warnings: Vec<String>,
     /// Why the load does not count.
     refusals: Vec<String>,
+    /// The wall clock as each link's clock started, read as the recorders started: the
+    /// journals' and the recordings' zero.
+    #[serde(skip)]
+    recorded_from: Option<Pair<f64>>,
 }
 
 fn wall_ms() -> f64 {
@@ -169,12 +173,25 @@ struct Journaled {
     fate: Fate,
 }
 
-/// How far the wall clock may move against a link's clock during a load before a warning says so.
-const CLOCK_MOVED_MS: f64 = 10.0;
+/// How far the wall clock may move against a link's clock during a load that counts.
+const CLOCK_MOVED_MS: f64 = 50.0;
 
 /// The wall clock, in milliseconds, as `link`'s clock started.
 fn link_zero(link: &FaultLink) -> f64 {
     wall_ms() - link.clock().as_secs_f64() * 1000.0
+}
+
+/// Why a load does not count when the wall clock moved against `name`'s clock between `started`
+/// and `ended`, both [`link_zero`]: the recording and the journal keep the clock of their start,
+/// the marks the clock of the moment.
+fn clock_moved(name: &str, started: f64, ended: f64) -> Option<String> {
+    let moved = ended - started;
+    (moved.abs() > CLOCK_MOVED_MS).then(|| {
+        format!(
+            "the wall clock moved {moved:.0} ms against the {name}'s link during the load: its \
+             recording and journal no longer line up with the marks"
+        )
+    })
 }
 
 /// Writes every packet that reached `link` to `to`, one JSON object a line in arrival order, its
@@ -300,11 +317,6 @@ impl Rig {
             a: FaultLink::udp(&ctx, "sender", listen, server).await?,
             b: FaultLink::udp(&ctx, "observer", listen, server).await?,
         };
-        // the journals keep to the wall clock of the load's start, as the recordings do
-        let zeros = Pair {
-            a: link_zero(&links.a),
-            b: link_zero(&links.b),
-        };
         if !self.reconnects() {
             // the only connection these clients make must not know a faster path than the case's
             let first = self.played(load).next().context("no case")?;
@@ -326,19 +338,20 @@ impl Rig {
         };
         let clients = Pair { a, b };
         let played = self.play(load, directory, meta, &links, &clients).await;
-        for (link, zero, name) in [
-            (&links.a, zeros.a, "journal-a.jsonl"),
-            (&links.b, zeros.b, "journal-b.jsonl"),
+        let now = Pair {
+            a: link_zero(&links.a),
+            b: link_zero(&links.b),
+        };
+        // a load that ended before its recorders started has its journals only
+        let from = meta.lock().recorded_from.unwrap_or(now);
+        for (link, from, now, who, name) in [
+            (&links.a, from.a, now.a, "sender", "journal-a.jsonl"),
+            (&links.b, from.b, now.b, "observer", "journal-b.jsonl"),
         ] {
-            let moved = link_zero(link) - zero;
-            if moved.abs() > CLOCK_MOVED_MS {
-                meta.lock().warnings.push(format!(
-                    "the wall clock moved {moved:.0} ms during the load: times in {name} after \
-                     the move are off by that much against the marks"
-                ));
-            }
-            if let Err(error) = journal(link, zero, &directory.join(name)) {
-                meta.lock().warnings.push(format!("{error:#}"));
+            let mut meta = meta.lock();
+            meta.refusals.extend(clock_moved(who, from, now));
+            if let Err(error) = journal(link, from, &directory.join(name)) {
+                meta.refusals.push(format!("{error:#}"));
             }
         }
         meta.lock().links = Pair {
@@ -522,6 +535,10 @@ impl Rig {
             meta.lock().start_flows = Some(flows(links));
         }
 
+        meta.lock().recorded_from = Some(Pair {
+            a: link_zero(&links.a),
+            b: link_zero(&links.b),
+        });
         let recorders = Pair {
             a: Recorder::start(a, directory.join("a.jsonl"), &b_wallet).await?,
             b: Recorder::start(b, directory.join("b.jsonl"), &a_wallet).await?,
@@ -1737,6 +1754,9 @@ mod tests {
         let to = directory.join("journal-a.jsonl");
         journal(&link, zero, &to).unwrap();
         let text = std::fs::read_to_string(&to).unwrap();
+        // a later zero moves every time with it
+        journal(&link, zero + 1000.0, &to).unwrap();
+        let shifted = std::fs::read_to_string(&to).unwrap();
         let _ = std::fs::remove_dir_all(&directory);
         let lines: Vec<Value> = text
             .lines()
@@ -1771,5 +1791,31 @@ mod tests {
         );
         // the delay lies between the packet up and the answer down
         assert!(at[1] - at[0] >= 25.0, "{at:?}");
+        let moved: Vec<f64> = shifted
+            .lines()
+            .zip(&at)
+            .map(|(line, at)| {
+                let line: Value = serde_json::from_str(line).unwrap();
+                line["wall_ms"].as_f64().unwrap() - at
+            })
+            .collect();
+        assert_eq!(moved.len(), 3);
+        assert!(
+            moved.iter().all(|by| (by - 1000.0).abs() < 0.01),
+            "{moved:?}"
+        );
+    }
+
+    /// A wall clock that moved against a link's after the recorders started fails the load.
+    #[test]
+    fn a_load_whose_wall_clock_moved_does_not_count() {
+        assert_eq!(clock_moved("sender", 1000.0, 1049.0), None);
+        assert_eq!(clock_moved("sender", 1000.0, 951.0), None);
+        let refusal = clock_moved("observer", 1000.0, 940.0).unwrap();
+        assert!(
+            refusal.contains("moved -60 ms against the observer's link"),
+            "{refusal}"
+        );
+        assert!(clock_moved("sender", 1000.0, 1051.0).is_some());
     }
 }

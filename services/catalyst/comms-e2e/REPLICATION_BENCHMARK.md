@@ -92,7 +92,9 @@ Before a load the processor is at most 35 % and the graphics card at most 20 % b
   moves it;
 - each step that runs until a distance reached it in its time;
 - in a script of timed moves at one speed, the sender moved within 10 % of it, and at least half of
-  the expected frames show it moving.
+  the expected frames show it moving;
+- the wall clock moved at most 50 ms against the links' clock from the recorders' start to the
+  end, and both journals were written.
 
 A load also fails when its cases take five minutes each longer than their scripts; its clients are
 closed and its `meta.json` says why.
@@ -108,10 +110,9 @@ A load that fails is kept in `attempts/` and repeated, three times unless `--att
 - `journal-a.jsonl` and `journal-b.jsonl`: every datagram that reached the sender's and the
   observer's fault link, one JSON object a line in arrival order: `direction` (`up` from the
   client, `down` to it), `wall_ms` (when it arrived, on the wall clock of the marks in
-  `meta.json` as it stood when the load began), `bytes` (the UDP payload) and `fate`: `Passed`,
-  `Delayed` (held by the case's delay, jitter, a stall, a hold or a bottleneck) or `Lost`
-  (lost on the path or overflowing its bottleneck). A warning in `meta.json` says when the wall
-  clock moved during the load. A datagram is noted as it arrives, before the fault acts, so
+  `meta.json` as it stood when the recorders started), `bytes` (the UDP payload) and `fate`:
+  `Passed`, `Delayed` (held by the case's delay, jitter, a stall, a hold or a bottleneck) or
+  `Lost` (lost on the path or overflowing its bottleneck). A datagram is noted as it arrives, before the fault acts, so
   `up` is what the client sent and `down` what the server sent. Live loads wrote 450 to 850
   datagrams, 35 to 65 KB, a minute for each link. A link keeps 500,000 datagrams a direction;
   `links.a.unrecorded` and `links.b.unrecorded` in `meta.json` count any after that.
