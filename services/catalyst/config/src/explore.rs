@@ -215,7 +215,8 @@ pub struct ExploreConfig {
 
     /// Whether an `/ab-cdn` request stores what it fetched. Off, requests
     /// serve from the sources and the stored copies but write neither the
-    /// mount nor manifest rows: for when the conversion job is the only
+    /// mount nor manifest rows, and the job that stores active entities'
+    /// manifests does not run: for when the conversion job is the only
     /// publisher.
     #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_store_on_request: bool,

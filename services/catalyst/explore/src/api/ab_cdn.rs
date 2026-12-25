@@ -122,9 +122,11 @@ use bytes::Bytes;
 use super::Shared;
 use crate::filecache::{FileCache, Served, Source, Supply, valid_rel};
 use crate::publication::manifests::{
-    Assets, MAX_MANIFEST_BYTES, Manifests, Put, TOMBSTONE_RETENTION,
+    Assets, MAX_MANIFEST_BYTES, Manifests, Put, TOMBSTONE_RETENTION, both_stored_sql,
 };
 use crate::publication::{ASSET_BUNDLES, Ledger, Outcome, PublishedStore, Record, overlapping};
+
+pub(super) mod store_active;
 
 pub const DEFAULT_UPSTREAM: &str = "https://ab-cdn.decentraland.org";
 pub const DEFAULT_CACHE_DIR: &str = "/var/lib/catalyst/ab-cdn";
@@ -425,10 +427,9 @@ macro_rules! held_sql {
             $id,
             " AND new.entity_type IN ('scene', 'wearable', 'emote') \
                            AND new.local_timestamp > timezone('UTC', now()) - interval '7 days' \
-                           AND (SELECT count(*) < 2 FROM ops.asset_bundle_manifests m \
-                                WHERE m.retired_at IS NULL \
-                                  AND m.key IN ('manifest/' || new.entity_id || '_mac.json', \
-                                                'manifest/' || new.entity_id || '_windows.json'))) \
+                           AND NOT ",
+            both_stored_sql!("new.entity_id"),
+            ") \
               OR EXISTS (SELECT 1 FROM worlds.world_scenes s \
                          JOIN worlds.worlds w ON w.name = s.world_name \
                          WHERE s.entity_id = ",
@@ -1713,15 +1714,7 @@ impl Cache {
             let _permit = permit;
             let (mut bytes, mut read) = (bytes, read);
             let denied = |entity: &str| holdings.as_ref().is_some_and(|h| h.denied(entity));
-            // Asked anew, not from the request's kept answer, right before the write.
-            let held = || async {
-                let (Some(holdings), Some(entity)) = (&holdings, manifest_entity(&key)) else {
-                    return Ok(false);
-                };
-                tokio::time::timeout(STORE_READ_TIMEOUT, holdings.held(entity))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("the holding read timed out"))?
-            };
+            let held = || held_now(holdings.as_ref(), &key);
             loop {
                 let refreshed = refresh_manifest(
                     &published,
@@ -1753,6 +1746,17 @@ impl Cache {
             }
         });
     }
+}
+
+/// Whether the entity of the manifest `key` is held, asked anew and not from
+/// a request's kept answer: right before the manifest's write.
+async fn held_now(holdings: Option<&Arc<dyn Holdings>>, key: &str) -> anyhow::Result<bool> {
+    let (Some(holdings), Some(entity)) = (holdings, manifest_entity(key)) else {
+        return Ok(false);
+    };
+    tokio::time::timeout(STORE_READ_TIMEOUT, holdings.held(entity))
+        .await
+        .map_err(|_| anyhow::anyhow!("the holding read timed out"))?
 }
 
 /// The manifest table could not be read within [`STORE_READ_TIMEOUT`].
@@ -1906,7 +1910,7 @@ async fn retire_unlisted(
 /// published; an unreadable ledger is no.
 async fn recorded_row(published: &PublishedStore, key: &str) -> bool {
     let kind = Kind::of(key);
-    if kind.entity().is_none() && !matches!(kind, Kind::SceneBundle) {
+    if kind.entity().is_none() && !matches!(kind, Kind::SceneBundle | Kind::Other) {
         return false;
     }
     match published.recorded(key).await {
@@ -2366,6 +2370,7 @@ pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
     if state.ab_cdn.published.is_none() {
         return;
     }
+    store_active::spawn(state, jobs);
     let state = state.clone();
     jobs.register_file_sweep(
         HOLDING_SWEEP_JOB,
@@ -4637,21 +4642,27 @@ mod tests {
         let lod = format!("LOD/1/{entity}_1_mac");
         let file = format!("v49/{entity}/scene.json");
         let manifest = format!("manifest/{entity}_mac.json");
+        let old = format!("manifest/{entity}_windows.json");
+        let old_body =
+            serde_json::json!({ "version": "v24", "files": ["o_windows"], "exitCode": 0 });
+        let flat = "v24/o_windows".to_string();
         let origin: Origin = Default::default();
         for (key, body) in [
             (&lod, b"lod".to_vec()),
             (&file, b"scene".to_vec()),
             (&manifest, manifest_json(&["s_mac"], Some(0))),
             (&"v49/assets/s_mac".to_string(), b"s".to_vec()),
+            (&old, serde_json::to_vec(&old_body).unwrap()),
+            (&flat, b"o".to_vec()),
         ] {
             origin.lock().insert(key.clone(), body);
         }
-        for key in [&lod, &file, &manifest] {
+        for key in [&lod, &file, &manifest, &old] {
             bytes_of(a.serve(key, origin_fetch(&origin)).await.unwrap());
         }
         a.landed().await;
         a.refreshed().await;
-        for key in [&lod, &file] {
+        for key in [&lod, &file, &flat] {
             assert!(published.recorded(key).await.unwrap().is_some(), "{key}");
         }
         assert!(table.body(&manifest).await.unwrap().is_some());
@@ -4666,12 +4677,17 @@ mod tests {
                 .with_manifests(table.clone()),
         );
         holdings.denied.lock().insert(entity.clone());
-        for key in [&lod, &file, &manifest] {
+        for key in [&lod, &file, &manifest, &old] {
             assert!(matches!(
                 b.serve(key, answering(failing)).await.unwrap(),
                 Served::Miss
             ));
         }
+        // The shared bundles only the denied manifests list go in the background.
+        let retired = crate::shared::test_wait::until(async || {
+            ledger.read(ASSET_BUNDLES, &flat).await.unwrap().is_none()
+        });
+        assert!(retired.await, "the flat bundle stays");
         assert_eq!(ledger.read(ASSET_BUNDLES, &lod).await.unwrap(), None);
         assert_eq!(ledger.read(ASSET_BUNDLES, &file).await.unwrap(), None);
         assert_eq!(table.body(&manifest).await.unwrap(), None);

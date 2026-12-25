@@ -7519,7 +7519,7 @@ async fn registry_boot_reads_cap_the_request_body() {
         let node = node_without_db(Settings::for_tests(sources)).await;
         let app = router(node.state.clone());
         for path in ["/entities/active", "/entities/versions"] {
-            let path = format!("/asset-bundle-registry{path}");
+            let path = format!("/asset-bundle-registry{path}?world_name=example.dcl.eth");
             for (body, expected) in [
                 (world.clone(), admitted(&node)),
                 (over.clone(), StatusCode::PAYLOAD_TOO_LARGE),

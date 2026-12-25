@@ -18,7 +18,8 @@ scenes there saw an empty world.
 With no metadata source (`EXPLORER_REGISTRY_METADATA_SOURCE_URL`, else
 `EXPLORER_REGISTRY_SOURCE_URL`, blank) Catalyst answers the Registry's contract
 from its own tables. No setting, table or cache is added. A node with a source
-forwards as before.
+forwards as before. A read is bounded by a slot, a short statement timeout and,
+without a world, 10,000 pointers.
 
 | Registry field | Read from |
 | --- | --- |
@@ -29,9 +30,27 @@ forwards as before.
 | `/queues/status` | the unfinished rows of `ops.abgen_conversion` |
 
 An entity is served when mac and windows are both stored. Until then the newest
-complete deployment it replaced is served as `fallback`. The holding rule keeps
-that deployment's bundles for up to seven days while its successor has not both
-manifests. `GET /entities/status` verifies the signed request here.
+complete deployment it replaced is served as `fallback`, decided for each
+deployment alone, so the answer for a parcel does not depend on the others in
+the request. A scene unpublished here is never one and ends the search: its
+parcels were left empty. The holding rule keeps that deployment's bundles for up
+to seven days while its successor has not both manifests, or, where the content
+history prune is on, until it removes the replaced row
+(`CONTENT_HISTORY_PRUNE_GRACE_HOURS`), if sooner.
+
+A world's scenes are the ones its manifest lists parcels of: the worlds core
+decides both (its own scenes, an unblocked world, a name not on the deny list).
+A world held only as a mirrored copy has an empty manifest and no scenes here.
+`GET /entities/status` verifies the signed request here.
+
+Clients learn of entities here, so nobody requests the manifests of one that is
+missing. A leased job, `ab-cdn-store-active`, reads the manifests of active
+entities that have not both from the sources `/ab-cdn` asks
+(`ABGEN_UPSTREAM_AB_CDN`, then `ABGEN_RESULT_CDN`) and publishes them the same
+way: the last day's every two minutes, all of them every six hours, one at a
+time. It covers an entity synced from another node and a conversion of this one
+whose publication failed. It runs only without a metadata source, and not with
+`AB_CDN_STORE_ON_REQUEST=false`.
 
 A stored manifest means every file it lists is published, so the bundle store
 must accept what the producer wrote. Two rules follow from the 25,974 files the
@@ -53,8 +72,13 @@ manifests of a test network's active entities list, all found under them:
 
 ## Consequences
 
-A node must hold the manifests of its active entities before its source is
-blanked, or those entities disappear for clients. Requesting
-`/ab-cdn/manifest/<id>_<platform>.json` for a held entity stores the manifest
-and its files; `/asset-bundle-registry/entities/status/<id>` then reads
-`complete`. New deployments are stored by the conversion job.
+A node stores the bundles of every active entity its sources have converted: 12
+GB for the 2,485 of that test network. Until the job's first pass ends, the
+entities without stored manifests are missing for clients, so a node that turns
+its source off first requests `/ab-cdn/manifest/<id>_<platform>.json` for them;
+`/asset-bundle-registry/entities/status/<id>` then reads `complete`.
+
+The job converts nothing. An entity no source has converted is served only as
+its `fallback`, then not at all. This node converts what it publishes itself,
+with `ABGEN_LAMBDA_FUNCTION` and `ABGEN_RESULT_CDN` set; a scene synced from
+another node needs one of the two sources to hold that node's conversions.
