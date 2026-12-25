@@ -13,7 +13,7 @@
 // One Chrome (the web driver's, a temporary profile, muted) opens the page in preview mode
 // (`?preview`, which the commands need) and signs in as a guest (`?guest=1`), and
 // plays every cell: profiles x scenarios. A cell
-// that fails or comes back incomplete gets a new Chrome and one retry. Per cell it writes
+// that fails or comes back incomplete gets a new Chrome and one retry; a refused one gets none. Per cell it writes
 // `<profile>__<scenario>.jsonl` (the recording) and `.meta.json` (the replies, the marks
 // of the scenario on the recording's clock, errors); then `matrix.json` and, unless `--no-table`,
 // `table.md` from `uv run self-replica-table.py <out>`. Exit 0 when every cell is complete.
@@ -142,6 +142,22 @@ export async function nominal(name) {
 /** A cell's `/net_impair` arguments: its profile, then the run's `--impair` options. */
 const impairArgs = (cell, o) => (o.impair ? `${cell.profile} ${o.impair}` : cell.profile)
 
+/**
+ * A Pulse server as the page reads it (`normaliseServiceUrl` of `react-web/src/lib/baseDomain.ts`,
+ * an authority service): host:port behind a non-special scheme, with no path, query, fragment or
+ * user; `null` for a value the page drops. The recorder also asks for the port.
+ */
+export function pageAuthority(value) {
+  const a = value.trim()
+  if (a === '' || /[/?#@]/.test(a)) return null
+  try {
+    const u = new URL(`dummy://${a}`)
+    return u.hostname === '' || u.port === '' ? null : u.host.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
 export function parseArgs(argv) {
   const o = {
     url: 'http://localhost:5173/', out: null, profiles: ['clean', 'n1-nr', 'n2-nr', 'n4-nr'],
@@ -192,6 +208,8 @@ export function parseArgs(argv) {
   if (!Number.isFinite(o.offset) || Math.abs(o.offset) > 100) throw new Error('--offset takes metres within 100')
   if (!Number.isFinite(o.fps) || o.fps < 10 || o.fps > 240) throw new Error('--fps takes 10 to 240')
   if (o.cert && !o.pulse) throw new Error('--cert names the certificate of the --pulse server: give --pulse too')
+  // the page drops a server it cannot read, and connects to its default
+  if (o.pulse && pageAuthority(o.pulse) == null) throw new Error(`--pulse takes host:port, which the page reads, not ${o.pulse}`)
   if (!o.out) {
     const d = new Date(), p2 = (n) => String(n).padStart(2, '0')
     o.out = `self-replica-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
@@ -243,7 +261,7 @@ const sameRealm = (state, want) => {
  * any other row is refused. Without either option it does nothing, and a gate that shows stays up.
  */
 export async function answerLaunchGate(driver, o) {
-  const given = new Map([['pulseServer', o.pulse?.toLowerCase()], ['pulseCertificateHash', o.cert]].filter(([, value]) => value))
+  const given = new Map([['pulseServer', o.pulse && pageAuthority(o.pulse)], ['pulseCertificateHash', o.cert]].filter(([, value]) => value))
   if (!given.size) return
   // a page that trusts the values shows no gate and starts the engine
   let end
@@ -479,6 +497,8 @@ async function record(o) {
           try { fs.writeFileSync(c.out.replace(/\.jsonl$/, `.error${attempt}.jpg`), await driver.screenshot()) } catch {}
         }
         log({ cell: `${c.profile}/${c.scenario}`, attempt, error })
+        // a refusal is the server's or the options' answer, the same on a new browser
+        if (error?.startsWith('refused:')) break
         if (attempt === 1) await fresh()
       }
       journal.cells.push({ ...c, seconds: (Date.now() - t) / 1000, complete: !!meta?.complete, error })
