@@ -1,0 +1,111 @@
+// @vitest-environment jsdom
+import "@/features/shop/test-setup";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { resetShopQueries } from "@shop/discovery/queryCache";
+import { landTokenId } from "@shop/land/contracts";
+import { DAY, estateResult, parcelResult, rentalListing, saleOrder } from "@/features/shop/land/fixtures";
+import { FIXTURE_NOW } from "@/features/shop/market/fixtures";
+import type { FakeRoute } from "@/features/shop/market/testing";
+import { mountShop } from "./market-test-harness";
+
+const TX = `0x${"7".repeat(64)}`;
+const LAND = parcelResult().nft.contractAddress;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: FIXTURE_NOW, shouldAdvanceTime: true });
+  localStorage.clear();
+  resetShopQueries();
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const importable: FakeRoute = { method: "GET", path: /^\/v3\/catalog\/importable$/, reply: () => ({ body: { data: [] } }) };
+const nfts = (rows: ReturnType<typeof parcelResult>[]): FakeRoute => ({
+  method: "GET",
+  path: /^\/v1\/nfts$/,
+  reply: ({ url }) => {
+    const ids = url.searchParams.getAll("id");
+    const all = ids.length ? rows.filter((r) => ids.includes(r.nft.id.toLowerCase())) : rows;
+    const skip = Number(url.searchParams.get("skip") ?? 0);
+    return { body: { data: all.slice(skip, skip + Number(url.searchParams.get("first") ?? 100)), total: all.length } };
+  },
+});
+const rentals = (results: ReturnType<typeof rentalListing>[]): FakeRoute => ({ method: "GET", path: /^\/v1\/rentals-listings$/, reply: () => ({ body: { ok: true, data: { results, total: results.length } } }) });
+const running: FakeRoute = {
+  method: "GET",
+  path: /^\/v1\/rentals\/0x[0-9a-f]{40}$/,
+  reply: () => ({ body: { ok: true, data: { lessorRentals: [], tenantRentals: [{ id: `${TX}:3`, contractAddress: LAND, tokenId: landTokenId(12, -4) }] } } }),
+};
+const rented = rentalListing({ id: "now", status: "executed", startedAt: FIXTURE_NOW - DAY, rentedDays: 7 });
+
+describe("My items › LAND", () => {
+  it("shows the parcels and estates it owns together, as the LAND page's cards, with no search nor filters over them", async () => {
+    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts([parcelResult({ order: saleOrder(`${500n * 10n ** 18n}`) }), estateResult()]), importable] });
+    const cards = await screen.findAllByTestId("land-card");
+    expect(cards).toHaveLength(2);
+    expect(within(cards[0]!).getByText("500")).toBeInTheDocument();
+    expect(within(cards[0]!).getAllByRole("link")[0]).toHaveAttribute("href", `/shop/token/${LAND}/${landTokenId(12, -4)}`);
+    expect(screen.queryByTestId("land-card-buy")).toBeNull();
+    expect(screen.queryByRole("searchbox", { name: "Search your items" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "On Sale" })).toBeNull();
+    const query = m.shop.requests.find((r) => r.url.pathname.endsWith("/v1/nfts"))!.url.searchParams;
+    expect([query.get("isLand"), query.get("category"), query.get("sortBy")]).toEqual(["true", null, "newest"]);
+  });
+
+  it("asks for the next LAND after the ones it shows", async () => {
+    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 }))), importable] });
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(60));
+    expect(m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip"))).toEqual(["0", "48"]);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("opens Rented from its pill and keeps it in the address; another section leaves it", async () => {
+    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts([parcelResult()]), rentals([rented, rentalListing({ id: "old", status: "claimed", startedAt: FIXTURE_NOW - 90 * DAY, rentedDays: 30 })]), running, importable] });
+    await screen.findByTestId("land-card");
+    expect(m.shop.requests.some((r) => r.url.pathname.includes("rentals"))).toBe(false);
+    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
+    const cards = await screen.findAllByTestId("rented-land");
+    expect(cards).toHaveLength(2);
+    const card = within(cards[0]!);
+    expect(card.getByText(/^Rented until \w{3} \d{1,2}, \d{4} · 7 days · 14 MANA$/)).toBeInTheDocument();
+    expect(card.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", `https://etherscan.io/tx/${TX}`);
+    expect(card.getByRole("link", { name: /Manage LAND/ })).toHaveAttribute("href", "/download/creator-hub");
+    expect(within(screen.getByRole("region", { name: "Past rentals" })).getByText(/· 30 days · 30 MANA$/)).toBeInTheDocument();
+    expect(m.router.state.location.search).toBe("?section=land&tab=rented");
+    fireEvent.click(screen.getByRole("button", { name: "Bids" }));
+    await waitFor(() => expect(m.router.state.location.search).toBe("?section=bids"));
+  });
+
+  it("lands on Rented from the old Marketplace's section, and goes back to My LANDs", async () => {
+    const m = mountShop({ path: "/shop/my-items?section=on_rent", who: "web3", routes: [nfts([parcelResult()]), rentals([rented]), running, importable] });
+    expect(await screen.findByTestId("rented-land")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
+    expect(await screen.findByTestId("land-card")).toBeInTheDocument();
+    expect(m.router.state.location.search).toBe("?section=land");
+  });
+
+  it("with no LAND, each pill leads to the LAND page: what is for sale, or for rent", async () => {
+    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts([]), rentals([]), importable] });
+    expect(await screen.findByRole("link", { name: "See LAND for sale" })).toHaveAttribute("href", "/shop/lands");
+    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
+    fireEvent.click(await screen.findByRole("link", { name: "See LAND for rent" }));
+    await waitFor(() => expect(m.router.state.location.pathname + m.router.state.location.search).toBe("/shop/lands?onlyOnRent=true"));
+  });
+
+  it("says what could not be read, and reads it again", async () => {
+    let down = true;
+    const flaky: FakeRoute = { method: "GET", path: /^\/v1\/rentals-listings$/, reply: () => (down ? { status: 500, body: { ok: false, message: "boom" } } : { body: { ok: true, data: { results: [rented], total: 1 } } }) };
+    mountShop({ path: "/shop/my-items?section=land&tab=rented", who: "web3", routes: [nfts([parcelResult()]), flaky, running, importable] });
+    const retry = await screen.findByRole("button", { name: /try again|retry/i }, { timeout: 10_000 });
+    expect(screen.getByText("We could not load the LAND you rent.")).toBeInTheDocument();
+    down = false;
+    fireEvent.click(retry);
+    expect(await screen.findByTestId("rented-land")).toBeInTheDocument();
+  });
+});
