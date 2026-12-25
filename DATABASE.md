@@ -12792,10 +12792,14 @@ builder (`market::items::build_items_query`).
     Without a rate the amounts are compared as signed.
   - **Without a rate:** a request that asks by price is a 503
     `mana-price-poll`. Every other page is served.
-  - **`/v1/items` by price:** `minPrice`, `maxPrice` and `sortBy=cheapest`
-    take each item's newest order once, as the live winners below (one
-    contract's items read theirs one by one), and `cheapest` sorts by the
-    price shown, with unsold items last.
+  - **`/v1/items` by its orders:** `minPrice`, `maxPrice`, `isOnSale`,
+    `sortBy=cheapest` and `sortBy=recently_listed` take each item's newest
+    order once, as the live winners below, and so does a page of named
+    contracts. A request that names contracts, URNs or creators reads the
+    orders of only the contracts those reach, and item by item when they
+    reach at most 8 items (`FEW_ITEMS`), as one that names a contract and an
+    item ID does.
+    `cheapest` sorts by the price shown, with unsold items last.
 - **The open item orders, read once:** some `/v3/catalog/items` pages need
   the open order of more items than they show. These are the price sorts,
   `isOnSale`, a price range in credits or in MANA, and the search relevance,
