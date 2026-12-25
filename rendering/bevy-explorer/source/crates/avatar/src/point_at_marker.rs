@@ -23,18 +23,18 @@ impl Plugin for PointAtMarkerPlugin {
         app.init_resource::<MarkerOverlay>();
         app.add_event::<PointAtMarkerVisibilityChanged>();
         app.add_systems(Startup, setup_overlay);
-        // Run alongside the IK chain so we read the live (post-CameraUpdate)
+        // Run with the nametags so we read the live (post-CameraUpdate)
         // camera transform — running in `Update` would see last frame's
         // camera pose. Also `.before(UiSystem::Layout)` because UI layout
         // runs in `PostUpdate` before the default `TransformPropagate` and is
-        // otherwise unordered relative to our `InverseKinematics` set —
+        // otherwise unordered relative to our `Nametag` set —
         // without the explicit edge, layout could pick up our node writes a
         // frame late.
         app.add_systems(
             PostUpdate,
             (sync_markers, update_marker_images, position_markers)
                 .chain()
-                .in_set(PostUpdateSets::InverseKinematics)
+                .in_set(PostUpdateSets::Nametag)
                 .before(UiSystem::Layout),
         );
         // The PointAtMarkerVisibilityChanged event does not hold any information,

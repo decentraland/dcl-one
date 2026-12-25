@@ -20,7 +20,9 @@ use crate::{
     primary_entities::PrimaryEntities,
     update_world::{
         mesh_collider::DisableCollisions,
-        transform_and_parent::{ForeignPlayerProxy, ParentPositionSync, SceneProxyStage},
+        transform_and_parent::{
+            CameraProxyStage, ForeignPlayerProxy, ParentPositionSync, PlayerProxyStage,
+        },
     },
     ContainerEntity, SceneEntity, SceneThreadHandle, TargetParent,
 };
@@ -409,13 +411,13 @@ impl RendererSceneContext {
 
         if id == SceneEntityId::CAMERA {
             commands.entity(spawned).try_insert((
-                ParentPositionSync::<SceneProxyStage>::new(primaries.camera()),
+                ParentPositionSync::<CameraProxyStage>::new(primaries.camera()),
                 DisableCollisions,
             ));
         }
         if id == SceneEntityId::PLAYER {
             commands.entity(spawned).try_insert((
-                ParentPositionSync::<SceneProxyStage>::new(primaries.player()),
+                ParentPositionSync::<PlayerProxyStage>::new(primaries.player()),
                 DisableCollisions,
             ));
         }

@@ -595,15 +595,16 @@ fn set_perspective_fov(projection: &mut Option<Mut<Projection>>, fov: Option<f32
 }
 
 /// Adds [`update_system_tween`] after the camera's pose for the frame is decided and before the
-/// sets that read the camera. `PostUpdateSets::CameraUpdate` writes a scene camera's pose to
-/// `SystemTween::target` every frame; copied before that write, the camera would show the last
-/// frame's pose and trail whatever it follows by a frame.
+/// later sets that read it; `PostUpdateSets::InverseKinematics` runs earlier and reads the last
+/// frame's. `PostUpdateSets::CameraUpdate` writes a scene camera's pose to `SystemTween::target`
+/// every frame; copied before that write, the camera would show the last frame's pose and trail
+/// whatever it follows by a frame.
 fn add_system_tween(app: &mut App) {
     app.add_systems(
         PostUpdate,
         update_system_tween
             .after(PostUpdateSets::CameraUpdate)
-            .before(PostUpdateSets::InverseKinematics)
+            .before(PostUpdateSets::SpringBones)
             .before(TransformSystem::TransformPropagate),
     );
 }

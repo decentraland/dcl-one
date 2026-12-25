@@ -29,7 +29,7 @@ flowchart LR
   end
   subgraph PostUpdate
     direction LR
-    ETP[EarlyTransformPropagate] --> EBB[EarlyBillboard] --> CU[ColliderUpdate] --> PU[PlayerUpdate] --> PH[PlayerHold] --> CAM[CameraUpdate] --> IK[InverseKinematics] --> SB[SpringBones] --> NT[Nametag] --> AS[AttachSync] --> BB[Billboard] --> CF[CameraFit] --> PP[PostProcessing] --> TP[bevy TransformPropagate] --> BC[Broadcast]
+    ETP[EarlyTransformPropagate] --> EBB[EarlyBillboard] --> CU[ColliderUpdate] --> PU[PlayerUpdate] --> PH[PlayerHold] --> IK[InverseKinematics] --> AS[AttachSync] --> CAM[CameraUpdate] --> SB[SpringBones] --> NT[Nametag] --> CPS[CameraProxySync] --> BB[Billboard] --> CF[CameraFit] --> PP[PostProcessing] --> TP[bevy TransformPropagate] --> BC[Broadcast]
     TP --> LS[LodSelect] --> VP[bevy VisibilityPropagate]
     CP[bevy CameraUpdateSystem] --> LS
   end
@@ -216,11 +216,12 @@ the scene lifecycle. `Broadcast` and `LodSelect` both follow `TransformPropagate
 | `ColliderUpdate` | Collider transforms and the scene qbvh |
 | `PlayerUpdate` | Player movement and ground resolution |
 | `PlayerHold` | A run held to its parcels (`--bounds`) puts back on the set a player that something moved off it. Readers of the player's position this frame (its parcel report, the second floor pass, the jump marker) run after it |
-| `CameraUpdate` | Camera follow and modes. The camera's tween (`update_system_tween`) runs after it and before `InverseKinematics`: a scene camera's pose is written to the tween's target here, and the tween copies it to the camera in the same frame |
-| `InverseKinematics` | Foot and head IK, plus a propagate of the avatar subtree |
+| `InverseKinematics` | Foot, point-at and head IK, and the nametag anchors. Pointing also turns the local player's body, so what follows the player's rotation runs after it. The camera is placed later, so two inputs are from the frame before: the camera the local player's gaze follows (`HeadSync`) and the one that ranks remote avatars for IK and spring bones |
+| `AttachSync` | Scene entities that follow someone take this frame's pose: `AvatarAttach` anchors, and each scene's entities for the local player and for other players. A scene camera can be a child of any of them, so it runs before `CameraUpdate` |
+| `CameraUpdate` | Camera follow and modes. The camera's tween (`update_system_tween`) runs after it and before `SpringBones`: a scene camera's pose is written to the tween's target here, and the tween copies it to the camera in the same frame |
 | `SpringBones` | Spring-bone simulation of wearables' own bones, from post-IK poses computed from local transforms |
-| `Nametag` | Nametag positioning from post-IK globals |
-| `AttachSync` | Avatar-attach and scene-proxy position sync |
+| `Nametag` | Nametags and reactions placed from the nametag anchors, and the point-at markers placed on screen from this frame's camera |
+| `CameraProxySync` | Each scene's entity for the camera takes the pose the camera ends the frame with |
 | `Billboard` | Billboard orientation, facing this frame's camera. Here and in `EarlyBillboard`, a billboard that carries the scene camera that has the view (its entity or a descendant) holds the facing it had as that camera took over, over scene writes, since turning to it would turn the camera too |
 | `CameraFit` | Geometry fitted to a camera's final pose or projection, after bevy's `CameraUpdateSystem` (a resize resets a projection's aspect ratio there) |
 | `PostProcessing` | Cameras' tonemapping, colour grading, bloom and depth of field, written from their `CameraLook` with scenes' settings over it, after every writer of a look and after `CameraUpdate` |
