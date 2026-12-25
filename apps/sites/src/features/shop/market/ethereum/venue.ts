@@ -39,8 +39,9 @@ export type EthereumPurchase =
   /**
    * The approval an offer needs before it is signed. `open`: what the account's other open offers on the newest marketplace
    * take; `price`: this one, 0n to cover the open ones again. It is the same one for the account whatever the offer is for.
+   * `token`: what this one is for, asked about before each step is paid; none when it only covers the open ones.
    */
-  | { kind: "offer"; chainId: number; open: bigint; price: bigint; item: ShopEthereumItem }
+  | { kind: "offer"; chainId: number; open: bigint; price: bigint; token?: { contractAddress: string; tokenId: string }; item: ShopEthereumItem }
   /** Cancels an offer the account signed, on the marketplace it was signed for. */
   | { kind: "cancel"; trade: Trade; item: ShopEthereumItem }
   /**
@@ -234,7 +235,15 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
     case "offer": {
       const total = purchase.open + purchase.price;
       if (purchase.open < 0n || purchase.price < 0n || total <= 0n || total > OFFERS_CEILING) return null;
-      return { kind: "offer", marketplace: latestOffChainMarketplace(chainId).address.toLowerCase(), open: purchase.open, price: purchase.price };
+      const { token } = purchase;
+      if (token && !/^\d+$/.test(token.tokenId)) return null;
+      return {
+        kind: "offer",
+        marketplace: latestOffChainMarketplace(chainId).address.toLowerCase(),
+        open: purchase.open,
+        price: purchase.price,
+        ...(token ? { token: { contract: token.contractAddress.toLowerCase(), tokenId: BigInt(token.tokenId) } } : {}),
+      };
     }
     case "cancel":
       return cancelVenue(purchase.trade, account, chainId);

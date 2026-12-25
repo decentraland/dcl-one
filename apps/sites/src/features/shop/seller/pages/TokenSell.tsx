@@ -17,7 +17,7 @@ import { useNavigate } from "react-router";
 
 import { isShopApiError } from "@shop/api/client";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText, relayThrottleText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
 import { latestOffChainMarketplace, marketplaceForTrade, marketplaceName } from "@shop/market/lib/contracts";
@@ -203,7 +203,9 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (isTxReverted(error)) return relaysOnly && stillUp ? unchanged("The network rejected the Marketplace's permission.", true) : failed("The network rejected it.");
   if (!relaysOnly) return failed(error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : friendlyError(error, "Try again in a moment."));
   const why = inAppFailureText(error, "Try again in a moment.");
-  return stillUp ? unchanged(why, true) : failed(why);
+  // A report doesn't end by trying again.
+  const retry = reportedText(error) === null;
+  return stillUp ? unchanged(why, retry) : failed(why, retry);
 }
 
 /**

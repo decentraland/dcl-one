@@ -211,6 +211,8 @@ function RentalListingDialog({
 
   const removeOld = () =>
     run(async (review) => {
+      // Paid only to list it again, which would be refused. The removal dialog still takes it down.
+      await refuseReported(asset);
       const { signal } = gone.current;
       let submitted = false;
       await removeRental({
@@ -447,7 +449,7 @@ function RentalListingDialog({
                 Sign message
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void removeOld()}>
+              <DialogButton variant="primary" disabled={reported} onClick={() => void removeOld()}>
                 Confirm transaction
               </DialogButton>
             )}

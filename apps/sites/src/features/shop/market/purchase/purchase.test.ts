@@ -1247,6 +1247,24 @@ describe("a token reported as stolen", () => {
     }
   });
 
+  it("says why a purchase stopped once an older approval was cleared for it", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => (wallet.sent.length > 0 ? 0n : 1n) } } });
+    const { setShopClient } = await import("@play/shop/api");
+    const { fakeShop } = await import("../testing");
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: wallet.sent.length > 0 } } }) }]).client);
+    try {
+      const order = { contractAddress: BOOK.land, tokenId: "42", price: "4000", chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address };
+      await expect(executeLegacyOrder({ review: reviewAttempt(), provider: wallet, order, wait: noWait })).rejects.toMatchObject({
+        name: "AllowanceClearedError",
+        message: expect.stringMatching(/^Your earlier MANA authorization was cleared, .*This item was reported as stolen, so this can't be completed\./),
+      });
+      expect(wallet.sent).toHaveLength(1);
+    } finally {
+      setShopClient(null);
+    }
+  });
+
   it("is never paid for: a purchase through a trade stops before its MANA approval", async () => {
     const seller = fakeWallet({ key: `0x${"7".repeat(64)}` });
     const wallet = fakeWallet();

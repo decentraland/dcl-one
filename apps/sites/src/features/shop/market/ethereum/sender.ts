@@ -35,7 +35,7 @@ import { deployedOffChainMarketplaces, ERC20_ABI } from "@shop/market/lib/contra
 import { signedTradeTypedData } from "@shop/market/lib/resaleIntent";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
 import { DeadlineError, withDeadline } from "./deadline";
-import { sellsReported } from "../lib/reported";
+import { sellsReported, tokenReported } from "../lib/reported";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
@@ -197,7 +197,10 @@ export function createEthereumSender(deps: SenderDeps) {
       }
       // The sale this step is for, not only the sale itself: a MANA approval would be paid for one that is then refused.
       const sale = stepCall(intent, "buy");
-      if (sale && (await sellsReported({ chainId, ...sale }))) throw new SendRefusedError("simulation", "reported");
+      // An offer has no call of its own: its approval is for the token it names.
+      const offered = intent.venue.kind === "offer" ? intent.venue.token : undefined;
+      const reported = sale ? await sellsReported({ chainId, ...sale }) : offered ? await tokenReported({ chainId, contractAddress: offered.contract, tokenId: offered.tokenId.toString() }) : false;
+      if (reported) throw new SendRefusedError("simulation", "reported");
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {

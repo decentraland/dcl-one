@@ -95,8 +95,11 @@ export type EthereumVenue =
   /** A signed trade. `manaCap`: its MANA leg, or for a USD-pegged one the most MANA the review showed it may take. */
   | { kind: "trade"; marketplace: string; nft: { contract: string; tokenId: bigint }; trade: OnChainTrade; manaCap: bigint }
   | { kind: "name"; controller: string; name: string }
-  /** The approval offers need. `open`: what the account's other open offers take; `price`: the new one, 0n for none. */
-  | { kind: "offer"; marketplace: string; open: bigint; price: bigint }
+  /**
+   * The approval offers need. `open`: what the account's other open offers take; `price`: the new one, 0n for none.
+   * `token`: what the new one is for, which no call of the approval names; none when it only covers the open ones.
+   */
+  | { kind: "offer"; marketplace: string; open: bigint; price: bigint; token?: { contract: string; tokenId: bigint } }
   /** An offer of the account's, cancelled on the marketplace it was signed for. */
   | { kind: "cancel"; marketplace: string; trade: OnChainTrade }
   /**

@@ -1206,6 +1206,17 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
   };
   const approved = { abi: erc721Abi, name: "isApprovedForAll", answer: () => true };
 
+  it("pays for no removal of the earlier listing when the LAND was reported since, as the edited one would be refused", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [approved], writes: [rentalsAbi] });
+    const read = vi.spyOn(reportedReads, "refuseReported").mockRejectedValue(new reportedReads.ReportedTokenError());
+    onTestFinished(() => read.mockRestore());
+    const editor = await openEdit(wallet);
+    expect(await within(editor).findByRole("alert")).toHaveTextContent("This item was reported as stolen, so this can't be completed.");
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+    act(() => setReported(true));
+    expect(within(editor).getByRole("button", { name: "Confirm transaction" })).toBeDisabled();
+  });
+
   it("says how a removal already sent ended when the LAND is reported meanwhile", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [approved], writes: [rentalsAbi], autoMine: false });
     const editor = await openEdit(wallet);

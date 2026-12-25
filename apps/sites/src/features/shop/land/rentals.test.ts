@@ -385,6 +385,14 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       expect(txOutcome(failed)).toEqual({ kind: "failed", retry: true, text: "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent." });
     });
 
+    it("says both that the allowance was cleared and that the LAND was reported since, and offers no other try", async () => {
+      onTestFinished(() => setShopClient(null));
+      const { wallet, done } = rent({}, 3n * 10n ** 18n, (s) => void (s === "awaiting-approval" && setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported: true } }) } } as unknown as ShopClient)));
+      const failed = await done.catch((e: unknown) => e);
+      expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent. This item was reported as stolen, so this can't be completed." });
+    });
+
     it("says that the allowance was cleared when the wallet then declines the new one", async () => {
       const { wallet, done } = rent({}, 3n * 10n ** 18n, (s, w) => void (s === "awaiting-approval" && w.reject.add("eth_sendTransaction")));
       const failed = await done.catch((e: unknown) => e);
