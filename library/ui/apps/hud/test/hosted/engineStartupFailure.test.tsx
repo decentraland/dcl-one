@@ -165,7 +165,7 @@ describe('a web engine that fails to start', () => {
     const h = renderSession()
     await waitFor(() => expect(h.session().fatalError).toMatchObject({ source: 'realm' }))
     act(() => {
-      ;(window as Window & { __onEngineCrash?: (message: string, source: string) => void }).__onEngineCrash?.('unreachable', 'memory')
+      ;(window as Window & { __onEngineCrash?: (message: string, source: string, cause?: 'memory') => void }).__onEngineCrash?.('unreachable', 'engine worker', 'memory')
     })
     expect(h.session().fatalError).toEqual({ message: 'unreachable', source: 'runtime', cause: 'memory' })
   })

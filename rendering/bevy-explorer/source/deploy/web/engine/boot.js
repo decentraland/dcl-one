@@ -59,10 +59,10 @@
 //       web shell (bevy-shell:exit-fullscreen) when the page is its frame
 //     __hudTakesCancel() — OPTIONAL, set by the HUD: true while the player's Cancel closes a HUD
 //       surface the engine cannot see (one that holds no input), so __bevyExitFullscreen stays
-//     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
-//       rendering any overlay (React owns the error UI). `source` is `memory` for a crash that
-//       running out of memory explains, and `message` then says which memory. The watchdog also
-//       posts the engine's Explorer Error itself (engine_crash_event): the engine can no longer.
+//     __onEngineCrash(message, source, cause) — OPTIONAL host callback; the watchdog calls it instead of
+//       rendering any overlay (React owns the error UI). `cause` is `memory` for a crash that
+//       running out of memory explains, and `message` then says first which memory. The watchdog
+//       also posts the engine's Explorer Error itself (engine_crash_event): the engine can no longer.
 //     window.engine / engine_console_command — the console RPC (built by engine.js post-launch)
 //     __bevyStartServer(options) — starts a headless scene server for a local preview beside the
 //       client (engine.js startServer): for the host that opened the preview. `options` are
@@ -171,34 +171,33 @@ publish()
   // page's life, dismissed crash or not: the card's own errors never say it again.
   const GPU_REFUSAL = 'uncaptured wgpu error: OutOfMemory'
   let gpuRefused = false
-  /** What to tell of a crash that memory caused, or null for any other. */
-  function memoryDeath(msg, source) {
-    if (MEMORY_ERROR.test(msg)) return msg
-    if (source === 'gpu' || source === 'runtime') return gpuRefused ? `The graphics card ran out of memory.\n\n${msg}` : null
+  /** Which memory ran out, for a crash that memory caused, or null for any other. `said` is what the
+   *  crash itself says, empty for an old error that is only the last one known. */
+  function memoryDeath(said, source) {
+    if (MEMORY_ERROR.test(said)) return 'The page ran out of memory.'
+    if (source === 'gpu' || source === 'runtime') return gpuRefused ? 'The graphics card ran out of memory.' : null
     if (source === 'panic') return null
     let bytes = 0
     try {
       bytes = engine_refused_allocation()
     } catch (_) {}
-    return bytes ? `The engine ran out of memory (an allocation of ${bytes} bytes failed).\n\n${msg}` : null
+    return bytes ? `The engine ran out of memory (an allocation of ${bytes} bytes failed).` : null
   }
 
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
-  function crash(err, source, latch, endsRun) {
+  // `said`: see memoryDeath.
+  function crash(err, source, latch, endsRun, said = errMessage(err)) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (shown || window.__engineExited) return
     shown = true
     if (latch) floodLatched = true
-    let msg = errMessage(err)
-    const memory = memoryDeath(msg, source)
-    if (memory) {
-      msg = memory
-      source = 'memory'
-    }
+    const ranOut = memoryDeath(said, source)
+    const msg = ranOut ? `${ranOut}\n\n${errMessage(err)}` : errMessage(err)
     if (endsRun) endRun(endsRun)
     console.error('[crash watchdog]', source || 'error', err)
     try {
-      window.__onEngineCrash?.(msg, source || 'error')
+      if (ranOut) window.__onEngineCrash?.(msg, source || 'error', 'memory')
+      else window.__onEngineCrash?.(msg, source || 'error')
     } catch (_) {}
     // The engine prepared its own crash report (null before the terms are accepted); keepalive
     // so it still goes if the host reloads the page.
@@ -235,7 +234,7 @@ publish()
       }
       return
     }
-    lastError = { err, source: source || 'error', at: nowMs(), appended: 0 }
+    lastError = { err, said: errMessage(err), source: source || 'error', at: nowMs(), appended: 0 }
   }
   window.reportEngineError = recordError
 
@@ -348,7 +347,7 @@ publish()
     const corroborated = lastError && lastError.at >= lastBeat - 1000
     if (missedTicks < (corroborated ? ERROR_CONFIRM_TICKS : HANG_TICKS)) return
     const hung = missedTicks >= HANG_TICKS ? 'watchdog' : null
-    if (lastError) crash(lastError.err, lastError.source, false, hung)
+    if (lastError) crash(lastError.err, lastError.source, false, hung, corroborated ? lastError.said : '')
     else
       crash(
         `The engine stopped responding (no frames for ~${Math.round((missedTicks * WATCHDOG_MS) / 1000)}s). ` +

@@ -9,6 +9,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import '../lib/baseDomain'
 // @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
 import { createPerfStream, crashBlock } from '../../../deploy/web/engine/perf_stream.js'
+// @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
+import { patchCreateBuffer } from '../../../deploy/web/engine/gpu_cache.js'
 
 const engine = vi.hoisted(() => ({
   /** what the engine still held when it was asked, as the wasm export answers */
@@ -44,7 +46,7 @@ type PageWindow = Window & {
   __engineHeartbeat?: () => void
   reportEngineError?: (err: unknown, source?: string) => void
   __rearmCrashWatchdog?: () => void
-  __onEngineCrash?: (message: string, source: string) => void
+  __onEngineCrash?: (message: string, source: string, cause?: 'memory') => void
 }
 const page = window as PageWindow
 
@@ -287,6 +289,24 @@ describe('a stall', () => {
 })
 
 describe('a death from memory', () => {
+  /** What gpu_cache.js makes of Chrome's error for a buffer of `size` it could not map. */
+  function mappedBuffer(size: number, state: object = {}): string {
+    const device = {
+      limits: { maxBufferSize: 1 << 28 },
+      createBuffer: () => {
+        throw new RangeError(`createBuffer failed, size (${size}) is too large for the implementation when mappedAtCreation == true`)
+      },
+      ...state
+    }
+    patchCreateBuffer(device)
+    try {
+      ;(device.createBuffer as (descriptor: object) => void)({ size, usage: 12, mappedAtCreation: true })
+    } catch (e) {
+      return String(e)
+    }
+    throw new Error('the buffer was made')
+  }
+
   /** The engine beats once, `error` is recorded, and the frames stop until the host hears of it. */
   function stopsAfter(error?: () => void) {
     const host = vi.fn()
@@ -303,14 +323,14 @@ describe('a death from memory', () => {
       page.reportEngineError?.('Uncaught RuntimeError: unreachable', 'engine worker')
     })
     const message = "The engine ran out of memory (an allocation of 67108864 bytes failed).\n\nUncaught RuntimeError: unreachable"
-    expect(host).toHaveBeenCalledExactlyOnceWith(message, 'memory')
-    // the Explorer Error counts it under the same cause
-    expect(engine.crashEvent).toHaveBeenCalledExactlyOnceWith(message, 'memory')
+    expect(host).toHaveBeenCalledExactlyOnceWith(message, 'engine worker', 'memory')
+    // the Explorer Error says it too, and still where the crash surfaced
+    expect(engine.crashEvent).toHaveBeenCalledExactlyOnceWith(message, 'engine worker')
   })
 
   it('is named when the refusal left only a stall', () => {
     engine.refusedAllocation.mockReturnValue(4096)
-    expect(stopsAfter()).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('The engine ran out of memory'), 'memory')
+    expect(stopsAfter()).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('The engine ran out of memory'), 'watchdog', 'memory')
   })
 
   it.each([
@@ -319,7 +339,44 @@ describe('a death from memory', () => {
     'RangeError: Array buffer allocation failed',
     'InternalError: out of memory'
   ])("is named by the browser's own error: %s", (error) => {
-    expect(stopsAfter(() => page.reportEngineError?.(error, 'sandbox worker'))).toHaveBeenCalledExactlyOnceWith(error, 'memory')
+    const host = stopsAfter(() => page.reportEngineError?.(error, 'sandbox worker'))
+    expect(host).toHaveBeenCalledExactlyOnceWith(`The page ran out of memory.\n\n${error}`, 'sandbox worker', 'memory')
+  })
+
+  it('is not claimed for a hang long after an error that said so and that the engine outlived', () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    page.reportEngineError?.('RangeError: Array buffer allocation failed', 'unhandledrejection')
+    for (let i = 0; i < 20; i++) {
+      page.__engineHeartbeat?.()
+      tick()
+    }
+    ticksUntil(() => host.mock.calls.length > 0)
+    expect(host).toHaveBeenCalledExactlyOnceWith('RangeError: Array buffer allocation failed', 'unhandledrejection')
+  })
+
+  it('is not claimed for a panic by an error that came after it', () => {
+    const host = stopsAfter(() => {
+      console.error('panicked at src/lib.rs:5:9:\nindex out of bounds')
+      page.reportEngineError?.('RangeError: Array buffer allocation failed', 'unhandledrejection')
+    })
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('index out of bounds'), 'panic')
+  })
+
+  it('is named by a panic over a buffer the browser had no memory to map', () => {
+    const refused = mappedBuffer(65536)
+    const panic = `panicked at wgpu/src/backend/webgpu.rs:1:1:\ncalled \`Result::unwrap()\` on an \`Err\` value: ${refused}`
+    const host = stopsAfter(() => console.error(panic))
+    expect(host).toHaveBeenCalledExactlyOnceWith(`The page ran out of memory.\n\n${panic}`, 'panic', 'memory')
+  })
+
+  it.each([
+    ['whose size is no multiple of 4', 65537, {}],
+    ['larger than the device allows', 1 << 29, {}],
+    ['of a lost device', 65536, { __gpu_lost: true }]
+  ])('is not claimed for a buffer %s, which the browser refuses alike', (_, size, device) => {
+    expect(mappedBuffer(size, device)).not.toMatch(/memory/i)
   })
 
   it('is not claimed for a trap no refusal came before', () => {
@@ -342,6 +399,7 @@ describe('a death from memory', () => {
   })
 
   // The page remembers a GPU refusal for good, so the case without one comes first.
+  const REFUSED_TEXTURE = '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:1 uncaptured wgpu error: OutOfMemory { source: "<WebGPU Error>" }'
   const INVALID_TEXTURE =
     '%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:1 uncaptured wgpu error: Validation { description: "[Invalid Texture] is invalid due to a previous error." }'
   const flood = (line: string) => {
@@ -360,11 +418,11 @@ describe('a death from memory', () => {
     const host = vi.fn()
     page.__perfStream = { crash }
     page.__onEngineCrash = host
-    console.log('%cERROR%c bevy/crates/bevy_render/src/web_worker.rs:1 uncaptured wgpu error: OutOfMemory { source: "<WebGPU Error>" }')
+    console.log(REFUSED_TEXTURE)
     // one refusal is no death: the engine may run on without that texture
     expect(host).not.toHaveBeenCalled()
     flood(INVALID_TEXTURE)
-    expect(host).toHaveBeenCalledExactlyOnceWith(`The graphics card ran out of memory.\n\n${INVALID_TEXTURE}`, 'memory')
+    expect(host).toHaveBeenCalledExactlyOnceWith(`The graphics card ran out of memory.\n\n${INVALID_TEXTURE}`, 'runtime', 'memory')
     // the benchmark run still ends for what stopped it
     expect(crash).toHaveBeenCalledExactlyOnceWith('runtime')
   })
@@ -372,8 +430,10 @@ describe('a death from memory', () => {
   it('is still named after the player dismissed it, as is the device lost later', () => {
     const host = vi.fn()
     page.__onEngineCrash = host
+    console.log(REFUSED_TEXTURE)
+    page.__rearmCrashWatchdog?.()
     console.error('[gpu fatal] the WebGPU device was lost')
-    expect(host).toHaveBeenCalledExactlyOnceWith('The graphics card ran out of memory.\n\n[gpu fatal] the WebGPU device was lost', 'memory')
+    expect(host).toHaveBeenCalledExactlyOnceWith('The graphics card ran out of memory.\n\n[gpu fatal] the WebGPU device was lost', 'gpu', 'memory')
   })
 })
 

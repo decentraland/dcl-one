@@ -205,15 +205,21 @@ function describeBuffer(descriptor) {
 // buffer: a size that isn't a multiple of 4, or when the wire client can't allocate the shared-memory
 // staging region for the mapping — renderer memory pressure, or the GPU channel already gone. wgpu
 // unwraps the result, so the throw surfaces as a panic; put the descriptor in the error message so
-// the panic text the crash modal shows says what was being created.
-function patchCreateBuffer(device) {
+// the panic text the crash modal shows says what was being created. Chrome says "too large for the
+// implementation" for no memory, a gone channel and a size over the device's limit alike, so memory is
+// named (boot.js MEMORY_ERROR) only where the other two are ruled out. A channel that goes before
+// `lost` settles is told by armDeviceLost, whose crash comes before the panic's.
+export function patchCreateBuffer(device) {
   const originalCreateBuffer = device.createBuffer;
   device.createBuffer = (descriptor) => {
     try {
       return originalCreateBuffer.call(device, descriptor);
     } catch (err) {
       let detail = `createBuffer(${describeBuffer(descriptor)}) threw ${err?.name ?? "error"}: ${err?.message ?? err}`;
+      const { size, mappedAtCreation } = descriptor ?? {};
       if (device.__gpu_lost) detail += " (device lost)";
+      else if (err instanceof RangeError && mappedAtCreation && size % 4 === 0 && size <= device.limits.maxBufferSize)
+        detail += " (out of memory)";
       if (err instanceof Error) {
         err.message = detail;
         throw err;

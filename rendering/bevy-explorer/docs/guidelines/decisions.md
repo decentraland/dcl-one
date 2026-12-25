@@ -2692,12 +2692,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   instead would show the scene's raw rotation and swing the camera with it. We don't keep Unity's
   distance: walking up to a billboard, it faces the player until they pass it.
 - **A web crash that memory caused says so, and nothing warns before it.** The crash screen reads
-  "The world ran out of memory" when the browser's error says it, when the engine's allocator was
-  refused memory (`src/memory.rs`), or when the graphics card refused a texture or buffer before
-  the errors that stopped the picture (`deploy/web/engine/boot.js`). The Explorer Error carries
-  the source `memory`. A refusal the engine survived names a later crash too, unless that crash
-  is a panic, which tells its own cause; a lost GPU device with no refusal before it stays an
-  ordinary crash, since the browser does not say why it was lost.
+  "The world ran out of memory" when the browser's error says it as the frames stop, when the
+  engine's allocator was refused memory (`src/memory.rs`), or when the graphics card refused a
+  texture or buffer before the errors that stopped the picture (`deploy/web/engine/boot.js`). The
+  Explorer Error keeps its source, and its text starts with which memory ran out. A refusal the
+  engine or the graphics card survived names a later crash too, for as long as the page lives:
+  nothing says when its effect ends. A panic is the exception, since it tells its own cause. A lost
+  GPU device with no refusal before it stays an ordinary crash, since the browser does not say why
+  it was lost. A browser that refuses the engine its memory at start-up is not covered: the engine
+  has not started, and the page shows its start-up error.
   No notice comes earlier because nothing the page can read moves before such a death. The memory
   tiers (`MemoryPressure`) compare the engine's live allocations with 4 GiB: Warning starts at
   2,867 MiB, and the web readings on record peak at 734 MiB. WebGPU tells neither how much
