@@ -688,7 +688,8 @@ pub(super) async fn active_entities(
 /// pointers). A profile whose items were checked is filed under the
 /// publications that check observed; one that named no on-chain item, and
 /// an absent pointer, under `looked_up` (the key read before, which they do
-/// not depend on).
+/// not depend on). An entity that came without its metadata is not filed: a
+/// read of fewer ids may bring it.
 pub(super) async fn process_and_cache_profiles(
     state: &MarketplaceState,
     pointers: &[String],
@@ -718,7 +719,8 @@ async fn process_and_cache_observed(
     for (entity, (profile, observed)) in entities.iter().zip(processed) {
         let key = entity_eth_address(entity).unwrap_or_default();
         let profile = profile.unwrap_or(Value::Null);
-        if !key.is_empty() && filled.insert(key.clone()) {
+        let first = !key.is_empty() && filled.insert(key.clone());
+        if first && entity.get("metadata").is_some() {
             state.profile_cache.insert(
                 (key.clone(), observed.unwrap_or(looked_up)),
                 profile.clone(),

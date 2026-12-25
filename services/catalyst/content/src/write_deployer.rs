@@ -1253,6 +1253,7 @@ impl WriteDeployer {
         let Some(pointer) = entity.pointers.first() else {
             return false;
         };
+        let limits = entity_limits::StoredProfileLimits::of(1);
         let row: Option<Option<sqlx::types::Json<Box<RawValue>>>> = sqlx::query_scalar(
             r#"
             SELECT d.entity_metadata
@@ -1262,14 +1263,14 @@ impl WriteDeployer {
             "#,
         )
         .bind(pointer.to_lowercase())
-        .bind(len_i32(entity_limits::MAX_STORED_PROFILE_BYTES))
+        .bind(len_i32(limits.text))
         .fetch_optional(&self.pool)
         .await
         .ok()
         .flatten();
         let stored = row
             .flatten()
-            .and_then(|json| entity_limits::stored_profile_metadata(json.0.get()).ok()?);
+            .and_then(|json| limits.metadata(json.0.get()).ok()?);
         metadata_unchanged(stored.as_ref(), entity.metadata.as_ref())
     }
 }

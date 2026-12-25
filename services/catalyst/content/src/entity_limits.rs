@@ -8,6 +8,7 @@ use serde::de::{Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use super::entity::{ContentMapping, Entity, EntityType};
+use crate::shared::casts::len_u64;
 
 /// The largest entity file of any type, a scene's: upstream's cap on the
 /// partial path. 25,000 files with long names and every parcel of the map
@@ -18,8 +19,8 @@ pub const MAX_ENTITY_FILE_BYTES: usize = 10 * 1024 * 1024;
 /// scene's: twice what the largest scene the rules allow takes.
 pub const MAX_PARSED_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The entity file's bytes and the memory of what is kept of it ([`Kept`]), by type. The clients
-/// write profiles of about 4 KB, items and outfits under 30 KB and stores of 2 KB.
+/// The entity file's bytes and the memory of what is kept of it ([`Kept`]), by type. Profiles are
+/// mostly under 5 KB, but one lists every address its owner muted, and may reach half a megabyte.
 fn limits(entity_type: EntityType) -> (usize, u64) {
     const KIB: usize = 1024;
     const MIB: u64 = 1024 * 1024;
@@ -27,26 +28,47 @@ fn limits(entity_type: EntityType) -> (usize, u64) {
         EntityType::Scene => (MAX_ENTITY_FILE_BYTES, MAX_PARSED_BYTES),
         EntityType::Wearable | EntityType::Emote => (1024 * KIB, 16 * MIB),
         EntityType::Outfits => (512 * KIB, 8 * MIB),
-        EntityType::Profile | EntityType::Store => (256 * KIB, 2 * MIB),
+        EntityType::Profile => (2048 * KIB, 5 * MIB),
+        EntityType::Store => (256 * KIB, 2 * MIB),
     }
 }
 
 /// The most avatars of a new profile: the clients write and read one.
 pub(crate) const MAX_AVATARS: usize = 10;
 
-/// The largest metadata a stored profile is read with, twice a new
-/// profile's file: a profile a peer took may be larger than this node takes.
-pub const MAX_STORED_PROFILE_BYTES: usize = 512 * 1024;
+/// What each stored profile of one read may take. Read alone, twice a new profile's limits, as a
+/// peer may have taken a larger one; read with others, its share of the read's total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StoredProfileLimits {
+    /// The bytes of its metadata column.
+    pub(crate) text: usize,
+    /// The memory of that column's JSON.
+    parsed: u64,
+}
 
-/// A stored profile's metadata column as JSON; `None` past twice what a new profile takes.
-pub(crate) fn stored_profile_metadata(json: &str) -> Result<Option<Value>, serde_json::Error> {
-    let (_, max_parsed) = limits(EntityType::Profile);
-    if json.len() > MAX_STORED_PROFILE_BYTES || parsed_bytes(json.as_bytes())? > 2 * max_parsed {
-        return Ok(None);
+impl StoredProfileLimits {
+    /// For a read of `asked` ids, pointers or page entries.
+    pub(crate) fn of(asked: usize) -> Self {
+        const MIB: usize = 1024 * 1024;
+        let asked = asked.max(1);
+        Self {
+            text: (128 * MIB / asked).min(4 * MIB),
+            parsed: len_u64((320 * MIB / asked).min(10 * MIB)),
+        }
     }
-    let stored: Value = serde_json::from_str(json)?;
-    let avatars = stored.pointer("/v/avatars").and_then(Value::as_array);
-    Ok((avatars.map_or(0, Vec::len) <= 2 * MAX_AVATARS).then_some(stored))
+
+    /// A stored profile's metadata column as JSON; `None` past the limits.
+    pub(crate) fn metadata(self, json: &str) -> Result<Option<Value>, serde_json::Error> {
+        if json.len() > self.text
+            || (most_parsed_bytes(json.len()) > self.parsed
+                && parsed_bytes(json.as_bytes())? > self.parsed)
+        {
+            return Ok(None);
+        }
+        let stored: Value = serde_json::from_str(json)?;
+        let avatars = stored.pointer("/v/avatars").and_then(Value::as_array);
+        Ok((avatars.map_or(0, Vec::len) <= 2 * MAX_AVATARS).then_some(stored))
+    }
 }
 
 /// The memory an entity file of `len` bytes holds while it is deployed: the
@@ -190,6 +212,12 @@ pub fn parsed_bytes(json: &[u8]) -> Result<u64, serde_json::Error> {
     Ok(VALUE_BYTES + heap)
 }
 
+/// The most [`parsed_bytes`] counts in `len` bytes: an object of one entry takes a map node for
+/// at least five of them.
+fn most_parsed_bytes(len: usize) -> u64 {
+    VALUE_BYTES + len_u64(len) * MAP_NODE_BYTES / 5
+}
+
 /// The heap of a JSON value read as a [`Value`]: each string's text, each
 /// array's slots and each object's map nodes, as the allocator rounds them.
 #[derive(Default)]
@@ -293,7 +321,7 @@ mod tests {
     #[test]
     fn each_type_has_a_largest_file() {
         for (entity_type, max) in [
-            ("profile", 256 * 1024),
+            ("profile", 2 * 1024 * 1024),
             ("store", 256 * 1024),
             ("outfits", 512 * 1024),
             ("wearable", 1024 * 1024),
@@ -316,15 +344,21 @@ mod tests {
 
     #[test]
     fn a_file_with_more_values_than_its_type_takes_is_refused() {
-        let of = |items: usize| file("profile", &json!({"items": vec![0; items]}));
-        assert_eq!(refusal(&of(30_000)), None);
-        assert_eq!(
-            refusal(&of(40_000)),
-            Some(
-                "The entity file holds too many values (more than 2097152 bytes once parsed)."
-                    .to_string()
-            )
-        );
+        // The slots of a list double: the first size takes less than the limit, the other more.
+        for (entity_type, max, fits, past) in [
+            ("profile", 5 * 1024 * 1024, 100_000, 140_000),
+            ("store", 2 * 1024 * 1024, 30_000, 40_000),
+        ] {
+            let of = |items: usize| file(entity_type, &json!({"items": vec![0; items]}));
+            assert_eq!(refusal(&of(fits)), None, "{entity_type}");
+            assert_eq!(
+                refusal(&of(past)),
+                Some(format!(
+                    "The entity file holds too many values (more than {max} bytes once parsed)."
+                )),
+                "{entity_type}"
+            );
+        }
     }
 
     /// Every parcel of the map and the most files an entity lists, with long names.
@@ -378,22 +412,61 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_profile_is_read_up_to_twice_a_new_ones_limits() {
-        let read = |metadata: &Value| stored_profile_metadata(&metadata.to_string()).unwrap();
-        for small in [
-            json!({"v": "x".repeat(400 * 1024)}),
-            json!({"v": vec![0; 60_000]}),
-            json!({"v": {"avatars": vec![json!({}); 20]}}),
+    fn a_stored_profile_is_read_within_its_share_of_the_read() {
+        const KIB: usize = 1024;
+        const MIB: usize = 1024 * KIB;
+        // Asked for, the bytes of text and of JSON each may take, and list lengths in and out.
+        for (asked, text, parsed, fits, past) in [
+            (0, 4 * MIB, 10 * MIB, 260_000, 270_000),
+            (1, 4 * MIB, 10 * MIB, 260_000, 270_000),
+            (32, 4 * MIB, 10 * MIB, 260_000, 270_000),
+            (50, 2_684_354, 6_710_886, 130_000, 140_000),
+            (1000, 134_217, 335_544, 8_000, 9_000),
         ] {
-            assert_eq!(read(&small), Some(small));
+            let limits = StoredProfileLimits::of(asked);
+            let expected = (text, parsed as u64);
+            assert_eq!((limits.text, limits.parsed), expected, "{asked}");
+            let read = |metadata: &Value| limits.metadata(&metadata.to_string()).unwrap();
+            let wrapper = json!({"v": ""}).to_string().len();
+            for small in [
+                json!({"v": "x".repeat(text - wrapper)}),
+                json!({"v": vec![0; fits]}),
+                json!({"v": {"avatars": vec![json!({}); 20]}}),
+            ] {
+                assert_eq!(read(&small), Some(small), "{asked}");
+            }
+            for large in [
+                json!({"v": "x".repeat(text - wrapper + 1)}),
+                json!({"v": vec![0; past]}),
+                json!({"v": {"avatars": vec![json!({}); 21]}}),
+            ] {
+                assert!(read(&large).is_none(), "{asked}");
+            }
         }
-        for large in [
-            json!({"v": "x".repeat(512 * 1024)}),
-            json!({"v": vec![0; 70_000]}),
-            json!({"v": {"avatars": vec![json!({}); 21]}}),
+    }
+
+    /// A text too short to pass a limit is not counted, so the bound holds for the densest ones.
+    #[test]
+    fn a_text_takes_no_more_than_its_length_allows() {
+        for unit in [
+            r#"{"":0}"#,
+            r#"{"":{"":0}}"#,
+            r#"{"a":[{}]}"#,
+            "[[0]]",
+            r#""a""#,
+            "0",
         ] {
-            assert_eq!(read(&large), None);
+            for json in [
+                unit.to_string(),
+                format!("[{}]", [unit; 5].join(",")),
+                format!("{}{unit}{}", r#"{"":"#.repeat(90), "}".repeat(90)),
+            ] {
+                let parsed = parsed_bytes(json.as_bytes()).unwrap();
+                assert!(parsed <= most_parsed_bytes(json.len()), "{json}: {parsed}");
+            }
         }
+        let twelve = format!("{{{}}}", [r#""":0"#; 12].join(","));
+        assert!(parsed_bytes(twelve.as_bytes()).unwrap() <= most_parsed_bytes(twelve.len()));
     }
 
     #[test]

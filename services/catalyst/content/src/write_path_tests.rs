@@ -1468,13 +1468,13 @@ async fn a_profile_file_past_its_limits_is_refused() {
     for (field, value, error) in [
         (
             "description",
-            json!("x".repeat(256 * 1024)),
+            json!("x".repeat(2 * 1024 * 1024)),
             "The entity file is too large (",
         ),
         (
             "interests",
-            json!(vec![0; 40_000]),
-            "The entity file holds too many values (more than 2097152 bytes once parsed).",
+            json!(vec![0; 140_000]),
+            "The entity file holds too many values (more than 5242880 bytes once parsed).",
         ),
     ] {
         let mut entity = profile(&address(&owner), &[]);
@@ -1488,6 +1488,40 @@ async fn a_profile_file_past_its_limits_is_refused() {
         assert_eq!(errors.as_array().unwrap().len(), 1);
     }
     assert_eq!(node.state.upload_budget.reserved(), 0);
+}
+
+/// A profile that lists 10,094 muted addresses is stored and read back whole.
+#[tokio::test]
+async fn a_profile_with_a_long_muted_list_is_stored_and_served() {
+    let node = TestNode::with_db("profile-muted-list")
+        .await
+        .expect("test database required");
+    node.state.sync.set_state(SyncState::Syncing);
+    attach(&node.state, true, None, None);
+    let owner = PrivateKeySigner::random();
+    let pointer = address(&owner);
+    let mut entity = profile(&pointer, &[]);
+    let muted: Vec<String> = (0..10_094).map(|i| format!("0x{i:040x}")).collect();
+    entity["metadata"]["avatars"][0]["muted"] = json!(muted);
+    let metadata = entity["metadata"].clone();
+    let (bytes, id, chain) = signed_entity(&owner, entity).await;
+    let request = deploy_request("/content/entities", &id, &chain, &[(&id, &bytes)]);
+    let (status, _, body) = call(&node.router(), request).await;
+    assert_eq!(status, StatusCode::OK, "{}", json_of(&body));
+
+    let served = active_by_pointers(&node.router(), &[&pointer]).await;
+    assert_eq!(served[0]["id"], id);
+    assert_eq!(served[0]["metadata"], metadata);
+    for sql in [
+        "DELETE FROM content.active_pointers WHERE entity_id = $1",
+        "DELETE FROM content.deployments WHERE entity_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(&id)
+            .execute(&node.state.pool)
+            .await
+            .unwrap();
+    }
 }
 
 fn profile(owner: &str, wearables: &[&str]) -> Value {

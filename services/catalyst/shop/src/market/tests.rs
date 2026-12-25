@@ -1341,6 +1341,57 @@ async fn compact_profiles_agree_with_the_full_answer() {
     );
 }
 
+/// A profile that lists 10,094 muted addresses, read alone and with few or many others. A read of
+/// so many that its share is smaller leaves it out, and the next read of it alone has it.
+#[tokio::test]
+async fn a_profile_with_a_long_muted_list_is_served() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let address = format!("0x{}00000004", &t[..32]);
+    let entity_id = format!("bafymuted{t}");
+    let muted: Vec<String> = (0..10_094).map(|i| format!("0x{i:040x}")).collect();
+    let avatar = json!({ "name": "tester", "avatar": {}, "muted": muted });
+    seed_profile(
+        &state.pool,
+        &address,
+        &entity_id,
+        json!({ "avatars": [avatar] }),
+    )
+    .await;
+    for (asked, served) in [
+        (1000, false),
+        (1, true),
+        (50, true),
+        (51, true),
+        (280, true),
+    ] {
+        let others = (1..asked).map(|i| format!("0x{i:040x}"));
+        let ids: Vec<String> = std::iter::once(address.clone()).chain(others).collect();
+        let (status, body) = post_json(
+            router(state.clone()),
+            "/lambdas/profiles",
+            json!({ "ids": ids }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body.as_array().unwrap().len(),
+            usize::from(served),
+            "{asked}"
+        );
+        if served {
+            assert_eq!(body[0]["avatars"][0]["muted"], json!(muted), "{asked}");
+        }
+        let route = format!("/lambdas/profiles/{address}");
+        let (status, body) = get_json(router(state.clone()), &route).await;
+        assert_eq!(status, StatusCode::OK, "after {asked}");
+        assert_eq!(body["avatars"][0]["muted"], json!(muted), "after {asked}");
+    }
+    unseed_profile(&state.pool, &address, &entity_id).await;
+}
+
 /// A stored profile past what one is read with answers as a profile this node does not hold.
 #[tokio::test]
 async fn a_profile_past_the_read_size_is_absent() {
@@ -1351,8 +1402,8 @@ async fn a_profile_past_the_read_size_is_absent() {
     let avatars = vec![json!({ "name": "tester", "avatar": {} }); 21];
     for (n, metadata) in [
         json!({ "avatars": avatars }),
-        json!({ "avatars": avatars[..1], "text": "x".repeat(513 * 1024) }),
-        json!({ "avatars": avatars[..1], "items": vec![0; 70_000] }),
+        json!({ "avatars": avatars[..1], "text": "x".repeat(4 * 1024 * 1024) }),
+        json!({ "avatars": avatars[..1], "items": vec![0; 270_000] }),
     ]
     .into_iter()
     .enumerate()
