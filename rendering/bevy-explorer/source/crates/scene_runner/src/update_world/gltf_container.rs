@@ -938,22 +938,19 @@ impl SharedMeshes {
             .is_some();
         let is_skinned = has_skin && has_joints && has_weights;
 
-        // the hash of the data as loaded, kept by id: conversion changes the data.
-        // Morph targets are not hashed, so a mesh with them is converted for each use
+        // Keep the hash of the data as loaded, since conversion changes the mesh.
         let hash_salt = self.hash_salt;
-        let maybe_hash = (!source_data.has_morph_targets()).then(|| {
-            *self
-                .hash_by_id
-                .entry(source.id())
-                .or_insert_with(|| mesh_hash(hash_salt, source_data, is_skinned))
-        });
+        let hash = *self
+            .hash_by_id
+            .entry(source.id())
+            .or_insert_with(|| mesh_hash(hash_salt, source.id(), source_data, is_skinned));
+        let key = (hash, visuals);
 
-        let cached = maybe_hash.and_then(|hash| {
-            let data = self.by_hash.get(&(hash, visuals))?;
+        let cached = self.by_hash.get(&key).and_then(|data| {
             let SharedMesh::Processed(processed) = &data.mesh else {
                 return None;
             };
-            let own = lookup.mesh_ids_by_hash.get(&(hash, visuals)) == Some(&processed.0.id());
+            let own = lookup.mesh_ids_by_hash.get(&key) == Some(&processed.0.id());
             if self.hash_salt.is_none() && !own {
                 return None;
             }
@@ -969,24 +966,26 @@ impl SharedMeshes {
                     mesh: SharedMesh::Processed(ProcessedMesh(mesh.0.clone_weak())),
                     is_skinned,
                 };
-                if let Some(hash) = maybe_hash {
-                    self.by_hash.insert((hash, visuals), data.clone());
-                }
+                self.by_hash.insert(key, data.clone());
                 (mesh, data, true)
             }
         };
 
-        if let (true, Some(hash)) = (record, maybe_hash) {
-            lookup.mesh_ids_by_hash.insert((hash, visuals), mesh.0.id());
+        if record {
+            lookup.mesh_ids_by_hash.insert(key, mesh.0.id());
         }
         Some((mesh, data, converted))
     }
 }
 
 /// The salted hash of a mesh's data and whether it is skinned.
-fn mesh_hash(hash_salt: Option<[u8; 16]>, mesh: &Mesh, is_skinned: bool) -> u64 {
+fn mesh_hash(hash_salt: Option<[u8; 16]>, id: AssetId<Mesh>, mesh: &Mesh, is_skinned: bool) -> u64 {
     let hasher = &mut std::hash::DefaultHasher::new();
     hash_salt.hash(hasher);
+    // The vertex data omits the morph targets. Reuse a morph mesh only for the same asset.
+    if mesh.has_morph_targets() {
+        id.hash(hasher);
+    }
 
     for (attr, data) in mesh.attributes() {
         attr.id.hash(hasher);
@@ -1008,7 +1007,7 @@ fn mesh_hash(hash_salt: Option<[u8; 16]>, mesh: &Mesh, is_skinned: bool) -> u64 
     hasher.finish()
 }
 
-/// Forgets removed meshes and converts reloaded meshes still in use.
+/// Forgets removed meshes and converts cached meshes again when they reload.
 /// Runs in `Update`: bevy replaces a reloaded labeled mesh in `PreUpdate`, and the mesh must be
 /// converted again before extraction.
 fn maintain_shared_meshes(
@@ -1016,8 +1015,6 @@ fn maintain_shared_meshes(
     mut shared: ResMut<SharedMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    morphs: Query<(&Mesh3d, Has<SkinnedMesh>), (With<ContainerEntity>, With<MeshMorphWeights>)>,
-    unweighted: Query<&Mesh3d, Without<MeshMorphWeights>>,
 ) {
     for event in events.read() {
         match *event {
@@ -1043,26 +1040,6 @@ fn maintain_shared_meshes(
             // converted mesh is left alone, as `get_mut` would upload it again
             AssetEvent::LoadedWithDependencies { id } => {
                 let Some(&hash) = shared.hash_by_id.get(&id) else {
-                    // Morph targets are not hashed. Only a processed scene entity still drawing
-                    // this mesh needs it back on the GPU. A preload or collider alone does not.
-                    if !meshes.get(id).is_some_and(|mesh| {
-                        mesh.has_morph_targets()
-                            && !mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD)
-                    }) {
-                        continue;
-                    }
-                    let mut users = morphs.iter().filter(|(mesh, _)| mesh.id() == id);
-                    let Some((mesh, skinned)) = users.next() else {
-                        continue;
-                    };
-                    // Uploading enables every draw of this ID. They must agree on skinning
-                    // and all supply morph weights for the shader's bind group.
-                    if users.any(|(_, skin)| skin != skinned)
-                        || unweighted.iter().any(|mesh| mesh.id() == id)
-                    {
-                        continue;
-                    }
-                    convert_mesh(&mut meshes, &mut images, &mesh.0, true, skinned);
                     continue;
                 };
                 for visuals in [true, false] {
