@@ -2071,8 +2071,9 @@ fn manifest_entity(key: &str) -> Option<&str> {
 
 /// The manifest at `key` (`manifest/<entityId>_<platform>.json`) when it
 /// reports explicit success (an `exitCode` in [`SUCCESS_EXIT_CODES`]) and
-/// names a version lane and a non-empty list of plain file names; the
-/// reason when not. [`LISTED_DIRECTORY`] is left out of the files.
+/// names a version lane and a list of plain file names; the reason when not.
+/// The list is empty for an entity with nothing to convert, such as a scene
+/// without models. [`LISTED_DIRECTORY`] is left out of the files.
 pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'static str> {
     let entity = manifest_entity(key).ok_or("not a manifest key")?;
     let json: serde_json::Value =
@@ -2095,7 +2096,6 @@ pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'stat
     let files = json
         .get("files")
         .and_then(|f| f.as_array())
-        .filter(|f| !f.is_empty())
         .ok_or("no file list")?
         .iter()
         .filter(|file| file.as_str() != Some(LISTED_DIRECTORY))
@@ -6512,7 +6512,9 @@ mod tests {
             br#"{"version":"v49","files":["a_windows"],"exitCode":"0"}"#,
             br#"{"files":["a_windows"],"exitCode":0}"#,
             br#"{"version":"49","files":["a_windows"],"exitCode":0}"#,
-            br#"{"version":"v49","files":[],"exitCode":0}"#,
+            br#"{"version":"v49","files":[],"exitCode":1}"#,
+            br#"{"version":"v49","files":null,"exitCode":0}"#,
+            br#"{"version":"v49","exitCode":0}"#,
             br#"{"version":"v49","files":["../a_windows"],"exitCode":0}"#,
             br#"{"version":"v49","files":[".hidden"],"exitCode":0}"#,
             br#"{"version":"v49","files":{"bafk":["bevy/t2/x"]},"exitCode":0}"#,
@@ -6526,6 +6528,8 @@ mod tests {
         }
         let ok = br#"{"version":"v49","files":["a_windows"],"exitCode":0}"#;
         assert!(manifest_success("v49/assets/a_windows", ok).is_err());
+        let nothing = br#"{"version":"v49","files":[],"exitCode":0}"#;
+        assert!(manifest_success(key, nothing).unwrap().files.is_empty());
     }
 
     /// The converter lists its `dcl` directory, which is no object, and the
