@@ -5,7 +5,6 @@ pub mod connections_support;
 pub mod crowd;
 pub mod crowd_discovery;
 pub mod explorer;
-pub mod explorer_replication;
 pub mod explorer_uplink;
 pub mod livekit;
 pub mod pulse;
@@ -63,7 +62,6 @@ pub fn registry() -> Vec<&'static Scenario> {
     all.extend(crowd_discovery::all());
     all.extend(visit::all());
     all.extend(explorer::all());
-    all.extend(explorer_replication::all());
     all
 }
 
@@ -141,8 +139,8 @@ mod tests {
         unique.dedup();
         assert_eq!(unique.len(), names.len(), "a name twice in {names:?}");
         // the README's groups: pulse 20 (pulse-handshake-clock and crowd-visit among them),
-        // connections 9, explorer 20 (three live replication measurements)
-        assert_eq!(names.len(), 49, "{names:?}");
+        // connections 9, explorer 17
+        assert_eq!(names.len(), 46, "{names:?}");
     }
 
     #[test]
@@ -168,40 +166,13 @@ mod tests {
         }
         assert_eq!(names(select(Some(by_name), None, false)), vec![by_name]);
 
-        let mut by_name_scenarios = vec![visit::CROWD_VISIT.name];
-        by_name_scenarios.extend(
-            explorer_replication::all()
-                .iter()
-                .map(|scenario| scenario.name),
-        );
-        assert_eq!(names(left_out(None, None, true)), by_name_scenarios);
+        assert_eq!(names(left_out(None, None, true)), vec![by_name]);
         assert_eq!(names(left_out(None, Some("crowd"), false)), vec![by_name]);
         assert!(left_out(None, Some("smoke"), false).is_empty());
         assert!(left_out(Some(by_name), None, false).is_empty());
-        assert_eq!(
-            names(left_out(Some(by_name), None, true)),
-            names(explorer_replication::all())
-        );
+        assert!(left_out(Some(by_name), None, true).is_empty());
         assert_eq!(listed(None).len(), registry().len());
         assert!(names(listed(Some("visit"))).contains(&by_name));
-    }
-
-    #[test]
-    fn live_replication_measurements_are_only_selected_by_name() {
-        for scenario in explorer_replication::all() {
-            assert!(scenario.needs.by_name);
-            assert_eq!(
-                select(Some(scenario.name), None, false)[0].name,
-                scenario.name
-            );
-            for tag in scenario.tags {
-                assert!(
-                    !select(None, Some(tag), false)
-                        .iter()
-                        .any(|s| s.name == scenario.name)
-                );
-            }
-        }
     }
 
     #[test]

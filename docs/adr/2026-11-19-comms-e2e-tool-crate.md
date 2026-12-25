@@ -16,7 +16,7 @@ types, limits, disconnect codes), and nothing the node ships may contain it.
 
 ## Decision
 
-`services/catalyst/comms-e2e` (package `catalyst-comms-e2e`, binaries `comms-e2e` and `replication_stack`) is a tool
+`services/catalyst/comms-e2e` (package `catalyst-comms-e2e`, binary `comms-e2e`) is a tool
 crate in the Catalyst workspace.
 
 - It depends on `catalyst-comms` with the `test-support` feature and on `library/` crates.
@@ -39,6 +39,25 @@ crate in the Catalyst workspace.
   `catalyst-comms/test-support`, and a build of the node alone enables none of them: Cargo
   applies neither a dev-dependency's features nor another member's to it.
 - `ownership.json` and `CODEOWNERS` name its path.
+
+### Live replication
+
+Status of this section: proposed, awaiting review by the comms owners.
+
+`comms-e2e replication` measures how a remote player is drawn, with two live clients.
+
+- The reference is the web client: two Chrome windows over WebTransport, on Windows. Two headless
+  Explorers over ENet compare builds only with each other.
+- The tool starts the stack inside its process: Pulse on both transports, with a certificate made
+  for the run, and an empty realm for the headless clients. The web clients meet in the realm the
+  case file names and use its deployed services for everything but Pulse.
+- It drives Chrome through the Explorer's own `local-harness/web-driver`, as a process, and enters
+  as a player does, through the untrusted-launch warning, which is not bypassed for it.
+- Networks and movement scripts come from the Explorer's case file, and the fault link plays them.
+  The tool keeps no copy of either.
+- The clients record themselves (`/live_record`). The tool decides whether a load counts; the
+  Explorer's `local-harness/replication` tools compute the measures, so there is one definition of
+  each.
 
 ## Alternatives considered
 

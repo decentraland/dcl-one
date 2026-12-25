@@ -3,6 +3,9 @@
     "local": { "about": "A local server", "path_ms": 0, "realm": "plaza.dcl.eth", "position": [20, 40] },
     "production": { "about": "A deployed server", "path_ms": 64, "position": [-115, -122] }
   },
+  "after_hold_ms": 9000,
+  "tap_ms": 80,
+  "settle": { "ms": 8000, "window_ms": 30000 },
   "scripts": {
     "jog-and-hold": [
       { "mark": "stand", "ms": 500 },
@@ -66,7 +69,8 @@
       "script": "scenarios",
       "real_realm": true,
       "model_gap": "the network is the deployment's own",
-      "hosts": false
+      "hosts": false,
+      "late_replies_pct": 23
     }
   ]
 }

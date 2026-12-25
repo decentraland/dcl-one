@@ -1,176 +1,142 @@
-# Reproducing the live Pulse replication benchmark
+# Measuring live replication
 
-This benchmark compares the movement a real native Bevy Explorer receives and plays with the
-movement its peer sends. It also measures the Pulse traffic at both clients' UDP sockets.
-Use it for networking PRs that change state timestamps, pacing, buffering, interpolation or
-transport framing.
+`comms-e2e replication` runs two live clients, one that moves (`a`) and one that watches (`b`), and
+keeps what each drew, frame by frame. Use it for changes to state timestamps, pacing, buffering,
+interpolation or transport framing.
 
-## 1. Prepare builds
+It starts everything itself: a Pulse server from this checkout on both transports, an empty realm,
+a certificate made for the run, and a fault link in front of each client, all on free loopback
+ports. Every arm meets the same server.
 
-Use a current checkout containing the benchmark harness. Build the runner and the optional local
-stack fixture from `services/catalyst` using the repository's pinned Rust toolchain.
+## Run
 
-```sh
-export DCL_ONE_ROOT="$(git rev-parse --show-toplevel)"
-cd "$DCL_ONE_ROOT/services/catalyst"
-cargo build --locked -p catalyst-comms-e2e --bin comms-e2e --bin replication_stack
-```
-
-The examples below use `comms-e2e` and `replication_stack` as commands. Use the absolute paths
-to the built executables under your Cargo target directory (usually `target/debug`), or put that
-directory on `PATH`. On Windows the executables have an `.exe` suffix. Keep build and report files
-in your designated local task directories.
-
-Get a headless Explorer build for each revision being compared. Prefer the matching headless CI
-engine artifact; extract the engine and `dcl_deno_ipc` sidecar together. To build locally, follow
-[the headless build instructions](../../../rendering/bevy-explorer/source/docs/headless-sdk-preview.md#testing-it-locally).
-Use the same operating system and build profile for both revisions. The engine must expose
-`/world_state`, `/pulse_state`, `/move_player_to`, `/player_position`, `/movement_profile` and
-`/foreign_movement` with the remote playback timeline.
-
-## 2. Start a private Pulse stack
-
-Use a private, otherwise idle test realm. For a minimal reproduction, the fixture starts the actual
-Pulse ENet server from the checkout and a blank offline realm so no scene loading or shared public
-traffic affects the run. Leave it running in another terminal.
+Build the tool in release, so that the server keeps its tick:
 
 ```sh
-replication_stack --api 127.0.0.1:5210 --pulse 127.0.0.1:5217 --api-front 127.0.0.1:6210
+cd services/catalyst
+cargo build --release --locked -p catalyst-comms-e2e
 ```
 
-Create a baseline stack file, replacing the Explorer path with the matching binary. Use absolute
-paths so the actor can isolate its working directory for each client.
-
-```toml
-api = "http://127.0.0.1:5210"
-pulse_enet = "127.0.0.1:5217"
-
-[explorer]
-binary = "/absolute/path/to/main/headless"
-api_front = "127.0.0.1:6210"
-pulse_front = "127.0.0.1:6217"
-arguments = [
-  "--base-domain", "example.invalid",
-  "--gateway", "http://127.0.0.1:6210",
-  "--portables="
-]
-```
-
-Save it as `main-stack.toml`. Copy it to `pr-stack.toml` and change `binary` to the candidate
-headless build. The fixture implements a blank content realm and Pulse. The full-stack
-`comms-e2e doctor` also checks unrelated API and gatekeeper endpoints that this fixture omits.
-With a full local stack, use its usual stack configuration and doctor command instead.
-
-For a server-side change, run the stack fixture/server built from the baseline revision for the
-baseline arm, then restart with the candidate server for the candidate arm. For client-only changes,
-keep the server fixed. For changes spanning both, use the matching server/client pair in each arm.
-Record the server and client commit IDs with the reports. Make sure the realm remains private and
-empty, the stack's advertised addresses match the configured fronts, and the front ports are free.
-The benchmark allocates a second UDP front on the same interface for the observer.
-
-## 3. Run matched A/B measurements
-
-Use the same harness binary, stack settings (except the revision under test), seed, machine and
-repeat count. The three named probes are opt-in. The following POSIX shell example takes three fresh
-boots per revision and network. Run them sequentially since the API and sender fronts use fixed ports.
+Two web builds, in the order A B, B A, …, five loads each:
 
 ```sh
-set -e
-mkdir -p results
-for scenario in explorer-replication-clean \
-                explorer-replication-100ms-jitter \
-                explorer-replication-150ms-jitter; do
-  comms-e2e run "$scenario" --stack-file main-stack.toml \
-    --transport enet --seed 5117 --repeat 3 --strict --deadline 300 \
-    --work-dir results/main --report "results/main-$scenario.json"
-done
-# Restart the private fixture with the candidate server here for server changes.
-for scenario in explorer-replication-clean \
-                explorer-replication-100ms-jitter \
-                explorer-replication-150ms-jitter; do
-  comms-e2e run "$scenario" --stack-file pr-stack.toml \
-    --transport enet --seed 5117 --repeat 3 --strict --deadline 300 \
-    --work-dir results/pr --report "results/pr-$scenario.json"
-done
+comms-e2e replication \
+  --cases ../../rendering/bevy-explorer/source/local-harness/replication/cases.json \
+  --case clean,mobile-4g-both \
+  --arm A=<directory of a web build>@<revision> --arm B=<directory of a web build> \
+  --repeats 5 --out <directory>
 ```
 
-The runner starts two real headless Explorer clients at 60 Hz with independent wallets and profiles.
-Both share the API front, while their Pulse sockets have separate fault links. The observer stays
-near the middle of a 24 m shuttle path. The sender moves eight four-second legs at 6 m/s. The
-clean profile adds no delay; the jitter profiles draw uniform sender uplink delays of 80–120 or
-120–180 ms without reordering. All profiles use a clean downlink and zero configured loss.
+- **The web** (`--transport webtransport`, the default) is the reference. It needs Windows, Node.js,
+  Chrome and a screen at least 1710 px wide, left alone while it runs: it opens two windows. The
+  builds must have `/live_record`. An arm is a directory with `index.html` and `build-info.json`.
+- **Headless** (`--transport enet`) also runs on Linux and compares builds with each other only. An
+  arm is the headless explorer's binary, with its `dcl_deno_ipc` beside it. It has no keyboard, so
+  it plays only scripts of `move_to` steps, and no case that slows the sender down: ask for a
+  case's network with the shuttle,
+  `--case clean/shuttle-6,fifo100-up/shuttle-6,fifo150-up/shuttle-6`.
+- The arm's build runs on the observer; `--arm-on sender` or `both` changes that. The other client
+  runs the first arm's build.
+- `<case>/<script>` plays another script of the file on the case's network. A case whose script is
+  `scenarios` plays `s62`.
 
-## 4. Read and compare reports
+A case with a `start` begins there, and its `observer` stands where the case says. A step with
+`until_clock` waits for the machine's clock, which a scene's platforms run on: such a case takes up to
+one of its periods longer.
 
-Each repeat provides a `replication` note in `results[].notes[]`. Within the note's `value`:
+A tapped key stays down for the case file's `tap_ms`, which come out of the steps after it. The file's
+`settle`, the start of a window that the measures of position leave out, changes nothing here: every
+play is recorded whole.
 
-- `movement.velocity_change_m_s`: P50, P95 and P99 of the horizontal velocity-change residual.
-  A 0.1-second change uses two 0.05-second velocity spans; the sender's own change is subtracted
-  from the observer's change after fitting one constant path lag.
-- `movement.position_error_cm`, `movement.lag_ms`, sender speed, sample counts and actual sample
-  frequencies: context for the jitter results. The measurement excludes direction-change intervals
-  and frame gaps above 25 ms. Each sampled stream must reach 50 Hz and at least half the expected steady frames must be usable; the median measured sender speed must be within 10% of 6 m/s.
-- `wire.moving.sender.uplink.kbit_s`: moving sender's measured IP-layer upload.
-  `wire.moving.observer.downlink.kbit_s` is the observing client's download.
-  `wire.moving.total_kbit_s` sums both directions for both clients.
-  `wire.idle` gives the corresponding five-second idle measurement. `pulse_fronts` names both relay addresses, and `pulse_flows` confirms each link handled exactly one client flow.
-- `trace` names the saved `replication-trace.json` containing both sampled paths, timing and leg
-  boundaries. The sample clock uses console acceptance time.
-  A command can read the transform a frame later even when the sample passes the gap check.
-  Compare `sender_velocity_change_m_s` across runs. Repeat runs with unusually high sender
-  jitter before attributing observer jitter to the network. The `console_trace` file contains redacted raw timed console responses and is retained before metric validation.
+The tool knows every field of the case file and refuses a file with another one. Fields that belong to the
+simulated layers alone (`model_gap`, `hosts`, `late_replies_pct`) it reads past; a case with
+`late_replies_pct` above 0 it does not play, since a live client cannot be told to be late.
 
-Compare these percentiles only across runs of this runner. Explorer's replication tools use
-the observer's playback time for each frame. This runner fits one lag to the whole trace, so
-the same recording can produce different velocity-change percentiles. If either client opens
-a second UDP flow during startup or measurement, repeat the run with fresh clients.
+The observer stands `distance_m` from the sender's start, in the far tier too: there a web client is
+first taken to the parcel of that point, and a load whose observer ends up 2 m or more from it does
+not count.
 
-The link counts actual UDP datagrams received from the client before an uplink fault and
-successfully sent to the client after a downlink fault. Every datagram contributes its actual UDP
-payload length, including ENet control and framing bytes. The IP byte count adds the UDP and base
-IPv4/IPv6 header lengths (28/48 bytes), assuming no IP fragmentation or extension headers. Rates use
-decimal kilobits per second and include all Pulse traffic in the phase. Ethernet framing, ICMP and
-the relay's separate backend hop are outside the client-facing counter. A closed socket cannot
-measure traffic that never reaches it. This does not need an elevated packet capture.
+A load is one start of both clients and plays every case once, a case with a hold three times,
+each recorded on past its script for the case file's `after_hold_ms`. Each
+repeat starts at another case.
 
-For a simple comparison, take the median of each per-repeat metric with the standard Python library:
+Every case, and every time of a case with a hold, begins cold, as in the simulated layers. The
+server keeps the fastest path a session has had, and the observer the delay it measured for the
+player it draws, so both clients leave Pulse, the observer leaves its LiveKit rooms too until it has
+let go of the sender, and both connect again on the case's own delay and jitter, eight seconds or
+more before the case's mark. The pages stay open. A headless client has no command to connect again: there each case is a load of its own.
 
-```sh
-python3 - <<'PY'
-from pathlib import Path
-from statistics import median
-import json
+The arms of one repeat share the seed of their networks, so they draw the same losses and jitter; every
+repeat has another, and so has every case that is a load of its own. Run again with
+the same `--out`, the command goes on after the last valid load; it refuses a directory measured
+with other builds (by the content of their files), cases or conditions, or by another build of this tool, which holds the server.
 
-for profile in ("clean", "100ms-jitter", "150ms-jitter"):
-    print(profile)
-    for arm in ("main", "pr"):
-        path = Path("results") / f"{arm}-explorer-replication-{profile}.json"
-        report = json.loads(path.read_text())
-        result, = report["results"]
-        assert result["outcome"] == "passed", f"{path}: {result['outcome']}"
-        rows = [note["value"] for note in result["notes"] if note["key"] == "replication"]
-        assert rows, f"{path}: no measurements"
-        def metric(*keys):
-            values = []
-            for row in rows:
-                for key in keys:
-                    row = row[key]
-                values.append(row)
-            return median(values)
-        print(arm,
-              "n=", len(rows),
-              "P50/P95/P99 m/s=", *(round(metric("movement", "velocity_change_m_s", p), 3)
-                                   for p in ("p50", "p95", "p99")),
-              "lag ms=", metric("movement", "lag_ms"),
-              "sender up kbit/s=", round(metric("wire", "moving", "sender", "uplink", "kbit_s"), 3),
-              "observer down kbit/s=", round(metric("wire", "moving", "observer", "downlink", "kbit_s"), 3),
-              "total kbit/s=", round(metric("wire", "moving", "total_kbit_s"), 3))
-PY
-```
+## What counts
 
-Compare repeated boots, sample quality and the clean-link control before attributing a difference
-to the PR. A pass means the live benchmark completed with valid measurements and connections;
-performance deltas are evaluated against the corresponding main reports. The benchmark exercises
-native ENet and the remote avatar transform pipeline in render-free clients on a controlled
-network. To assess browser rendering, WebTransport or physical network behavior, use a separate
-measurement on that transport and platform.
+Before a load the processor is at most 35 % and the graphics card at most 20 % busy (without
+`nvidia-smi` the second is only a warning). Afterwards:
+
+- both clients averaged at least 58 frames a second. The calculation omits idle samples for
+  both clients and scripted slowdowns for the sender;
+- the recorders dropped nothing, and every frame a client recorded arrived;
+- each link saw one client flow at the start and one in each case, or more in a case that stops the
+  traffic for a second or longer;
+- packets went both ways on both links during idle and again during the script. Both sessions
+  were authenticated at each end of the idle interval and neither link saw a new flow during it;
+- both Pulse sessions were up as each case ended, and the observer never went without drawing the
+  sender for more than a second longer than the case stops a hop, unless the script takes the
+  sender out of the server's area of interest;
+- while each direction key was down, the sender went at least 0.25 m for every second of it: a key that
+  the page's chat took leaves it standing. This does not tell
+  on a moving platform, which carries it anyway, or of one key of two held at once, when the other
+  moves it;
+- each step that runs until a distance reached it in its time;
+- in a script of timed moves at one speed, the sender moved within 10 % of it, and at least half of
+  the expected frames show it moving;
+- the wall clock moved at most 50 ms against the links' clock from the recorders' start to the
+  end, and both journals were written.
+
+A load also fails when its cases take five minutes each longer than their scripts; its clients are
+closed and its `meta.json` says why.
+
+A load that fails is kept in `attempts/` and repeated, three times unless `--attempts` says.
+
+## What it leaves
+
+`loads/<number>-<arm>/` holds:
+
+- `a.jsonl` and `b.jsonl`: each client's recording. `player` in `a.jsonl` against `ghost` in
+  `b.jsonl` is what the observer saw of the sender.
+- `journal-a.jsonl` and `journal-b.jsonl`: every datagram that reached the sender's and the
+  observer's fault link, one JSON object a line in arrival order: `direction` (`up` from the
+  client, `down` to it), `wall_ms` (when it arrived, on the wall clock of the marks in
+  `meta.json` as it stood when the recorders started), `bytes` (the UDP payload) and `fate`:
+  `Passed`, `Delayed` (held by the case's delay, jitter, a stall, a hold or a bottleneck) or
+  `Lost` (lost on the path or overflowing its bottleneck). A datagram is noted as it arrives, before the fault acts, so
+  `up` is what the client sent and `down` what the server sent. Live loads wrote 450 to 850
+  datagrams, 35 to 65 KB, a minute for each link. A link keeps 500,000 datagrams a direction;
+  `links.a.unrecorded` and `links.b.unrecorded` in `meta.json` count any after that.
+- `meta.json`: the revisions of both clients and the server, the seed, every mark with its wall
+  clock time, and for each case its networks, distance, how late the keys arrived and when each
+  direction key was down (`keys`), idle traffic (`idleWire`), its start and end in wall-clock
+  milliseconds (`idleSpan`), script traffic (`wire`), the connections made for it (`flows`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
+  60 s). A case runs from the mark `k=<case>` to `k=<case>:done`, repeats of a hold are
+  `k=<case>#0` to `#2`, and `done` ends a whole load.
+- `clients-0/`: the logs of the clients.
+
+The measures come from the tools in the explorer's `local-harness/replication`.
+
+Each case measures five seconds at rest after placement and the three-second settling period.
+`idleWire` uses the case's delay and jitter. Loss, holds and other scripted faults begin with
+`wire`. Both Pulse sessions must be authenticated at the start and end of idle.
+Both intervals must see packets in both directions on both clients. In each interval
+`a` is the sender and `b` the observer. Read `uplink.kbit_s` and `downlink.kbit_s` per client.
+`total_kbit_s` sums both directions across both clients. Compare idle and script rates separately.
+
+A five-second sample can include one extra keepalive. Pool repeats of the same case within
+each arm. For each client and direction, divide the sum of `ip_bytes` times eight by the sum
+of that client's `duration_seconds` times 1,000. Add the four rates for the combined kbit/s.
+
+The traffic counts are of UDP datagrams between the client and its link: received from the client
+before a fault, sent to it after one. The IP bytes add the UDP and base IP headers (28 or 48 bytes
+a datagram) and assume no fragmentation; ICMP and link layers are not in them.

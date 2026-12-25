@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use catalyst_comms_e2e::engine::{CrowdSize, Ctx, RunOptions, Scenario, Transport, run_scenarios};
 use catalyst_comms_e2e::explorer::{Explorer, ExplorerOptions, Fronts};
+use catalyst_comms_e2e::replication::{self, Arm, ArmOn};
 use catalyst_comms_e2e::scenarios;
 use catalyst_comms_e2e::stack::Stack;
 use clap::{Parser, Subcommand};
@@ -97,6 +98,55 @@ enum Command {
         #[arg(long, value_name = "variable")]
         key_env: String,
     },
+    /// Record two live clients, one moving and one watching, over the networks and scripts of the
+    /// shared case file, on a private stack this command starts. Run again with the same --out it
+    /// goes on where it stopped
+    Replication {
+        /// The case file (the explorer's `local-harness/replication/cases.json`)
+        #[arg(long, value_name = "file")]
+        cases: PathBuf,
+        /// Cases to play, separated by commas; `<case>/<script>` plays another script on the
+        /// case's network
+        #[arg(
+            long = "case",
+            value_name = "names",
+            value_delimiter = ',',
+            required = true
+        )]
+        names: Vec<String>,
+        /// webtransport: two Chrome windows, on Windows; enet: two headless explorers, whose
+        /// results compare only with each other
+        #[arg(long, value_name = "transport", default_value = "webtransport")]
+        transport: String,
+        /// A build under comparison: the directory of a web build, or a headless explorer's
+        /// binary. A web build whose build-info.json names another revision is refused
+        #[arg(long = "arm", value_name = "name=path[@revision]", required = true)]
+        arms: Vec<Arm>,
+        /// Which client runs the arm's build; the other one runs the first arm's
+        #[arg(long, value_name = "client", value_enum, default_value_t = ArmOn::Observer)]
+        arm_on: ArmOn,
+        /// Loads of each arm, 1 to 100
+        #[arg(long, value_name = "n", default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=100))]
+        repeats: u32,
+        /// Where the loads go
+        #[arg(long, value_name = "directory")]
+        out: PathBuf,
+        /// Attempts at a load that does not count before the run stops
+        #[arg(long, value_name = "n", default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=20))]
+        attempts: u32,
+        /// The services the web clients use beside the private Pulse server
+        #[arg(long, value_name = "domain", default_value = "decentraland.zone")]
+        base_domain: String,
+        /// Node.js, which runs the web driver
+        #[arg(long, value_name = "file", default_value = "node")]
+        node: PathBuf,
+        /// The web driver, unless it is this repository's
+        #[arg(long, value_name = "file")]
+        driver: Option<PathBuf>,
+        /// Chrome, unless the web driver finds it
+        #[arg(long, value_name = "file")]
+        chrome: Option<PathBuf>,
+    },
     /// Start the headless explorer behind the fault link and run console commands in it
     Console {
         #[arg(long, value_name = "file")]
@@ -170,11 +220,7 @@ fn run(arguments: Arguments) -> Result<ExitCode> {
             transport,
             one_source_address,
         } => {
-            let transport = match transport.as_str() {
-                "enet" => Transport::Enet,
-                "webtransport" => Transport::WebTransport,
-                other => bail!("unknown transport {other}: enet or webtransport"),
-            };
+            let transport = transport_from(&transport)?;
             let selection = scenarios::select(scenario.as_deref(), tag.as_deref(), all);
             for left in scenarios::left_out(scenario.as_deref(), tag.as_deref(), all) {
                 eprintln!(
@@ -219,6 +265,48 @@ fn run(arguments: Arguments) -> Result<ExitCode> {
             } else {
                 ExitCode::SUCCESS
             })
+        }
+        Command::Replication {
+            cases,
+            names,
+            transport,
+            arms,
+            arm_on,
+            repeats,
+            out,
+            attempts,
+            base_domain,
+            node,
+            driver,
+            chrome,
+        } => {
+            let options = replication::Options {
+                cases,
+                names,
+                transport: transport_from(&transport)?,
+                arms,
+                arm_on,
+                repeats,
+                out,
+                attempts,
+                base_domain,
+                node,
+                driver,
+                chrome,
+            };
+            // a thread of its own: the main thread's stack is the system's to size
+            let run = std::thread::Builder::new()
+                .stack_size(SERVER_STACK)
+                .spawn(move || {
+                    tokio::runtime::Builder::new_multi_thread()
+                        .enable_all()
+                        .thread_stack_size(SERVER_STACK)
+                        .build()?
+                        .block_on(replication::run(options))
+                })?;
+            run.join()
+                .map_err(|_| anyhow::anyhow!("the run panicked"))??;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Console {
             stack_file,
@@ -290,6 +378,17 @@ fn run(arguments: Arguments) -> Result<ExitCode> {
                 ExitCode::FAILURE
             })
         }
+    }
+}
+
+/// The stack of the threads a private Pulse server runs on: more than a debug build of it takes.
+const SERVER_STACK: usize = 16 * 1024 * 1024;
+
+fn transport_from(name: &str) -> Result<Transport> {
+    match name {
+        "enet" => Ok(Transport::Enet),
+        "webtransport" => Ok(Transport::WebTransport),
+        other => bail!("unknown transport {other}: enet or webtransport"),
     }
 }
 
@@ -517,6 +616,30 @@ mod tests {
     }
 
     #[test]
+    fn replication_takes_several_cases_and_arms() {
+        let line = "comms-e2e replication --cases c.json --case clean,n3 --transport enet \
+                    --arm A=a/engine@12ab --arm B=b/engine --out out";
+        let Command::Replication {
+            names,
+            arms,
+            arm_on,
+            repeats,
+            ..
+        } = Arguments::try_parse_from(line.split_whitespace())
+            .unwrap()
+            .command
+        else {
+            panic!("a replication run");
+        };
+        assert_eq!(names, ["clean", "n3"]);
+        let arms: Vec<_> = arms.iter().map(|arm| arm.name.as_str()).collect();
+        assert_eq!(
+            (arms, arm_on, repeats),
+            (vec!["A", "B"], ArmOn::Observer, 5)
+        );
+    }
+
+    #[test]
     fn list_says_which_scenarios_run_only_by_name() {
         let visit = listing(&scenarios::visit::CROWD_VISIT);
         assert!(
@@ -528,15 +651,7 @@ mod tests {
             .filter(|scenario| listing(scenario).contains("runs only when the run names it"))
             .map(|scenario| scenario.name)
             .collect();
-        assert_eq!(
-            by_name,
-            vec![
-                "crowd-visit",
-                "explorer-replication-clean",
-                "explorer-replication-100ms-jitter",
-                "explorer-replication-150ms-jitter",
-            ]
-        );
+        assert_eq!(by_name, vec!["crowd-visit"]);
     }
 
     #[test]

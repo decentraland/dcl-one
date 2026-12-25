@@ -75,6 +75,11 @@
           return 'logged'
         }
       },
+      '/fixture_wait': {
+        args: [{ name: 'ms', kind: 'string' }],
+        help: 'answer after this many milliseconds',
+        run: (rest) => new Promise((resolve) => setTimeout(() => resolve('waited'), Number(rest)))
+      },
       '/fixture_reload': {
         args: [],
         help: 'load the page again; the command never answers',
