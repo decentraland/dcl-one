@@ -674,6 +674,24 @@ describe('a death from memory', () => {
     )
   })
 
+  // how Dawn, Chrome's WebGPU, words a loss in its source; no real one was captured
+  it.each([
+    'ID3D12Device::CreateCommandAllocator failed with E_OUTOFMEMORY (0x8007000E)',
+    'vkEndCommandBuffer failed with VK_ERROR_OUT_OF_DEVICE_MEMORY',
+    'vkEndCommandBuffer failed with VK_ERROR_OUT_OF_HOST_MEMORY',
+    'CreateHeap\n - While handling unexpected error type OutOfMemory when allowed errors are Validation.'
+  ])("is the graphics card's when the lost device gives the driver's code: %s", (why) => {
+    const host = stopsAfter(() => console.error(`[gpu fatal] WebGPU device lost (unknown): ${why}`))
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The graphics card ran out of memory\./), 'gpu', 'memory')
+  })
+
+  it('is not claimed for a lost GPU device that only lists memory among the errors it would have allowed', () => {
+    const line =
+      '[gpu fatal] WebGPU device lost (unknown): DXGI_ERROR_DEVICE_HUNG\n - While handling unexpected error type Internal when allowed errors are (Validation|OutOfMemory).'
+    const host = stopsAfter(() => console.error(line))
+    expect(host).toHaveBeenCalledExactlyOnceWith(line, 'gpu')
+  })
+
   it('is not claimed for a flood of GPU errors no refusal came before', () => {
     const host = vi.fn()
     page.__onEngineCrash = host

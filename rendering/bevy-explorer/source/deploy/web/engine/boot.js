@@ -166,7 +166,14 @@ publish()
   // A crash rarely says that memory caused it: a refused allocation aborts the engine as a bare
   // `unreachable`, and a texture the graphics card had no room for fails later, as invalid. So the
   // cause is read from what came before.
-  const MEMORY_ERROR = /out of memory|could not allocate memory|maximum memory size exceeded|array buffer allocation failed/i
+  const MEMORY_ERROR = new RegExp(
+    [
+      'out of memory|could not allocate memory|maximum memory size exceeded|array buffer allocation failed',
+      // a lost device's message, as Dawn (Chrome's WebGPU) words it: the driver's code, or its own type
+      'E_OUTOFMEMORY|VK_ERROR_OUT_OF_(DEVICE|HOST)_MEMORY|unexpected error type OutOfMemory'
+    ].join('|'),
+    'i'
+  )
   // wgpu's error for memory the graphics card refused, as the render worker logs it: the whole line's
   // shape, since another line's message can quote a scene's text. Kept for the page's life, dismissed
   // crash or not: the card's own errors never say it again.
