@@ -624,6 +624,19 @@ describe("an email account's transfer on Ethereum", () => {
       expect(did.refresh).toHaveBeenCalledOnce();
     });
 
+    it("should keep the new fee's screen, never saying that nothing was sent, once a NAME's record went before its fee rose behind another send", async () => {
+      show({
+        review: null,
+        send: { kind: "fee-moved", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n },
+        waitsForAnother: { txUrl: "https://etherscan.io/tx/0xd", earlierTransfer: false },
+      });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+      expect(screen.queryByText(/Nothing was sent for this one/)).toBeNull();
+    });
+
     it("should not say that nothing was sent once this try's record went: what that leaves is said instead, with no new try while it waits", async () => {
       show({
         review: null,
