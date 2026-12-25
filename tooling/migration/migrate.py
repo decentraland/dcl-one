@@ -1434,12 +1434,80 @@ def run_step(step, source_url, target_url, walk, checkpoint, *, batch_size, log,
                 return rows_total, summarize_tags(tag_totals)
 
 
-def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
+# Rows of every table the loads wrote, keyed by primary key (or the whole row without one). A row
+# with no key names a table, so one left empty is still compared.
+COMPARE_COLLECT = """DO $compare$
+DECLARE t record; pk text;
+BEGIN
+  FOR t IN {tables} LOOP
+    SELECT string_agg(format('r.%I', a.attname), ', ' ORDER BY array_position(i.indkey::int2[], a.attnum)) INTO pk
+    FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+    WHERE i.indrelid = t.tbl::regclass AND i.indisprimary;
+    EXECUTE format('INSERT INTO pg_temp.compare_{side} SELECT %L, NULL, NULL UNION ALL'
+                   ' SELECT %L, (%s)::text, to_jsonb(r) FROM %s r', t.tbl, t.tbl,
+                   coalesce('jsonb_build_array(' || pk || ')', 'to_jsonb(r)'), t.tbl);
+  END LOOP;
+END $compare$;"""
+
+COMPARE_REPORT = """SELECT '@@compare', a.tbl, d.missing, d.changed, d.removed, coalesce(c.names, '')
+FROM (SELECT DISTINCT tbl FROM compare_after) a
+CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE b.pk IS NULL) AS missing,
+         count(*) FILTER (WHERE n.row <> b.row) AS changed,
+         count(*) FILTER (WHERE n.pk IS NULL) AS removed
+  FROM (SELECT * FROM compare_after WHERE tbl = a.tbl AND pk IS NOT NULL) n
+  FULL JOIN (SELECT * FROM compare_before WHERE tbl = a.tbl AND pk IS NOT NULL) b USING (pk)) d
+LEFT JOIN LATERAL (
+  SELECT string_agg(DISTINCT e.key, ', ' ORDER BY e.key) AS names
+  FROM compare_after n JOIN compare_before b USING (tbl, pk) CROSS JOIN LATERAL jsonb_each(n.row) e
+  WHERE n.tbl = a.tbl AND n.row <> b.row AND e.value IS DISTINCT FROM b.row -> e.key) c ON true
+ORDER BY 2;"""
+
+
+def compare_script(rows):
+    """Compares the target before the loads (savepoint `loads`) with what they leave; `rows` is a scratch file."""
+    touched = ("SELECT format('%I.%I', schemaname, relname) AS tbl FROM pg_stat_xact_user_tables"
+               " WHERE n_tup_ins + n_tup_upd + n_tup_del > 0 AND schemaname <> 'dcl_migration'"
+               " AND schemaname !~ '^pg_temp'")
+    return ['CREATE TEMP TABLE compare_after (tbl text, pk text, "row" jsonb);',
+            COMPARE_COLLECT.format(tables=touched, side='after'),
+            f'\\copy compare_after TO {psql_path(rows)}',
+            'ROLLBACK TO SAVEPOINT loads;',
+            'CREATE TEMP TABLE compare_after (tbl text, pk text, "row" jsonb);',
+            'CREATE TEMP TABLE compare_before (tbl text, pk text, "row" jsonb);',
+            f'\\copy compare_after FROM {psql_path(rows)}',
+            COMPARE_COLLECT.format(tables='SELECT DISTINCT tbl FROM pg_temp.compare_after', side='before'),
+            'ANALYZE compare_after;', 'ANALYZE compare_before;',
+            COMPARE_REPORT]
+
+
+def report_comparison(out, log):
+    """Logs each written table; fails if one differs."""
+    differing = 0
+    log('compared with the target:')
+    for line in out.splitlines():
+        if not line.startswith('@@compare\t'):
+            continue
+        _, table, missing, changed, removed, names = line.split('\t')
+        if missing == changed == removed == '0':
+            log(f'  {table}: equal')
+            continue
+        differing += 1
+        log(f'  {table}: {missing} missing, {changed} changed{f" ({names})" if names else ""},'
+            f' {removed} the load would remove')
+    if differing:
+        raise MigrationError(f'{differing} table(s) do not hold what the sources load')
+
+
+def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts(), compare=False):
     """Loads every planned step in one target transaction and rolls it back, so a step (or a source
     named in `after`) sees the rows the steps before it would have written. Extracts are whole
-    walks, staged on disk first; `--batch-size` does not apply."""
+    walks, staged on disk first; `--batch-size` does not apply. With `compare`, fails if a
+    table the loads wrote held other rows than they leave."""
     with tempfile.TemporaryDirectory(prefix='dcl-migration-dry-', dir=work_dir) as tmp:
         lines = ['\\set ON_ERROR_STOP 1', 'BEGIN;', CHECKPOINT_DDL.strip()]
+        if compare:
+            lines.append('SAVEPOINT loads;')
         for index, (step, source_url, walk) in enumerate(plans):
             step = without_missing_source(step, source_url)
             data = Path(tmp) / f'{index}.tsv'
@@ -1461,6 +1529,8 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
                 "\\echo '@@loaded'",
                 'DROP TABLE stage;',
             ]
+        if compare:
+            lines += compare_script(Path(tmp) / 'compare.tsv')
         lines.append('ROLLBACK;')
         script = Path(tmp) / 'dry-run.sql'
         script.write_text('\n'.join(lines) + '\n')
@@ -1476,6 +1546,8 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
         key = f'{step.source}/{step.name}'
         rows, _, tags = parse_batch_output('\n'.join(segments.get(key, [])))
         log(f'  {key}: {walk.reason}: {rows} rows ({summarize_tags(tags)}, rolled back)')
+    if compare:
+        report_comparison(out, log)
 
 
 # Financial state is imported only by explicitly naming its source. The
@@ -1621,8 +1693,41 @@ def allow_empty_steps(selected, names):
             for src in selected]
 
 
+def cmd_fingerprint(args, sources):
+    """One digest per step of what its extract reads, to compare two moments of a source."""
+    selected = run_sources(sources, args.sources, args.step)
+    missing = [s.database_env for s in selected if not os.environ.get(s.database_env)]
+    if missing:
+        raise MigrationError(f'unset: {", ".join(missing)}')
+    for source in selected:
+        url = database_url(source.database_env)
+        for step in source.steps:
+            step = without_missing_source(step, url)
+            digest = Digest()
+            with ExtractStream(step, url, extract_sql(step, None, None), Timeouts().source) as stream:
+                rows = stream.take(digest, None)
+            print(f'{source.name}/{step.name}\t{rows}\t{digest.hash.hexdigest()}', flush=True)
+    return 0
+
+
+class Digest:
+    """A write-only file that keeps the SHA-256 of what it is given."""
+
+    def __init__(self):
+        self.hash = hashlib.sha256()
+
+    def write(self, data):
+        self.hash.update(data)
+
+
 def cmd_run(args, sources):
     selected = allow_empty_steps(run_sources(sources, args.sources, args.step), args.allow_empty)
+    if args.compare:
+        if not args.dry_run or args.since:
+            raise MigrationError('--compare requires --dry-run and reads every row (no --since)')
+        if any(source.name == CAMERA for source in selected):
+            raise MigrationError(f'--compare does not cover {CAMERA}; name the other sources')
+        args.restart = True
     if args.verify_credit_expiries is not None:
         if args.sources != ['credits-server'] or args.skip_unconfigured or not any(
                 step.name == 'cutover_guard' for source in selected for step in source.steps):
@@ -1721,7 +1826,7 @@ def cmd_run(args, sources):
         other = [plan for plan in plans if plan[0].source != CAMERA]
         if other or not plans:
             log('dry run (one transaction, rolled back):')
-            dry_run(other, target_url, log, args.work_dir, timeouts)
+            dry_run(other, target_url, log, args.work_dir, timeouts, args.compare)
     else:
         current = None
         for step, source_url, walk in plans:
@@ -2813,6 +2918,9 @@ def parser():
     check.add_argument('sources', nargs='*')
     status = sub.add_parser('status', help='checkpoints in the target')
     status.add_argument('sources', nargs='*')
+    fingerprint = sub.add_parser('fingerprint', help='row count and digest of each extract, to prove a source is frozen')
+    fingerprint.add_argument('sources', nargs='+')
+    fingerprint.add_argument('--step', action='append', help='only this step (repeatable)')
     run = sub.add_parser('run', help='migrate sources (`all` excludes credits, shop and marketplace)')
     run.add_argument('sources', nargs='+')
     run.add_argument('--worlds-blocked-names', type=Path, help='JSON export of the source BLOCKED_WORLD_NAMES')
@@ -2823,6 +2931,8 @@ def parser():
     run.add_argument('--community-ids', type=Path,
                      help='JSON array of community UUIDs for selected communities, community_bans, community_members and community_places steps')
     run.add_argument('--dry-run', action='store_true', help='load every batch, then roll it back')
+    run.add_argument('--compare', action='store_true',
+                     help='with --dry-run: load everything again and fail if any table would change')
     run.add_argument('--step', action='append', help='only this step (repeatable)')
     run.add_argument('--since', help="ISO 8601 timestamp, or 'last'")
     run.add_argument('--overlap', type=parse_duration, default=datetime.timedelta(minutes=10),
@@ -2925,7 +3035,8 @@ def main(argv=None):
         if args.command == 'worlds-unban-quota-blocks':
             selected = ['worlds-content-server']
         sources = discover(args.sources_dir, selected or ['all'])
-        return {'list': cmd_list, 'check': cmd_check, 'run': cmd_run, 'status': cmd_status, 'blobs': cmd_blobs,
+        return {'list': cmd_list, 'check': cmd_check, 'run': cmd_run, 'fingerprint': cmd_fingerprint,
+                'status': cmd_status, 'blobs': cmd_blobs,
                 'worlds-limits': cmd_worlds_limits,
                 'worlds-unban-quota-blocks': cmd_worlds_unban_quota_blocks}[args.command](args, sources)
     except MigrationError as e:
