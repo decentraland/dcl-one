@@ -762,11 +762,15 @@ class HoldTest(unittest.TestCase):
         self.assertEqual(seen[0][0], 1)
 
     def test_one_fresh_frame_in_a_stall_splits_no_hold(self):
-        # one frame not past the newest state at 4.2 s, the drawing unchanged: B never moved, so one hold
-        m = self.measure([(k, t, a, {**b, 'extrap': b['extrap'] and k != int(4.2 * FPS)})
-                          for k, t, a, b in held(corr=True, end=15)])
-        self.assertEqual((m['holds'], m['corr025_per_hold']), (1, 1.0))
-        self.assertAlmostEqual(m['freeze_s'], 1.7, delta=0.05)
+        # one frame not past the newest state, the drawing unchanged: B never moved, so one hold, as long as unsplit,
+        # also where neither piece alone reaches 0.75 s
+        for secs, at in ((1.0, 0.5), (1.3, 0.5), (1.3, 0.7), (2.0, 0.5), (2.0, 0.7), (2.0, 1.0)):
+            with self.subTest(secs=secs, at=at):
+                whole = self.measure(held(secs=secs, corr=True, end=15))
+                m = self.measure([(k, t, a, {**b, 'extrap': b['extrap'] and k != int((3.2 + at) * FPS)})
+                                  for k, t, a, b in held(secs=secs, corr=True, end=15)])
+                self.assertEqual((m['holds'], m['corr025_per_hold']), (1, 1.0))
+                self.assertAlmostEqual(m['freeze_s'], whole['freeze_s'], delta=0.02)
 
     def test_a_short_hole_is_no_hold(self):
         m = self.measure(held(secs=0.7))
@@ -1095,10 +1099,11 @@ class ReferenceTest(unittest.TestCase):
             r = rows['clean', metric]
             self.assertIsNone(r['ok'], metric)
             self.assertRegex(r['why'], r'^one reference run, clean__60fps_s4, holds most of its spread', metric)
-        # a layer within the spread either way is judged: like the four runs, it passes on P50, and fails on the P95
-        # that the fifth run makes 40 cm
+        # a layer like the four runs passes on P50 either way; on P95 it fails against the 40 cm the fifth run makes the
+        # pooled value and passes without that run, so that is left to more runs too
         code, rows = self.check(self.offsets('near', 5, 5, 5, 5, 5))
-        self.assertEqual((rows['clean', 'pos_p50_cm']['ok'], rows['clean', 'pos_p95_cm']['ok']), (True, False))
+        self.assertEqual((rows['clean', 'pos_p50_cm']['ok'], rows['clean', 'pos_p95_cm']['ok']), (True, None))
+        self.assertRegex(rows['clean', 'pos_p95_cm']['why'], r'^one reference run, clean__60fps_s4')
 
     def test_a_case_played_otherwise_than_the_reference_is_no_agreement(self):
         for name, play in (('ref', 'reverse'), ('layer', 'zigzag'), ('same', 'reverse')):
