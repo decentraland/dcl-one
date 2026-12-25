@@ -122,12 +122,13 @@ const STORED_CAP: usize = 256 * 1024;
 const STORED_KIB_PER_DAY: u32 = 64 * 1024;
 /// Of it, what one IPv4 address or IPv6 /48 asked for.
 const STORED_KIB_PER_NETWORK: u32 = 8 * 1024;
-const REMOTE_IN_FLIGHT: usize = 32;
-/// For an IPv4 address or an IPv6 /64.
-const PER_NETWORK: usize = 8;
+const REMOTE_IN_FLIGHT: usize = 64;
+/// For an IPv4 address or an IPv6 /64. The Explorer asks for all the NFTs of a
+/// scene at once.
+const PER_NETWORK: usize = 24;
 /// For every /64 of an IPv6 /48 together.
-const PER_BLOCK: usize = 16;
-const PER_CONTRACT: usize = 16;
+const PER_BLOCK: usize = 32;
+const PER_CONTRACT: usize = 32;
 /// Under the 30 s the Explorer waits; it does not ask again after a 503.
 const ANSWER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 25 });
 /// Shorter, so that a slot taken last still has time to answer.

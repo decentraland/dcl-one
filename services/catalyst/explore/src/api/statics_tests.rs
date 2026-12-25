@@ -1471,7 +1471,7 @@ async fn opensea_stores_within_the_share_of_a_network() {
     assert_eq!((stored_past_it, owed), (stored, Some(false)));
 }
 
-/// At most 32 remote resolutions run at once; the next request answers 503
+/// At most 64 remote resolutions run at once; the next request answers 503
 /// after its wait, and the stored and local answers wait for none.
 #[tokio::test]
 async fn opensea_bounds_the_remote_resolutions_in_flight() {
@@ -1489,11 +1489,11 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
         let contract = format!("0x{:040x}", id % 3 + 1);
         format!("/opensea/api/v2/chain/ethereum/contract/{contract}/nfts/{id}")
     };
-    for id in 0..33 {
+    for id in 0..65 {
         let document = (200, json!({"nft": {"name": id}}));
         stub.fallback.lock().insert(id.to_string(), document);
     }
-    let started: Vec<_> = (0..33)
+    let started: Vec<_> = (0..65)
         .map(|id| {
             let (app, path) = (app.clone(), path(id));
             tokio::spawn(async move { call(&app, &path, &[]).await.0 })
@@ -1507,21 +1507,21 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
     // Under the 6 s RPC timeout, so only a refused request ends here.
     let _ = tokio::time::timeout(Duration::from_millis(4_500), first).await;
     let refused = started.iter().filter(|t| t.is_finished()).count();
-    assert_eq!((stub.hits("/rpc"), refused), (32, 1));
+    assert_eq!((stub.hits("/rpc"), refused), (64, 1));
     gate.close();
     let mut statuses = Vec::new();
     for t in started {
         statuses.push(t.await.unwrap());
     }
     statuses.sort();
-    assert_eq!(statuses[..32], [StatusCode::OK; 32]);
-    assert_eq!(statuses[32], StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(statuses[..64], [StatusCode::OK; 64]);
+    assert_eq!(statuses[64], StatusCode::SERVICE_UNAVAILABLE);
 
     db.teardown().await;
 }
 
-/// Of the 32 slots a client network takes at most 8, the networks of an IPv6
-/// /48 at most 16 together, and a contract at most 16.
+/// Of the 64 slots a client network takes at most 24, the networks of an IPv6
+/// /48 at most 32 together, and a contract at most 32.
 /// A client that leaves gives its slot back, and a request that waits for its
 /// network's share holds up no other network's request of the same token.
 #[tokio::test]
@@ -1560,43 +1560,43 @@ async fn opensea_shares_its_slots_between_networks_and_contracts() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         stub.hits("/rpc")
     };
-    let mut asked: Vec<_> = (0..8).map(|id| ask(1, id % 4 + 1, id)).collect();
-    let mut seen = vec![outside(8).await];
-    asked.extend((8..40).map(|id| ask(1, id % 4 + 1, id)));
-    seen.push(outside(8).await);
-    for left in asked.drain(..8) {
+    let mut asked: Vec<_> = (0..24).map(|id| ask(1, id % 4 + 1, id)).collect();
+    let mut seen = vec![outside(24).await];
+    asked.extend((24..72).map(|id| ask(1, id % 4 + 1, id)));
+    seen.push(outside(24).await);
+    for left in asked.drain(..24) {
         left.abort();
     }
-    seen.push(outside(16).await);
-    asked.push(ask(2, 39 % 4 + 1, 39));
-    seen.push(outside(17).await);
-    asked.extend((3..23).map(|network| ask(network, 9, 100 + u32::from(network))));
-    seen.push(outside(33).await);
+    seen.push(outside(48).await);
+    asked.push(ask(2, 71 % 4 + 1, 71));
+    seen.push(outside(49).await);
+    asked.extend((3..39).map(|network| ask(network, 9, 100 + u32::from(network))));
+    seen.push(outside(81).await);
     gate.close();
     for request in asked {
         let _ = request.await.unwrap();
     }
-    assert_eq!(seen, [8, 8, 16, 17, 33]);
+    assert_eq!(seen, [24, 24, 48, 49, 81]);
 
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *stub.rpc_gate.lock() = Some(gate.clone());
     stub.hits.lock().clear();
-    // Four requests of each of five /64s, then one of another /48.
+    // Eight requests of each of five /64s, then one of another /48.
     let ask = |block: u16, id: u32| {
         let network = u16::try_from(id % 5).unwrap();
         let peer = [0x2001, 0xdb8, block, network, 0, 0, 0, 1];
         ask_from(peer.into(), id % 4 + 20, 200 + id)
     };
-    let mut asked: Vec<_> = (0..20).map(|id| ask(1, id)).collect();
-    let mut seen = vec![outside(16).await];
-    asked.push(ask(2, 19));
-    seen.push(outside(17).await);
+    let mut asked: Vec<_> = (0..40).map(|id| ask(1, id)).collect();
+    let mut seen = vec![outside(32).await];
+    asked.push(ask(2, 39));
+    seen.push(outside(33).await);
     gate.close();
     for request in asked {
         let _ = request.await.unwrap();
     }
     db.teardown().await;
-    assert_eq!(seen, [16, 17]);
+    assert_eq!(seen, [32, 33]);
 }
 
 /// With nothing answering outside, a request ends by its deadline, also one
@@ -1892,8 +1892,8 @@ async fn opensea_asks_again_for_a_token_whose_slot_came_late() {
         })
     };
     // They hold every slot of the contract.
-    let holders: Vec<_> = (0..16).map(ask).collect();
-    while stub.hits("/rpc") < 16 {
+    let holders: Vec<_> = (0..32).map(ask).collect();
+    while stub.hits("/rpc") < 32 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let late = ask(99);
