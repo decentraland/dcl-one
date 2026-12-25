@@ -19,9 +19,11 @@ use crate::shared::cache::TtlMap;
 const MAX_INDEX_LIMIT: i64 = 10_000;
 /// The whole index is one wide scan; pages are served from a short memo with an ETag.
 const INDEX_MEMO_TTL: Duration = Duration::from_secs(30);
-/// The default page is the whole index: 8.4 MB for 1,800 worlds. A mirror asks
-/// for that one.
-const INDEX_MEMO_PAGES: usize = 8;
+/// The default page, the one a mirror asks for: the whole index, 8.4 MB for
+/// 1,800 worlds.
+const WHOLE_INDEX: (i64, i64) = (MAX_INDEX_LIMIT, 0);
+/// The other pages kept.
+const INDEX_MEMO_PAGES: usize = 7;
 
 struct IndexPage {
     generation: u64,
@@ -29,16 +31,31 @@ struct IndexPage {
     etag: HeaderValue,
 }
 
+type IndexMemo = TtlMap<(i64, i64), Arc<IndexPage>>;
+
 pub struct IndexState {
-    pages: TtlMap<(i64, i64), Arc<IndexPage>>,
+    /// Apart, so that no other page takes the place of its last answer.
+    whole: IndexMemo,
+    pages: IndexMemo,
     revision: LazyRevision,
 }
 
 impl Default for IndexState {
     fn default() -> Self {
         Self {
+            whole: TtlMap::bounded(INDEX_MEMO_TTL, 1),
             pages: TtlMap::bounded(INDEX_MEMO_TTL, INDEX_MEMO_PAGES),
             revision: LazyRevision::default(),
+        }
+    }
+}
+
+impl IndexState {
+    fn memo(&self, page: (i64, i64)) -> &IndexMemo {
+        if page == WHOLE_INDEX {
+            &self.whole
+        } else {
+            &self.pages
         }
     }
 }
@@ -123,36 +140,31 @@ pub async fn get_index(
         query_param(&q, "offset").and_then(js_parse_int),
     );
     let key = (limit, offset);
+    let memo = state.index.memo(key);
     let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
         if let Some(hit) = state
             .index
             .revision
             .check_or_hit(|generation| {
-                state
-                    .index
-                    .pages
-                    .get_fresh(&key)
+                memo.get_fresh(&key)
                     .filter(|entry| entry.generation == generation)
             })
             .await
         {
             return Ok(hit);
         }
-        state
-            .index
-            .pages
-            .get_or_fetch_if(
-                key,
-                |page| page.generation == state.index.revision.generation(),
-                || load_page(&state, limit, offset),
-            )
-            .await
+        memo.get_or_fetch_if(
+            key,
+            |page| page.generation == state.index.revision.generation(),
+            || load_page(&state, limit, offset),
+        )
+        .await
     })
     .await
     .unwrap_or_else(|_| Err(AppError::Internal("world index refresh timed out".into())));
     let page = match refreshed {
         Ok(page) => page,
-        Err(error) => state.index.pages.get_stale(&key).ok_or(error)?,
+        Err(error) => memo.get_stale(&key).ok_or(error)?,
     };
     if headers
         .get(header::IF_NONE_MATCH)
@@ -300,10 +312,7 @@ mod tests {
             body: bytes::Bytes::from_static(b"old-page"),
             etag: super::etag_for(b"old-page"),
         });
-        state
-            .index
-            .pages
-            .insert((super::MAX_INDEX_LIMIT, 0), old.clone());
+        state.index.whole.insert(super::WHOLE_INDEX, old.clone());
         let held = reader.acquire().await.unwrap();
         let response = tokio::time::timeout(
             std::time::Duration::from_millis(100),
@@ -343,14 +352,21 @@ mod tests {
         assert_ne!(state.index.revision.generation(), old.generation);
         // Other pages remain available for outage fallback.
         assert!(std::sync::Arc::ptr_eq(
-            &state
-                .index
-                .pages
-                .get_stale(&(super::MAX_INDEX_LIMIT, 0))
-                .unwrap(),
+            &state.index.whole.get_stale(&super::WHOLE_INDEX).unwrap(),
             &old
         ));
         reader.close().await;
+        let whole = &state.index.whole;
+        whole.backdate(&super::WHOLE_INDEX, 2 * super::INDEX_MEMO_TTL);
+        for limit in 2..=2 * super::INDEX_MEMO_PAGES {
+            let failed = super::get_index(
+                axum::extract::State(state.clone()),
+                axum::extract::Query(vec![("limit".into(), limit.to_string())]),
+                axum::http::HeaderMap::new(),
+            )
+            .await;
+            assert!(failed.is_err(), "{limit}");
+        }
         let response = super::get_index(
             axum::extract::State(state),
             axum::extract::Query(vec![]),

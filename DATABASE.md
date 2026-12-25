@@ -3527,8 +3527,8 @@ largest ordinary entry. A backpack entry points at the one copy of the base
 wearables (`BaseWearable::item`), so it weighs what its owner holds beyond them.
 `get_stale` and `get_within` serve expired values, so a memo read through them
 takes no bound in bytes. The World index (`worlds/src/index.rs`), whose page is
-the whole index unless the caller asks for less, is one: it keeps 8 pages
-(8.4 MB each for 1,800 Worlds).
+the whole index unless the caller asks for less, is one: it keeps that page and
+7 others (at most 8.4 MB each for 1,800 Worlds).
 
 ## Measurement and acceptance
 

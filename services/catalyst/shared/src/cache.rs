@@ -395,13 +395,15 @@ where
                 break;
             }
             held.bytes -= oldest.bytes;
-            self.map.remove_if_mut(&oldest.key, |_, slot| {
+            let mut value = None;
+            let key = self.map.remove_if_mut(&oldest.key, |_, slot| {
                 if slot.cached.as_ref().is_some_and(|e| e.seq == oldest.seq) {
-                    dropped.push(slot.cached.take());
+                    value = slot.cached.take();
                     freed += oldest.bytes;
                 }
                 empty(slot)
             });
+            dropped.push((value, key, oldest));
         }
         drop(held);
         // After a quiet time that can be the whole map: not on a request's thread.
