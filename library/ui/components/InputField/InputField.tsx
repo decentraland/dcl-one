@@ -1,4 +1,5 @@
 import { hasRenderableContent } from '../../content.helpers'
+import { GeneralCalendar } from '../../foundations/icons/general'
 import { PasswordVisibilityIcon, InputErrorIcon } from './InputField.icons'
 import {
   useEffect,
@@ -36,6 +37,7 @@ export type InputFieldProps = Omit<
   counter?: string
   suffix?: string
   leadingIcon?: ReactNode
+  /** At the field's end. A web date field without one shows the design's calendar in place of the browser's own. */
   trailingIcon?: ReactNode
   allowPasswordReveal?: boolean
   revealLabel?: string
@@ -110,6 +112,7 @@ export function InputField({
   delete sanitized.dangerouslySetInnerHTML
   const messageIds = fieldMessageIds(inputId, { description, error, counter, hint })
   const { descriptionId, errorId, counterId, hintId } = messageIds
+  const showsCalendar = surface === 'web' && type === 'date' && !hasRenderableContent(trailingIcon)
   const suffixId = suffix?.trim() ? `${inputId}-suffix` : undefined
   // A field the caller marks invalid without a message of its own (a pair refused together, whose message sits
   // under both) still draws the invalid border, as the shared select and textarea do.
@@ -161,6 +164,10 @@ export function InputField({
           {hasRenderableContent(trailingIcon) ? (
             <span className={styles.icon} aria-hidden="true">
               {trailingIcon}
+            </span>
+          ) : showsCalendar ? (
+            <span className={`${styles.icon} ${styles.calendar}`} aria-hidden="true">
+              <GeneralCalendar size={20} />
             </span>
           ) : null}
           {type === 'password' && allowPasswordReveal ? (

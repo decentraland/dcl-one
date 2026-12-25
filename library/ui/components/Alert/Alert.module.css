@@ -1,12 +1,11 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
-/* Figma `alert` (4512:86553), as the shop purchase modal draws its tone=warning: Transparencies/Yellow 20 (Brand/Yellow
- * at 20%), radius/sm, 12px of padding top and bottom and 8px at the sides, the 20px general/alert icon in
- * System/Orange (feedback/warning) 8px before the content, the label/tag title 2px above the body/xs message, both in
- * Text/Primary. The error, info and success tones are not drawn in the frames this follows: they take the same 20%
- * tint and icon colour of their feedback colour, and a success its check, as the purchase's notice draws it. */
+/* Figma `alert`: the tone's colour at 10% (Transparencies/Yellow, Red, Blue and Green 10), radius/sm, 12px of padding top
+ * and bottom and 8px at the sides, the tone's 20px icon in its feedback colour 8px before the content, the label/tag title
+ * 2px above the body/xs message, both in Text/Primary. The `lg` notice is another drawing, with its own 20% tint. */
 @layer dcl.components {
   .root {
-    --alert-surface: color-mix(in srgb, var(--dcl-feedback-info) 20%, transparent);
+    --alert-tint: 10%;
+    --alert-surface: color-mix(in srgb, var(--dcl-feedback-info) var(--alert-tint), transparent);
     --alert-ink: var(--dcl-feedback-info);
     display: flex;
     gap: var(--dcl-space-8);
@@ -21,17 +20,17 @@
   }
 
   .root[data-tone='warning'] {
-    --alert-surface: color-mix(in srgb, var(--dcl-brand-yellow) 20%, transparent);
+    --alert-surface: color-mix(in srgb, var(--dcl-brand-yellow) var(--alert-tint), transparent);
     --alert-ink: var(--dcl-feedback-warning);
   }
 
   .root[data-tone='error'] {
-    --alert-surface: color-mix(in srgb, var(--dcl-feedback-error) 20%, transparent);
+    --alert-surface: color-mix(in srgb, var(--dcl-feedback-error) var(--alert-tint), transparent);
     --alert-ink: var(--dcl-feedback-error);
   }
 
   .root[data-tone='success'] {
-    --alert-surface: color-mix(in srgb, var(--dcl-feedback-success) 20%, transparent);
+    --alert-surface: color-mix(in srgb, var(--dcl-feedback-success) var(--alert-tint), transparent);
     --alert-ink: var(--dcl-feedback-success);
   }
 
@@ -53,7 +52,7 @@
     mask: url('../../assets/general-alert.svg') center / contain no-repeat;
   }
 
-  .check {
+  .drawn {
     flex: none;
     width: 20px;
     height: 20px;
@@ -89,6 +88,7 @@
   }
 
   .root[data-size='lg'] {
+    --alert-tint: 20%;
     gap: var(--dcl-space-16);
     align-items: center;
     /* The design draws the rim inside the box, over its padding. */
@@ -97,7 +97,7 @@
     border-radius: var(--dcl-radius-lg);
   }
 
-  .root[data-size='lg'] :is(.icon, .check) {
+  .root[data-size='lg'] :is(.icon, .drawn) {
     width: 44px;
     height: 44px;
   }

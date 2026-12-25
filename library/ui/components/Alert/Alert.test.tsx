@@ -21,12 +21,33 @@ describe('Alert', () => {
     })
   })
 
-  describe('when it is a success', () => {
-    it('should show a decorative check', () => {
-      render(<Alert tone="success">Your purchase was successful!</Alert>)
-      const icon = screen.getByRole('status').firstElementChild
-      expect(icon?.tagName.toLowerCase()).toBe('svg')
-      expect(icon).toHaveAttribute('aria-hidden', 'true')
+  describe('when it is an error, an info or a success', () => {
+    it('should show an icon of its own for each, hidden from assistive technology', () => {
+      const icons = (['error', 'info', 'success'] as const).map((tone) => {
+        const { container, unmount } = render(<Alert tone={tone}>Your purchase</Alert>)
+        const icon = container.querySelector('[data-tone] > svg')
+        expect(icon).toHaveAttribute('aria-hidden', 'true')
+        expect(icon).toHaveAttribute('width', '20')
+        const drawing = icon?.innerHTML
+        unmount()
+        return drawing
+      })
+      expect(new Set(icons).size).toBe(3)
+    })
+  })
+
+  describe('when a large success has no icon of its own', () => {
+    it('should show the check in a circle, unlike the small one', () => {
+      const { container } = render(
+        <>
+          <Alert tone="success">Saved.</Alert>
+          <Alert tone="success" size="lg">
+            Your purchase was successful!
+          </Alert>
+        </>
+      )
+      const [small, large] = [...container.querySelectorAll('svg')]
+      expect(large?.innerHTML).not.toBe(small?.innerHTML)
     })
   })
 
