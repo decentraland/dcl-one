@@ -702,6 +702,9 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// When a hold starts and ends, in milliseconds.
+    type Span = (f64, f64);
+
     /// A steady stream under the holds of `hold`, each told to the path as it starts: the holds,
     /// and what arrived when.
     fn held_stream(
@@ -709,7 +712,7 @@ mod tests {
         hold: &HeldEvery,
         count: usize,
         every_ms: f64,
-    ) -> (Vec<(f64, f64)>, Vec<(f64, usize)>) {
+    ) -> (Vec<Span>, Vec<(f64, usize)>) {
         profile.validate().unwrap();
         let mut path = Path::new(7);
         path.begin(0.0, profile);
@@ -733,7 +736,7 @@ mod tests {
     fn hold_statistics(
         count: usize,
         every_ms: f64,
-        holds: &[(f64, f64)],
+        holds: &[Span],
         arrived: &[(f64, usize)],
     ) -> BTreeMap<&'static str, f64> {
         let mut delays = vec![None; count];
