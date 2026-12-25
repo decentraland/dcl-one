@@ -38,12 +38,21 @@ describe('MultiSelect', () => {
   it('counts the picks beyond the first on the compact trigger', () => {
     renderSelect(['to_review', 'approved', 'rejected'], 'compact')
     expect(screen.getByTestId('status')).toHaveTextContent('To review +2')
-    expect(screen.getByTestId('status')).toHaveAttribute('aria-label', 'Status: To review +2')
+    expect(screen.getByRole('combobox', { name: 'Status' })).toBe(screen.getByTestId('status'))
   })
 
   it('shows the placeholder with nothing picked', () => {
     renderSelect([], 'compact')
     expect(screen.getByTestId('status')).toHaveTextContent('All statuses')
+  })
+
+  it('keeps the order things were picked in', () => {
+    const onChange = renderSelect(['rejected', 'to_review'])
+    fireEvent.click(screen.getByTestId('status'))
+    fireEvent.click(screen.getByTestId('status-option-approved'))
+    expect(onChange).toHaveBeenLastCalledWith(['rejected', 'to_review', 'approved'])
+    fireEvent.click(screen.getByTestId('status-option-to_review'))
+    expect(onChange).toHaveBeenLastCalledWith(['rejected'])
   })
 
   it('toggles a pick without closing the list', () => {

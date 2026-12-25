@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Button, Spinner } from '@dcl/one-ui'
 import { CheckIcon, ChevronRightIcon, ContentCopyIcon } from '../../Icons'
 import approvedArt from '../../../assets/send-success.png'
 import errorArt from '../../../assets/modal-error.png'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { Button } from '../../Button'
 import { CollectionMosaic } from '../../CollectionMosaic'
 import { ConfirmModal } from '../../ConfirmModal'
 import { BodyShapeIcon, CategoryIcon } from '../../ItemIcons'
@@ -34,8 +34,8 @@ import { getItemBodyShapeType, type Item } from '@/data/lib/creators/items'
 import { formatItemBytes } from './formatSize'
 import { cx } from '@/data/lib/creators/cx'
 import publishModal from '../../CollectionDetailPage/PublishCollectionModal/PublishCollectionModal.module.css'
+import touch from '../../../styles/touch.module.css'
 import styles from './ApprovalFlowModal.module.css'
-import shared from '../../../styles/shared.module.css'
 
 type Props = {
   session: Session
@@ -212,18 +212,19 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
             />
           )}
           <ModalFooter className={cx(publishModal.footer, styles.footer)}>
-            <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+            <Button variant="outline" size="md" viewport="responsive" disabled={busy} onClick={onClose}>
               {t('approval_flow.cancel')}
             </Button>
             {/* Stays clickable after backing out of the wallet: it shows the request still open there. */}
             <Button
-              type="button"
+              size="md"
+              viewport="responsive"
+              trailingIcon={!isLast ? <ChevronRightIcon fontSize="small" /> : undefined}
               loading={phase.kind !== 'idle'}
               data-testid={`approval-${step}`}
               onClick={() => void run()}
             >
               {t(`approval_flow.${step}.action`)}
-              {!isLast && <ChevronRightIcon fontSize="small" />}
             </Button>
           </ModalFooter>
         </div>
@@ -284,11 +285,7 @@ function StepTable({ step, plan, collection }: { step: ApprovalStep; plan: Appro
                 <ItemName item={item} />
                 <span data-testid="approval-item-size">
                   {formatItemBytes(t, sizes, item.id) ?? (
-                    <span
-                      className={cx(shared.spinner, styles.sizeSpinner)}
-                      role="status"
-                      aria-label={t('approval_flow.size_measuring')}
-                    />
+                    <Spinner variant="light" size={16} label={t('approval_flow.size_measuring')} />
                   )}
                 </span>
               </div>
@@ -349,9 +346,11 @@ function ErrorDetail({ text, collectionId }: { text: string; collectionId: strin
       <div className={styles.detailHeader}>
         <span>{t('approval_flow.error.details')}</span>
         <Tooltip content={label} asChild placement="top">
-          <button
-            className={styles.copyButton}
-            type="button"
+          <Button
+            className={touch.target}
+            variant="transparentLight"
+            square="sm"
+            iconOnly
             aria-label={label}
             data-copied={copied || undefined}
             data-testid="approval-error-copy"
@@ -361,7 +360,7 @@ function ErrorDetail({ text, collectionId }: { text: string; collectionId: strin
             }}
           >
             {copied ? <CheckIcon fontSize="small" /> : <ContentCopyIcon fontSize="small" />}
-          </button>
+          </Button>
         </Tooltip>
       </div>
       <pre className={styles.detailText} data-testid="approval-error-detail">

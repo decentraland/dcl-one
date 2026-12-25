@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { PersonOutlineIcon, SearchIcon } from '../Icons'
+import { Button, EmptyState, GeneralSearch, MenusEditProfile, SearchBar, Skeleton, Spinner } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { Button } from '../Button'
 import { AssignCuratorModal } from '../AssignCuratorModal'
 import NotFoundPage from '../../../not-found/NotFoundPage'
 import { Pagination } from '../Pagination'
@@ -37,7 +36,6 @@ import {
 import { pageRangeLabel } from '@/data/lib/creators/pagination'
 import { useWallet } from '../../store/wallet'
 import { CurationRow } from './CurationRow'
-import { cx } from '@/data/lib/creators/cx'
 import shared from '../../styles/shared.module.css'
 import styles from './CurationPage.module.css'
 
@@ -157,7 +155,7 @@ const CurationPage = () => {
   if (!restored || (session && committee.isLoading)) {
     return (
       <div className="page-loading" aria-busy="true" data-testid="curation-loading">
-        <span className="spinner" aria-hidden />
+        <Spinner variant="light" size={30} aria-hidden />
       </div>
     )
   }
@@ -165,15 +163,19 @@ const CurationPage = () => {
   if (!session) {
     return (
       <div className={shared.page} data-testid="curation-page">
-        <section className={shared.panel} data-testid="sign-in-panel">
-          <div className={shared.signInIcon} aria-hidden>
-            <PersonOutlineIcon />
-          </div>
-          <h2 className={shared.panelTitle}>{t('curation_page.sign_in')}</h2>
-          <Button type="button" variant="primary" data-testid="sign-in" onClick={() => signIn()}>
-            {t('collections_page.sign_in.action')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.panel}
+          data-testid="sign-in-panel"
+          icon={<MenusEditProfile size={64} />}
+          titleAs="h2"
+          title={t('curation_page.sign_in')}
+          actions={
+            <Button size="md" viewport="responsive" data-testid="sign-in" onClick={() => signIn()}>
+              {t('collections_page.sign_in.action')}
+            </Button>
+          }
+        />
       </div>
     )
   }
@@ -201,17 +203,17 @@ const CurationPage = () => {
     <div className={shared.page} data-testid="curation-page">
       <div className={shared.header}>
         <h1 className={shared.title}>{t('curation_page.title')}</h1>
-        <div className={shared.searchBox}>
-          <SearchIcon fontSize="small" />
-          <input
-            value={searchInput}
-            placeholder={t('curation_page.search_placeholder')}
-            aria-label={t('curation_page.search_placeholder')}
-            data-testid="curation-search"
-            onChange={e => onSearchChange(e.target.value)}
-          />
-          {isSearching && <span className={shared.spinner} aria-hidden />}
-        </div>
+        <SearchBar
+          appearance="semiTransparent"
+          fieldSize="md"
+          className={styles.search}
+          leading={isSearching ? <Spinner variant="light" size={20} /> : <GeneralSearch size={20} />}
+          label={t('curation_page.search_placeholder')}
+          placeholder={t('curation_page.search_placeholder')}
+          value={searchInput}
+          data-testid="curation-search"
+          onValueChange={onSearchChange}
+        />
       </div>
 
       <div className={styles.filterRow}>
@@ -284,33 +286,42 @@ const CurationPage = () => {
       {isLoading ? (
         <div className={styles.list} data-testid="curation-loading-rows" aria-hidden>
           {Array.from({ length: 6 }, (_, i) => (
-            <div className={cx(styles.skeletonRow, 'skeleton')} key={i} />
+            <Skeleton className={styles.skeletonRow} key={i} />
           ))}
         </div>
       ) : isError ? (
-        <section className={shared.panel} data-testid="curation-error">
-          <h2 className={shared.panelTitle}>{t('curation_page.error.title')}</h2>
-          <p className={shared.panelText}>
-            {refusalText(boundRefusal(collections.error ?? curations.error)) ?? t('curation_page.error.description')}
-          </p>
-          <Button
-            data-testid="curation-retry"
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              if (collections.isError) void collections.refetch()
-              if (curations.isError) void curations.refetch()
-            }}
-          >
-            {t('curation_page.error.retry')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.panel}
+          data-testid="curation-error"
+          titleAs="h2"
+          title={t('curation_page.error.title')}
+          subtitle={
+            refusalText(boundRefusal(collections.error ?? curations.error)) ?? t('curation_page.error.description')
+          }
+          actions={
+            <Button
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              data-testid="curation-retry"
+              onClick={() => {
+                if (collections.isError) void collections.refetch()
+                if (curations.isError) void curations.refetch()
+              }}
+            >
+              {t('curation_page.error.retry')}
+            </Button>
+          }
+        />
       ) : total === 0 ? (
-        <section className={shared.panel} data-testid="curation-empty">
-          <h2 className={shared.panelTitle}>
-            {t(hasActiveFilters ? 'curation_page.no_results' : 'curation_page.empty')}
-          </h2>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={styles.panel}
+          data-testid="curation-empty"
+          titleAs="h2"
+          title={t(hasActiveFilters ? 'curation_page.no_results' : 'curation_page.empty')}
+        />
       ) : (
         <>
           <div className={styles.list} data-testid="curation-list">
@@ -337,7 +348,9 @@ const CurationPage = () => {
             <span className={shared.showingCount} data-testid="curation-count">
               {t('curation_page.showing', { range: pageRangeLabel(filters.page, CURATION_PAGE_SIZE, shown), total })}
             </span>
-            {(data?.pages ?? 0) > 1 && <Pagination page={filters.page} pages={data!.pages} onPageChange={goToPage} />}
+            {(data?.pages ?? 0) > 1 && (
+              <Pagination placement="footer" page={filters.page} pages={data!.pages} onPageChange={goToPage} />
+            )}
           </div>
         </>
       )}

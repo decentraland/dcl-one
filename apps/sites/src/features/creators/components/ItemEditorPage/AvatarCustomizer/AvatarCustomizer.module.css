@@ -56,22 +56,6 @@
   text-transform: uppercase;
 }
 
-.closeButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: var(--radius-chip);
-  background: transparent;
-  color: var(--dcl-neutrals-white);
-
-  &:hover {
-    background: var(--editor-surface-hover);
-  }
-}
-
 .grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -86,11 +70,6 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-
-  &[data-select] button[role="combobox"] {
-    height: 40px;
-    font-size: 15px;
-  }
 }
 
 .fieldBox {

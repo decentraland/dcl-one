@@ -1,9 +1,9 @@
 import { useMemo, useState, type FormEvent } from 'react'
+import { Button, Alert } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { Item } from '@/data/lib/creators/items'
 import type { ItemListing } from '@/data/lib/creators/listings'
 import { isSamePrice, listingToSalePrice, toPricedSale, type PricedSale } from '@/data/lib/creators/sales'
-import { Button } from '../../Button'
 import { Modal, ModalFooter } from '../../Modal'
 import { PriceField, type PriceFormValues } from './PriceField'
 import { SellItemCard } from './SellItemCard'
@@ -48,17 +48,13 @@ export function UpdatePriceModal({ item, listing, initialValues, onSubmit, onClo
               testId="update-price"
             />
           </div>
-          {status && (
-            <p className={styles.note} role="status" data-testid="update-price-status">
-              {status}
-            </p>
-          )}
+          {status && <Alert data-testid="update-price-status">{status}</Alert>}
         </div>
         <ModalFooter className={styles.footer}>
-          <Button type="button" variant="secondary" data-testid="update-price-cancel" onClick={onClose}>
+          <Button variant="outline" size="md" viewport="responsive" data-testid="update-price-cancel" onClick={onClose}>
             {t('sell_item_modal.cancel')}
           </Button>
-          <Button type="submit" disabled={!canSubmit} data-testid="update-price-submit">
+          <Button size="md" viewport="responsive" type="submit" disabled={!canSubmit} data-testid="update-price-submit">
             {t('sell_item_modal.update_price.submit')}
           </Button>
         </ModalFooter>

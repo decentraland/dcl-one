@@ -132,7 +132,7 @@ describe('ApprovalFlowModal', () => {
     plan = { steps: ['deploy'], rescue: [], deploy: [{ ...item, contents: { 'm.glb': 'Qmmissing' } }] }
     view = { kind: 'step', step: 'deploy', phase: { kind: 'idle' } }
     renderModal()
-    expect(screen.getByRole('status', { name: 'Measuring size' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Measuring size')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('approval-item-size')).toHaveTextContent('Unknown'))
   })
 
@@ -140,7 +140,7 @@ describe('ApprovalFlowModal', () => {
     plan = { steps: ['deploy'], rescue: [], deploy: [item] }
     view = { kind: 'step', step: 'deploy', phase: { kind: 'uploading', done: 1, total: 3 } }
     renderModal()
-    expect(screen.getByTestId('approval-uploading-bar')).toHaveAttribute('value', '1')
+    expect(screen.getByTestId('approval-uploading-bar')).toHaveAttribute('aria-valuenow', '1')
     expect(screen.getByTestId('approval-uploading-count')).toHaveTextContent('1/3')
     expect(screen.queryByTestId('approval-uploading-close')).not.toBeInTheDocument()
 

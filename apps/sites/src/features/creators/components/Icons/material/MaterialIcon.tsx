@@ -10,7 +10,7 @@ export type MaterialIconProps = Omit<SVGProps<SVGSVGElement>, 'fontSize'> & {
 export function MaterialIcon({ fontSize = 'medium', className, children, ...props }: MaterialIconProps) {
   return (
     <svg
-      className={cx(styles.root, className)}
+      className={cx(styles.root, styles.glyph, className)}
       data-font-size={fontSize}
       viewBox="0 0 24 24"
       focusable="false"

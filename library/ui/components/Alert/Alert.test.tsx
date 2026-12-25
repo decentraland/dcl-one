@@ -101,6 +101,19 @@ describe('Alert', () => {
     })
   })
 
+  describe('when its control is stacked', () => {
+    it('should mark the row for the narrow layout, with the control after the message', () => {
+      render(
+        <Alert stackControl control={<button type="button">Review again</button>}>
+          The review found issues.
+        </Alert>
+      )
+      const alert = screen.getByRole('status')
+      expect(alert).toHaveAttribute('data-stack')
+      expect(alert.lastElementChild).toContainElement(screen.getByRole('button', { name: 'Review again' }))
+    })
+  })
+
   describe('when no tone is given', () => {
     it('should be an info status', () => {
       render(<Alert>Saved.</Alert>)

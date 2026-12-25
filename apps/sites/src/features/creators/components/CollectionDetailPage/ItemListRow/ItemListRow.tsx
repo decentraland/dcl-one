@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ItemThumb } from '@dcl/one-ui'
+import { Button, InputWebCreatorTools, ItemThumb } from '@dcl/one-ui'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { ITEM_NAME_MAX_LENGTH, isValidItemName } from '@/data/lib/creators/itemFactory'
@@ -30,13 +30,8 @@ import { SaleTag } from '../SaleTag'
 import { cx } from '@/data/lib/creators/cx'
 import { isRarity } from '@/data/lib/creators/rarities'
 import styles from './ItemListRow.module.css'
-import shared from '../../../styles/shared.module.css'
 
-const EMPTY = (
-  <span className={styles.empty}>
-    -
-  </span>
-)
+const EMPTY = <span className={styles.empty}>-</span>
 
 type Props = {
   item: Item
@@ -175,7 +170,9 @@ export function ItemListRow({
     if (sale === amount) {
       return (
         <span className={styles.amount} title={title}>
-          <CurrencyAmount currency={currency}>{amount}</CurrencyAmount>
+          <CurrencyAmount currency={currency} markClassName={styles.coin}>
+            {amount}
+          </CurrencyAmount>
         </span>
       )
     }
@@ -272,44 +269,45 @@ export function ItemListRow({
       <div className={styles.content}>
         {isEditingName ? (
           <div className={styles.nameEditor} data-testid="item-row-name-editor">
-            <input
+            <InputWebCreatorTools
+              label={t('collection_detail_page.item_row.name_placeholder')}
+              labelHidden
               className={styles.nameInput}
               value={draftName}
               maxLength={ITEM_NAME_MAX_LENGTH}
               disabled={isSaving}
               autoFocus
-              aria-label={t('collection_detail_page.item_row.name_placeholder')}
               placeholder={t('collection_detail_page.item_row.name_placeholder')}
-              data-invalid={draftName && !draftValid ? true : undefined}
+              aria-invalid={draftName && !draftValid ? true : undefined}
               data-testid="item-row-name-input"
               onChange={event => setDraftName(event.target.value)}
               onKeyDown={onNameKeyDown}
             />
-            <button
-              className={styles.editorButton}
-              type="button"
-              data-variant="cancel"
+            <Button
+              variant="translucent"
+              square="md"
+              iconOnly
               title={t('collection_detail_page.item_row.cancel_edit')}
               aria-label={t('collection_detail_page.item_row.cancel_edit')}
               disabled={isSaving}
               data-testid="item-row-name-cancel"
               onClick={stopEditing}
             >
-              <CloseIcon />
-            </button>
-            <button
-              className={styles.editorButton}
-              type="button"
-              data-variant="save"
+              <CloseIcon fontSize="small" />
+            </Button>
+            <Button
+              variant="primary"
+              square="md"
+              iconOnly
+              loading={isSaving}
               title={t('collection_detail_page.item_row.save')}
               aria-label={t('collection_detail_page.item_row.save')}
-              disabled={!draftValid || isSaving}
-              aria-busy={isSaving || undefined}
+              disabled={!draftValid}
               data-testid="item-row-name-save"
               onClick={() => void saveName()}
             >
-              {isSaving ? <span className={shared.spinner} aria-hidden /> : <CheckIcon />}
-            </button>
+              <CheckIcon fontSize="small" />
+            </Button>
           </div>
         ) : (
           <span className={styles.name}>
@@ -357,7 +355,7 @@ export function ItemListRow({
           </div>
         )}
         <div className={styles.cell} data-testid="item-row-rarity">
-          {item.rarity && <RarityPill rarity={item.rarity} />}
+          {item.rarity && <RarityPill rarity={item.rarity} viewport="responsive" />}
         </div>
         {withMarket && (
           <>
@@ -370,9 +368,21 @@ export function ItemListRow({
               {renderPrice()}
             </div>
             <div className={styles.cell} data-testid="item-row-sales" data-empty={!sales || undefined}>
-              {sales ? `${intl.formatNumber(sales.minted)}/${intl.formatNumber(sales.maxSupply)}` : EMPTY}
+              {sales ? (
+                <span className={styles.sales}>
+                  {intl.formatNumber(sales.minted)}/<wbr />
+                  {intl.formatNumber(sales.maxSupply)}
+                </span>
+              ) : (
+                EMPTY
+              )}
             </div>
-            <div className={styles.cell} data-testid="item-row-sale-status" data-empty={isSaleStatusEmpty || undefined}>
+            <div
+              className={styles.cell}
+              data-testid="item-row-sale-status"
+              data-align={withStatus ? undefined : 'end'}
+              data-empty={isSaleStatusEmpty || undefined}
+            >
               <ItemSaleStatus
                 sales={sales}
                 listing={listing}
@@ -384,7 +394,12 @@ export function ItemListRow({
           </>
         )}
         {withStatus && (
-          <div className={styles.cell} data-testid="item-row-status" data-empty={!syncStatus || undefined}>
+          <div
+            className={styles.cell}
+            data-testid="item-row-status"
+            data-align="end"
+            data-empty={!syncStatus || undefined}
+          >
             {syncStatus && <ItemSyncPill status={syncStatus} />}
           </div>
         )}

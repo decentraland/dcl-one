@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Spinner } from '@dcl/one-ui'
 import {
   CheckCircleOutlineIcon as PassIcon,
   ErrorOutlineIcon as WarningIcon,
@@ -61,7 +62,7 @@ export function ValidationBadge({
             onOpen?.()
           }}
         >
-          {status === 'loading' && <span className={styles.spinner} aria-hidden />}
+          {status === 'loading' && <Spinner variant="light" size={16} aria-hidden />}
           {status === 'pass' && <PassIcon fontSize="small" />}
           {status === 'warnings' && <WarningIcon fontSize="small" />}
           {status === 'errors' && <ErrorIcon fontSize="small" />}

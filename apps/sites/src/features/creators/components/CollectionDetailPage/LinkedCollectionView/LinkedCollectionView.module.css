@@ -9,6 +9,7 @@
   background: var(--dcl-transparencies-black-40);
 
   @media (max-width: 768px) {
+    margin-bottom: 16px;
     padding: 12px 16px;
     gap: 8px 24px;
   }
@@ -38,25 +39,6 @@
   font-weight: 600;
   line-height: 1.57;
   color: var(--dcl-neutrals-snow);
-}
-
-.copyButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  margin: -10px -10px -10px 0;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: none;
-  color: inherit;
-  cursor: pointer;
-
-  &:hover,
-  &:focus-visible {
-    background: var(--dcl-transparencies-white-10);
-  }
 }
 
 .banner {
@@ -151,14 +133,6 @@
 .headerSelect {
   display: flex;
   justify-content: center;
-
-  & input {
-    width: 20px;
-    height: 20px;
-    margin: 0;
-    accent-color: var(--dcl-brand-purple);
-    cursor: pointer;
-  }
 }
 
 .row {
@@ -188,19 +162,6 @@
 .selectCell {
   display: flex;
   justify-content: center;
-
-  & input {
-    width: 20px;
-    height: 20px;
-    margin: 0;
-    accent-color: var(--dcl-brand-purple);
-    cursor: pointer;
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-  }
 
   @media (max-width: 900px) {
     display: none;
@@ -233,6 +194,7 @@
 
 .mappingCell {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -241,21 +203,5 @@
 
   @media (max-width: 900px) {
     flex: 1 1 100%;
-  }
-}
-
-.statusRetry {
-  min-height: 44px;
-  padding: 0 8px;
-  border: 0;
-  background: none;
-  color: var(--dcl-neutrals-snow);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.6;
-    cursor: progress;
   }
 }

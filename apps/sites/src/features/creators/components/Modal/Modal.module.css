@@ -1,7 +1,10 @@
+.overlay {
+  font-family: var(--creators-font);
+}
+
 .scrim {
   position: fixed;
   inset: 0;
-  z-index: var(--creators-z-overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -106,26 +109,6 @@
   }
 }
 
-.closeButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: var(--dcl-radius-md);
-  background: none;
-  color: var(--dcl-neutrals-white);
-
-  &:hover {
-    background: var(--dcl-transparencies-white-10);
-  }
-  &:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-}
-
 .floatingClose {
   position: absolute;
   top: 16px;
@@ -163,6 +146,13 @@
   padding-top: 24px;
   border-top: 0;
   background: none;
+
+  /* A translated label can be wider than the whole dialog on a phone. */
+  @media (max-width: 768px) {
+    & [data-button-label] {
+      white-space: normal;
+    }
+  }
 }
 
 /* The body, not a step's own pane, scrolls under the pinned footer, so the footer can reach the dialog's edges. */

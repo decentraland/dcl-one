@@ -235,6 +235,7 @@
       "miscellaneous": "Varios"
     },
     "empty": {
+      "toolbar": "Todavía no hay ítems",
       "title": "Agrega ítems a tu colección",
       "title_mobile": "Agrega ítems desde tu computadora",
       "description": "Arrastra y suelta tus archivos aquí, o <browse>explora tu dispositivo</browse> para empezar.",

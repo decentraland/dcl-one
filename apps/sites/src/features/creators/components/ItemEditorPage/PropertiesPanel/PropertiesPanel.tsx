@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch } from 'react'
+import { Button, InputWebCreatorTools } from '@dcl/one-ui'
 import { publicItemFileSrc, useItemFile } from '../../../hooks/useItemFileSrc'
 import { ActionsMenu } from '../../ActionsMenu'
-import { Button } from '../../Button'
 import { CategorySelect } from '../../CategorySelect'
 import {
   ClockIcon,
@@ -61,6 +61,7 @@ import type { LinkedContract } from '@/data/lib/creators/thirdParty'
 import { MappingEditor } from '../../MappingEditor'
 import { DeleteItemModal } from '../../CollectionDetailPage/DeleteItemModal'
 import { ChangeFileModal } from '../ChangeFileModal'
+import { NoteField } from '../../NoteField'
 import { EditorSection } from '../EditorSection'
 import { HidesEditor } from '../HidesEditor'
 import { SpringBonesEditor, type SpringBonesModel } from '../SpringBonesEditor'
@@ -443,70 +444,41 @@ export function PropertiesPanel({
       </EditorSection>
 
       <EditorSection title={t('item_editor.basics.title')} testId={`${testId}-basics`}>
-        <label className={styles.field}>
-          <span className={styles.fieldLabel}>
-            {t('item_editor.basics.name')}
-            <span className={styles.charCount}>
-              {t('add_items_modal.char_count', { count: draft.name.length, max: ITEM_NAME_MAX_LENGTH })}
-            </span>
-          </span>
-          <input
-            className={styles.textInput}
-            value={draft.name}
-            maxLength={ITEM_NAME_MAX_LENGTH}
-            disabled={disabled}
-            data-invalid={nameInvalid || undefined}
-            data-testid={`${testId}-name`}
-            onChange={event => dispatch({ type: 'setText', field: 'name', value: event.target.value })}
-          />
-          {nameInvalid && (
-            <span className={styles.errorText} data-testid={`${testId}-name-error`}>
-              {t('add_items_modal.invalid_name')}
-            </span>
-          )}
-        </label>
-        <label className={styles.field}>
-          <span className={styles.fieldLabel}>
-            {t('item_editor.basics.description')}
-            <span className={styles.charCount}>
-              {t('add_items_modal.char_count', { count: draft.description.length, max: ITEM_DESCRIPTION_MAX_LENGTH })}
-            </span>
-          </span>
-          <textarea
-            className={styles.textArea}
-            value={draft.description}
-            maxLength={ITEM_DESCRIPTION_MAX_LENGTH}
-            disabled={disabled}
-            data-invalid={descriptionInvalid || undefined}
-            data-testid={`${testId}-description`}
-            onChange={event => dispatch({ type: 'setText', field: 'description', value: event.target.value })}
-          />
-          {descriptionInvalid && (
-            <span className={styles.errorText} data-testid={`${testId}-description-error`}>
-              {t('item_editor.basics.invalid_description')}
-            </span>
-          )}
-        </label>
+        <InputWebCreatorTools
+          label={t('item_editor.basics.name')}
+          value={draft.name}
+          maxLength={ITEM_NAME_MAX_LENGTH}
+          disabled={disabled}
+          error={nameInvalid ? t('add_items_modal.invalid_name') : undefined}
+          counter={t('add_items_modal.char_count', { count: draft.name.length, max: ITEM_NAME_MAX_LENGTH })}
+          data-testid={`${testId}-name`}
+          onChange={event => dispatch({ type: 'setText', field: 'name', value: event.target.value })}
+        />
+        <NoteField
+          label={t('item_editor.basics.description')}
+          value={draft.description}
+          maxLength={ITEM_DESCRIPTION_MAX_LENGTH}
+          disabled={disabled}
+          fixedSize
+          error={descriptionInvalid ? t('item_editor.basics.invalid_description') : undefined}
+          testId={`${testId}-description`}
+          onChange={value => dispatch({ type: 'setText', field: 'description', value })}
+        />
         {utilityFlag.enabled && (
-          <label className={styles.field}>
-            <span className={styles.fieldLabel}>
+          <InputWebCreatorTools
+            label={
               <span className={styles.labelText}>
                 {t('item_editor.basics.utility')}{' '}
                 <InfoTooltip content={t('item_editor.basics.utility_hint')} testId={`${testId}-utility-hint`} />
               </span>
-              <span className={styles.charCount}>
-                {t('add_items_modal.char_count', { count: draft.utility.length, max: ITEM_UTILITY_MAX_LENGTH })}
-              </span>
-            </span>
-            <input
-              className={styles.textInput}
-              value={draft.utility}
-              maxLength={ITEM_UTILITY_MAX_LENGTH}
-              disabled={disabled}
-              data-testid={`${testId}-utility`}
-              onChange={event => dispatch({ type: 'setText', field: 'utility', value: event.target.value })}
-            />
-          </label>
+            }
+            value={draft.utility}
+            maxLength={ITEM_UTILITY_MAX_LENGTH}
+            disabled={disabled}
+            counter={t('add_items_modal.char_count', { count: draft.utility.length, max: ITEM_UTILITY_MAX_LENGTH })}
+            data-testid={`${testId}-utility`}
+            onChange={event => dispatch({ type: 'setText', field: 'utility', value: event.target.value })}
+          />
         )}
         {hasData && (
           <div className={styles.field}>
@@ -515,7 +487,6 @@ export function PropertiesPanel({
               value={draft.category}
               categories={categories}
               disabled={disabled}
-              tone="dark"
               testId={`${testId}-category`}
               onChange={category => dispatch({ type: 'setCategory', category })}
             />
@@ -532,7 +503,6 @@ export function PropertiesPanel({
             <RaritySelect
               value={draft.rarity ?? ''}
               disabled={disabled || item.isPublished}
-              tone="dark"
               testId={`${testId}-rarity`}
               onChange={rarity => dispatch({ type: 'setRarity', rarity })}
             />
@@ -546,7 +516,6 @@ export function PropertiesPanel({
             key={`${item.id}:${revision}`}
             value={getItemMapping(draft.mappings, linkedContract)}
             disabled={disabled}
-            tone="dark"
             testId={`${testId}-mapping-editor`}
             onChange={mapping => {
               setMappingInvalid(mapping === null)
@@ -708,9 +677,9 @@ export function PropertiesPanel({
       {editable && (isDirty || mappingInvalid) && (
         <div className={styles.footer} data-testid={`${testId}-footer`}>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
             size="sm"
+            viewport="responsive"
             disabled={!(isDirty || mappingInvalid) || isSaving}
             data-testid={`${testId}-revert`}
             onClick={() => {
@@ -722,9 +691,8 @@ export function PropertiesPanel({
             {t('item_editor.revert')}
           </Button>
           <Button
-            type="button"
-            variant="primary"
             size="sm"
+            viewport="responsive"
             disabled={!isDirty || nameInvalid || descriptionInvalid || mappingInvalid || draft.name.trim() === ''}
             loading={isSaving}
             data-testid={`${testId}-save`}

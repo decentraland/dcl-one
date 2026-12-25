@@ -31,6 +31,8 @@ export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' |
    * the message.
    */
   control?: ReactNode
+  /** Not in Figma: `control` takes its own row under the message on a phone, and wherever the message would get under 240px. */
+  stackControl?: boolean
 }
 
 /**
@@ -46,6 +48,7 @@ export function Alert({
   children,
   action,
   control,
+  stackControl = false,
   className,
   ...rest
 }: AlertProps) {
@@ -56,6 +59,7 @@ export function Alert({
       data-tone={tone}
       data-size={size}
       data-control={control != null ? '' : undefined}
+      data-stack={stackControl ? '' : undefined}
       role={role ?? (tone === 'error' ? 'alert' : 'status')}
     >
       {/* In the tone's colour: the check for a success, else Figma's `general/alert`, drawn as a mask. */}

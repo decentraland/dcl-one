@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PreviewProjection } from '@dcl/schemas'
-import { Button } from '../Button'
+import { Button, Spinner } from '@dcl/one-ui'
 import { Modal } from '../Modal'
 import {
   EmoteControls,
@@ -177,7 +177,7 @@ export function ThumbnailModal({ type, contents, useVertexColor = false, loadErr
       <div className={styles.wrap}>
         <div className={styles.previewArea} data-testid="thumbnail-preview">
           {!isMounted && !loadError && !previewFailed && (
-            <span className={styles.spinner} aria-hidden data-testid="thumbnail-loading" />
+            <Spinner variant="light" size={30} className={styles.spinner} aria-hidden data-testid="thumbnail-loading" />
           )}
           {(loadError || previewFailed) && (
             <p className={styles.loadError} data-testid="thumbnail-load-error">
@@ -255,8 +255,9 @@ export function ThumbnailModal({ type, contents, useVertexColor = false, loadErr
                 }}
               />
               <Button
-                type="button"
-                variant="secondary"
+                variant="outline"
+                size="md"
+                viewport="responsive"
                 data-testid="thumbnail-upload"
                 disabled={isSaving}
                 loading={saving === 'upload'}
@@ -267,8 +268,8 @@ export function ThumbnailModal({ type, contents, useVertexColor = false, loadErr
             </>
           )}
           <Button
-            type="button"
-            variant="primary"
+            size="md"
+            viewport="responsive"
             data-testid="thumbnail-capture"
             disabled={!isReady || isSaving}
             loading={saving === 'capture'}

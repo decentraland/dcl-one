@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button } from '@dcl/one-ui'
+import { Button, CloseButton } from '@dcl/one-ui'
 import { AddIcon, CloseIcon, RemoveIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
@@ -97,15 +97,12 @@ export function TransferCard({
       <div className={styles.transferHead}>
         {t('send_items_modal.transfer', { n: index + 1 })}
         {onRemove && (
-          <button
-            className={styles.removeTransfer}
-            type="button"
+          <CloseButton
+            variant="plain"
             aria-label={t('send_items_modal.remove_transfer')}
             data-testid={`${testId}-remove`}
             onClick={onRemove}
-          >
-            <CloseIcon fontSize="small" />
-          </button>
+          />
         )}
       </div>
 
@@ -150,7 +147,7 @@ export function TransferCard({
           <Button
             variant="outline"
             size="sm"
-            startIcon={<AddIcon />}
+            startIcon={<AddIcon fontSize="small" />}
             disabled={showInput}
             data-testid={`${testId}-add-recipient`}
             onClick={() => setAdding(true)}
@@ -162,7 +159,7 @@ export function TransferCard({
           <Button
             variant="outline"
             size="sm"
-            startIcon={<CloseIcon />}
+            startIcon={<CloseIcon fontSize="small" />}
             data-testid={`${testId}-clear-recipients`}
             onClick={() => {
               setRecipients([])

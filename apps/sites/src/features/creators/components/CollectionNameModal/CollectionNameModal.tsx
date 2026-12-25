@@ -1,9 +1,9 @@
 import { useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { NAME_ALREADY_IN_USE_ERROR, validateCollectionName } from '@/data/lib/creators/collections'
 import { validateLinkedCollectionName } from '@/data/lib/creators/thirdParty'
 import { Modal, ModalFooter } from '../Modal'
-import { Button } from '../Button'
 import { CollectionNameInput } from '../CollectionNameInput'
 import styles from './CollectionNameModal.module.css'
 import shared from '../../styles/shared.module.css'
@@ -87,15 +87,23 @@ export function CollectionNameModal({
         />
         <ModalFooter className={shared.modalActions}>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             data-testid="collection-name-cancel"
             disabled={isPending}
             onClick={onClose}
           >
             {t('collection_name_modal.cancel')}
           </Button>
-          <Button type="submit" data-testid="collection-name-submit" loading={isPending} disabled={!trimmed}>
+          <Button
+            size="md"
+            viewport="responsive"
+            type="submit"
+            data-testid="collection-name-submit"
+            loading={isPending}
+            disabled={!trimmed}
+          >
             {t('collection_name_modal.submit', { variant })}
           </Button>
         </ModalFooter>

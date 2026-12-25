@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { CharCounter, WebTextarea } from '@dcl/one-ui'
 import styles from './NoteField.module.css'
 
 type Props = {
@@ -8,6 +8,7 @@ type Props = {
   maxLength: number
   placeholder?: string
   disabled?: boolean
+  error?: string
   /** For a caller that shows the length itself. */
   hideCount?: boolean
   /** Keeps the box at its height, without the drag handle. */
@@ -23,30 +24,26 @@ export function NoteField({
   maxLength,
   placeholder,
   disabled,
+  error,
   hideCount,
   fixedSize,
   testId
 }: Props) {
-  const id = useId()
   return (
     <div className={styles.field}>
-      <label htmlFor={id}>{label}</label>
-      <textarea
-        className={styles.textArea}
-        id={id}
+      <WebTextarea
+        label={label}
+        className={fixedSize ? styles.fixed : undefined}
+        rows={3}
         value={value}
         maxLength={maxLength}
         placeholder={placeholder}
         disabled={disabled}
-        data-fixed={fixedSize ? '' : undefined}
+        error={error}
         data-testid={testId}
         onChange={event => onChange(event.target.value)}
       />
-      {!hideCount && (
-        <span className={styles.charCount}>
-          {value.length}/{maxLength}
-        </span>
-      )}
+      {!hideCount && <CharCounter className={styles.count} current={value.length} max={maxLength} />}
     </div>
   )
 }

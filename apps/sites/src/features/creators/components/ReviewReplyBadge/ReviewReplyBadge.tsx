@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Tag } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useRecentCollectionEvents } from '../../hooks/useCollectionEvents'
 import {
@@ -8,8 +9,6 @@ import {
   type Collection
 } from '@/data/lib/creators/collections'
 import { getAwaitedReply } from '@/data/lib/creators/events'
-import { cx } from '@/data/lib/creators/cx'
-import styles from './ReviewReplyBadge.module.css'
 
 /** Collections whose review is still open: the only ones worth a timeline request per list row. */
 const IN_REVIEW: CollectionDisplayStatus[] = [CollectionDisplayStatus.UNDER_REVIEW, CollectionDisplayStatus.REJECTED]
@@ -25,8 +24,8 @@ export function ReviewReplyBadge({ collection, address, className }: Props) {
   const awaited = useMemo(() => !!recent.data && getAwaitedReply(recent.data) === 'creator', [recent.data])
   if (!awaited) return null
   return (
-    <span className={cx(styles.badge, className)} data-testid="review-reply-badge">
+    <Tag variant="category" tone="orange" className={className} data-testid="review-reply-badge">
       {t('review_flow.curator_replied')}
-    </span>
+    </Tag>
   )
 }

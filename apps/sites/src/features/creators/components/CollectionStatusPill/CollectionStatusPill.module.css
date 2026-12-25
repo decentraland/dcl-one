@@ -2,7 +2,7 @@
   &[data-status="published"] {
     --outlined-tag-color: var(--dcl-feedback-success-subtle);
     --outlined-tag-border: var(--dcl-feedback-success);
-    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-success) 10%, transparent);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-success) 20%, transparent);
   }
   &[data-status="draft"],
   &[data-status="publishing"],
@@ -10,20 +10,20 @@
   &[data-status="ready_to_publish"] {
     --outlined-tag-color: var(--dcl-feedback-info-subtle);
     --outlined-tag-border: var(--dcl-feedback-info);
-    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-info) 10%, transparent);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-info) 20%, transparent);
   }
   &[data-status="under_review"],
   &[data-status="ready_to_push"] {
     --outlined-tag-color: var(--dcl-brand-yellow);
     --outlined-tag-border: var(--dcl-brand-yellow);
-    --outlined-tag-background: color-mix(in srgb, var(--dcl-brand-yellow) 10%, transparent);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-brand-yellow) 20%, transparent);
   }
   &[data-status="rejected"],
   &[data-status="pending_mapping"],
   &[data-status="pending_migration"] {
     --outlined-tag-color: var(--dcl-feedback-warning);
     --outlined-tag-border: var(--dcl-feedback-warning);
-    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-warning) 10%, transparent);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-warning) 20%, transparent);
   }
   &[data-status="disabled"] {
     --outlined-tag-color: var(--dcl-neutrals-silver);
@@ -33,6 +33,6 @@
   &[data-status="linked"] {
     --outlined-tag-color: var(--dcl-brand-lavender);
     --outlined-tag-border: var(--dcl-brand-violet);
-    --outlined-tag-background: color-mix(in srgb, var(--dcl-brand-lavender) 10%, transparent);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-brand-lavender) 20%, transparent);
   }
 }

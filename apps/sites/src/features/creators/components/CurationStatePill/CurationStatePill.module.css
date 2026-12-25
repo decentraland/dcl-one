@@ -1,38 +1,27 @@
 .pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  border: 0.8px solid;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  text-transform: uppercase;
-  white-space: nowrap;
-
   &[data-state="approved"] {
-    color: var(--color-green);
-    border-color: var(--color-green);
-    background: var(--color-green-tint);
+    --outlined-tag-color: var(--dcl-feedback-success-subtle);
+    --outlined-tag-border: var(--dcl-feedback-success);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-success) 20%, transparent);
   }
   &[data-state="to_review"] {
-    color: var(--dcl-system-blue-light-2);
-    border-color: var(--dcl-system-blue-light-1);
-    background: var(--color-info-tint);
+    --outlined-tag-color: var(--dcl-feedback-info-subtle);
+    --outlined-tag-border: var(--dcl-feedback-info);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-info) 20%, transparent);
   }
   &[data-state="auto_reviewing"] {
-    color: var(--color-warning-text);
-    border-color: var(--color-amber);
-    background: var(--color-warning-overlay);
+    --outlined-tag-color: var(--dcl-brand-yellow);
+    --outlined-tag-border: var(--dcl-brand-yellow);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-brand-yellow) 20%, transparent);
   }
   &[data-state="rejected"] {
-    color: var(--color-red-bright);
-    border-color: var(--color-red-bright);
-    background: var(--color-red-tint);
+    --outlined-tag-color: var(--dcl-feedback-warning);
+    --outlined-tag-border: var(--dcl-feedback-warning);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-warning) 20%, transparent);
   }
   &[data-state="disabled"] {
-    color: var(--dcl-neutrals-gray);
-    border-color: var(--dcl-neutrals-silver);
-    background: var(--color-muted-tint);
+    --outlined-tag-color: var(--dcl-neutrals-silver);
+    --outlined-tag-border: var(--dcl-neutrals-silver);
+    --outlined-tag-background: var(--dcl-transparencies-white-10);
   }
 }

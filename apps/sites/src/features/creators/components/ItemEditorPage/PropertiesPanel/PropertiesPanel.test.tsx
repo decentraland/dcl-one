@@ -182,18 +182,18 @@ describe('PropertiesPanel', () => {
   it('exposes the wearable options as switches', async () => {
     render(<Harness />, { wrapper: Providers })
     const vrm = await screen.findByTestId('properties-panel-vrm-export')
-    expect(vrm).toHaveAttribute('aria-checked', 'true')
+    expect(vrm).toBeChecked()
     await userEvent.click(vrm)
-    expect(vrm).toHaveAttribute('aria-checked', 'false')
+    expect(vrm).not.toBeChecked()
     expect(screen.getByTestId('properties-panel-save')).toBeEnabled()
   })
 
   it('offers the vertex colours switch, off for an item saved without the flag', async () => {
     render(<Harness />, { wrapper: Providers })
     const vertexColors = await screen.findByTestId('properties-panel-vertex-colors')
-    expect(vertexColors).toHaveAttribute('aria-checked', 'false')
+    expect(vertexColors).not.toBeChecked()
     await userEvent.click(vertexColors)
-    expect(vertexColors).toHaveAttribute('aria-checked', 'true')
+    expect(vertexColors).toBeChecked()
     expect(screen.getByTestId('properties-panel-save')).toBeEnabled()
   })
 
@@ -235,7 +235,7 @@ describe('PropertiesPanel', () => {
     await userEvent.clear(screen.getByTestId('properties-panel-name'))
     expect(screen.getByTestId('properties-panel-save')).toBeDisabled()
     await userEvent.type(screen.getByTestId('properties-panel-name'), 'a:b')
-    expect(screen.getByTestId('properties-panel-name-error')).toBeInTheDocument()
+    expect(screen.getByTestId('properties-panel-name')).toBeInvalid()
     expect(screen.getByTestId('properties-panel-save')).toBeDisabled()
   })
 
@@ -275,7 +275,7 @@ describe('PropertiesPanel', () => {
   it('keeps a description with a colon from being saved', async () => {
     render(<Harness />, { wrapper: Providers })
     await userEvent.type(screen.getByTestId('properties-panel-description'), ': red')
-    expect(screen.getByTestId('properties-panel-description-error')).toBeInTheDocument()
+    expect(screen.getByTestId('properties-panel-description')).toBeInvalid()
     expect(screen.getByTestId('properties-panel-save')).toBeDisabled()
   })
 

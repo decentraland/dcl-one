@@ -1,8 +1,7 @@
 import { privateKey, privateDomain } from '@/data/lib/creators/queryKeys'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Button as LibraryButton } from '@dcl/one-ui'
-import { Button } from '../../Button'
+import { Button, Spinner } from '@dcl/one-ui'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon } from '../../Icons'
 import { Modal } from '../../Modal'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -533,7 +532,7 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
                   t(`add_items_modal.file_error.${selected.errorKey ?? 'invalid_model_file'}`, selected.errorParams)
                 ) : (
                   <>
-                    <span className={draftModal.processingSpinner} data-testid="draft-processing-spinner" aria-hidden />
+                    <Spinner variant="light" size={30} data-testid="draft-processing-spinner" aria-hidden />
                     {t('add_items_modal.processing')}
                   </>
                 )}
@@ -543,9 +542,9 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
               <div className={styles.itemsError} role="alert" data-testid="add-items-items-error">
                 <p className={draftModal.errorText}>{t('add_items_modal.items_error')}</p>
                 <Button
-                  type="button"
+                  variant="outline"
                   size="sm"
-                  variant="secondary"
+                  viewport="responsive"
                   data-testid="add-items-items-retry"
                   onClick={() => void collectionItemsQuery.refetch()}
                 >
@@ -554,7 +553,7 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
               </div>
             )}
             <div className={draftModal.footer}>
-              <LibraryButton
+              <Button
                 variant="outline"
                 size="md"
                 data-testid="add-items-cancel"
@@ -562,13 +561,13 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
                 onClick={requestClose}
               >
                 {t('add_items_modal.cancel')}
-              </LibraryButton>
+              </Button>
               <div className={draftModal.footerRight}>
                 {!isSingle && (
-                  <LibraryButton
+                  <Button
                     variant="dark"
                     size="md"
-                    startIcon={<ChevronLeftIcon />}
+                    startIcon={<ChevronLeftIcon fontSize="small" />}
                     data-testid="add-items-previous"
                     disabled={isUploading || selectedIndex <= 0}
                     onClick={() => {
@@ -577,29 +576,29 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
                     }}
                   >
                     {t('add_items_modal.previous')}
-                  </LibraryButton>
+                  </Button>
                 )}
                 {showFinish ? (
-                  <LibraryButton
+                  <Button
                     size="md"
                     data-testid="add-items-finish"
                     disabled={!isSelectedComplete || !canUpload}
                     loading={isUploading}
-                    endIcon={isSingle ? undefined : <CheckIcon />}
+                    endIcon={isSingle ? undefined : <CheckIcon fontSize="small" />}
                     onClick={handleFinish}
                   >
                     {isSingle ? t('add_items_modal.save') : t('add_items_modal.finish')}
-                  </LibraryButton>
+                  </Button>
                 ) : (
-                  <LibraryButton
+                  <Button
                     size="md"
-                    endIcon={<ChevronRightIcon />}
+                    endIcon={<ChevronRightIcon fontSize="small" />}
                     data-testid="add-items-save-next"
                     disabled={!isSelectedComplete || isUploading}
                     onClick={() => selected && dispatch({ type: 'draftChecked', id: selected.id })}
                   >
                     {t('add_items_modal.save_next')}
-                  </LibraryButton>
+                  </Button>
                 )}
               </div>
             </div>

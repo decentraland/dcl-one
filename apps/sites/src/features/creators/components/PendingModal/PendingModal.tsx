@@ -1,3 +1,4 @@
+import { Button, Spinner } from '@dcl/one-ui'
 import { Modal } from '../Modal'
 import { StepIndicator } from '../StepIndicator'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -36,14 +37,14 @@ export function PendingModal({ label, title, steps, onCancel, testId }: Props) {
             />
           </div>
         )}
-        <span className={styles.bigSpinner} aria-hidden />
+        <Spinner variant="light" size={64} aria-hidden />
         <p className={styles.label} data-testid={`${testId}-label`}>
           {label}
         </p>
         {onCancel && (
-          <button className={styles.cancelLink} type="button" data-testid={`${testId}-cancel`} onClick={onCancel}>
+          <Button variant="text" size="md" data-testid={`${testId}-cancel`} onClick={onCancel}>
             {t('sell_item_modal.cancel')}
-          </button>
+          </Button>
         )}
       </div>
     </Modal>

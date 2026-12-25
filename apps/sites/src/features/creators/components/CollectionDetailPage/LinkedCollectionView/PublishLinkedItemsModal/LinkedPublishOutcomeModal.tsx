@@ -1,7 +1,7 @@
+import { Button } from '@dcl/one-ui'
 import errorArt from '../../../../assets/modal-error.png'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { LinkedPublishError, LinkedPublishFailureReason } from '@/data/lib/creators/publishLinkedItems'
-import { Button } from '../../../Button'
 import { ConfirmModal } from '../../../ConfirmModal'
 import styles from './LinkedPublishRow.module.css'
 import { PublishSuccessModal } from '../../PublishCollectionModal/PublishSuccessModal'
@@ -55,9 +55,9 @@ export function LinkedPublishOutcomeModal({ outcome, onClose, onRetry, onForgetP
         <div className={styles.forget}>
           <p className={styles.forgetText}>{t('publish_linked_modal.error.forget_payment_note')}</p>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
             size="sm"
+            viewport="responsive"
             data-testid="publish-forget-payment"
             onClick={onForgetPayment}
           >

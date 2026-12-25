@@ -58,13 +58,12 @@ import {
   useItemCurations,
   useLinkedCollectionItems
 } from '../../../hooks/useLinkedCollection'
-import { Button as LibraryButton, Chip, Pager, useMediaQuery } from '@dcl/one-ui'
+import { Button, Checkbox, Chip, EmptyState, Pager, useMediaQuery } from '@dcl/one-ui'
 import { useBeforeUnloadGuard } from '../../../hooks/useBeforeUnloadGuard'
 import { useSaveItem } from '../../../hooks/useSaveItem'
 import { useRefusalText } from '../../../hooks/useRefusalText'
 import { createItemSaveQueue } from '@/data/lib/creators/itemSaveQueue'
 import { media } from '@/data/lib/creators/theme'
-import { Button } from '../../Button'
 import { CollectionActionsMenu } from '../../CollectionActionsMenu'
 import { CollectionNameModal } from '../../CollectionNameModal'
 import { CollectionStatusPill } from '../../CollectionStatusPill'
@@ -82,6 +81,7 @@ import { Tooltip } from '../../Tooltip'
 import addItemsArt from '../../../assets/add-items.png'
 import { AddItemsModal } from '../AddItemsModal'
 import detail from '../CollectionDetailPage.module.css'
+import touch from '../../../styles/touch.module.css'
 import styles from './LinkedCollectionView.module.css'
 import shared from '../../../styles/shared.module.css'
 import { LinkedItemActionsMenu } from './LinkedItemActionsMenu'
@@ -262,10 +262,6 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
         : null
   const pageSelected = useMemo(() => selectableIds.filter(id => selected.has(id)).length, [selectableIds, selected])
   const allPageSelected = selectableIds.length > 0 && pageSelected === selectableIds.length
-  const headerCheckbox = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (headerCheckbox.current) headerCheckbox.current.indeterminate = pageSelected > 0 && !allPageSelected
-  }, [pageSelected, allPageSelected])
   const canSelectAcross = allPageSelected && !allAcrossSelected && pages > 1
 
   const filters = collection.isMappingComplete === false ? [...BASE_FILTERS, ...MIGRATION_FILTERS] : BASE_FILTERS
@@ -497,7 +493,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
               asChild
               testId="linked-publish-blocker"
             >
-              <LibraryButton
+              <Button
                 size="md"
                 data-desktop-only
                 data-testid="publish-linked-items"
@@ -512,7 +508,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                 }}
               >
                 {t(`linked_collection.publish_action.${publishAction ?? 'publish'}`, { count: selectedCount })}
-              </LibraryButton>
+              </Button>
             </Tooltip>
           )}
           <CollectionActionsMenu
@@ -563,15 +559,17 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
             <span className={styles.contractLabel}>{t('linked_collection.contract')}</span>
             <span className={styles.contractValue} data-testid="linked-contract-address" title={contractAddress}>
               {shortenAddress(contractAddress)}
-              <button
-                className={styles.copyButton}
-                type="button"
+              <Button
+                className={touch.target}
+                variant="transparentLight"
+                square="sm"
+                iconOnly
                 aria-label={t('linked_collection.copy_contract')}
                 data-testid="copy-linked-contract"
                 onClick={() => void copyContract()}
               >
                 <ContentCopyIcon fontSize="small" />
-              </button>
+              </Button>
             </span>
           </div>
         )}
@@ -599,22 +597,24 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
         </div>
         <div className={detail.subActions}>
           <Button
-            variant="secondary"
-            type="button"
+            variant="outline"
+            size="md"
+            viewport="responsive"
+            leadingIcon={<OpenEditorIcon fontSize="small" />}
             data-testid="open-editor"
             onClick={() => navigate(`/create/collections/editor?collection=${collection.id}`)}
           >
-            <OpenEditorIcon />
             {t('collection_detail_page.open_editor')}
           </Button>
           {canEdit && (
             <Button
-              variant="secondary"
-              type="button"
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              leadingIcon={<AddIcon fontSize="small" />}
               data-testid="add-items"
               onClick={() => filesInputRef.current?.click()}
             >
-              <AddIcon fontSize="small" />
               {t('collection_detail_page.add_items')}
             </Button>
           )}
@@ -622,55 +622,69 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
       </div>
 
       {loadFailed ? (
-        <section className={shared.panel} data-testid="linked-items-error">
-          <h2 className={shared.panelTitle}>{t('linked_collection.load_error.title')}</h2>
-          <p className={shared.panelText}>
-            {refusalText(boundRefusal(itemsPage.error)) ?? t('linked_collection.load_error.description')}
-          </p>
-          <Button
-            type="button"
-            variant="secondary"
-            data-testid="linked-items-retry"
-            onClick={() => void itemsPage.refetch()}
-          >
-            {t('linked_collection.load_error.retry')}
-          </Button>
-        </section>
-      ) : isEmpty && filter === LinkedItemFilter.ALL ? (
-        <section className={shared.panel} data-testid="collection-empty">
-          <img className={detail.dropArt} src={addItemsArt} alt="" />
-          <h2 className={shared.panelTitle}>{t('linked_collection.empty.title')}</h2>
-          <p className={shared.panelText}>{t('linked_collection.empty.description')}</p>
-          {canEdit && (
+        <EmptyState
+          variant="panel"
+          className={detail.fill}
+          data-testid="linked-items-error"
+          titleAs="h2"
+          title={t('linked_collection.load_error.title')}
+          subtitle={refusalText(boundRefusal(itemsPage.error)) ?? t('linked_collection.load_error.description')}
+          actions={
             <Button
-              type="button"
-              variant="primary"
-              data-testid="add-first-items"
-              onClick={() => filesInputRef.current?.click()}
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              data-testid="linked-items-retry"
+              onClick={() => void itemsPage.refetch()}
             >
-              <AddIcon fontSize="small" />
-              {t('collection_detail_page.add_items')}
+              {t('linked_collection.load_error.retry')}
             </Button>
-          )}
-        </section>
+          }
+        />
+      ) : isEmpty && filter === LinkedItemFilter.ALL ? (
+        <EmptyState
+          variant="panel"
+          className={detail.fill}
+          data-testid="collection-empty"
+          icon={<img src={addItemsArt} alt="" />}
+          titleAs="h2"
+          title={t('linked_collection.empty.title')}
+          subtitle={t('linked_collection.empty.description')}
+          actions={
+            canEdit ? (
+              <Button
+                size="md"
+                viewport="responsive"
+                leadingIcon={<AddIcon fontSize="small" />}
+                data-testid="add-first-items"
+                onClick={() => filesInputRef.current?.click()}
+              >
+                {t('collection_detail_page.add_items')}
+              </Button>
+            ) : undefined
+          }
+        />
       ) : isEmpty ? (
-        <section className={`${shared.panel} ${detail.fill}`} data-testid="collection-no-items">
-          <h2 className={shared.panelTitle}>{t('linked_collection.no_results.title')}</h2>
-          <p className={shared.panelText}>{t('linked_collection.no_results.description')}</p>
-        </section>
+        <EmptyState
+          variant="panel"
+          className={detail.fill}
+          data-testid="collection-no-items"
+          titleAs="h2"
+          title={t('linked_collection.no_results.title')}
+          subtitle={t('linked_collection.no_results.description')}
+        />
       ) : (
         <>
           <div className={styles.list} data-testid="items-list" aria-busy={itemsPage.isFetching || undefined}>
             <div className={styles.listHeader} data-selecting={selectedCount > 0 || undefined}>
               <span className={styles.headerSelect}>
-                <input
-                  ref={headerCheckbox}
-                  type="checkbox"
+                <Checkbox
                   checked={allPageSelected}
+                  indeterminate={pageSelected > 0 && !allPageSelected}
                   disabled={selectableIds.length === 0 || isSelectingAll}
                   aria-label={t('linked_collection.select_all')}
                   data-testid="linked-select-all"
-                  onChange={event => togglePage(event.target.checked)}
+                  onCheckedChange={togglePage}
                 />
               </span>
               {selectedCount > 0 ? (
@@ -683,9 +697,9 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                   <div className={styles.selectionActions}>
                     {canSelectAcross && (
                       <Button
-                        type="button"
+                        variant="outline"
                         size="sm"
-                        variant="secondary"
+                        viewport="responsive"
                         loading={isSelectingAll}
                         data-testid="linked-select-across"
                         onClick={() => void selectAllAcross()}
@@ -694,9 +708,9 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                       </Button>
                     )}
                     <Button
-                      type="button"
-                      size="sm"
                       variant="dark"
+                      size="sm"
+                      viewport="responsive"
                       disabled={isSelectingAll}
                       data-testid="linked-clear-selection"
                       onClick={clearSelection}
@@ -712,15 +726,18 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                   <span>
                     {t('linked_collection.list.status')}
                     {curations.isError && (
-                      <button
-                        className={styles.statusRetry}
-                        type="button"
+                      <Button
+                        variant="text"
+                        size="sm"
+                        viewport="responsive"
+                        title={t('linked_collection.item_status.retry')}
+                        aria-label={t('linked_collection.item_status.retry')}
                         data-testid="linked-item-status-retry"
                         disabled={curations.isFetching}
                         onClick={() => void curations.refetch()}
                       >
-                        {t('linked_collection.item_status.retry')}
-                      </button>
+                        {t('linked_collection.load_error.retry')}
+                      </Button>
                     )}
                   </span>
                   <span>{t('linked_collection.list.mapping')}</span>

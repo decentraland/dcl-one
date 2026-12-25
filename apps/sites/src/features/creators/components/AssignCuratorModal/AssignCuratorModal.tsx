@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { ChevronRightIcon } from '../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { Button } from '../Button'
 import { Modal, ModalFooter } from '../Modal'
 import { Select } from '../Select'
 import { useAssignCurator, useCuratorOptions } from '../../hooks/useCuration'
@@ -93,12 +93,18 @@ export function AssignCuratorModal({ collection, curation, address, mode, onClos
           </p>
         )}
         <ModalFooter className={shared.modalActions}>
-          <Button type="button" variant="secondary" disabled={assign.isPending} onClick={onClose}>
+          <Button variant="outline" size="md" viewport="responsive" disabled={assign.isPending} onClick={onClose}>
             {t('assign_curator_modal.cancel')}
           </Button>
-          <Button type="submit" loading={assign.isPending} data-testid="assign-curator-submit">
+          <Button
+            size="md"
+            viewport="responsive"
+            trailingIcon={onAssigned ? <ChevronRightIcon fontSize="small" /> : undefined}
+            type="submit"
+            loading={assign.isPending}
+            data-testid="assign-curator-submit"
+          >
             {t(onAssigned ? 'assign_curator_modal.submit_continue' : `assign_curator_modal.submit_${mode}`)}
-            {onAssigned && <ChevronRightIcon fontSize="small" />}
           </Button>
         </ModalFooter>
       </form>

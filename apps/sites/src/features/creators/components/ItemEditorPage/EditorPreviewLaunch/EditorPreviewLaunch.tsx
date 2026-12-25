@@ -1,10 +1,10 @@
 import { useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { JumpInIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
 import { previewCollection } from '@/data/lib/creators/explorer'
 import styles from './EditorPreviewLaunch.module.css'
-import { Button } from '../../Button'
 
 type Props = {
   collectionId: string
@@ -20,9 +20,11 @@ export function EditorPreviewLaunch({ collectionId, itemCount, reviewing }: Prop
 
   return (
     <Button
-      className={styles.launch}
-      type="button"
       variant="dark"
+      size="md"
+      viewport="responsive"
+      trailingIcon={<JumpInIcon fontSize="small" />}
+      className={styles.launch}
       disabled={itemCount === 0}
       loading={isLaunching}
       data-testid="editor-preview"
@@ -47,7 +49,6 @@ export function EditorPreviewLaunch({ collectionId, itemCount, reviewing }: Prop
       }}
     >
       {t('preview_collection_button.label')}
-      <JumpInIcon />
     </Button>
   )
 }

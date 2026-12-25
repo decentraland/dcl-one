@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { Button } from '@dcl/one-ui'
 import DatePicker from 'react-datepicker'
 import 'react-datepicker/dist/react-datepicker.css'
 import { useCalendarText } from '../../../hooks/useCalendarText'
@@ -198,19 +199,18 @@ export function RangePicker({
       <div className={styles.foot}>
         <span data-testid={`${testId}-summary`}>{summary}</span>
         <div className={styles.actions}>
-          <button className={styles.btn} type="button" onClick={close}>
+          <Button variant="outlineOnLight" size="sm" onClick={close}>
             {t('creator_sale.range_cancel')}
-          </button>
-          <button
-            className={styles.btn}
-            type="button"
-            data-variant="primary"
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             disabled={!start || !end}
             onClick={() => start && end && leave(() => onApply(start.getTime(), end.getTime()))}
             data-testid={`${testId}-apply`}
           >
             {t('creator_sale.range_apply')}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import './test/setup'
 import { describe, expect, it } from 'vitest'
-import { formatRarityLabel, formatSupply, getRarityMaxSupply, getRarityMediaBackground, isRarity } from './rarities'
+import { formatRaritySupply, formatSupply, getRarityMaxSupply, isRarity } from './rarities'
 
 describe('rarities', () => {
   it('recognises the eight rarities and nothing else', () => {
@@ -21,13 +21,8 @@ describe('rarities', () => {
   })
 
   it('appends the supply to a label only for known rarities', () => {
-    expect(formatRarityLabel('Legendary', 'legendary')).toBe('Legendary (100)')
-    expect(formatRarityLabel('Epic', 'epic')).toBe('Epic (1K)')
-    expect(formatRarityLabel('weird', 'weird')).toBe('weird')
-  })
-
-  it('tints the media with the rarity color and leaves unknown rarities neutral', () => {
-    expect(getRarityMediaBackground('legendary')).toMatch(/^radial-gradient\(.*rgba\(162, 75, 243, 0\.62\) 100%\)$/)
-    expect(getRarityMediaBackground(undefined)).toBeUndefined()
+    expect(formatRaritySupply('legendary')).toBe('(100)')
+    expect(formatRaritySupply('epic')).toBe('(1K)')
+    expect(formatRaritySupply('weird')).toBeUndefined()
   })
 })

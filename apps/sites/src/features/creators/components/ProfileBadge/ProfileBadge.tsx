@@ -1,3 +1,4 @@
+import { ProfilePic } from '@dcl/one-ui'
 import { useProfile } from '../../hooks/useProfile'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { shortenAddress } from '@/data/lib/creators/address'
@@ -18,7 +19,7 @@ export function ProfileBadge({ address, self = false, testId = 'profile-badge' }
   const name = profile?.name || shortenAddress(address)
   return (
     <span className={styles.badge} data-testid={testId} title={address}>
-      {face ? <img className={styles.face} src={face} alt="" /> : <span className={styles.faceFallback} aria-hidden />}
+      <ProfilePic name={name} alt="" src={face} size={24} ring={false} fallback="blockie" seed={address} />
       <span className={styles.name}>{name}</span>
       {self && <span className={styles.you}>{t('profile_badge.you')}</span>}
     </span>

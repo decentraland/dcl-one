@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { InputWebCreatorTools, WebTextarea } from '@dcl/one-ui'
 import {
   AllInclusiveIcon as AnyIcon,
   FormatListNumberedIcon as MultipleIcon,
@@ -23,8 +24,6 @@ type Props = {
   /** Fires on every edit; `mapping` is null while the draft is incomplete or invalid. */
   onChange: (mapping: Mapping | null, draft: MappingDraft) => void
   disabled?: boolean
-  /** `dark` sits the editor on the item editor's dark surfaces. */
-  tone?: 'default' | 'dark'
   /** One-line layout for table rows. */
   compact?: boolean
   /** Shows the "what is this" tooltip next to the type select. */
@@ -49,15 +48,12 @@ export function MappingEditor({
   value,
   onChange,
   disabled = false,
-  tone = 'default',
   compact = false,
   withHelp = true,
   groupLabel,
   testId = 'mapping-editor'
 }: Props) {
   const { t } = useTranslation()
-  // A one-line field in compact rows, a textarea where there is room for a long list of ids.
-  const IdsField = compact ? 'input' : 'textarea'
   const [draft, setDraft] = useState<MappingDraft>(() => toMappingDraft(value))
   // A value coming back from the server replaces the draft only while the draft still shows the previous value: what
   // the user typed while a save was in flight wins over that save's refetch. Drafts are compared, not mappings, so an
@@ -83,13 +79,23 @@ export function MappingEditor({
     onChange(fromMappingDraft(next), next)
   }
 
+  const ids = {
+    label: t('mapping_editor.type.multiple'),
+    value: draft.ids,
+    placeholder: t('mapping_editor.multiple_placeholder'),
+    disabled,
+    'aria-invalid': invalid && draft.ids.trim() !== '',
+    'data-testid': `${testId}-ids`,
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      update({ ids: event.target.value.replace(DIGITS_AND_SEPARATORS, '') })
+  }
+
   return (
     <div
       className={styles.editor}
       role={groupLabel ? 'group' : undefined}
       aria-label={groupLabel}
       data-compact={compact || undefined}
-      data-tone={tone}
       data-testid={testId}
     >
       <div className={styles.typeCell}>
@@ -97,7 +103,6 @@ export function MappingEditor({
           value={draft.type}
           options={options}
           disabled={disabled}
-          tone={tone}
           variant={compact ? 'compact' : 'default'}
           ariaLabel={t('mapping_editor.label')}
           testId={`${testId}-type`}
@@ -120,58 +125,55 @@ export function MappingEditor({
         )}
       </div>
       {draft.type === MappingType.SINGLE && (
-        <input
-          className={styles.input}
+        <InputWebCreatorTools
+          className={styles.short}
+          label={t('mapping_editor.type.single')}
+          labelHidden
           value={draft.id}
           inputMode="numeric"
           maxLength={TOKEN_ID_MAX_LENGTH}
           placeholder={t('mapping_editor.single_placeholder')}
-          aria-label={t('mapping_editor.type.single')}
           disabled={disabled}
-          data-invalid={(invalid && draft.id !== '') || undefined}
-          data-size="short"
+          aria-invalid={invalid && draft.id !== ''}
           data-testid={`${testId}-id`}
           onChange={event => update({ id: event.target.value.replace(DIGITS, '') })}
         />
       )}
-      {draft.type === MappingType.MULTIPLE && (
-        <IdsField
-          className={styles.input}
-          value={draft.ids}
-          placeholder={t('mapping_editor.multiple_placeholder')}
-          aria-label={t('mapping_editor.type.multiple')}
-          disabled={disabled}
-          data-invalid={(invalid && draft.ids.trim() !== '') || undefined}
-          data-testid={`${testId}-ids`}
-          onChange={event => update({ ids: event.target.value.replace(DIGITS_AND_SEPARATORS, '') })}
-        />
-      )}
+      {/* One line in compact rows, a textarea where there is room for a long list of ids. */}
+      {draft.type === MappingType.MULTIPLE &&
+        (compact ? (
+          <InputWebCreatorTools {...ids} className={styles.ids} labelHidden />
+        ) : (
+          <WebTextarea {...ids} labelHidden />
+        ))}
       {draft.type === MappingType.RANGE && (
         <div className={styles.rangeRow} data-range>
-          <input
-            className={styles.input}
+          <InputWebCreatorTools
+            className={styles.bound}
+            label={t('mapping_editor.from')}
+            labelHidden
             value={draft.from}
             inputMode="numeric"
             maxLength={TOKEN_ID_MAX_LENGTH}
             placeholder={t('mapping_editor.from')}
-            aria-label={t('mapping_editor.from')}
             disabled={disabled}
-            data-invalid={(invalid && draft.from !== '' && draft.to !== '') || undefined}
+            aria-invalid={invalid && draft.from !== '' && draft.to !== ''}
             data-testid={`${testId}-from`}
             onChange={event => update({ from: event.target.value.replace(DIGITS, '') })}
           />
           <span className={styles.rangeDash} aria-hidden>
             –
           </span>
-          <input
-            className={styles.input}
+          <InputWebCreatorTools
+            className={styles.bound}
+            label={t('mapping_editor.to')}
+            labelHidden
             value={draft.to}
             inputMode="numeric"
             maxLength={TOKEN_ID_MAX_LENGTH}
             placeholder={t('mapping_editor.to')}
-            aria-label={t('mapping_editor.to')}
             disabled={disabled}
-            data-invalid={(invalid && draft.from !== '' && draft.to !== '') || undefined}
+            aria-invalid={invalid && draft.from !== '' && draft.to !== ''}
             data-testid={`${testId}-to`}
             onChange={event => update({ to: event.target.value.replace(DIGITS, '') })}
           />

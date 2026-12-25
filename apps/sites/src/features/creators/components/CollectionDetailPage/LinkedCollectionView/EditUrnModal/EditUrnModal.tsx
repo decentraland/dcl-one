@@ -1,9 +1,8 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
+import { Button, InputWebCreatorTools } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { isValidUrnSuffix } from '@/data/lib/creators/thirdParty'
-import { Button } from '../../../Button'
 import { Modal, ModalFooter } from '../../../Modal'
-import nameInput from '../../../CollectionNameInput/CollectionNameInput.module.css'
 import styles from './EditUrnModal.module.css'
 import nameModal from '../../../CollectionNameModal/CollectionNameModal.module.css'
 import shared from '../../../../styles/shared.module.css'
@@ -37,7 +36,6 @@ export function EditUrnModal({ kind, urnPrefix, initialSuffix, isPending, error,
     onSubmit(trimmed)
   }
 
-  const errorId = useId()
   const shownError = trimmed && !isValid ? t('edit_urn_modal.error_invalid') : !edited && error ? error : null
 
   return (
@@ -52,40 +50,45 @@ export function EditUrnModal({ kind, urnPrefix, initialSuffix, isPending, error,
           <h3 className={nameModal.heading}>{t(`edit_urn_modal.heading.${kind}`)}</h3>
           <p className={nameModal.subtitle}>{t(`edit_urn_modal.subtitle.${kind}`)}</p>
         </div>
-        <div className={nameInput.field}>
-          <label className={nameInput.label}>
-            {t('edit_urn_modal.label')}
-            <div className={nameInput.box} data-invalid={shownError ? true : undefined}>
-              <input
-                value={suffix}
-                autoFocus
-                spellCheck={false}
-                autoComplete="off"
-                aria-invalid={shownError ? true : undefined}
-                aria-describedby={shownError ? errorId : undefined}
-                data-testid="urn-suffix-input"
-                onChange={event => {
-                  setSuffix(event.target.value)
-                  setEdited(true)
-                }}
-              />
-            </div>
-          </label>
-          {shownError ? (
-            <p className={nameInput.errorText} id={errorId} data-testid="urn-suffix-error">
-              {shownError}
-            </p>
-          ) : (
+        <div className={styles.field}>
+          <InputWebCreatorTools
+            label={t('edit_urn_modal.label')}
+            value={suffix}
+            autoFocus
+            spellCheck={false}
+            autoComplete="off"
+            error={shownError ?? undefined}
+            data-testid="urn-suffix-input"
+            onChange={event => {
+              setSuffix(event.target.value)
+              setEdited(true)
+            }}
+          />
+          {!shownError && (
             <p className={styles.preview} data-testid="urn-preview" title={`${urnPrefix}:${trimmed}`}>
               {urnPrefix}:<strong>{trimmed || '…'}</strong>
             </p>
           )}
         </div>
         <ModalFooter className={shared.modalActions}>
-          <Button type="button" variant="secondary" data-testid="urn-cancel" disabled={isPending} onClick={onClose}>
+          <Button
+            variant="outline"
+            size="md"
+            viewport="responsive"
+            data-testid="urn-cancel"
+            disabled={isPending}
+            onClick={onClose}
+          >
             {t('collection_name_modal.cancel')}
           </Button>
-          <Button type="submit" data-testid="urn-submit" loading={isPending} disabled={!canSubmit}>
+          <Button
+            size="md"
+            viewport="responsive"
+            type="submit"
+            data-testid="urn-submit"
+            loading={isPending}
+            disabled={!canSubmit}
+          >
             {t('edit_urn_modal.submit')}
           </Button>
         </ModalFooter>

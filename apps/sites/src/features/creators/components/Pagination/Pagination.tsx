@@ -1,49 +1,28 @@
-import { ChevronLeftIcon, ChevronRightIcon } from '../Icons'
+import { Pager } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { pageWindow } from '@/data/lib/creators/pagination'
-import styles from './Pagination.module.css'
 
 type Props = {
+  /** Counted from one, as the pages' URLs and queries count it. */
   page: number
   pages: number
   onPageChange: (page: number) => void
+  /** `footer` sets it at the end of a table footer's row; without it, it is centred in the width it has. */
+  placement?: 'footer'
 }
 
-/** Windowed page numbers + chevrons. Render only when there is more than one page. */
-export function Pagination({ page, pages, onPageChange }: Props) {
+export function Pagination({ page, pages, onPageChange, placement }: Props) {
   const { t } = useTranslation()
   return (
-    <div className={styles.root} data-testid="pagination">
-      <button
-        className={styles.pageButton}
-        type="button"
-        aria-label={t('pagination.previous')}
-        disabled={page <= 1}
-        onClick={() => onPageChange(page - 1)}
-      >
-        <ChevronLeftIcon fontSize="small" />
-      </button>
-      {pageWindow(page, pages).map(n => (
-        <button
-          className={styles.pageButton}
-          key={n}
-          type="button"
-          data-current={n === page || undefined}
-          aria-current={n === page ? 'page' : undefined}
-          onClick={() => onPageChange(n)}
-        >
-          {n}
-        </button>
-      ))}
-      <button
-        className={styles.pageButton}
-        type="button"
-        aria-label={t('pagination.next')}
-        disabled={page >= pages}
-        onClick={() => onPageChange(page + 1)}
-      >
-        <ChevronRightIcon fontSize="small" />
-      </button>
-    </div>
+    <Pager
+      variant="catalogue"
+      placement={placement}
+      page={page - 1}
+      count={pages}
+      onChange={next => onPageChange(next + 1)}
+      label={t('pagination.label')}
+      previousLabel={t('pagination.previous')}
+      nextLabel={t('pagination.next')}
+      counterLabel={(current, count) => t('pagination.page_of', { page: current, count })}
+    />
   )
 }

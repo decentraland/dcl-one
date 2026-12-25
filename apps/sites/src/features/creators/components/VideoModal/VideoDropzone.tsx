@@ -1,4 +1,5 @@
 import { useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { Spinner } from '@dcl/one-ui'
 import { VideocamOutlinedIcon as VideoIcon } from '../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { ItemFileError, MAX_VIDEO_FILE_MB, VIDEO_EXTENSIONS, validateVideoFile } from '@/data/lib/creators/itemFiles'
@@ -77,7 +78,16 @@ export function VideoDropzone({ onPick, children, compact = false, testId = 'vid
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
       >
-        {isLoading && <span className={styles.spinner} aria-hidden data-spinner data-testid={`${testId}-loading`} />}
+        {isLoading && (
+          <Spinner
+            variant="light"
+            size={30}
+            className={styles.spinner}
+            aria-hidden
+            data-spinner
+            data-testid={`${testId}-loading`}
+          />
+        )}
         {children ?? (
           <>
             <VideoIcon />

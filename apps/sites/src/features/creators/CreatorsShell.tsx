@@ -1,5 +1,5 @@
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react'
-import { sectionField, SitesLocaleContext } from '@dcl/one-ui'
+import { sectionField, SitesLocaleContext, Spinner } from '@dcl/one-ui'
 import SitesLayout from '../components/chrome/SitesLayout'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { MaintenancePage } from './components/MaintenancePage'
@@ -42,7 +42,7 @@ const GLOW: readonly CreatorsPage[] = ['collections', 'collection']
 
 const Loading = () => (
   <div className={styles.loading} aria-busy="true">
-    <span className="spinner" aria-hidden />
+    <Spinner variant="light" size={30} aria-hidden />
   </div>
 )
 

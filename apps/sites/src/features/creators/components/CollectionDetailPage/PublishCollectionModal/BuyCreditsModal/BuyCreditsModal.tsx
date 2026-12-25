@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Button, Skeleton } from '@dcl/one-ui'
 import { AddIcon, ChevronRightIcon, RemoveIcon, StarIcon } from '../../../Icons'
 import { useIntl, useTranslation } from '@/data/lib/creators/intl'
 import { useCreditPacks } from '../../../../hooks/useCreditPacks'
@@ -11,11 +12,9 @@ import {
   type PackTotals
 } from '@/data/lib/creators/creditPacks'
 import { formatCredits } from '@/data/lib/creators/publishFee'
-import { Button } from '../../../Button'
 import { CurrencyAmount } from '../../../CurrencyAmount'
 import { Modal, ModalFooter } from '../../../Modal'
 import { artForPack } from '../packArt'
-import { cx } from '@/data/lib/creators/cx'
 import styles from './BuyCreditsModal.module.css'
 
 // The catalogue has four packs; the placeholders keep the grid's shape while it loads.
@@ -95,11 +94,11 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
             Array.from({ length: SKELETON_PACKS }, (_, index) => (
               <div className={styles.pack} key={index} data-skeleton data-testid="credit-pack-skeleton" aria-hidden>
                 <span className={styles.credits}>
-                  <span className={cx(styles.skeletonLine, 'skeleton')} data-size="amount" />
-                  <span className={cx(styles.skeletonLine, 'skeleton')} data-size="label" />
+                  <Skeleton className={styles.skeletonLine} data-size="amount" />
+                  <Skeleton className={styles.skeletonLine} data-size="label" />
                 </span>
-                <span className={cx(styles.skeletonArt, 'skeleton')} />
-                <span className={cx(styles.skeletonLine, 'skeleton')} data-size="price" />
+                <Skeleton className={styles.skeletonArt} />
+                <Skeleton className={styles.skeletonLine} data-size="price" />
               </div>
             ))}
           {packs.map((pack, index) => {
@@ -193,8 +192,9 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
 
         <ModalFooter className={styles.footer}>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             disabled={isBuying}
             data-testid="buy-credits-cancel"
             onClick={onCancel}
@@ -202,14 +202,15 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
             {t('publish_collection_modal.buy_credits.cancel')}
           </Button>
           <Button
-            type="button"
+            size="md"
+            viewport="responsive"
+            trailingIcon={<ChevronRightIcon fontSize="small" />}
             loading={isBuying}
             disabled={!canBuy}
             data-testid="buy-credits-submit"
             onClick={() => void buy()}
           >
             {t('publish_collection_modal.buy_credits.buy', { credits: formatCredits(totals.credits, locale) })}
-            <ChevronRightIcon fontSize="small" />
           </Button>
         </ModalFooter>
       </div>

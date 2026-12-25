@@ -14,8 +14,6 @@ const sources = ROOTS.flatMap(root =>
 
 // Set by Sites' frame around the page, not by this app.
 const FROM_SITES = new Set(['--site-header-h'])
-// Set by the shared collection card on the badge it places over its art.
-const FROM_CARD = new Set(['--reply-badge-background'])
 // The shared foundations' tokens, loaded once by Sites.
 const SHARED = '--dcl-'
 
@@ -31,7 +29,7 @@ const local = new Set(
 describe('tokens.css', () => {
   it('declares every custom property the app reads', () => {
     expect(used.size).toBeGreaterThan(0)
-    const undeclared = [...used].filter(name => !tokens.includes(name) && !local.has(name) && !FROM_SITES.has(name) && !FROM_CARD.has(name) && !name.startsWith(SHARED))
+    const undeclared = [...used].filter(name => !tokens.includes(name) && !local.has(name) && !FROM_SITES.has(name) && !name.startsWith(SHARED))
     expect(undeclared, 'Declare the token in tokens.css, or fix the name').toEqual([])
   })
 

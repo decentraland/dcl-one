@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import {
-  ChatBubbleOutlineIcon as CommentIcon,
-  ErrorOutlineIcon as ErrorIcon,
-  InfoOutlinedIcon as InfoIcon
-} from '../../Icons'
+import { Button, Spinner, Alert } from '@dcl/one-ui'
+import { ChatBubbleOutlineIcon as CommentIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { Button } from '../../Button'
 import { CollectionActivityModal } from '../../CollectionActivityModal'
 import { Tooltip } from '../../Tooltip'
 import { useAppealCuration, useRequestValidation } from '../../../hooks/useCollectionEvents'
@@ -289,81 +285,79 @@ export function ReviewFlow({
   // Only a curator's unanswered comments are flagged here; writing first is done from the activity.
   const canReply = canManage && events !== null && curatorComments > 0
   const commentsHint = t('review_flow.notice.curator_comments', { count: curatorComments })
+  const hasActions =
+    hasIssues || curatorFixes || (canManage && (stage === ReviewStage.REJECTED_BY_VALIDATOR || canReply))
 
   return (
     <>
-      <div
-        className={styles.notice}
+      <Alert
+        tone={tone ?? 'info'}
+        stackControl
+        icon={
+          stage === ReviewStage.AUTOMATED_REVIEWING ? (
+            <Spinner variant="light" size={20} data-testid="review-notice-spinner" aria-hidden />
+          ) : undefined
+        }
+        control={
+          hasActions ? (
+            <div className={styles.noticeActions}>
+              {hasIssues && (
+                <Button size="sm" viewport="responsive" data-testid="review-see-issues" onClick={() => open('issues')}>
+                  {t('review_flow.issues.see')}
+                </Button>
+              )}
+              {canManage && !hasIssues && stage === ReviewStage.REJECTED_BY_VALIDATOR && (
+                <Button
+                  variant="dark"
+                  size="sm"
+                  viewport="responsive"
+                  data-testid="request-curator-review"
+                  onClick={requestReview}
+                >
+                  {t('review_flow.request_review')}
+                </Button>
+              )}
+              {canReply && (
+                <>
+                  <Tooltip content={commentsHint} describeChild asChild testId="review-comment-count-tooltip">
+                    <span className={styles.commentCount} tabIndex={0} data-testid="review-comment-count">
+                      <CommentIcon fontSize="small" aria-hidden />
+                      {curatorComments}
+                    </span>
+                  </Tooltip>
+                  {!curatorFixes && (
+                    <Button
+                      variant="dark"
+                      size="sm"
+                      viewport="responsive"
+                      data-testid="review-reply"
+                      onClick={() => open('activity')}
+                    >
+                      {t('review_flow.view_comments', { count: curatorComments })}
+                    </Button>
+                  )}
+                </>
+              )}
+              {curatorFixes && (
+                <Button
+                  variant={fixesMade ? 'dark' : 'primary'}
+                  size="sm"
+                  viewport="responsive"
+                  data-testid="review-view-feedback"
+                  onClick={() => open('activity')}
+                >
+                  {t('review_flow.issues.see')}
+                </Button>
+              )}
+            </div>
+          ) : undefined
+        }
+        role="status"
         data-testid="review-notice"
         data-stage={stage ?? undefined}
-        data-tone={tone ?? 'info'}
       >
-        <p className={styles.noticeText}>
-          {tone === 'error' ? <ErrorIcon fontSize="small" aria-hidden /> : <InfoIcon fontSize="small" aria-hidden />}
-          <span>{text ?? commentsHint}</span>
-        </p>
-        {stage === ReviewStage.AUTOMATED_REVIEWING && (
-          <span className={styles.noticeSpinner} data-testid="review-notice-spinner" aria-hidden />
-        )}
-        {(hasIssues || curatorFixes || (canManage && (stage === ReviewStage.REJECTED_BY_VALIDATOR || canReply))) && (
-          <div className={styles.noticeActions}>
-            {hasIssues && (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                data-testid="review-see-issues"
-                onClick={() => open('issues')}
-              >
-                {t('review_flow.issues.see')}
-              </Button>
-            )}
-            {canManage && !hasIssues && stage === ReviewStage.REJECTED_BY_VALIDATOR && (
-              <Button
-                type="button"
-                variant="dark"
-                size="sm"
-                data-testid="request-curator-review"
-                onClick={requestReview}
-              >
-                {t('review_flow.request_review')}
-              </Button>
-            )}
-            {canReply && (
-              <>
-                <Tooltip content={commentsHint} describeChild asChild testId="review-comment-count-tooltip">
-                  <span className={styles.commentCount} tabIndex={0} data-testid="review-comment-count">
-                    <CommentIcon fontSize="small" aria-hidden />
-                    {curatorComments}
-                  </span>
-                </Tooltip>
-                {!curatorFixes && (
-                  <Button
-                    type="button"
-                    variant="dark"
-                    size="sm"
-                    data-testid="review-reply"
-                    onClick={() => open('activity')}
-                  >
-                    {t('review_flow.view_comments', { count: curatorComments })}
-                  </Button>
-                )}
-              </>
-            )}
-            {curatorFixes && (
-              <Button
-                type="button"
-                variant={fixesMade ? 'dark' : 'primary'}
-                size="sm"
-                data-testid="review-view-feedback"
-                onClick={() => open('activity')}
-              >
-                {t('review_flow.issues.see')}
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
+        {text ?? commentsHint}
+      </Alert>
       {modals}
     </>
   )

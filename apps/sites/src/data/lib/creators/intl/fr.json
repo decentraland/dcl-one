@@ -235,6 +235,7 @@
       "miscellaneous": "Divers"
     },
     "empty": {
+      "toolbar": "Aucun objet pour l’instant",
       "title": "Ajoutez des objets à votre collection",
       "title_mobile": "Ajoutez des objets depuis un ordinateur",
       "description": "Glissez-déposez vos fichiers ici ou <browse>parcourez votre appareil</browse> pour commencer.",

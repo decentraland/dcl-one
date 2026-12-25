@@ -28,6 +28,11 @@ export type ToastProps = Omit<HTMLAttributes<HTMLDivElement>, 'role' | 'children
   /** Shows the close button. Needs `onClose`. */
   closeButton?: boolean
   closeLabel?: string
+  /**
+   * The element the caller draws the toast in, when it moves between dialogs. A toast that moves gets no leave or
+   * blur event, so a new `layer` ends the wait for a pointer or focus.
+   */
+  layer?: Element | null
   action?: ReactNode
   /** `viewport` (default) fixes the toast at the bottom of the window; `inline` leaves it in the flow. */
   placement?: 'viewport' | 'inline'
@@ -54,6 +59,7 @@ export function Toast({
   onClose,
   closeButton = false,
   closeLabel = 'Close',
+  layer,
   action,
   placement = 'viewport',
   icon,
@@ -68,6 +74,9 @@ export function Toast({
   useEffect(() => {
     close.current = onClose
   })
+  useEffect(() => {
+    held.current = false
+  }, [layer])
   useEffect(() => {
     if (!shown || duration <= 0) return
     let timer: ReturnType<typeof setTimeout>

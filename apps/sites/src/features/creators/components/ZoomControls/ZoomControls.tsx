@@ -1,3 +1,4 @@
+import { Button } from '@dcl/one-ui'
 import { AddIcon as ZoomInIcon, RemoveIcon as ZoomOutIcon } from '../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { cx } from '@/data/lib/creators/cx'
@@ -26,24 +27,26 @@ export function ZoomControls({ controller, className, testId = 'zoom-controls' }
   const step = (delta: number) => controller.scene.changeZoom(delta).catch(() => undefined)
   return (
     <div className={cx(styles.wrap, className)} data-testid={testId}>
-      <button
-        className={styles.zoomButton}
-        type="button"
+      <Button
+        iconOnly
+        square="md"
+        variant="translucent"
         aria-label={t('zoom_controls.in')}
         data-testid={`${testId}-in`}
         onClick={() => void step(ZOOM_STEP)}
       >
         <ZoomInIcon fontSize="small" />
-      </button>
-      <button
-        className={styles.zoomButton}
-        type="button"
+      </Button>
+      <Button
+        iconOnly
+        square="md"
+        variant="translucent"
         aria-label={t('zoom_controls.out')}
         data-testid={`${testId}-out`}
         onClick={() => void step(-ZOOM_STEP)}
       >
         <ZoomOutIcon fontSize="small" />
-      </button>
+      </Button>
     </div>
   )
 }

@@ -6,7 +6,7 @@ import {
   ChevronRightIcon as CaretIcon,
   CloseIcon as ClearIcon
 } from '../../../Icons'
-import { useListbox } from '../../../Select/useListbox'
+import { useListbox } from './useListbox'
 import type { BoneNode, BoneTreeNode } from '@/data/lib/creators/springBones'
 import styles from './BoneTreePicker.module.css'
 

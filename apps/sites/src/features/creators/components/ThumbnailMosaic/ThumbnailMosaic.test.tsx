@@ -16,15 +16,14 @@ const published = (hash: string, rarity?: string) => ({ item: { isPublished: tru
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper })
 
 describe('ThumbnailMosaic', () => {
-  it('renders one cell per thumbnail, capped at four, and exposes the count for the layout', () => {
+  it('renders one cell per thumbnail, capped at four', () => {
     render(<ThumbnailMosaic thumbnails={['a', 'b', 'c', 'd', 'e'].map(hash => published(hash))} />)
-    expect(screen.getAllByTestId('thumbnail-mosaic-cell')).toHaveLength(4)
-    expect(screen.getByTestId('thumbnail-mosaic')).toHaveAttribute('data-count', '4')
+    expect(screen.getAllByTestId('coll-thumb-cell')).toHaveLength(4)
   })
 
   it('marks each cell with its item rarity', () => {
     render(<ThumbnailMosaic thumbnails={[published('a', 'mythic'), published('b')]} />)
-    const [mythic, plain] = screen.getAllByTestId('thumbnail-mosaic-cell')
+    const [mythic, plain] = screen.getAllByTestId('coll-thumb-cell')
     expect(mythic.firstElementChild).toHaveAttribute('data-rarity', 'mythic')
     expect(plain.firstElementChild).not.toHaveAttribute('data-rarity')
   })
@@ -32,7 +31,7 @@ describe('ThumbnailMosaic', () => {
   it('gives the public URL to a published image only, not to one with changes not sent to review', () => {
     const unsent = { item: { isPublished: true, unsentChanges: 'visible' as const }, hash: 'b' }
     render(<ThumbnailMosaic thumbnails={[published('a'), unsent]} />)
-    const [sent, held] = screen.getAllByTestId('thumbnail-mosaic-cell')
+    const [sent, held] = screen.getAllByTestId('coll-thumb-cell')
     expect(sent.querySelector('img')).toHaveAttribute('src', expect.stringContaining('/storage/contents/a'))
     expect(held.querySelector('img')).toBeNull()
   })
@@ -57,6 +56,6 @@ describe('ThumbnailMosaic', () => {
   it('shows a skeleton instead of cells while loading', () => {
     render(<ThumbnailMosaic thumbnails={[]} loading />)
     expect(screen.getByTestId('thumbnail-mosaic-loading')).toBeInTheDocument()
-    expect(screen.queryByTestId('thumbnail-mosaic-cell')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('coll-thumb-cell')).not.toBeInTheDocument()
   })
 })

@@ -10,6 +10,7 @@ import {
   type KeyboardEvent
 } from 'react'
 import { createPortal } from 'react-dom'
+import { Spinner, useModalEscape } from '@dcl/one-ui'
 import { portalRoot } from '../../../portalRoot'
 import { CloseIcon, ExpandMoreIcon as ChevronIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -18,7 +19,6 @@ import type { Friend } from '@/data/lib/creators/friends'
 import { isValidAddress } from '@/data/lib/creators/sales'
 import { holdsAddresses } from '@/data/lib/creators/mint'
 import styles from './SellItemModal.module.css'
-import shared from '../../../styles/shared.module.css'
 
 const LIST_GAP = 6
 const VIEWPORT_MARGIN = 8
@@ -122,6 +122,7 @@ export function BeneficiaryInput({
   // Without anyone left to pick from the field is a plain address input.
   const withFriends = isLoadingFriends || available.length > 0
   const showList = withFriends && open
+  const layer = useModalEscape(showList, () => setOpen(false))
 
   // The list is portaled so the modal's scrolling body can't clip it: anchor it to the field, upward when there's no room below.
   useLayoutEffect(() => {
@@ -192,6 +193,7 @@ export function BeneficiaryInput({
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Escape') {
       // Keep the dialog open; only the list closes.
+      event.preventDefault()
       event.stopPropagation()
       setOpen(false)
       return
@@ -342,12 +344,12 @@ export function BeneficiaryInput({
               {/* Self is known at once; the friends join the list under the note when they arrive. */}
               {isLoadingFriends && (
                 <li className={styles.optionNote}>
-                  <span className={shared.spinner} aria-hidden />
+                  <Spinner variant="light" size={16} aria-hidden />
                   {t('sell_item_modal.beneficiary.friends_loading')}
                 </li>
               )}
             </ul>,
-            portalRoot()
+            layer?.portal ?? portalRoot()
           )}
       </div>
       {listError ? (

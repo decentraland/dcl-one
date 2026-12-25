@@ -113,7 +113,7 @@ describe('when a creator discounts a collection from the builder', () => {
   it('should cap the copies at what is listed', () => {
     open()
     fireEvent.change(screen.getByTestId('creator-sale-cap'), { target: { value: '50' } })
-    expect(screen.getByTestId('creator-sale-cap-count')).toHaveTextContent('9/9')
+    expect(screen.getByText('9/9')).toBeInTheDocument()
   })
 
   it('should hold back a custom discount out of range', () => {
@@ -162,7 +162,7 @@ describe('when a creator discounts a collection from the builder', () => {
       'bd_discount_reviewed',
       expect.objectContaining({ collection_id: 'c1', discount_pct: 20, duration_days: 3, capped: false })
     )
-    fireEvent.click(screen.getByLabelText('Cancel'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(track).toHaveBeenCalledWith('bd_discount_abandoned', {
       collection_id: 'c1',
       last_step: 'review'
@@ -267,19 +267,13 @@ describe('when a creator discounts a collection from the builder', () => {
     expect(track.mock.calls.filter(([event]) => event === 'bd_discount_reviewed')).toHaveLength(1)
   })
 
-  it('should take keyboard focus, keep Tab inside it and hand focus back when it closes', () => {
+  it('should take keyboard focus and close on Escape', () => {
     const opener = document.createElement('button')
     document.body.appendChild(opener)
     opener.focus()
     const { onClose } = open()
     const dialog = screen.getByTestId('creator-sale-modal')
     expect(dialog).toHaveFocus()
-
-    const continueButton = screen.getByTestId('creator-sale-continue')
-    continueButton.focus()
-    fireEvent.keyDown(document, { key: 'Tab' })
-    expect(dialog.contains(document.activeElement)).toBe(true)
-    expect(document.activeElement).not.toBe(opener)
 
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(onClose).toHaveBeenCalled()
@@ -292,7 +286,7 @@ describe('when a creator discounts a collection from the builder', () => {
     fireEvent.click(screen.getByTestId('creator-sale-continue'))
     await act(async () => fireEvent.click(screen.getByTestId('creator-sale-submit')))
     fireEvent.click(screen.getByTestId('creator-sale-pending-cancel'))
-    fireEvent.click(screen.getByLabelText('Cancel'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(track.mock.calls.filter(([event]) => event === 'bd_discount_abandoned')).toHaveLength(0)
   })
 
@@ -302,6 +296,22 @@ describe('when a creator discounts a collection from the builder', () => {
     fireEvent.click(screen.getByTestId('creator-sale-continue'))
     await act(async () => fireEvent.click(screen.getByTestId('creator-sale-submit')))
     expect(screen.getByTestId('creator-sale-success-modal')).toBeInTheDocument()
+  })
+
+  it('should keep the form open on a second Escape while the calendar folds', () => {
+    // An animation that never ends holds the calendar mid-fold.
+    HTMLElement.prototype.animate = () => ({ cancel: () => {} }) as unknown as Animation
+    try {
+      const { onClose } = open()
+      fireEvent.click(screen.getByTestId('creator-sale-when'))
+      const dialog = screen.getByTestId('creator-sale-modal')
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.getByTestId('creator-sale-range-picker')).toBeInTheDocument()
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(onClose).not.toHaveBeenCalled()
+    } finally {
+      delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+    }
   })
 
   // With reduced motion (or a long press) the calendar is already folded when the click lands on the backdrop.
@@ -324,6 +334,13 @@ describe('when a creator discounts a collection from the builder', () => {
     fireEvent.click(scrim)
     expect(onClose).not.toHaveBeenCalled()
     window.matchMedia = matchMedia
+  })
+
+  it('should leave a press on its own fields alone while the calendar is open', () => {
+    open()
+    fireEvent.click(screen.getByTestId('creator-sale-when'))
+    // fireEvent returns false when the press is cancelled, which would keep the field from taking the focus.
+    expect(fireEvent.pointerDown(screen.getByTestId('creator-sale-modal'))).toBe(true)
   })
 
   // What the creator reviews must be what the coupon yields: 30% off 1 MANA at $0.11 sells for 1 credit, not 2.

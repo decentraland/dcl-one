@@ -78,13 +78,14 @@
   max-width: 1920px;
   min-height: calc(100vh - var(--nav-h) - var(--sub-nav-h));
   margin: 0 auto;
-  /* The side gutter of Sites' top bar, so content lines up with it. Pages read --page-pad-y to size against it. */
-  --page-pad-y: 54px;
-  padding: var(--page-pad-y) 54px;
+  /* Pages read --page-pad-y, both vertical paddings together, to size against them. */
+  --page-pad-y: calc(var(--dcl-space-48) + var(--dcl-space-64));
+  padding: var(--dcl-space-48) var(--dcl-space-48) var(--dcl-space-64);
+  letter-spacing: normal;
 
   @media (max-width: 768px) {
-    --page-pad-y: var(--dcl-space-32);
-    padding: var(--page-pad-y) var(--dcl-space-16);
+    --page-pad-y: calc(var(--dcl-space-32) + var(--dcl-space-48));
+    padding: var(--dcl-space-32) var(--dcl-space-16) var(--dcl-space-48);
   }
 
   [data-fullscreen] > & {
@@ -92,6 +93,7 @@
     max-width: none;
     min-height: 0;
     padding: 0;
+    letter-spacing: inherit;
   }
 }
 

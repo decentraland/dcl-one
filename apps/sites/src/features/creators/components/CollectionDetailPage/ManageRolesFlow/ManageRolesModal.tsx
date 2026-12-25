@@ -1,13 +1,12 @@
 import { useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { AddIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { getRoleAddressError, type RoleKind } from '@/data/lib/creators/collectionRoles'
 import type { Friend } from '@/data/lib/creators/friends'
 import { getMaticChainId } from '@/data/lib/creators/publishCollection'
-import { Button } from '../../Button'
 import { Modal, ModalFooter } from '../../Modal'
 import { BeneficiaryInput } from '../SellItemFlow/BeneficiaryInput'
-import { cx } from '@/data/lib/creators/cx'
 import sell from '../SellItemFlow/SellItemModal.module.css'
 import send from '../SendItemsFlow/SendItemsModal.module.css'
 import styles from './ManageRolesModal.module.css'
@@ -62,12 +61,7 @@ export function ManageRolesModal({
       testId="manage-roles-modal"
     >
       <hr className={sell.divider} />
-      <div
-        className={send.body}
-        data-busy={busy || undefined}
-        aria-busy={busy || undefined}
-        inert={busy}
-      >
+      <div className={send.body} data-busy={busy || undefined} aria-busy={busy || undefined} inert={busy}>
         <p className={styles.description} data-testid="manage-roles-description">
           {t(`manage_roles_modal.${kind}.description`)}
         </p>
@@ -104,25 +98,33 @@ export function ManageRolesModal({
             </li>
           )}
         </ul>
-        <button
-          className={cx(send.linkButton, styles.linkButton)}
-          type="button"
+        <Button
+          className={styles.addRole}
+          variant="text"
+          size="sm"
+          leadingIcon={<AddIcon fontSize="small" />}
           disabled={showInput}
           data-testid="role-add"
           onClick={() => setAdding(true)}
         >
-          <AddIcon />
           {t(`manage_roles_modal.${kind}.add`)}
-        </button>
+        </Button>
       </div>
 
       <ModalFooter className={sell.footer}>
-        <Button type="button" variant="secondary" disabled={busy} data-testid="role-cancel" onClick={onClose}>
+        <Button
+          variant="outline"
+          size="md"
+          viewport="responsive"
+          disabled={busy}
+          data-testid="role-cancel"
+          onClick={onClose}
+        >
           {t('sell_item_modal.cancel')}
         </Button>
         <Button
-          type="button"
-          variant="primary"
+          size="md"
+          viewport="responsive"
           disabled={!canSave}
           loading={busy}
           data-testid="role-save"

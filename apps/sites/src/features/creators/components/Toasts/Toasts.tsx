@@ -1,66 +1,70 @@
-import { useEffect } from 'react'
-import {
-  CheckCircleRoundedIcon as SuccessIcon,
-  CloseIcon,
-  ErrorRoundedIcon as ErrorIcon,
-  InfoRoundedIcon as InfoIcon,
-  WarningRoundedIcon as WarnIcon
-} from '../Icons'
-import { useNotifications, type Toast, type ToastType } from '@/data/lib/creators/notifications'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Toast as ToastCard } from '@dcl/one-ui'
+import { InfoRoundedIcon as InfoIcon, WarningRoundedIcon as WarnIcon } from '../Icons'
+import { useTopLayer } from '../Modal'
+import { useNotifications, type Toast } from '@/data/lib/creators/notifications'
 import { useTranslation } from '@/data/lib/creators/intl'
 import styles from './Toasts.module.css'
 
-const ICONS: Record<NonNullable<ToastType>, typeof SuccessIcon> = {
-  success: SuccessIcon,
-  error: ErrorIcon,
-  warn: WarnIcon,
-  info: InfoIcon
+const VARIANTS = { success: 'confirmation', error: 'error' } as const
+
+const ICONS = {
+  warn: <WarnIcon className={styles.icon} data-type="warn" />,
+  info: <InfoIcon className={styles.icon} data-type="info" />
 }
 
-function ToastItem({ toast }: { toast: Toast }) {
+function ToastItem({ toast, layer }: { toast: Toast; layer: HTMLElement | null }) {
   const dismissToast = useNotifications(state => state.dismissToast)
   const { t } = useTranslation()
-  const Icon = toast.type && ICONS[toast.type]
-
-  useEffect(() => {
-    const timeout = window.setTimeout(() => dismissToast(toast.id), toast.durationMs)
-    return () => window.clearTimeout(timeout)
-  }, [toast.id, toast.durationMs, dismissToast])
-
+  const { type } = toast
   return (
-    <div
-      className={styles.toastCard}
-      role={toast.type === 'error' ? 'alert' : 'status'}
+    <ToastCard
+      placement="inline"
+      role={type === 'error' ? 'alert' : 'status'}
+      variant={type === 'success' || type === 'error' ? VARIANTS[type] : 'text'}
+      icon={type === 'warn' || type === 'info' ? ICONS[type] : undefined}
+      messageKey={toast.id}
+      duration={toast.durationMs}
+      onClose={() => dismissToast(toast.id)}
+      layer={layer}
+      closeButton
+      closeLabel={t('modal.close')}
       data-testid="toast"
-      data-type={toast.type ?? undefined}
+      data-type={type ?? undefined}
     >
-      {Icon && (
-        <span className={styles.typeIcon} data-type={toast.type} data-testid="toast-icon">
-          <Icon fontSize="small" />
-        </span>
-      )}
       {toast.message}
-      <button
-        className={styles.dismissButton}
-        type="button"
-        aria-label={t('modal.close')}
-        onClick={() => dismissToast(toast.id)}
-      >
-        <CloseIcon fontSize="small" />
-      </button>
+    </ToastCard>
+  )
+}
+
+/** The toasts sit in one element that moves into the open dialog and back, so a toast keeps its time as dialogs change. */
+function ToastStack({ toasts }: { toasts: Toast[] }) {
+  const layer = useTopLayer()
+  const home = useRef<HTMLDivElement>(null)
+  const [host] = useState(() => document.createElement('div'))
+  useLayoutEffect(() => {
+    const parent = layer ?? home.current
+    if (!parent || host.parentElement === parent) return
+    parent.append(host)
+  }, [host, layer])
+  useLayoutEffect(() => () => host.remove(), [host])
+  return (
+    <div ref={home}>
+      {createPortal(
+        <div className={styles.stack} data-testid="toasts">
+          {toasts.map(toast => (
+            <ToastItem key={toast.id} toast={toast} layer={layer} />
+          ))}
+        </div>,
+        host
+      )}
     </div>
   )
 }
 
-/** Global toast outlet, fed by the lib/notifications store. Mounted once in App. */
+/** Global toast outlet, fed by the lib/notifications store. Mounted once in App; it draws in the open dialog, if any. */
 export function Toasts() {
   const toasts = useNotifications(state => state.toasts)
-  if (toasts.length === 0) return null
-  return (
-    <div className={styles.stack} data-testid="toasts">
-      {toasts.map(toast => (
-        <ToastItem key={toast.id} toast={toast} />
-      ))}
-    </div>
-  )
+  return toasts.length === 0 ? null : <ToastStack toasts={toasts} />
 }

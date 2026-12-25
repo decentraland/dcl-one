@@ -1,12 +1,11 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import {
-  CalendarTodayOutlinedIcon as CalendarIcon,
-  InfoOutlinedIcon as InfoIcon,
-  WarningAmberOutlinedIcon as WarningIcon
+  CalendarTodayOutlinedIcon as CalendarIcon
 } from '../../Icons'
 import DatePicker from 'react-datepicker'
 import { useIntl } from '@/data/lib/creators/intl'
 import 'react-datepicker/dist/react-datepicker.css'
+import { Button, Alert } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useCalendarText } from '../../../hooks/useCalendarText'
 import { useFriends } from '../../../hooks/useSales'
@@ -21,7 +20,6 @@ import {
   toPricedSale,
   type SalePrice
 } from '@/data/lib/creators/sales'
-import { Button } from '../../Button'
 import { Checkbox } from '../../Checkbox'
 import { Modal, ModalFooter } from '../../Modal'
 import { InfoTooltip } from '../../Tooltip'
@@ -148,10 +146,9 @@ export function SellItemModal({
         >
           <SellItemCard item={item} />
           {hasPendingChanges && (
-            <div className={styles.note} data-variant="warning" data-testid="sell-pending-changes">
-              <WarningIcon aria-hidden />
-              <p>{t('sell_item_modal.pending_changes')}</p>
-            </div>
+            <Alert tone="warning" data-testid="sell-pending-changes">
+              {t('sell_item_modal.pending_changes')}
+            </Alert>
           )}
           <h3 className={styles.subtitle}>{t('sell_item_modal.subtitle')}</h3>
 
@@ -226,31 +223,42 @@ export function SellItemModal({
             )}
           </div>
 
-          <div className={styles.note} data-testid="sell-note" data-currency={noteCurrency}>
-            <InfoIcon aria-hidden />
-            <p>
-              {noteCurrency === 'mana'
-                ? t('sell_item_modal.note_mana')
-                : intl.formatMessage(
-                    { id: 'sell_item_modal.note' },
-                    {
-                      b: chunks => (
-                        <b>
-                          {chunks}
-                          <InfoTooltip content={t('sell_item_modal.note_tooltip')} testId="sell-note-tooltip" />
-                        </b>
-                      )
-                    }
-                  )}
-            </p>
-          </div>
+          <Alert data-testid="sell-note" data-currency={noteCurrency}>
+            {noteCurrency === 'mana'
+              ? t('sell_item_modal.note_mana')
+              : intl.formatMessage(
+                  { id: 'sell_item_modal.note' },
+                  {
+                    b: chunks => (
+                      <b>
+                        {chunks}
+                        <InfoTooltip content={t('sell_item_modal.note_tooltip')} testId="sell-note-tooltip" />
+                      </b>
+                    )
+                  }
+                )}
+          </Alert>
         </div>
 
         <ModalFooter className={styles.footer}>
-          <Button type="button" variant="secondary" disabled={busy} data-testid="sell-cancel" onClick={onClose}>
+          <Button
+            variant="outline"
+            size="md"
+            viewport="responsive"
+            disabled={busy}
+            data-testid="sell-cancel"
+            onClick={onClose}
+          >
             {t('sell_item_modal.cancel')}
           </Button>
-          <Button type="submit" loading={busy} disabled={!canSubmit} data-testid="sell-submit">
+          <Button
+            size="md"
+            viewport="responsive"
+            type="submit"
+            loading={busy}
+            disabled={!canSubmit}
+            data-testid="sell-submit"
+          >
             {t('sell_item_modal.submit')}
           </Button>
         </ModalFooter>

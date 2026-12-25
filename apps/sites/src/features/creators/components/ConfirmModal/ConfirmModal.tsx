@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react'
-import { Button } from '../Button'
+import { Button } from '@dcl/one-ui'
 import { Confetti } from '../Confetti'
 import { WarningIcon } from '../Icons'
 import { Modal, ModalFooter } from '../Modal'
@@ -111,8 +111,9 @@ export function ConfirmModal({
         >
           {cancel && (
             <Button
-              type="button"
-              variant="secondary"
+              variant="outline"
+              size="md"
+              viewport="responsive"
               disabled={busy}
               data-testid={cancel.testId}
               onClick={cancel.onClick}
@@ -122,7 +123,8 @@ export function ConfirmModal({
           )}
           {confirm && (
             <Button
-              type="button"
+              size="md"
+              viewport="responsive"
               loading={busy}
               disabled={confirm.disabled}
               data-testid={confirm.testId}

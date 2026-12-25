@@ -235,6 +235,7 @@
       "miscellaneous": "その他"
     },
     "empty": {
+      "toolbar": "アイテムはまだありません",
       "title": "コレクションにアイテムを追加しましょう",
       "title_mobile": "アイテムの追加はパソコンから",
       "description": "ここにファイルをドラッグ＆ドロップするか、<browse>デバイスから選択</browse>して始めましょう。",

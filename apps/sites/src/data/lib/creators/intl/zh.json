@@ -235,6 +235,7 @@
       "miscellaneous": "其他"
     },
     "empty": {
+      "toolbar": "暂无物品",
       "title": "向您的系列添加物品",
       "title_mobile": "请在电脑上添加物品",
       "description": "将文件拖放到此处，或<browse>浏览您的设备</browse>开始。",
