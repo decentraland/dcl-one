@@ -279,7 +279,8 @@ leg has ended.
 `comms-e2e replication` records two live clients on a private stack: one moves by a script, the
 other watches, and a fault link in front of each plays the networks of the shared case file. Two
 Chrome windows over WebTransport are the reference; two headless explorers over ENet compare builds
-with each other only. See [the runbook](REPLICATION_BENCHMARK.md).
+with each other only. Each load leaves both recordings, `meta.json` and a journal of every
+datagram that crossed each link. See [the runbook](REPLICATION_BENCHMARK.md).
 
 ### What the explorer answers
 

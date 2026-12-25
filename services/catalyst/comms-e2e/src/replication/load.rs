@@ -19,7 +19,7 @@ use crate::casts::{f32_from_i32, u64_f64, usize_f64};
 use crate::engine::{Ctx, Transport};
 use crate::explorer::{Explorer, ExplorerOptions};
 use crate::fault::{
-    Counters, Direction, Fault, FaultLink, LinkProfile, WireBandwidth, WireSnapshot,
+    Counters, Direction, Fate, Fault, FaultLink, LinkProfile, Seen, WireBandwidth, WireSnapshot,
 };
 use crate::machine;
 use crate::stack::ExplorerTarget;
@@ -158,6 +158,45 @@ fn wall_ms() -> f64 {
         .map_or(0.0, |wall| wall.as_secs_f64() * 1000.0)
 }
 
+/// One line of a link's journal: a packet that reached the link, noted before its fault acted.
+#[derive(Serialize)]
+struct Journaled {
+    /// `up` from the client towards the server, `down` back.
+    direction: &'static str,
+    /// When it arrived, milliseconds since the Unix epoch.
+    wall_ms: f64,
+    bytes: usize,
+    fate: Fate,
+}
+
+/// Writes every packet that reached `link` to `to`, one JSON object a line in arrival order.
+fn journal(link: &FaultLink, to: &Path) -> Result<()> {
+    // the wall clock as the link's clock started
+    let zero = wall_ms() - link.clock().as_secs_f64() * 1000.0;
+    let tagged = |direction, name| {
+        link.history(direction)
+            .into_iter()
+            .map(move |seen: Seen| (name, seen))
+    };
+    let mut packets: Vec<(&'static str, Seen)> = tagged(Direction::Uplink, "up")
+        .chain(tagged(Direction::Downlink, "down"))
+        .collect();
+    packets.sort_by_key(|(_, seen)| seen.at);
+    let mut text = Vec::new();
+    for (direction, seen) in packets {
+        let at = zero + seen.at.as_secs_f64() * 1000.0;
+        let line = Journaled {
+            direction,
+            wall_ms: (at * 1000.0).round() / 1000.0,
+            bytes: seen.bytes,
+            fate: seen.fate,
+        };
+        serde_json::to_writer(&mut text, &line)?;
+        text.push(b'\n');
+    }
+    std::fs::write(to, text).with_context(|| format!("writing {}", to.display()))
+}
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
@@ -275,6 +314,11 @@ impl Rig {
         };
         let clients = Pair { a, b };
         let played = self.play(load, directory, meta, &links, &clients).await;
+        for (link, name) in [(&links.a, "journal-a.jsonl"), (&links.b, "journal-b.jsonl")] {
+            if let Err(error) = journal(link, &directory.join(name)) {
+                meta.lock().warnings.push(format!("{error:#}"));
+            }
+        }
         meta.lock().links = Pair {
             a: Some(links.a.counters()),
             b: Some(links.b.counters()),
@@ -1620,5 +1664,64 @@ mod tests {
         });
         assert_eq!(window(&marks, "n3"), Some((5.0, 9.0)));
         assert_eq!(window(&marks, "clean"), None);
+    }
+
+    /// The journal keeps each packet of both directions with its wall clock, size and fate.
+    #[tokio::test]
+    async fn a_journal_lists_every_packet_that_crossed_the_link() {
+        let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server = upstream.local_addr().unwrap();
+        let ctx = Ctx::new(
+            Arc::new(crate::stack::Stack::pulse_only(server)),
+            "unit",
+            "journal",
+            0,
+            1,
+            std::env::temp_dir().join("comms-e2e-unit"),
+        );
+        let listen = "127.0.0.1:0".parse().unwrap();
+        let link = FaultLink::udp(&ctx, "sender", listen, server)
+            .await
+            .unwrap();
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let before = wall_ms();
+        client.send_to(b"hello", link.address()).await.unwrap();
+        let mut buffer = [0u8; 64];
+        let (_, relay) = upstream.recv_from(&mut buffer).await.unwrap();
+        upstream.send_to(b"hi!", relay).await.unwrap();
+        client.recv_from(&mut buffer).await.unwrap();
+        let after = wall_ms();
+
+        let directory =
+            std::env::temp_dir().join(format!("comms-e2e-journal-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let to = directory.join("journal-a.jsonl");
+        journal(&link, &to).unwrap();
+        let text = std::fs::read_to_string(&to).unwrap();
+        let _ = std::fs::remove_dir_all(&directory);
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let packets: Vec<(&str, u64, &str)> = lines
+            .iter()
+            .map(|line| {
+                (
+                    line["direction"].as_str().unwrap(),
+                    line["bytes"].as_u64().unwrap(),
+                    line["fate"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(packets, [("up", 5, "Passed"), ("down", 3, "Passed")]);
+        let at: Vec<f64> = lines
+            .iter()
+            .map(|line| line["wall_ms"].as_f64().unwrap())
+            .collect();
+        // the link's clock and the wall clock are read a little apart
+        assert!(
+            at[0] >= before - 5.0 && at[0] <= at[1] && at[1] <= after + 5.0,
+            "{at:?}"
+        );
     }
 }

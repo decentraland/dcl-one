@@ -105,6 +105,14 @@ A load that fails is kept in `attempts/` and repeated, three times unless `--att
 
 - `a.jsonl` and `b.jsonl`: each client's recording. `player` in `a.jsonl` against `ghost` in
   `b.jsonl` is what the observer saw of the sender.
+- `journal-a.jsonl` and `journal-b.jsonl`: every datagram that reached the sender's and the
+  observer's fault link, one JSON object a line in arrival order: `direction` (`up` from the
+  client, `down` to it), `wall_ms` (when it arrived, on the wall clock of the marks in
+  `meta.json`), `bytes` (the UDP payload) and `fate` (`Passed`, `Delayed`, `Lost` or `Queued`:
+  what the case's fault did with it). A datagram is noted as it arrives, before the fault acts, so
+  `up` is what the client sent and `down` what the server sent. Live loads wrote 450 to 850
+  datagrams, 35 to 65 KB, a minute for each link. A link keeps 500,000 datagrams a direction;
+  `links.a.unrecorded` and `links.b.unrecorded` in `meta.json` count any after that.
 - `meta.json`: the revisions of both clients and the server, the seed, every mark with its wall
   clock time, and for each case its networks, distance, how late the keys arrived and when each
   direction key was down (`keys`), idle traffic (`idleWire`), its start and end in wall-clock
