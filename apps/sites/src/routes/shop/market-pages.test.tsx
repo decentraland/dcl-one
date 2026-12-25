@@ -930,14 +930,14 @@ describe("Place a bid: MANA only", () => {
 describe("An offer on Ethereum over an earlier approval, which is cleared first", () => {
   const CLEARED = "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent. If you have open offers on Ethereum, they can't be accepted until you authorize MANA again.";
   const OTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
-  /** `moves`: how many calls the wallet sends before it goes to another account. `declines`: it refuses the one after `sent`. `authorized`: what is allowed once both are in. */
-  async function offer({ moves = Infinity, declines = Infinity, pending = [] as string[], authorized = () => 2n * 10n ** 18n } = {}) {
+  /** `moves`: how many calls the wallet sends before it goes to another account. `declines`: it refuses the one after `sent`. `authorized`: what is allowed once both are in. `allowance`: what is allowed, whatever it sent. */
+  async function offer({ moves = Infinity, declines = Infinity, pending = [] as string[], authorized = () => 2n * 10n ** 18n, allowance = undefined as undefined | (() => bigint) } = {}) {
     vi.mocked(reportShopFailure).mockClear();
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
     restoreChain = fakeChain({
       pending: new Set(pending),
       contracts: {
-        [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: (fn) => (fn === "balanceOf" ? 10n ** 20n : fn === "allowance" ? ([10n ** 18n, 0n][wallet.sent.length] ?? authorized()) : 0n) },
+        [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: (fn) => (fn === "balanceOf" ? 10n ** 20n : fn === "allowance" ? (allowance ?? (() => [10n ** 18n, 0n][wallet.sent.length] ?? authorized()))() : 0n) },
         [latestOffChainMarketplace(CHAIN.ETHEREUM).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       },
     });
@@ -952,6 +952,7 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, host: { provider: () => wallet }, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }, trades] });
     fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "2" } });
     await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
+    if (allowance) return wallet;
     fireEvent.click(screen.getByRole("button", { name: SEND }));
     expect(screen.getByRole("dialog", { name: "Complete your offer" })).toHaveTextContent("No MANA is charged now: you only pay the network fee.");
     return wallet;
@@ -1006,6 +1007,20 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
+  });
+
+  it("asks for no approval that wasn't announced when the one it had was taken back before the press", async () => {
+    let allowed = 2n * 10n ** 18n;
+    const wallet = await offer({ allowance: () => allowed });
+    allowed = 0n;
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
+    expect(await screen.findByText("Your open offers or your MANA authorization changed, so nothing was sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+    // What it takes now is announced on the next press.
+    await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
+    expect(screen.getByRole("dialog", { name: "Complete your offer" })).toHaveTextContent("Up to 2 MANA");
+    expect(wallet.sent).toHaveLength(0);
   });
 
   it("says that the new one is still pending, and nothing of a clearing, when it went out before the wallet moved", async () => {
@@ -1754,6 +1769,22 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
         expect(granted()).toBe(200n * WHOLE);
         expect(m.posted).toHaveLength(1);
+      });
+
+      it.each([
+        ["still shows what was allowed before", () => 0n],
+        ["fails", () => { throw new Error("no answer"); }],
+      ])("signs on the terms it was authorized for when their read right after it %s", async (_, answer) => {
+        // Once the approval is in, the dialog reads the terms again: that read alone gets `answer`, and the offer's own the truth.
+        let reads = 0;
+        const m = await start({ allowance: () => (relayed.length > 0 && reads++ === 0 ? answer() : granted()) });
+        press("Authorize");
+        await screen.findByRole("button", { name: "Sign offer" });
+        await waitFor(() => expect(reads).toBe(1));
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["MetaTransaction", "Trade"]);
+        expect(relayed).toHaveLength(1);
       });
 
       it("never authorizes again on Sign offer: one taken back since goes back to the form", async () => {
