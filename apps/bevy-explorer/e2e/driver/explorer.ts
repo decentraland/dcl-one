@@ -230,10 +230,25 @@ export interface MediaPlayerRow {
   lastError?: string | null
 }
 
-/** `/media_state`: the loaded media players. */
+/** A `/media_state` clip row: a scene `AudioSource`, what the scene asks (`requested`), whether its
+ *  play has started (`playing`), where its clip's load is and the last `AudioEvent` state the scene
+ *  was sent (`MS_READY`, ...). */
+export interface MediaClipRow {
+  entity: string
+  scene: string | null
+  clip: string
+  requested: boolean
+  playing: boolean
+  loop: boolean
+  loadState: 'Loading' | 'Loaded' | 'Failed' | null
+  lastEvent: string | null
+}
+
+/** `/media_state`: the loaded media players and scene audio clips. */
 export interface MediaState {
   backend: string
   players: MediaPlayerRow[]
+  clips: MediaClipRow[]
 }
 
 /** `/media_retry_delay`: the wait before a failed web source's first reopen and the reopens allowed. */
