@@ -916,6 +916,63 @@ describe("Place a bid: MANA only", () => {
   });
 });
 
+describe("An offer on Ethereum over an earlier approval, which is cleared first", () => {
+  const CLEARED = "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent. If you have open offers on Ethereum, they can't be accepted until you authorize MANA again.";
+  const OTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
+  /** `moves`: how many calls the wallet sends before it goes to another account. `declines`: it refuses the one after `sent`. */
+  async function offer({ moves = Infinity, declines = Infinity, pending = [] as string[] } = {}) {
+    vi.mocked(reportShopFailure).mockClear();
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    restoreChain = fakeChain({
+      pending: new Set(pending),
+      contracts: {
+        [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: (fn) => (fn === "balanceOf" ? 10n ** 20n : fn === "allowance" ? 10n ** 18n : 0n) },
+        [latestOffChainMarketplace(CHAIN.ETHEREUM).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      },
+    });
+    const answer = wallet.request.bind(wallet);
+    vi.spyOn(wallet, "request").mockImplementation(async (args) => {
+      if (args.method === "eth_accounts" && wallet.sent.length >= moves) return [BOOK.reseller];
+      if (args.method === "eth_sendTransaction" && wallet.sent.length >= declines) throw Object.assign(new Error("declined"), { code: 4001 });
+      return answer(args);
+    });
+    const token = nftRow({ tokenId: "77", name: "Glow Visor", owner: BOOK.reseller, chainId: CHAIN.ETHEREUM });
+    mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, host: { provider: () => wallet }, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }] });
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
+    return wallet;
+  }
+  const send = () => fireEvent.click(screen.getByRole("button", { name: SEND }));
+  const said = (text: string) => screen.findByText((_, node) => node?.getAttribute("role") === "alert" && node.textContent === text);
+
+  it("says both when the wallet moves to another account right after, and approves nothing for that one", async () => {
+    const wallet = await offer({ moves: 1 });
+    send();
+    expect(await said(`${CLEARED} ${OTHER_ACCOUNT}`)).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([1, 0]);
+    await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+    expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "account_changed" });
+  });
+
+  it("says only that it was cleared when the wallet declines the new one", async () => {
+    const wallet = await offer({ declines: 1 });
+    send();
+    expect(await said(CLEARED)).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("says that the new one is still pending, and nothing of a clearing, when it went out before the wallet moved", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    const wallet = await offer({ moves: 2, pending: [`0x${"2".padStart(64, "0")}`] });
+    send();
+    await waitFor(() => expect(wallet.sent).toHaveLength(2));
+    await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+    const alert = await screen.findByText(/still pending/);
+    expect(alert).not.toHaveTextContent(/was cleared|another account/);
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
+  });
+});
+
 describe("An offer goes out only as typed, funded and allowed", () => {
   const listed = nftRow({ tokenId: "77", itemId: "7", name: "Glow Visor", owner: BOOK.reseller });
   const TOKEN = `/shop/token/${BOOK.collection}/77`;

@@ -5,7 +5,7 @@
 // buyer sets, then the MANA approval, the signature and the publication, then "Offer sent!". The page that opens it
 // owns the item; this owns the offer's reads and its write.
 
-import { CLEARING_FIRST } from "@shop/market/lib/allowance";
+import { AllowanceClearedError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
@@ -253,6 +253,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         }
         // The bid isn't signed for another account. An approval may have gone out before, so it isn't said that nothing was sent.
         if (e instanceof WalletAccountChangedError) throw new Error(inApp ? "Your sign-in changed before the offer was sent, so it wasn't. Try again." : WALLET_ON_ANOTHER_ACCOUNT, { cause: e });
+        // Moved right after an earlier approval was cleared: both are said, since no offer is covered until MANA is approved again.
+        if (e instanceof AllowanceClearedError && e.cause instanceof WalletAccountChangedError) throw new Error(`${e.message} ${WALLET_ON_ANOTHER_ACCOUNT}`, { cause: e });
         throw e;
       });
       // The offer is out: the lists read again on their own, and a slow one doesn't hold the dialog.

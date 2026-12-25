@@ -20,7 +20,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import { CHAIN, isPolygon, type ChainId } from "@shop/model/chain";
 import { friendlyError } from "@shop/checkout/lib/errors";
-import { fakeChain, fakeWallet, noWait } from "../testing";
+import { fakeChain, fakeWallet, noWait, type FakeWallet } from "../testing";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
@@ -306,6 +306,26 @@ describe("signing listings and bids", () => {
     }
   });
 
+  it("asks for no listing or bid once the wallet moves while the signature indexes are read", async () => {
+    const other = fakeWallet({ key: `0x${"7".repeat(64)}` }).address;
+    const nft = { contractAddress: COLLECTION, tokenId: "1", chainId: CHAIN.POLYGON };
+    const item = { contractAddress: COLLECTION, itemId: "7", chainId: CHAIN.POLYGON };
+    for (const named of [true, false]) {
+      const makers = {
+        listing: (opts: { provider: FakeWallet; account?: string }, d: typeof deps) => createManaListing({ ...opts, review: reviewAttempt(), nft, priceWei: 1n, expiresAtMs: NOW + 1000 }, d),
+        "item listing": (opts: { provider: FakeWallet; account?: string }, d: typeof deps) => createPrimaryUsdPeggedListing({ ...opts, review: reviewAttempt(), item, usdCents: 150, expiresAtMs: NOW + 1000 }, d),
+        bid: (opts: { provider: FakeWallet; account?: string }, d: typeof deps) => createBidTrade({ ...opts, review: reviewAttempt(), asset: nft, priceWei: 1n, expiresAtMs: NOW + 1000 }, d),
+      };
+      for (const [what, make] of Object.entries(makers)) {
+        const wallet = fakeWallet();
+        const account = named ? wallet.address : undefined;
+        const moves = { ...deps, readIndexes: async () => ((wallet.address = other), deps.readIndexes()) };
+        await expect(make({ provider: wallet, account }, moves), what).rejects.toBeInstanceOf(WalletAccountChangedError);
+        expect(wallet.signed, what).toHaveLength(0);
+      }
+    }
+  });
+
   it("refuses a zero price and a past expiration before asking the wallet", async () => {
     const wallet = fakeWallet();
     await expect(
@@ -444,6 +464,18 @@ describe("cancelling a listing", () => {
     expect(body.transactionData.params[0]).toBe(trade.contract);
     expect(body.transactionData.params[1].slice(0, 10)).toBe(selectorOf("DecentralandMarketplacePolygon", "executeMetaTransaction"));
     expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("asks for no relayed write once the wallet moves while the nonce is read", async () => {
+    const contract = latestOffChainMarketplace(CHAIN.POLYGON)!;
+    const provider = fakeWallet();
+    const account = provider.address;
+    const moves = () => ((provider.address = fakeWallet({ key: `0x${"7".repeat(64)}` }).address), 3n);
+    restore = fakeChain({ contracts: { [contract.address]: { abi: MARKETPLACE_ABI, answer: moves } } });
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(sendMetaTransaction({ review: reviewAttempt(), provider, account, contract, kind: "offchain", functionData: "0x12", fetchImpl })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect(provider.signed).toHaveLength(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("blocks a new seller write until Retry-After without treating the first send as refused", async () => {

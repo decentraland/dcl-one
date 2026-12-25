@@ -264,14 +264,16 @@ async function draft(
 }
 
 async function sign(provider: Eip1193Provider, signer: string, built: Awaited<ReturnType<typeof draft>>, review: ReviewToken): Promise<TradeCreation> {
+  // The draft's wait: the wallet may have moved while the signature indexes were read.
+  await signerFor(provider, signer);
   const signature = await signTypedData(provider, signer, tradeTypedData(built.trade, built.marketplace), review);
   // The wallet's wait: a confirmation ended while it asked posts nothing.
   assertReviewLive(review);
   return { ...built.trade, signature };
 }
 
-/** The wallet's account, which signs a trade. `account`, the one that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
-async function signerFor(provider: Eip1193Provider, account: string | undefined): Promise<string> {
+/** The wallet's account, which signs a trade or a discount. `account`, the one that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
+export async function signerFor(provider: Eip1193Provider, account: string | undefined): Promise<string> {
   const signer = await walletAccount(provider);
   if (account && signer !== account.toLowerCase()) throw new WalletAccountChangedError();
   return signer;
@@ -331,10 +333,10 @@ export function primaryListingUses(uses: number | undefined): number {
 }
 
 export async function createPrimaryUsdPeggedListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; item: { contractAddress: string; itemId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; uses?: number },
+  opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; item: { contractAddress: string; itemId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; uses?: number },
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
-  const creator = await walletAccount(opts.provider);
+  const creator = await signerFor(opts.provider, opts.account);
   const uses = primaryListingUses(opts.uses);
   const built = await draft(
     creator,
@@ -703,14 +705,14 @@ export async function isMarketplaceMinter(opts: { contractAddress: string; chain
 /**
  * Lets the marketplace mint the collection, unless it already can. `beforeEnable` runs once the write's own read finds
  * that it can't, before anything is signed: a screen that told the user no approval was needed throws there, so the
- * approval is never asked for on a confirmation that didn't show it.
+ * approval is never asked for on a confirmation that didn't show it. `account`: the one that confirmed it, as in `signerFor`.
  */
-export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
+export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
   if (await isMarketplaceMinter(opts)) return null;
   opts.beforeEnable?.();
   const marketplace = latestOffChainMarketplace(opts.chainId);
   const data = encodeFunctionData({ abi: COLLECTION_V2_ABI, functionName: "setMinters", args: [[marketplace.address], [true]] });
-  const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
+  const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, account: opts.account, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
   return waitForReceipt(opts.chainId, hash, "Enabling sales for this collection", opts.wait);
 }
 

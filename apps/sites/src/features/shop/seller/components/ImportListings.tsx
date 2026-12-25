@@ -278,6 +278,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           prepared: cancel,
           wallet: inApp ? undefined : provider,
           review,
+          account,
           expiresAtMs,
           cancelOld: !removed[item.oldTradeId],
           relayOnly,
