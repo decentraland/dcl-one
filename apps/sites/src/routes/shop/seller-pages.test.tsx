@@ -794,6 +794,19 @@ describe("My store", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
+    it("asks the wallet for nothing when it is on another account, and says so", async () => {
+      vi.mocked(reportShopFailure).mockClear();
+      const wallet = fakeWallet();
+      const request = wallet.request.bind(wallet);
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      wallet.request = (async (args: { method: string }) => (args.method === "eth_accounts" ? [BOOK.reseller] : request(args as never))) as typeof wallet.request;
+      fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      expect(await screen.findByTestId("creator-sale-end-error")).toHaveTextContent("Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.");
+      expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+      expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "end_sale", reason: "account_changed" });
+    });
+
     it("sends the cancellation while the creator stays on the confirmation", async () => {
       const { wallet, release } = await confirmWithAPausedWallet();
       await act(async () => {
