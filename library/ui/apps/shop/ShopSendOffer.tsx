@@ -7,7 +7,7 @@
 // under way, and a message in place of the fields when the buyer can't offer. The caller owns the offer, the balance and
 // the write; this only draws them.
 
-import { useEffect, useId, useRef, type MouseEventHandler, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
 
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
@@ -279,6 +279,11 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
     if (wasHeld.current && !held && document.activeElement === document.body) outcome.current?.focus()
     wasHeld.current = held
   }, [held])
+  // While the balance is checked for the amount just typed the warning leaves: what it said last still stands, not said again.
+  const checking = step.kind === 'form' && step.ethereum?.kind === 'pays' && step.ethereum.funds === 'checking'
+  const [warned, setWarned] = useState(false)
+  const beyond = (step.kind === 'form' && !!step.beyondBalance) || (checking && warned)
+  if (beyond !== warned) setWarned(beyond)
   if (step.kind === 'sent')
     return (
       <Modal
@@ -462,12 +467,13 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 ) : null}
               </div>
             ) : null}
-            {/* The warning's appearance, read out once: its figures change with every key, and Send offer reads those. */}
-            <span className={styles.srOnly} role="status">
-              {terms?.beyond ? 'With this offer, your open offers add up to more than your MANA.' : null}
-            </span>
             {step.status}
           </div>
+          {/* The warning's appearance, read out once: its figures change with every key, and Send offer reads those. It stays
+              out of the group, which takes no room while it is empty. */}
+          <span className={styles.srOnly} role="status">
+            {beyond ? 'With this offer, your open offers add up to more than your MANA.' : null}
+          </span>
         </form>
       ) : (
         step.message

@@ -151,6 +151,36 @@ describe('when the offer dialog shows its form', () => {
     expect(status).not.toContainElement(screen.getByText(/Your open offers add up to 16 MANA/))
   })
 
+  it('should not say it again when the warning only left while the new amount was checked', () => {
+    const at = (total: string | null, funds: 'checking' | 'read') => (
+      <ShopSendOffer
+        item={ITEM}
+        step={form({
+          network: 'ethereum',
+          amount: '10',
+          ethereum: funds === 'read' ? { kind: 'covered' } : { kind: 'pays', funds, onBuyMana: vi.fn(), onBuyEth: vi.fn(), onItsWay: vi.fn(), onRetry: vi.fn() },
+          ...(total ? { beyondBalance: { total, balance: '15', getManaHref: '/wallets' } } : {})
+        })}
+        onClose={() => {}}
+      />
+    )
+    const { rerender } = render(at(null, 'checking'))
+    // By its words: the check of the balance has a status of its own.
+    const said = () => screen.queryByText('With this offer, your open offers add up to more than your MANA.')
+    expect(said()).toBeNull()
+    rerender(at('16', 'read'))
+    const first = said()
+    expect(first).toHaveAttribute('role', 'status')
+    rerender(at(null, 'checking'))
+    expect(screen.queryByText(/Your open offers add up to/)).toBeNull()
+    expect(said()).toBe(first)
+    rerender(at('17', 'read'))
+    expect(said()).toBe(first)
+    // The amount is settled and the balance covers them all.
+    rerender(at(null, 'read'))
+    expect(said()).toBeNull()
+  })
+
   it('should close from the title bar without sending', () => {
     const step = form({ price: '12.5', canSend: true })
     const onClose = vi.fn()

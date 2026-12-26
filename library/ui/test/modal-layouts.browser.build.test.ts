@@ -74,6 +74,17 @@ describe('when the modal draws a title bar', () => {
   )
 })
 
+describe('when a phone draws a modal with no title bar', () => {
+  it('should draw its title at 18px and its rows 32px apart', async () => {
+    await open('layout=message', 390, 844)
+    const drawn = await browser.evaluate(`({
+      size: getComputedStyle(document.querySelector('dialog h2')).fontSize,
+      gap: getComputedStyle(document.querySelector('dialog')).rowGap
+    })`)
+    expect(drawn).toEqual({ size: '18px', gap: '32px' })
+  })
+})
+
 describe('when the modal draws an event detail', () => {
   it('should draw an 880px card, its cover edge to edge, 90px clear of a tall detail', async () => {
     const m = await open('layout=detail&tall=1', 1440, 900)
