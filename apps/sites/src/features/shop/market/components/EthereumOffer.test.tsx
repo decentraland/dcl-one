@@ -557,6 +557,24 @@ describe("EthereumOffer", () => {
     expect(api.post).toHaveBeenCalledOnce();
   });
 
+  it("should not say it again to a screen reader while another amount over the balance is checked", async () => {
+    api.open.mockResolvedValue(450n * MANA);
+    await mount({}, { restMs: 100 });
+    const said = () => screen.queryByText("With this offer, your open offers add up to more than your MANA.");
+    fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "80" } });
+    expect(await screen.findByText(/Your open offers add up to 530 MANA/)).toBeInTheDocument();
+    const first = said();
+    expect(first).toHaveAttribute("role", "status");
+    fireEvent.change(screen.getByLabelText("Offer amount"), { target: { value: "90" } });
+    expect(screen.queryByText(/Your open offers add up to/)).not.toBeInTheDocument();
+    expect(said()).toBe(first);
+    expect(await screen.findByText(/Your open offers add up to 540 MANA/)).toBeInTheDocument();
+    expect(said()).toBe(first);
+    // One that every offer fits in takes it back.
+    fireEvent.change(screen.getByLabelText("Offer amount"), { target: { value: "10" } });
+    await waitFor(() => expect(said()).not.toBeInTheDocument());
+  });
+
   it("should say that a cancelled one is gone while the node still lists it, and take no other yet", async () => {
     onTestFinished(resetCancelledOffersForTests);
     markOfferCancelled("trade-1");
