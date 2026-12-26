@@ -1,5 +1,5 @@
-//! A WebSocket as a dRPC [`Transport`]: binary frames in and out, ended by
-//! `close` or by its [`SocketClose`] handle with the close frame asked for.
+//! A WebSocket as a dRPC [`Transport`]: binary or text frames in and binary ones
+//! out, ended by `close` or by its [`SocketClose`] handle with the close frame asked for.
 
 mod byte_budget;
 mod idle;
@@ -13,13 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::rpc::drpc::transport::{GuardedDelivery, GuardedSend, MAX_GUARDED_MESSAGE_BYTES};
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use crate::rpc::drpc::transport::{GuardedDelivery, GuardedSend};
+use axum::extract::ws::{CloseFrame, Message};
 use futures::{SinkExt, StreamExt};
 use tokio::sync::Mutex;
-use tokio::sync::mpsc::{
-    Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
-};
+use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, channel, unbounded_channel};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -96,15 +94,14 @@ pub fn close_message((code, reason): (u16, &'static str)) -> Message {
 /// read.
 const INBOUND_CAPACITY: usize = 32;
 
-/// The socket as a [`Transport`]: a reader task feeds binary frames into a
-/// bounded queue (text, ping and pong are dropped), a writer task drains
-/// the outbound queue; `close` or the [`SocketClose`] handle ends both, and
-/// the writer then sends the handle's close frame (`RPC_TRANSPORT_CLOSED`
-/// when the RPC layer closed the transport itself).
+/// The socket as a [`Transport`]: a reader task feeds the bytes of binary and
+/// text frames into a bounded queue (ping and pong are dropped), a writer task
+/// drains the ordinary and guarded lanes; `close` or the [`SocketClose`] handle
+/// ends both, and the writer then sends the handle's close frame
+/// (`RPC_TRANSPORT_CLOSED` when the RPC layer closed the transport itself).
 pub struct AxumWsTransport {
     inbound_rx: Mutex<Receiver<TransportMessage>>,
-    outbound_tx: UnboundedSender<OrdinaryOutbound>,
-    ordinary: Option<Arc<ordinary::OrdinaryLane>>,
+    ordinary: Arc<ordinary::OrdinaryLane>,
     guarded_tx: Sender<QueuedGuarded>,
     guarded_budget: Arc<ByteBudget>,
     closed: AtomicBool,
@@ -122,43 +119,8 @@ impl AxumWsTransport {
     }
 
     /// The transport over `socket`, and the writer task, which finishes once
-    /// the socket's close frame is out.
-    pub fn spawn(
-        socket: WebSocket,
-        address: String,
-        close: Arc<SocketClose>,
-    ) -> (Self, JoinHandle<()>) {
-        Self::spawn_with_idle(socket, address, close, IdleTimer::new(0))
-    }
-
-    pub fn spawn_with_idle(
-        socket: WebSocket,
-        address: String,
-        close: Arc<SocketClose>,
-        idle: IdleTimer,
-    ) -> (Self, JoinHandle<()>) {
-        Self::spawn_with_idle_and_backpressure(
-            socket,
-            address,
-            close,
-            idle,
-            GUARDED_CAPACITY * MAX_GUARDED_MESSAGE_BYTES,
-        )
-    }
-
-    pub fn spawn_with_idle_and_backpressure(
-        socket: WebSocket,
-        address: String,
-        close: Arc<SocketClose>,
-        idle: IdleTimer,
-        max_backpressure: usize,
-    ) -> (Self, JoinHandle<()>) {
-        Self::spawn_configured(socket, address, close, idle, max_backpressure, None)
-    }
-
-    /// Opt-in source ordinary queue, sharing the existing writer and byte budget.
-    /// The source Social handler also forwards authenticated text frames as
-    /// their UTF-8 bytes; the legacy constructors keep dropping text frames.
+    /// the socket's close frame is out. Ordinary messages wait in the source's
+    /// bounded queue and share the writer and its byte budget with guarded ones.
     pub fn spawn_with_ordinary_queue<S>(
         socket: S,
         address: String,
@@ -174,57 +136,28 @@ impl AxumWsTransport {
             + Send
             + 'static,
     {
-        ordinary
-            .capacity(max_backpressure)
-            .expect("validated ordinary queue");
-        Self::spawn_configured(
-            socket,
-            address,
-            close,
-            idle,
-            native_backpressure_limit(max_backpressure).expect("validated native backpressure"),
-            Some((ordinary, max_backpressure)),
-        )
-    }
-
-    fn spawn_configured<S>(
-        socket: S,
-        address: String,
-        close: Arc<SocketClose>,
-        idle: IdleTimer,
-        max_backpressure: usize,
-        ordinary_config: Option<(OrdinaryQueueConfig, f64)>,
-    ) -> (Self, JoinHandle<()>)
-    where
-        S: futures::Stream<Item = Result<Message, axum::Error>>
-            + futures::Sink<Message, Error = axum::Error>
-            + Unpin
-            + Send
-            + 'static,
-    {
         let (mut sink, mut stream) = socket.split();
         let (inbound_tx, inbound_rx) = channel::<TransportMessage>(INBOUND_CAPACITY);
         let (outbound_tx, outbound_rx) = unbounded_channel::<OrdinaryOutbound>();
-        let budget = ByteBudget::new(max_backpressure);
-        let ordinary = ordinary_config.map(|(config, raw_max_backpressure)| {
-            ordinary::OrdinaryLane::new(
-                config,
-                outbound_tx.clone(),
-                budget.clone(),
-                close.clone(),
-                raw_max_backpressure,
-            )
-        });
+        let budget = ByteBudget::new(
+            native_backpressure_limit(max_backpressure).expect("validated native backpressure"),
+        );
+        let ordinary = ordinary::OrdinaryLane::new(
+            ordinary,
+            outbound_tx,
+            budget.clone(),
+            close.clone(),
+            max_backpressure,
+        );
         let (guarded_tx, guarded_rx) = channel(GUARDED_CAPACITY);
 
         let reader_close = close.clone();
-        let forward_text = ordinary_config.is_some();
         let reader_idle = idle.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = reader_close.ended() => break,
-                    _ = reader_idle.expired(), if forward_text => {
+                    _ = reader_idle.expired() => {
                         reader_close.peer_gone();
                         break;
                     },
@@ -232,14 +165,14 @@ impl AxumWsTransport {
                         if matches!(&msg, Some(Ok(_))) { reader_idle.activity(); }
                         let frame = match msg {
                         Some(Ok(Message::Binary(b))) => {
-                            if forward_text { dcl_metrics::counter!("ws_messages_received").increment(1); }
+                            dcl_metrics::counter!("ws_messages_received").increment(1);
                             b.to_vec()
                         }
-                        Some(Ok(Message::Text(text))) if forward_text => {
+                        Some(Ok(Message::Text(text))) => {
                             dcl_metrics::counter!("ws_messages_received").increment(1);
                             text.as_bytes().to_vec()
                         }
-                        Some(Ok(Message::Text(_))) | Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
+                        Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
                         Some(Ok(Message::Close(frame))) => {
                             reader_close.peer_closed(frame.map_or(1005, |frame| frame.code));
                             break;
@@ -260,12 +193,11 @@ impl AxumWsTransport {
 
         let writer_close = close.clone();
         let writer = tokio::spawn(async move {
-            run_writer_with_idle(&mut sink, outbound_rx, guarded_rx, &writer_close, idle).await;
+            run_writer(&mut sink, outbound_rx, guarded_rx, &writer_close, idle).await;
         });
 
         let transport = Self {
             inbound_rx: Mutex::new(inbound_rx),
-            outbound_tx,
             ordinary,
             guarded_tx,
             guarded_budget: budget,
@@ -309,19 +241,10 @@ impl Transport for AxumWsTransport {
         if self.closed.load(Ordering::Acquire) {
             return Err(TransportError::Closed);
         }
-        if let Some(ordinary) = &self.ordinary {
-            return ordinary
-                .send(message)
-                .await
-                .map_err(|_| TransportError::Closed)?
-                .map_err(|_| TransportError::Closed);
-        }
-        self.outbound_tx
-            .send(OrdinaryOutbound {
-                social_metrics: false,
-                bytes: message,
-                _permit: None,
-            })
+        self.ordinary
+            .send(message)
+            .await
+            .map_err(|_| TransportError::Closed)?
             .map_err(|_| TransportError::Closed)
     }
 
@@ -350,7 +273,6 @@ impl Transport for AxumWsTransport {
                 bytes: message,
                 delivery,
                 completion,
-                social_metrics: self.ordinary.is_some(),
             })));
             let receipt = async {
                 self.guarded_tx
@@ -380,46 +302,31 @@ impl Transport for AxumWsTransport {
     /// [`RPC_TRANSPORT_CLOSED`] unless another close was asked for first.
     async fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        if let Some(ordinary) = &self.ordinary {
-            ordinary.close();
-        }
+        self.ordinary.close();
         let (code, reason) = RPC_TRANSPORT_CLOSED;
         self.close.end(code, reason);
     }
 }
 
-// Opt-in lane shares the existing writer; ordinary multiplexed procedure behavior stays intact.
+// The guarded lane shares the writer with the ordinary one.
 const GUARDED_CAPACITY: usize = 16;
 type QueuedGuarded = std::sync::Weak<parking_lot::Mutex<Option<GuardedOutbound>>>;
 struct GuardedOutbound {
-    social_metrics: bool,
     _permit: Option<byte_budget::Permit>,
     bytes: Vec<u8>,
     delivery: GuardedDelivery,
     completion: tokio::sync::oneshot::Sender<Result<GuardedSend, TransportError>>,
 }
 struct OrdinaryOutbound {
-    social_metrics: bool,
     bytes: Vec<u8>,
-    _permit: Option<byte_budget::Permit>,
+    _permit: byte_budget::Permit,
 }
 enum Outbound {
     Idle(IdleAction),
     Ordinary(OrdinaryOutbound),
     Guarded(QueuedGuarded),
 }
-#[cfg(test)]
 async fn run_writer<S>(
-    sink: &mut S,
-    ordinary: UnboundedReceiver<OrdinaryOutbound>,
-    guarded: Receiver<QueuedGuarded>,
-    close: &SocketClose,
-) where
-    S: futures::Sink<Message> + Unpin,
-{
-    run_writer_with_idle(sink, ordinary, guarded, close, IdleTimer::new(0)).await
-}
-async fn run_writer_with_idle<S>(
     sink: &mut S,
     mut ordinary: UnboundedReceiver<OrdinaryOutbound>,
     mut guarded: Receiver<QueuedGuarded>,
@@ -463,12 +370,8 @@ async fn run_writer_with_idle<S>(
                 close.peer_gone();
                 return;
             }
-            Outbound::Ordinary(OrdinaryOutbound {
-                bytes,
-                _permit,
-                social_metrics,
-            }) => {
-                let sent = tokio::select! { _ = close.ended() => false, result = write_binary(sink, bytes, social_metrics) => result.is_ok() };
+            Outbound::Ordinary(OrdinaryOutbound { bytes, _permit }) => {
+                let sent = tokio::select! { _ = close.ended() => false, result = write_binary(sink, bytes) => result.is_ok() };
                 if !sent {
                     break;
                 }
@@ -500,29 +403,23 @@ async fn run_writer_with_idle<S>(
 // Both Social lanes observe a frame only once the actual sink accepts it.
 // SUCCESS here is the Tokio handoff; native uWS buffering/result classification
 // is unavailable in this backend. Flush failure cannot revoke accepted bytes.
-async fn write_binary<S>(sink: &mut S, bytes: Vec<u8>, social_metrics: bool) -> Result<(), S::Error>
+async fn write_binary<S>(sink: &mut S, bytes: Vec<u8>) -> Result<(), S::Error>
 where
     S: futures::Sink<Message> + Unpin,
 {
     futures::future::poll_fn(|cx| std::pin::Pin::new(&mut *sink).poll_ready(cx)).await?;
-    write_ready_binary(sink, bytes, social_metrics).await
+    write_ready_binary(sink, bytes).await
 }
 
-async fn write_ready_binary<S>(
-    sink: &mut S,
-    bytes: Vec<u8>,
-    social_metrics: bool,
-) -> Result<(), S::Error>
+async fn write_ready_binary<S>(sink: &mut S, bytes: Vec<u8>) -> Result<(), S::Error>
 where
     S: futures::Sink<Message> + Unpin,
 {
     let size = bytes.len();
     std::pin::Pin::new(&mut *sink).start_send(Message::Binary(bytes.into()))?;
-    if social_metrics {
-        dcl_metrics::counter!("ws_messages_sent").increment(1);
-        dcl_metrics::histogram!("ws_message_size_bytes", "result" => "success")
-            .record(size.approx_f64());
-    }
+    dcl_metrics::counter!("ws_messages_sent").increment(1);
+    dcl_metrics::histogram!("ws_message_size_bytes", "result" => "success")
+        .record(size.approx_f64());
     futures::future::poll_fn(|cx| std::pin::Pin::new(&mut *sink).poll_flush(cx)).await
 }
 
@@ -535,7 +432,6 @@ where
         delivery,
         completion,
         _permit,
-        social_metrics,
     } = envelope;
     if completion.is_closed() || delivery.cancel.is_cancelled() {
         let _ = completion.send(Ok(GuardedSend::Suppressed));
@@ -580,7 +476,7 @@ where
     }
     // This is the irrevocable application handoff. A concurrent change after it cannot
     // revoke bytes already given to the sink/network. Any interrupted write retires it.
-    let write = write_ready_binary(sink, bytes, social_metrics);
+    let write = write_ready_binary(sink, bytes);
     let sent = tokio::select! {
         biased;
         _ = close.ended() => false,
@@ -603,8 +499,10 @@ where
 mod guarded_tests {
     use super::*;
     use crate::rpc::drpc::{
-        messages_handlers::StreamsHandler, rpc_protocol::StreamMessage, stream_protocol::Generator,
-        transport::DeliveryGuard,
+        messages_handlers::StreamsHandler,
+        rpc_protocol::StreamMessage,
+        stream_protocol::Generator,
+        transport::{DeliveryGuard, MAX_GUARDED_MESSAGE_BYTES},
     };
     use futures::task::AtomicWaker;
     use prost::Message as ProstMessage;
@@ -760,18 +658,14 @@ mod guarded_tests {
     }
     #[tokio::test(start_paused = true)]
     async fn guarded_social_metrics_count_actual_acceptance_before_a_later_flush_timeout() {
-        for (social_metrics, reject, flush, expected_sent) in [
-            (true, false, false, 1),
-            (false, false, true, 0),
-            (true, true, true, 0),
-        ] {
+        for (reject, flush, expected_sent) in [(false, false, 1), (false, true, 1), (true, true, 0)]
+        {
             let state = SinkState::new(flush);
             state.reject.store(reject, Ordering::SeqCst);
             let recorder = AcceptedRecorder(Arc::new(AcceptedMetrics::default()));
             let _recording = dcl_metrics::set_default_local_recorder(&recorder);
             let (completion, receiver) = tokio::sync::oneshot::channel();
             let envelope = GuardedOutbound {
-                social_metrics,
                 _permit: None,
                 bytes: vec![1; 257],
                 completion,
@@ -810,7 +704,6 @@ mod guarded_tests {
             bytes: vec![1],
             completion,
             _permit: None,
-            social_metrics: false,
             delivery: GuardedDelivery {
                 max_frame_bytes: 256,
                 guard: Arc::new(move || {
@@ -852,19 +745,12 @@ mod guarded_tests {
             0,
             "admission is not physical acceptance"
         );
-        let OrdinaryOutbound {
-            bytes,
-            social_metrics,
-            _permit,
-        } = frames.recv().await.unwrap();
+        let OrdinaryOutbound { bytes, _permit } = frames.recv().await.unwrap();
         let mut sink = TestSink(SinkState::new(false));
         assert!(
-            tokio::time::timeout(
-                Duration::from_secs(1),
-                write_binary(&mut sink, bytes, social_metrics)
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(Duration::from_secs(1), write_binary(&mut sink, bytes))
+                .await
+                .is_err()
         );
         assert_eq!(recorder.0.sent.load(Ordering::Relaxed), 1);
         assert_eq!(recorder.0.bytes.load(Ordering::Relaxed), 257);
@@ -872,21 +758,39 @@ mod guarded_tests {
         assert_eq!(recorder.0.sent.load(Ordering::Relaxed), 1);
     }
 
+    /// The lanes and the writer `spawn_with_ordinary_queue` builds, over a sink the test
+    /// holds back. `split` is left out: its half is ready before the socket is.
     fn transport(state: Arc<SinkState>) -> Arc<AxumWsTransport> {
         let (_, inbound_rx) = channel(1);
-        let (outbound_tx, ordinary) = unbounded_channel();
+        let (outbound_tx, outbound_rx) = unbounded_channel();
         let (guarded_tx, guarded) = channel(GUARDED_CAPACITY);
         let close = Arc::new(SocketClose::default());
+        let limit = GUARDED_CAPACITY * MAX_GUARDED_MESSAGE_BYTES;
+        let budget = ByteBudget::new(limit);
+        let ordinary = ordinary::OrdinaryLane::new(
+            OrdinaryQueueConfig::default(),
+            outbound_tx,
+            budget.clone(),
+            close.clone(),
+            limit.approx_f64(),
+        );
         let writer_close = close.clone();
         tokio::spawn(async move {
-            run_writer(&mut TestSink(state), ordinary, guarded, &writer_close).await;
+            let idle = IdleTimer::new(0);
+            run_writer(
+                &mut TestSink(state),
+                outbound_rx,
+                guarded,
+                &writer_close,
+                idle,
+            )
+            .await;
         });
         Arc::new(AxumWsTransport {
             inbound_rx: Mutex::new(inbound_rx),
-            outbound_tx,
-            ordinary: None,
+            ordinary,
             guarded_tx,
-            guarded_budget: ByteBudget::new(GUARDED_CAPACITY * MAX_GUARDED_MESSAGE_BYTES),
+            guarded_budget: budget,
             closed: AtomicBool::new(false),
             close,
             address: String::new(),
@@ -1068,6 +972,7 @@ mod guarded_tests {
             let output = transport(sink.clone());
             prepare(&output);
             output.close().await;
+            assert!(output.close.is_ended(), "without waiting for the lane");
             settle().await;
             assert!(sink.retired.load(Ordering::Acquire));
             sink.closes.lock().unwrap().clone()
@@ -1213,7 +1118,11 @@ mod guarded_tests {
             assert!(!task.is_finished(), "ordinary stream ended during {stall}");
             assert_eq!(handler.pending_ack_count(), 0, "expired item needs no ACK");
             drop(reserved);
-            assert_eq!(output.guarded_budget.used(), 0);
+            assert_eq!(
+                output.guarded_budget.used(),
+                usize::from(stall == "queue"),
+                "only the unflushed ordinary frame is still charged"
+            );
             sink.ready.store(true, Ordering::SeqCst);
             sink.release();
             yielder.r#yield(value(2)).await.unwrap();
@@ -1245,7 +1154,6 @@ mod guarded_tests {
             let mut sink = TestSink(state.clone());
             let (completion, receiver) = tokio::sync::oneshot::channel();
             let envelope = GuardedOutbound {
-                social_metrics: false,
                 _permit: None,
                 bytes: vec![1],
                 delivery: GuardedDelivery {
