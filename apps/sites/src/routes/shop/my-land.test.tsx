@@ -202,6 +202,24 @@ describe("My items › LAND", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("asks for no next LAND by itself when the tab is opened again after that failed", async () => {
+    const state = { down: false };
+    const m = await bought(state);
+    state.down = true;
+    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("We couldn't load more of your LAND.");
+    state.down = false;
+    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
+    await waitFor(() => expect(screen.queryByTestId("land-card")).toBeNull());
+    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
+    await act(() => new Promise((done) => setTimeout(done, 100)));
+    expect(links()).toHaveLength(48);
+    expect(m.skips()).not.toContain("48");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("stops saying that the next LAND failed once the list is read again by itself", async () => {
     const state = { down: false };
     const m = await bought(state);
@@ -252,6 +270,28 @@ describe("My items › LAND", () => {
     await waitFor(() => expect(links().length).toBeGreaterThan(48));
     expect(m.skips()).toEqual(["0", "48"]);
     expect(screen.queryByRole("button", { name: "Loading…" })).toBeNull();
+  });
+
+  it.each([
+    ["offline", false],
+    ["while it is read again offline", true],
+  ])("keeps the next LAND asked for %s on its way when the other tab is opened meanwhile, and asks for it once", async (_, reread) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const m = await bought({ down: false });
+    onlineManager.setOnline(false);
+    if (reread) act(() => void m.client.invalidateQueries({ predicate: isMyLand }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("button", { name: "Loading…" });
+    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
+    await waitFor(() => expect(screen.queryByTestId("land-card")).toBeNull());
+    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(links().length).toBeGreaterThan(48));
+    expect(m.skips().filter((skip) => skip === "48")).toEqual(["48"]);
+    // Read again first, the one it bought is there.
+    if (reread) expect([links().length, links()[0]]).toEqual([61, BOUGHT]);
   });
 
   it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {

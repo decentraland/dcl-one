@@ -33,16 +33,18 @@ function useLandLink(search: string) {
 
 function OwnedLand({ address }: { address: string }) {
   const browse = useLandLink("");
+  const queryKey = myLandKey(address, "owned");
   const query = useInfiniteQuery({
-    queryKey: myLandKey(address, "owned"),
+    queryKey,
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => fetchOwnedLandPage(address, { first: PAGE_SIZE, skip: pageParam }, { client: shopClient(), signal }),
+    // It takes no `signal`: a query that does drops the next page asked for offline when another tab is opened.
+    queryFn: ({ pageParam }) => fetchOwnedLandPage(address, { first: PAGE_SIZE, skip: pageParam }, { client: shopClient() }),
     getNextPageParam: (last, pages) => {
       const loaded = pages.reduce((n, page) => n + page.results.length, 0);
       return loaded < last.total && last.results.length > 0 ? loaded : undefined;
     },
   });
-  const next = useNextPage(address, query);
+  const next = useNextPage(queryKey, query);
   if (query.isPending) return <ShopInventorySkeleton label="Loading your LAND…" />;
   if (!query.data) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
   const land = query.data.pages.flatMap((page) => page.results);
