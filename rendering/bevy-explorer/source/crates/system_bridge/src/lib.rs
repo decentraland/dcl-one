@@ -283,7 +283,7 @@ pub enum SystemApi {
     // Social / Blocking
     BlockUser(String, RpcResultSender<Result<(), String>>),
     UnblockUser(String, RpcResultSender<Result<(), String>>),
-    GetBlockedUsers(RpcResultSender<Vec<BlockedUserData>>),
+    GetBlockedUsers(RpcResultSender<Result<Vec<BlockedUserData>, String>>),
     GetBlockingStatus(RpcResultSender<Result<BlockingStatusData, String>>),
     GetBlockUpdateStream(RpcStreamSender<BlockUpdateData>),
     // Social / DMs

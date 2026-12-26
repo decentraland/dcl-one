@@ -463,7 +463,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     left (or moved to another stream) is ended with `EndCommunityVoiceChat`.
   - Don't hold a hung-up private call in an ending state. One whose id is known ends at once,
     and `EndPrivateVoiceChat` is sent behind it. With the social link down the request waits for
-    the reconnect (up to 30 s of backoff), and an ending state would keep the nearby mic off and
+    the reconnect (up to 36 s of backoff), and an ending state would keep the nearby mic off and
     refuse new calls all that time. That request is not retried if it fails. A call whose start
     is still in flight at sign-out is not ended by the client either: its reply comes back after
     the account's link is gone, so the end goes out on the next account's link, where the server
@@ -789,7 +789,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `IUserBlockingCache`, `ApplicationBlocklistGuard` and `RoomMetadataCurrentScene` apart. A
   blocked pair is blocked in either direction, as there. The last block sets stand across a
   social reconnect until the next snapshot (unity-explorer also resets only on the next
-  `GetBlockingStatus`). The platform ban is read from the gatekeeper's public, unsigned
+  `GetBlockingStatus`). A connection that cannot read the sets ends and is tried again.
+  The platform ban is read from the gatekeeper's public, unsigned
   `GET /users/{address}/bans` (unity-explorer signs the same request, which the endpoint does
   not need), on sign-in, on a realm change, on `/ban_block_refresh`, when the HUD asks
   (`SystemApi::CheckPlatformBan`, answered with the status once a check started after the

@@ -1,3 +1,5 @@
+use common::jitter::JITTER;
+
 use super::*;
 
 /// A refusal and the wait it gets as the first failure of a fresh policy.
@@ -402,22 +404,6 @@ fn every_wait_strays_by_up_to_a_fifth() {
             );
         }
     }
-}
-
-/// The random factor stays within a fifth either way, and differs from one draw to the next.
-#[test]
-fn the_random_jitter_stays_within_a_fifth_and_varies() {
-    let draws: Vec<f64> = (0..1000).map(|_| random_jitter()).collect();
-
-    assert!(
-        draws
-            .iter()
-            .all(|factor| (1.0 - JITTER..=1.0 + JITTER).contains(factor)),
-        "{draws:?}"
-    );
-    let low = draws.iter().copied().fold(f64::MAX, f64::min);
-    let high = draws.iter().copied().fold(f64::MIN, f64::max);
-    assert!(low < 0.9 && high > 1.1, "{low}..{high}");
 }
 
 /// A restart forgets the failures, not how the waits are scaled.

@@ -1136,7 +1136,7 @@ fn handle_social_requests(mut events: EventReader<SystemApi>, mut social: ResMut
                         IoTaskPool::get()
                             .spawn(async move {
                                 let result = match rx.await {
-                                    Ok(Ok(profiles)) => profiles
+                                    Ok(Ok(profiles)) => Ok(profiles
                                         .iter()
                                         .map(|profile| BlockedUserData {
                                             address: profile.address.clone(),
@@ -1147,21 +1147,22 @@ fn handle_social_requests(mut events: EventReader<SystemApi>, mut social: ResMut
                                                 .clone(),
                                             name_color: convert_name_color(&profile.name_color),
                                         })
-                                        .collect(),
-                                    _ => Vec::new(),
+                                        .collect()),
+                                    Ok(Err(e)) => Err(e),
+                                    Err(_) => Err("channel closed".to_string()),
                                 };
                                 sx.send(result);
                             })
                             .detach();
                     }
                     None => {
-                        sx.send(Vec::new());
+                        sx.send(Err("social not initialized".to_string()));
                     }
                 }
             }
             #[cfg(not(feature = "social"))]
             SystemApi::GetBlockedUsers(sx) => {
-                sx.send(Vec::new());
+                sx.send(Err("social not available".to_string()));
             }
             #[cfg(feature = "social")]
             SystemApi::GetBlockingStatus(sx) => {

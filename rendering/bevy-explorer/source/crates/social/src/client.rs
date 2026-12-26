@@ -4,7 +4,7 @@ use bevy::{
     log::{debug, error, info, warn},
     platform::collections::{HashMap, HashSet},
 };
-use common::util::AsH160;
+use common::{jitter::random_jitter, util::AsH160};
 #[cfg(target_arch = "wasm32")]
 use dcl_component::proto_components::social_service::v2::GetFriendshipStatusPayload;
 use dcl_component::proto_components::social_service::v2::{
@@ -72,8 +72,9 @@ pub enum SocialQuery {
 
 enum FriendData {
     Init {
-        sent_requests: HashMap<Address, FriendshipRequestResponse>,
-        received_requests: HashMap<Address, FriendshipRequestResponse>,
+        /// Each request map is `None` when the server could not read it.
+        sent_requests: Option<HashMap<Address, FriendshipRequestResponse>>,
+        received_requests: Option<HashMap<Address, FriendshipRequestResponse>>,
         friends: HashMap<Address, FriendProfile>,
         blocked: HashSet<Address>,
         blocked_by: HashSet<Address>,
@@ -461,11 +462,24 @@ impl SocialClientHandler {
                     blocked_by,
                     dm_privacy,
                 } => {
-                    self.received_requests = received_requests;
-                    self.sent_requests = sent_requests;
+                    if let Some(received_requests) = received_requests {
+                        self.received_requests = received_requests;
+                    }
+                    if let Some(sent_requests) = sent_requests {
+                        self.sent_requests = sent_requests;
+                    }
                     self.friends = friends;
                     self.blocked = blocked;
                     self.blocked_by = blocked_by;
+                    // a kept request can be from someone who is a friend or blocked by now
+                    let settled = |address: &Address| {
+                        self.friends.contains_key(address)
+                            || self.blocked.contains(address)
+                            || self.blocked_by.contains(address)
+                    };
+                    self.received_requests
+                        .retain(|address, _| !settled(address));
+                    self.sent_requests.retain(|address, _| !settled(address));
                     self.dm_privacy = dm_privacy;
                     self.is_initialized = true;
                     self.has_snapshot = true;
@@ -624,6 +638,31 @@ fn social_url() -> String {
 
 const PAGE_SIZE: i32 = 100;
 
+/// `backoff`, spread so that clients that lost the server together do not come back together.
+fn reconnect_delay(backoff: Duration) -> Duration {
+    backoff.mul_f64(random_jitter())
+}
+
+/// The friendship requests of an answer by address, or `None` when the server could not read them.
+/// It cannot when only the profiles are out of reach, so this does not fail the connection.
+fn requests_by_address(
+    response: Option<paginated_friendship_requests_response::Response>,
+) -> Option<HashMap<Address, FriendshipRequestResponse>> {
+    let requests = match response {
+        Some(paginated_friendship_requests_response::Response::Requests(reqs)) => reqs.requests,
+        other => {
+            warn!("[social] friendship requests not read, keeping the known ones: {other:?}");
+            return None;
+        }
+    };
+    Some(
+        requests
+            .into_iter()
+            .filter_map(|req| Some((req.friend.as_ref()?.address.as_h160()?, req)))
+            .collect(),
+    )
+}
+
 async fn social_socket_handler_inner(
     wallet: wallet::Wallet,
     mut rx: UnboundedReceiver<UpsertFriendshipRequest>,
@@ -659,8 +698,9 @@ async fn social_socket_handler_inner(
             backoff = initial_backoff;
         }
 
-        info!("[social] reconnecting in {backoff:?}...");
-        async_std::task::sleep(backoff).await;
+        let delay = reconnect_delay(backoff);
+        info!("[social] reconnecting in {delay:?}...");
+        async_std::task::sleep(delay).await;
         backoff = (backoff * 2).min(max_backoff);
     }
 }
@@ -761,7 +801,6 @@ async fn run_one_connection(
 
     // Gather initial data: received (pending) requests
     debug!("[social] Fetching pending friendship requests...");
-    let mut received_requests = HashMap::new();
     let pending_resp = service_module
         .get_pending_friendship_requests(GetFriendshipRequestsPayload {
             pagination: Some(Pagination {
@@ -776,25 +815,14 @@ async fn run_one_connection(
         pending_resp.response
     );
 
-    if let Some(paginated_friendship_requests_response::Response::Requests(reqs)) =
-        pending_resp.response
-    {
-        for req in reqs.requests {
-            if let Some(friend) = &req.friend {
-                if let Some(address) = friend.address.as_h160() {
-                    received_requests.insert(address, req);
-                }
-            }
-        }
-    }
+    let received_requests = requests_by_address(pending_resp.response);
     debug!(
-        "[social] Pending requests loaded: {}",
-        received_requests.len()
+        "[social] Pending requests loaded: {:?}",
+        received_requests.as_ref().map(HashMap::len)
     );
 
     // Gather initial data: sent requests
     debug!("[social] Fetching sent friendship requests...");
-    let mut sent_requests = HashMap::new();
     let sent_resp = service_module
         .get_sent_friendship_requests(GetFriendshipRequestsPayload {
             pagination: Some(Pagination {
@@ -809,38 +837,27 @@ async fn run_one_connection(
         sent_resp.response
     );
 
-    if let Some(paginated_friendship_requests_response::Response::Requests(reqs)) =
-        sent_resp.response
-    {
-        for req in reqs.requests {
-            if let Some(friend) = &req.friend {
-                if let Some(address) = friend.address.as_h160() {
-                    sent_requests.insert(address, req);
-                }
-            }
-        }
-    }
-    debug!("[social] Sent requests loaded: {}", sent_requests.len());
+    let sent_requests = requests_by_address(sent_resp.response);
+    debug!(
+        "[social] Sent requests loaded: {:?}",
+        sent_requests.as_ref().map(HashMap::len)
+    );
 
-    // Gather initial data: blocking status and own DM privacy. Both are tolerated failing: the
-    // DM gate then treats nobody as blocked and the local user as accepting DMs from everyone.
-    let (blocked, blocked_by): (HashSet<Address>, HashSet<Address>) =
-        match service_module.get_blocking_status().await {
-            Ok(resp) => (
-                resp.blocked_users
-                    .iter()
-                    .filter_map(|a| a.as_h160())
-                    .collect(),
-                resp.blocked_by_users
-                    .iter()
-                    .filter_map(|a| a.as_h160())
-                    .collect(),
-            ),
-            Err(e) => {
-                warn!("[social] get_blocking_status error: {e:?}");
-                Default::default()
-            }
-        };
+    // Gather initial data: blocking status. Without it the connection fails and is tried again:
+    // until one can read it, the handler keeps the blocks it knows.
+    let blocking = service_module.get_blocking_status().await.map_err(dbgerr)?;
+    let blocked: HashSet<Address> = blocking
+        .blocked_users
+        .iter()
+        .filter_map(|a| a.as_h160())
+        .collect();
+    let blocked_by: HashSet<Address> = blocking
+        .blocked_by_users
+        .iter()
+        .filter_map(|a| a.as_h160())
+        .collect();
+    // Own DM privacy is tolerated failing: the DM gate then treats the local user as accepting
+    // DMs from everyone.
     let dm_privacy = match service_module.get_social_settings().await {
         Ok(resp) => match resp.response {
             Some(get_social_settings_response::Response::Ok(ok)) => ok
@@ -860,10 +877,10 @@ async fn run_one_connection(
     };
 
     debug!(
-        "[social] Init complete — friends: {}, received_requests: {}, sent_requests: {}, blocked: {}, blocked by: {}, dm privacy: {dm_privacy:?}",
+        "[social] Init complete — friends: {}, received_requests: {:?}, sent_requests: {:?}, blocked: {}, blocked by: {}, dm privacy: {dm_privacy:?}",
         friends.len(),
-        received_requests.len(),
-        sent_requests.len(),
+        received_requests.as_ref().map(HashMap::len),
+        sent_requests.as_ref().map(HashMap::len),
         blocked.len(),
         blocked_by.len(),
     );
@@ -1524,6 +1541,9 @@ async fn run_one_connection(
 }
 
 pub type FriendshipEventBody = friendship_update::Update;
+
+#[cfg(test)]
+mod failed_read_tests;
 
 #[cfg(test)]
 mod auth_tests {
