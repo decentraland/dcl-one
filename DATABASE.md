@@ -2174,6 +2174,14 @@ finish before the response. Cleanup retains its independent store lock and
 expiry rules. See the
 [session ownership decision](docs/adr/2026-11-16-worlds-partial-upload-session.md).
 
+A content partial batch holds its entity's session advisory lock on a pool
+connection of its own from its accounting through its publication, and its
+statements take further connections. So a process gives these sessions at most
+`max(1, PG_POOL_SIZE / 4)` connections (`WriteDeployer::partial_sessions`), and
+other batches wait their turn, bounded by the request's processing timeout. That
+wait does not count towards the 30 s a batch waits for its entity's lock, and a
+batch that waits for the lock gives its place back meanwhile.
+
 Partial (multi-request) world publishes stage in `worlds.pending_scenes` and
 `worlds.pending_scene_files`, with no world row until the completing batch's
 publish transaction consumes the upload and writes its

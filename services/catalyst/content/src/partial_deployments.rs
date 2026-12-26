@@ -41,8 +41,11 @@
 //! The entity's lock is PostgreSQL's, so it holds across replicas: a
 //! session advisory lock on a connection of its own, held from a batch's
 //! accounting through its publication (or its release of an overtaken
-//! upload). Cleanup takes it without waiting and skips an upload whose lock
-//! is held, so it never drops an upload a batch is committing.
+//! upload). The batches of a process hold at most a quarter of its pool
+//! this way ([`WriteDeployer::partial_sessions`]), since each needs further
+//! connections for its statements; the others wait their turn. Cleanup takes
+//! the lock without waiting and skips an upload whose lock is held, so it
+//! never drops an upload a batch is committing.
 //!
 //! The quota 429s' Retry-After counts from the last cleanup run, which
 //! every replica reads from `content.system_properties`
@@ -82,6 +85,7 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::pool::PoolConnection;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use super::entity::{Entity, EntityType, is_ipfs_v2};
@@ -579,6 +583,8 @@ async fn pending(
 struct EntityLock {
     conn: Option<PoolConnection<sqlx::Postgres>>,
     entity_ids: Vec<String>,
+    /// A batch's place among the process's sessions; after `conn`, so it is given up last.
+    session: Option<OwnedSemaphorePermit>,
 }
 
 impl EntityLock {
@@ -595,6 +601,7 @@ impl EntityLock {
         let mut lock = Self {
             conn: Some(pool.acquire().await?),
             entity_ids: Vec::new(),
+            session: None,
         };
         let conn = lock.conn.as_mut().expect("set above");
         lock.entity_ids = sqlx::query_scalar(
@@ -611,15 +618,30 @@ impl EntityLock {
         Ok(lock)
     }
 
-    /// Waits up to [`ENTITY_LOCK_WAIT`], polling without holding a
-    /// connection meanwhile, so waiting batches never drain the pool.
-    async fn acquire(pool: &PgPool, entity_id: &str) -> sqlx::Result<Option<Self>> {
-        let deadline = tokio::time::Instant::now() + ENTITY_LOCK_WAIT;
+    /// Waits up to `wait` for the lock, polling without holding a
+    /// connection or a session meanwhile, so waiting batches never drain the
+    /// pool. The wait for one of `sessions` does not count: only the
+    /// request's processing timeout bounds it.
+    async fn acquire(
+        pool: &PgPool,
+        sessions: &Arc<Semaphore>,
+        entity_id: &str,
+        wait: Duration,
+    ) -> sqlx::Result<Option<Self>> {
+        let mut deadline = tokio::time::Instant::now() + wait;
         let mut pause = Duration::from_millis(20);
         loop {
-            if let Some(lock) = Self::try_acquire(pool, entity_id).await? {
+            let queued = tokio::time::Instant::now();
+            let session = Arc::clone(sessions)
+                .acquire_owned()
+                .await
+                .expect("the sessions are never closed");
+            deadline += queued.elapsed();
+            if let Some(mut lock) = Self::try_acquire(pool, entity_id).await? {
+                lock.session = Some(session);
                 return Ok(Some(lock));
             }
+            drop(session);
             if tokio::time::Instant::now() + pause > deadline {
                 return Ok(None);
             }
@@ -805,7 +827,13 @@ async fn stage(
     )
     .await?;
     let lock_started = Instant::now();
-    let lock = EntityLock::acquire(pool, entity_id).await;
+    let lock = EntityLock::acquire(
+        pool,
+        deployer.partial_sessions(),
+        entity_id,
+        ENTITY_LOCK_WAIT,
+    )
+    .await;
     crate::series::partial_stage("lock_wait", lock_started);
     let Some(mut lock) = lock? else {
         // A concurrent batch may have held it while publishing the entity.
