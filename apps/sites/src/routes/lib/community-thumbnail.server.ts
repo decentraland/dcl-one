@@ -1,4 +1,4 @@
-import { communitiesUrl } from "@/data/lib/catalyst/bases";
+import { catalystUrl, SOCIAL_PREFIX } from "@/data/lib/catalyst/bases";
 
 /** How long the card waits for the node's image before it shows the shared one. */
 export const THUMBNAIL_PROBE_MS = 1500;
@@ -44,18 +44,19 @@ async function firstBytes(body: ReadableStream<Uint8Array>, count: number): Prom
  * calls, so an answer never outlives the request that read the community's privacy.
  */
 export async function communityHasThumbnail(id: string, signal: AbortSignal): Promise<boolean> {
-  const url = `${communitiesUrl()}/social/communities/${encodeURIComponent(id)}/raw-thumbnail.png`;
+  // The node the community record was read from, whatever COMMUNITIES_URL says.
+  const url = `${catalystUrl()}${SOCIAL_PREFIX}/social/communities/${encodeURIComponent(id)}/raw-thumbnail.png`;
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), THUMBNAIL_PROBE_MS);
   try {
     const response = await fetch(url, {
       cache: "no-store",
-      // A redirect is not `ok`, so it counts as no image. Cloudflare Workers, which run the previews, reject "error".
+      // A redirect is not a 200, so it counts as no image. Cloudflare Workers, which run the previews, reject "error".
       redirect: "manual",
       headers: { accept: "image/*" },
       signal: AbortSignal.any([signal, deadline.signal]),
     });
-    if (!response.ok || !response.body || !/^image\//i.test(response.headers.get("content-type") ?? "")) {
+    if (response.status !== 200 || !response.body || !/^image\//i.test(response.headers.get("content-type") ?? "")) {
       await response.body?.cancel().catch(() => undefined);
       return false;
     }
