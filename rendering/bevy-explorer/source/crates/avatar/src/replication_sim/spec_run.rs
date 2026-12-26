@@ -920,10 +920,15 @@ mod tests {
     /// at the median before each hole (153 ms on these seeds, the live client's 154 ms; it falls
     /// below 140 ms with its receipts on its playback's clock or stamped at their arrival). A few
     /// holes outlast the stall, live as in the rig; the rig has as large a share of them as the
-    /// live observers, neither none nor clearly more ([`Holes::as_live`]).
+    /// live observers, neither none nor clearly more ([`Holes::as_live`]), over 300 holes or more.
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
         let found = wifi_spike_holes(100, None);
+        assert!(
+            found.len() >= 300,
+            "{} holes (ms, margin ms): {found:.0?}",
+            found.len()
+        );
         let long = Holes::of(&found);
         assert!(
             long.as_live(),

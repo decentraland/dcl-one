@@ -281,7 +281,7 @@ the rig connects before the uplink narrows, as the live runner does, and sends t
 client does: its profile's version every 5 s, and the copy Chrome's QUIC makes of a registration that
 the queue holds longer than its probe timer waits. The copy fills the queue, which then drops inputs.
 The rig's `rate-up` start is still milder than a live one: 4 corrections of 25 cm and more a minute
-against 12.
+against 9.
 A jump, an air jump and a glide each go by one file, and their sounds are not played, so a script that
 jumps registers fewer files than a live client.
 A case with a hold is played twice over on one connection, its hold in each play, and the second play
