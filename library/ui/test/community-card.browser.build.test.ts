@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { productionBrowser } from './production-browser.helpers'
 
 const browser = productionBrowser('test/consumer/community-card-browser.tsx')
@@ -14,15 +14,33 @@ const dimensions = () =>
     }
   })()`)
 
-async function loadCard(query = '') {
+afterEach(async () => {
+  await browser.session.send('Emulation.clearDeviceMetricsOverride')
+  await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  expect(browser.session.runtimeErrors).toEqual([])
+})
+
+async function loadCard(query = '', width = 1440) {
+  const mobile = width === 390
+  await browser.session.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile
+  })
+  await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: mobile })
   await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
   await browser.session.navigate(new URL(query || '/', browser.origin).href, 10_000)
   await browser.evaluate(`(async () => {
-    for (let i = 0; i < 120 && !document.querySelector('article'); i++)
+    for (let i = 0; i < 120 && !document.querySelector('article, [role="progressbar"]'); i++)
       await new Promise(resolve => requestAnimationFrame(resolve))
-    if (!document.querySelector('article')) throw new Error('CommunityCard fixture did not render')
+    if (!document.querySelector('article, [role="progressbar"]')) throw new Error('CommunityCard fixture did not render')
     await document.fonts.ready
   })()`)
+  expect(await browser.evaluate('[innerWidth, navigator.maxTouchPoints > 0]')).toEqual([
+    width,
+    mobile
+  ])
 }
 
 describe('when a 280px community card opens its description', () => {
@@ -74,19 +92,12 @@ describe('when a 280px community card opens its description', () => {
 
 describe('when Sites shows a community on a profile', () => {
   it.each([
-    { width: 1440, mobile: false, joined: false, label: 'View' },
-    { width: 390, mobile: true, joined: true, label: 'Joined' }
+    { width: 1440, joined: false, label: 'View' },
+    { width: 390, joined: true, label: 'Joined' }
   ])(
     'should give $label the whole row below a wide cover at $width px',
-    async ({ width, mobile, joined, label }) => {
-      await browser.session.send('Emulation.setDeviceMetricsOverride', {
-        width,
-        height: 900,
-        deviceScaleFactor: 1,
-        mobile
-      })
-      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: mobile })
-      await loadCard(joined ? '?sites&joined' : '?sites')
+    async ({ width, joined, label }) => {
+      await loadCard(joined ? '?sites&joined' : '?sites', width)
       const card = await browser.evaluate<{
         height: number
         label: string
@@ -107,6 +118,25 @@ describe('when Sites shows a community on a profile', () => {
       })()`)
       expect(card).toMatchObject({ height: 40, label, fullWidth: true, buttons: 0 })
       expect(card.ratio).toBeCloseTo(16 / 9, 2)
+    },
+    TEST_TIMEOUT
+  )
+})
+
+describe('when profile communities load', () => {
+  it.each([1440, 390])(
+    'reserves six cards at the loaded height at %i px',
+    async (width) => {
+      const query = width === 390 ? '?sites&phone' : '?sites'
+      await loadCard(query + '&loading', width)
+      const heights = await browser.evaluate<number[]>(
+        `Array.from(document.querySelectorAll('[role="progressbar"]'), node => node.getBoundingClientRect().height)`
+      )
+      await loadCard(query, width)
+      const height = await browser.evaluate<number>(
+        "document.querySelector('article').getBoundingClientRect().height"
+      )
+      expect(heights).toEqual(Array(6).fill(height))
     },
     TEST_TIMEOUT
   )
