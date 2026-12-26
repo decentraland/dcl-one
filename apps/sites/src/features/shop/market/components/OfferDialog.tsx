@@ -11,7 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
 
-import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
+import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type ShopSendOfferApproval, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { EvmAddress } from "@shop/model/address";
@@ -221,6 +221,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const beyond = total !== null && balance.isSuccess && total > balance.data ? total : null;
   const ready = needed !== null && allowed !== null && estate.ready;
   const [sendingNow, setSendingNow] = useState<Sending>({ phase: null, approves: null });
+  // The approval as it was when it was asked for: the reads behind the one on screen may move while it confirms.
+  const [asked, setAsked] = useState<ShopSendOfferApproval | undefined>();
   const contract = { name: marketplaceName({ contract: marketplace, chainId }), href: explorerAddressUrl(chainId, offers?.spender ?? marketplace) ?? undefined };
   const asks = session.kind === "web3";
   const busy = write.busy || permit.busy;
@@ -239,7 +241,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const send = (part: "authorize" | "sign" | "all") => {
     const authorized = part === "sign" ? (completing?.authorized ?? null) : null;
     // What was authorized is known, whatever a read since then says.
-    if (!amount || !(authorized ? estate.ready : ready) || invalidDate || busy || sending.current || !provider) return;
+    if (!amount || !(authorized ? estate.ready : ready) || busy || sending.current || !provider) return;
+    // The day passed while a step was open: only the form can take another date.
+    if (invalidDate) return setCompleting(null);
     const target = subject.target;
     // The offers, the allowance and the total on screen as the buyer sends it: the approval is for these or nothing.
     const shown = authorized ? authorized.terms : offers;
@@ -255,7 +259,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     };
     sending.current = true;
     setSendingNow({ phase: null, approves: part === "sign" ? null : mana });
-    if (part !== "authorize") permit.reset();
+    if (part === "authorize") setAsked(approval);
+    else permit.reset();
     const run = part === "authorize" ? permit.run : write.run;
     const sent = run("Sending your offer…", "Offer sent.", async (_progress, review) => {
       // The balance on screen may be half a minute old, and the dialog may have been open past the expiry.
@@ -333,6 +338,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       });
   };
 
+  /** A change in the form is another offer: its steps start with Send offer, never by themselves once a read recovers. */
+  const editing = () => setCompleting(null);
+
   const submit = () => {
     if (!ready || invalidDate || busy) return;
     if (!asks || approves === null) return send("all");
@@ -343,7 +351,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   };
 
   // What sending it also approves, as the form or its own step says it.
-  const approval =
+  const approval: ShopSendOfferApproval | undefined =
     approves !== null && amount !== null
       ? {
           total: formatMana(approves, { group: true }),
@@ -353,7 +361,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         }
       : undefined;
 
-  const failure = permit.state.kind === "failed" ? permit.state : write.state.kind === "failed" ? write.state : null;
+  // An authorization's failure ends with its step: Sign offer comes once the MANA is authorized, whatever its wait said.
+  const failure = permit.state.kind === "failed" && at !== "sign" ? permit.state : write.state.kind === "failed" ? write.state : null;
   const step: ShopSendOfferStep =
     write.state.kind === "done"
       ? { kind: "sent", myOffers: { href: myOffersHref, onClick: openMyOffers }, onContinue: onClose }
@@ -389,18 +398,24 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 onNext: () => send(at),
                 ...(at === "sign"
                   ? { at, amount: formatMana(amount ?? (0n as ManaWei), { group: true }) }
-                  : { at, approval: { ...approval!, contract: { ...contract, name: "Decentraland Marketplace" } }, networkFee: !relayed }),
+                  : { at, approval: { ...(permit.busy ? asked : approval)!, contract: { ...contract, name: "Decentraland Marketplace" } }, networkFee: !relayed }),
               }
             : {
                 kind: "form",
                 network: manaNetwork(chainId),
                 price,
                 priceInUsd: manaInUsd(amount, rate),
-                onPrice: setPrice,
+                onPrice: (typed) => {
+                  editing();
+                  setPrice(typed);
+                },
                 priceError: short ? "You don't have enough MANA." : amount === null ? typedManaProblem(price) : undefined,
                 expiresAt,
                 minExpiresAt: dateInputValue(tomorrow(now())),
-                onExpiresAt: setExpiresAt,
+                onExpiresAt: (day) => {
+                  editing();
+                  setExpiresAt(day);
+                },
                 expiresAtError: expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined,
                 status: (
                   <>

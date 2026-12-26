@@ -1849,6 +1849,52 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(m.posted).toHaveLength(0);
       });
 
+      it.each(["Authorize", "Sign offer"] as const)("goes back to the form from %s when its date passed and the dialog was drawn again since", async (step) => {
+        const m = step === "Authorize" ? await start() : await authorized();
+        vi.setSystemTime(FIXTURE_NOW + 400 * 86_400_000);
+        m.setHost({});
+        press(step);
+        expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+        expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+        expect(send()).toBeDisabled();
+        expect(signedKinds(m)).toEqual(step === "Authorize" ? [] : ["MetaTransaction"]);
+        expect(m.posted).toHaveLength(0);
+      });
+
+      it("waits for Send offer again once the amount is changed, after a failed read brought the form back", async () => {
+        let down = false;
+        const m = await start({ bids: bids((url) => (down ? { status: 503, body: { ok: false } } : others(100).reply({ url, body: null, headers: {} }))) });
+        down = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await type("");
+        down = false;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await type("2");
+        await waitFor(() => expect(send()).toBeEnabled());
+        expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();
+        fireEvent.click(send());
+        expect(complete()).toHaveTextContent("Up to 102 MANA: 2 for this offer and 100 for your other open offers.");
+        m.untouched();
+      });
+
+      it("keeps saying what it authorizes while it waits, and drops a wait that ran out once the MANA is authorized", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+        let seen = 0n;
+        const m = await start({ pending: () => true, allowance: () => seen });
+        press("Authorize");
+        await waitFor(() => expect(relayed).toHaveLength(1));
+        // A read sees it confirmed before the wait does.
+        seen = 180n * WHOLE;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        expect(complete()).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA");
+        await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+        expect(await screen.findByRole("button", { name: "Sign offer" })).toBeEnabled();
+        expect(screen.queryByText(/still confirming on Polygon/)).toBeNull();
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+      });
+
       it("closes between the two, signing no offer", async () => {
         const m = await authorized();
         fireEvent.click(within(complete()).getByRole("button", { name: "Close" }));
