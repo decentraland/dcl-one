@@ -835,7 +835,7 @@ class PlayImportTests(unittest.TestCase):
     def test_movement_scene_edits_rebuild_the_artifact_but_not_the_engine(self):
         # The engine loads the scene's export (scripts/scene-export.mjs); it compiles none of it.
         engine = contract.engine_inputs(self.root)
-        for name in ('movement-scene/src/index.ts', 'scripts/scene-export.mjs'):
+        for name in ('movement-scene/src/index.ts', 'scripts/scene-export.mjs', 'scripts/lfs-pointer.mjs'):
             with self.subTest(name=name):
                 self.write(contract.SOURCE + name, 'export const step = 2;\n')
                 with self.assertRaisesRegex(ValueError, 'inputs differ'):

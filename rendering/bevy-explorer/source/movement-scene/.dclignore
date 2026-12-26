@@ -7,6 +7,7 @@ pnpm-workspace.yaml
 yarn-lock.json
 tsconfig.json
 node_modules
+scripts
 src
 test
 *.ts

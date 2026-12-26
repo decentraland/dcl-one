@@ -111,7 +111,7 @@ _bundle-native-if-stale:
        && [ -f assets/bridge-scene/BevyExplorerUI/about ] \
        && [ -f assets/movement-scene/MovementScene/about ] \
        && [ -z "$(find react-web crates/system_api_types -name node_modules -prune -o -type f -newer "$stamp" -print | head -n 1)" ] \
-       && [ -z "$(find movement-scene scripts/scene-export.mjs \( -name node_modules -o -name bin -o -name main.crdt \) -prune -o -newer "$stamp" -print | head -n 1)" ]; then
+       && [ -z "$(find movement-scene scripts/scene-export.mjs scripts/lfs-pointer.mjs \( -name node_modules -o -name bin -o -name main.crdt \) -prune -o -newer "$stamp" -print | head -n 1)" ]; then
         echo "HUD sources unchanged; skipping bundle (just bundle-native to force)"
     else
         just bundle-native

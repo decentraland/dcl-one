@@ -965,7 +965,7 @@ class SelectionTest(unittest.TestCase):
     def test_movement_scene_changes_rebuild_the_web_app_that_carries_it_not_the_engines(self):
         # The web app exports the scene beside the engine; no Rust lane compiles it.
         for name in ('movement-scene/src/index.ts', 'movement-scene/assets/clip.glb',
-                     'scripts/scene-export.mjs'):
+                     'scripts/scene-export.mjs', 'scripts/lfs-pointer.mjs'):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write('rendering/bevy-explorer/source/' + name, 'changed')

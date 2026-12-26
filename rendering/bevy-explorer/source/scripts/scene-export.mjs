@@ -19,8 +19,7 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, rmSync } from
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-
-const LFS_POINTER = 'version https://git-lfs.github.com/spec/v1'
+import { isLfsPointer, lfsPointerHeader } from './lfs-pointer.mjs'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -44,14 +43,14 @@ function lfsPointers(dir) {
       continue
     }
     if (!entry.isFile()) continue
-    const head = Buffer.alloc(LFS_POINTER.length)
+    const head = Buffer.alloc(lfsPointerHeader.length)
     const fd = openSync(file, 'r')
     try {
       readSync(fd, head, 0, head.length, 0)
     } finally {
       closeSync(fd)
     }
-    if (head.toString('latin1') === LFS_POINTER) found.push(file)
+    if (isLfsPointer(head)) found.push(file)
   }
   return found
 }

@@ -55,6 +55,24 @@ modules they import (`test/tsconfig.json`), with Node.js's types in place of the
 The tests and `test/run.mjs` are not part of the deployed scene (`.dclignore`). The Explorer CI job
 *Movement scene* runs both commands when the scene's directory or that workflow changes.
 
+## Updating the glider
+
+The seven `Gliding_*.glb` clips in `assets/animations` reference four PNGs that they share. An image
+embedded in each clip would be uploaded to the GPU once per clip.
+
+After exporting the clips again or editing one of the images, run this with the Git LFS assets
+checked out:
+
+```sh
+pnpm run share-glider-textures
+pnpm test
+```
+
+The script moves embedded images out of the clips, names each image `<CID>.png` after its bytes,
+updates the clips and deletes the images it named before that no clip uses any more. The name
+matters: a player who receives a glide loads the clip by hash, without the scene's file map, and
+the engine then reads the image's file name as its content hash.
+
 ## Ground handling
 
 The engine moves the avatar by collide-and-slide alone (step 6 of the algorithm described in
