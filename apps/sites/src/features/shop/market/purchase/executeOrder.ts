@@ -17,10 +17,14 @@ import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade } from 
 import { ensureManaAllowance } from "../lib/mana";
 import { refuseReported, ReportedTokenError } from "../lib/reported";
 import { acceptTrade, ListingMismatchError, plainListing, TRADE_ASSET, type Trade } from "../lib/trades";
-import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
+import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
+import { refuseEndedOrder, refuseEndedTrade } from "./listingEnded";
 
-/** `clearing`: an earlier MANA allowance that falls short goes to zero first, on Ethereum alone. */
-export type OrderPhase = "clearing" | "approving" | "confirming" | "pending";
+/**
+ * `checking`: whether the marketplace may already take the MANA, with nothing asked of the wallet yet. `approving` comes only
+ * when it may not. `clearing`: an earlier allowance that falls short goes to zero first, on Ethereum alone.
+ */
+export type OrderPhase = "checking" | "clearing" | "approving" | "confirming" | "pending";
 
 /** The phase of each thing an approval asks of the wallet. */
 const APPROVAL_PHASE = { clear: "clearing", approve: "approving" } as const;
@@ -51,13 +55,17 @@ async function buyerOf({ provider, account, wait }: { provider: Eip1193Provider;
 }
 
 /**
- * A sale that stopped before the wallet was asked for it, once this purchase's own approval had gone out: it says so, as that
- * approval stands. Anything else is as it was: the wallet may have had the sale.
+ * A sale that stopped before the wallet was asked for it, or that the buyer declined there, once this purchase's own approval
+ * had gone out: it says so, as that approval stands. Anything else is as it was: the wallet may have had the sale.
  */
 function stoppedAfterApproval(e: unknown, approval: string | null): unknown {
   if (approval === null) return e;
   if (e instanceof WalletAccountChangedError) return new WalletAccountChangedError({ approvalSent: true });
   if (e instanceof ReportedTokenError) return new ReportedTokenError({ approvalSent: true });
+  if (e instanceof ListingEndedError) return new ListingEndedError({ approvalSent: true });
+  if (declined(e)) {
+    return Object.assign(new Error("Your MANA approval went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that approval off in Settings.", { cause: e }), { approvalSent: true });
+  }
   if (e instanceof ReviewEndedError) {
     return Object.assign(new ReviewEndedError("Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."), { approvalSent: true });
   }
@@ -89,9 +97,10 @@ export async function buyTradeWithMana(opts: {
   if (!marketplace) throw new Error("This listing names a contract that is not a marketplace.");
   // Before the allowance: the marketplace takes every leg the trade names, and only one MANA price was shown.
   if (!plainListing(opts.trade, opts.token)) throw new ListingMismatchError();
-  const { token } = opts;
+  const { token, trade } = opts;
+  opts.onPhase?.("checking");
   const buyer = await buyerOf(opts);
-  opts.onPhase?.("approving");
+  const refuseEnded = () => refuseEndedTrade(trade, buyer, opts.wait?.readTimeoutMs);
   const approval = await ensureManaAllowance({
     provider: opts.provider,
     review: opts.review,
@@ -100,11 +109,12 @@ export async function buyTradeWithMana(opts: {
     amount: manaAllowanceFor(opts.trade, opts.manaQuote ?? null),
     wait: opts.wait,
     owner: buyer,
-    beforeAsk: token && (() => refuseReported({ ...token, chainId: opts.trade.chainId })),
+    beforeAsk: async () => void (await Promise.all([refuseEnded(), token && refuseReported({ ...token, chainId: trade.chainId })])),
     onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
   });
   opts.onPhase?.("confirming");
   try {
+    await refuseEnded();
     return await acceptTrade({
       provider: opts.provider,
       review: opts.review,
@@ -148,9 +158,20 @@ export async function executeLegacyOrder(opts: {
   const { contractAddress, tokenId } = opts.order;
   const venue = legacy.address;
   const price = BigInt(opts.order.price);
+  opts.onPhase?.("checking");
   const buyer = await buyerOf(opts);
-  opts.onPhase?.("approving");
-  const approval = await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId, spender: venue, amount: price, wait: opts.wait, owner: buyer, beforeAsk: () => refuseReported({ chainId, contractAddress, tokenId }), onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]) });
+  const refuseEnded = () => refuseEndedOrder({ chainId, marketplace: venue, contractAddress, tokenId, price }, opts.wait?.readTimeoutMs);
+  const approval = await ensureManaAllowance({
+    provider: opts.provider,
+    review: opts.review,
+    chainId,
+    spender: venue,
+    amount: price,
+    wait: opts.wait,
+    owner: buyer,
+    beforeAsk: async () => void (await Promise.all([refuseEnded(), refuseReported({ chainId, contractAddress, tokenId })])),
+    onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
+  });
   opts.onPhase?.("confirming");
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.
@@ -158,6 +179,7 @@ export async function executeLegacyOrder(opts: {
   const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null };
   let hash: string;
   try {
+    await refuseEnded();
     hash = await sendCall(
       opts.provider,
       opts.fingerprint

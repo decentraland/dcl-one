@@ -164,7 +164,7 @@ export async function ensureManaAllowance(opts: {
   onShort?: () => void;
   /** Right before each request, the clearing's and the approval's: a wait may have gone by since the last one. Throwing asks nothing more. */
   beforeAsk?: () => Promise<void>;
-  /** Only when an earlier allowance is cleared first: `clear` before the wallet is asked for that, `approve` before the new one. */
+  /** Right before each request, over `beforeAsk`: `clear` when an earlier allowance has to go to zero first, then `approve`. */
   onStep?: (step: "clear" | "approve") => void;
   /** How long to wait behind an earlier decision on the same key; tests shorten it. */
   queueTimeoutMs?: number;
@@ -221,6 +221,7 @@ async function decideApproval(
   opts.onShort?.();
   const mana = manaToken(opts.chainId);
   if (isPolygon(opts.chainId)) {
+    opts.onStep?.("approve");
     await opts.beforeAsk?.();
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
@@ -244,8 +245,8 @@ async function decideApproval(
   if (clears) {
     opts.onStep?.("clear");
     await settled(opts, key, { hash: await approve(0n), allows: 0n, clears }, release);
-    opts.onStep?.("approve");
   }
+  opts.onStep?.("approve");
   try {
     return await settled(opts, key, { hash: await approve(opts.amount), allows: opts.amount }, release);
   } catch (e) {

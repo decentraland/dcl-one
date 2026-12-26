@@ -95,6 +95,23 @@ export class WalletAccountChangedError extends RefusedBeforeWallet {
   }
 }
 
+/**
+ * The listing was sold, repriced or taken down, or it ran out: the purchase wasn't signed or sent. `approvalSent` as for
+ * another account.
+ */
+export class ListingEndedError extends RefusedBeforeWallet {
+  override name = "ListingEndedError";
+  readonly approvalSent: boolean;
+  constructor(opts: { approvalSent?: boolean } = {}) {
+    super(
+      opts.approvalSent
+        ? "Your MANA approval went out, but this listing was then sold, changed or taken down, so nothing was bought. You can turn that approval off in Settings."
+        : "This listing was sold, changed or taken down, so nothing was bought. Refresh the page to see it as it is now.",
+    );
+    this.approvalSent = !!opts.approvalSent;
+  }
+}
+
 /** The wallet didn't say which account or network it is on: it is locked, or doesn't answer. It was asked for nothing else. */
 export class WalletUnreadError extends RefusedBeforeWallet {
   override name = "WalletUnreadError";
@@ -157,7 +174,7 @@ export function walletRefused(e: unknown): boolean {
  * `onSubmitted` had it: only that says the sale went out. A wait that ran out or a revert before it was the MANA
  * approval's. An approval still confirming carries its hash, and a second Buy then would send a second approval,
  * so that answer offers none. `clears`: what is still confirming is the clearing before that approval. `allows`: what that approval would allow.
- * `final`: another Buy can't succeed, as the token is reported.
+ * `final`: another Buy can't succeed, as the token is reported or its listing is over.
  */
 export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean; allows: bigint | null } | { kind: "error"; message: string; final?: true };
 
@@ -175,7 +192,7 @@ export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailur
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };
-  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) ? { final: true } : {}) };
+  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) || e instanceof ListingEndedError ? { final: true } : {}) };
 }
 
 export async function walletAccount(provider: Eip1193Provider): Promise<string> {

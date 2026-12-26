@@ -232,7 +232,7 @@ describe("bids are MANA only", () => {
     } finally {
       setShopClient(null);
     }
-    expect(phases).toEqual(["approving", "signing", "publishing"]);
+    expect(phases).toEqual(["approving", "approving", "signing", "publishing"]);
     expect(lower(decodeFunctionData({ abi: ERC20_ABI, data: wallet.sent[0]!.data as Hex }).args)).toEqual([latestOffChainMarketplace(CHAIN.ETHEREUM).address, manaFromWhole(3)]);
     expect(shop.requests.filter((r) => !r.url.pathname.includes("/reported-tokens/")).map((r) => r.method)).toEqual(["POST"]);
   });
@@ -1199,7 +1199,7 @@ describe("buying a listed token is MANA only", () => {
     expect(manaAllowanceFor(trade, null)).toBe(manaFromWhole(1));
     const phases: string[] = [];
     await buyTradeWithMana({ review: reviewAttempt(), provider: buyer, account: buyer.address, trade, onPhase: (p) => phases.push(p), wait: noWait });
-    expect(phases).toEqual(["approving", "confirming", "pending"]);
+    expect(phases).toEqual(["checking", "confirming", "pending"]);
     expect(relayed).toHaveLength(0);
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: buyer.sent[0]!.data }).functionName).toBe("accept");
   });
@@ -1483,7 +1483,7 @@ describe("an Ethereum MANA allowance that is set but short", () => {
     await executeLegacyOrder({ review: reviewAttempt(), provider, account: wallet.address, order, wait: noWait, onPhase: (p) => phases.push(p) });
     expect(chain.approved).toEqual([0n, PRICE]);
     expect(wallet.sent.map((tx) => tx.to.toLowerCase())).toEqual([MANA_ETH, MANA_ETH, LEGACY].map((a) => a.toLowerCase()));
-    expect(phases).toEqual(["approving", "clearing", "approving", "confirming", "pending"]);
+    expect(phases).toEqual(["checking", "clearing", "approving", "confirming", "pending"]);
   });
 
   it("goes to zero before an offer's is approved, and the offer says each step", async () => {
@@ -1513,7 +1513,7 @@ describe("an Ethereum MANA allowance that is set but short", () => {
     const steps: string[] = [];
     await ask(provider, PRICE, { onStep: (s) => steps.push(s) });
     expect(chain.approved).toEqual(approved);
-    expect(steps).toEqual([]);
+    expect(steps).toEqual(approved.map(() => "approve"));
   });
 
   it("leaves it as it was when the wallet declines to clear it", async () => {

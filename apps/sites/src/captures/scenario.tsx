@@ -3,7 +3,7 @@
 // balances, offer and flags. Gates hold the wallet's prompts and the relay's answers until a step releases them, so the
 // screens between are captured; what the flow sent, signed and got back is read from the stand-ins' own records.
 import type { ReactNode } from "react";
-import { decodeFunctionData, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { setShopClient } from "@shop/api/document-client";
@@ -32,7 +32,7 @@ import type { HostShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import type { OfferFetcher } from "@shop/cart/revalidate";
 import { setRpcTransport } from "@/features/shop/market/lib/rpc";
-import { LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { ERC721_ABI as TOKEN_ABI, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { ShopProviders, ShopTopBar } from "@/routes/shop/host";
 import ShopChromeHost from "@/routes/shop/frames/ShopChrome";
 import { ItemDetailRoute } from "@/features/shop/detail/ItemDetail";
@@ -52,6 +52,8 @@ export type BuyScenario = {
   catalog?: CatalogAnswers;
   /** MANA the buyer holds, by chain. */
   mana?: Partial<Record<137 | 1, bigint>>;
+  /** The token's open order on its chain's legacy marketplace, as the chain answers it while the purchase is under way. */
+  order?: { seller: string; price: bigint };
   /** The checkout's stand-ins: Credits balance, card switch, authorization, relay, receipts, the wallet's chain. */
   checkout?: Omit<DemoScenario, "session" | "lines" | "path" | "storage">;
   /** Gates held until a step releases them: each wallet prompt (signature or transaction), each relay answer. */
@@ -230,6 +232,21 @@ function Elsewhere() {
   return <p data-capture-elsewhere>{location.pathname}</p>;
 }
 
+/** What the chain answers of a token on sale: its order, and that its seller still holds it. Null for any other read. */
+function listedAs({ seller, price }: { seller: string; price: bigint }, data: Hex): Hex | null {
+  const abi = [...TOKEN_ABI, ...LEGACY_MARKETPLACE_ABI];
+  let call: ReturnType<typeof decodeFunctionData<typeof abi>>;
+  try {
+    call = decodeFunctionData({ abi, data });
+  } catch {
+    return null;
+  }
+  if (call.functionName === "ownerOf") return encodeFunctionResult({ abi, functionName: "ownerOf", result: seller as Hex });
+  if (call.functionName !== "orderByAssetId") return null;
+  const tomorrow = BigInt(Math.floor(Date.now() / 1000) + 86_400);
+  return encodeFunctionResult({ abi, functionName: "orderByAssetId", result: [`0x${"01".repeat(32)}`, seller as Hex, call.args[0], price, tomorrow] });
+}
+
 /** Sets up `scenario` and gives the tree to mount, the gates, the host callbacks it called and what it did. */
 export function buyWorld(scenario: BuyScenario) {
   swallowing?.abort();
@@ -304,8 +321,11 @@ export function buyWorld(scenario: BuyScenario) {
   };
   // The market's own reads (an order's allowance, its receipts) go to the same chain, never a public RPC.
   setRpcTransport(async (chainId, method, params) => {
+    if (method === "eth_getBlockByNumber" && scenario.order) return { timestamp: `0x${Math.floor(Date.now() / 1000).toString(16)}` };
     if (method === "eth_call") {
       const [{ to, data }] = params as [{ to: string; data: Hex }];
+      const listed = scenario.order && listedAs(scenario.order, data);
+      if (listed) return listed;
       try {
         return await demo.chain.call(chainId, to, data);
       } catch (error) {

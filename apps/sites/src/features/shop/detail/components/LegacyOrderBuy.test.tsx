@@ -11,7 +11,7 @@ import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
-import { executeLegacyOrder } from "../../market/purchase/executeOrder";
+import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
@@ -281,7 +281,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await press(user, screen.getByTestId("order-buy"));
     // Buy and Close are gone while the wallet asks: the focus they held is the dialog's.
-    await screen.findByText("Allow the marketplace to use your MANA in your wallet…", { selector: "div" });
+    await screen.findByText("Checking your MANA authorization…", { selector: "div" });
     expect(document.activeElement).toBe(dialog);
     await tabsStayInside(user, dialog);
 
@@ -315,8 +315,8 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await tabsStayInside(user, dialog);
   });
 
-  it("each step is announced as it comes: the wallet's two asks, then the purchase done", async () => {
-    let step!: (step: "approving" | "confirming" | "pending") => void;
+  it("each step is announced as it comes when the MANA is already authorized, then the purchase done", async () => {
+    let step!: (step: OrderPhase) => void;
     const wallet = held<string>();
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
       step = opts.onPhase!;
@@ -328,13 +328,54 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(status).toHaveTextContent(/^$/);
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Allow the marketplace to use your MANA in your wallet…"));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Checking your MANA authorization…"));
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
     await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
+  });
+
+  it("shows both steps once the MANA has to be authorized, and goes from Authorize to Buy by itself", async () => {
+    let step!: (step: OrderPhase) => void;
+    const wallet = held<string>();
+    vi.mocked(executeLegacyOrder).mockClear();
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      step = opts.onPhase!;
+      return wallet.promise;
+    });
+    const dialog = open();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(screen.queryByRole("group", { name: "Authorize MANA" })).toBeNull();
+
+    act(() => step("approving"));
+    const authorize = screen.getByRole("group", { name: "Authorize MANA" });
+    // The same dialog, with the steps' own title and one button that waits: nothing in it can be pressed.
+    expect(screen.getByRole("dialog", { name: "Complete your purchase — Vintage Jacket" })).toBe(dialog);
+    expect(within(dialog).getAllByRole("button")).toEqual([within(dialog).getByRole("button", { name: /Authorize/ })]);
+    expect(within(dialog).getByRole("button", { name: /Authorize/ })).toHaveAttribute("aria-disabled", "true");
+    expect(authorize).toHaveFocus();
+    const ASKS = "Authorize 1 MANA in your wallet, then wait for Polygon to confirm it. The purchase comes next.";
+    const says = within(authorize).getByRole("status");
+    expect(says).toHaveTextContent(ASKS);
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(ASKS));
+
+    act(() => step("confirming"));
+    const buying = screen.getByRole("group", { name: "Buy Vintage Jacket" });
+    expect(buying).toHaveTextContent("MANA authorized. Confirm to buy Vintage Jacket for 1 MANA.");
+    expect(within(dialog).getByRole("button", { name: /Buy/ })).toHaveAttribute("aria-disabled", "true");
+    // The steps' own message reads out the ones after the first, so the dialog's region doesn't say them again.
+    expect(within(buying).getByRole("status")).toBe(says);
+    expect(says).toHaveTextContent("Confirm the purchase in your wallet…");
+    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(ASKS);
+
+    act(() => step("pending"));
+    expect(says).toHaveTextContent("Waiting for the transaction to confirm…");
+    await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect(executeLegacyOrder).toHaveBeenCalledOnce();
   });
 
   it("an approval still confirming and a sale still confirming are announced apart", async () => {
