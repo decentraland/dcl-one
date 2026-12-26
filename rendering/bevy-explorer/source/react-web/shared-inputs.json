@@ -22363,7 +22363,7 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "6516e5deb5f360bcc75c99f2105af1f0c63be7c1fad4e1946c803530b080dbe1"
+      "sha256": "927f2b18f971eaf401df12cc608b45193fb6b21d71356276e51dc3e34e3d6219"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -23179,7 +23179,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "46afce660dd95fafec208928e8eab6a88df8d79c1e09e2b9c147c2f500c334f7"
+      "sha256": "a9bda599cd429cdaac657959548aba3daa9edfd9c02e044ec43c34b03013b131"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
@@ -88399,6 +88399,21 @@
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/apps/sites/shared/Carousel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
       "kind": "test:runtime"
     },
     {
