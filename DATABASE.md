@@ -17409,6 +17409,11 @@ CREATE INDEX CONCURRENTLY nft_ens_label_idx
 
 Its size and the lookup time on production data are unmeasured.
 
+Each NAME read carries the nft cursor and whether the walk holds a registrar
+event past the published fold. The statement asks that once, however many NAMEs
+it returns, and reads no `shop.nft_event` row while the walk is not past the
+fold (`a_read_of_many_names_checks_the_walk_once`).
+
 The item and `ids` filters of the items and catalogue reads (`/v1/items`,
 `/v1/catalog`, `/v2/catalog`) compare `item_id` as a number and match exact
 contract and item pairs, so each is an index condition. A comparison of
