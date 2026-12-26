@@ -824,6 +824,23 @@ describe("the cart page", () => {
     });
   });
 
+  // Both lines count as payable by a wallet until the last check of their prices.
+  it.each<[string, NonNullable<DemoScenario["lines"]>[number], DemoScenario["resolvers"]]>([
+    ["an older resale, which finishes on its own page", { offer: (s) => legacyOrder(s), listing: { orderId: "order-1" }, name: "Vintage Jacket" }, undefined],
+    ["the buyer's own listing", MIXED![1]!, { trade: async () => ({ ...resaleTrade(), signer: BOOK.buyer }) }],
+  ])("a checkout resumed with a browser wallet buys nothing beside %s", async (_line, line, resolvers) => {
+    onTestFinished(marketplaceOn());
+    sessionStorage.setItem(RESUME_CART_KEY, "1");
+    onTestFinished(() => sessionStorage.clear());
+    const { demo } = renderCart({ session: "web3", lines: [MIXED![0]!, line], resolvers });
+    await waitFor(() => expect(sessionStorage.getItem(RESUME_CART_KEY)).toBeNull());
+    await waitFor(() => expect(confirmButton()).toBeEnabled());
+    await act(() => new Promise((r) => setTimeout(r, 600)));
+    expect(demo.relay.posts).toHaveLength(0);
+    expect(demo.services.cart!.getSnapshot().checkout).toBeNull();
+    expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+  });
+
   describe("a checkout resumed on the same cart buys it with no press", () => {
     const HAT: DemoScenario["lines"] = [MIXED![0]!];
     const hatInCart = () => `${createDemo({ session: "web2", lines: HAT }).lines[0]!.id}x1`;
