@@ -73,12 +73,18 @@ groups:
           unless (catalyst_index_quarantined{job="catalyst-index"} == 1)
       # Age remains meaningful even if the opening head is unavailable
       # or the cursor keeps advancing while the closing read fails.
-      - alert: CatalystIndexPublicationStale
+      # Store zero on an observed clear so a later gap cannot resurrect a
+      # warning. A missing scrape produces no row, leaving the last age in
+      # force until MetricsMissing can fire after five failed minutes.
+      - record: catalyst_index:stale_publication_age_seconds
         expr: |
           ((catalyst_index_fold_age_seconds{job="catalyst-index",source!="land_authz"} >= 1500)
            or (catalyst_index_fold_age_seconds{job="catalyst-index",source="land_authz"} > 330))
           and (catalyst_index_folded_block >= 0)
           and catalyst_index:expects_publication
+          or (0 * catalyst_index_publication_expected{job="catalyst-index"})
+      - alert: CatalystIndexPublicationStale
+        expr: last_over_time(catalyst_index:stale_publication_age_seconds[6m]) > 0
         labels: {team: operators, severity: warning}
         annotations:
           summary: '{{ $labels.source }} on {{ $labels.network }} has a publication aged {{ $value | humanizeDuration }}'
@@ -89,17 +95,35 @@ groups:
           and (catalyst_index_fold_age_seconds{job="catalyst-index"} >= 0)
       # Carry publication history over short scrape gaps. An explicit stop
       # or quarantine resets it immediately. Forget a vanished target after
-      # five minutes. Only a current observation can trigger a warning.
+      # five minutes. A successful scrape can repeat the last DB sample.
       - record: catalyst_index:publication_seen
         expr: |
           ((last_over_time(catalyst_index_publication_expected{job="catalyst-index"}[5m]) == 1)
            unless (last_over_time(catalyst_index_quarantined{job="catalyst-index"}[5m]) == 1))
           and (catalyst_index:published_block or catalyst_index:publication_seen offset 1m)
+      # The sampler advances this clock only after reading the cursors.
+      # A frozen exporter cannot confirm two minutes of withdrawal.
+      - record: catalyst_index:withdrawn_sample_seconds
+        expr: |
+          ((catalyst_index:expects_publication and catalyst_index:publication_seen)
+           unless catalyst_index:published_block)
+          * ignoring(source,network) group_left()
+            (catalyst_index_sample_timestamp_seconds{job="catalyst-index"} >= 0)
+      # Carry the start through a scrape gap only while publication history
+      # survives. A present cursor with no valid sample clock clears it.
+      - record: catalyst_index:withdrawn_since_seconds
+        expr: |
+          (catalyst_index:withdrawn_since_seconds offset 1m <= catalyst_index:withdrawn_sample_seconds)
+          or catalyst_index:withdrawn_sample_seconds
+          or ((catalyst_index:withdrawn_since_seconds offset 1m and catalyst_index:publication_seen)
+              unless catalyst_index_publication_expected{job="catalyst-index"})
+      # Require three consecutive evaluations of this withdrawal, including
+      # the current one. A missed scrape restarts only the evaluation wait.
       - alert: CatalystIndexPublicationLost
         expr: |
-          (catalyst_index:expects_publication and catalyst_index:publication_seen)
-          unless catalyst_index:published_block
-        for: 2m
+          (catalyst_index:withdrawn_sample_seconds - catalyst_index:withdrawn_since_seconds >= 120)
+          and (catalyst_index:withdrawn_since_seconds == catalyst_index:withdrawn_since_seconds offset 2m)
+          and (count_over_time(catalyst_index:withdrawn_sample_seconds[3m]) == 3)
         labels: {team: operators, severity: warning}
         annotations:
           summary: '{{ $labels.source }} on {{ $labels.network }} lost its publication for at least two minutes'
