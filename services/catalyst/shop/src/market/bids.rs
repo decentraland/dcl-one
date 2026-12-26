@@ -206,7 +206,8 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<BidFilters, InvalidPa
     })
 }
 
-/// Mirror bids with their status at `$1` (now); the received asset is the
+/// Mirror bids with their status at `$1` (now): the chain's, before a
+/// cancellation this node holds or an expiry; the received asset is the
 /// nft or item bid on, the sent erc20 the price. A bid is read only as the
 /// shape its creation requires (`listings::validate_structure`): those two
 /// assets and no other, priced in MANA (`MANA_PRICE`, which also reads a
@@ -221,9 +222,10 @@ const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_cont
         (recv_erc721.token_id IS NOT NULL AND LAND_CONTRACT) AS uses_land_owner, \
         CASE WHEN recv_erc721.token_id IS NULL THEN COALESCE(i.creator, '') \
              WHEN LAND_CONTRACT THEN COALESCE(tr.owner, '') ELSE COALESCE(n.owner, '') END AS seller, \
-        CASE WHEN EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) THEN 'cancelled' \
-             WHEN CHAIN_STATUS IS NOT NULL THEN CHAIN_STATUS \
-             WHEN t.expires_at < $1 THEN 'cancelled' ELSE 'open' END AS status \
+        COALESCE(CHAIN_STATUS, \
+             CASE WHEN t.expires_at < $1 \
+                    OR EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
+                  THEN 'cancelled' ELSE 'open' END) AS status \
  FROM shop.trades t \
  JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent' AND sent.asset_type IN (1, 2) \
  JOIN shop.trade_assets_erc20 sent_erc20 ON sent_erc20.asset_id = sent.id \
