@@ -11657,25 +11657,32 @@ async fn expiring_publication_and_lock(
     (lock, pid)
 }
 
-/// The query a request blocked on `holder`'s lock is running.
+/// The query a request blocked on `holder`'s lock is running. Its text is read
+/// once the request waits: one statement can see the wait and the text of the
+/// query before.
 async fn blocked_query(pool: &PgPool, holder: i32) -> String {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let blocked: i32 = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let query: Option<String> = sqlx::query_scalar(
-                "SELECT query FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
+            let pid = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
             )
             .bind(holder)
             .fetch_optional(pool)
             .await
             .unwrap();
-            if let Some(query) = query {
-                break query;
+            if let Some(pid) = pid {
+                break pid;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("a request waits on the lock")
+    .expect("a request waits on the lock");
+    sqlx::query_scalar("SELECT query FROM pg_stat_activity WHERE pid = $1")
+        .bind(blocked)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 /// A ranking answers only while the sales history its snapshot took is
