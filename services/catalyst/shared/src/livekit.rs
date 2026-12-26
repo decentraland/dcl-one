@@ -244,9 +244,6 @@ pub fn verify_webhook_token(
 /// How many rooms a ban kick or a teardown touches at once.
 pub const KICK_CONCURRENCY: usize = 8;
 
-pub const BANNED_ADDRESSES_FIELD: &str = "bannedAddresses";
-pub const SCENE_ADMINS_FIELD: &str = "sceneAdmins";
-
 #[derive(Debug, Clone)]
 pub struct ParticipantInfo {
     pub sid: String,
@@ -446,44 +443,6 @@ pub fn parse_room_metadata(
         Some(serde_json::Value::Object(m)) => m,
         _ => serde_json::Map::new(),
     }
-}
-
-pub fn metadata_with_appended(
-    mut metadata: serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    value: &str,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let mut arr: Vec<serde_json::Value> = match metadata.get(field) {
-        Some(serde_json::Value::Array(a)) => a.clone(),
-        _ => Vec::new(),
-    };
-    if arr.iter().any(|v| v.as_str() == Some(value)) {
-        return None;
-    }
-    arr.push(serde_json::Value::String(value.to_string()));
-    metadata.insert(field.to_string(), serde_json::Value::Array(arr));
-    Some(metadata)
-}
-
-pub fn metadata_with_removed(
-    mut metadata: serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    value: &str,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let arr: Vec<serde_json::Value> = match metadata.get(field) {
-        Some(serde_json::Value::Array(a)) => a.clone(),
-        _ => return None,
-    };
-    let filtered: Vec<serde_json::Value> = arr
-        .iter()
-        .filter(|v| v.as_str() != Some(value))
-        .cloned()
-        .collect();
-    if filtered.len() == arr.len() {
-        return None;
-    }
-    metadata.insert(field.to_string(), serde_json::Value::Array(filtered));
-    Some(metadata)
 }
 
 fn room_metadata_write_lock() -> &'static tokio::sync::Mutex<()> {
@@ -2347,15 +2306,9 @@ mod tests {
     }
 
     #[test]
-    fn room_metadata_arrays_append_once_and_remove_only_present_values() {
+    fn room_metadata_is_the_object_or_empty() {
         let m = parse_room_metadata(Some(r#"{"bannedAddresses":["0xa"]}"#));
-        assert!(metadata_with_appended(m.clone(), BANNED_ADDRESSES_FIELD, "0xa").is_none());
-        let added = metadata_with_appended(m.clone(), BANNED_ADDRESSES_FIELD, "0xb").unwrap();
-        assert_eq!(added["bannedAddresses"], serde_json::json!(["0xa", "0xb"]));
-        assert!(metadata_with_removed(m.clone(), BANNED_ADDRESSES_FIELD, "0xz").is_none());
-        assert!(metadata_with_removed(m.clone(), SCENE_ADMINS_FIELD, "0xa").is_none());
-        let removed = metadata_with_removed(m, BANNED_ADDRESSES_FIELD, "0xa").unwrap();
-        assert_eq!(removed["bannedAddresses"], serde_json::json!([]));
+        assert_eq!(m["bannedAddresses"], serde_json::json!(["0xa"]));
         assert!(parse_room_metadata(Some("not json")).is_empty());
         assert!(parse_room_metadata(None).is_empty());
     }

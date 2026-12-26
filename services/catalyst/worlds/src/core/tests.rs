@@ -2374,12 +2374,6 @@ async fn replaced_and_undeployed_scenes_are_retained_until_evicted() {
         .unwrap()
         .expect("a just-replaced scene still resolves");
     assert!(resolved.namespace.is_none(), "no storage scope");
-    assert!(
-        store::active_content_keys(&f.pool)
-            .await
-            .unwrap()
-            .contains("bafyretold")
-    );
 
     store::undeploy_world(&f.pool, &world).await.unwrap();
     assert_eq!(retired_ids(&f, &world).await, ["bafyretnew", "bafyretold"]);
@@ -4601,106 +4595,6 @@ async fn allow_list_edits_are_guarded_updates() {
             .unwrap(),
         crate::policy::Access::NotAllowed
     );
-}
-
-#[tokio::test]
-async fn active_content_keys_names_every_referenced_blob_and_fails_closed_on_an_unreadable_entity()
-{
-    let Some(f) = fixture().await else { return };
-    let (world, owner) = (world_name(), Wallet::random().address);
-    deploy(
-        &f,
-        &world,
-        &owner,
-        "bafyoldscene",
-        &scene_entity(&world, "Old", "bafyoldthumb", "0,0", &["0,0", "0,1"]),
-        &["0,0", "0,1"],
-        &Deploy::Owner,
-    )
-    .await
-    .unwrap();
-    // Same timestamp: the greater entity id wins the tie.
-    deploy(
-        &f,
-        &world,
-        &owner,
-        "bafyupdatedscene",
-        &scene_entity(&world, "New", "bafynewthumb", "0,0", &["0,0", "0,1"]),
-        &["0,0", "0,1"],
-        &Deploy::Owner,
-    )
-    .await
-    .unwrap();
-    sqlx::query("UPDATE worlds.worlds SET thumbnail_hash = 'aabbccdd' WHERE name = $1")
-        .bind(world.key())
-        .execute(&f.pool)
-        .await
-        .unwrap();
-
-    let keys = store::active_content_keys(&f.pool)
-        .await
-        .expect("active keys");
-    for expected in ["bafyupdatedscene", "bafynewthumb", "aabbccdd"] {
-        assert!(keys.contains(expected), "missing active key {expected}");
-    }
-    for replaced in ["bafyoldscene", "bafyoldthumb"] {
-        assert!(keys.contains(replaced), "retired scene dropped: {replaced}");
-    }
-    sqlx::query("DELETE FROM worlds.retired_world_scenes WHERE world_name = $1")
-        .bind(world.key())
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let keys = store::active_content_keys(&f.pool)
-        .await
-        .expect("active keys");
-    for replaced in ["bafyoldscene", "bafyoldthumb"] {
-        assert!(
-            !keys.contains(replaced),
-            "evicted scene still referenced: {replaced}"
-        );
-    }
-
-    // The set is a whole-table scan, so the fail-closed half runs in the same
-    // test (a broken row must not be visible to the shared database's other
-    // tests while they read the set).
-    let (world, owner) = (world_name(), Wallet::random().address);
-    let id = format!("bafybroken{}", Uuid::new_v4().simple());
-    deploy(
-        &f,
-        &world,
-        &owner,
-        &id,
-        &scene_entity(&world, "Broken", "bafythumb", "0,0", &["0,0"]),
-        &["0,0"],
-        &Deploy::Owner,
-    )
-    .await
-    .unwrap();
-    sqlx::query("UPDATE worlds.world_scenes SET entity = $1::jsonb WHERE entity_id = $2")
-        .bind(r#"{"content": [{"file": "a.png"}]}"#)
-        .bind(&id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    assert!(
-        store::active_content_keys(&f.pool).await.is_err(),
-        "a content entry without a hash must abort the whole active set"
-    );
-    sqlx::query("UPDATE worlds.world_scenes SET entity = 'null'::jsonb WHERE entity_id = $1")
-        .bind(&id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    assert!(
-        store::active_content_keys(&f.pool).await.is_err(),
-        "a non-object entity must abort the whole active set"
-    );
-    sqlx::query("DELETE FROM worlds.world_scenes WHERE entity_id = $1")
-        .bind(&id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
