@@ -86,6 +86,20 @@ terrain is its first tool.
    The tool surface asks `editor_instances version` as it does for live meshes, keeps what it last
    sent for each id and sends the newest state as a patch after the command in flight.
    In Babylon each set clones the model's meshes once and draws every copy as a thin instance.
+5d. **One entity of a scene can be shown alone.** In Bevy it is the editor-only console command
+   `/editor_isolate <entity> [timeout_ms]`, and `/editor_isolate off` (engine crate
+   `scene_inspector`, `editor_isolate.rs`). The main camera then draws the entity and what hangs
+   from it on a plain colour, in its own place, by a fixed light: no scene around it, no
+   landscape, sea, sky, avatars, fog or scene post-processing, and no effect at the edge of the
+   scene's parcels. The system scene (grid, handles) and the editor's own meshes stay in view, and
+   the system scene's raycasts pass through what is not shown. Nothing in the scene's data
+   changes. The view is one render layer that the entity's parts gain beside the layers they
+   have, so one rule leaves everything else out, and `off` takes the layer away again. The command
+   answers once every model under the entity has loaded or failed and that frame has been
+   presented, or at the timeout, with the number of models, failed ones and ones still loading.
+   `off` answers once the scene has been presented again, or at once when nothing is shown alone,
+   so a caller also learns from it whether the engine has the command. When the scene reloads the
+   view stays plain until the next command.
 5b. **The terrain's maths runs in a worker.** A `TerrainEngine` (`tools/terrain/engine.ts`)
    holds its own copy of the height and paint field and answers preview, bake, triangle count,
    usage and height sample requests; it runs in a web worker (`public/terrain-worker.js`,

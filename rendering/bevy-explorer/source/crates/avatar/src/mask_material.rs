@@ -7,7 +7,8 @@ use bevy::{
     },
 };
 use scene_material::{
-    avatar_style_shader_defs, reveal_shader_defs, SceneBound, SceneBoundData, SceneBounds,
+    avatar_style_shader_defs, reveal_shader_defs, SceneBound, SceneBoundData, SceneBoundMesh,
+    SceneBounds,
 };
 
 use crate::AVATAR_DITHER_BASE_OPACITY;
@@ -16,6 +17,7 @@ pub struct MaskMaterialPlugin;
 
 impl Plugin for MaskMaterialPlugin {
     fn build(&self, app: &mut App) {
+        app.register_required_components::<MeshMaterial3d<MaskMaterial>, SceneBoundMesh>();
         app.add_plugins(MaterialPlugin::<MaskMaterial>::default());
     }
 }
