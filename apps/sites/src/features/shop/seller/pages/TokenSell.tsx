@@ -830,7 +830,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                   title: "Sign your listing",
                   lead: (
                     <>
-                      Authorized. {replaces ? "Confirm that the current listing comes down, and then sign" : "Sign"} to put {named} on sale for {shownAmount} MANA until {formatDate(expiresAtMs)}.
+                      Authorized. {replaces ? "First confirm taking down the current listing, then sign" : "Sign"} to put {named} on sale for {shownAmount} MANA until {formatDate(expiresAtMs)}.
                     </>
                   ),
                   unless: "sign this listing",

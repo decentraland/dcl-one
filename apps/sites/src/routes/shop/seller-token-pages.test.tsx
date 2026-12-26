@@ -1033,7 +1033,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       await sell("3");
       await authorize();
       // The permission alone went out: the listing on sale is still up.
-      expect(await dialog().findByRole("group", { name: "Sign your listing" })).toHaveTextContent("Authorized. Confirm that the current listing comes down, and then sign to put Neon Jacket on sale for 3 MANA until ");
+      expect(await dialog().findByRole("group", { name: "Sign your listing" })).toHaveTextContent("Authorized. First confirm taking down the current listing, then sign to put Neon Jacket on sale for 3 MANA until ");
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
       await signIt();
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
