@@ -576,7 +576,7 @@ pub async fn set_like_in(
 
 /// Weighs the vote `user` cast at `voted_at` with its voting power, unless
 /// another write replaced or withdrew that vote since. Of two answers for one
-/// vote the higher stays, since a failed request scores 0.
+/// vote the higher stays.
 pub async fn set_like_power(
     pool: &PgPool,
     entity_id: &str,
@@ -603,9 +603,9 @@ pub async fn set_like_power(
     Ok(())
 }
 
-/// Asks Snapshot for the power of a vote that has none and stores it, 0 when
-/// it cannot be had. It runs to its end when the caller leaves: only a repeat
-/// of the vote would ask again.
+/// Asks Snapshot for the power of a vote that has none and stores it. It runs
+/// to its end when the caller leaves. A vote Snapshot gives no answer for stays
+/// without power, and only a repeat of the vote asks again.
 async fn score_like(
     state: &SharedState,
     entity_id: &str,
@@ -617,7 +617,9 @@ async fn score_like(
     };
     let (state, entity_id, user) = (state.clone(), entity_id.to_owned(), user.to_owned());
     let scored = task::spawn(async move {
-        let power = state.voting_power.fetch_score(&user).await;
+        let Some(power) = state.voting_power.fetch_score(&user).await else {
+            return;
+        };
         if let Err(error) = set_like_power(&state.pool, &entity_id, &user, voted_at, power).await {
             tracing::warn!(%error, entity_id, "a vote has no voting power until it is repeated");
         }
@@ -2050,6 +2052,46 @@ mod tests {
         );
     }
 
+    /// A vote whose score request failed takes its power from the next request
+    /// that repeats it, and a vote with its power asks for none.
+    #[tokio::test]
+    async fn a_vote_is_scored_again_after_a_failed_score_request() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let (app, stub) = scored_app(&pool).await;
+        let voter = lower(&wallet());
+        stub.lock().unwrap().scores.insert(voter.clone(), 500.0);
+        let place = uuid::Uuid::new_v4().to_string();
+        seed_mirrored(&pool, &place, (0, 0), (0, 0)).await;
+        let path = format!("/api/places/{place}/likes");
+        let mut seen = Vec::new();
+        for broken in [true, true, false, false] {
+            stub.lock().unwrap().broken = broken;
+            stub.lock().unwrap().calls.clear();
+            let body = Some(json!({ "like": true }));
+            let (status, body) = call(&app, "PATCH", &path, body, true).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["data"]["user_like"], json!(true));
+            let asked = stub.lock().unwrap().calls.len();
+            seen.push((
+                asked,
+                like_activity(&pool, &voter, &place).await,
+                counts_row(&pool, &place).await.3,
+            ));
+        }
+        remove_entities(&pool, &[place]).await;
+        assert_eq!(
+            seen,
+            [
+                (1, Some(UNSCORED), None),
+                (1, Some(UNSCORED), None),
+                (1, Some(500.0), Some(1.0)),
+                (0, Some(500.0), Some(1.0)),
+            ]
+        );
+    }
+
     /// A request that changes no fact leaves the entity's counts as they are.
     #[tokio::test]
     async fn a_repeat_that_changes_nothing_recounts_nothing() {
@@ -2549,7 +2591,7 @@ mod tests {
             "{}",
             body["data"]["like_score"]
         );
-        // a broken score API scores 0: the like lands, unqualified
+        // a broken score API scores nothing: the like lands, unqualified
         stub.lock().unwrap().broken = true;
         let (status, body) = call(
             &app,
@@ -2563,7 +2605,7 @@ mod tests {
         assert_eq!(body["data"]["likes"], json!(5));
         assert_eq!(
             like_activity(&pool, &lower(&whale), &place).await,
-            Some(0.0)
+            Some(UNSCORED)
         );
         stub.lock().unwrap().broken = false;
 

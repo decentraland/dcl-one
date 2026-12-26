@@ -722,14 +722,6 @@ async fn expired_pending_call_stays_busy_until_the_sweep() {
         .await
         .unwrap();
     backdate(&db, stale_id, EXPIRATION_MS + 3_600_000).await;
-    assert!(
-        db.are_users_being_called_or_calling_someone(
-            &[caller.clone(), callee.clone()],
-            EXPIRATION_MS
-        )
-        .await
-        .unwrap()
-    );
     let preflight = db
         .private_voice_preflight(&caller, &callee, EXPIRATION_MS, Default::default())
         .await
@@ -779,18 +771,17 @@ async fn live_call_still_blocks_symmetrically() {
         .seed_pending_private_call(&caller, &callee)
         .await
         .unwrap();
-    for probe in [
-        vec![caller.clone()],
-        vec![callee.clone()],
-        vec![other.clone(), caller.clone()],
-        vec![callee.clone(), other.clone()],
+    for (from, to) in [
+        (&caller, &callee),
+        (&callee, &caller),
+        (&other, &caller),
+        (&callee, &other),
     ] {
-        assert!(
-            db.are_users_being_called_or_calling_someone(&probe, EXPIRATION_MS)
-                .await
-                .unwrap(),
-            "a live call must block (probe={probe:?})"
-        );
+        let preflight = db
+            .private_voice_preflight(from, to, EXPIRATION_MS, Default::default())
+            .await
+            .unwrap();
+        assert!(preflight.busy, "a live call must block ({from} to {to})");
     }
     let outcome = VoiceDb::new(db.pool().clone(), Default::default())
         .create_pending_private_call(&other, &callee, EXPIRATION_MS)
@@ -1336,8 +1327,8 @@ async fn an_inactive_community_fans_out_to_no_co_member() {
             .unwrap();
     }
     assert_eq!(
-        db.community_co_members(&me).await.unwrap(),
-        [(live.to_string(), here.clone())],
+        db.connectivity_members_page(&me, None, None).await.unwrap(),
+        [(live, here.clone())],
         "only the active community fans out"
     );
     drop_community(&pool, live).await;
