@@ -9,11 +9,12 @@ import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
+import { setShopClient } from "@play/shop/api";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { resetUnconfirmedApprovalsForTests } from "../lib/mana";
 import { createManaListing } from "../lib/trades";
 import { purchaseFailure } from "../lib/tx";
-import { fakeChain, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
+import { fakeChain, fakeShop, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
 import { buyTradeWithMana, executeLegacyOrder } from "./executeOrder";
 
 const LEGACY = LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address;
@@ -197,6 +198,66 @@ describe("a purchase whose listing still stands", () => {
     listen();
     await buyerOf(kind)(wallet);
     expect(asked(wallet)).toEqual([kind === "an order" ? "executeOrder" : "accept"]);
+  });
+});
+
+describe("the wallet's turn in a purchase", () => {
+  afterEach(() => setShopClient(null));
+
+  it.each(
+    (["an order", "a signed listing"] as const).flatMap((kind) =>
+      (
+        [
+          ["its token is reported", "ReportedTokenError"],
+          ["the wallet is on another network", "WrongNetworkError"],
+          ["the wallet is on another account", "WalletAccountChangedError"],
+        ] as const
+      ).map(([why, name]) => [kind, why, name] as const),
+    ),
+  )("isn't announced for %s when, by the last look, %s", async (kind, why, name) => {
+    for (const allowance of [PRICE, 0n]) {
+      const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+      const request = wallet.request.bind(wallet);
+      chain = { allowance, time: NOW, listing: {} };
+      listen();
+      const phases: string[] = [];
+      let last = false;
+      // The approval, when there is one, went out with nothing wrong: only what is read right before the sale says so.
+      const reports: string[][] = [];
+      const reported = async () => {
+        last = allowance === 0n ? wallet.sent.length === 1 : true;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        reports.push([...phases]);
+        return { body: { ok: true, data: { reported: last && name === "ReportedTokenError" } } };
+      };
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: reported }]).client);
+      wallet.request = async (args) => {
+        if (last && why.endsWith("account") && args.method === "eth_accounts") return [NEXT];
+        if (last && why.endsWith("network") && args.method === "eth_chainId") return "0x89";
+        return request(args);
+      };
+      const failed = await buyerOf(kind)(wallet, (phase) => phases.push(phase)).catch((e: unknown) => e);
+      const before = allowance ? ["checking"] : ["checking", "approving"];
+      expect(reports.at(-1)).toEqual(before);
+      expect(phases).toEqual(before);
+      expect(purchaseFailure(failed, null).kind).toBe("error");
+      if (allowance) expect(failed).toMatchObject({ name });
+      else expect((failed as Error).message).toMatch(/^Your MANA authorization went out/);
+      expect(asked(wallet)).toEqual(allowance ? [] : ["approve"]);
+    }
+  });
+
+  it.each(["an order", "a signed listing"] as const)("is announced as it is asked: %s", async (kind) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    const request = wallet.request.bind(wallet);
+    listen();
+    const phases: string[] = [];
+    wallet.request = async (args) => {
+      if (args.method === "eth_sendTransaction") phases.push("asked");
+      return request(args);
+    };
+    await buyerOf(kind)(wallet, (phase) => phases.push(phase));
+    expect(phases).toEqual(["checking", "confirming", "asked", "pending"]);
   });
 });
 

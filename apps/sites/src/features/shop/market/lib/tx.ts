@@ -223,6 +223,8 @@ export type WriteCall = {
    * before the wallet is asked. Ended, nothing is asked of it (`ReviewEndedError`).
    */
   review: ReviewToken;
+  /** Every check passed and the wallet is asked next. */
+  onAsk?: () => void;
 };
 
 /** Sends one contract call from the wallet. Throws WrongNetworkError without prompting on another chain. */
@@ -240,6 +242,7 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   const tx: Record<string, string> = { from, to: call.to, data };
   if (call.value) tx.value = `0x${call.value.toString(16)}`;
   assertReviewLive(call.review);
+  call.onAsk?.();
   const hash = (await provider.request(askingFor({ method: "eth_sendTransaction", params: [tx] }, call))) as string;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
   noteSent(hash, from);

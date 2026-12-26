@@ -22,7 +22,8 @@ import { refuseEndedOrder, refuseEndedTrade } from "./listingEnded";
 
 /**
  * `checking`: whether the marketplace may already take the MANA, with nothing asked of the wallet yet. `approving` comes only
- * when it may not. `clearing`: an earlier allowance that falls short goes to zero first, on Ethereum alone.
+ * when it may not. `clearing`: an earlier allowance that falls short goes to zero first, on Ethereum alone. `confirming`: the
+ * wallet is asked for the purchase, once every check before it passed.
  */
 export type OrderPhase = "checking" | "clearing" | "approving" | "confirming" | "pending";
 
@@ -114,7 +115,6 @@ export async function buyTradeWithMana(opts: {
   });
   try {
     await refuseEnded();
-    opts.onPhase?.("confirming");
     return await acceptTrade({
       provider: opts.provider,
       review: opts.review,
@@ -122,6 +122,7 @@ export async function buyTradeWithMana(opts: {
       wait: opts.wait,
       buyer,
       tellsUnread: approval !== null,
+      onAsk: () => opts.onPhase?.("confirming"),
       onSubmitted: (hash) => {
         opts.onPhase?.("pending");
         opts.onSubmitted?.(hash);
@@ -175,11 +176,10 @@ export async function executeLegacyOrder(opts: {
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
-  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null };
+  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null, onAsk: () => opts.onPhase?.("confirming") };
   let hash: string;
   try {
     await refuseEnded();
-    opts.onPhase?.("confirming");
     hash = await sendCall(
       opts.provider,
       opts.fingerprint
