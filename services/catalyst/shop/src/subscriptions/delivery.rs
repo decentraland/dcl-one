@@ -40,8 +40,6 @@ use crate::shared::notifications::{
 
 pub const BATCH: i64 = 100;
 pub const LEASE: Duration = Duration::from_secs(300);
-/// Page size of the fan-out, so a viral item never loads every subscriber at once.
-pub const PENDING_PAGE_SIZE: i64 = 100;
 /// The watcher's bound per pass on distinct items with a pending subscriber.
 pub const WATCH_ITEMS_PER_PASS: i64 = 500;
 const BACKOFF_BASE: Duration = Duration::from_secs(30);

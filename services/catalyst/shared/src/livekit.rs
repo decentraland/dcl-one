@@ -1828,18 +1828,6 @@ impl<'a> IngressClient<'a> {
         Ok(parse_ingress(&body))
     }
 
-    /// The room's existing ingress, else a new RTMP one.
-    pub async fn get_or_create_ingress(
-        &self,
-        room: &str,
-        participant_identity: &str,
-    ) -> Result<IngressInfo, RoomServiceError> {
-        if let Some(existing) = self.list_ingress(room).await?.into_iter().next() {
-            return Ok(existing);
-        }
-        self.create_ingress(room, participant_identity).await
-    }
-
     /// An ingress LiveKit no longer knows is already deleted.
     pub async fn delete_ingress(&self, ingress_id: &str) -> Result<(), RoomServiceError> {
         match self

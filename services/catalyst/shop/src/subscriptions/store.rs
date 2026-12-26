@@ -197,27 +197,6 @@ impl Subscriptions {
         Ok(row.map(to_request))
     }
 
-    /// A page of an item's pending subscribers in `id` order, after `after_id`.
-    pub async fn pending_for_item(
-        &self,
-        contract: &str,
-        item_id: &str,
-        after_id: i64,
-        limit: i64,
-    ) -> sqlx::Result<Vec<NotifyRequest>> {
-        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM shop.item_notify_requests \
-             WHERE contract_address = $1 AND item_id = $2 AND status = 'pending' AND id > $3 ORDER BY id LIMIT $4"
-        )))
-        .bind(contract)
-        .bind(item_id)
-        .bind(after_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(to_request).collect())
-    }
-
     /// Opt-out: one item when `scope` is given, every row of the account
     /// otherwise; already-unsubscribed rows stay put. The count changed.
     pub async fn unsubscribe(

@@ -606,29 +606,6 @@ impl Store {
         ))
     }
 
-    /// The direct reverse lookup the lands-permissions route answers: parcels
-    /// whose own update operator is this address. Served by the partial index
-    /// on `token_right.update_operator`, not by a scan.
-    pub async fn parcels_with_update_operator(
-        &self,
-        address: &str,
-    ) -> Result<Vec<UpdatableParcel>, sqlx::Error> {
-        let rows: Vec<(String, i32, i32, Option<String>)> = sqlx::query_as(
-            "SELECT tr.token_id::text, tr.x, tr.y, tr.owner \
-             FROM land_authz.token_right tr \
-             WHERE tr.token_address = $1 AND tr.update_operator = lower($2) \
-             ORDER BY tr.token_id",
-        )
-        .bind(&self.land_registry)
-        .bind(address)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(token_id, x, y, owner)| updatable((token_id, x, y, owner, false)))
-            .collect())
-    }
-
     /// Every parcel this address may update, including the ones it reaches
     /// only through an estate-level grant. Strictly a superset of the direct
     /// lookup, kept separate so the route's subgraph-parity answer stays
