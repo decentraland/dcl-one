@@ -35,14 +35,19 @@ export async function fetchPrimaryListingForItem(contractAddress: string, itemId
   return items.find((l) => !isResale(l)) ?? null;
 }
 
-const LISTINGS_PAGE = 100;
-/** An item with more listings than these pages hold shows its cheapest: the reads are asked for on every visit. */
-const MAX_LISTING_PAGES = 10;
+/** The most each read answers at once: the feed, and `/v1/orders`. */
+const RESALES_PAGE = 1000;
+const ORDERS_PAGE = 100;
+/** An item with more listings than this shows its cheapest: the reads are asked for on every visit. */
+const MAX_LISTINGS = 1000;
 
-/** Every row of a paged read (up to MAX_LISTING_PAGES), once each: a listing made or sold between two pages can move one onto both. */
+/**
+ * Every row of a paged read (up to MAX_LISTINGS), once each: a listing made between two
+ * pages can move one onto both. One sold between them can hide another, until the next read.
+ */
 async function everyRow<T>(page: (skip: number) => Promise<{ rows: T[]; total: number }>, key: (row: T) => string): Promise<T[]> {
   const all = new Map<string, T>();
-  for (let read = 0, skip = 0; read < MAX_LISTING_PAGES; read++) {
+  for (let skip = 0; skip < MAX_LISTINGS; ) {
     const { rows, total } = await page(skip);
     for (const row of rows) all.set(key(row), row);
     skip += rows.length;
@@ -58,7 +63,7 @@ async function everyRow<T>(page: (skip: number) => Promise<{ rows: T[]; total: n
 export async function fetchItemResales(contractAddress: string, itemId: string, network: CatalogNetwork, opts: Opts): Promise<UnifiedListing[]> {
   const resales = await everyRow(
     async (skip) => {
-      const { items, total } = await fetchUnified({ contractAddress, itemId, network, first: LISTINGS_PAGE, skip, sortBy: "cheapest", listingType: "secondary", manaResales: true }, opts);
+      const { items, total } = await fetchUnified({ contractAddress, itemId, network, first: RESALES_PAGE, skip, sortBy: "cheapest", listingType: "secondary", manaResales: true }, opts);
       return { rows: items, total };
     },
     (i) => i.tradeId ?? i.id,
@@ -81,12 +86,12 @@ export type ClassicOrder = { tokenId: string; issuedId?: string; seller: string;
 export async function fetchClassicItemOrders(contractAddress: string, itemId: string, network: CatalogNetwork, opts: Opts): Promise<ClassicOrder[]> {
   const orders = await everyRow(
     async (skip) => {
-      const json = await opts.client.market.orders<DataTotal<Order & { itemId?: string }>>(
-        { contractAddress, itemId, network, status: "open", sortBy: "cheapest", first: LISTINGS_PAGE, skip },
+      const json = await opts.client.market.orders<{ data?: (Order & { itemId?: string })[]; total?: string | number }>(
+        { contractAddress, itemId, network, status: "open", sortBy: "cheapest", first: ORDERS_PAGE, skip },
         o(opts),
       );
       const rows = json.data ?? [];
-      return { rows, total: json.total ?? rows.length };
+      return { rows, total: Number(json.total ?? rows.length) };
     },
     (row) => `${row.id}:${row.tokenId}`,
   );

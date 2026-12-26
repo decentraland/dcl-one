@@ -200,7 +200,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     const overrides: CatalogAnswers = {
       // No resale, and the classic order book down until the retry.
       "/v3/catalog/unified": async (url: URL) => {
-        if (url.searchParams.get("first") === "100") resaleReads++;
+        if (url.searchParams.get("listingType") === "secondary") resaleReads++;
         const answer = (await unified(url)) as { data: Array<{ tokenId?: unknown }>; total: number };
         const data = answer.data.filter((row) => !row.tokenId);
         return { ...answer, data, total: data.length };
@@ -721,6 +721,29 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       const { asked, overrides } = recorded([]);
       itemPage({ session: "web3", overrides: { ...overrides, "/v1/items": { data: [{ ...ITEM_META, ...ON[network] }], total: 1 } } });
       await waitFor(() => expect(asked).toEqual(only(network)));
+    });
+
+    it("should wait for the item's own row when nothing is listed and that row couldn't be read, with a retry", async () => {
+      onTestFinished(marketplaceOn());
+      const { asked, overrides } = recorded([]);
+      let down = true;
+      itemPage({
+        session: "web3",
+        overrides: {
+          ...overrides,
+          "/v1/items": () => {
+            if (down) throw new Error("down");
+            return { data: [{ ...ITEM_META, ...ON.ETHEREUM }], total: 1 };
+          },
+        },
+      });
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      asked.resales.clear();
+      asked.orders.clear();
+      down = false;
+      fireEvent.click(retry);
+      await waitFor(() => expect(asked).toEqual(only("ETHEREUM")));
     });
 
     it.each(["MATIC", "ETHEREUM"] as const)("should be the token's on its page (%s)", async (network) => {

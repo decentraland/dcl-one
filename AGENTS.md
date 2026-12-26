@@ -172,7 +172,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - Shop absorbs every Marketplace feature (resales, bids, LAND, NAME resale, listing, owners and sales, lists) behind
   the `dapps-shop-marketplace-features` rollout, each for its audience (`library/shop/market/access-rule.ts`):
   `everyone` (rankings, accounts, favorites lists, LAND's page, an item's owners and sales, transferring what one
-  owns), `mana` (resales and bids on Polygon, an item page's Listings and Offers tabs included: a web3 session, or a
+  owns), `mana` (resales and bids on Polygon, an item page's Listings and Offers tabs included, which signed-out visitors see too: a web3 session, or a
   web2 account holding Polygon MANA it can spend through the relay) and `web3`
   (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND), save one page: behind
   `dapps-shop-ethereum-by-email`, the page of a token on Ethereum sells it to an email account that can send the

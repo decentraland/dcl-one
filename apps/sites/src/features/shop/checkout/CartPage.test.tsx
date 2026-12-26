@@ -785,6 +785,18 @@ describe("the cart page", () => {
       expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
     });
 
+    it("buys nothing in Credits after the resale's MANA step is cancelled", async () => {
+      const { demo, page } = cartOf([MIXED![1]!, MIXED![0]!]);
+      render(page(true));
+      await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+      expect(demo.relay.posts).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByTestId("authorize-step-action")).toBeNull());
+      await act(() => new Promise((r) => setTimeout(r, 500)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+    });
+
     it("buys nothing when the last check of the prices leaves the resale out", async () => {
       // The resale's trade is gone by the time the resumed checkout checks it.
       const trade = vi.fn(async () => null);

@@ -747,7 +747,8 @@ export function useCheckout(
 
   // One checkout at a time: two callers in one effect flush both see `running` false, so the lock is a ref.
   const confirming = useRef(false);
-  // `whole`: only if the last check of each price leaves every group standing. Nobody pressed for less.
+  // `whole`: only if the last check of each price leaves every group standing, and no further than a group that fails or
+  // is cancelled. Nobody pressed for less.
   const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
       stashResumeIntent({ type: "cart-checkout", cart: cartContents(allLines) });
@@ -799,7 +800,7 @@ export function useCheckout(
           const short = Math.max(0, result.topUp.requiredCents - result.topUp.balanceCents);
           setTopUp({ shortCents: short as UsdCents });
         }
-      });
+      }, { whole });
       finish(runnable, next, resolved);
     } finally {
       reviewedCart.current = null;

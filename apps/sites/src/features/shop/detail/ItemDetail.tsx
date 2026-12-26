@@ -616,7 +616,7 @@ export default function ItemDetail() {
     [rail.items],
   );
   // Figma pdp-buy-section, type=secondary: with no creator's sale left (the item page's listing prefers one), its offer is
-  // the cheapest resale, MANA only; it reaches a session the Marketplace serves (its switch on, a web3 session).
+  // the cheapest resale, MANA only; it reaches whoever sees resales, signed-out visitors included.
   const openResales = () => openActivity("listings");
   const openActivity = (tab: ActivityTab) => {
     setActivityTab(tab);
@@ -767,8 +767,9 @@ export default function ItemDetail() {
   }, [current]);
 
   // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the
-  // item is gone while the listing couldn't be read.
-  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? null);
+  // item is gone while the listing couldn't be read. Nor can an empty listing while the metadata, which alone would name
+  // the item then, couldn't.
+  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? (current.name ? null : metaQ.error) ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   const stillResolving = (isTokenRoute ? tokenQ.isLoading : listingQ.isLoading || metaQ.isLoading) && !current.name;
   const notFound = !validContract || (!current.name && !stillResolving && !identityError);

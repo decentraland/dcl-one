@@ -328,7 +328,8 @@ describe("the detail reads", () => {
       expect(url.searchParams.get("network")).toBe("ETHEREUM");
       const skip = Number(url.searchParams.get("skip") ?? 0);
       // A listing made since the first page moves its last row onto the second one too.
-      return { data: rows.slice(skip && skip - 1, skip + 100), total: rows.length };
+      const total = url.pathname.endsWith("/v1/orders") ? String(rows.length) : rows.length;
+      return { data: rows.slice(skip && skip - 1, skip + 100), total };
     };
     const many = Array.from({ length: 150 }, (_, i) => i + 1);
     const client = catalogClient("ok", {
@@ -341,14 +342,19 @@ describe("the detail reads", () => {
     expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
   });
 
-  it("stops at ten pages of an item's resales, the cheapest ones", async () => {
-    const unified = vi.fn((url: URL) => {
-      const skip = Number(url.searchParams.get("skip") ?? 0);
-      return { data: Array.from({ length: 100 }, (_, i) => ({ ...RESALE_WEARABLE, tokenId: String(skip + i), tradeId: `trade-${skip + i}` })), total: 5000 };
-    });
-    const resales = await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", { client: catalogClient("ok", { "/v3/catalog/unified": unified }), creatorSales: OFF });
-    expect(unified).toHaveBeenCalledTimes(10);
-    expect(resales.map((r) => r.tokenId)).toEqual(Array.from({ length: 1000 }, (_, i) => String(i)));
+  it("reads a thousand of an item's listings at most, the cheapest ones", async () => {
+    const page = (row: (n: number) => unknown) =>
+      vi.fn((url: URL) => {
+        const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
+        return { data: Array.from({ length: first! }, (_, i) => row(skip! + i)), total: "5000" };
+      });
+    const unified = page((n) => ({ ...RESALE_WEARABLE, tokenId: String(n), tradeId: `trade-${n}` }));
+    const orders = page((n) => ({ id: `order-${n}`, tokenId: String(n), owner: RESELLER, contractAddress: COLLECTION, price: "1", expiresAt: 0 }));
+    const opts = { client: catalogClient("ok", { "/v3/catalog/unified": unified, "/v1/orders": orders }), creatorSales: OFF };
+    const cheapest = Array.from({ length: 1000 }, (_, i) => String(i));
+    expect((await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
+    expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
+    expect([unified.mock.calls.length, orders.mock.calls.length]).toEqual([1, 10]);
   });
 
   it("keeps classic orders without a signed trade, with their exact MANA", async () => {
