@@ -61,7 +61,7 @@ fn masked_projection_reads_content_files_and_metadata_only_when_kept() {
     }
     .projection();
     assert!(sql.contains("content.content_files"), "{sql}");
-    assert!(sql.contains("dep.entity_metadata,"), "{sql}");
+    assert!(sql.contains("dep.entity_metadata END"), "{sql}");
 }
 
 pub(super) struct Seed {
@@ -298,6 +298,59 @@ async fn post_without_fields_is_unchanged_and_with_fields_equals_the_full_docume
         })
     );
 
+    unseed(&pool, tag).await;
+}
+
+/// A profile past its share of a read is served without its metadata; another type, and a profile
+/// within it, with all of it.
+#[tokio::test]
+async fn a_profile_past_its_share_of_the_read_comes_without_its_metadata() {
+    require_test_db!(Some(node) = TestNode::with_db("maskbig").await);
+    let pool = node.state.pool.clone();
+    let tag = "maskbig";
+    unseed(&pool, tag).await;
+    let text = |kib: usize| json!({"text": "x".repeat(kib * 1024)});
+    let mut ids = Vec::new();
+    for (n, entity_type, metadata) in [
+        (1, "profile", text(130)),
+        (2, "profile", text(132)),
+        (3, "profile", json!({"items": vec![0; 9_000]})),
+        (4, "wearable", text(132)),
+    ] {
+        let pointer = format!("maskbig-{n}");
+        ids.push(
+            seed(&pool, tag, n, entity_type, &[&pointer], metadata, &[])
+                .await
+                .id,
+        );
+    }
+    let pointers: Vec<String> = (1..=4).map(|n| format!("maskbig-{n}")).collect();
+    let all: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let within = HashSet::from([ids[0].as_str(), ids[3].as_str()]);
+    for (asked, expected) in [(4, &all), (1000, &within)] {
+        let padded = |values: &[String]| {
+            let others = (values.len()..asked).map(|n| format!("maskbig-none-{n}"));
+            values.iter().cloned().chain(others).collect::<Vec<_>>()
+        };
+        for body in [
+            json!({ "pointers": padded(&pointers) }),
+            json!({ "ids": padded(&ids) }),
+        ] {
+            for query in ["", "?fields=metadata", "?fields=content,metadata"] {
+                let (status, _, bytes) =
+                    post(&node, &format!("/content/entities/active{query}"), &body).await;
+                assert_eq!(status, StatusCode::OK);
+                let answer: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+                let with_metadata: HashSet<&str> = answer
+                    .iter()
+                    .filter(|e| e.get("metadata").is_some())
+                    .map(|e| e["id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(answer.len(), 4);
+                assert_eq!(&with_metadata, expected, "{asked}{query}");
+            }
+        }
+    }
     unseed(&pool, tag).await;
 }
 

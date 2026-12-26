@@ -224,10 +224,10 @@ pub struct ContentConfig {
 
     /// Bytes `POST /entities` requests buffer in memory at once: a request is
     /// admitted when 16 MiB for its fields and parsing fits, and once its
-    /// form is read reserves that, its entity file and the largest file its
-    /// validation reads (an item's thumbnail, a profile's face256); the other
-    /// files stay spooled on disk.
-    /// Never below one request's most (16 MiB plus twice
+    /// form is read reserves that, its entity file with its parsed JSON and the
+    /// largest file its validation reads (an item's thumbnail, a profile's
+    /// face256); the other files stay spooled on disk.
+    /// Never below one request's most (218 MiB plus
     /// `MAX_UPLOAD_FILE_SIZE`), so a form within the limits always fits an
     /// idle node. A request that does not fit answers 503 (unread when it
     /// does not fit on arrival).

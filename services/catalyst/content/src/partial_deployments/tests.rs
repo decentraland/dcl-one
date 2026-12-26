@@ -723,6 +723,90 @@ async fn a_batch_is_refused_with_upstreams_messages() {
     );
 }
 
+/// An entity file past the largest one is refused by its size, whether or not it was read, and
+/// one with more values than a scene's takes by them.
+#[tokio::test]
+async fn an_entity_file_past_the_limits_is_refused() {
+    require_test_db!(Some(node) = Node::new("entity-limits", Limits::default()).await);
+    let signer = PrivateKeySigner::random();
+    let of = |bytes: Vec<u8>| {
+        let signer = signer.clone();
+        async move {
+            let mut scene = make_scene(&signer, &[b"limits"], "scene").await;
+            scene.id = hash_bytes_v1(&bytes);
+            scene.bytes = Bytes::from(bytes);
+            scene.chain = chain_for(&signer, &scene.id).await;
+            scene
+        }
+    };
+    let padded = of(vec![b' '; MAX_ENTITY_FILE_BYTES + 1]).await;
+    let (status, _, body) = send(
+        &node.router(),
+        &padded,
+        &padded.chain,
+        vec![entity_file(&padded)],
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"errors": [format!(
+                "The entity file '{}' is too large (10485761 bytes, max 10485760).",
+                padded.id
+            )]})
+        )
+    );
+    let file = json!({"id": "any", "metadata": vec![0; (1 << 20) + 1]});
+    let values = of(serde_json::to_vec(&file).unwrap()).await;
+    let (status, _, body) = send(
+        &node.router(),
+        &values,
+        &values.chain,
+        vec![entity_file(&values)],
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"errors": [
+                "The entity file holds too many values (more than 67108864 bytes once parsed)."
+            ]})
+        )
+    );
+}
+
+/// A batch without the entity file reads the stored one within the request's memory reservation.
+#[tokio::test]
+async fn a_resumed_upload_reserves_the_entity_file_it_reads_back() {
+    require_test_db!(Some(node) = Node::new("resume-memory", Limits::default()).await);
+    let signer = PrivateKeySigner::random();
+    let scene = make_scene(&signer, &[b"resume one", b"resume two"], "scene").await;
+    let router = node.router();
+    let first = vec![entity_file(&scene), scene.files[0].clone()];
+    let (status, _, body) = send(&router, &scene, &scene.chain, first).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    let budget = &node.state.upload_budget;
+    let share = crate::upload_admission::MIN_UPLOAD_RESERVATION_BYTES;
+    let held = budget.try_reserve(budget.capacity() - share).unwrap();
+    let rest = vec![scene.files[1].clone()];
+    let (status, headers, body) = send(&router, &scene, &scene.chain, rest.clone()).await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"errors": [BUDGET_EXHAUSTED_MESSAGE]})
+        )
+    );
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    drop(held);
+    let (status, _, body) = send(&router, &scene, &scene.chain, rest).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(budget.reserved(), 0);
+}
+
 /// `?partial=true` declares a batch before its body; a form without the
 /// `partial` field is then refused rather than deployed past the quota.
 #[tokio::test]

@@ -51,7 +51,9 @@
 //! (`MAX_IN_MEMORY_DEPLOYMENT_BYTES`, never below [`max_heap_share`]) admits
 //! it when a fixed 16 MiB for its fields and parsing fits, holding nothing
 //! while the body arrives, and once the form is read reserves that share,
-//! its entity file and the largest file its validation reads. A budget that
+//! its entity file, the JSON of it and the largest file its validation reads.
+//! An entity file past the limits of its type ([`super::entity_limits`]) is a
+//! 400 `{errors}`, in the place of one that does not parse. A budget that
 //! does not fit, or a spool the disk refuses (full, failing), answers 503
 //! with `Retry-After`.
 //! Before the body is read, in upstream's order: a client address past its
@@ -99,6 +101,8 @@ use bytes::Bytes;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
+use super::entity::{Entity, EntityType};
+use super::entity_limits::{self, MAX_ENTITY_FILE_BYTES, MAX_PARSED_BYTES};
 use super::errors::{AppError, AppResult};
 use super::partial_deployments;
 use super::upload_admission::{Reservation, SourceLease};
@@ -136,13 +140,18 @@ pub fn max_spool_footprint(settings: &Settings) -> u64 {
 }
 
 /// The most memory one request's reservation grows to ([`uploads_of`]): the
-/// fixed share for its fields and parsing, its entity file and the largest
-/// file its validation reads, each up to `MAX_UPLOAD_FILE_SIZE`. The memory
+/// fixed share for its fields, its entity file with its parsed JSON
+/// ([`entity_limits::deploy_heap`]) and the largest file its validation
+/// reads, up to `MAX_UPLOAD_FILE_SIZE`. The memory
 /// budget never sits below it, so a form within the limits always fits a
 /// node with no other deploy in flight.
 pub fn max_heap_share(settings: &Settings) -> u64 {
     super::upload_admission::MIN_UPLOAD_RESERVATION_BYTES
-        .saturating_add((settings.max_upload_file_bytes as u64).saturating_mul(2))
+        .saturating_add(entity_limits::deploy_heap(
+            MAX_ENTITY_FILE_BYTES as u64,
+            MAX_PARSED_BYTES,
+        ))
+        .saturating_add(settings.max_upload_file_bytes as u64)
 }
 
 /// The most framing a part adds (upstream `MULTIPART_PART_FRAMING_BYTES`):
@@ -539,18 +548,31 @@ fn budget_exhausted() -> Response {
     )
 }
 
+/// The uploaded entity file, with what the route asks of it, so that it is
+/// parsed once ([`uploads_of`]); the deployer checks the same file in full.
+#[derive(Debug)]
+struct EntityFile {
+    bytes: Bytes,
+    /// Its `type`, for the unsynced copy's per-type gate.
+    entity_type: Option<String>,
+    refundable: bool,
+}
+
 /// The form's files as the deployer takes them, by field name: the entity
 /// file (the first part hashing to `entityId`) read onto the heap and
 /// returned beside them, every other part from its spool file. `memory`,
 /// empty while the body arrived, is reserved the fixed share, then the
-/// entity file before the read and, once it parses, the largest part its
+/// entity file before the read, its JSON before the parse and, once it
+/// parses, the largest part its
 /// validation reads ([`crate::validator::rules::inspected_hashes`]).
 /// A grow that does not fit is the budget's 503, a failed read the spool's.
+/// An entity file past the limits of a new deployment ([`entity_limits`]) is
+/// not returned: the deployer refuses it in its turn, among the files.
 async fn uploads_of(
     fields: &BTreeMap<String, String>,
     parts: Vec<SpooledFile>,
     memory: &mut Reservation<'_>,
-) -> Result<(Vec<(String, Upload)>, Option<Bytes>), Response> {
+) -> Result<(Vec<(String, Upload)>, Option<EntityFile>), Response> {
     let entity_at = fields
         .get("entityId")
         .and_then(|id| parts.iter().position(|part| part.names(id)));
@@ -561,8 +583,8 @@ async fn uploads_of(
     if !memory.grow(super::upload_admission::MIN_UPLOAD_RESERVATION_BYTES) {
         return Err(budget_exhausted_after(received));
     }
-    let mut entity = None;
-    if let Some(at) = entity_at {
+    let (mut file, mut entity_file) = (None, None);
+    if let Some(at) = entity_at.filter(|at| parts[*at].len() <= MAX_ENTITY_FILE_BYTES) {
         let part = &parts[at];
         if !memory.grow(memory.bytes() + part.len() as u64) {
             return Err(budget_exhausted_after(received));
@@ -573,42 +595,62 @@ async fn uploads_of(
             }
             spool_unavailable(&e)
         })?);
-        let inspected = serde_json::from_slice::<crate::entity::Entity>(&bytes)
-            .map(|parsed| {
-                let hashes = crate::validator::rules::inspected_hashes(&parsed);
-                parts
-                    .iter()
-                    .filter(|part| hashes.iter().any(|hash| part.names(hash)))
-                    .map(|part| part.len() as u64)
-                    .max()
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0);
-        if !memory.grow(memory.bytes() + inspected) {
-            return Err(budget_exhausted_after(received));
+        if let Ok(parsed) = entity_limits::parsed_within_limits(&bytes) {
+            if !memory.grow(memory.bytes() + entity_limits::deploy_heap(0, parsed)) {
+                return Err(budget_exhausted_after(received));
+            }
+            let entity = entity_limits::read_counted_entity(&bytes, parsed).ok();
+            let inspected = entity
+                .as_ref()
+                .map(|entity| {
+                    let hashes: HashSet<&str> = crate::validator::rules::inspected_hashes(entity)
+                        .into_iter()
+                        .collect();
+                    let names = |hash: &str| hashes.contains(hash);
+                    parts
+                        .iter()
+                        .filter(|part| {
+                            names(&part.hash) || part.hash_v0.as_deref().is_some_and(names)
+                        })
+                        .map(|part| part.len() as u64)
+                        .max()
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0);
+            if !memory.grow(memory.bytes() + inspected) {
+                return Err(budget_exhausted_after(received));
+            }
+            entity_file = Some(EntityFile {
+                bytes: bytes.clone(),
+                entity_type: match &entity {
+                    Some(entity) => Some(entity.entity_type.to_string()),
+                    None => type_of(&bytes),
+                },
+                refundable: entity.as_ref().is_some_and(is_refundable),
+            });
         }
-        entity = Some(bytes);
+        file = Some(bytes);
     }
     let uploads = parts
         .into_iter()
         .enumerate()
-        .map(|(at, part)| match &entity {
+        .map(|(at, part)| match &file {
             Some(bytes) if Some(at) == entity_at => (part.name, Upload::Bytes(bytes.clone())),
             _ => (part.name.clone(), Upload::Spooled(part)),
         })
         .collect();
-    Ok((uploads, entity))
+    Ok((uploads, entity_file))
 }
 
-/// The `type` of the uploaded entity file, for the unsynced copy's per-type
-/// gate; the deployer checks the same file in full.
-fn entity_type_of(entity: Option<&Bytes>) -> Option<String> {
-    entity_file_of(entity).and_then(|v| v.get("type")?.as_str().map(str::to_string))
-}
-
-/// The entity file ([`uploads_of`]: the part hashing to the id), parsed.
-fn entity_file_of(entity: Option<&Bytes>) -> Option<Value> {
-    entity.and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+/// The `type` of an entity file that does not read as an [`Entity`].
+fn type_of(file: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Typed {
+        r#type: String,
+    }
+    serde_json::from_slice::<Typed>(file)
+        .ok()
+        .map(|file| file.r#type)
 }
 
 /// Whether an undecided deploy's quota charge is given back: only when its
@@ -616,20 +658,15 @@ fn entity_file_of(entity: Option<&Bytes>) -> Option<Value> {
 /// contracts (LAND, estates, the NAME registrar). A larger request, or a
 /// contract the entity names (a collection, a worn item's NFT), can drive the
 /// check past its deadline or into a non-revert failure.
-fn is_refundable(entity: Option<&Bytes>) -> bool {
-    entity_file_of(entity).is_some_and(|entity| {
-        !asks_named_contracts(&entity)
-            && access_calls_of(&entity) <= crate::validator::onchain::CALLS_PER_BATCH
-    })
+fn is_refundable(entity: &Entity) -> bool {
+    !asks_named_contracts(entity)
+        && access_calls_of(entity) <= crate::validator::onchain::CALLS_PER_BATCH
 }
 
 /// Whether the access check calls contracts the entity names: a wearable's or
 /// emote's collection, or an on-chain item a profile or outfit wears.
-fn asks_named_contracts(entity: &Value) -> bool {
-    if matches!(
-        entity.get("type").and_then(Value::as_str),
-        Some("wearable" | "emote")
-    ) {
+fn asks_named_contracts(entity: &Entity) -> bool {
+    if matches!(entity.entity_type, EntityType::Wearable | EntityType::Emote) {
         return true;
     }
     let on_chain = |urn: &Value| {
@@ -644,7 +681,7 @@ fn asks_named_contracts(entity: &Value) -> bool {
         list.and_then(Value::as_array)
             .is_some_and(|items| items.iter().any(on_chain))
     };
-    let Some(metadata) = entity.get("metadata") else {
+    let Some(metadata) = &entity.metadata else {
         return false;
     };
     let avatars = metadata.get("avatars").and_then(Value::as_array);
@@ -661,16 +698,13 @@ fn asks_named_contracts(entity: &Value) -> bool {
 /// An upper bound on the on-chain sub-calls the access check asks for `entity`:
 /// its pointers (LAND parcels), a wearable's or emote's content hashes, and the
 /// names and items its profiles and outfits claim.
-fn access_calls_of(entity: &Value) -> usize {
+fn access_calls_of(entity: &Entity) -> usize {
     let len = |v: Option<&Value>| v.and_then(Value::as_array).map_or(0, Vec::len);
-    let mut calls = len(entity.get("pointers"));
-    if matches!(
-        entity.get("type").and_then(Value::as_str),
-        Some("wearable" | "emote")
-    ) {
-        calls += len(entity.get("content"));
+    let mut calls = entity.pointers.len();
+    if matches!(entity.entity_type, EntityType::Wearable | EntityType::Emote) {
+        calls += entity.content.len();
     }
-    let Some(metadata) = entity.get("metadata") else {
+    let Some(metadata) = &entity.metadata else {
         return calls;
     };
     for avatar in metadata
@@ -1069,7 +1103,7 @@ async fn deploy_form(
         Err(refused) => return Ok(refused),
     };
     if is_partial(&fields) {
-        let answer = partial_batch(state, &deployer, request, fields, files).await;
+        let answer = partial_batch(state, &deployer, request, fields, files, memory).await;
         return Ok(answer.unwrap_or_else(IntoResponse::into_response));
     }
     // Otherwise the query flag would carry a regular deploy past the quota.
@@ -1112,7 +1146,7 @@ async fn deploy_regular(
     request: &Request<'_>,
     fields: BTreeMap<String, String>,
     uploads: Vec<Upload>,
-    entity: Option<Bytes>,
+    entity: Option<EntityFile>,
 ) -> AppResult<Answer> {
     let headers = request.headers;
     let request_started = request.started;
@@ -1121,7 +1155,8 @@ async fn deploy_regular(
         .ok_or_else(|| invalid(MISSING_ENTITY_ID_MESSAGE))?
         .clone();
     let auth_chain = auth_chain_of(&fields)?;
-    let failed = |failure: DeployFailure, refundable: bool| {
+    let refundable = entity.as_ref().is_some_and(|entity| entity.refundable);
+    let failed = |failure: DeployFailure| {
         crate::series::deployment_answered(match failure {
             DeployFailure::Rejected(..) => "validation_error",
             DeployFailure::Unavailable(_) | DeployFailure::Unverifiable(_) => "error",
@@ -1143,14 +1178,12 @@ async fn deploy_regular(
     // entity the same way.
     match deployer.deployed_timestamp(&entity_id).await {
         Ok(Some(creation_timestamp)) => {
+            let named = entity.as_ref().map(|entity| &entity.bytes);
             if let Err(failure) = deployer
-                .verify_replay(entity.as_ref(), &uploads, &entity_id, &auth_chain)
+                .verify_replay(named, &uploads, &entity_id, &auth_chain)
                 .await
             {
-                // Only a 503 is refundable; the check parses the entity file again.
-                let refundable = matches!(failure, DeployFailure::Unavailable(_))
-                    && is_refundable(entity.as_ref());
-                return Ok(failed(failure, refundable));
+                return Ok(failed(failure));
             }
             tracing::info!(entity_id = %entity_id, "POST /entities - Entity already deployed");
             crate::series::deployment_answered("success");
@@ -1163,7 +1196,7 @@ async fn deploy_regular(
     }
     state.sync.refresh().await;
     if !state.sync.takes_deploys() {
-        let Some(entity_type) = entity_type_of(entity.as_ref()) else {
+        let Some(entity_type) = entity.and_then(|entity| entity.entity_type) else {
             return Ok(Answer::Decided(deployment_failure_response(
                 DeployFailure::Rejected(
                     crate::write_deployer::RejectionKind::Validation,
@@ -1190,7 +1223,6 @@ async fn deploy_regular(
         "POST /entities - Deploying entity (multipart)"
     );
 
-    let refundable = is_refundable(entity.as_ref());
     let multipart_us = crate::shared::casts::micros(request_started.elapsed());
     let deploy_started = std::time::Instant::now();
     match deployer
@@ -1211,7 +1243,7 @@ async fn deploy_regular(
             );
             Ok(Answer::Decided(created_response(creation_timestamp)))
         }
-        Err(failure) => Ok(failed(failure, refundable)),
+        Err(failure) => Ok(failed(failure)),
     }
 }
 
@@ -1229,6 +1261,7 @@ async fn partial_batch(
     request: &Request<'_>,
     fields: BTreeMap<String, String>,
     files: Vec<(String, Upload)>,
+    memory: &mut Reservation<'_>,
 ) -> AppResult<Response> {
     state.sync.refresh().await;
     if !state.sync.takes_deploys_of("scene") {
@@ -1273,6 +1306,7 @@ async fn partial_batch(
             batch,
             request.quota_exhausted,
             &mut admission,
+            memory,
         ),
     )
     .await
@@ -1355,8 +1389,8 @@ mod tests {
     }
 
     /// The route's read of a spooled form: the entity file comes onto the
-    /// heap, the reservation grows by it and by the thumbnail its validation
-    /// reads (never by the other parts), a budget without that room is the
+    /// heap, the reservation grows by it, by its JSON and by the thumbnail its
+    /// validation reads (never by the other parts), a budget without that room is the
     /// budget's 503 and an entity part the disk cannot give back the
     /// spool's.
     #[tokio::test]
@@ -1388,14 +1422,18 @@ mod tests {
         ];
         let fields = fields(&[("entityId", "bafyentity")]);
         let min = super::super::upload_admission::MIN_UPLOAD_RESERVATION_BYTES;
-        let most = min + entity.len() as u64 + 3000;
+        let parsed = entity_limits::parsed_within_limits(&entity).unwrap();
+        let most = min + entity.len() as u64 + 3 * parsed + 3000;
 
         let budget = super::super::upload_admission::UploadBudget::new("memory", most);
         let mut memory = budget.try_reserve(0).unwrap();
         let (uploads, read) = uploads_of(&fields, parts.clone(), &mut memory)
             .await
             .unwrap();
-        assert_eq!(read.as_deref(), Some(&entity[..]));
+        let read = read.unwrap();
+        assert_eq!(read.bytes[..], entity[..]);
+        assert_eq!(read.entity_type.as_deref(), Some("wearable"));
+        assert!(!read.refundable);
         assert_eq!(memory.bytes(), most, "the model part is not charged");
         assert!(matches!(&uploads[0].1, Upload::Bytes(b) if b[..] == entity[..]));
         assert!(
@@ -1440,6 +1478,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An entity file past the limits of any type stays among the files, for the deployer to
+    /// refuse, and is not handed on as the entity.
+    #[tokio::test]
+    async fn an_entity_file_past_the_limits_is_only_one_of_the_files() {
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-uploads-of-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fields = fields(&[("entityId", "bafyentity")]);
+        let min = super::super::upload_admission::MIN_UPLOAD_RESERVATION_BYTES;
+        for (bytes, reserved) in [
+            (vec![b' '; MAX_ENTITY_FILE_BYTES + 1], min),
+            (b"{".to_vec(), min + 1),
+        ] {
+            std::fs::write(dir.join("entity"), &bytes).unwrap();
+            let part = SpooledFile {
+                name: "bafyentity".to_string(),
+                hash: "bafyentity".to_string(),
+                hash_v0: None,
+                len: bytes.len(),
+                path: dir.join("entity"),
+            };
+            let budget = super::super::upload_admission::UploadBudget::new("memory", 1 << 30);
+            let mut memory = budget.try_reserve(0).unwrap();
+            let (uploads, entity) = uploads_of(&fields, vec![part], &mut memory).await.unwrap();
+            assert_eq!((uploads.len(), entity.is_none()), (1, true));
+            assert_eq!(memory.bytes(), reserved);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The type of a file that is no entity is known too; its charge is not given back.
+    #[tokio::test]
+    async fn the_entity_file_is_read_for_its_type_and_its_quota_charge() {
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-uploads-of-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fields = fields(&[("entityId", "bafyentity")]);
+        let of = |entity_type: &str| json!({"type": entity_type, "pointers": ["0,0"], "timestamp": 1, "content": []});
+        for (file, entity_type, refundable) in [
+            (of("scene"), Some("scene"), true),
+            (of("emote"), Some("emote"), false),
+            (of("other"), Some("other"), false),
+            (json!({"type": "scene"}), Some("scene"), false),
+            (json!({"type": 1}), None, false),
+        ] {
+            let bytes = serde_json::to_vec(&file).unwrap();
+            std::fs::write(dir.join("entity"), &bytes).unwrap();
+            let part = SpooledFile {
+                name: "bafyentity".to_string(),
+                hash: "bafyentity".to_string(),
+                hash_v0: None,
+                len: bytes.len(),
+                path: dir.join("entity"),
+            };
+            let budget = super::super::upload_admission::UploadBudget::new("memory", 1 << 30);
+            let mut memory = budget.try_reserve(0).unwrap();
+            let (_, entity) = uploads_of(&fields, vec![part], &mut memory).await.unwrap();
+            let entity = entity.unwrap();
+            assert_eq!(entity.entity_type.as_deref(), entity_type, "{file}");
+            assert_eq!(entity.refundable, refundable, "{file}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn limits_past_the_shipped_gateway_cap_are_warned_about() {
         let defaults = Settings::for_tests();
@@ -1477,38 +1579,44 @@ mod tests {
         f
     }
 
+    fn entity(mut file: Value) -> Entity {
+        file["timestamp"] = json!(1);
+        serde_json::from_value(file).unwrap()
+    }
+
     #[test]
     fn access_calls_count_parcels_names_and_items() {
-        let scene = serde_json::json!({"type": "scene", "pointers": ["0,0", "0,1"]});
+        let scene = entity(json!({"type": "scene", "pointers": ["0,0", "0,1"]}));
         assert_eq!(access_calls_of(&scene), 2);
-        let profile = serde_json::json!({
+        let profile = entity(json!({
             "type": "profile",
             "pointers": ["0xabc"],
             "metadata": {"avatars": [
                 {"hasClaimedName": true, "avatar": {"wearables": ["a", "b"], "emotes": [{"urn": "c"}]}},
                 {"hasClaimedName": false, "avatar": {"wearables": []}}
             ]}
-        });
+        }));
         assert_eq!(access_calls_of(&profile), 5);
-        let outfits = serde_json::json!({
+        let outfits = entity(json!({
             "type": "outfits",
             "pointers": ["0xabc:outfits"],
             "metadata": {"outfits": [{"outfit": {"wearables": ["a", "b"]}}], "namesForExtraSlots": ["n"]}
-        });
+        }));
         assert_eq!(access_calls_of(&outfits), 4);
+        let file = json!({"file": "a", "hash": crate::auth::hash_bytes_v1(b"a")});
         let wearable =
-            serde_json::json!({"type": "wearable", "pointers": ["urn"], "content": [{}, {}]});
+            entity(json!({"type": "wearable", "pointers": ["urn"], "content": [file, file]}));
         assert_eq!(access_calls_of(&wearable), 3);
     }
 
     #[test]
     fn checks_on_contracts_the_entity_names_are_never_refunded() {
         let wearing = |urn: &str| {
-            serde_json::json!({
+            entity(json!({
                 "type": "profile",
                 "pointers": ["0xabc"],
                 "metadata": {"avatars": [{"avatar": {"wearables": [urn], "emotes": []}}]}
-            })
+            }))
         };
         assert!(!asks_named_contracts(&wearing(
             "urn:decentraland:off-chain:base-avatars:eyebrows_00"
@@ -1516,9 +1624,9 @@ mod tests {
         assert!(asks_named_contracts(&wearing(
             "urn:decentraland:matic:collections-v2:0x0002000000000000000000000000000000000001:0:1"
         )));
-        let emote = serde_json::json!({"type": "emote", "pointers": ["urn"]});
+        let emote = entity(json!({"type": "emote", "pointers": ["urn"]}));
         assert!(asks_named_contracts(&emote));
-        let scene = serde_json::json!({"type": "scene", "pointers": ["0,0"]});
+        let scene = entity(json!({"type": "scene", "pointers": ["0,0"]}));
         assert!(!asks_named_contracts(&scene));
     }
 

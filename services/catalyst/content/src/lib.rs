@@ -34,6 +34,7 @@ pub mod collections_v1;
 mod connection;
 pub use crate::shared::{cors, nul_guard, query_params};
 pub mod entity;
+pub mod entity_limits;
 pub mod errors;
 pub mod formatters;
 pub mod metrics;

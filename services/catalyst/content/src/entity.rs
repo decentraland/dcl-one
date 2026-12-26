@@ -40,7 +40,7 @@ pub struct ContentMapping {
     pub hash: String,
 }
 
-const MAX_CONTENT_FILES: usize = 25_000;
+pub(crate) const MAX_CONTENT_FILES: usize = 25_000;
 
 /// A new upload must declare its content as an array when the field is present.
 pub(crate) fn deserialize_content<'de, D: serde::Deserializer<'de>>(

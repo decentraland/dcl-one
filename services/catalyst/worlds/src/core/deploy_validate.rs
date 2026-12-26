@@ -12,6 +12,8 @@ use crate::content::entity::{is_ipfs_v1, is_ipfs_v2};
 use crate::content::validator::navmap_thumbnail_error;
 
 pub(super) const MAX_ENTITY_FILE_SIZE_BYTES: usize = 5 * 1024 * 1024;
+/// The most memory its JSON may take: half a Genesis City scene's, as its bytes are.
+pub(super) const MAX_PARSED_ENTITY_BYTES: u64 = crate::content::entity_limits::MAX_PARSED_BYTES / 2;
 
 /// File parts one deploy may upload, the entity file included (busboy's `files`).
 pub const MAX_DEPLOY_FILES: usize = 10_000;

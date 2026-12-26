@@ -1,5 +1,8 @@
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value, json, value::RawValue};
 
+use super::entity_limits::parsed_bytes;
 use super::errors::AppError;
 
 pub const MAX_IDS_OR_POINTERS: usize = 1000;
@@ -31,12 +34,17 @@ pub enum BodyRefusal {
 /// A body that is not JSON answers `{ok: false, message}` with the parse
 /// error; one that fails the schema answers `{ok: false, message: "Invalid
 /// JSON body", data}` with the errors AJV 8 (`allErrors: false`) reports for
-/// the `oneOf`: the first error of each branch, then the `oneOf` error.
+/// the `oneOf`: the first error of each branch, then the `oneOf` error. The
+/// body is read to its end, for those errors, and kept only as [`Selectors`].
 pub fn active_entities_body(bytes: &[u8]) -> Result<(bool, Vec<String>), BodyRefusal> {
-    let body: Value = serde_json::from_slice(bytes).map_err(|e| {
+    parsed_bytes(bytes).map_err(|e| {
         BodyRefusal::Schema(json!({ "ok": false, "message": json_parse_message(bytes, &e) }))
     })?;
-    let keys = object_keys_in_order(&body, bytes);
+    // Only an object reads as one.
+    let (body, keys) = serde_json::from_slice::<Selectors>(bytes)
+        .map_or((Value::Null, Vec::new()), |s| {
+            (Value::Object(s.lists), s.keys)
+        });
     let mut errors = Vec::new();
     for (branch, key) in ["ids", "pointers"].into_iter().enumerate() {
         match selector_branch_error(&body, &keys, branch, key) {
@@ -322,6 +330,69 @@ pub fn array_property_error(
     })
 }
 
+/// What the answers to an object body need of it: its first two distinct keys
+/// in body order (a branch names the first that is not its own), and its
+/// `ids` and `pointers`.
+#[derive(Default)]
+struct Selectors {
+    keys: Vec<String>,
+    lists: Map<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for Selectors {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = Selectors;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Selectors, A::Error> {
+                let mut read = Selectors::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    let value: &RawValue = map.next_value()?;
+                    if read.keys.len() < 2 && !read.keys.contains(&key) {
+                        read.keys.push(key.clone());
+                    }
+                    if key == "ids" || key == "pointers" {
+                        let list = serde_json::from_str(value.get());
+                        read.lists
+                            .insert(key, list.map_or(Value::Null, |Items(list)| list));
+                    }
+                }
+                Ok(read)
+            }
+        }
+        deserializer.deserialize_map(Object)
+    }
+}
+
+/// A list up to one item past [`MAX_IDS_OR_POINTERS`], each item that is not a string as null.
+struct Items(Value);
+
+impl<'de> Deserialize<'de> for Items {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct List;
+        impl<'de> Visitor<'de> for List {
+            type Value = Items;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Items, A::Error> {
+                let mut items = Vec::new();
+                while items.len() <= MAX_IDS_OR_POINTERS
+                    && let Some(item) = seq.next_element::<&RawValue>()?
+                {
+                    items.push(serde_json::from_str(item.get()).map_or(Value::Null, Value::String));
+                }
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Items(Value::Array(items)))
+            }
+        }
+        deserializer.deserialize_seq(List)
+    }
+}
+
 /// A JSON object's keys in body order, each once (where JSON.parse keeps a
 /// repeated key).
 #[derive(Default)]
@@ -378,6 +449,20 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A body is kept up to what its answer needs: two keys, and a list to one item past the most.
+    #[test]
+    fn a_body_is_kept_only_as_its_selectors() {
+        let items: Vec<Value> = (0..5000).map(|i| json!({"n": i})).collect();
+        let body = json!({"a": items, "b": items, "ids": items, "pointers": "x"}).to_string();
+        let read: Selectors = serde_json::from_str(&body).unwrap();
+        assert_eq!(read.keys, ["a", "b"]);
+        assert_eq!(
+            read.lists["ids"],
+            json!(vec![Value::Null; MAX_IDS_OR_POINTERS + 1])
+        );
+        assert_eq!(read.lists["pointers"], Value::Null);
     }
 
     /// About 900k distinct keys, a 10 MiB body: the key dedup stays linear

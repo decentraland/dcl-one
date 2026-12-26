@@ -85,6 +85,8 @@ use sqlx::pool::PoolConnection;
 use tokio_util::sync::CancellationToken;
 
 use super::entity::{Entity, EntityType, is_ipfs_v2};
+use super::entity_limits::{self, MAX_ENTITY_FILE_BYTES};
+use super::upload_admission::{BUDGET_EXHAUSTED_MESSAGE, Reservation};
 use super::validator::types::UploadedFile;
 use super::write_deployer::{
     DeployFailure, REQUEST_TTL_FORWARDS_MS, RejectionKind, UPLOAD_HASH_JOBS, Upload, WriteDeployer,
@@ -94,9 +96,6 @@ use crate::auth::{AuthChain, AuthLinkType, hash_bytes_v1};
 use crate::config::Config;
 use crate::jobs::Jobs;
 use crate::storage::{Storage, gc};
-
-/// The entity file cap on both paths: a resume reads it back from the store.
-pub const MAX_ENTITY_FILE_SIZE_BYTES: usize = 10 * 1024 * 1024;
 
 pub const JOB_NAME: &str = "content-partial-uploads-cleanup";
 
@@ -659,16 +658,18 @@ impl Drop for EntityLock {
 /// batch. `quota_exhausted` is the daily quota's Retry-After when the
 /// client's source has spent it: only a resume of the signer's own live
 /// upload, or a replay of a deployed entity not signed by a contract wallet,
-/// may then proceed. `admission` tells the caller what to count.
+/// may then proceed. `admission` tells the caller what to count; `memory`,
+/// the request's reservation, grows by an entity file read back from the store.
 pub async fn handle(
     deployer: &WriteDeployer,
     limits: &Limits,
     batch: Batch,
     quota_exhausted: Option<u64>,
     admission: &mut Admission,
+    memory: &mut Reservation<'_>,
 ) -> Response {
     let entity_id = batch.entity_id.clone();
-    let staged = stage(deployer, limits, batch, quota_exhausted, admission).await;
+    let staged = stage(deployer, limits, batch, quota_exhausted, admission, memory).await;
     match &staged {
         Ok(Outcome::Published(_)) => crate::series::partial_answered("finalized", None),
         Ok(Outcome::Replayed(_)) => crate::series::partial_answered("replayed", None),
@@ -701,6 +702,7 @@ async fn stage(
     batch: Batch,
     quota_exhausted: Option<u64>,
     admission: &mut Admission,
+    memory: &mut Reservation<'_>,
 ) -> Result<Outcome, Refusal> {
     let pool = deployer.pool();
     let entity_id = batch.entity_id.as_str();
@@ -770,14 +772,13 @@ async fn stage(
         .find(|(name, _)| name == entity_id)
         .and_then(|(_, upload)| match upload {
             Upload::Bytes(bytes) => Some(bytes.clone()),
-            // `POST /entities` reads the part hashing to the id; this one does not.
+            // `POST /entities` reads the part hashing to the id, up to the largest entity file.
             Upload::Spooled(_) => None,
         });
     let signed_at = uploaded_entity
         .as_ref()
-        .filter(|bytes| bytes.len() <= MAX_ENTITY_FILE_SIZE_BYTES)
         .filter(|bytes| hash_bytes_v1(bytes) == entity_id)
-        .and_then(|bytes| serde_json::from_slice::<Entity>(bytes).ok())
+        .and_then(|bytes| entity_limits::read_new_entity(bytes).ok())
         .map(|entity| entity.timestamp);
     match signed_at {
         Some(signed_at) => {
@@ -800,6 +801,7 @@ async fn stage(
         &auth_chain,
         &deployer_address,
         uploaded_entity,
+        memory,
     )
     .await?;
     let lock_started = Instant::now();
@@ -839,6 +841,7 @@ async fn prepare(
     auth_chain: &AuthChain,
     deployer_address: &str,
     uploaded_entity: Option<Bytes>,
+    memory: &mut Reservation<'_>,
 ) -> Result<Prepared, Refusal> {
     let pool = deployer.pool();
     let entity_id = batch.entity_id.as_str();
@@ -884,25 +887,34 @@ async fn prepare(
         files.insert(key, file);
     }
 
+    if let Some(len) = files.get(entity_id).map(UploadedFile::len)
+        && len > MAX_ENTITY_FILE_BYTES as u64
+    {
+        return Err(Refusal::invalid(format!(
+            "The entity file '{entity_id}' is too large ({len} bytes, max {MAX_ENTITY_FILE_BYTES})."
+        )));
+    }
     let entity_bytes = match uploaded_entity {
-        Some(bytes) => {
-            if bytes.len() > MAX_ENTITY_FILE_SIZE_BYTES {
-                return Err(Refusal::invalid(format!(
-                    "The entity file '{entity_id}' is too large ({} bytes, max {MAX_ENTITY_FILE_SIZE_BYTES}).",
-                    bytes.len()
-                )));
+        Some(bytes) => bytes,
+        None => {
+            let bytes =
+                read_back_entity_file(deployer, limits, entity_id, auth_chain, deployer_address)
+                    .await?;
+            // One the request carries was reserved when it was read.
+            let parsed = entity_limits::parsed_within_limits(&bytes).unwrap_or(0);
+            let heap = entity_limits::deploy_heap(bytes.len() as u64, parsed);
+            if !memory.grow(memory.bytes() + heap) {
+                return Err(Refusal::Unavailable {
+                    errors: vec![BUDGET_EXHAUSTED_MESSAGE.to_string()],
+                    retry_after: INTERNAL_ERROR_RETRY_AFTER_SECS,
+                });
             }
             bytes
         }
-        None => {
-            read_back_entity_file(deployer, limits, entity_id, auth_chain, deployer_address).await?
-        }
     };
 
-    let mut entity: Entity = serde_json::from_slice(&entity_bytes).map_err(|e| {
-        tracing::info!(entity_id, error = %e, "partial upload refused: unparsable entity file");
-        Refusal::invalid("There was a problem parsing the entity")
-    })?;
+    let mut entity = entity_limits::read_new_entity(&entity_bytes)
+        .map_err(|e| Refusal::invalid(e.answer(entity_id)))?;
     entity.id = entity_id.to_string();
     for pointer in &mut entity.pointers {
         *pointer = pointer.to_lowercase();
@@ -1065,9 +1077,9 @@ async fn read_back_entity_file(
         .await
         .map_err(|e| store_unreadable(entity_id, &e))?
         .ok_or_else(|| Refusal::must_include(entity_id))?;
-    if stored.len() > MAX_ENTITY_FILE_SIZE_BYTES {
+    if stored.len() > MAX_ENTITY_FILE_BYTES {
         return Err(Refusal::invalid(format!(
-            "The stored entity file is too large (over {MAX_ENTITY_FILE_SIZE_BYTES} bytes)."
+            "The stored entity file is too large (over {MAX_ENTITY_FILE_BYTES} bytes)."
         )));
     }
     if hash_bytes_v1(&stored) != entity_id {
