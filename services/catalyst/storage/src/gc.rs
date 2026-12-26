@@ -1155,13 +1155,14 @@ pub async fn referenced_rows_among_on(
 }
 
 /// [`referenced_rows_among_on`] for `namespace`'s tree alone: its catalog's rows and its live
-/// handoff pins, without the fixed references.
+/// handoff pins, without the fixed references. Made for one hold's keys, in the lock's
+/// transaction: the published scenes' files are looked up by index.
 pub async fn referenced_rows_among_in(
     conn: &mut sqlx::PgConnection,
     namespace: Namespace,
     keys: &[String],
 ) -> Result<HashSet<String>, GcError> {
-    let mut found = rows_among(conn, catalog(namespace)?, keys, true, ALL_ROWS).await?;
+    let mut found = rows_among(conn, catalog(namespace)?, keys, true, SceneRows::Indexed).await?;
     found.extend(handoff::pinned_among(conn, &[namespace], keys).await?);
     Ok(found)
 }
@@ -1247,16 +1248,20 @@ fn pictures_sql() -> String {
         let live = reference_predicate(None, source);
         format!("SELECT DISTINCT {column} FROM {table} WHERE {column} = ANY($1){live}")
     });
-    let scenes = SCENE_FILE_TABLES.iter().map(|table| {
+    columns
+        .chain(scene_probes())
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+}
+
+/// One lookup per key in each of the [`SCENE_FILE_TABLES`].
+fn scene_probes() -> impl Iterator<Item = String> {
+    SCENE_FILE_TABLES.iter().map(|table| {
         format!(
             "SELECT key FROM unnest($1::text[]) key WHERE EXISTS (SELECT 1 FROM {table} \
              WHERE jsonb_path_query_array(entity, '$.content[*].hash') @> to_jsonb(ARRAY[key]))"
         )
-    });
-    columns
-        .chain(scenes)
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ")
+    })
 }
 
 async fn references_among(
@@ -1279,10 +1284,12 @@ async fn references_among(
     Ok(found)
 }
 
-/// Read lists at most this many transactions old, or reuse the collector's full scan.
+/// Read lists at most this many transactions old, reuse the collector's full scan, or look each
+/// key up ([`scene_rows_by_index`]).
 enum SceneRows<'a> {
     Read(i64),
     Scanned(&'a SceneScan),
+    Indexed,
 }
 
 const ALL_ROWS: SceneRows<'static> = SceneRows::Read(i32::MAX as i64);
@@ -1325,6 +1332,9 @@ async fn rows_among(
                         .cloned(),
                 );
             }
+            SceneRows::Indexed => {
+                found.extend(scene_rows_by_index(conn, keys, pending).await?);
+            }
         }
     }
     Ok(found)
@@ -1351,6 +1361,42 @@ async fn scene_rows_among(
     .bind(max_age)
     .fetch_all(&mut *conn)
     .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// [`scene_rows_among`] over every row, the published scenes by the indexes on their files'
+/// hashes. Unfinished uploads are few and have no such index: their lists are read. `conn` must
+/// be in a transaction for the setting to hold.
+async fn scene_rows_by_index(
+    conn: &mut sqlx::PgConnection,
+    keys: &[String],
+    pending: bool,
+) -> Result<HashSet<String>, GcError> {
+    let mut parts: Vec<String> = scene_probes().collect();
+    if pending {
+        parts.push(
+            "SELECT e ->> 'hash' FROM worlds.pending_scenes s CROSS JOIN LATERAL jsonb_array_elements( \
+               CASE WHEN jsonb_typeof(s.entity -> 'content') = 'array' THEN s.entity -> 'content' ELSE '[]'::jsonb END) e \
+             WHERE e ->> 'hash' IN (SELECT unnest($1))"
+                .to_string(),
+        );
+    }
+    // The planner leaves out what reading a document costs: under some 1,500 scenes it reads
+    // every one again for each key.
+    let before: String = sqlx::query_scalar("SELECT current_setting('enable_seqscan')")
+        .fetch_one(&mut *conn)
+        .await?;
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *conn)
+        .await?;
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(parts.join(" UNION ALL ")))
+        .bind(keys)
+        .fetch_all(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('enable_seqscan', $1, true)")
+        .bind(before)
+        .execute(&mut *conn)
+        .await?;
     Ok(rows.into_iter().collect())
 }
 
@@ -2165,6 +2211,53 @@ mod tests {
             pictures_among_on(&mut conn, &keys).await.unwrap(),
             HashSet::from(["live".to_string(), "retired".to_string()])
         );
+        for (n, document) in (0..).zip(documents("pending")) {
+            sqlx::query(
+                "INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at) \
+                 VALUES ($1, 'shapes.dcl.eth', '{\"0,0\"}', $2, '0x1', now())",
+            )
+            .bind(format!("pending-{n}"))
+            .bind(document)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        // A few small documents, which the planner would rather read whole for each key.
+        sqlx::query("ANALYZE worlds.world_scenes, worlds.retired_world_scenes")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let named = |names: &[&str]| -> HashSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
+        let mut keys = keys.to_vec();
+        keys.push("pending".to_string());
+        assert_eq!(
+            scene_rows_by_index(&mut tx, &keys, false).await.unwrap(),
+            named(&["live", "retired"])
+        );
+        assert_eq!(
+            scene_rows_by_index(&mut tx, &keys, true).await.unwrap(),
+            named(&["live", "retired", "pending", "7"]),
+            "an upload's hash is read as text"
+        );
+        let whole_reads: i64 = sqlx::query_scalar(
+            "SELECT sum(seq_scan)::bigint FROM pg_stat_xact_user_tables \
+             WHERE schemaname = 'worlds' AND relname IN ('world_scenes', 'retired_world_scenes')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            whole_reads, 0,
+            "the published scenes are looked up by index"
+        );
+        let setting: String = sqlx::query_scalar("SELECT current_setting('enable_seqscan')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(setting, "on", "the caller's setting is put back");
     }
 
     /// Each column keeps one tree's copies: the Builder's upload records and draft hashes the
