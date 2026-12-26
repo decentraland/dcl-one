@@ -169,7 +169,7 @@ impl<'a> Request<'a> {
     fn id(&self) -> Option<Value> {
         match self.id.map(RawValue::get) {
             None => Some(Value::Null),
-            Some(id) if id.starts_with(['{', '[']) => None,
+            Some(id) if id.starts_with(['{', '[', 't', 'f']) => None,
             Some(id) => serde_json::from_str(id).ok(),
         }
     }
@@ -841,6 +841,10 @@ pub(super) mod tests {
             ),
             (
                 r#"{"id":[4],"method":"net_version"}"#,
+                vec![invalid(json!(null))],
+            ),
+            (
+                r#"{"id":true,"method":"net_version"}"#,
                 vec![invalid(json!(null))],
             ),
             (
