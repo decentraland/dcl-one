@@ -73,7 +73,7 @@ const TOOLS: ToolDef[] = [
   {
     mode: 'water',
     label: 'Water',
-    title: 'Water: fill hollows with ponds and lakes',
+    title: 'Water: ponds, lakes and open sea',
     icon: <TbDroplet />,
     Card: WaterCard,
     More: WaterMore,

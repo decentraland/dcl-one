@@ -3,10 +3,19 @@ import type { TerrainField } from '../field';
 import { CELL_HOLE } from '../field';
 import { halfWeightRadius } from '../brush';
 import { effectiveLayerAt, slopeAt } from '../effective';
-import { floodRegion, levelFromSpill, spillMap, vertexAt, waterOutline } from '../water';
+import {
+  floodRegion,
+  levelFromSpill,
+  openWaterLevel,
+  spillMap,
+  vertexAt,
+  waterBorder,
+  waterOutline,
+} from '../water';
 import { copiesNear } from '../scatter';
 import type { SculptKind, TerrainState } from './state';
 import {
+  COPY_MARKER_SEGMENTS,
   CURSOR_SEGMENTS,
   CURSOR_COLOR,
   INNER_RING_COLOR,
@@ -39,10 +48,11 @@ export function installCursor(shared: Shared): void {
     radius: number,
     color: [number, number, number],
     height?: number,
+    segments = CURSOR_SEGMENTS,
   ): ToolOverlayShape => {
     const points = [];
-    for (let i = 0; i <= CURSOR_SEGMENTS; i++) {
-      const angle = (i / CURSOR_SEGMENTS) * Math.PI * 2;
+    for (let i = 0; i <= segments; i++) {
+      const angle = (i / segments) * Math.PI * 2;
       const x = center.x + Math.cos(angle) * radius;
       const z = center.z + Math.sin(angle) * radius;
       points.push({ x, y: (height ?? shared.field!.sample(x, z)) + 0.05, z });
@@ -67,11 +77,9 @@ export function installCursor(shared: Shared): void {
   let spillCache: { field: TerrainField; hash: number; map: Float32Array } | null = null;
 
   /** The last hovered pool, reused while the pointer stays inside it. */
-  let shore: { level: number; region: Uint8Array; lines: { x: number; z: number }[][] } | null =
-    null;
+  let shore: ReturnType<Shared['waterAt']> = null;
 
-  /** What water put at `point` would fill: its level, area and shoreline; null where it runs off. */
-  const waterAt = (point: { x: number; z: number }) => {
+  const waterAt: Shared['waterAt'] = point => {
     if (!shared.field) return null;
     const hash = heightsHash(shared.field.heights);
     if (!spillCache || spillCache.field !== shared.field || spillCache.hash !== hash) {
@@ -80,18 +88,31 @@ export function installCursor(shared: Shared): void {
     }
     const index = vertexAt(shared.field, point.x, point.z);
     if (index < 0) return null;
-    const level = levelFromSpill(shared.field, spillCache.map, index);
+    const held = levelFromSpill(shared.field, spillCache.map, index);
+    const level = held ?? openWaterLevel(shared.field, index);
     if (level === null) return null;
-    if (shore && shore.region[index] === 1 && Math.abs(shore.level - level) < 1e-4) return shore;
+    const open = held === null;
+    if (
+      shore &&
+      shore.open === open &&
+      shore.region[index] === 1 &&
+      Math.abs(shore.level - level) < 1e-4
+    ) {
+      return shore;
+    }
     const region = floodRegion(shared.field, { x: point.x, z: point.z, level });
-    shore = { level, region, lines: waterOutline(shared.field, region, level) };
+    const lines = waterOutline(shared.field, region, level);
+    if (open) lines.push(...waterBorder(shared.field, region));
+    shore = { level, open, region, lines };
     return shore;
   };
 
   const drawCursor = () => {
     if (!ctx.surface) return;
     const showHover = (waterHover: TerrainState['waterHover']) => {
-      if (shared.state.waterHover !== waterHover) shared.setState({ waterHover });
+      const now = shared.state.waterHover;
+      if (now?.level !== waterHover?.level || now?.open !== waterHover?.open)
+        shared.setState({ waterHover });
     };
     if (
       !shared.field ||
@@ -223,7 +244,9 @@ export function installCursor(shared: Shared): void {
           MAX_COPY_MARKERS,
         );
         for (const copy of near) {
-          if (inBrush.has(copy.model)) shapes.push(ring(copy, 0.15, COPY_COLOR));
+          if (inBrush.has(copy.model)) {
+            shapes.push(ring(copy, 0.15, COPY_COLOR, undefined, COPY_MARKER_SEGMENTS));
+          }
         }
         break;
       }
@@ -242,7 +265,7 @@ export function installCursor(shared: Shared): void {
         } else {
           shapes.push(ring(shared.hit, 0.5, RUNOFF_COLOR), ring(shared.hit, 0.15, RUNOFF_COLOR));
         }
-        showHover(water ? Math.round(water.level * 100) / 100 : 'runs-off');
+        showHover(water ? { level: Math.round(water.level * 100) / 100, open: water.open } : null);
         break;
       }
     }

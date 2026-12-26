@@ -40,7 +40,8 @@ terrain is its first tool.
 5. **Both viewports host tools.** Babylon draws previews as raw meshes. Bevy runs the engine
    in an iframe, where a scene can draw only primitives and model files, so its tool surface
    splits three ways: the editor agent scene streams the ray under the pointer and draws
-   overlay lines as thin boxes over the editor bus; the page reads button presses from the
+   overlay lines as thin boxes over the editor bus, once per engine update, and hides and
+   reuses the boxes instead of removing them; the page reads button presses from the
    engine iframe's DOM, so a release the engine misses cannot leave a stroke running; and
    previews are model files (`preview: 'model'`) shown on the tool's entities through editor-only
    engine writes. A tool writes those files with `files.writeUntracked`, outside the undo
@@ -243,9 +244,11 @@ The tools' pictures (presets, textures) are files beside the bundle
   "Raise base level" lifts all the ground, and optionally the scene's items, so creators can
   dig down to 0: every parcel's physics floor is at 0 and nothing below it is walkable.
 - **Water:** a click floods the hollow under the pointer up to where it would spill over the
-  scene's edge or onto an unowned parcel. Before the click, the pointer shows the shoreline that
-  click would fill and its level, or that water would run off from there; one pass from the
-  scene's edges gives every point's spill level, so hovering stays cheap. Each body bakes to
+  scene's edge or onto an unowned parcel. Where no hollow holds water, the click puts open water
+  0.5 m over the ground there: it covers all the connected lower ground and stops flat at the
+  scene's border, as the Island preset's sea does. Before the click, the pointer shows the
+  outline that click would fill and its level; one pass from the scene's edges gives every
+  point's spill level, so hovering stays cheap. Each body bakes to
   `assets/terrain/chunks/water-<id>.<hash>.glb`: flat rectangles at its level, a see-through
   material in one of three styles with a shared tiling normal map, and no collider, so avatars
   wade through it. Its origin is the body's centre, so clients sort it against other

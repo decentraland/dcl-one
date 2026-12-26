@@ -31,6 +31,10 @@ const RIPPLE_LIFT = 0.01;
 const RIPPLE_HIDDEN = 0.0001;
 /** How far under the rim the water settles by default, metres. */
 const RIM_MARGIN = 0.05;
+/** How deep water stands over the clicked ground where no hollow holds it, metres. */
+export const OPEN_WATER_DEPTH = 0.5;
+/** Steps the level of such water moves in, so hovering uneven ground redraws it seldom. */
+const OPEN_WATER_STEP = 0.25;
 /** Most vertices one body may cover: a whole 6 × 6 scene at 0.25 m is ~600,000. */
 const MAX_REGION = 1_000_000;
 
@@ -147,6 +151,19 @@ export function levelFromSpill(field: TerrainField, spill: Float32Array, index: 
   return rim > field.heights[index] + 0.02 ? rim : null;
 }
 
+/**
+ * The level of water put at a vertex no hollow holds: a little over the ground there, so it
+ * floods all the lower ground around it and stops at the scene's edge. Null outside the
+ * scene's parcels and where the height limit leaves no room above the ground.
+ */
+export function openWaterLevel(field: TerrainField, index: number): number | null {
+  if (!field.ownsVertex(index % field.columns, Math.floor(index / field.columns))) return null;
+  const ground = field.heights[index];
+  const steps = Math.round((ground + OPEN_WATER_DEPTH) / OPEN_WATER_STEP);
+  const level = Math.min(field.maxHeight, steps * OPEN_WATER_STEP);
+  return level > ground + 0.02 ? level : null;
+}
+
 type Point2 = { x: number; z: number };
 
 /** Most points an outline may have in all, so the Bevy viewport's line boxes stay few. */
@@ -236,6 +253,37 @@ export function waterOutline(field: TerrainField, region: Uint8Array, level: num
   if (total <= MAX_OUTLINE_POINTS) return simple;
   const every = Math.ceil(total / MAX_OUTLINE_POINTS);
   return simple.map(l => l.filter((_, i) => i % every === 0 || i === l.length - 1));
+}
+
+/**
+ * Where a flooded region stops at the scene's border: a straight line for each stretch of
+ * water along the outer side of a parcel. {@link waterOutline} leaves those sides open.
+ */
+export function waterBorder(field: TerrainField, region: Uint8Array): Point2[][] {
+  const n = field.cellsPerParcel;
+  const lines: Point2[][] = [];
+  const side = (col: number, row: number, dc: number, dr: number) => {
+    const point = (k: number) => ({ x: field.xOf(col + dc * k), z: field.zOf(row + dr * k) });
+    let start = -1;
+    for (let k = 0; k <= n + 1; k++) {
+      const wet = k <= n && region[field.index(col + dc * k, row + dr * k)] === 1;
+      if (wet && start < 0) start = k;
+      if (!wet && start >= 0) {
+        if (k - 1 > start) lines.push([point(start), point(k - 1)]);
+        start = -1;
+      }
+    }
+  };
+  for (let r = 0; r < field.depthParcels; r++) {
+    for (let c = 0; c < field.widthParcels; c++) {
+      if (!field.ownsParcelAt(c, r)) continue;
+      if (!field.ownsParcelAt(c, r - 1)) side(c * n, r * n, 1, 0);
+      if (!field.ownsParcelAt(c, r + 1)) side(c * n, (r + 1) * n, 1, 0);
+      if (!field.ownsParcelAt(c - 1, r)) side(c * n, r * n, 0, 1);
+      if (!field.ownsParcelAt(c + 1, r)) side((c + 1) * n, r * n, 0, 1);
+    }
+  }
+  return lines;
 }
 
 /** Drops points that lie within a centimetre of the straight line through their neighbours. */

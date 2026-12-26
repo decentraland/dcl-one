@@ -50,28 +50,49 @@ const Shortcuts: React.FC<Props> = ({
   return (
     <div className="Shortcuts">
       <div className="Buttons">
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={onResetCamera}
-        >
-          <ResetCameraIcon size={ICON_SIZE} />
-        </Button>
+        <InfoTooltip
+          text="Reset Camera"
+          trigger={
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-label="Reset Camera"
+              onClick={onResetCamera}
+            >
+              <ResetCameraIcon size={ICON_SIZE} />
+            </Button>
+          }
+          position="top center"
+        />
         <div className="ZoomButtons">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onZoomIn}
-          >
-            <ZoomInIcon size={ICON_SIZE} />
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onZoomOut}
-          >
-            <ZoomOutIcon size={ICON_SIZE} />
-          </Button>
+          <InfoTooltip
+            text="Zoom In"
+            trigger={
+              <Button
+                variant="secondary"
+                size="sm"
+                aria-label="Zoom In"
+                onClick={onZoomIn}
+              >
+                <ZoomInIcon size={ICON_SIZE} />
+              </Button>
+            }
+            position="top center"
+          />
+          <InfoTooltip
+            text="Zoom Out"
+            trigger={
+              <Button
+                variant="secondary"
+                size="sm"
+                aria-label="Zoom Out"
+                onClick={onZoomOut}
+              >
+                <ZoomOutIcon size={ICON_SIZE} />
+              </Button>
+            }
+            position="top center"
+          />
         </div>
         <InfoTooltip
           text="View Shortcuts"
@@ -79,6 +100,7 @@ const Shortcuts: React.FC<Props> = ({
             <Button
               variant="secondary"
               size="sm"
+              aria-label="View Shortcuts"
               className={cx({ Active: showShortcuts })}
               onClick={handleToggleShortcutsOverlay}
             >

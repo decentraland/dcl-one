@@ -707,7 +707,7 @@ describe('the terrain session with model previews', () => {
     pointer('move', 8, 8);
     // Before the click: the level it would fill to, and its shoreline drawn around the hollow.
     const hover = session.getState().waterHover;
-    expect(typeof hover).toBe('number');
+    expect(hover?.open).toBe(false);
     const shapes = vi.mocked(surface.setOverlay).mock.lastCall![1]!;
     const shore = shapes.find(shape => shape.kind === 'polyline')!;
     expect(shore.kind === 'polyline' && shore.points.length).toBeGreaterThan(8);
@@ -716,7 +716,8 @@ describe('the terrain session with model previews', () => {
     await until(() => dataLayer.importAsset.mock.calls.length > commits);
     await until(() => !session.getState().saving);
     const [body] = session.getState().water;
-    expect(body.level).toBe(hover);
+    expect(body.id).toBe('pond');
+    expect(body.level).toBe(hover?.level);
     expect(body.level).toBeGreaterThan(0.5);
     expect(body.empty).toBe(false);
     expect(srcsMatching(/water-pond\.[0-9a-f]{8}\.glb$/)).toHaveLength(1);
@@ -727,25 +728,52 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
-  it('should say why water will not stay on open ground', async () => {
+  it('should cover open ground with water up to the scene edge', async () => {
     const session = await start();
     await session.perform({ type: 'setMode', mode: 'water' });
+    const commits = dataLayer.importAsset.mock.calls.length;
     pointer('move', 8, 8);
-    expect(session.getState().waterHover).toBe('runs-off');
+    expect(session.getState().waterHover).toEqual({ level: 0.5, open: true });
+    // Flat ground has no shoreline: the scene's border is drawn instead.
+    const shapes = vi.mocked(surface.setOverlay).mock.lastCall![1]!;
+    const border = shapes.filter(s => s.kind === 'polyline' && s.points.length === 2);
+    expect(border.length).toBeGreaterThanOrEqual(4);
     pointer('down', 8, 8);
-    expect(session.getState().hint).toMatch(/run off/);
+    pointer('up', 8, 8);
+    await until(() => dataLayer.importAsset.mock.calls.length > commits);
+    await until(() => !session.getState().saving);
+    expect(session.getState().hint).toBeNull();
+    expect(session.getState().water).toMatchObject([{ id: 'sea', level: 0.5, empty: false }]);
+    expect(srcsMatching(/water-sea\.[0-9a-f]{8}\.glb$/)).toHaveLength(1);
+    // Another click on it adds no second sheet over the first.
+    pointer('down', 4, 4);
+    pointer('up', 4, 4);
+    expect(session.getState().hint).toMatch(/already here/);
+    expect(session.getState().water).toHaveLength(1);
+    session.dispose();
+  });
+
+  it('should say why no water fits on ground at the height limit', async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: session.getState().maxHeight });
+    await session.perform({ type: 'setMode', mode: 'water' });
+    pointer('move', 8, 8);
+    expect(session.getState().waterHover).toBeNull();
+    pointer('down', 8, 8);
+    expect(session.getState().hint).toMatch(/height limit/);
     expect(session.getState().water).toEqual([]);
     session.dispose();
   });
 
   it('should keep a hint through the panel syncing and drop it at the next action', async () => {
     const session = await start();
+    await session.perform({ type: 'fill', height: session.getState().maxHeight });
     await session.perform({ type: 'setMode', mode: 'water' });
     pointer('move', 8, 8);
     pointer('down', 8, 8);
-    expect(session.getState().hint).toMatch(/run off/);
+    expect(session.getState().hint).toMatch(/height limit/);
     await session.perform({ type: 'sync' });
-    expect(session.getState().hint).toMatch(/run off/);
+    expect(session.getState().hint).toMatch(/height limit/);
     await session.perform({ type: 'setBrush', brush: { radius: 3 } });
     expect(session.getState().hint).toBeNull();
     session.dispose();
