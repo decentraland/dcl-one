@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::error::ValidationResponse;
 use super::types::*;
@@ -31,11 +31,16 @@ pub fn validate_spring_bones_metadata(entity: &Entity) -> ValidationResponse {
         .and_then(|d| d.get("representations"))
         .and_then(|r| r.as_array())
     {
+        // The first entry of a repeated name counts.
+        let mut hash_of: HashMap<&str, &str> = HashMap::new();
+        for c in &entity.content {
+            hash_of.entry(&c.file).or_insert(&c.hash);
+        }
         for rep in reps {
             if let Some(main_file) = rep.get("mainFile").and_then(|f| f.as_str())
-                && let Some(entry) = entity.content.iter().find(|c| c.file == main_file)
+                && let Some(hash) = hash_of.get(main_file)
             {
-                active_hashes.insert(entry.hash.as_str());
+                active_hashes.insert(hash);
             }
         }
     }
@@ -413,6 +418,18 @@ mod spring_bones_tests {
             })),
         };
         assert!(validate_spring_bones_metadata(&entity).is_ok());
+    }
+
+    #[test]
+    fn the_first_entry_of_a_repeated_file_name_counts() {
+        for (hash, passes) in [(FILE_HASH, true), (FILE2_HASH, false)] {
+            let mut entity = wearable_with_spring_bones(json!({
+                "version": 1,
+                "models": models_map(&[(hash, bones_map(&[]))]),
+            }));
+            entity.content[1].file = entity.content[0].file.clone();
+            assert_eq!(validate_spring_bones_metadata(&entity).is_ok(), passes);
+        }
     }
 
     #[test]
