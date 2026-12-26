@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CartLine } from "../model/purchase";
-import { emailTradingAccess, emailTradingToken, isResale, listingTypeFor, marketplaceAccess, needsMarketplace, type MarketplaceAudience } from "./access-rule";
+import { emailTradingAccess, emailTradingToken, isResale, lineAudience, listingTypeFor, marketplaceAccess, needsMarketplace, type MarketplaceAudience } from "./access-rule";
 import { SIGNED_OUT, type Session } from "../model/settlement";
 import { evmAddress } from "../model/address";
 
@@ -83,6 +83,29 @@ describe("who a Marketplace feature is for", () => {
     expect(sends(web2, "mana", { resolving: true })).toBe("pending");
     expect(sends(web2, "web3")).toBe("off");
     expect(sends(out, "mana")).toBe("off");
+  });
+
+  it("`resales` takes whoever `mana` takes and a visitor who isn't signed in, still waiting on the flag and the session", () => {
+    expect(access(out, "resales")).toBe("on");
+    expect([true, false, null, undefined].map((held) => access(web2, "resales", held))).toEqual([true, false, null, undefined].map((held) => access(web2, "mana", held)));
+    expect(access(web3, "resales")).toBe("on");
+    expect(marketplaceAccess(true, { session: web2, resolving: false, sendsOnEthereum: true }, true, "resales")).toBe("on");
+    for (const audience of ["resales", "ethereumResales"] as const) {
+      expect(marketplaceAccess(false, { session: out, resolving: false }, true, audience)).toBe("off");
+      expect(marketplaceAccess(true, { session: out, resolving: false }, false, audience)).toBe("off");
+      expect(marketplaceAccess(null, { session: out, resolving: false }, true, audience)).toBe("pending");
+      expect(marketplaceAccess(true, { session: out, resolving: true }, true, audience)).toBe("pending");
+    }
+  });
+
+  it("`ethereumResales` takes a web3 session and a visitor who isn't signed in, never a web2 account", () => {
+    expect([web3, out].map((s) => access(s, "ethereumResales"))).toEqual(["on", "on"]);
+    expect(access(web2, "ethereumResales", true)).toBe("off");
+  });
+
+  it("a cart line is priced for who may see its sale: a Polygon resale, an Ethereum one, or a rental", () => {
+    const on = (chainId: number, rentalId?: string) => lineAudience({ ...line("token", { rentalId }), asset: { chainId, token: { kind: "token", tokenId: "42" } } } as unknown as CartLine);
+    expect([on(137), on(1), on(1, "r1"), on(137, "r1")]).toEqual(["resales", "ethereumResales", "web3", "web3"]);
   });
 
   it("`web3` takes a web3 session only, whatever MANA a web2 account holds", () => {

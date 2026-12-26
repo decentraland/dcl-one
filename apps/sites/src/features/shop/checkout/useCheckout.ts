@@ -269,10 +269,11 @@ export function useCheckout(
   // A resale or a rental saved before is the Marketplace's (market/access.tsx): until it is on for this visitor the
   // line is neither priced nor bought. Off, it blocks the checkout until removed; pending, the cart is still checking.
   // Everything below prices and pays `lines`.
-  // Each line by its own audience: a Polygon resale spends Polygon MANA, a rental or an Ethereum line needs web3.
-  const manaAccess = useMarketplaceAccess("mana");
+  // Each line by its own audience (lineAudience).
+  const resaleAccess = useMarketplaceAccess("resales");
+  const ethereumAccess = useMarketplaceAccess("ethereumResales");
   const web3Access = useMarketplaceAccess("web3");
-  const lineAccess = useCallback((line: CartLine) => (lineAudience(line) === "web3" ? web3Access : manaAccess), [manaAccess, web3Access]);
+  const lineAccess = useCallback((line: CartLine) => ({ resales: resaleAccess, ethereumResales: ethereumAccess, web3: web3Access })[lineAudience(line)], [resaleAccess, ethereumAccess, web3Access]);
   const heldBack = useMemo(() => allLines.filter((l) => needsMarketplace(l) && lineAccess(l) !== "on").map((l) => l.id), [allLines, lineAccess]);
   const offMarket = useMemo(() => {
     const off = allLines.filter((l) => needsMarketplace(l) && lineAccess(l) === "off").map((l) => l.id);

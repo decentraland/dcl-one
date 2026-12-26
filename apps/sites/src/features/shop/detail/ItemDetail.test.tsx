@@ -988,6 +988,18 @@ describe("the token route (one existing copy)", () => {
     expect(screen.queryByTestId("cta-buy")).toBeNull();
   });
 
+  it("signed out, a resale shows its MANA price, and Buy asks to sign in", async () => {
+    onTestFinished(marketplaceOn());
+    const onSignIn = vi.fn();
+    tokenPage({ offers: { kind: "resale" }, host: fixtureHost("signedOut", undefined, { onSignIn }) });
+    const buy = await screen.findByTestId("cta-sign-in");
+    expect(buy).toHaveTextContent("Buy with MANA");
+    expect(screen.getByTestId("item-price")).toHaveTextContent("MANA");
+    expect(screen.queryByTestId("pay-credits")).toBeNull();
+    fireEvent.click(buy);
+    expect(onSignIn).toHaveBeenCalledOnce();
+  });
+
   it("web3 resale: MANA is the only choice", async () => {
     tokenPage({ session: "web3", offers: { kind: "resale" } });
     expect(await screen.findByTestId("cta-buy")).toHaveTextContent("Buy with MANA");
@@ -1707,23 +1719,17 @@ describe("latest sales and owners", () => {
     expect(seen.sales[0]!.searchParams.get("tokenId")).toBeNull();
   });
 
-  it("a web2 account holding no MANA, or a signed-out visitor, sees the owners and the sales, but no listings or offers to act on", async () => {
-    for (const session of ["web2", "signedOut"] as const) {
-      const seen = { sales: [] as URL[], owners: [] as URL[] };
-      const view = itemPage({ session, overrides: answers(seen) });
-      const activity = await screen.findByTestId("item-activity");
-      expect(within(activity).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
-      expect(within(activity).queryByRole("tab")).toBeNull();
-      expect(await within(activity).findAllByTestId("activity-owner")).toHaveLength(2);
-      expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
-      view.unmount();
-      invalidateShopQueries();
-    }
+  it("a web2 account holding no MANA sees the owners and the sales, but no listings or offers to act on", async () => {
+    itemPage({ session: "web2", overrides: answers({ sales: [], owners: [] }) });
+    const activity = await screen.findByTestId("item-activity");
+    expect(within(activity).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
+    expect(within(activity).queryByRole("tab")).toBeNull();
+    expect(await within(activity).findAllByTestId("activity-owner")).toHaveLength(2);
+    expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
   });
 
-  it("a session that can trade sees Listings, Owners and Offers", async () => {
-    const seen = { sales: [] as URL[], owners: [] as URL[] };
-    itemPage({ overrides: answers(seen) });
+  it.each(["web3", "signedOut"] as const)("a %s visitor sees Listings, Owners and Offers", async (session) => {
+    itemPage({ session, overrides: answers({ sales: [], owners: [] }) });
     const activity = await screen.findByTestId("item-activity");
     expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Listings", "Owners", "Offers"]);
   });

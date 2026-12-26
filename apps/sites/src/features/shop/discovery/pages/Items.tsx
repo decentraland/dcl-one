@@ -16,6 +16,7 @@ import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness
 import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
@@ -60,11 +61,12 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   useSeo({ title: seo?.title ?? (rawQuery ? seoSearchTitle(rawQuery) : SEO_TITLE) });
 
   const flags = useShopFlags();
-  const marketplace = useMarketplace("mana");
-  // The grid's resale results follow the `mana` audience: wait for it before fetching them on a cold navigation.
-  const marketplaceAccess = useMarketplaceAccess("mana");
-  // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on.
-  const nameResaleAccess = useMarketplaceAccess("web3");
+  const marketplace = useMarketplace("resales");
+  const { session } = useShopWallet();
+  // The grid's resale results follow the `resales` audience: wait for it before fetching them on a cold navigation.
+  const marketplaceAccess = useMarketplaceAccess("resales");
+  // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on; signed out, they are there to see.
+  const nameResaleAccess = useMarketplaceAccess("ethereumResales");
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
   const networkRequested = networkRequestedIn(searchParams);
   const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested, networkRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, networkRequested, paginated, q]);
@@ -170,8 +172,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             subCategory={subCategory}
             onCategory={pickCategory}
             // The LAND page is a Marketplace page (its route's MarketplaceGate) and, as the Shop's LAND tab, not offered in
-            // the iOS web view: its row only where both let the visitor through.
-            landsHref={marketplace && !isIapMode() ? `${SHOP_BASE}/lands` : undefined}
+            // the iOS web view: its row only where both let the visitor through, and once signed in.
+            landsHref={marketplace && session.kind !== "signedOut" && !isIapMode() ? `${SHOP_BASE}/lands` : undefined}
             linkComponent={ChromeLink}
             onSub={(v) => setFilters({ subCategory: v })}
             priceMin={priceMin}

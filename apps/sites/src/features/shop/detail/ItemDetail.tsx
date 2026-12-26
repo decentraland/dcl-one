@@ -331,7 +331,7 @@ export default function ItemDetail() {
   const launch = usePurchaseLauncher();
   const buysInPlace = useBuysInPlace();
   // Resales, bids, owner actions, LAND, owners and sales are the Marketplace (market/access.tsx), by audience
-  // (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may see (owners, sales, LAND) is
+  // (access-rule.ts): seeing resales and offers is "resales" (who can spend Polygon MANA, or isn't signed in yet), what anyone may see (owners, sales, LAND) is
   // "everyone", and selling or anything on Ethereum is "web3". Off, the page is the old shop's: the item and its sale.
   const publicAccess = useMarketplaceAccess("everyone");
   const marketplacePublic = publicAccess === "on";
@@ -371,7 +371,7 @@ export default function ItemDetail() {
   const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
   const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
   const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
-  const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
+  const marketplaceAccess = useMarketplaceAccess("resales", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
@@ -379,7 +379,7 @@ export default function ItemDetail() {
   const listingQ = useShopQuery(
     !isTokenRoute && validContract && pageItemId ? itemListingKey(contractAddress, pageItemId, listingScope) : null,
     (signal) => (marketplace ? fetchUnifiedListingForItem : fetchPrimaryListingForItem)(contractAddress, pageItemId!, shopReads(signal)),
-    // Pending to on (every web3 visitor with the rollout on): the primary answer stays on screen until the wider one
+    // Pending to on (web3 and signed-out visitors with the rollout on): the primary answer stays on screen until the wider one
     // lands. Never the other way: a resale read under the Marketplace is dropped the moment it is off.
     { staleMs: 0, keepPrevious: marketplace },
   );
@@ -872,7 +872,7 @@ export default function ItemDetail() {
   // never the token ID's collections-v2 decoding, which names another item for an Ethereum collections-v1 token. A token
   // page whose item can't be named (no item on its row, or a token read that failed) has no item activity to read.
   const activityItemId = saleItemId;
-  // The activity is anyone's (its Owners tab); its Listings and Offers only for who can trade (`marketplace`).
+  // The activity is anyone's (its Owners tab); its Listings and Offers only for who sees resales (`marketplace`).
   const showActivity = marketplacePublic && validContract && !isLand && !!activityItemId;
   // Listings has answered once both of its reads have. A retry re-reads only what failed: the buy panel reads the
   // resales too.

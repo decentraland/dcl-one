@@ -132,7 +132,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
   const isMint = line.asset.token.kind === "item";
   const max = offer?.available ?? null;
   // The Creator tag tells a creator's sale from a resale: only drawn where resales show (market/access.tsx).
-  const marketplace = useMarketplaceAccess("mana") === "on";
+  const marketplace = useMarketplaceAccess("resales") === "on";
   // A resale saved before, while the Marketplace is off for this visitor: never priced, only removable (useCheckout).
   // While access is pending the line waits, as "Checking the price…". Each line by its own audience (lineAudience).
   const lineAccess = useMarketplaceAccess(lineAudience(line));

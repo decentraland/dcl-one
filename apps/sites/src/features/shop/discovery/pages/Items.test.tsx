@@ -274,7 +274,8 @@ describe("the collectibles grid", () => {
     expect(reads).toHaveLength(1);
     const filters = new URL(reads[0]!.url).searchParams;
     expect(filters.get("rarity")).toBe("epic");
-    expect(filters.get("listingType")).toBe(session === "web3" ? null : "primary");
+    // Resales included for both: signed out, they are there to see.
+    expect(filters.get("listingType")).toBeNull();
   });
 
   it("offers a retry for a timed-out catalogue without showing the database diagnostic", async () => {
@@ -351,6 +352,13 @@ describe("the collectibles grid", () => {
     expect(screen.getByTestId("where").textContent).toContain("category=wearable");
     expect(screen.getByTestId("where").textContent).toContain("subCategory=Hat");
     expect(screen.getByRole("button", { name: "Hat" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps the Lands row for signed-in visitors, as the Shop's LAND tab", async () => {
+    onTestFinished(marketplaceOn());
+    items("/shop/items", { session: "signedOut" });
+    await screen.findAllByTestId("card");
+    expect(screen.queryByRole("link", { name: "Lands" })).toBeNull();
   });
 
   it("offers the Lands row with the Marketplace, and not in the app's web view, as the Shop's LAND tab", async () => {

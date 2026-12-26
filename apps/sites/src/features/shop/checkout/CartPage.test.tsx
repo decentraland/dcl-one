@@ -691,6 +691,17 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("pay-with-mana")).toBeNull();
   });
 
+  it("signed out: a resale stays priced in the cart, and checking out asks to sign in", async () => {
+    onTestFinished(marketplaceOn());
+    renderCart({ session: "signedOut", lines: MIXED });
+    const resale = screen.getByRole("article", { name: "Vintage Jacket" });
+    await waitFor(() => expect(within(resale).queryByText("Checking the price…")).toBeNull());
+    expect(within(resale).queryByText(/Resales can't be bought/)).toBeNull();
+    expect(resale.textContent).toMatch(/\d/);
+    expect(screen.getByText("You'll be asked to sign in first.")).toBeTruthy();
+    await walletSettled();
+  });
+
   it("web3 while access is still pending: a resale waits, unpriced and unpaid, and is never called removable", async () => {
     // The rollout is on; the session is still being read back, so the Marketplace's access is pending.
     onTestFinished(marketplaceOn());
