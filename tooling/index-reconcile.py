@@ -46,6 +46,8 @@ MAX_BYTES = 2 * 1024 * 1024
 REREAD_SECONDS = 3
 DEADLINE_SECONDS = 45
 LOCAL = {"localhost", "127.0.0.1", "::1"}
+# What a node walks when it names no endpoint of its own.
+DEFAULT_RPC = "https://rpc.decentraland.org"
 EXIT = {"equal": 0, "different": 1, "incomplete": 3, "refused": 4}
 
 # Match the reader's publication rule. Read the entire slice and release the
@@ -76,6 +78,7 @@ SELECT json_build_object('cursor', row_to_json(p), 'rows', (
 # The walk runs ahead of Ethereum finality, so its checkpoint, 128 or more
 # blocks below the cursor, identifies the branch and ends the default sample.
 # A fold that reaches it covers the sample while the walk commits newer blocks.
+# A switch of registries keeps the old ones' events in the table.
 LAND_SQL = f"""
 WITH publication AS (
     SELECT CASE WHEN land_registry = '{LAND}' AND estate_registry = '{ESTATE}' THEN 1 END AS chain_id,
@@ -93,6 +96,7 @@ SELECT json_build_object('cursor', row_to_json(p), 'rows', (
                account, operator, approved, from_address, tx_hash, block_time
         FROM land_authz.authz_event
         WHERE block_number BETWEEN p.hi - (:'blocks'::int - 1) AND p.hi
+          AND token_address IN ('{LAND}', '{ESTATE}')
         ORDER BY block_number, log_index LIMIT {MAX_ROWS + 1}
     ) t
 )) FROM publication p;
@@ -201,7 +205,7 @@ def reference(index):
             "reference_configuration", "refused")
     # Different hosts can still share a backend. The operator chooses a
     # separate provider. Reject visible reuse of the walk's endpoint.
-    primary = [os.environ.get(index.endpoint, "")]
+    primary = [os.environ.get(index.endpoint, "").strip() or DEFAULT_RPC]
     for entry in os.environ.get("TRADE_RPC_URLS", "").split(","):
         chain, _, endpoint = entry.partition("=")
         if chain.strip() == str(index.chain):
@@ -322,7 +326,7 @@ def fetch(index, provider, cursor, stored, report):
                 headers[block] = header(hex(block))
             _, block_hash, timestamp = headers[block]
             require(word(log["blockHash"]) == block_hash, "log_hash")
-            if "blockTimestamp" in log:
+            if log.get("blockTimestamp") is not None:
                 require(quantity(log["blockTimestamp"]) == timestamp, "log_time")
             rows[key] = index.event(log, topics, timestamp)
         return rows
