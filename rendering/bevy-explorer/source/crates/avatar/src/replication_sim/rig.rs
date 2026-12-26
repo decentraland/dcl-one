@@ -574,9 +574,9 @@ mod tests {
         assert!(mean.abs() < frame / 4.0, "{mean} m on average: {off:?}");
     }
 
-    /// The scene's clip comes a frame ahead of the velocity, as live clients send them: a start
-    /// sends twice, a frame apart, still and then moving, and a walk's stop sends once at the
-    /// velocity it had, where it rests, and its rest a pace of 0.1 s later.
+    /// The clip of a stop comes a frame ahead of the velocity, as live clients send them: a walk's
+    /// stop sends once at the velocity it had, where it rests, and its rest a pace of 0.1 s later. A
+    /// start sends twice, a frame apart, as it sets out and with its walk.
     #[test]
     fn a_clip_is_sent_a_frame_ahead_of_its_velocity() {
         let scenario = one_leg(true);
@@ -594,14 +594,39 @@ mod tests {
             })
             .collect();
         let first = sent.iter().position(|(_, v, _)| v.abs() > 0.1).unwrap();
-        assert_eq!(sent[first].0 - sent[first - 1].0, 1, "{sent:?}");
-        assert!(sent[first - 1].1.abs() < 0.1, "{sent:?}");
+        assert_eq!(sent[first + 1].0 - sent[first].0, 1, "{sent:?}");
+        assert!(sent[first + 2].0 - sent[first + 1].0 > 1, "{sent:?}");
         let last = sent.iter().rposition(|(_, v, _)| v.abs() > 0.1).unwrap();
         assert_eq!(sent[last].2, sent[last + 1].2, "{sent:?}");
         assert!(
             (5..=7).contains(&(sent[last + 1].0 - sent[last].0)),
             "{sent:?}"
         );
+    }
+
+    /// A start's jog follows its walk as long after as a live client's: 300 ms in the median of
+    /// the 120 loads of the headed sessions whose packets tell, 285 to 302 ms from the 10th to the
+    /// 90th percentile. The clip goes out at once and starts the sender's pace again, so every
+    /// send after it falls as much earlier or later as it does.
+    #[test]
+    fn a_jog_follows_its_walk_as_a_live_clients_does() {
+        let mut after: Vec<f64> = (1..=20)
+            .map(|seed| {
+                let scenario = on_live_clock(&one_leg(false), seed);
+                let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+                let registered: Vec<f64> = scenario
+                    .clocked
+                    .iter()
+                    .filter_map(|frame| Some((frame.t, sender.frame(&scenario.rendered(frame.t))?)))
+                    .flat_map(|(t, sent)| sent.registrations.into_iter().map(move |_| t))
+                    .collect();
+                // Idle as it connects, then Walk and Jog
+                1000.0 * (registered[2] - registered[1])
+            })
+            .collect();
+        after.sort_by(f64::total_cmp);
+        assert!((285.0..=302.0).contains(&after[10]), "{after:.0?}");
+        assert!(after[0] > 280.0 && after[19] < 305.0, "{after:.0?}");
     }
 
     /// A live client moves its player by each frame of its clock for the whole of that frame's
