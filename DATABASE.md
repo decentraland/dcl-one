@@ -14435,9 +14435,11 @@ reported while it holds a reported parcel, which only the LAND index knows.
   step the pages of a token pay for: the MANA approval (and the clearing
   before it), the permission to move the token, taking the earlier listing
   down to list it again, and the sale itself. So one operation makes a few
-  calls, each started by a person. A new listing or offer is signed
-  without another call, and the cart makes none: the node refuses those
-  when they are posted or quoted.
+  calls, each started by a person. An offer an email account makes on
+  Ethereum asks before its approval and again before it is signed, and
+  selling a token from its page asks right before the listing is signed.
+  Any other new listing or offer is signed without another call, and the
+  cart makes none: the node refuses those when they are posted or quoted.
 - **Invariants:** an index that can't answer (a stale or missing
   publication, another registry, a failed read) is unknown and refuses the
   Estate with a 503, never a pass. A database without a LAND cursor (a node

@@ -18,7 +18,18 @@
     outline: none;
     display: flex;
     flex-direction: column;
+    gap: var(--dcl-space-32);
+  }
+
+  /* What belongs together in the form: the fields and their note, then what the offer takes. */
+  .group {
+    display: flex;
+    flex-direction: column;
     gap: var(--dcl-space-16);
+  }
+
+  .group:empty {
+    display: none;
   }
 
   .form[hidden] {
@@ -35,6 +46,40 @@
     align-items: start;
   }
 
+  /* The design's field: 12px under its label and its mark in the placeholder's colour. */
+  .fields label {
+    margin-bottom: var(--dcl-space-4);
+  }
+
+  .mark {
+    color: var(--dcl-neutrals-silver);
+  }
+
+  /* The date's icon lies over the end of its input, where the browser's own button is, unseen: a press on it opens the
+     calendar. Firefox draws its own, which can't be hidden, so there it stays the only one. */
+  .fields input[type='date'] {
+    margin-inline-end: calc(-1 * (20px + var(--dcl-space-8)));
+  }
+
+  .fields input[type='date']::-webkit-calendar-picker-indicator {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .fields span:has(> .calendar) {
+    pointer-events: none;
+  }
+
+  @supports (-moz-appearance: none) {
+    .calendar {
+      display: none;
+    }
+  }
+
   /* A line under the fields, such as how long the offer lasts. */
   .note {
     composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
@@ -42,16 +87,41 @@
     color: var(--dcl-text-secondary-on-brand);
   }
 
-  /* An amount too long for the button, right over the buttons; a long run of decimals breaks onto the next line. */
-  .amount {
-    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
-    margin: 0;
-    color: var(--dcl-text-primary);
-    overflow-wrap: anywhere;
+  /* The one button of a step, as wide as the content. */
+  .next {
+    width: 100%;
   }
 
-  .amount svg {
-    vertical-align: -0.125em;
+  /* The two steps of an offer whose MANA isn't authorized yet. It takes the focus only to keep it in the dialog. */
+  .complete {
+    outline: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-32);
+    /* 24px under the title bar, where the dialog's other steps have 48px. */
+    margin-top: calc(-1 * var(--dcl-space-24));
+  }
+
+  @media (max-width: 767px) {
+    .complete {
+      margin-top: calc(-1 * var(--dcl-space-8));
+    }
+  }
+
+  .says {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+
+  .stepTitle {
+    composes: text68656164696e672f32 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .complete a {
+    color: inherit;
   }
 
   /* What the offer's approval covers, and the warning when the open offers add up to more than the balance. */
@@ -152,7 +222,14 @@
     color: var(--dcl-text-secondary-on-brand);
   }
 
+  /* The balance under the title, body/sm-strong, and the item's price, heading/4. */
+  .balance {
+    composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-primary);
+  }
+
   .price {
+    composes: text68656164696e672f34 from '../../foundations/typography/text-styles.module.css';
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;

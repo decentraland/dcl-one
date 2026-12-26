@@ -8,7 +8,7 @@
 // priced in credits.
 
 import { typedManaProblem } from "@shop/model/money";
-import type { ReviewToken } from "@shop/model/review";
+import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -151,7 +151,6 @@ function RentalListingDialog({
     !oldPeriods.every((p) => periods.includes(p));
 
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
-  const removals = useReviewAttempts();
   const listings = useReviewAttempts(reported);
   const accountKind = useShopAccountKind();
   const gone = useGoneSignal();
@@ -160,8 +159,10 @@ function RentalListingDialog({
     setBusy(true);
     setProblem(null);
     try {
-      await fn((flow === "remove_land_rental" ? removals : listings).begin());
+      await fn(listings.begin());
     } catch (e) {
+      // Stopped by the report, which says so itself.
+      if (e instanceof ReviewEndedError) return;
       const out = txOutcome(e);
       // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
       // which may yet go through.

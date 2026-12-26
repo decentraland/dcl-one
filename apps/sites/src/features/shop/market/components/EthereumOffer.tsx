@@ -46,7 +46,7 @@ const DAY = 86_400_000;
 /** How long the typing has to rest before the fee is worked out for what was typed. */
 const TYPING_REST_MS = 400;
 
-export const EXPIRY_NOTE = `Offers last ${DEFAULT_ETHEREUM_BID_DAYS} days unless you pick another date. Your MANA stays in your account until the seller accepts. Cancelling sooner costs a network fee.`;
+export const EXPIRY_NOTE = `Offers last ${DEFAULT_ETHEREUM_BID_DAYS} days unless you pick another date. Cancelling sooner costs a network fee.`;
 
 const CHANGED = "Your open offers changed, so the offer wasn't sent. Check the amounts and send it again.";
 
@@ -277,7 +277,8 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     rarity: cardRarity(subject.rarity),
     creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
     detail: estate.detail,
-    ...(subject.price?.kind === "mana" ? { price: <ShopManaAmount wei={subject.price.wei} chainId={chainId} size={20} />, priceInUsd: manaInUsd(subject.price.wei, rate) } : {}),
+    whole: estate.parcels !== undefined && estate.parcels > 1 ? `all ${estate.parcels} parcels of ${subject.name}` : undefined,
+    ...(subject.price?.kind === "mana" ? { price: <ShopManaAmount wei={subject.price.wei} chainId={chainId} size={20} unit="hidden" />, priceInUsd: manaInUsd(subject.price.wei, rate) } : {}),
   };
   const again = (onClick: () => void, label = "Try again") => (
     <Button size="sm" variant="secondary" onClick={onClick}>
@@ -378,7 +379,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     <ShopSendOffer
       item={item}
       step={step}
-      balance={funds !== "checking" && funds.mana.balance !== null ? <ShopManaAmount wei={funds.mana.balance as ManaWei} chainId={chainId} /> : undefined}
+      balance={funds !== "checking" && funds.mana.balance !== null ? <ShopManaAmount wei={funds.mana.balance as ManaWei} chainId={chainId} size={12} unit="hidden" /> : undefined}
       notice={mine.isError ? <LoadFailure error={mine.error} what="Your existing offers" onRetry={() => void mine.refetch()} /> : null}
       onClose={close}
     />

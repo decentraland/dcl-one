@@ -18,7 +18,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { acceptablePrice, acceptBid, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, type AcceptStep } from "./bids";
+import { acceptablePrice, acceptBid, approveBid, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, type AcceptStep } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { accountWallet } from "../lib/accountWallet";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
@@ -185,6 +185,31 @@ describe("bids are MANA only", () => {
     nothingSent(placed);
   });
 
+  it.each<[string, ChainId, bigint]>([
+    ["the approval on Polygon", CHAIN.POLYGON, 0n],
+    ["the approval on Ethereum", CHAIN.ETHEREUM, 0n],
+    ["the clearing before it", CHAIN.ETHEREUM, 1n],
+  ])("asks for nothing on a token reported as stolen when the approval is a step of its own: %s", async (_, chainId, allowance) => {
+    const wallet = fakeWallet({ chainId });
+    restore = fakeChain({ contracts: { [manaToken(chainId).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? allowance : 0n) } } });
+    const { setShopClient } = await import("@play/shop/api");
+    const { fakeShop } = await import("../testing");
+    const asked: string[] = [];
+    setShopClient(fakeShop([
+      { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) },
+      { method: "GET", path: /^\/v1\/reported-tokens\//, reply: ({ url }) => (asked.push(url.pathname), { body: { ok: true, data: { reported: true } } }) },
+    ]).client);
+    try {
+      const terms = chainId === CHAIN.POLYGON ? await readOfferTerms(wallet.address, chainId) : null;
+      const target = { contractAddress: BOOK.collection, chainId, tokenId: "42" };
+      await expect(approveBid({ review: reviewAttempt(), provider: wallet, target, priceWei: manaFromWhole(3), terms, wait: noWait })).rejects.toBeInstanceOf(ReportedTokenError);
+      expect(asked).toHaveLength(1);
+      expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([0, 0, 0]);
+    } finally {
+      setShopClient(null);
+    }
+  });
+
   it("posts no bid when the approval is declined", async () => {
     const { error, posted } = await place(pages((wallet) => [mine("a", 100)(wallet)]), 0n, {
       provider: (wallet) => (wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("declined"), { code: 4001 })), wallet),
@@ -331,7 +356,7 @@ describe("bids are MANA only", () => {
     ["add up to more than an approval carries", pages((wallet) => [mine("a", 5, { price: (2n ** 256n - 1n).toString() })(wallet), mine("b", 5)(wallet)])],
   ])("sends nothing when the other open bids %s", async (_, made) => {
     const placed = await place(none, 0n, { later: { made } });
-    expect(placed.error?.message).toMatch(/couldn't check your other offers. Nothing was sent/);
+    expect(placed.error?.message).toMatch(/couldn't check your other offers, so the offer wasn't sent/);
     nothingSent(placed);
   });
 

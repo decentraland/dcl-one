@@ -66,9 +66,9 @@ one client (a trusted proxy's `X-Real-IP` or a public peer), its network. Behind
 an unlisted private gateway only the wallet limit applies, and fresh wallets cost
 nothing, so set `HTTP_TRUSTED_PROXY_CIDRS` to keep the per-network report limit.
 
-The token metadata resolver (`/opensea`) asks outside the node for at most 32
-tokens at once per process, 8 of them for one client network by the same rule
-and 16 for the networks of one IPv6 /48. Of the 64 MiB of their documents that
+The token metadata resolver (`/opensea`) asks outside the node for at most 64
+tokens at once per process, 21 of them for one client network by the same rule
+and 32 for the networks of one IPv6 /48. Of the 64 MiB of their documents that
 it stores in a day, 8 MiB are for one IPv4 address or IPv6 /48; past that it
 serves them and stores none. Set `HTTP_TRUSTED_PROXY_CIDRS` so that it knows the
 networks.
