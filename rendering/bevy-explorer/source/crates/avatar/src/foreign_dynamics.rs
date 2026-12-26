@@ -322,7 +322,8 @@ fn foreign_movement(
 
 /// The selected player's movement in the `/foreign_movement` report: its rendered transform, its
 /// animation state and, once a state arrived, the newest one and its playback. The comms
-/// end-to-end tool reads `position`, the rendered translation.
+/// end-to-end tool reads `position` (rendered translation in Bevy coordinates), `timestamp`,
+/// `age` and `timeline.far_tier`, along with the report's `count` and `wallet`.
 fn movement_report(
     report: &mut serde_json::Value,
     pose: Option<&Transform>,

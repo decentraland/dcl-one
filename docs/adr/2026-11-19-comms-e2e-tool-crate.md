@@ -16,7 +16,7 @@ types, limits, disconnect codes), and nothing the node ships may contain it.
 
 ## Decision
 
-`services/catalyst/comms-e2e` (package `catalyst-comms-e2e`, binary `comms-e2e`) is a tool
+`services/catalyst/comms-e2e` (package `catalyst-comms-e2e`, binaries `comms-e2e` and `replication_stack`) is a tool
 crate in the Catalyst workspace.
 
 - It depends on `catalyst-comms` with the `test-support` feature and on `library/` crates.

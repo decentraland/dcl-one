@@ -15,7 +15,7 @@ running two clients did.
 |---|---|
 | Protocol bots (`pulse`, `archipelago`, `gatekeeper`, `livekit`) | Thin clients. They sign, connect and send whatever a scenario tells them to, valid or not, and keep a view of what the server told them. They have no policy of their own: no reconnect, no pacing, no backoff. |
 | Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
-| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots are its observers. |
+| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots observe it in protocol scenarios; the replication benchmarks pair two explorers. |
 | Oracles (`oracle`, `livekit::RoomService`) | The servers' own word: Prometheus metrics, the statistics routes, LiveKit's room service. |
 | Engine (`engine`) | Runs scenarios, repeats races with seeds, waits on conditions with deadlines, and reports. |
 
@@ -155,7 +155,7 @@ itself. Neither the gatekeeper client nor the room-service client follows a redi
 |---|---|---|
 | `pulse` | `pulse-smoke` (`smoke`), `pulse-refusal-codes` (`refusals`), `pulse-auth-timeout` (`refusals`, `slow`), `pulse-rate-limits` (`limits`), `pulse-same-wallet-race` (`races`), `pulse-handshake-swarm` (`limits`, `swarm`), `pulse-churn` (`churn`), `pulse-realm-round-trip` (`realms`), `pulse-emote-lifecycle` (`emotes`), `pulse-resync-requests` (`resync`), `pulse-stall-and-resume` (`faults`, `slow`), `pulse-scene-listener` (`listeners`), `pulse-handshake-clock` (`refusals`, `probe`: fails unless a handshake signed at this machine's now gets in; measures how far the server's clock is behind or ahead, read across its 60 s window), `pulse-crowd` (`crowd`), `crowd-visit` (`crowd`, `visit`), `pulse-webtransport-bursts` (`webtransport`, `slow`), `pulse-silent-peer`, `pulse-silent-peer-120ms-round-trip`, `pulse-silent-peer-300ms-round-trip` (`faults`, `timeouts`, `slow`), `pulse-graceful-stop` (`restart`) | Pulse. All but the last five run on either transport (`--transport`): `pulse-webtransport-bursts` runs on WebTransport, the ENet peer scenarios on ENet. `crowd-visit` also needs a visit plan and the API (the realm description), see below; `pulse-graceful-stop` needs `pulse_restart_command`. |
 | `connections` | `connect-full-stack` (`connect`), `second-device-takeover` (`session`, `races`: Pulse ends the older device; the archipelago keeps one socket per session key and leaves the older socket open), `stale-socket-reconnect` (`session`, `faults`), `assignment-order` (`assignment`, `races`), `mints-under-churn` (`gatekeeper`, `races`), `ban-eviction` (`moderation`, `slow`), `stationary-credentials` (`restart`, `slow`), `livekit-same-identity` (`livekit`), `crowd-discovery` (`crowd`) | The API; LiveKit for the room joins, which are left out, with a note, without a LiveKit client |
-| `explorer` | `explorer-uplink-stall` (`battle`, `faults`), `explorer-out-of-grid` (`battle`), `explorer-past-the-east-edge` (`battle`), `explorer-sleep-wake` (`battle`, `faults`), `explorer-port-unreachable` (`battle`, `faults`), `explorer-two-devices` (`races`), `explorer-resync` (`faults`). Probes: `explorer-replaced-by-another-device`, `explorer-replaces-another-device` (`probe`, `races`), `explorer-long-uplink-stall`, `explorer-reconnect-outside-grid` (`probe`, `faults`). The uplink over a slow path: `explorer-uplink-cadence` (`uplink`), `explorer-walk-800ms-round-trip`, `explorer-walk-1200ms-round-trip`, `explorer-walk-lossy-link`, `explorer-queued-stall-1200ms-round-trip`, `explorer-queued-stall-2000ms-round-trip` (`uplink`, `faults`) | The API and a headless explorer build |
+| `explorer` | `explorer-uplink-stall` (`battle`, `faults`), `explorer-out-of-grid` (`battle`), `explorer-past-the-east-edge` (`battle`), `explorer-sleep-wake` (`battle`, `faults`), `explorer-port-unreachable` (`battle`, `faults`), `explorer-two-devices` (`races`), `explorer-resync` (`faults`). Probes: `explorer-replaced-by-another-device`, `explorer-replaces-another-device` (`probe`, `races`), `explorer-long-uplink-stall`, `explorer-reconnect-outside-grid` (`probe`, `faults`). The uplink over a slow path: `explorer-uplink-cadence` (`uplink`), `explorer-walk-800ms-round-trip`, `explorer-walk-1200ms-round-trip`, `explorer-walk-lossy-link`, `explorer-queued-stall-1200ms-round-trip`, `explorer-queued-stall-2000ms-round-trip` (`uplink`, `faults`). By name only: `explorer-replication-clean`, `explorer-replication-100ms-jitter`, `explorer-replication-150ms-jitter` | The API and a headless explorer build |
 
 **Crowds.** `pulse-crowd` and `crowd-discovery` put 20 players in one place at once. Their size
 comes from `CE2E_CROWD_PLAYERS` (2 to 100), and `CE2E_CROWD_ROOM_PLAYERS` says how many of
@@ -273,6 +273,27 @@ same size, nor a silence a long frame made from one the gate made: the readout s
 `explorer-uplink-cadence` checks the measure itself, walking and then standing still once the last
 leg has ended.
 
+### Live movement and bandwidth
+
+The two-client benchmark scenarios measure rendered movement against the sender's own path and
+record client-facing Pulse bandwidth over ENet. They run only when named, so ordinary test suites
+keep their existing duration.
+
+- `explorer-replication-clean` uses a clean link.
+- `explorer-replication-100ms-jitter` applies 100 ± 20 ms of sender uplink delay.
+- `explorer-replication-150ms-jitter` applies 150 ± 30 ms of sender uplink delay.
+
+Each scenario starts two headless clients with a fresh profile, puts them in the same private realm,
+walks eight 24 m legs at 6 m/s and measures five seconds of idle traffic. The seed determines a
+uniform bounded non-reordering delay on the sender's uplink. The downlink is clean. The report note
+`replication` contains P50/P95/P99 velocity-change error and position error, fitted lag, sample
+counts and rates, and per-client/direction UDP and IP bytes and bitrates for both phases.
+The scenario also writes `replication-trace.json` and a redacted `replication-console.json` to the repeat's work directory.
+
+See [the reproducible benchmark runbook](REPLICATION_BENCHMARK.md) for a small local fixture,
+stack file, A/B commands and report comparison. Use repeat runs to measure variability before drawing
+a conclusion from individual percentiles.
+
 ### What the explorer answers
 
 The headless explorer's console is the scenarios' view into the client. These are the commands
@@ -285,7 +306,9 @@ they use and the shape of each answer:
 | `/connectivity_state` | JSON: `rooms`, each with a `scope` (`realm`, `scene`, `private_chat`, `pulse`) and a `state` (`connected`, `connecting`, `not_connected`, `identity_conflict`, …) |
 | `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players`, and `withoutSceneSlot`, the players no scene sees because every scene slot is taken |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |
-| `/connected_players`, `/player_position`, `/get_user_data` | Text |
+| `/connected_players`, `/get_user_data` | Text |
+| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read `count`, `wallet`, rendered `position` in Bevy coordinates (negate Z for world coordinates), `timestamp`, `age` and `timeline.far_tier` |
+| `/player_position` | Sender world coordinates as `(x, y, z)` text |
 
 A player in the headless explorer cannot play an emote from the console, so the emote limits are
 tested at the wire by `pulse-refusal-codes`, not through the explorer.

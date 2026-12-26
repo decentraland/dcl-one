@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, watch};
 
 use crate::engine::{Ctx, Timeline};
 use crate::fault::{Direction, Fault, FaultLink};
@@ -179,6 +180,12 @@ pub struct Answer {
     pub output: String,
 }
 
+/// A sampled console answer with the time its command was accepted, on a shared run clock.
+pub(crate) struct TimedAnswer {
+    pub at: Duration,
+    pub answer: Answer,
+}
+
 impl Answer {
     /// The output as JSON, when it is JSON.
     pub fn json(&self) -> Option<Value> {
@@ -203,6 +210,31 @@ impl Explorer {
     /// Starts the headless explorer behind the fronts and waits for its console to answer.
     pub async fn start(ctx: &Ctx, name: &str, options: ExplorerOptions) -> Result<Explorer> {
         let target = explorer_target(ctx)?;
+        Self::start_target(ctx, name, options, target, false).await
+    }
+
+    /// The measurement clients share the API front but each dials its own bound Pulse front.
+    /// Give each client an isolated working directory and profile for reproducible runs.
+    pub(crate) async fn start_measurement(
+        ctx: &Ctx,
+        name: &str,
+        options: ExplorerOptions,
+        api: SocketAddr,
+        pulse: SocketAddr,
+    ) -> Result<Explorer> {
+        let mut target = explorer_target(ctx)?.clone();
+        target.api_front = api;
+        target.pulse_front = pulse;
+        Self::start_target(ctx, name, options, &target, true).await
+    }
+
+    async fn start_target(
+        ctx: &Ctx,
+        name: &str,
+        options: ExplorerOptions,
+        target: &ExplorerTarget,
+        isolated: bool,
+    ) -> Result<Explorer> {
         let work_dir = ctx.work_dir();
         std::fs::create_dir_all(&work_dir)
             .with_context(|| format!("creating {}", work_dir.display()))?;
@@ -210,12 +242,32 @@ impl Explorer {
         let token = console_token();
         let port = console_port(&options)?;
         let mut command = explorer_command(ctx.stack(), target, &options, port, &token);
+        let child_dir = if isolated {
+            // The actor may have been launched with a relative --work-dir. Resolve the profile
+            // before changing the child's working directory so HOME and XDG still name it.
+            let profile = std::path::absolute(work_dir.join(name))?;
+            std::fs::create_dir_all(&profile)?;
+            for variable in [
+                "HOME",
+                "USERPROFILE",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_CACHE_HOME",
+            ] {
+                command.env(variable, &profile);
+            }
+            profile
+        } else {
+            work_dir.clone()
+        };
         let (output, errors) = log_handles(&log)?;
         command
             .stdin(Stdio::null())
             .stdout(output)
             .stderr(errors)
-            .current_dir(&work_dir)
+            .current_dir(&child_dir)
             .kill_on_drop(true);
         ctx.record(
             name,
@@ -341,15 +393,39 @@ impl Explorer {
 
     async fn run(&self, line: &str, deadline: Duration, record: bool) -> Result<Answer> {
         let started = Instant::now();
+        let id = self.send_command(line).await?;
+        let answer = self
+            .wait_for_answer(line, id, started, deadline, Duration::from_millis(20))
+            .await?;
+        if record {
+            self.timeline.record(
+                &self.name,
+                "console",
+                json!({ "command": line, "ok": answer.ok, "output": answer.output.chars().take(400).collect::<String>() }),
+            );
+        }
+        Ok(answer)
+    }
+
+    async fn send_command(&self, line: &str) -> Result<Value> {
         let call = self.call("dcl/console", json!({ "command": line })).await?;
-        let id = call
-            .get("id")
+        call.get("id")
             .cloned()
-            .ok_or_else(|| anyhow!("{}: the console gave no call id for `{line}`", self.name))?;
+            .ok_or_else(|| anyhow!("{}: the console gave no call id for `{line}`", self.name))
+    }
+
+    async fn wait_for_answer(
+        &self,
+        line: &str,
+        id: Value,
+        started: Instant,
+        deadline: Duration,
+        poll_interval: Duration,
+    ) -> Result<Answer> {
         loop {
             let result = self.call("dcl/console_result", json!({ "id": id })).await?;
             if result.get("done").and_then(Value::as_bool) == Some(true) {
-                let answer = Answer {
+                return Ok(Answer {
                     ok: result.get("ok").and_then(Value::as_bool).unwrap_or(false),
                     output: result
                         .get("output")
@@ -358,15 +434,7 @@ impl Explorer {
                             other => other.to_string(),
                         })
                         .unwrap_or_default(),
-                };
-                if record {
-                    self.timeline.record(
-                    &self.name,
-                    "console",
-                    json!({ "command": line, "ok": answer.ok, "output": answer.output.chars().take(400).collect::<String>() }),
-                    );
-                }
-                return Ok(answer);
+                });
             }
             if started.elapsed() >= deadline {
                 bail!(
@@ -375,8 +443,52 @@ impl Explorer {
                     deadline.as_millis()
                 );
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(poll_interval).await;
         }
+    }
+
+    /// Samples a read-only console command continuously. Commands are issued as fast as the
+    /// console accepts them, with a concurrent reader so collecting results does not halve the
+    /// sampling cadence. The bounded queue limits outstanding calls. Acceptance times approximate
+    /// the engine's frame times, and are independent of the response-polling latency.
+    pub(crate) async fn trace(
+        &self,
+        line: &str,
+        origin: Instant,
+        stop: watch::Receiver<bool>,
+    ) -> Result<Vec<TimedAnswer>> {
+        let (sender, mut receiver) = mpsc::channel(32);
+        let send = async {
+            while !*stop.borrow() {
+                let started = Instant::now();
+                let id = self.send_command(line).await?;
+                let at = origin.elapsed();
+                sender
+                    .send((id, started, at))
+                    .await
+                    .context("trace reader stopped")?;
+            }
+            drop(sender);
+            Ok::<(), anyhow::Error>(())
+        };
+        let read = async {
+            let mut samples = Vec::new();
+            while let Some((id, started, at)) = receiver.recv().await {
+                let answer = self
+                    .wait_for_answer(
+                        line,
+                        id,
+                        started,
+                        Duration::from_secs(5),
+                        Duration::from_millis(1),
+                    )
+                    .await?;
+                samples.push(TimedAnswer { at, answer });
+            }
+            Ok::<_, anyhow::Error>(samples)
+        };
+        let (_, samples) = tokio::try_join!(send, read)?;
+        Ok(samples)
     }
 
     /// Sends one console command without waiting for its answer: for a burst of commands that
