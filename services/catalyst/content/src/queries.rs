@@ -774,7 +774,7 @@ pub async fn get_deployments(
         "'[]'::json AS content_json".to_string()
     };
 
-    let mut sql = format!(
+    let select = format!(
         r#"
         SELECT
             dep1.entity_type,
@@ -787,9 +787,9 @@ pub async fn get_deployments(
             dep1.version,
             date_part('epoch', dep1.local_timestamp) * 1000 AS local_timestamp,
             {content_select}
-        FROM content.deployments AS dep1
         "#
     );
+    let mut page = "FROM content.deployments AS dep1".to_string();
 
     let mut conditions: Vec<String> = Vec::new();
     let mut binds: Vec<Bind> = Vec::new();
@@ -827,13 +827,22 @@ pub async fn get_deployments(
     }
 
     if !conditions.is_empty() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&conditions.join(" AND "));
+        page.push_str(" WHERE ");
+        page.push_str(&conditions.join(" AND "));
     }
-    sql.push_str(&format!(
+    page.push_str(&format!(
         " ORDER BY dep1.\"{ts_col}\" {order}, LOWER(dep1.entity_id) {order}"
     ));
-    sql.push_str(&format!(" LIMIT ${param_idx} OFFSET ${}", param_idx + 1));
+    page.push_str(&format!(" LIMIT ${param_idx} OFFSET ${}", param_idx + 1));
+    // OFFSET would build the files of every row it skips, so the page is chosen first.
+    let sql = if needs_content && offset > 0 {
+        format!(
+            "{select} FROM (SELECT dep1.*, LOWER(dep1.entity_id) AS lower_id {page}) AS dep1 \
+             ORDER BY dep1.\"{ts_col}\" {order}, dep1.lower_id {order}"
+        )
+    } else {
+        format!("{select} {page}")
+    };
 
     #[derive(sqlx::FromRow)]
     struct DepRow {
