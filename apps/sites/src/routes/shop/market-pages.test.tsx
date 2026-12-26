@@ -2040,6 +2040,31 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(relayed).toHaveLength(1);
       });
 
+      const close = () => within(complete()).queryByRole("button", { name: "Close" });
+
+      it("can't be closed once Authorize may ask the wallet", async () => {
+        let stalls = false;
+        await confirming({ balance: () => (stalls ? STALL : 1000n * WHOLE) });
+        expect(close()).toBeEnabled();
+        stalls = true;
+        press("Authorize");
+        expect(await within(complete()).findByText("Checking your MANA balance…")).toBeInTheDocument();
+        expect(close()).toBeNull();
+      });
+
+      it("can be closed while it is only read again, as offline that may take long", async () => {
+        onTestFinished(() => onlineManager.setOnline(true));
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        await unreadTerms(m, state);
+        onlineManager.setOnline(false);
+        press("Authorize");
+        await within(complete()).findByText("Checking your MANA authorization…");
+        fireEvent.click(close()!);
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull());
+        expect(relayed).toHaveLength(1);
+      });
+
       it("points to no Authorize in the form when the balance fell short while it confirms", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
         let held = 1000n;

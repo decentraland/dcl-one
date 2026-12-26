@@ -429,6 +429,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 kind: "complete",
                 settingsHref: shopPath("settings"),
                 busy: busy ? sendingLead(sendingNow, asks, chainLabel(chainId)) : rereading ? "Checking your MANA authorization…" : undefined,
+                reading: rereading,
                 status: failure && !busy && !rereading ? <Alert tone="error">{writeFailureText(failure.error)}</Alert> : null,
                 onNext: () => (at === "authorize" && !ready ? reread() : send(at)),
                 ...(at === "sign"
