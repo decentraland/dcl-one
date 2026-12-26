@@ -551,6 +551,11 @@ impl SnapshotBoard {
         if snap.seq == seq { Some(snap) } else { None }
     }
 
+    /// No state up to this one is still in the history of a peer whose latest is `latest_seq`.
+    pub fn seq_before_history(&self, latest_seq: u32) -> u32 {
+        latest_seq.saturating_sub(u32::try_from(self.ring_capacity).unwrap_or(u32::MAX))
+    }
+
     pub fn is_emoting(&self, id: u32) -> bool {
         self.try_read(id).map(|s| s.is_emoting()).unwrap_or(false)
     }

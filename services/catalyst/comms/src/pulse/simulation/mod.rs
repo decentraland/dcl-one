@@ -20,6 +20,10 @@ use crate::pulse::snapshot::{
     ChangeMoment, EmoteState, IdentityBoard, PeerSnapshot, ProfileBoard, SceneAnimationState,
     SceneClip, SceneContent, SnapshotBoard, TickBoards,
 };
+use crate::pulse::transport::host::PACKET_OVERHEAD;
+
+mod join_budget;
+pub(crate) use join_budget::JoinBudget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketMode {
@@ -75,6 +79,12 @@ pub struct PeerState {
     /// Latched by accepted realm changes until this observer is simulated.
     pub observer_views_invalidated: bool,
     pub resync_requests: Option<HashMap<u32, u32>>,
+    /// Bytes of reliable messages that waited for this peer as the tick began.
+    pub queued_bytes: usize,
+    /// Positions of earlier ticks still waited for this peer's link as the tick began.
+    pub link_behind: bool,
+    /// Ticks in a row that sent this peer no positions for that.
+    ticks_held: u32,
 }
 
 impl PeerState {
@@ -93,6 +103,9 @@ impl PeerState {
             scene_listener_scope: None,
             observer_views_invalidated: false,
             resync_requests: None,
+            queued_bytes: 0,
+            link_behind: false,
+            ticks_held: 0,
         }
     }
 
@@ -551,6 +564,14 @@ pub struct PeerSimulation {
     collector: InterestCollector,
 
     observer_features: u32,
+    observer_queued: usize,
+    observer_link_behind: bool,
+    /// Ticks held just before this one: a tier that was due in them is due now.
+    observer_ticks_held: u32,
+    /// Set before each tick; a simulation without a transport has no limit.
+    pub(crate) join_budget: JoinBudget,
+    /// The players the observer being simulated has no view of yet. Empty between observers.
+    new_subjects: Vec<InterestEntry>,
     delta_batch_buffer: Vec<BatchSubject>,
     delta_batch_legacy: Vec<PlayerStateDeltaTier0>,
 
@@ -595,6 +616,11 @@ impl PeerSimulation {
             expired: Vec::new(),
             collector: InterestCollector::default(),
             observer_features: 0,
+            observer_queued: 0,
+            observer_link_behind: false,
+            observer_ticks_held: 0,
+            join_budget: JoinBudget::new(usize::MAX, 0),
+            new_subjects: Vec::new(),
             delta_batch_buffer: Vec::new(),
             delta_batch_legacy: Vec::new(),
             tick_scan_cache: HashMap::new(),
@@ -691,6 +717,16 @@ impl PeerSimulation {
             };
 
             self.observer_features = peers.get(&observer_id).map(|s| s.features).unwrap_or(0);
+            self.observer_queued = peers.get(&observer_id).map_or(0, |s| s.queued_bytes);
+            self.observer_link_behind = peers.get(&observer_id).is_some_and(|s| s.link_behind);
+            self.observer_ticks_held = 0;
+            if let Some(state) = peers.get_mut(&observer_id) {
+                if state.link_behind {
+                    state.ticks_held = state.ticks_held.saturating_add(1);
+                } else {
+                    self.observer_ticks_held = std::mem::take(&mut state.ticks_held);
+                }
+            }
             self.delta_batch_buffer.clear();
             self.delta_batch_legacy.clear();
 
@@ -849,26 +885,13 @@ impl PeerSimulation {
             let tier_index = entry.tier.value() as usize;
             if !has_resync
                 && tier_index < self.tier_divisors.len()
-                && !tick_counter.is_multiple_of(self.tier_divisors[tier_index])
+                && tick_counter % self.tier_divisors[tier_index] > self.observer_ticks_held
             {
                 continue;
             }
 
             if is_new {
-                let view = self.handle_new_subject(
-                    observer_id,
-                    entry,
-                    &latest,
-                    is_self_mirror,
-                    boards,
-                    resync.as_deref_mut(),
-                );
-                let mut view = view;
-                view.last_seen_tick = tick_counter;
-                self.observer_views
-                    .entry(observer_id)
-                    .or_default()
-                    .insert(entry.subject, view);
+                self.new_subjects.push(entry);
                 continue;
             }
 
@@ -893,6 +916,50 @@ impl PeerSimulation {
                 .or_default()
                 .insert(entry.subject, view);
         }
+        self.bring_into_view(observer_id, boards, resync, tick_counter);
+    }
+
+    /// Tells the observer of the players in `new_subjects`, the nearest first, while its queue
+    /// has room for them. The others are new again on a later tick.
+    fn bring_into_view(
+        &mut self,
+        observer_id: u32,
+        boards: TickBoards<'_>,
+        mut resync: Option<&mut HashMap<u32, u32>>,
+        tick_counter: u32,
+    ) {
+        let mut new_subjects = std::mem::take(&mut self.new_subjects);
+        new_subjects.sort_by_key(|entry| entry.tier.value());
+        for entry in new_subjects.drain(..) {
+            if !self.join_budget.admits(self.observer_queued) {
+                break;
+            }
+            let Some(latest) = boards.board.try_read(entry.subject) else {
+                continue;
+            };
+            let sent = self.outbox.len();
+            let mut view = self.handle_new_subject(
+                observer_id,
+                entry,
+                latest,
+                entry.subject == observer_id,
+                boards,
+                resync.as_deref_mut(),
+            );
+            view.last_seen_tick = tick_counter;
+            self.observer_views
+                .entry(observer_id)
+                .or_default()
+                .insert(entry.subject, view);
+            // Counted as ENet does, which takes more for a message than WebTransport.
+            let queued = self.outbox[sent..]
+                .iter()
+                .map(|out| out.message.encoded_len() + PACKET_OVERHEAD)
+                .sum();
+            self.observer_queued += queued;
+            self.join_budget.take(queued);
+        }
+        self.new_subjects = new_subjects;
     }
 
     fn detect_and_handle_aliasing(
@@ -1167,6 +1234,10 @@ impl PeerSimulation {
             if promoted {
                 self.send_full_state(observer_id, view, entry.subject, latest);
                 return latest.clone();
+            }
+            if self.observer_link_behind {
+                // A later delta starts from the state last sent, so the observer misses nothing.
+                return last_sent_state;
             }
             self.send_delta(
                 observer_id,
@@ -1564,6 +1635,13 @@ impl PeerSimulation {
         }
     }
 
+    /// Whether `observer` was sent `subject` and not yet that it left.
+    pub(crate) fn observes(&self, observer: u32, subject: u32) -> bool {
+        self.observer_views
+            .get(&observer)
+            .is_some_and(|views| views.contains_key(&subject))
+    }
+
     /// Forget the departing observer's view and return everyone who retained it as a subject.
     pub fn cleanup_observer_views(&mut self, peer_id: u32) -> Vec<u32> {
         self.observer_views.remove(&peer_id);
@@ -1682,7 +1760,9 @@ fn scan_intermediate_events(
     let mut last_teleport = None;
     let mut earliest_carry: Option<PeerSnapshot> = None;
 
-    let mut seq = from_seq.wrapping_add(1);
+    let mut seq = from_seq
+        .max(board.seq_before_history(latest.seq))
+        .wrapping_add(1);
     while seq <= latest.seq {
         if let Some(snapshot) = board.try_read_seq(subject_id, seq) {
             if let Some(e) = &snapshot.emote

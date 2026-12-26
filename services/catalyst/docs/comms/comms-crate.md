@@ -445,6 +445,50 @@ replica 0 only), restarted on every exit, after `schema` has run:
 - `serve`: the same `MESSAGE_ROUTER_KEY`, and `MESSAGE_ROUTER_IDENTITY_PREFIX`
   `message-router-prd` on decentraland.org or `message-router-dev` elsewhere.
 
+## What Pulse keeps for a slow peer
+
+Reliable messages wait in memory until the client has read them (WebTransport) or acknowledged
+them (ENet). The limits count the messages and what the transport allocates for each:
+
+| Limit | Bytes | Where |
+| --- | --- | --- |
+| One WebTransport session | 8 MiB | `pulse/transport/webtransport/host.rs`, `MAX_SESSION_QUEUED_BYTES` |
+| One ENet peer | 12 MiB | `pulse/transport/host.rs`, `MAX_PEER_QUEUED_BYTES` |
+| All peers of both transports | 128 MiB | `pulse/transport/multi.rs`, `MAX_QUEUED_BYTES` |
+
+Each of the first two is more than twice what a player joining a realm with every other place taken
+is sent in all; ENet allocates more for each message. A peer past its own limit is disconnected.
+Past the limit for all peers the one with the longest queue is. If the queues that are still open
+are then within the limit, nobody else is disconnected while the ended ones are freed, for at most
+a second (`RELEASE_TIME`). A disconnected peer gets the `graceful` code, after which clients
+reconnect to the current states.
+
+Players who come into view are paced, so that many who join one crowd at once, as after a restart,
+do not pass the limit for all peers together (`pulse/simulation/join_budget.rs`). A peer is told of
+one more player only while its own queue is within 1/64 of the room joins still have, which is half
+of that limit less all that is queued; the rest follow on later ticks, the nearest first. 8 KiB are
+always allowed, so joins go on while many queues are long. In a crowd of hundreds that joins at
+once, the last players appear a few seconds later.
+
+Positions are not reliable messages. Over WebTransport they wait in a buffer that is not in the
+limits above: 512 KiB for a session, room for every other player to move in one tick
+(`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). While any of an earlier tick still
+waits (`link_behind`), the session is sent no new positions; emotes, teleports, joins and resync
+answers are still queued. The next position starts from the state last sent, so a slow link gets
+fewer positions, recent ones, and one that was held back costs no resync. The first tick that sends
+again also covers the far players whose turn came while the session waited. A session therefore
+holds at most one tick of its own crowd. Relay messages on the unreliable channel wait in the same
+buffer, but do not hold back positions.
+
+QUIC sends what waits in that buffer before reliable messages, which get the link once it is empty.
+On a link too slow for its crowd a reliable message is therefore late too: about 2 s in a
+measurement at 40 KiB/s with 40 to 100 players moving. The positions after a join, a teleport or an
+emote start from its state, so one that arrives before that message can cost a resync.
+
+On either transport a peer may ask for 4,096 resyncs at once and 500 a second after that; the rest
+are dropped (`pulse/hardening.rs`, `RESYNC_BURST`). A request for a subject the peer was not sent
+is ignored.
+
 ## Statistics ownership and runtime
 
 Pulse owns the statistics stream: its native member table (below), the island topology and

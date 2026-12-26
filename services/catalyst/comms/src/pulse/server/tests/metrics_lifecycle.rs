@@ -725,6 +725,7 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
     let scene_content = client_msg(client_message::Message::SceneContent(
         SceneContentRegistration::default(),
     ));
+    let resync = resync_msg(1, 0);
     let empty = ClientMessage { message: None }.encode_to_vec();
 
     type Setup = Box<dyn FnOnce(&mut PulseServer)>;
@@ -789,6 +790,15 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
             }),
             channel::RELIABLE,
             &scene_content,
+        ),
+        (
+            IgnoredReason::ResyncRate,
+            Box::new(|server| {
+                authenticated(server, 0);
+                while server.gameplay_limiter.try_accept_resync(1, 1000) {}
+            }),
+            channel::RELIABLE,
+            &resync,
         ),
         (
             IgnoredReason::AvatarNotAdmitted,

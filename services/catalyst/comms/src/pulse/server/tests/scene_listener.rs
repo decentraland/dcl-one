@@ -388,6 +388,12 @@ fn scene_listener_forbidden_messages_are_dropped_and_counted() {
     let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     listener(&mut srv, 7, "0xabc", "realm-a", &[10]);
+    authed(&mut srv, 1, "0xsubject");
+    let teleport = client_msg(client_message::Message::Teleport(teleport_request(
+        10, "realm-a",
+    )));
+    srv.dispatch(1, channel::RELIABLE, &teleport, 0, 0);
+    srv.simulate(50);
 
     let forbidden: Vec<Vec<u8>> = vec![
         client_msg(client_message::Message::Input(PlayerStateInput {
