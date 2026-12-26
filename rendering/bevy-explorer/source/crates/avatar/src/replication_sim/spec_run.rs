@@ -1179,7 +1179,7 @@ mod tests {
     /// further. Its receipts also lead the clock its playback reads, by 12 ms (the live
     /// client's, 11.9 ms at the median), so its playhead plays that much further behind each
     /// state it reads. Over a hundred seeds the rig's web client keeps a margin of 140 ms or more
-    /// at the median before each hole (151 ms on these seeds, the live client's 154 ms; it falls
+    /// at the median before each hole (152 ms on these seeds, the live client's 154 ms; it falls
     /// below 140 ms with its receipts on its playback's clock or stamped at their arrival). A few
     /// holes outlast the stall, live as in the rig; the rig has as large a share of them as the
     /// live observers, neither none nor clearly more ([`Holes::as_live`]), over 300 holes or more.
