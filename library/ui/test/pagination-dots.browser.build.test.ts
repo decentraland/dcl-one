@@ -386,7 +386,7 @@ describe('when Weekly Rituals rotates automatically', () => {
     )
   })
 
-  it('resumes after a mouse click when the pointer leaves', async () => {
+  const clickNext = async () => {
     const point = await browser.evaluate<{ x: number; y: number }>(`(() => {
       const box = document.querySelector('#weekly-rituals [aria-label="Next slide"]').getBoundingClientRect()
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
@@ -399,26 +399,72 @@ describe('when Weekly Rituals rotates automatically', () => {
         clickCount: 1
       })
     }
-    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 2'))
-    await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
-    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 3'), { timeout: 6500 })
-  }, 10000)
+  }
 
-  it('stays paused while the next arrow has keyboard focus', async () => {
-    await browser.evaluate(
-      `document.querySelector('#weekly-rituals [aria-label="Previous slide"]').focus()`
-    )
+  const leave = () =>
+    browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+
+  async function pressKey(key: 'Tab' | 'Enter') {
     for (const type of ['keyDown', 'keyUp'] as const) {
       await browser.session.send('Input.dispatchKeyEvent', {
         type,
-        key: 'Tab',
-        code: 'Tab',
-        windowsVirtualKeyCode: 9
+        key,
+        code: key,
+        windowsVirtualKeyCode: key === 'Tab' ? 9 : 13,
+        text: type === 'keyDown' && key === 'Enter' ? '\r' : undefined
       })
     }
-    expect(await browser.evaluate('document.activeElement.ariaLabel')).toBe('Next slide')
+  }
+
+  const state = () =>
+    browser.evaluate(`(() => {
+    const root = document.querySelector('#weekly-rituals')
+    const slide = root.querySelector('[aria-roledescription="slide"]')
+    return {
+      focused: document.activeElement === root.querySelector('[aria-label="Next slide"]'),
+      slide: slide.ariaLabel,
+      live: slide.ariaLive
+    }
+  })()`)
+
+  async function expectPaused(page: number) {
+    const expected = { focused: true, slide: `Slide ${page} of 3`, live: 'polite' }
+    await vi.waitFor(async () => expect(await state()).toEqual(expected))
     // Wait past the four-second rotation interval.
     await browser.evaluate('new Promise(resolve => setTimeout(resolve, 4500))')
-    expect(await current()).toBe('Go to slide 1')
-  }, 10000)
+    expect(await state()).toEqual(expected)
+  }
+
+  it('pauses while hovered and resumes after the pointer leaves', async () => {
+    await clickNext()
+    await expectPaused(2)
+    await leave()
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 3'), { timeout: 6500 })
+  }, 15000)
+
+  it.each(['Enter', 'counted screen reader click', 'mouse then Enter'])(
+    'keeps focus and pauses after Tab and %s',
+    async (input) => {
+      await browser.evaluate(
+        `document.querySelector('#weekly-rituals [aria-label="Previous slide"]').focus()`
+      )
+      await pressKey('Tab')
+      expect(await browser.evaluate('document.activeElement.ariaLabel')).toBe('Next slide')
+      if (input === 'mouse then Enter') {
+        await clickNext()
+        await vi.waitFor(async () => expect(await current()).toBe('Go to slide 2'))
+        await leave()
+        await vi.waitFor(async () => expect(await state()).toMatchObject({ live: 'off' }))
+      }
+      if (input === 'counted screen reader click') {
+        await browser.evaluate(`document.activeElement.dispatchEvent(new MouseEvent('click', {
+          bubbles: true, cancelable: true, detail: 1, sourceCapabilities: null
+        }))`)
+      } else {
+        await pressKey('Enter')
+      }
+      await expectPaused(input === 'mouse then Enter' ? 3 : 2)
+    },
+    10000
+  )
 })
