@@ -36,7 +36,7 @@ export type OfferTerms = Readonly<{
 export class OfferTermsChangedError extends Error {
   override name = "OfferTermsChangedError";
   constructor() {
-    super("Your open offers or your MANA approval changed, so nothing was sent. Check the amounts and send the offer again.");
+    super("Your open offers or your MANA authorization changed, so nothing was sent. Check the amounts and send the offer again.");
   }
 }
 
@@ -44,7 +44,7 @@ export class OfferTermsChangedError extends Error {
 export class OfferUnderWayError extends Error {
   override name = "OfferUnderWayError";
   constructor() {
-    super("Another of your offers is still being sent, so nothing was sent here. It may be in another tab, or waiting for you in your wallet. Finish that one, then send this offer.");
+    super("Another of your offers is still being sent, so this one wasn't sent. It may be in another tab, or waiting for you in your wallet. Finish that one, then send this offer.");
   }
 }
 
@@ -52,7 +52,7 @@ export class OfferUnderWayError extends Error {
 export class OfferLockUnavailableError extends Error {
   override name = "OfferLockUnavailableError";
   constructor() {
-    super("We couldn't make sure your offers go out one at a time, so nothing was sent. Reload the page and try again, or use another browser.");
+    super("We couldn't make sure your offers go out one at a time, so this one wasn't sent. Reload the page and try again, or use another browser.");
   }
 }
 
@@ -120,7 +120,7 @@ export async function readOpenOffers(scope: Pick<OfferTerms, "account" | "chainI
     if (total >= MAX_UINT256) throw new Error("More than any approval can carry.");
     return total as ManaWei;
   } catch {
-    throw new Error("We couldn't check your other offers. Nothing was sent; try again in a moment.");
+    throw new Error("We couldn't check your other offers, so the offer wasn't sent. Try again in a moment.");
   } finally {
     // Out of time: the pages left aren't asked for.
     stop.abort();

@@ -20343,11 +20343,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCurrencyAmount.module.css",
-      "sha256": "965190cd1e41653320a10518825f7c8a49814176caddcec39a618503184eff24"
+      "sha256": "43880f8de1e1d335e461f952842b0633543bfb00317f14e2e9664b160f78f3a4"
     },
     {
       "path": "library/ui/apps/shop/ShopCurrencyAmount.tsx",
-      "sha256": "43ba2142117015958d1b67c7ec3c76a53af7e36aebff803274a841181a2d0a13"
+      "sha256": "4cd4ceae6182a3a9b8cde08b0f367b7c9cdd96694983d06272ead12dafdddb5c"
     },
     {
       "path": "library/ui/apps/shop/ShopDetailBadges.module.css",
@@ -20639,11 +20639,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "a95c725d73ab81e2b3f67f9970bcfe37bd3de68d077180eee6443f89b3cf36ff"
+      "sha256": "b72317ec31a57304692ba32c5cc226ad16220e55e7703569aa855ad480c25627"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "e83af85bb642935cbe46a18a1db12e346a757eecb7db613209f64e473a19fd3e"
+      "sha256": "c12767a707a032cb96dd8bde39a87b736a6f78214a40f50a5fe920c29cdd05bc"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
@@ -23399,7 +23399,7 @@
     },
     {
       "path": "library/ui/components/Stepper/Stepper.module.css",
-      "sha256": "58581e7fa13da3c5389f96dd4d43dee249a4059be3fa578b0e6f0d90bda47e75"
+      "sha256": "a9c8f0de0c7bc32848e027800a61e9f9df738598927a1fb0a9e1f68dd2d37a04"
     },
     {
       "path": "library/ui/components/Stepper/Stepper.tsx",
@@ -75626,21 +75626,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "to": "library/ui/apps/shop/ShopManaAction.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "to": "library/ui/apps/shop/ShopManaAction.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "to": "library/ui/apps/shop/ShopManaAction.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
       "to": "library/ui/apps/shop/ShopManaMark.tsx",
       "kind": "native:runtime"
     },
@@ -75802,6 +75787,21 @@
     {
       "from": "library/ui/apps/shop/ShopSendOffer.tsx",
       "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
       "kind": "test:runtime"
     },
     {
