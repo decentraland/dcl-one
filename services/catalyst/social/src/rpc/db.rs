@@ -93,14 +93,15 @@ const BLOCKING_CONDITION: &str = r#"NOT EXISTS (
 
 /// `FROM … WHERE` of the friends of `$1`: active friendships without a block in either direction.
 /// The blocks are one set, since a generic plan of [`BLOCKING_CONDITION`] compares them all with
-/// each friend.
+/// each friend. They come from an array, whose size Postgres does not estimate: a set estimated
+/// over `work_mem` would be scanned for each friend.
 const FRIENDS_FROM: &str = r#"FROM social.friendships f
   WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1)
     AND CASE WHEN f.address_requester = $1 THEN f.address_requested
-             ELSE f.address_requester END NOT IN (
+             ELSE f.address_requester END NOT IN (SELECT unnest(ARRAY(
       SELECT blocked_address FROM social.blocks WHERE blocker_address = $1
       UNION ALL
-      SELECT blocker_address FROM social.blocks WHERE blocked_address = $1)"#;
+      SELECT blocker_address FROM social.blocks WHERE blocked_address = $1)))"#;
 
 /// The pair probe on the expressions of `friendships_unordered_pair_uidx`.
 const PAIR_COND: &str = "LEAST(address_requester, address_requested) = LEAST($1, $2) \
@@ -1620,8 +1621,8 @@ mod friends_plan_tests {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
-        // 300 friends, asked by either side. `me` blocks 100 wallets and another 100 block
-        // `me`; friends 1 to 4 are among them.
+        // 300 friends, asked by either side. `me` blocks 5,000 wallets and another 5,000 block
+        // `me`; friends 1 to 4 are among them. Those blocks do not fit `work_mem`.
         sqlx::raw_sql(
             "INSERT INTO social.friendships
                  (id, address_requester, address_requested, is_active, last_action, last_actor)
@@ -1630,11 +1631,12 @@ mod friends_plan_tests {
              FROM generate_series(1, 300) n;
              INSERT INTO social.blocks (blocker_address, blocked_address)
              SELECT 'me', CASE WHEN n <= 2 THEN 'friend' ELSE 'other' END || n
-             FROM generate_series(1, 100) n
+             FROM generate_series(1, 5000) n
              UNION ALL
              SELECT CASE WHEN n <= 4 THEN 'friend' ELSE 'other' END || n, 'me'
-             FROM generate_series(3, 102) n;
-             ANALYZE social.friendships, social.blocks;",
+             FROM generate_series(3, 5002) n;
+             ANALYZE social.friendships, social.blocks;
+             SET work_mem = '64kB';",
         )
         .execute(&pool)
         .await
@@ -1662,7 +1664,7 @@ mod friends_plan_tests {
                     .fetch_one(&pool)
                     .await
                     .unwrap();
-            assert!(most_rows(&plan[0]["Plan"]) <= 300.0, "{mode}: {plan}");
+            assert!(most_rows(&plan[0]["Plan"]) <= 10_000.0, "{mode}: {plan}");
         }
     }
 }
