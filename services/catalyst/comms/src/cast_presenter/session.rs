@@ -73,6 +73,8 @@ use super::wire::{
 use super::worker::{self, Reply, Request};
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How often a presentation whose scene room is empty looks for Cast link viewers.
+pub(super) const LINK_CHECK: Duration = Duration::from_secs(60);
 const OVERLAY_BROADCAST_INTERVAL: Duration = Duration::from_millis(250);
 /// Time allowed for one worker, including input, output and exit.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -615,6 +617,21 @@ impl Presenter {
         }
     }
 
+    /// Whether somebody watches the bot of `seat` through its Cast link; yes when the gatekeeper
+    /// cannot say.
+    async fn has_link_viewers(&self, seat: &Seat) -> bool {
+        let Some(rooms) = self.room_service.get() else {
+            return false;
+        };
+        match rooms.has_link_viewers(&seat.identity).await {
+            Ok(watched) => watched,
+            Err(e) => {
+                tracing::warn!(room = %seat.room, "Cast link viewers not checked: {e}");
+                true
+            }
+        }
+    }
+
     /// A permit to read a multipart upload, or 429 when as many uploads as
     /// there are slots are being read. Unlimited when the slots are.
     pub fn upload_permit(&self) -> Result<Option<OwnedSemaphorePermit>, CreateError> {
@@ -900,19 +917,27 @@ impl Presenter {
         );
     }
 
+    /// Stops the presentation after [`IDLE_TIMEOUT`] with nobody in the scene room and nobody
+    /// watching through the Cast link.
     async fn expire_when_idle(&self, session: &Session) {
         let mut room = session.room.clone();
         let mut stopped = session.announced.subscribe();
+        let (mut watched, mut checked) = (session.started, session.started);
         loop {
             let empty = room.borrow_and_update().empty_since;
-            let due = empty.map(|since| since.max(session.started) + IDLE_TIMEOUT);
+            let due = empty.map(|since| since.max(watched) + IDLE_TIMEOUT);
+            let next = due.map(|due| due.min(checked + LINK_CHECK));
             tokio::select! {
                 _ = async { let _ = stopped.wait_for(|done| *done).await; } => return,
                 changed = room.changed() => {
                     if changed.is_err() { return; }
                 }
-                _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
-                    if room.borrow().empty_since == empty {
+                _ = tokio::time::sleep_until(next.unwrap_or_else(tokio::time::Instant::now)), if next.is_some() => {
+                    let has_viewers = self.has_link_viewers(&session.seat).await;
+                    checked = tokio::time::Instant::now();
+                    if has_viewers {
+                        watched = checked;
+                    } else if due.is_some_and(|due| due <= checked) && room.borrow().empty_since == empty {
                         tracing::info!(presentation = %session.id, "idle with no participants, stopping");
                         self.stop(&session.id).await;
                         return;
