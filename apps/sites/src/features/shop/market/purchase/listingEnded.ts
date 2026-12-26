@@ -30,7 +30,11 @@ async function chainTime(chainId: ChainId): Promise<bigint> {
 const ownerOf = (chainId: ChainId, token: { contractAddress: string; tokenId: string }) =>
   readContract({ chainId, address: token.contractAddress, abi: ERC721_ABI, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
 
-/** Whether an Estate still holds the parcels `fingerprint` stands for: the marketplaces refuse its sale otherwise. */
+/**
+ * Whether an Estate still holds the parcels `fingerprint` stands for: the marketplaces refuse its sale otherwise. A signed
+ * listing's contract (`_transferERC721` of decentraland/offchain-marketplace-contract) asks this of whatever was signed, so
+ * one signed with no fingerprint, which the registry answers with false, can't be bought either.
+ */
 const sameParcels = (chainId: ChainId, estate: { contractAddress: string; tokenId: string }, fingerprint: Hex) =>
   readContract({ chainId, address: estate.contractAddress, abi: FINGERPRINT_ABI, functionName: "verifyFingerprint", args: [BigInt(estate.tokenId), fingerprint] });
 

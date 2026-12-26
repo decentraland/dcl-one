@@ -284,6 +284,15 @@ describe("an Estate", () => {
     expect(asked(wallet)).toEqual(["approve"]);
   });
 
+  it("isn't bought from a listing signed with no fingerprint, which its contract refuses", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.allowance = 0n;
+    listen();
+    const failed = await buyTrade(wallet, undefined, { token: ESTATE }).catch((e: unknown) => e);
+    expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: GONE, final: true });
+    expect(asked(wallet)).toEqual([]);
+  });
+
   it.each([
     ["it holds the ones reviewed", undefined],
     ["nobody answers what it holds, as the contract has the last word", STALL],
