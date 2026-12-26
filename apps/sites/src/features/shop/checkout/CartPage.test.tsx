@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
@@ -9,7 +9,7 @@ import { newCheckout } from "@shop/cart/machine";
 import { partitionCart } from "@shop/cart/partition";
 import type { CartLine } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
-import { bundleOrder, creatorOrder, storeMint, wearableResale, parcelResale, BOOK } from "@shop/payment/fixtures";
+import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { lineRule, useCheckout } from "./useCheckout";
@@ -19,9 +19,11 @@ import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo"
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
 import { preloaded, preloads, SIGNED_OUT } from "../cart/pictures.test-helper";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { takeTopUpReturn } from "../credits/returns";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
+import { stashResumeIntent } from "@web-core/shop-auth-return";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { setShopClient } from "@play/shop/api";
 import { fakeShop, type FakeRoute } from "../market/testing";
@@ -626,8 +628,8 @@ describe("the cart page", () => {
         expect(within(resale).getByTestId("payment-mana-only").textContent).toContain("This is a resale: the seller is paid in MANA.");
         expect(within(resale).getByTestId("payment-mana-only").textContent).not.toMatch(/credit/i);
       } else {
-        // A web2 session never has the Marketplace (market/access.tsx): the resale is only removable.
-        expect(within(resale).getByText("Resales can't be bought in the Shop right now. Remove it to continue.")).toBeTruthy();
+        // This web2 account holds no MANA: the resale is only removable.
+        expect(within(resale).getByText("This is paid in MANA on Polygon, and your account has no MANA to spend. Remove it to continue.")).toBeTruthy();
         expect(within(resale).queryByTestId("payment-mana-only")).toBeNull();
       }
       expect(confirmButton()).toBeDisabled();
@@ -675,20 +677,174 @@ describe("the cart page", () => {
   });
 
   it("web2: a resale saved earlier is the Marketplace's, never a web2 session's: noted, unpriced, and in the way until removed", async () => {
-    // Even with the rollout on: the Marketplace needs a web3 wallet session (market/access.tsx).
+    // Even with the rollout on: this account holds no MANA to pay it with, and the line says so.
     onTestFinished(marketplaceOn());
     renderCart({ session: "web2", lines: MIXED });
     const resale = screen.getByRole("article", { name: "Vintage Jacket" });
-    expect(within(resale).getByText("Resales can't be bought in the Shop right now. Remove it to continue.")).toBeTruthy();
+    expect(within(resale).getByText("This is paid in MANA on Polygon, and your account has no MANA to spend. Remove it to continue.")).toBeTruthy();
     expect(within(resale).queryByRole("button", { name: "How to pay with MANA" })).toBeNull();
     const blockers = await screen.findByRole("list", { name: "Why you can't confirm yet" });
-    expect(blockers.textContent).toContain("Resales can't be bought in the Shop right now. Remove them to continue.");
+    expect(blockers.textContent).toContain("Some items can't be bought with your account. See the note on each item.");
     expect(confirmButton()).toBeDisabled();
     // Removed, the rest of the cart checks out on credits.
     fireEvent.click(within(resale).getByRole("button", { name: "Remove Vintage Jacket" }));
     await waitFor(() => expect(confirmButton()).toBeEnabled());
     expect(within(screen.getByRole("article", { name: "Rainbow Hat" })).queryByRole("radio", { name: /MANA/ })).toBeNull();
     expect(screen.queryByTestId("pay-with-mana")).toBeNull();
+  });
+
+  it("web2 holding Polygon MANA: a resale on Ethereum is noted, and in the way until removed", async () => {
+    onTestFinished(marketplaceOn());
+    const lines = [MIXED![0]!, MIXED![1]!, { offer: nameResale, listing: { tradeId: "trade-name-1" }, name: "nacho.dcl.eth" }];
+    render(
+      <ShopManaHeldContext.Provider value={true}>
+        <DemoShell demo={createDemo({ session: "web2", lines })}>
+          <CartPage />
+        </DemoShell>
+      </ShopManaHeldContext.Provider>,
+    );
+    // The Polygon resale beside it is one this account may see priced, so what holds the other back is its network.
+    await waitFor(() => expect(screen.getByRole("article", { name: "Vintage Jacket" })).toHaveTextContent("Paid in MANA on Polygon"));
+    const name = screen.getByRole("article", { name: "nacho.dcl.eth" });
+    expect(within(name).getByText("Paying for this in the cart needs a web3 wallet. Remove it to continue.")).toBeTruthy();
+    expect(name).not.toHaveTextContent("Paid in MANA");
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.click(within(name).getByRole("button", { name: "Remove nacho.dcl.eth" }));
+    await waitFor(() => expect(screen.queryByText(/can't be bought with your account/)).toBeNull());
+  });
+
+  describe("a sign-in taken from the cart, resumed on an email account that can't buy all of it", () => {
+    const resumed = (wei?: bigint) => {
+      sessionStorage.setItem(RESUME_CART_KEY, "1");
+      onTestFinished(() => sessionStorage.removeItem(RESUME_CART_KEY));
+      onTestFinished(marketplaceOn());
+      const demo = createDemo({ session: "web2", lines: MIXED });
+      if (wei !== undefined) demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
+      render(
+        <ShopManaHeldContext.Provider value={wei !== undefined}>
+          <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+            <CartPage />
+          </DemoShell>
+        </ShopManaHeldContext.Provider>,
+      );
+      return demo;
+    };
+    const boughtNothing = async (demo: ReturnType<typeof createDemo>) => {
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+      expect(confirmButton()).toBeEnabled();
+    };
+
+    it("no MANA: removing the resale buys nothing until the buyer presses Checkout", async () => {
+      const demo = resumed();
+      await screen.findByText(/your account has no MANA to spend/);
+      fireEvent.click(screen.getByRole("button", { name: "Remove Vintage Jacket" }));
+      await boughtNothing(demo);
+      await clickWhenEnabled(confirmButton);
+      await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    });
+
+    it("too little MANA: removing the resale buys nothing either", async () => {
+      const demo = resumed(1n);
+      await screen.findByText(/doesn't cover the items paid in MANA/);
+      fireEvent.click(screen.getByRole("button", { name: "Remove Vintage Jacket" }));
+      await boughtNothing(demo);
+    });
+  });
+
+  describe("a checkout resumed on an email account holding MANA buys the whole cart or nothing", () => {
+    const cartOf = (lines: DemoScenario["lines"], resolvers?: DemoScenario["resolvers"]) => {
+      sessionStorage.setItem(RESUME_CART_KEY, "1");
+      onTestFinished(() => sessionStorage.clear());
+      onTestFinished(marketplaceOn());
+      const demo = createDemo({ session: "web2", lines: lines!.map((l) => ({ ...l, unseen: true })), resolvers });
+      demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+      const page = (held: boolean | null) => (
+        <ShopManaHeldContext.Provider value={held}>
+          <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+            <CartPage />
+          </DemoShell>
+        </ShopManaHeldContext.Provider>
+      );
+      return { demo, page };
+    };
+
+    it("waits for the price of a resale whose access came after the first price check", async () => {
+      const { demo, page } = cartOf(MIXED);
+      const view = render(page(null));
+      await waitFor(() => expect(within(screen.getByRole("article", { name: "Rainbow Hat" })).queryByText("Checking the price…")).toBeNull());
+      await act(() => new Promise((r) => setTimeout(r, 200)));
+      expect(demo.relay.posts).toHaveLength(0);
+      view.rerender(page(true));
+      // Both groups run: the resale's MANA is asked for, so the hat isn't bought by itself.
+      expect(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })).toBeTruthy();
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+    });
+
+    it("buys nothing when the last check of the prices leaves the resale out", async () => {
+      // The resale's trade is gone by the time the resumed checkout checks it.
+      const trade = vi.fn(async () => null);
+      const { demo, page } = cartOf(MIXED, { trade });
+      render(page(true));
+      await waitFor(() => expect(trade).toHaveBeenCalled());
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.services.cart!.getSnapshot().checkout).toBeNull();
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+    });
+
+    it("leaves a cart with a line that needs a web3 wallet to the buyer's press", async () => {
+      const { demo, page } = cartOf([MIXED![0]!, { offer: (s) => legacyOrder(s), listing: { orderId: "order-1" }, name: "Vintage Jacket" }]);
+      render(page(true));
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+    });
+  });
+
+  describe("a checkout resumed on the same cart buys it with no press", () => {
+    const HAT: DemoScenario["lines"] = [MIXED![0]!];
+    afterEach(() => sessionStorage.clear());
+
+    it.each([
+      ["a sign-in", () => stashResumeIntent({ type: "cart-checkout" })],
+      ["a top-up", () => sessionStorage.setItem(RESUME_CART_KEY, "1")],
+    ])("after %s", async (_from, armed) => {
+      armed();
+      const { demo } = renderCart({ session: "web2", lines: HAT });
+      await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+      expect(demo.relay.posts).toHaveLength(1);
+    });
+
+    it("armed from the first render, before the account's cart takes in the lines added signed out", async () => {
+      const demo = createDemo({ session: "web2", lines: HAT });
+      const { cart } = demo;
+      const line = cart.getSnapshot().lines[0]!;
+      cart.clear();
+      cart.scopeTo(null);
+      cart.add(line);
+      // Adopting a line clears its way to pay, so the two carts are not the same to the resume.
+      cart.setMethod(line.id, "credits");
+      renderHook(() => useCheckout({ autoConfirm: true }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+      await act(async () => cart.scopeTo(BOOK.buyer));
+      await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
+    });
+  });
+
+  it("signed out: a resale stays priced in the cart, and checking out asks to sign in", async () => {
+    onTestFinished(marketplaceOn());
+    renderCart({ session: "signedOut", lines: MIXED });
+    const resale = screen.getByRole("article", { name: "Vintage Jacket" });
+    await waitFor(() => expect(within(resale).queryByText("Checking the price…")).toBeNull());
+    expect(within(resale).queryByText(/Resales can't be bought/)).toBeNull();
+    expect(resale.textContent).toMatch(/\d/);
+    expect(screen.getByText("You'll be asked to sign in first.")).toBeTruthy();
+    await walletSettled();
   });
 
   it("web3 while access is still pending: a resale waits, unpriced and unpaid, and is never called removable", async () => {

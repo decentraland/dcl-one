@@ -239,12 +239,12 @@ export type ItemActivityProps = {
   onMakeOffer?: () => void;
   tab: ActivityTab;
   onTab(tab: ActivityTab): void;
-  /** Whether the visitor can trade here (the Marketplace's `mana` audience): Listings and Offers then show beside Owners. */
+  /** Whether the visitor sees what is traded here (the Marketplace's `resales` audience): Listings and Offers then show beside Owners. */
   trades?: boolean;
 };
 
 /** Figma pdp-activity: Listings, Owners and Offers, the tab kept by the page so "View all resellers" can open Listings. */
-/** Owners is anyone's; Listings and Offers (buying and bidding) only for who can trade (`trades`). */
+/** Owners is anyone's; Listings and Offers only for who sees resales (`trades`), signed out included. */
 const OWNERS_ONLY: readonly ActivityTab[] = ["owners"];
 
 export default function ItemActivity(props: ItemActivityProps) {

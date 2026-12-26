@@ -206,6 +206,8 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   // panel stays as ever, and Buy, like "What do I need to buy this?", opens what it takes instead of a dead button.
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
   const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
+  // Signed out, a price in MANA only (a resale) asks to sign in first: what the account can pay with isn't known until then.
+  const signInForMana = session.kind === "signedOut" && current.method === "mana" && current.state.kind === "walletRequired" && !!wallet.onSignIn;
   const cartDisabled = props.inCart || props.atStockCap || props.canAdd === false || needsWallet;
   const addToCart = () => props.onAddToCart(current.method === primary ? null : current.method);
   // The page's buy action, in the panel and in the phone's pinned bar (`bar`), which takes its own test ids.
@@ -222,6 +224,12 @@ export default function PaymentPanel(props: PaymentPanelProps) {
       return (
         <Button variant="primary" size="lg" className={className} onClick={wallet.onSignIn} data-testid={id("sign-in")}>
           {pdpText("assetCard.buyNow")}
+        </Button>
+      );
+    if (signInForMana)
+      return (
+        <Button variant="primary" size="lg" className={className} onClick={wallet.onSignIn} data-testid={id("sign-in")}>
+          {buyLabel}
         </Button>
       );
     if (onEthereum)
@@ -374,7 +382,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             </div>
           ) : null}
 
-          {guidance && current.method === "mana" && !needsWallet ? (
+          {guidance && current.method === "mana" && !needsWallet && !signInForMana ? (
             <ManaGuidance
               guidance={guidance}
               required={requiredMana}

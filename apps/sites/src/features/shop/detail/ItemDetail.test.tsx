@@ -686,6 +686,30 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     expect(await screen.findByTestId("buy-resale")).toBeTruthy();
   });
 
+  it("should read an item's resales on the network of the listing it shows", async () => {
+    onTestFinished(marketplaceOn());
+    const row = { ...catalogFixtures.PRIMARY_WEARABLE, available: 0 };
+    const asked: (string | null)[] = [];
+    const sales = (rows: unknown[]) => (url: URL) => {
+      if (url.searchParams.get("listingType") === "secondary" || url.pathname.endsWith("/v1/orders")) {
+        asked.push(url.searchParams.get("network"));
+        return { data: [], total: 0 };
+      }
+      return { data: rows, total: rows.length };
+    };
+    itemPage({
+      session: "web3",
+      overrides: {
+        // The metadata read names no network: here it answers with the Ethereum twin.
+        "/v1/items": { data: [{ ...ITEM_META, chainId: 1, network: "ETHEREUM" }], total: 1 },
+        "/v3/catalog/unified": sales([row]),
+        "/v1/orders": sales([]),
+      },
+    });
+    await waitFor(() => expect(asked.length).toBeGreaterThanOrEqual(2));
+    expect(new Set(asked)).toEqual(new Set(["MATIC"]));
+  });
+
   it("should show up to three related items on sale, each linking to its page, with View all", async () => {
     itemPage({ overrides: soldOut(), host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) });
     const similar = await screen.findByTestId("detail-similar");
@@ -986,6 +1010,23 @@ describe("the token route (one existing copy)", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Nacho Hat #42" })).toBeTruthy();
     expect(screen.queryByTestId("payment-panel")).toBeNull();
     expect(screen.queryByTestId("cta-buy")).toBeNull();
+  });
+
+  it("signed out, a resale shows its MANA price, and Buy asks to sign in", async () => {
+    onTestFinished(marketplaceOn());
+    const onSignIn = vi.fn();
+    tokenPage({ offers: { kind: "resale" }, host: fixtureHost("signedOut", undefined, { onSignIn }) });
+    const buy = await screen.findByTestId("cta-sign-in");
+    expect(buy).toHaveTextContent("Buy with MANA");
+    expect(screen.getByTestId("item-price")).toHaveTextContent("MANA");
+    expect(screen.queryByTestId("pay-credits")).toBeNull();
+    // What the buyer needs is told once the account is known, never for a wallet that isn't there.
+    expect(screen.queryByText("This purchase is paid in MANA")).toBeNull();
+    fireEvent.click(buy);
+    expect(onSignIn).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("cta-make-offer"));
+    expect(onSignIn).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("web3 resale: MANA is the only choice", async () => {
@@ -1707,25 +1748,40 @@ describe("latest sales and owners", () => {
     expect(seen.sales[0]!.searchParams.get("tokenId")).toBeNull();
   });
 
-  it("a web2 account holding no MANA, or a signed-out visitor, sees the owners and the sales, but no listings or offers to act on", async () => {
-    for (const session of ["web2", "signedOut"] as const) {
-      const seen = { sales: [] as URL[], owners: [] as URL[] };
-      const view = itemPage({ session, overrides: answers(seen) });
-      const activity = await screen.findByTestId("item-activity");
-      expect(within(activity).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
-      expect(within(activity).queryByRole("tab")).toBeNull();
-      expect(await within(activity).findAllByTestId("activity-owner")).toHaveLength(2);
-      expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
-      view.unmount();
-      invalidateShopQueries();
-    }
+  it("a web2 account holding no MANA sees the owners and the sales, but no listings or offers to act on", async () => {
+    itemPage({ session: "web2", overrides: answers({ sales: [], owners: [] }) });
+    const activity = await screen.findByTestId("item-activity");
+    expect(within(activity).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
+    expect(within(activity).queryByRole("tab")).toBeNull();
+    expect(await within(activity).findAllByTestId("activity-owner")).toHaveLength(2);
+    expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
   });
 
-  it("a session that can trade sees Listings, Owners and Offers", async () => {
-    const seen = { sales: [] as URL[], owners: [] as URL[] };
-    itemPage({ overrides: answers(seen) });
+  it.each(["web3", "signedOut"] as const)("a %s visitor sees Listings, Owners and Offers", async (session) => {
+    itemPage({ session, overrides: answers({ sales: [], owners: [] }) });
     const activity = await screen.findByTestId("item-activity");
     expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Listings", "Owners", "Offers"]);
+  });
+
+  it("signed out, Make an offer on an item on Ethereum leads to its owners, from the button and from the Offers tab", async () => {
+    onTestFinished(marketplaceOn());
+    itemPage({
+      session: "signedOut",
+      overrides: { ...answers({ sales: [], owners: [] }), "/v3/catalog/unified": { data: [], total: 0 }, "/v3/catalog/items": { data: [{ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM" }], total: 1 }, "/v1/items": { data: [{ ...ITEM_META, chainId: 1, network: "ETHEREUM" }], total: 1 }, "/v1/bids": () => ({ results: [], total: 0 }) },
+      host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }),
+    });
+    const tab = (name: string) => within(screen.getByTestId("item-activity")).getByRole("tab", { name });
+    const offers = async () => {
+      fireEvent.click(tab("Offers"));
+      await waitFor(() => expect(tab("Offers")).toHaveAttribute("aria-selected", "true"));
+    };
+    const button = await screen.findByTestId("cta-make-offer");
+    await offers();
+    fireEvent.click(button);
+    await waitFor(() => expect(tab("Owners")).toHaveAttribute("aria-selected", "true"));
+    await offers();
+    fireEvent.click(await screen.findByTestId("activity-make-offer"));
+    await waitFor(() => expect(tab("Owners")).toHaveAttribute("aria-selected", "true"));
   });
 
   describe("for an email account with no MANA on Polygon", () => {

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useQueryClient } from "@tanstack/react-query";
 
 import { partitionCart, type CartGroup, type CartPartition, type LineRefusal } from "@shop/cart/partition";
-import { type LineChange, type OfferFetcher } from "@shop/cart/revalidate";
+import { revalidationIdentity, type LineChange, type OfferFetcher } from "@shop/cart/revalidate";
 import { useCartRevalidation } from "../cart/revalidate";
 import { checkoutSummary, type CheckoutSummary } from "@shop/cart/machine";
 import { useCart, useShopWallet, type ShopWalletState } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -228,6 +228,7 @@ export type Blocker = { kind: BlockerKind; text: string };
 
 const IN_FLIGHT = "A purchase from this cart is still being confirmed.";
 export const OFF_MARKET = "Resales can't be bought in the Shop right now. Remove them to continue.";
+const OFF_ACCOUNT = "Some items can't be bought with your account. See the note on each item.";
 const CHECKING = "Checking prices and availability…";
 const NONE: string[] = [];
 const RUNNING = "Purchase in progress…";
@@ -269,10 +270,13 @@ export function useCheckout(
   // A resale or a rental saved before is the Marketplace's (market/access.tsx): until it is on for this visitor the
   // line is neither priced nor bought. Off, it blocks the checkout until removed; pending, the cart is still checking.
   // Everything below prices and pays `lines`.
-  // Each line by its own audience: a Polygon resale spends Polygon MANA, a rental or an Ethereum line needs web3.
-  const manaAccess = useMarketplaceAccess("mana");
+  // Each line by its own audience (lineAudience).
+  const resaleAccess = useMarketplaceAccess("resales");
+  const ethereumAccess = useMarketplaceAccess("ethereumResales");
   const web3Access = useMarketplaceAccess("web3");
-  const lineAccess = useCallback((line: CartLine) => (lineAudience(line) === "web3" ? web3Access : manaAccess), [manaAccess, web3Access]);
+  // With the Marketplace on, a line that stays off is one this account can't pay: the line says what it takes.
+  const rollout = useMarketplaceAccess("everyone") === "on";
+  const lineAccess = useCallback((line: CartLine) => ({ resales: resaleAccess, ethereumResales: ethereumAccess, web3: web3Access })[lineAudience(line)], [resaleAccess, ethereumAccess, web3Access]);
   const heldBack = useMemo(() => allLines.filter((l) => needsMarketplace(l) && lineAccess(l) !== "on").map((l) => l.id), [allLines, lineAccess]);
   const offMarket = useMemo(() => {
     const off = allLines.filter((l) => needsMarketplace(l) && lineAccess(l) === "off").map((l) => l.id);
@@ -493,7 +497,7 @@ export function useCheckout(
     const add = (kind: BlockerKind, text: string) => out.push({ kind, text });
     if (allLines.length === 0) return out;
     if (session.kind === "signedOut") add("signIn", "Sign in to check out.");
-    if (offMarket.length > 0) add("offMarket", OFF_MARKET);
+    if (offMarket.length > 0) add("offMarket", rollout ? OFF_ACCOUNT : OFF_MARKET);
     if (wallet.accountMismatch) add("accountMismatch", "Your wallet switched to another account. Sign in again with it, or switch your wallet back.");
     if (review.kind === "outage") add("outage", "Prices can't be checked right now, so nothing can be bought. Try again in a moment.");
     if (review.kind === "checking" || heldBack.length > offMarket.length) add("checking", CHECKING);
@@ -517,7 +521,7 @@ export function useCheckout(
     }
     if (running) add("running", RUNNING);
     return out;
-  }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
+  }, [allLines.length, offMarket.length, rollout, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
   // What a fresh confirmation buys: the groups of the lines not yet sent (buyPartition) this buyer can pay now.
@@ -738,7 +742,8 @@ export function useCheckout(
 
   // One checkout at a time: two callers in one effect flush both see `running` false, so the lock is a ref.
   const confirming = useRef(false);
-  const confirm = useCallback(async () => {
+  // `whole`: only if the last check of each price leaves every group standing. Nobody pressed for less.
+  const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
       stashResumeIntent({ type: "cart-checkout" });
       wallet.host?.onSignIn?.();
@@ -758,7 +763,7 @@ export function useCheckout(
       if (!resolved) return;
       const runnable = payableGroups.filter((g) => g.lineIds.every((id) => resolved.has(id)));
       narrowReview(reviewedCart.current, runnable);
-      if (runnable.length === 0) return;
+      if (runnable.length === 0 || (whole && runnable.length < payableGroups.length)) return;
       // Another tab may have paid from this cart meanwhile: its purchase is shown and followed, not this tab's last try, and
       // nothing starts.
       const lineIds = runnable.flatMap((g) => g.lineIds);
@@ -933,12 +938,30 @@ export function useCheckout(
     const done: Record<string, GroupResult> = Object.fromEntries(checkout.groups.map((g) => [g.keyId, { status: "confirmed", txHash: g.txHash }]));
     finish([], done, new Map());
   }, [checkout, running, allLines, services.cart, finish]);
+  // The hand-off buys the cart it came back to, never another: a line removed or changed while it waits (a resale this
+  // account can't pay, say) ends it, and what is left waits for the buyer's own press. The cart is the account's own by
+  // then, the lines added before the sign-in adopted.
+  const resumedCart = useRef<string | null>(null);
+  // It buys all of that cart or none of it: a line this account can't pay, or one the finished price check didn't cover
+  // (held back until the MANA balance arrived), leaves the rest to the buyer's press too.
+  const buysWholeCart = revalidation.pricedFor === revalidationIdentity(allLines) && allLines.every((l) => payableGroups.some((g) => g.lineIds.includes(l.id)));
+  const cartIdentity = snapshot.account === (account?.toLowerCase() ?? null) && allLines.length > 0 ? revalidationIdentity(allLines) : null;
   useEffect(() => {
-    if (autoConfirm && canConfirm && !running) {
-      setAutoConfirm(false);
-      void confirm();
+    if (!autoConfirm) {
+      resumedCart.current = null;
+      return;
     }
-  }, [autoConfirm, canConfirm, running, confirm]);
+    resumedCart.current ??= cartIdentity;
+    if (resumedCart.current === null) return;
+    if (resumedCart.current !== cartIdentity) {
+      setAutoConfirm(false);
+      return;
+    }
+    if (canConfirm && buysWholeCart && !running) {
+      setAutoConfirm(false);
+      void confirm({ whole: true });
+    }
+  }, [autoConfirm, cartIdentity, canConfirm, buysWholeCart, running, confirm]);
 
   return {
     wallet,
