@@ -9,6 +9,7 @@ import { partitionCart, type CartGroup } from "@shop/cart/partition";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type GroupProgress, type PurchaseOffer } from "@shop/model/purchase";
+import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import { CHAIN } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
@@ -53,6 +54,7 @@ import { computePaymentOptions, distributeCreditsAcrossUnits, findOption, hasPay
 import type { RailContext } from "./rail";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { RefusedBeforeWallet } from "../chain/wallet";
+import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { ChainReader } from "../chain/rpc";
 import { requireContracts } from "../chain/contracts";
 import { AuthorizationKind, type ShopAuthorization } from "../lib/authorizations";
@@ -1427,15 +1429,32 @@ describe("a kept credits group the wallet was handed", () => {
     }
   });
 
-  it("the page's guard refusing before the wallet still fails it and gives its credit back", async () => {
+  it.each<[string, () => Error, object]>([
+    ["with its own refusal", () => Object.assign(new RefusedBeforeWallet("Your sign-in changed meanwhile."), { code: 4100 }), {}],
+    ["on another network", () => refusedBeforeWallet(new WrongNetworkError(1, 137)), { switchTo: 137 }],
+    ["once the purchase ended", () => refusedBeforeWallet(new ReviewEndedError()), { kind: "refused", message: new ReviewEndedError().message }],
+  ])("the page's guard refusing before the wallet still fails it and gives its credit back: %s", async (_what, error, failure) => {
     const h = await harness();
     const original = h.wallet.request.bind(h.wallet);
     h.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
-      if (args.method === "eth_sendTransaction") throw Object.assign(new RefusedBeforeWallet("Your sign-in changed meanwhile."), { code: 4100 });
+      if (args.method === "eth_sendTransaction") throw error();
       return original(args as never);
     }) as typeof h.wallet.request;
-    expect(await runGroup(kept(h, { gasless: false }), h.group, h.resolved)).toMatchObject({ status: "failed" });
+    expect(await runGroup(kept(h, { gasless: false }), h.group, h.resolved)).toMatchObject({ status: "failed", failure });
     expect(h.wallet.sent).toHaveLength(0);
+    expect(cancels(h)).toBe(1);
+  });
+
+  it("the page's guard refusing the relayed signature gives its credit back too, and never sends it from the wallet", async () => {
+    const h = await harness();
+    const original = h.wallet.request.bind(h.wallet);
+    h.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
+      if (args.method === "eth_signTypedData_v4") throw Object.assign(new RefusedBeforeWallet("On another account."), { name: "WalletAccountChangedError" });
+      return original(args as never);
+    }) as typeof h.wallet.request;
+    expect(await runGroup(kept(h), h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: ERROR_COPY.otherAccount } });
+    expect(h.wallet.sent).toHaveLength(0);
+    expect(h.relay.posts).toHaveLength(0);
     expect(cancels(h)).toBe(1);
   });
 

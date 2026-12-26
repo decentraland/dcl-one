@@ -143,8 +143,8 @@ describe("LandTradeBuy", () => {
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: LAND, spender: null });
-      // It was sent once: checking asks nothing of the wallet.
-      expect(buyTradeWithMana).toHaveBeenCalledOnce();
+      // It was sent once, for the signed-in account: checking asks nothing of the wallet.
+      expect(buyTradeWithMana).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: buyerOf }));
     });
 
     it("is told what the trade sells, and which marketplace takes the MANA, when the page names no LAND", async () => {

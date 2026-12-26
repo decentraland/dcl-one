@@ -22,6 +22,7 @@ import { directGrantKey, exactGrantLock } from "@shop/checkout/persistenceKeys";
 import { webLock } from "../../../../../web-core/web-lock";
 import { ASSET_TYPE, type SignedTrade } from "./encoding";
 import { RefusedBeforeWallet } from "../chain/wallet";
+import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { acceptPayingMana, buyWithCreditsAndMana, mintPayingMana, SaleCancelledError } from "./mana";
 import type { RailContext } from "./rail";
 
@@ -745,6 +746,7 @@ describe("a sale on the other deployment's chain", () => {
 describe("a Credits + MANA split its own wallet sends", () => {
   it.each<[string, unknown, number]>([
     ["the page refused it before the wallet got it", new RefusedBeforeWallet("Your wallet is on another account."), 0],
+    ["the page found it on another network first", refusedBeforeWallet(new WrongNetworkError(CHAIN.ETHEREUM, CHAIN.POLYGON)), 0],
     ["the wallet disconnected, and may have sent it", Object.assign(new Error("The wallet disconnected."), { code: 4900 }), 1],
   ])("is held as maybe sent only when it may have gone out: %s", async (_what, error, held) => {
     deployedOn(CHAIN.AMOY);

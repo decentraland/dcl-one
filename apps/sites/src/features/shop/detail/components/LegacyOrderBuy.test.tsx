@@ -544,7 +544,7 @@ describe("LegacyOrderBuy of an Estate", () => {
     expect(readEstateAsShown).toHaveBeenCalledExactlyOnceWith(expect.anything(), estate, "7", PARCELS, expect.anything());
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    expect(executeLegacyOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fingerprint: FINGERPRINT }));
+    expect(executeLegacyOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fingerprint: FINGERPRINT, account: expect.stringMatching(new RegExp(`^${BOOK.buyer}$`, "i")) }));
   });
 
   it("says so instead, with nothing to buy, when it holds other parcels than the page shows", async () => {

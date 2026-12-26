@@ -10,7 +10,7 @@ import { numberToHex, type Hex } from "viem";
 
 import type { Eip1193Provider } from "../../../../../web-core/auth/eip1193";
 import { CHAIN, type ChainId } from "@shop/model/chain";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { askingFor, requireChain } from "@shop/checkout/chain/wallet-network";
 import { waitForReceipt, type ChainReader, type TxReceipt, type WaitOptions } from "./rpc";
 
 /** Amoy enforces a ~25 gwei minimum priority fee that wallets often undershoot (upstream `amoyGasOverrides`). */
@@ -83,7 +83,7 @@ export async function sendAndConfirm(opts: SendOptions): Promise<Hex> {
   await requireChain(opts.provider, opts.chainId);
   assertReviewLive(opts.review);
   opts.onHandoff?.();
-  const txHash = (await opts.provider.request({
+  const request = {
     method: "eth_sendTransaction",
     params: [
       {
@@ -94,7 +94,8 @@ export async function sendAndConfirm(opts: SendOptions): Promise<Hex> {
         ...amoyGasOverrides(opts.chainId),
       },
     ],
-  })) as Hex;
+  };
+  const txHash = (await opts.provider.request(askingFor(request, opts))) as Hex;
   opts.onBroadcast?.(txHash);
   const receipt = await waitForReceipt(opts.reader, opts.chainId, txHash, opts.wait);
   if (!receipt) throw new TxPendingError(txHash, opts.what);
@@ -117,16 +118,7 @@ export function isPendingTxError(err: unknown): boolean {
   return err instanceof TxPendingError || (err as { name?: string } | null)?.name === "TxPendingError";
 }
 
-export { accountCodeKind } from "@shop/checkout/chain/wallet-network";
-
-/**
- * A request the page itself refused before handing it to the wallet (a guard over the provider, such as /play's
- * walletGuard): it never reached the wallet. Only this class says so, by identity: a wallet's own error with the same name
- * or code proves nothing.
- */
-export class RefusedBeforeWallet extends Error {
-  override name = "RefusedBeforeWallet";
-}
+export { accountCodeKind, RefusedBeforeWallet, wasRefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 
 /**
  * The buyer turned the request down in the wallet (EIP-1193 4001, or ethers' ACTION_REJECTED): the one answer to a

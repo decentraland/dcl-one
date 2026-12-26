@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
 import { CHAIN } from "@shop/model/chain";
+import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { BOOK } from "@shop/payment/fixtures";
 import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import type { NftResult } from "@catalyst-api/market/NftResult";
@@ -367,6 +368,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     it.each([
       ["when a wallet that pays its own gas declines", no],
       ["when the page refused before that wallet got it", new WalletAccountChangedError()],
+      ["when the page found that wallet on another network first", refusedBeforeWallet(new WrongNetworkError(137, 1))],
     ])("%s", async (_what, refusal) => {
       const wallet = fakeWallet({ chainId: 1 });
       const market = latestOffChainMarketplace(CHAIN.ETHEREUM);

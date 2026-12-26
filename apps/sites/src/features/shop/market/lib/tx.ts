@@ -8,11 +8,11 @@
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, type Abi } from "viem";
 
-import { RefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { RefusedBeforeWallet, wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
-import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
+import { askingFor, isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
 import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
 import { ReportedTokenError, sellsReported } from "./reported";
@@ -125,7 +125,7 @@ export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test
  */
 export function walletRefused(e: unknown): boolean {
   const code = (e as { code?: unknown } | null)?.code;
-  return e instanceof RefusedBeforeWallet || declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
+  return wasRefusedBeforeWallet(e) || declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
 }
 
 /**
@@ -190,7 +190,7 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   const tx: Record<string, string> = { from, to: call.to, data };
   if (call.value) tx.value = `0x${call.value.toString(16)}`;
   assertReviewLive(call.review);
-  const hash = (await provider.request({ method: "eth_sendTransaction", params: [tx] })) as string;
+  const hash = (await provider.request(askingFor({ method: "eth_sendTransaction", params: [tx] }, call))) as string;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
   noteSent(hash, from);
   void learnNonce((method, params) => provider.request({ method, params }), hash);
@@ -270,7 +270,7 @@ export async function signTypedData(provider: Eip1193Provider, account: string, 
   const payload = JSON.stringify(
     jsonSafe({ types: { EIP712Domain: domainFields, ...data.types }, domain: data.domain, primaryType: data.primaryType, message: data.message }),
   );
-  const signature = (await provider.request({ method: "eth_signTypedData_v4", params: [account, payload] })) as string;
+  const signature = (await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [account, payload] }, { review }))) as string;
   if (typeof signature !== "string" || !signature.startsWith("0x")) throw new Error("The wallet returned an invalid signature.");
   return signature as `0x${string}`;
 }

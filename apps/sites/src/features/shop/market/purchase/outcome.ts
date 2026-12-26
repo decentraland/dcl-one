@@ -2,6 +2,7 @@
 // lost says neither, and a write like that is never offered again as if it had failed.
 
 import { relayWaitText } from "@shop/checkout/lib/errors";
+import { wasRefusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { MetaTransactionError } from "../lib/metaTx";
 import { GaslessCancelFailedError } from "../lib/trades";
@@ -24,10 +25,16 @@ export function watchSends(provider: Eip1193Provider, onAnswered?: () => void): 
   return {
     provider: {
       request: async (request) => {
-        if (request.method === "eth_sendTransaction") asked = true;
-        const answer = await provider.request(request);
-        if (request.method === "eth_sendTransaction") answered = true;
-        if (request.method === "eth_sendTransaction" || request.method === "eth_signTypedData_v4") onAnswered?.();
+        const sends = request.method === "eth_sendTransaction";
+        const askedBefore = asked;
+        if (sends) asked = true;
+        const answer = await provider.request(request).catch((e: unknown) => {
+          // Refused by this page before the wallet got it, whatever its caller then makes of that error.
+          if (sends && wasRefusedBeforeWallet(e)) asked = askedBefore;
+          throw e;
+        });
+        if (sends) answered = true;
+        if (sends || request.method === "eth_signTypedData_v4") onAnswered?.();
         return answer;
       },
     },

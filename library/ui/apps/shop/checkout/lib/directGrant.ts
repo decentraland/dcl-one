@@ -11,7 +11,7 @@ import { defaultSleep, type ChainReader, type TxReceipt } from "../chain/rpc";
 import { gasTokenSymbol } from "@shop/model/chain";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { assertSender } from "../chain/sender";
-import { isWalletRefusal, RefusedBeforeWallet, sendAndConfirm, TxRevertedError, type SendOptions } from "../chain/wallet";
+import { isWalletRefusal, sendAndConfirm, TxRevertedError, wasRefusedBeforeWallet, type SendOptions } from "../chain/wallet";
 import {
   asGrantCancelled,
   AuthorizationKind,
@@ -768,9 +768,9 @@ async function sendLeg(
   } catch (e) {
     stopLookup();
     if (!handedOver) throw e;
-    // Turned down in the wallet, or refused by the page's own guard before the wallet got it (that class alone says so):
+    // Turned down in the wallet, or refused by the page's own guard before the wallet got it (it alone says so):
     // nothing went out. The guard's error goes on as it is, not as the buyer's.
-    if (hash === null && (isWalletRefusal(e) || e instanceof RefusedBeforeWallet)) {
+    if (hash === null && (isWalletRefusal(e) || wasRefusedBeforeWallet(e))) {
       clearDirectGrant(key, attempt);
       throw e;
     }
