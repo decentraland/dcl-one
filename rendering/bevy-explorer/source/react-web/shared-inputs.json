@@ -14210,7 +14210,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/friends.ts",
-      "sha256": "7aed110e2cf721709c4844b8c5f232c7559279d4591a9c45f9edeafabea08288"
+      "sha256": "d2bd49bcdf7286e8570ff7605226f21f61a1f55dd5f34268154bf5a0a5086f50"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/gallery.ts",
@@ -14550,7 +14550,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeFriends.test.ts",
-      "sha256": "c61e888d92ead867c30e8d9f3285e01a6be6a77e125b2091f0f01141484f5a92"
+      "sha256": "c7538c1ea4d0654bf2ee777411b50aa4df3ce4eec9a6fbae2a9cbf212fcd8e00"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeGallery.test.ts",
@@ -18471,7 +18471,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
-      "sha256": "2b19a2f0c0f5d056cc151e06f663e0f04c03c2d8bd25fb03391d4964982ff71f"
+      "sha256": "f95bf5c48bbe95b68fffd7e44a677e0a8df884c5654253c409b059d68ed62833"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/grid.ts",
@@ -19783,7 +19783,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "e117076f2fb38caa670c58a1093b2fb200068d3b209efe2fb4e7e4b1f3fc9c58"
+      "sha256": "8166bac8bd7fb67cac7c999ad39ff00651f6b837069ba10a8cc340eb12ff54d8"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",

@@ -5,6 +5,7 @@
 import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi, type FriendStatusData, type FriendRequestData } from '../bevy-api'
 import { relay } from '../system-helpers'
+import { identity } from '../identity'
 import { serviceBase, signed } from '../http'
 import type { Ctx } from '../bridge'
 import type { BlockedUser, Friend, FriendRequest } from '@explorer-core/engine/protocol'
@@ -43,6 +44,10 @@ async function friendCount(address: string): Promise<number | undefined> {
   return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : undefined
 }
 
+// While the block lists cannot be read, the wait before each next try doubles from the first to the second.
+const BLOCKS_RETRY_S = 1
+const BLOCKS_RETRY_MAX_S = 30
+
 export function registerFriends(ctx: Ctx): void {
   const social = BevyApi.social
 
@@ -60,7 +65,7 @@ export function registerFriends(ctx: Ctx): void {
     run.then(
       () => {
         ctx.send({ kind: 'friendActionDone', op: msg.op, address: a })
-        if (msg.op === 'block' || msg.op === 'unblock') blockedStale = blockedByStale = true
+        if (msg.op === 'block' || msg.op === 'unblock') blocksChanged()
         acc = 1 // refresh on the next frame instead of waiting for the poll
       },
       (e: unknown) => {
@@ -98,8 +103,7 @@ export function registerFriends(ctx: Ctx): void {
   relay('friendship', async () => await social.getFriendshipEventStream(), refresh)
   relay('friendConnectivity', async () => await social.getFriendConnectivityStream(), refresh)
   relay('blockUpdates', async () => await social.getBlockUpdateStream(), () => {
-    blockedStale = true
-    blockedByStale = true
+    blocksChanged()
     refresh()
   })
   let busy = false
@@ -111,7 +115,21 @@ export function registerFriends(ctx: Ctx): void {
   // refreshed alongside the blocked list, and retried on its own when only this call fails.
   let blockedBy: string[] = []
   let blockedByStale = true
-  let account: string | undefined
+  let blocksRetryWait = 0
+  let blocksRetryAt = 0
+  // Read both on the next poll, even while a retry waits.
+  const blocksChanged = (): void => {
+    blockedStale = true
+    blockedByStale = true
+    blocksRetryAt = 0
+  }
+  identity.onChange(() => {
+    blocked = []
+    blockedUsers = []
+    blockedBy = []
+    blocksRetryWait = 0
+    blocksChanged()
+  })
   ctx.push((dt) => {
     elapsed += dt
     acc += dt
@@ -125,23 +143,22 @@ export function registerFriends(ctx: Ctx): void {
 
   async function poll(): Promise<void> {
     try {
-      const me = getPlayer()
-      // a failed read keeps the blocks of the same account only
-      if (me != null && me.userId !== account) {
-        account = me.userId
-        blocked = []
-        blockedUsers = []
-        blockedBy = []
-        blockedStale = true
-        blockedByStale = true
+      // After a sign-out or another sign-in, what this poll read is dropped and the blocks are read again.
+      const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
+      const accountChanged = (): boolean => {
+        if (isCurrent()) return false
+        blocksChanged()
+        return true
       }
-      if (!(await social.getSocialInitialized())) {
+      const initialized = await social.getSocialInitialized()
+      if (accountChanged()) return
+      if (!initialized) {
         // Presence restarts with the connection: everyone reads offline until connectivity events
         // arrive, so forget the old statuses and restart the grace period when it comes back.
         lastStatus.clear()
         availableSince = null
-        blockedStale = true
-        blockedByStale = true
+        blocksChanged()
+        const me = getPlayer()
         push(false, [], [], [], [], [], [], me != null && !me.isGuest)
         return
       }
@@ -150,28 +167,40 @@ export function registerFriends(ctx: Ctx): void {
         social.getReceivedFriendRequests(),
         social.getSentFriendRequests()
       ])
+      if (accountChanged()) return
+      const readBlocks = elapsed >= blocksRetryAt
+      let blocksFailed = false
       // The blocked list is a network call to the social service (the rest is the engine's
       // in-memory copy), so it's fetched only when it can have changed, not on every poll.
-      if (blockedStale) {
+      if (readBlocks && blockedStale) {
         blockedStale = false
         try {
-          blockedUsers = await social.getBlockedUsers()
-          blocked = blockedUsers.map((b) => b.address)
+          const users = await social.getBlockedUsers()
+          if (accountChanged()) return
+          blockedUsers = users
+          blocked = users.map((b) => b.address)
         } catch {
-          blockedStale = true
+          if (accountChanged()) return
+          blockedStale = blocksFailed = true
         }
       }
       // Best effort: without it the passport just can't tell that this user blocked you.
-      if (blockedByStale) {
+      if (readBlocks && blockedByStale) {
         blockedByStale = false
         try {
           const status = await social.getBlockingStatus?.()
+          if (accountChanged()) return
           blockedBy = (status?.blockedByUsers ?? []).map((a) => a.toLowerCase())
         } catch (e) {
+          if (accountChanged()) return
           console.error('[friends] blocking status failed', e)
-          blockedByStale = true
+          blockedByStale = blocksFailed = true
         }
       }
+      if (blocksFailed) {
+        blocksRetryWait = Math.min(Math.max(blocksRetryWait * 2, BLOCKS_RETRY_S), BLOCKS_RETRY_MAX_S)
+        blocksRetryAt = elapsed + blocksRetryWait
+      } else if (readBlocks) blocksRetryWait = 0
       push(true, online, received, sent, blocked, blockedUsers, blockedBy, false)
     } catch (e) {
       console.error('[friends] poll failed', e)

@@ -202,7 +202,8 @@ function useNamedFriend(friend: Friend): Friend {
     ...friend,
     name: splitName(profile?.name ?? '').base || shortAddr(friend.address),
     claimed: profile?.hasClaimedName,
-    nameColor: friend.nameColor ?? profile?.nameColor
+    nameColor: friend.nameColor ?? profile?.nameColor,
+    picture: friend.picture ?? profile?.picture
   }
 }
 

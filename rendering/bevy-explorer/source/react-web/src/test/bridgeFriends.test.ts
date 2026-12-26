@@ -29,6 +29,12 @@ const http = vi.hoisted(() => ({
 vi.mock('../../bridge-scene/src/http', () => http)
 
 const { registerFriends } = await import('../../bridge-scene/src/domains/friends')
+const { identity } = await import('../../bridge-scene/src/identity')
+
+const signIn = (userId: string): void => {
+  player.userId = userId
+  identity.observe(userId)
+}
 
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 20; i++) await Promise.resolve()
@@ -61,9 +67,9 @@ const lastFriends = (sent: SceneToPage[]): Extract<SceneToPage, { kind: 'friends
   sent.filter((m): m is Extract<SceneToPage, { kind: 'friends' }> => m.kind === 'friends').at(-1)
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   relays.clear()
-  player.userId = '0xme'
+  signIn('0xme')
 })
 
 describe('bridge friends: a blocked list that cannot be read', () => {
@@ -89,11 +95,85 @@ describe('bridge friends: a blocked list that cannot be read', () => {
     const { sent, poll } = start()
     await poll()
     expect(lastFriends(sent)).toMatchObject({ blocked: ['0x1'], blockedBy: ['0x2'] })
-    player.userId = '0xother'
+    signIn('0xother')
     social.getBlockedUsers.mockRejectedValueOnce(new Error('social down'))
     social.getBlockingStatus.mockRejectedValueOnce(new Error('social down'))
     await poll()
     expect(lastFriends(sent)).toMatchObject({ blocked: [], blockedUsers: [], blockedBy: [] })
+  })
+
+  it.each(['getSocialInitialized', 'getOnlineFriends', 'getBlockedUsers', 'getBlockingStatus'] as const)(
+    'sends nothing of a poll whose account changed during %s, and reads the lists of the next one',
+    async (read) => {
+      const { sent, poll } = start()
+      social.getBlockedUsers.mockResolvedValueOnce([bob])
+      let answer = (): void => {}
+      const reply = await social[read]()
+      social[read].mockClear()
+      social[read].mockImplementationOnce(() => new Promise<never>((resolve) => (answer = () => resolve(reply as never))))
+      await poll()
+      expect(social[read]).toHaveBeenCalledTimes(1)
+      signIn('0xother')
+      answer()
+      await poll()
+      expect(sent).toEqual([])
+      social.getBlockedUsers.mockReset()
+      await poll()
+      expect(lastFriends(sent)).toMatchObject({ available: true, blocked: [] })
+      expect(social.getBlockedUsers).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('reads the lists again for the same account after a sign-out during the read', async () => {
+    const { sent, poll } = start()
+    let answer = (): void => {}
+    social.getBlockedUsers.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve([]))))
+    await poll()
+    identity.logout()
+    answer()
+    social.getBlockedUsers.mockResolvedValueOnce([bob])
+    await poll()
+    await poll()
+    expect(lastFriends(sent)?.blocked).toEqual(['0x1'])
+  })
+
+  it('waits longer after each failure, up to 30 s, and starts over after a success or another account', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { poll } = start()
+    let second = 0
+    let failing = true
+    let reads: number[] = []
+    const pollUntil = async (end: number): Promise<number[]> => {
+      reads = []
+      while (second < end) {
+        second++
+        await poll()
+      }
+      return reads
+    }
+    social.getBlockingStatus.mockImplementation(async () => {
+      if (failing) throw new Error('social down')
+      return { blockedUsers: [], blockedByUsers: [] }
+    })
+    social.getBlockedUsers.mockImplementation(async () => {
+      reads.push(second)
+      if (failing) throw new Error('social down')
+      return []
+    })
+    expect(await pollUntil(100)).toEqual([1, 2, 4, 8, 16, 32, 62, 92])
+    expect(social.getBlockingStatus).toHaveBeenCalledTimes(8)
+
+    // a change is read at once, and its failure keeps the long wait
+    relays.get('blockUpdates')?.()
+    expect(await pollUntil(130)).toEqual([101])
+    failing = false
+    expect(await pollUntil(200)).toEqual([131])
+
+    failing = true
+    relays.get('blockUpdates')?.()
+    expect(await pollUntil(205)).toEqual([201, 202, 204])
+    signIn('0xother')
+    expect(await pollUntil(210)).toEqual([206, 207, 209])
   })
 })
 

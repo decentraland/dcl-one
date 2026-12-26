@@ -361,7 +361,7 @@ describe('lobby widgets', () => {
     const named = '0x00000000000000000000000000000000000000f1'
     const unknown = '0x00000000000000000000000000000000000000f2'
     setProfileRequester((address) => {
-      if (address === named) receiveProfile(address, { address, name: 'Mojito', hasClaimedName: true, isGuest: false })
+      if (address === named) receiveProfile(address, { address, name: 'Mojito', picture: 'https://example.invalid/face.png', hasClaimedName: true, isGuest: false })
     })
     const session = fakeSession()
     session.friends.loading = false
@@ -369,8 +369,9 @@ describe('lobby widgets', () => {
       { address: named, name: '', status: 'online' },
       { address: unknown, name: '', status: 'online' }
     ]
-    await renderSettled(lobby(session))
+    const { container } = await renderSettled(lobby(session))
     expect(screen.getByRole('button', { name: "Mojito's profile" })).toBeInTheDocument()
+    expect(container.querySelector('img[src="https://example.invalid/face.png"]')).not.toBeNull()
     expect(screen.getByRole('button', { name: "0x0000…00f2's profile" })).toBeInTheDocument()
   })
 
