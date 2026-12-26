@@ -16932,10 +16932,11 @@ on-chain owner.
 On mainnet the default Account on-sale query (`owner`, `isOnSale=true`,
 `first=24`, `skip=0`) reads `shop.account_listing_token` and
 `shop.account_listing_offer` once a build is active. So does the on-sale
-page of every seller: `isOnSale=true` with no owner and no other filter,
-with `first` above 0 and `first + skip` at most 1,000 (`LISTED_PAGE_WINDOW`;
-`first` is at most 100 on every read). Both take an explicit
-`sortBy=newest`, the default sort. See "The page of every seller" below.
+page of every seller: `isOnSale=true` with no owner and no other filter
+except `category=wearable` or `category=emote`, with `first` above 0 and
+`first + skip` at most 1,000 (`LISTED_PAGE_WINDOW`; `first` is at most 100
+on every read). Both take an explicit `sortBy=newest`, the default sort. See
+"The page of every seller" below.
 
 **The rows.** A token row exists while a seller has an open legacy order or
 a static-live v3 offer leg on a token. It holds:
@@ -16992,6 +16993,8 @@ request snapshot:
    - **The joined shape** left-joins the rows that pass the fence (below) to each network's `unnest(callers, bits)`, above the fence, and decides the witness and the probe there. Each list is read once, by a hash join or, in a custom plan at 10,000 signers, a merge join: never a nested loop, which a test pins under both plan cache modes. A row joins at most one element of each list, since its callers are unique, and its network picks which list's bits it reads, as with the lookup. On the dev database it took 155–296 ms from 17 to 10,000 signers per network.
 
    The dev database's trade history holds no signer bump on either network, so in practice the arrays are empty and the lookup reads them.
+
+   **A category** (`wearable` or `emote`) reads the collection rows alone and keeps those whose catalogue key is not, or is, an emote's. No row stores its item's type, so the statement reads the emotes of `shop.items` and hashes their keys once, above the fence. A test pins that one hash or merge join and the table's sequential scan, in both shapes. A key with no item is in neither category: the wide statement drops it first.
 3. It keeps the rows on sale in a materialized CTE. The page is a top-N sort of them in page order, cut to the `first`/`skip` window. The total counts them up to 100,001 and is capped at 100,000, as the live reader's is.
 4. There is no custody merge: LAND that the rentals venue holds is not attributed to its lessor here, as with the live reader without an owner.
 5. The keys hydrate as on the Account page. Rows tied on mint time, contract and token keep the chain and kind order. The live reader orders every page of these filters the same way, past the window too, so a client paging across 1,000 (or an owner's across 24) neither repeats nor skips a tied row.
@@ -17136,7 +17139,7 @@ measured window, its parts and the exact reader's latency during it are in
   - `signers`, on every seller's page only: more signers with an index bump than `LISTED_SIGNER_CAP` (10,000) on either network, or, past `LISTED_SIGNER_LOOKUP` (16), a network's list of them not strictly increasing;
   - `rows_version`, on the catalogue only: the built rows are of an older shape.
 
-  The `page` label is `account` (an owner's), `listed` (every seller's) or `catalog` (a v1 catalogue page fetch that read the legacy book; a cached page counts nothing). Each is also logged at debug level, with its latency.
+  The `page` label is `account` (an owner's), `listed` (every seller's, a category's included) or `catalog` (a v1 catalogue page fetch that read the legacy book; a cached page counts nothing). Each is also logged at debug level, with its latency.
 - Info logs cover:
   - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
   - a build's start, enumeration, pages and end;
@@ -17209,8 +17212,9 @@ own rows, so its per-token lookups run for the listed parcels only. The
 capped total reads the order legs only when a filter needs them: they are
 left joins of at most one row, so a sort on them changes no count. On
 mainnet, while the Account rows are served, the on-sale page with no other
-filter and `first + skip` at most 1,000 reads those rows instead (see "The
-page of every seller" under the Account on-sale rows).
+filter, or with `category=wearable` or `category=emote` alone, and `first +
+skip` at most 1,000 reads those rows instead (see "The page of every seller"
+under the Account on-sale rows).
 
 For the Polygon collection feed with only `network=MATIC`, `isOnSale=true`
 and `sortBy=recently_listed`, the capped total and page share the eligible
