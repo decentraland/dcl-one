@@ -669,6 +669,18 @@ Presence and place maintenance:
   lease records, would weigh that moment twice in the day's averages. A pass
   cancelled after its snapshot skips the daily rollup and the retention sweep.
   Workload: one keyed `FOR SHARE` read per snapshot.
+- `place-vote-power` does not use the fence. A pass takes at most 100 rows of
+  `explore.user_likes` with `user_activity = -1`, older than a minute, in voter
+  order from the last voter asked for, and asks Snapshot once for each voter.
+  Each vote is stored in a transaction of its own that locks the entity's
+  `explore.place_interaction_counts` row first, as the vote routes do, and
+  writes only a row still at -1 with the `updated_at` the pass read: a vote
+  flipped, withdrawn or scored meanwhile, by a second worker too, keeps what
+  it has.
+  Workload: one sequential scan every ten minutes. It took 3 to 5 ms on a copy
+  with 58,942 votes (8.6 MB) and 13 to 20 ms on 300,000, up to 15,176 of them
+  waiting. The table has no index for it: a partial one made the two writes of
+  a vote take 32 µs instead of 22 µs.
 - `comms-place-removal` does not use the fence. Each removal's cleanup
   locks its `explore.place_removal_pending` row and commits `cleaned_at` with
   the revocations. Two workers can attempt the same notice before either moves
@@ -5666,20 +5678,23 @@ Each producer queues durable work or publishes a range and signals its topic.
 One [notification dispatcher](docs/adr/2026-12-15-notification-wakes.md)
 per eligible server handles all the sources and channels below. These are
 handler and lease names. Only `notification-dispatch` appears in the job
-registry for up to 30 handlers. Per-handler metrics keep the original
+registry for up to 31 handlers. Per-handler metrics keep the original
 names. The dispatcher checks each handler's lease, eligibility and deadline
 independently. Timers cover missed signals, older producers and future
 deadlines. An API-only replica does not start a dispatcher.
 
-Five handlers run on deadlines alone. Credits writers schedule
+Six handlers run on deadlines alone. Credits writers schedule
 `credits-daily-summary` every five minutes. Social
 writers register `badges-presence-sweep` even when occupancy checks are
 disabled, so expiry and pruning continue. The badge processor registers
 `badges-recount` every five minutes when enabled. An enabled broadcast
 horizon adds `notification-broadcast-retention` hourly. Camera registers
 `camera-photo-ranking` to recover incomplete photo events from older writers
-every minute by default, including on a clean start. These handlers use independent
-leases and retries. They need no wake subscription.
+every minute by default, including on a clean start. A server with
+`DATA_WRITES_ENABLED` and `SNAPSHOT_SCORE_URL` registers `place-vote-power`
+every ten minutes to score the votes a failed request left without voting
+power. These handlers use independent leases and retries. They need no wake
+subscription.
 
 | Input | Handlers that can run early | Decision checked again |
 |---|---|---|

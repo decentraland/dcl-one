@@ -567,6 +567,7 @@ impl ExploreState {
         }
         fed::register_nonce_cleanup(jobs, &self.pool);
         events::recurrence::spawn(self.pool.clone(), jobs);
+        places::interactions::spawn_scoring(self, jobs);
         if let Some(scope) = self.settings.places_derive {
             places::derive::spawn_job(
                 jobs,
