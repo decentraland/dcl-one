@@ -158,12 +158,19 @@ fn drive_phase(
 /// the exit. A CSV whose last flush failed, in the `Ending` frame itself, makes the exit code 1
 /// although the time was up.
 fn end_run(
-    phase: Res<AutopilotPhase>,
+    mut phase: ResMut<AutopilotPhase>,
+    refusal: Option<Res<ipfs::BootWorldRefusal>>,
     csv_failed: Option<Res<CsvFailed>>,
     mut run: ResMut<Run>,
     frame: Res<FrameCount>,
     mut exit: EventWriter<AppExit>,
 ) {
+    // Boot publishes the refusal in PostUpdate. Record it here in PreUpdate,
+    // before chat consumes it in Update or the run measures the fallback realm.
+    if refusal.is_some() && !matches!(*phase, AutopilotPhase::Ending { .. }) {
+        error!(target: LOG_TARGET, "World entry failed during an autopilot run");
+        *phase = AutopilotPhase::Ending { exit_code: 1 };
+    }
     let AutopilotPhase::Ending { exit_code } = *phase else {
         return;
     };
@@ -449,6 +456,28 @@ mod tests {
             app.update();
         }
         assert_eq!(phase(&app), AutopilotPhase::Arriving);
+    }
+
+    #[test]
+    fn a_refused_world_link_fails_even_if_chat_consumes_the_refusal_before_measurement() {
+        let mut app = app(true, Duration::from_secs(1));
+        // Model an open chat stream with its deferred removal flushed ahead of drive_phase.
+        app.add_systems(
+            Update,
+            (|mut commands: Commands| {
+                commands.remove_resource::<ipfs::BootWorldRefusal>();
+            })
+            .before(drive_phase),
+        );
+        let player = spawn_player(&mut app);
+        app.update();
+        arrive(&mut app, player);
+        app.insert_resource(ipfs::BootWorldRefusal("entry refused".to_owned()));
+        app.update();
+        assert!(!app.world().contains_resource::<ipfs::BootWorldRefusal>());
+        assert_eq!(phase(&app), AutopilotPhase::Ending { exit_code: 1 });
+        app.update();
+        assert_eq!(exits(&mut app), [AppExit::from_code(1)]);
     }
 
     #[test]

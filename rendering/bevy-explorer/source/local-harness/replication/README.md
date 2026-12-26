@@ -64,10 +64,12 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    node local-harness/replication/self-replica.mjs --out sr-after
    ```
 
-   It opens the page in preview (`?preview`) and signs in a guest (`?guest=1`) on the
-   Locomotion Track (world `sdk7testscenes.dcl.eth` on
-   `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 6
-   scenarios. It writes one `<profile>__<scenario>.jsonl`
+   It opens the page in preview (`?preview`) and signs in a guest (`?guest=1`) on
+   `https://peer.decentraland.zone` at parcel `100,100`, the Explorer test suite's default.
+   Check for open, flat ground before comparing runs. Use `--realm` and `--position` to
+   select a local scene or another open parcel. Hosted Worlds disable preview and its
+   recording commands. Run both builds on the same realm and parcel.
+   The recorder plays every cell, 4 conditions × 6 scenarios. It writes one `<profile>__<scenario>.jsonl`
    recording and a `.meta.json` per cell, then `table.md`. `--dry-run` prints the cells and each
    scenario's timeline without a browser; `--headed` shows the window (keep it in front: a
    hidden page stops drawing). Two builds compare with

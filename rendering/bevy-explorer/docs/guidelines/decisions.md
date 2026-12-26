@@ -2677,13 +2677,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scheme, because on cleartext whoever sits on the network answers as the host; the question is the
   gate other launch parameters stop on (Exit first, Continue behind Advanced), with its copy; the
   engine starts held on the home realm and travels on Continue, where Unity asks before it sets any
-  realm; the realm provider, worlds server and catalyst the session resolved are trusted without the
-  lookup, which is what lets a dcl-one node serve its own realms; a server list that cannot be read
+  realm. If home is a World, the engine waits on the default realm instead. The realm provider,
+  worlds server and catalyst the session resolved are trusted without the lookup, which is what
+  lets a dcl-one node serve its own realms. A server list that cannot be read
   asks the player, where Unity's start-up fails; a listed catalyst matches without regard to
   trailing slashes. Exempt here beyond local scene development (`--preview`, `--editor`): runs
   with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). `--content-server` exempts
   nothing, since it repoints the realm's scene and asset fetches and says nothing about the realm:
-  its override is left out of the boot on the held home realm and given to the launch's realm by
+  its override is left out of the boot on the held realm and given to the launch's realm by
   the first change there that lands. On web no link parameter exempts a realm, `preview` included,
   because a link can set it; a preview served from loopback passes anyway. The web page reads the
   server list only when the link leaves the session's catalyst where the gate does not ask about

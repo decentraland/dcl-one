@@ -189,13 +189,7 @@ pub fn teleport_player(
             // The parcel can't be applied now: it would resolve against the parcel grid of the
             // realm being left.
             debug!("teleport -> {to:?} in {realm}");
-            *realm_target = match to {
-                Some(parcel) => RealmInitialLocation::Parcel {
-                    parcel,
-                    spawn_point,
-                },
-                None => RealmInitialLocation::Base { spawn_point },
-            };
+            *realm_target = RealmInitialLocation::new(to, spawn_point);
             // answered once the realm is actually set (or failed, keeping the player where they are)
             commands.send_event(ChangeRealmEvent {
                 new_realm: realm,
