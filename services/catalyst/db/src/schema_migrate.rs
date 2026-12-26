@@ -3114,6 +3114,9 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "explore.place_local_upstream_idx",
     "social.livekit_webhook_events_recovery_idx",
     "social.livekit_webhook_events_room_sid_idx",
+    "social.profile_images_blob_cid_idx",
+    "worlds.world_scenes_file_hashes_idx",
+    "worlds.retired_world_scenes_file_hashes_idx",
 ];
 
 /// The session advisory lock two migrations' concurrent builds share.
@@ -5737,6 +5740,52 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
                 done.built_concurrently
                     .contains(&Object::Index(name.into()))
             );
+            assert_eq!(valid_index(pool, name).await, Some(true));
+        }
+        let again = migrate().await.unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        db.drop().await;
+    }
+
+    /// A database that holds a scene gets the indexes a deleted photo's files are looked up by,
+    /// and the next run keeps them.
+    #[tokio::test]
+    async fn the_file_hash_indexes_are_added_to_a_database_with_scenes_once() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("file-hashes", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let names = [
+            "worlds.world_scenes_file_hashes_idx",
+            "worlds.retired_world_scenes_file_hashes_idx",
+            "social.profile_images_blob_cid_idx",
+        ];
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO worlds.worlds (name) VALUES ('files.dcl.eth');
+             INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size)
+             VALUES ('files.dcl.eth', 'scene', '[]', '{{\"content\":[{{\"file\":\"a\",\"hash\":\"b\"}}]}}', '0x1', '{{\"0,0\"}}', 1);
+             DROP INDEX {}",
+            names.join(", ")
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let migrate = || {
+            migrate_in_one(
+                pool,
+                crate::SCHEMA_SQL,
+                crate::MIGRATIONS_SQL,
+                None,
+                CONCURRENT_INDEXES,
+            )
+        };
+        let built = migrate().await.unwrap().built_concurrently;
+        assert_eq!(built.len(), names.len(), "{built:?}");
+        for name in names {
+            assert!(built.contains(&Object::Index(name.into())), "{built:?}");
             assert_eq!(valid_index(pool, name).await, Some(true));
         }
         let again = migrate().await.unwrap();

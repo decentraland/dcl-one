@@ -185,8 +185,13 @@ use tower_http::timeout::TimeoutLayer;
 
 use crate::chain_index::{ChainIndex, IndexSettings};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 use crate::shared::{cors, nul_guard};
+
+/// The heap the profiles and the by-owner answers may hold (`DATABASE.md`,
+/// "Response memo bounds").
+const PROFILE_CACHE_BYTES: usize = 128 << 20;
+const BY_OWNER_CACHE_BYTES: usize = 128 << 20;
 
 /// The explicit upstream endpoints this module reads. Each is an `Option`
 /// because every one is per-deployment infrastructure with deliberately no
@@ -742,7 +747,8 @@ pub struct MarketplaceState {
         crate::shared::cache::Coalesce<(String, owned_items::Publications), profiles::ProfileRead>,
     /// `(owner, category, includeDefinitions, publications)`: an answer
     /// read under another publication of the nft index is never served.
-    pub(crate) by_owner_cache: TtlMap<(String, String, bool, owned_items::Publications), Value>,
+    pub(crate) by_owner_cache:
+        TtlMap<(String, String, bool, owned_items::Publications), Arc<Value>>,
     pub(crate) contracts: contracts::Caches,
     /// The readers' memo, one map per freshness budget (`readers::Ttl`).
     pub readers: readers::Caches,
@@ -772,7 +778,7 @@ pub struct MarketplaceState {
     /// The owners' copies read from the nft index (`owned_items`), 30 s.
     pub(crate) owned_items: owned_items::Caches,
     /// The explorer backpack, per owner and filter set, 30 s.
-    pub(crate) explorer_cache: TtlMap<lambdas_explorer::ExplorerKey, Value>,
+    pub(crate) explorer_cache: TtlMap<lambdas_explorer::ExplorerKey, lambdas_explorer::Backpack>,
     /// The ONE EIP-1654 validator (`/lambdas/crypto/validate-signature`).
     pub(crate) eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     /// `READ_THROUGH_ENABLED`: a profile this node does not hold is asked of the sync sources.
@@ -856,9 +862,19 @@ impl MarketplaceState {
             profile_cache: TtlMap::bounded(
                 profiles::PROFILE_CACHE_TTL,
                 profiles::PROFILE_CACHE_MAX_ENTRIES,
-            ),
+            )
+            .max_bytes(PROFILE_CACHE_BYTES, |(pointer, _), profile| {
+                2 * pointer.capacity() + json_bytes(profile)
+            }),
             profile_flights: Default::default(),
-            by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000),
+            by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000).max_bytes(
+                BY_OWNER_CACHE_BYTES,
+                |(owner, category, ..), items| {
+                    2 * (owner.capacity() + category.capacity())
+                        + size_of::<Value>()
+                        + json_bytes(items)
+                },
+            ),
             contracts: contracts::Caches::default(),
             readers: readers::Caches::default(),
             sales_analytics_slots: tokio::sync::Semaphore::new(2),

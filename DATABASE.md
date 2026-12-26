@@ -2301,6 +2301,35 @@ belongs to the owner of its base parcel (or of the estate that holds it), never
 to the owner its scene metadata names
 ([decision](docs/adr/2026-11-21-community-genesis-place-owner.md)).
 
+Whether a World scene names a file is read by index, for a deleted photo's hashes
+(the rule is with the Camera upload routes below): `world_scenes_file_hashes_idx` and
+`retired_world_scenes_file_hashes_idx`, GIN with `jsonb_path_ops` on
+`jsonb_path_query_array(entity, '$.content[*].hash')`, asked with `@>` one hash at
+a time. A query must spell the expression the same way to use them. The path is
+lax: it skips what a document does not have, so no document fails an insert or
+the build. `fastupdate` is off: with entries in a pending list the planner reads
+every document instead. Each scene insert therefore writes its hashes to the
+index at once, and a redeployment writes two lists, since the replaced row moves
+to `worlds.retired_world_scenes`. The median time to the commit, without and with
+the indexes, on a local PostgreSQL 18 without disk flushes and with 2,906 made-up
+scenes (229,768 files):
+
+| Files in the scene | Insert | Redeployment |
+| ---: | ---: | ---: |
+| 22 | 0.08 → 0.13 ms | 0.10 → 0.20 ms |
+| 80 | 0.21 → 0.38 ms | 0.24 → 0.51 ms |
+| 8,000 | 14 → 22 ms | 17 → 30 ms |
+
+An update that is not HOT writes the list again: a mirror pass does so once for each
+scene it stores, because it then sets the row's `created_at`. For all those scenes
+that is about 1.1 s more in total. A pass over unchanged Worlds rewrites no row.
+For those scenes the index takes 12 MB beside 29 MB of table. On an existing
+database `catalyst schema migrate` builds both concurrently
+(`schema_migrate::CONCURRENT_INDEXES`), in 0.3 s for those rows and 0.9 s for four
+times as many; writers go on meanwhile. The first request of a partial upload
+does not use them: it asks for every stored file of a scene at once, and from about
+900 files a lookup per hash is slower than one read of every list.
+
 Storage collaborators are wallets in an active local world deployment's or
 active Genesis deployment's `metadata.logsPermissions`; Genesis deployments
 accepted through peer sync are eligible too. Per-key and list `/values*` and `/players*`
@@ -3026,10 +3055,8 @@ grace or cut at the bound. `xact_start` is visible only for sessions of the
 reading role, or to a role with `pg_read_all_stats`; every writer runs as the
 pool's role. The horizon read is one scan of `pg_stat_activity` and
 `pg_locks` per page request, which the 5 s deployments memo shares across
-identical polls. Deployments and pointer changes take the same parameter
-prefix as the parser. The cache key keeps repeated values in request order
-and preserves the full order for encoded or indexed names that may alias.
-This keeps a malformed query from sharing a result with a valid query.
+identical polls. Both routes parse the query first and key the memo by the
+options they read from it.
 
 The anonymous Registry `GET /denylist` feed reads `content.denylist` through the
 existing content pool: `id`, `added_by` and `added_at`, ordered newest first.
@@ -3503,6 +3530,49 @@ What keeps it sound, each rule guarded:
   `read_scope::observe`** (or reads through `read_scope::named`), or the cut
   is not counted and a 500 is not turned into the 503. No market code matches
   `57014` itself outside the job-side retries; a test holds that list.
+
+## Response memo bounds
+
+A process keeps its recent answers in `shared::cache::TtlMap`. The memos below
+hold whole documents or pages, so each has a bound in bytes beside its bound in
+entries (`TtlMap::max_bytes`):
+
+- An entry is weighed once, before the map is locked. The weight estimates the
+  heap: for a JSON tree, its B-tree nodes, arrays and strings
+  (`cache::json_bytes`), not the length of its text. The key counts twice,
+  since the map and its queue each keep one.
+- Storing an entry drops the expired ones, then the oldest while the memo is
+  over its bound. A memo that stores nothing keeps what it holds, within the
+  bound.
+- An answer over the whole bound reaches every request that waited on it and is
+  not kept.
+
+| Memo | Fresh for | Bound |
+| --- | --- | --- |
+| History pages, the snapshot list and the active scenes (`content`, `deployments_cache`) | 5 s | 64 MiB |
+| Explorer backpacks (`lambdas_explorer`) | 30 s | 256 MiB |
+| An owner's copies (`owned_items`) | 30 s | 64 MiB |
+| By-owner wearables and emotes (`by_owner_cache`) | 30 s | 128 MiB |
+| Profiles (`profile_cache`) | 10 s | 128 MiB |
+| Shop catalogue pages (`catalog`) | `MARKETPLACE_CATALOG_CACHE_TTL_SECS`, 30 s | 64 MiB |
+| Emote catalogue pages (`lambdas_catalog`) | 60 s | 64 MiB |
+| Outfits (`lambdas_catalog`) | 10 s | 64 MiB |
+| Pages of the World index other than the whole one (`worlds/src/index.rs`) | 30 s | 64 MiB |
+| Marketplace readers (`readers`), one memo per freshness | 30 s | 64 MiB |
+| | 60 s, 5 min | 16 MiB each |
+| | 10 min, 15 min | 32 MiB each |
+
+Together they hold about 1 GiB at most in one process (measured, the heap is
+about 9% over the weight of backpacks and profiles). When a bound changes or a
+memo joins, keep the sum near that, and size each bound by the entries that
+different callers ask for within its time, not by its largest entry: past it,
+every read goes to the database. A backpack entry serves every order of its
+query and points at the one copy of the base wearables (`BaseWearable::item`),
+so it weighs what its owner holds beyond them. `get_stale` and `get_within`
+serve expired values, so a memo read through them keeps those until it needs
+their room (`TtlMap::keep_expired`), as the World index does. That index keeps
+its whole page, the one a mirror asks for (8.4 MB for 1,800 Worlds), apart from
+the bound.
 
 ## Measurement and acceptance
 
@@ -6098,10 +6168,33 @@ distinct blob hashes. An upload obtains these locks before locking community
 rows. Transient database aborts and timeouts waiting for the shared
 store lock return HTTP 503 with `Retry-After`. The client can retry.
 Camera does not automatically repeat an upload after an uncertain commit.
-A concurrent delete checks for other references in a fresh
-statement after any wait. A moderator restoring one photo cannot release a
-hash still named by a rejected photo. Drain older upload, delete and moderation
+A concurrent delete checks other photos, deployed files and Builder uploads in
+a fresh statement after any wait. A moderator restoring one photo cannot release
+a hash still named by a rejected photo. Drain older upload, delete and moderation
 writers before routing uploads to replicas using these locks.
+
+A photo's deletion withholds only the hashes that nothing else publishes. A
+hash stays served while another photo that is not rejected, a deployed file, a
+Builder upload, a map region, an event poster, a World's thumbnail or live
+thumbnail alias, a file of a World scene (a replaced one until its eviction),
+or a community, profile, outfit or campaign picture names it. Private records,
+unfinished uploads, a peer's World listing and handoff pins do not keep it. A
+rejection withholds its hashes whatever names them. A file that a deletion left
+served stays served until nothing names it and an operator runs the whole-store
+collector, which unlinks it (`services/catalyst/docs/metrics/content.md`).
+
+The delete asks what else names its one or two hashes in one statement of its
+own transaction (`gc::pictures_among_on`), after it removed the row and before
+it takes the hash locks, so a review of the same bytes does not wait for the
+read. A picture that commits after that read does not keep its hash served, as
+one published after the delete does not. The statement has one leg per column
+the collector knows as a picture's, each an `= ANY` probe, and one per table of
+World scenes, by its file hash index (see "Worlds, persistent storage and scene
+hosting"). It is meant for a photo's few hashes: the scene legs look up each
+hash alone. On a local PostgreSQL 18 with made-up rows (2,906 scenes with
+229,768 files, 300 replaced ones, 100,000 profile pictures, 800,000 content
+files) it takes about 1 ms, also with four times the scenes and profile
+pictures.
 
 Keep `CAMERA_REEL_LEGACY_RANKING_WRITERS=true` (the default) throughout a
 mixed rollout. Modern uploads publish ranking in their final transaction.
@@ -6940,6 +7033,9 @@ Invariants:
   200,000 live deployments, read from `deployments_active_entity_timestamp_idx`, and 0.7 to 1.1 s
   with 1,200,000 of 2,000,000 live, read sequentially;
 - the pictures of a job commit with its `done` or `reused` status, never after it;
+- a photo's deletion asks whether a profile picture has the same bytes, by
+  `profile_images_blob_cid_idx` (`blob_cid`): one more index entry per stored picture, 8.5 MB
+  for 100,000 rows, built concurrently on an existing database;
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
   another schema's table: changing `entity_type`, `entity_id`, `entity_pointers` or
@@ -9805,10 +9901,10 @@ import by primary key, and the gallery rows stay as they are. Its foreign key
 cascades from `images` (same schema, same lifecycle), so a delete of the
 photo removes it. `--prune` collects the ids of one complete pass in memory
 (16 bytes each) and deletes each imported row the pass did not read through
-the owner-delete statement, which records the blobs in `withheld_blobs`. A
-running `serve` loads that relation at boot, so a pruned photo's bytes are
-withheld on `/contents/{hash}` after its next start; its reel route answers
-404 within the servable memo's minute. The bootstrap defines the table; an
+the owner-delete statement, which records in `withheld_blobs` the blobs nothing
+else publishes. A running `serve` loads that relation at boot, so those bytes are
+withheld on `/contents/{hash}` after its next start; its reel route answers 404
+for the photo within the servable memo's minute. The bootstrap defines the table; an
 existing database gains it from the object pass, so no step exists.
 
 ## Profile snapshot repair workload
@@ -13223,7 +13319,8 @@ mirror rows. They also skip sharing in-flight responses. A mirror commits
 each page separately and its last complete pass stays unchanged across
 those commits, including a pagination restart. This costs a database read
 on repeat requests. Index-only reads can reuse responses keyed by each
-network's publication and projection generation.
+network's publication and projection generation. A publication files its own
+list of collection contracts, kept 30 s.
 
 **The creator directory** (`search::CREATOR_DIRECTORY_SQL`) is a display
 aggregate for creator search and suggest. It keeps its stated staleness (15

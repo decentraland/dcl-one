@@ -756,7 +756,6 @@ async fn delete_image_row(
     image_id: &str,
     owner: Option<&str>,
 ) -> Result<DeletedImage, ApiError> {
-    let _verdict = state.blob_verdict.lock().await;
     let deleted = state
         .db
         .delete_image_owned(image_id, owner, chrono::Utc::now().naive_utc())
@@ -766,6 +765,7 @@ async fn delete_image_row(
             ApiError::Internal("failed to delete image".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
+    let _verdict = state.blob_verdict.lock().await;
     state
         .apply_verdict(&BlobVerdict {
             withheld: deleted.withheld.clone(),

@@ -21,7 +21,7 @@ use sqlx::Arguments;
 use sqlx::Row;
 use sqlx::postgres::PgArguments;
 
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 
 use super::catalogue::{self, CatalogueRead, Purpose};
 use super::chain_walk::ChainNet;
@@ -138,6 +138,39 @@ pub struct CatalogFilters {
 }
 
 impl CatalogFilters {
+    /// The heap the filters hold beyond their struct.
+    fn heap_bytes(&self) -> usize {
+        let lists = [
+            &self.creator,
+            &self.rarities,
+            &self.wearable_genders,
+            &self.emote_genders,
+            &self.emote_play_mode,
+            &self.contract_addresses,
+            &self.urns,
+            &self.ids,
+        ];
+        let texts = [
+            &self.search,
+            &self.wearable_category,
+            &self.emote_category,
+            &self.emote_outcome_type,
+            &self.item_id,
+            &self.max_price,
+            &self.min_price,
+            &self.mana_rate,
+        ];
+        let list = |list: &Vec<String>| {
+            list.capacity() * size_of::<String>() + list.iter().map(String::capacity).sum::<usize>()
+        };
+        lists.map(list).iter().sum::<usize>()
+            + texts
+                .iter()
+                .filter_map(|t| t.as_ref())
+                .map(String::capacity)
+                .sum::<usize>()
+    }
+
     fn sorts_on_listings(&self) -> bool {
         matches!(
             self.sort_by,
@@ -422,6 +455,47 @@ pub struct CatalogItem {
     pub picks: Option<PickStats>,
 }
 
+impl CatalogItem {
+    /// The heap the item holds beyond its struct: its texts, and an emote's
+    /// JSON tree.
+    fn heap_bytes(&self) -> usize {
+        let some = |text: &Option<String>| text.as_ref().map_or(0, String::capacity);
+        let texts = [
+            &self.id,
+            &self.item_id,
+            &self.name,
+            &self.thumbnail,
+            &self.url,
+            &self.urn,
+            &self.contract_address,
+            &self.rarity,
+            &self.creator,
+            &self.price,
+        ];
+        let optional = [
+            &self.beneficiary,
+            &self.trade_id,
+            &self.min_price,
+            &self.max_listing_price,
+            &self.min_listing_price,
+        ];
+        let data = match &self.data {
+            ItemData::Wearable { wearable } => {
+                let shapes = &wearable.body_shapes;
+                some(&wearable.description)
+                    + some(&wearable.category)
+                    + wearable.rarity.capacity()
+                    + shapes.capacity() * size_of::<String>()
+                    + shapes.iter().map(String::capacity).sum::<usize>()
+            }
+            ItemData::Emote { emote } => json_bytes(emote),
+        };
+        texts.map(String::capacity).iter().sum::<usize>()
+            + optional.map(some).iter().sum::<usize>()
+            + data
+    }
+}
+
 /// `{"data": [...], "total": N}` with the caller's picks folded in; only the
 /// items carrying picks are cloned off the cached page.
 pub struct CatalogPage {
@@ -472,6 +546,23 @@ pub struct Cache {
 }
 
 const CACHE_ENTRIES: usize = 256;
+/// The heap the pages and their keys may hold (`DATABASE.md`, "Response memo
+/// bounds").
+const PAGES_BYTES: usize = 64 << 20;
+
+fn page_bytes((filters, read, book): &CatalogPageKey, page: &Page) -> usize {
+    let book = book.as_ref().map_or(0, |copies| {
+        copies.capacity() * size_of::<(String, i64, chrono::NaiveDateTime, Option<i64>)>()
+            + copies
+                .iter()
+                .map(|(name, ..)| name.capacity())
+                .sum::<usize>()
+    });
+    let items = &page.0;
+    2 * (filters.heap_bytes() + read.capacity() + book)
+        + items.capacity() * size_of::<CatalogItem>()
+        + items.iter().map(CatalogItem::heap_bytes).sum::<usize>()
+}
 
 impl Cache {
     pub fn new(ttl: Duration) -> Self {
@@ -482,7 +573,7 @@ impl Cache {
         };
         Self {
             enabled: !ttl.is_zero(),
-            pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
+            pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES).max_bytes(PAGES_BYTES, page_bytes),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks_revision: std::sync::atomic::AtomicI64::new(0),
             next_pick_probe: tokio::sync::Mutex::new(tokio::time::Instant::now()),
@@ -4312,6 +4403,62 @@ mod tests {
         assert!(sql.contains("o.contract_address = ANY($"), "{sql}");
         let sql = page(&[("network", "MATIC"), ("isOnSale", "true")]);
         assert!(!sql.contains("o.contract_address = ANY("), "{sql}");
+    }
+
+    #[tokio::test]
+    async fn the_page_memo_counts_the_items_it_keeps() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let held = |name: &str, items: Vec<CatalogItem>| {
+            let before = cache.pages.bytes();
+            let key = (CatalogFilters::default(), name.to_owned(), None);
+            cache.pages.insert(key, Arc::new((items, 1)));
+            cache.pages.bytes() - before
+        };
+        let empty = held("a", Vec::new());
+        let (texts, data) = (54 + 13, 8 + size_of::<String>() + 8);
+        let wearable = size_of::<CatalogItem>() + texts + data;
+        assert_eq!(
+            held("b", vec![wearable_item(); 100]),
+            empty + 100 * wearable
+        );
+
+        let ItemData::Emote { emote } = emote_item().data else {
+            panic!("an emote's data");
+        };
+        assert!(
+            held("c", vec![emote_item()]) > empty + size_of::<CatalogItem>() + json_bytes(&emote)
+        );
+    }
+
+    /// A request's lists are part of the key, which the map and its queue each keep.
+    #[tokio::test]
+    async fn the_page_memo_counts_its_keys() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let store = |n: usize| {
+            let filters = CatalogFilters {
+                urns: vec!["u".repeat(40); 1_000],
+                ids: vec![String::new(); 1_000],
+                search: Some(n.to_string()),
+                ..Default::default()
+            };
+            let book = Some(vec![("b".repeat(40), 1, Default::default(), None)]);
+            let key = (filters, "read".to_owned(), book);
+            cache.pages.insert(key, Arc::new((Vec::new(), 0)));
+        };
+        store(0);
+        let one = cache.pages.bytes();
+        let lists = 2 * (1_000 * (size_of::<String>() + 40) + 1_000 * size_of::<String>());
+        assert!((lists..lists + 2_000).contains(&one), "{one} of {lists}");
+        // Pages the entry count dropped stay counted, so the queue is bounded too.
+        for n in 1..=PAGES_BYTES / lists + 10 {
+            store(n);
+        }
+        let held = cache.pages.bytes();
+        assert!(
+            held > PAGES_BYTES - 2 * one && held <= PAGES_BYTES,
+            "{held}"
+        );
+        assert!(cache.pages.len() <= CACHE_ENTRIES);
     }
 
     #[tokio::test(start_paused = true)]
