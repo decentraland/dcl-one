@@ -2,7 +2,7 @@
 import "../../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode, useState, type ReactNode } from "react";
+import { StrictMode, useLayoutEffect, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
@@ -198,6 +198,20 @@ describe("the checkout dialog's leave hold", () => {
     rerender(<Hold busy />);
     unmount();
     expect(leaving()).toBe(false);
+  });
+
+  it("changes with the screen it is for, before that screen is drawn", () => {
+    const atCommit: boolean[] = [];
+    function Screen({ busy }: { busy: boolean }) {
+      useLeaveHold(busy);
+      // Runs once the screen is in the page and before the browser draws it.
+      useLayoutEffect(() => void atCommit.push(leaving()));
+      return null;
+    }
+    const { rerender } = render(<Screen busy={false} />);
+    rerender(<Screen busy />);
+    rerender(<Screen busy={false} />);
+    expect(atCommit).toEqual([false, true, false]);
   });
 });
 
