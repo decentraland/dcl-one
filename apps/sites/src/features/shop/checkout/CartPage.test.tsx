@@ -9,7 +9,7 @@ import { newCheckout } from "@shop/cart/machine";
 import { partitionCart } from "@shop/cart/partition";
 import type { CartLine } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
-import { bundleOrder, creatorOrder, storeMint, wearableResale, parcelResale, BOOK } from "@shop/payment/fixtures";
+import { bundleOrder, creatorOrder, storeMint, wearableResale, nameResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { lineRule, useCheckout } from "./useCheckout";
@@ -19,6 +19,7 @@ import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo"
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
 import { preloaded, preloads, SIGNED_OUT } from "../cart/pictures.test-helper";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { takeTopUpReturn } from "../credits/returns";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -689,6 +690,26 @@ describe("the cart page", () => {
     await waitFor(() => expect(confirmButton()).toBeEnabled());
     expect(within(screen.getByRole("article", { name: "Rainbow Hat" })).queryByRole("radio", { name: /MANA/ })).toBeNull();
     expect(screen.queryByTestId("pay-with-mana")).toBeNull();
+  });
+
+  it("web2 holding Polygon MANA: a resale on Ethereum is noted, and in the way until removed", async () => {
+    onTestFinished(marketplaceOn());
+    const lines = [MIXED![0]!, MIXED![1]!, { offer: nameResale, listing: { tradeId: "trade-name-1" }, name: "nacho.dcl.eth" }];
+    render(
+      <ShopManaHeldContext.Provider value={true}>
+        <DemoShell demo={createDemo({ session: "web2", lines })}>
+          <CartPage />
+        </DemoShell>
+      </ShopManaHeldContext.Provider>,
+    );
+    // The Polygon resale beside it is one this account may see priced, so what holds the other back is its network.
+    await waitFor(() => expect(screen.getByRole("article", { name: "Vintage Jacket" })).toHaveTextContent("Paid in MANA on Polygon"));
+    const name = screen.getByRole("article", { name: "nacho.dcl.eth" });
+    expect(within(name).getByText("Resales can't be bought in the Shop right now. Remove it to continue.")).toBeTruthy();
+    expect(name).not.toHaveTextContent("Paid in MANA");
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.click(within(name).getByRole("button", { name: "Remove nacho.dcl.eth" }));
+    await waitFor(() => expect(screen.queryByText(/Remove them to continue/)).toBeNull());
   });
 
   it("signed out: a resale stays priced in the cart, and checking out asks to sign in", async () => {
