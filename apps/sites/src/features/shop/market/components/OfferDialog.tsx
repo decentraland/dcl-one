@@ -243,7 +243,12 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     // What was authorized is known, whatever a read since then says.
     if (!amount || !(authorized ? estate.ready : ready) || busy || sending.current || !provider) return;
     // The day passed while a step was open: only the form can take another date.
-    if (invalidDate) return setCompleting(null);
+    if (invalidDate) {
+      // The step's own failure stays behind: the form has no Authorize to press again.
+      permit.reset();
+      write.reset();
+      return setCompleting(null);
+    }
     const target = subject.target;
     // The offers, the allowance and the total on screen as the buyer sends it: the approval is for these or nothing.
     const shown = authorized ? authorized.terms : offers;

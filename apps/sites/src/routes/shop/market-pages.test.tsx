@@ -1898,6 +1898,23 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(m.posted).toHaveLength(0);
       });
 
+      it.each(["Authorize", "Sign offer"] as const)("leaves the failure of %s behind when it goes back to the form for another date", async (step) => {
+        const m = step === "Authorize" ? await start() : await authorized();
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+          if (args.method === "eth_signTypedData_v4") throw Object.assign(new Error("declined"), { code: 4001 });
+          return request(args);
+        });
+        press(step);
+        expect(await within(complete()).findByRole("alert")).toBeInTheDocument();
+        vi.setSystemTime(FIXTURE_NOW + 400 * 86_400_000);
+        m.setHost({});
+        press(step);
+        expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+        expect(screen.queryByText(/declined|cancelled|rejected/i)).toBeNull();
+        expect(m.posted).toHaveLength(0);
+      });
+
       it("waits for Send offer again once the amount is changed, after a failed read brought the form back", async () => {
         let down = false;
         const m = await start({ bids: bids((url) => (down ? { status: 503, body: { ok: false } } : others(100).reply({ url, body: null, headers: {} }))) });

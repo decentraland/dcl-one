@@ -621,6 +621,31 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(relayed).toHaveLength(1);
   });
 
+  it("leaves what is on sale by then to the lists, when another try fails after the old listing went down", async () => {
+    const wallet = fakeWallet();
+    const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+    const list = ["my-assets", wallet.address, "wearables"];
+    const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
+    const onSale = () => m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale;
+    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    let asked = 0;
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (request: { method: string; params?: unknown }) => {
+      // The cancellation is signed; the listing never is.
+      if (request.method === "eth_signTypedData_v4" && ++asked >= 2) throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+      return ask(request as never);
+    };
+    await sell("3");
+    await waitFor(() => expect(onSale()).toBe(false));
+    fireEvent.click(await dialog().findByRole("button", { name: "Try again" }));
+    // The list is read again meanwhile, with a listing on sale.
+    m.client.setQueryData(list, { pages: [{ items: [{ ...shown, listing: { ...shown.listing, tradeId: "t2" } }], total: 1 }], pageParams: [0] });
+    await sell("3");
+    await waitFor(() => expect(asked).toBe(3));
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The earlier listing was removed.");
+    expect([onSale(), m.client.getQueryState(list)?.isInvalidated]).toEqual([true, true]);
+  });
+
   it("keeps the price it started with, never typed again, for another try after the old listing went down", async () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];

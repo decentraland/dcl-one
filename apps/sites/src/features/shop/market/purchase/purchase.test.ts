@@ -1308,9 +1308,13 @@ describe("a token reported as stolen", () => {
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: wallet.sent.length > 0 } } }) }]).client);
     try {
       const order = { contractAddress: BOOK.land, tokenId: "42", price: "4000", chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address };
-      await expect(executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order, wait: noWait })).rejects.toMatchObject({
-        name: "AllowanceClearedError",
+      const failed = await executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order, wait: noWait }).catch((e: unknown) => e);
+      expect(failed).toMatchObject({ name: "AllowanceClearedError" });
+      // Another try can't succeed, so none is offered.
+      expect(purchaseFailure(failed, null)).toEqual({
+        kind: "error",
         message: expect.stringMatching(/^Your earlier MANA authorization was cleared, .*This item was reported as stolen, so this can't be completed\./),
+        final: true,
       });
       expect(wallet.sent).toHaveLength(1);
     } finally {
@@ -1780,18 +1784,26 @@ describe("a MANA approval still confirming", () => {
   ])("%s, once its approval went out", (_, buy) => {
     const WENT = "Your MANA approval went out, but your wallet then";
     const STOPPED = "so the purchase stopped before it was sent and nothing was bought.";
+    const disconnected = () => Promise.reject(Object.assign(new Error("Disconnected."), { code: 4900 }));
+    const SILENT = `${WENT} stopped answering, ${STOPPED} Check that your wallet is unlocked, then buy again.`;
     it.each<[string, { chain?: unknown; accounts?: unknown }, string]>([
       ["is on another network", { chain: "0x1" }, `${WENT} switched to Ethereum, ${STOPPED} Switch back to Polygon and buy again.`],
       ["is on a network the Shop has no name for", { chain: "0x2105" }, `${WENT} switched to another network, ${STOPPED} Switch back to Polygon and buy again.`],
-      ["is locked", { accounts: [] }, `${WENT} stopped answering, ${STOPPED} Check that your wallet is unlocked, then buy again.`],
-      ["doesn't answer", { accounts: new Promise(() => {}) }, `${WENT} stopped answering, ${STOPPED} Check that your wallet is unlocked, then buy again.`],
+      ["is locked", { accounts: [] }, SILENT],
+      ["doesn't answer", { accounts: new Promise(() => {}) }, SILENT],
+      ["disconnects before it says its network", { chain: disconnected }, SILENT],
+      ["disconnects before it says its account", { accounts: disconnected }, SILENT],
+      ["names no network that can be read", { chain: () => Promise.resolve(null) }, SILENT],
     ])("says so when the wallet %s", async (_, moved, message) => {
       const { provider, box } = switchable();
       const wallet = box.current!;
       let answers: { chain?: unknown; accounts?: unknown } = {};
       onRelay = () => void (answers = moved);
       const moving = {
-        request: (args) => (args.method === "eth_chainId" && answers.chain ? answers.chain : args.method === "eth_accounts" && answers.accounts ? answers.accounts : provider.request(args)) as Promise<unknown>,
+        request: async (args) => {
+          const given = args.method === "eth_chainId" ? answers.chain : args.method === "eth_accounts" ? answers.accounts : undefined;
+          return given ? (typeof given === "function" ? given() : given) : provider.request(args);
+        },
       } as Eip1193Provider;
       const failed = await buy(moving, wallet.address, quick).catch((e: unknown) => e);
       expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message });

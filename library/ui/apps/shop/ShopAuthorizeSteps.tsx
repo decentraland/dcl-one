@@ -99,7 +99,13 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
   const number = at === 'authorize' ? 1 : 2
   const { title, lead, only } = props.at === 'authorize' ? says(props.permission) : { ...props, only: undefined }
   const settings = (
-    <a href={props.settingsHref} target="_blank" rel="noopener noreferrer" aria-label="Settings (opens in a new tab)">
+    <a
+      className={styles.settings}
+      href={props.settingsHref}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="Settings (opens in a new tab)"
+    >
       Settings
     </a>
   )

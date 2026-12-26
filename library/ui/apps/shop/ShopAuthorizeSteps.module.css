@@ -29,7 +29,7 @@
     color: var(--dcl-text-primary);
   }
 
-  .root a {
+  .settings {
     color: inherit;
   }
 }
