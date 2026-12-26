@@ -277,7 +277,7 @@ fn playhead(source: &[Sample], observer: &[Sample]) -> Playhead {
 
 /// The value at quantile `q` of `values`, nearest rank: the smallest value with a share `q` of
 /// them at or below it. Not a number for none: nothing measured is a miss, not a perfect score.
-fn quantile(values: &mut [f32], q: f32) -> f32 {
+pub(super) fn quantile(values: &mut [f32], q: f32) -> f32 {
     if values.is_empty() {
         return f32::NAN;
     }
@@ -433,10 +433,9 @@ fn dominant(weights: &BTreeMap<Clip, f32>) -> Option<Clip> {
         .map(|(clip, _)| *clip)
 }
 
-/// The clip changes of `observer` against the `reference`'s, each matched one to one with a change
-/// to the same clip within [`CHANGE_SEARCH`], nearest pairs first: the largest gap of a matched
-/// pair, ms, the reference's changes the observer never made and the observer's that match none.
-fn pair_changes(reference: &[(f64, Clip)], observer: &[(f64, Clip)]) -> (f64, usize, usize) {
+/// Match changes to the same clip one to one within [`CHANGE_SEARCH`], nearest pairs first.
+/// Each pair gives the signed gap in seconds and the reference and observer indices.
+fn pair_changes(reference: &[(f64, Clip)], observer: &[(f64, Clip)]) -> Vec<(f64, usize, usize)> {
     let mut pairs: Vec<(f64, usize, usize)> = reference
         .iter()
         .enumerate()
@@ -452,32 +451,120 @@ fn pair_changes(reference: &[(f64, Clip)], observer: &[(f64, Clip)]) -> (f64, us
     pairs.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
     let mut reference_matched = vec![false; reference.len()];
     let mut observer_matched = vec![false; observer.len()];
-    let mut offset_ms: f64 = 0.0;
-    for (gap, i, j) in pairs {
+    pairs.retain(|&(_, i, j)| {
         if reference_matched[i] || observer_matched[j] {
-            continue;
+            return false;
         }
         reference_matched[i] = true;
         observer_matched[j] = true;
-        if gap.abs() * 1000.0 > offset_ms.abs() {
-            offset_ms = gap * 1000.0;
+        true
+    });
+    pairs
+}
+
+fn largest_offset_ms(pairs: &[(f64, usize, usize)]) -> f64 {
+    let mut offset_ms: f64 = 0.0;
+    for &(gap, _, _) in pairs {
+        let gap_ms = gap * 1000.0;
+        if gap_ms.abs() > offset_ms.abs() {
+            offset_ms = gap_ms;
         }
     }
-    (
-        offset_ms,
-        reference_matched.iter().filter(|m| !**m).count(),
-        observer_matched.iter().filter(|m| !**m).count(),
-    )
+    offset_ms
+}
+
+/// The frame index and new clip for each change, using selection or crossfade weights.
+fn clip_changes<'a, T>(
+    frames: &'a [T],
+    clip_at: impl Fn(&T) -> Option<Clip> + 'a,
+) -> impl Iterator<Item = (usize, Clip)> + 'a {
+    frames.windows(2).enumerate().filter_map(move |(i, pair)| {
+        let now = clip_at(&pair[1])?;
+        (clip_at(&pair[0]) != Some(now)).then_some((i + 1, now))
+    })
 }
 
 /// When the dominant clip changes, of frames at `times` with `weights`, and to which.
 fn changes(times: &[f64], weights: &[BTreeMap<Clip, f32>]) -> Vec<(f64, Clip)> {
-    (1..times.len())
-        .filter_map(|i| {
-            let now = dominant(&weights[i])?;
-            (dominant(&weights[i - 1]) != Some(now)).then_some((times[i], now))
-        })
+    clip_changes(weights, dominant)
+        .map(|(i, clip)| (times[i], clip))
         .collect()
+}
+
+#[derive(Debug)]
+pub struct ClipOnset {
+    /// Index of this change among the source clip changes in the run.
+    pub source_change: usize,
+    /// Distance and absolute wrapped yaw error against the source at the observed frame's playhead.
+    pub position_cm: f32,
+    pub yaw_deg: f32,
+    /// Distance and absolute wrapped yaw error against the source at the matched clip onset.
+    pub position_at_clip_cm: f32,
+    pub yaw_at_clip_deg: f32,
+    /// The observer playhead's source time minus the source clip onset. Positive means late.
+    pub timing_ms: f32,
+}
+
+#[derive(Debug, Default)]
+pub struct ClipOnsets {
+    pub samples: Vec<ClipOnset>,
+    pub missed: usize,
+    pub extra: usize,
+}
+
+/// Compare first selected frames against source onsets using the playhead. The initial selection
+/// establishes the baseline. An onset without a playhead is extra because its timing is unknown.
+/// `measure` compares the dominant clip during crossfade, so its change counts can differ.
+pub fn measure_clip_onsets(recording: &Recording) -> ClipOnsets {
+    let selection = |sample: &Sample| sample.selection.map(|(clip, _)| clip);
+    let source = &recording.source;
+    let observer = &recording.observer;
+    let source_changes: Vec<_> = clip_changes(source, selection)
+        .map(|(i, clip)| (source[i].t, clip))
+        .collect();
+    let first_selection = observer.iter().position(|frame| selection(frame).is_some());
+    let mut observer_changes = Vec::new();
+    let mut observer_frames = Vec::new();
+    let mut changes_without_playhead = 0;
+    for (i, clip) in clip_changes(observer, selection) {
+        let frame = &observer[i];
+        let initial_clip = Some(i) == first_selection
+            && source.first().and_then(selection) == Some(clip)
+            && source_changes
+                .first()
+                .is_none_or(|(t, _)| frame.t_play.is_none_or(|playhead| playhead < *t));
+        if initial_clip {
+            continue;
+        }
+        if let Some(playhead) = frame.t_play {
+            observer_changes.push((playhead, clip));
+            observer_frames.push(frame);
+        } else {
+            changes_without_playhead += 1;
+        }
+    }
+
+    let pairs = pair_changes(&source_changes, &observer_changes);
+    ClipOnsets {
+        missed: source_changes.len() - pairs.len(),
+        extra: observer_changes.len() - pairs.len() + changes_without_playhead,
+        samples: pairs
+            .into_iter()
+            .map(|(gap, i, j)| {
+                let observer = observer_frames[j];
+                let (playhead, _) = observer_changes[j];
+                let (onset, _) = source_changes[i];
+                ClipOnset {
+                    source_change: i,
+                    position_cm: observer.pos.distance(source_pos(source, playhead)) * 100.0,
+                    yaw_deg: angle_deg(observer.yaw, source_yaw(source, playhead)).abs(),
+                    position_at_clip_cm: observer.pos.distance(source_pos(source, onset)) * 100.0,
+                    yaw_at_clip_deg: angle_deg(observer.yaw, source_yaw(source, onset)).abs(),
+                    timing_ms: (gap * 1000.0) as f32,
+                }
+            })
+            .collect(),
+    }
 }
 
 pub fn measure(recording: &Recording) -> Metrics {
@@ -534,10 +621,14 @@ pub fn measure(recording: &Recording) -> Metrics {
 
     // each clip change of the reference, made by the observer
     let observer_changes = changes(&times, observed);
-    let (anim_offset_ms, missed_changes, extra_changes) =
-        pair_changes(&source_changes, &observer_changes);
-    let (anim_offset_at_latency_ms, _, _) =
-        pair_changes(&changes(&times, reference_at_latency), &observer_changes);
+    let pairs = pair_changes(&source_changes, &observer_changes);
+    let anim_offset_ms = largest_offset_ms(&pairs);
+    let missed_changes = source_changes.len() - pairs.len();
+    let extra_changes = observer_changes.len() - pairs.len();
+    let anim_offset_at_latency_ms = largest_offset_ms(&pair_changes(
+        &changes(&times, reference_at_latency),
+        &observer_changes,
+    ));
 
     // frames no smooth motion makes, beyond what the source does itself
     let top_speed = source
@@ -693,6 +784,73 @@ mod tests {
             .take_while(|t| *t <= until)
             .map(at)
             .collect()
+    }
+
+    #[test]
+    fn clip_onset_separates_path_error_and_timing_error() {
+        let sample = |t, x, yaw: f32, clip, t_play| Sample {
+            t,
+            pos: Vec3::X * x,
+            yaw: yaw.to_radians(),
+            selection: Some((clip, 0.2)),
+            t_play,
+            playback: None,
+        };
+        let recording = Recording {
+            source: vec![
+                sample(0.0, 0.0, 0.0, Clip::Idle, None),
+                sample(1.0, 1.0, 170.0, Clip::Walk, None),
+                sample(1.25, 1.25, -170.0, Clip::Walk, None),
+                sample(2.0, 2.0, -160.0, Clip::Run, None),
+            ],
+            observer: vec![
+                Sample {
+                    selection: None,
+                    ..sample(0.1, 0.0, 0.0, Clip::Idle, Some(-0.1))
+                },
+                sample(0.2, 0.0, 0.0, Clip::Idle, Some(0.0)),
+                sample(1.45, 1.3, 175.0, Clip::Walk, Some(1.25)),
+                sample(1.7, 1.5, 0.0, Clip::Other, Some(1.5)),
+            ],
+            path_delay: 0.2,
+        };
+        let onsets = measure_clip_onsets(&recording);
+        assert_eq!(
+            (onsets.samples.len(), onsets.missed, onsets.extra),
+            (1, 1, 1)
+        );
+        let sample = &onsets.samples[0];
+        assert!((sample.position_cm - 5.0).abs() < 0.01, "{sample:?}");
+        assert!((sample.yaw_deg - 15.0).abs() < 0.01, "{sample:?}");
+        assert!(
+            (sample.position_at_clip_cm - 30.0).abs() < 0.01,
+            "{sample:?}"
+        );
+        assert!((sample.yaw_at_clip_deg - 5.0).abs() < 0.01, "{sample:?}");
+        assert!((sample.timing_ms - 250.0).abs() < 0.01, "{sample:?}");
+    }
+
+    #[test]
+    fn an_onset_without_playhead_is_counted_as_extra() {
+        let recording = Recording {
+            source: vec![run_at(0.0), run_at(1.0)],
+            observer: vec![
+                Sample {
+                    selection: None,
+                    ..run_at(0.0)
+                },
+                run_at(0.2),
+                run_at(1.0),
+                Sample {
+                    t_play: Some(1.0),
+                    ..run_at(1.1)
+                },
+            ],
+            path_delay: 0.0,
+        };
+        let onsets = measure_clip_onsets(&recording);
+        assert!(onsets.samples.is_empty());
+        assert_eq!((onsets.missed, onsets.extra), (1, 1));
     }
 
     /// an observer that shows the source exactly, 120 ms late, measures that and nothing else
