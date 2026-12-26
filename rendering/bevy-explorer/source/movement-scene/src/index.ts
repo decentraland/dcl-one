@@ -74,6 +74,7 @@ export var prevActualVelocity = Vector3.Zero();
 export var prevExternalVelocity = Vector3.Zero();
 // True when the engine applied a velocity other than the one we published last tick.
 export var horizontalResync = false;
+var avatarHidden = false;
 
 // What we published last frame. Compared against prevRequestedVelocity in
 // initFrame to detect engine takeover (resync to prevActual when they differ).
@@ -88,6 +89,7 @@ function initFrame() {
 
   const movementInfo = AvatarMovementInfo.getOrNull(engine.PlayerEntity);
   activeAnimationState = movementInfo?.activeAnimationState;
+  avatarHidden = movementInfo?.hidden ?? false;
   engineMoveVelocity = movementInfo?.requestedVelocity === undefined ? movementInfo?.actualVelocity : undefined;
   if (movementInfo !== null) {
     Vector3.copyFrom(movementInfo.requestedVelocity ?? VEC3_ZERO, prevRequestedVelocity);
@@ -210,7 +212,7 @@ function selectAnimation(): MovementAnimation {
   animation.sounds = avatarSounds.update({
     time, pose, locomotion, fall, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
-  });
+  }, avatarHidden);
   return animation;
 }
 
@@ -244,7 +246,8 @@ function createGliderLoop({ audioSource, transform }: GliderLoopSource) {
 
 // `currentTime` stays unset, so a volume change keeps the loop playing where it is.
 function updateGliderLoops() {
-  writeGliderLoops(gliderSound.update(glideProp, velocity.x, velocity.z, tickTime), gliderLoopsWritten, (name, loop) => {
+  const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime, avatarHidden);
+  writeGliderLoops(frame, gliderLoopsWritten, (name, loop) => {
     const source = AudioSource.getMutable(gliderLoopEntities[name]);
     source.playing = loop.playing;
     source.volume = loop.volume;

@@ -19,11 +19,15 @@ corepack pnpm@12.21.0 run build
 
 `build` bundles `src/index.ts` into `bin/game.js` and type-checks it.
 
-The scene builds with the SDK published from the `experimental-bevy`
-branch of `decentraland/js-sdk-toolchain`, its final build (the version is in `package.json`).
-The SDK in `library/js-sdk-toolchain` does not export `AvatarMovement` or
-`AvatarMovementInfo`, and its `raycastSystem` has no `shape` or `includeWorld` option
-([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)); the scene uses all of them.
+The scene builds with an SDK preview this repository publishes
+([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)): `sdk.yml` publishes the SDK in
+`library/js-sdk-toolchain` as `@dcl-regenesislabs/*` packages for a pull request from this
+repository that changes the SDK, the protocol or another path its `pull_request` trigger lists, and
+`package.json` aliases `@dcl/sdk` and `@dcl/js-runtime` to one such version. The scene needs a
+version that exports `AvatarMovement` and `AvatarMovementInfo`, the latter with `hidden`, and whose
+`raycastSystem` takes `shape` and `includeWorld`. The SDK in `library/js-sdk-toolchain` leaves those
+two components out of its exports (`NON_EXPOSED_LIST`), so the version has to come from a pull
+request that empties that list.
 
 ## Tests
 
@@ -48,7 +52,9 @@ move's emote rule (`src/emote.ts`), the 0.25 s blend out of standing when the an
 non-idle, a playing emote included (`src/start-blend.ts`), the movement sounds each tick lists, with the glider's opening
 and closing timed with the clips that open and close it (`src/sounds.ts`), the glider's loops, their
 volumes and where they play (`src/glider-sound.ts`), and the files the scene preloads, which must
-hold every audio file under `assets/` (`src/index.ts`).
+hold every audio file under `assets/` (`src/index.ts`). `test/avatar-hidden.test.ts` runs the whole
+scene instead, with the engine's side played by the test, and checks that its sounds stop while the
+engine reports the avatar hidden.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
@@ -81,6 +87,16 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
 
 It reads the ground with four casts a tick: the avatar's capsule and a ray down from the feet,
 the capsule along the facing (1.3m) and a ray down onto the tread past the face that cast finds.
+
+## While the avatar is hidden
+
+The engine reports in `AvatarMovementInfo.hidden` that the avatar is hidden from the player: an
+avatar modifier area hides it, or the player is out of the world. It hides the avatar alone, so the
+scene stops what it plays for it. The tick's sounds go out empty, the glider's opening and closing
+among them, so the clients that play the animation hear none of them either, and the glider's loops
+stop; a glider still out when the avatar shows again fades its loops in. The sounds keep following
+the avatar meanwhile, so it shows again with nothing held over: a step or a landing that came while
+it was hidden does not play late.
 
 ## Publication
 
