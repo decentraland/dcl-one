@@ -2,6 +2,7 @@
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { useLocation } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
@@ -848,6 +849,30 @@ describe("the cart page", () => {
       );
       return demo;
     };
+
+    it("after a top-up's way back, which leaves nothing in the history entry for a reload to start again", async () => {
+      const demo = createDemo({ session: "web2", lines: HAT, balanceCents: 1 });
+      const state = () => JSON.parse(screen.getByTestId("entry-state").textContent!) as unknown;
+      const Entry = () => <output data-testid="entry-state">{JSON.stringify(useLocation().state)}</output>;
+      render(
+        <DemoShell demo={demo} state={{ resumeCheckout: true, creditsAdded: 50 }}>
+          <CartPage />
+          <Entry />
+        </DemoShell>,
+      );
+      await waitFor(() => expect(state()).toEqual({ creditsAdded: 50 }));
+    });
+
+    it("still buys the cart that the top-up's way back named", async () => {
+      const demo = createDemo({ session: "web2", lines: HAT });
+      render(
+        <DemoShell demo={demo} state={{ resumeCheckout: true, creditsAdded: 50 }} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+          <CartPage />
+        </DemoShell>,
+      );
+      await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+      expect(demo.relay.posts).toHaveLength(1);
+    });
 
     it("pressed signed out, with nothing saved in the account's cart", async () => {
       const demo = await signInWith([]);
