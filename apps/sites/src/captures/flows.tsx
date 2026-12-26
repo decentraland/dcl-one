@@ -9,7 +9,7 @@ import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
 import { withCreditsOutage } from "@/features/shop/detail/fixtures";
 import { batchAuthorization, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
-import { COLLECTION, ITEM_ID, ITEM_META, L1_MINT, TOKEN_ID, tokenNft, type CatalogAnswers } from "@/features/shop/discovery/fixtures";
+import { COLLECTION, ITEM_ID, ITEM_META, L1_MINT, RESELLER, TOKEN_ID, tokenNft, type CatalogAnswers } from "@/features/shop/discovery/fixtures";
 import type { OfferSource } from "@shop/checkout/offer-source";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Session } from "@shop/model/settlement";
@@ -54,6 +54,9 @@ function ethereumOrder(session: Session): PurchaseOffer {
 }
 
 const MANA = 10n ** 18n;
+
+/** The same order as the chain answers it. */
+const ETHEREUM_ORDER_BOOK = { seller: RESELLER, price: 12n * MANA };
 
 const L1_ITEM_PAGE = `/shop/item/${COLLECTION}/${L1_MINT.itemId}`;
 /** The Ethereum mint's item as the catalogue's metadata names it: on Ethereum, where the listing is. */
@@ -298,12 +301,12 @@ export const FLOWS: BuyFlow[] = [
     title: "A wallet on Ethereum buys a token on Ethereum's legacy marketplace",
     answers: READS,
     effects: { ...NOTHING, receipts: ["success", "success"], wallet: [ETHEREUM_APPROVE, ETHEREUM_ORDER] },
-    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, holds: ["wallet"] }),
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, holds: ["wallet"] }),
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat", "Paid with MANA from your wallet on Ethereum"], within: DIALOG },
-      { id: "approving", title: "Buy asks the wallet to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Allow the marketplace to use your MANA in your wallet…"], within: DIALOG, release: "wallet" },
-      { id: "confirming", title: "Then to send the purchase", shows: ["Confirm the purchase in your wallet…"], within: DIALOG, release: "wallet" },
+      { id: "approving", title: "Buy asks the wallet to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "The purchase comes next."], within: DIALOG, release: "wallet" },
+      { id: "confirming", title: "Then to send the purchase", shows: ["Buy Nacho Hat", "Now confirm the purchase in your wallet: Nacho Hat for 12 MANA.", "Waiting for your wallet…"], within: DIALOG, release: "wallet" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!", "Your purchase was successful! Nacho Hat is on its way to your wallet."], within: DIALOG },
     ],
   },
@@ -324,7 +327,7 @@ export const FLOWS: BuyFlow[] = [
     title: "The wallet rejects the approval",
     answers: READS,
     effects: { ...NOTHING, wallet: [ETHEREUM_APPROVE] },
-    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, declines: true }),
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, declines: "first" }),
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
@@ -332,11 +335,35 @@ export const FLOWS: BuyFlow[] = [
     ],
   },
   {
+    id: "shop/buy/ethereum-declined-sale",
+    title: "The wallet approves the MANA and rejects the purchase",
+    answers: READS,
+    effects: { ...NOTHING, receipts: ["success"], wallet: [ETHEREUM_APPROVE, ETHEREUM_ORDER] },
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, declines: "after-approval" }),
+    steps: [
+      TOKEN_OPEN,
+      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
+      { id: "declined", title: "Buy, and the wallet says no to the purchase: what stays authorized is said", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["you then cancelled the purchase in your wallet, so nothing was bought."], within: DIALOG },
+    ],
+  },
+  {
+    id: "shop/buy/ethereum-sold",
+    title: "Somebody else buys it while the approval confirms",
+    answers: READS,
+    effects: { ...NOTHING, receipts: ["success"], wallet: [ETHEREUM_APPROVE] },
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: { ...ETHEREUM_ORDER_BOOK, sold: true }, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM } }),
+    steps: [
+      TOKEN_OPEN,
+      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
+      { id: "sold", title: "Buy, and the wallet is never asked for a purchase that would fail", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["this listing is no longer available, so nothing was bought."], within: DIALOG },
+    ],
+  },
+  {
     id: "shop/buy/ethereum-reverted",
     title: "The purchase is mined and reverts",
     answers: READS,
     effects: { ...NOTHING, receipts: ["success", "reverted"], wallet: [ETHEREUM_APPROVE, ETHEREUM_ORDER] },
-    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, mined: ["success", "reverted"] }),
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, mined: ["success", "reverted"] }),
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },

@@ -15,6 +15,7 @@ import type { ChainId } from "@shop/model/chain";
 import { askingFor, isUserRejection, requireChain, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { endedByReport, ReportedTokenError, sellsReported } from "./reported";
 import { rpc } from "./rpc";
 
@@ -52,16 +53,16 @@ export function isTxPending(e: unknown): e is TxPendingError {
 export const SALE_STILL_PENDING = "Your purchase was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also close this: it goes on either way, and it is never sent twice.";
 
 /** A buy dialog's answer when the wait that ran out was the MANA approval's: the sale itself was never sent. */
-export const APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was bought yet. We'll keep checking here, and you can finish your purchase once it confirms.";
+export const APPROVAL_STILL_PENDING = "Your MANA authorization is still confirming, so nothing was bought yet. We'll keep checking here, and you can finish your purchase once it confirms.";
 
 /** What a buy dialog says over its Buy once that approval confirmed. */
-export const APPROVAL_CONFIRMED = "Your MANA approval confirmed. Press Buy to finish your purchase.";
+export const APPROVAL_CONFIRMED = "Your MANA authorization confirmed. Press Buy to finish your purchase.";
 
 /** The same once what confirmed was the clearing of an earlier allowance (`@shop/market/lib/allowance`). */
 export const ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. Press Buy to finish your purchase: your wallet will ask for the new one first.";
 
 /** A buy dialog's answer when that approval can't confirm any more: the wallet cancelled it, or sent something else in its place. */
-export const APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
+export const APPROVAL_DROPPED = "Your MANA authorization was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
 
 /** A buy dialog's answer when the purchase itself reverted. */
 const SALE_REVERTED = "The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought.";
@@ -73,7 +74,7 @@ export const SALE_DROPPED = "Your purchase was cancelled or replaced in your wal
 export const RELOAD_IF_CANCELLED = " If you cancelled it in your wallet, reload the page to try again.";
 
 /** A buy dialog's answer when the MANA approval reverted: the sale was never sent. */
-export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";
+export const APPROVAL_REVERTED = "Your MANA authorization failed on-chain, so nothing was bought. Buy again to send a new one.";
 
 /** What someone reads when their wallet is on another account than their sign-in: only one of these two ends it. */
 export const WALLET_ON_ANOTHER_ACCOUNT = ERROR_COPY.otherAccount;
@@ -88,8 +89,25 @@ export class WalletAccountChangedError extends RefusedBeforeWallet {
   constructor(opts: { approvalSent?: boolean } = {}) {
     super(
       opts.approvalSent
-        ? "Your MANA approval went out, but your wallet then switched accounts, so the purchase stopped before it was sent and nothing was bought. Switch back to the account you started with and buy again."
+        ? "Your MANA authorization went out, but your wallet then switched accounts, so the purchase stopped before it was sent and nothing was bought. Switch back to the account you started with and buy again."
         : WALLET_ON_ANOTHER_ACCOUNT,
+    );
+    this.approvalSent = !!opts.approvalSent;
+  }
+}
+
+/**
+ * The listing was sold, repriced or taken down, or it ran out: the purchase wasn't signed or sent. `approvalSent` as for
+ * another account.
+ */
+export class ListingEndedError extends RefusedBeforeWallet {
+  override name = "ListingEndedError";
+  readonly approvalSent: boolean;
+  constructor(opts: { approvalSent?: boolean } = {}) {
+    super(
+      opts.approvalSent
+        ? "Your MANA authorization went out, but this listing is no longer available, so nothing was bought. You can turn that authorization off in Settings."
+        : "This listing is no longer available, so nothing was bought. Refresh the page to see it as it is now.",
     );
     this.approvalSent = !!opts.approvalSent;
   }
@@ -157,7 +175,7 @@ export function walletRefused(e: unknown): boolean {
  * `onSubmitted` had it: only that says the sale went out. A wait that ran out or a revert before it was the MANA
  * approval's. An approval still confirming carries its hash, and a second Buy then would send a second approval,
  * so that answer offers none. `clears`: what is still confirming is the clearing before that approval. `allows`: what that approval would allow.
- * `final`: another Buy can't succeed, as the token is reported.
+ * `final`: another Buy can't succeed, as the token is reported or its listing is over.
  */
 export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean; allows: bigint | null } | { kind: "error"; message: string; final?: true };
 
@@ -175,7 +193,9 @@ export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailur
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };
-  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) ? { final: true } : {}) };
+  // It ended right after an earlier allowance was cleared for it: both are said.
+  if (e instanceof AllowanceClearedError && e.cause instanceof ListingEndedError) return { kind: "error", message: `${e.message} ${e.cause.message}`, final: true };
+  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) || e instanceof ListingEndedError ? { final: true } : {}) };
 }
 
 export async function walletAccount(provider: Eip1193Provider): Promise<string> {
@@ -203,6 +223,8 @@ export type WriteCall = {
    * before the wallet is asked. Ended, nothing is asked of it (`ReviewEndedError`).
    */
   review: ReviewToken;
+  /** Every check passed and the wallet is asked next. */
+  onAsk?: () => void;
 };
 
 /** Sends one contract call from the wallet. Throws WrongNetworkError without prompting on another chain. */
@@ -220,6 +242,7 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   const tx: Record<string, string> = { from, to: call.to, data };
   if (call.value) tx.value = `0x${call.value.toString(16)}`;
   assertReviewLive(call.review);
+  call.onAsk?.();
   const hash = (await provider.request(askingFor({ method: "eth_sendTransaction", params: [tx] }, call))) as string;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
   noteSent(hash, from);

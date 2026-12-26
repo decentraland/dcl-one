@@ -1,0 +1,283 @@
+// @vitest-environment jsdom
+import "../../test-setup";
+import { decodeFunctionData, parseAbi, type Hex } from "viem";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { CHAIN } from "@shop/model/chain";
+import { manaFromWhole } from "@shop/model/money";
+import { reviewAttempt } from "@shop/model/review";
+import { BOOK } from "@shop/payment/fixtures";
+import { setShopClient } from "@play/shop/api";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
+import { resetUnconfirmedApprovalsForTests } from "../lib/mana";
+import { createManaListing } from "../lib/trades";
+import { purchaseFailure } from "../lib/tx";
+import { fakeChain, fakeShop, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
+import { buyTradeWithMana, executeLegacyOrder } from "./executeOrder";
+
+const LEGACY = LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address;
+const MARKET = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
+const MANA = manaToken(CHAIN.ETHEREUM).address;
+const TOKEN = { contractAddress: BOOK.land, tokenId: "42" };
+const PRICE = manaFromWhole(3500);
+const SELLER = fakeWallet({ key: `0x${"7".repeat(64)}`, chainId: CHAIN.ETHEREUM });
+const NEXT = `0x${"9".repeat(40)}`;
+const NONE = `0x${"0".repeat(40)}`;
+/** What the chain says the time is, and when the listing runs out. This device's clock says neither. */
+const NOW = 4_000_000_000;
+const ENDS = NOW + 3_600;
+
+const GONE = "This listing is no longer available, so nothing was bought. Refresh the page to see it as it is now.";
+const WENT = "Your MANA authorization went out, but this listing is no longer available, so nothing was bought. You can turn that authorization off in Settings.";
+
+type Listing = { seller?: string; id?: Hex; price?: bigint; owner?: unknown; cancelled?: unknown; indexes?: Partial<Record<string, unknown>>; order?: unknown };
+type State = { allowance: bigint; time?: number; listing: Listing };
+
+let restore: (() => void) | null = null;
+let chain: State;
+
+beforeEach(() => {
+  const locks = createFakeLocks();
+  vi.stubGlobal("navigator", Object.defineProperty(Object.create(navigator), "locks", { get: () => locks, configurable: true }));
+  resetUnconfirmedApprovalsForTests();
+  resetApprovalQueueForTests();
+  chain = { allowance: PRICE, time: NOW, listing: {} };
+});
+afterEach(() => {
+  restore?.();
+  restore = null;
+  vi.unstubAllGlobals();
+});
+
+/** The chain as `chain` says it is at each read. */
+function listen() {
+  restore?.();
+  const answer = (fn: string, args: readonly unknown[]) => {
+    if (fn === "cancelledSignatures") return chain.listing.cancelled ?? false;
+    // Another account's index says nothing of this listing.
+    if (fn === "signerSignatureIndex" && String(args[0]).toLowerCase() !== SELLER.address) return 9n;
+    return chain.listing.indexes?.[fn] ?? 0n;
+  };
+  restore = fakeChain({
+    get time() {
+      return chain.time;
+    },
+    contracts: {
+      [MANA]: { abi: ERC20_ABI, answer: () => chain.allowance },
+      [BOOK.land]: { abi: ERC721_ABI, answer: () => ("owner" in chain.listing ? chain.listing.owner : SELLER.address) },
+      [LEGACY]: {
+        abi: LEGACY_MARKETPLACE_ABI,
+        answer: () => {
+          const { order, id = `0x${"01".repeat(32)}`, seller = SELLER.address, price = PRICE } = chain.listing;
+          return order ?? [id, seller, BOOK.land, price, BigInt(ENDS)];
+        },
+      },
+      [MARKET]: { abi: [...MARKETPLACE_ABI, ...parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"])], answer },
+    },
+  });
+}
+
+const quick = { ...noWait, readTimeoutMs: 20 };
+const buyOrder = (wallet: FakeWallet, onPhase?: (phase: string) => void) =>
+  executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order: { ...TOKEN, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, onPhase });
+async function buyTrade(wallet: FakeWallet, onPhase?: (phase: string) => void, index: unknown = 0) {
+  const creation = await createManaListing({ review: reviewAttempt(), provider: SELLER, nft: { ...TOKEN, chainId: CHAIN.ETHEREUM }, priceWei: PRICE, expiresAtMs: ENDS * 1000 }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
+  const checks = { ...creation.checks, contractSignatureIndex: index as number, signerSignatureIndex: index as number };
+  return buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade: { ...creation, checks, id: "t", contract: MARKET }, token: TOKEN, wait: quick, onPhase });
+}
+
+/** What the wallet was asked to send, by the name of each call. */
+const asked = (wallet: FakeWallet) => wallet.sent.map((tx) => decodeFunctionData({ abi: [...ERC20_ABI, ...LEGACY_MARKETPLACE_ABI, ...MARKETPLACE_ABI], data: tx.data as Hex }).functionName);
+
+const ENDED: [string, "an order" | "a signed listing", (chain: State) => void][] = [
+  ["was sold or taken down", "an order", ({ listing }) => void (listing.order = [`0x${"00".repeat(32)}`, NONE, NONE, 0n, 0n])],
+  ["has another price", "an order", ({ listing }) => void (listing.price = PRICE + 1n)],
+  ["ran out by the chain's clock", "an order", (now) => void (now.time = ENDS)],
+  ["is for a token its seller no longer holds", "an order", ({ listing }) => void (listing.owner = NEXT)],
+  ["was cancelled", "a signed listing", ({ listing }) => void (listing.cancelled = true)],
+  ["was cancelled with all its seller had signed", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: 1n })],
+  ["was cancelled with all that was signed for its contract", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: 1n })],
+  // Either one proves it, whatever happens to the read of the other.
+  ["was cancelled with all its seller had signed, and nobody answers about its contract", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: 1n, contractSignatureIndex: STALL })],
+  ["was cancelled with all that was signed for its contract, and nobody answers about its seller", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: 1n, signerSignatureIndex: STALL })],
+  ["ran out by the chain's clock", "a signed listing", (now) => void (now.time = ENDS)],
+  ["is for a token its seller no longer holds", "a signed listing", ({ listing }) => void (listing.owner = NEXT)],
+];
+const buyerOf = (kind: "an order" | "a signed listing") => (kind === "an order" ? buyOrder : buyTrade);
+
+describe("a purchase whose listing is over", () => {
+  it.each(ENDED)("asks the wallet for nothing when it %s: %s", async (_, kind, end) => {
+    for (const allowance of [PRICE, 0n]) {
+      const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+      chain = { allowance, time: NOW, listing: {} };
+      end(chain);
+      listen();
+      const phases: string[] = [];
+      const failed = await buyerOf(kind)(wallet, (phase) => phases.push(phase)).catch((e: unknown) => e);
+      expect(failed).toMatchObject({ name: "ListingEndedError", approvalSent: false });
+      // Nothing told the buyer to look at their wallet.
+      expect(phases).toEqual(["checking"]);
+      expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: GONE, final: true });
+      expect(asked(wallet)).toEqual([]);
+    }
+  });
+
+  it.each(ENDED)("says that its approval went out, and sends no purchase, when only then it %s: %s", async (_, kind, end) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.allowance = 0n;
+    listen();
+    const phases: string[] = [];
+    const failed = await buyerOf(kind)(wallet, (phase) => {
+      phases.push(phase);
+      if (phase === "approving") end(chain);
+    }).catch((e: unknown) => e);
+    expect(phases).toEqual(["checking", "approving"]);
+    expect(failed).toMatchObject({ name: "ListingEndedError", approvalSent: true });
+    expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: WENT, final: true });
+    expect(asked(wallet)).toEqual(["approve"]);
+  });
+
+  it("is looked at again between the clearing of an earlier allowance and the new approval", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.allowance = 1n;
+    listen();
+    const phases: string[] = [];
+    const failed = await buyOrder(wallet, (phase) => {
+      phases.push(phase);
+      if (phase === "clearing") chain.listing.price = PRICE + 1n;
+    }).catch((e: unknown) => e);
+    expect(phases).toEqual(["checking", "clearing"]);
+    expect(failed).toMatchObject({ name: "AllowanceClearedError", cause: { name: "ListingEndedError" } });
+    // Buying again can't succeed, so it isn't offered.
+    expect(purchaseFailure(failed, null)).toEqual({
+      kind: "error",
+      message: `Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent. ${GONE}`,
+      final: true,
+    });
+    expect(asked(wallet)).toEqual(["approve"]);
+  });
+});
+
+describe("a purchase whose listing still stands", () => {
+  it.each(["an order", "a signed listing"] as const)("goes on, whatever this device's clock says: %s", async (kind) => {
+    vi.spyOn(Date, "now").mockReturnValue((NOW - 10) * 1000);
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.allowance = 0n;
+    listen();
+    const phases: string[] = [];
+    await buyerOf(kind)(wallet, (phase) => {
+      phases.push(phase);
+      vi.spyOn(Date, "now").mockReturnValue((ENDS + 86_400) * 1000);
+    });
+    vi.restoreAllMocks();
+    expect(phases).toEqual(["checking", "approving", "confirming", "pending"]);
+    expect(asked(wallet)).toEqual(["approve", kind === "an order" ? "executeOrder" : "accept"]);
+  });
+
+  it("goes on when the server writes the signatures' indexes as text", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    listen();
+    await buyTrade(wallet, undefined, "0");
+    expect(asked(wallet)).toEqual(["accept"]);
+  });
+
+  it.each<[string, "an order" | "a signed listing", (chain: State) => void]>([
+    ["the order", "an order", ({ listing }) => void (listing.order = STALL)],
+    ["the token's owner", "an order", ({ listing }) => void (listing.owner = STALL)],
+    ["the time", "an order", (now) => void (now.time = undefined)],
+    ["the cancellation", "a signed listing", ({ listing }) => void (listing.cancelled = STALL)],
+    ["whether all its seller had signed was cancelled", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: STALL })],
+    ["whether all that was signed for its contract was cancelled", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: STALL })],
+    ["the token's owner", "a signed listing", ({ listing }) => void (listing.owner = STALL)],
+    ["the time", "a signed listing", (now) => void (now.time = undefined)],
+  ])("goes on when nobody answers %s, as the contract has the last word: %s", async (_, kind, silence) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    silence(chain);
+    listen();
+    await buyerOf(kind)(wallet);
+    expect(asked(wallet)).toEqual([kind === "an order" ? "executeOrder" : "accept"]);
+  });
+});
+
+describe("the wallet's turn in a purchase", () => {
+  afterEach(() => setShopClient(null));
+
+  it.each(
+    (["an order", "a signed listing"] as const).flatMap((kind) =>
+      (
+        [
+          ["its token is reported", "ReportedTokenError"],
+          ["the wallet is on another network", "WrongNetworkError"],
+          ["the wallet is on another account", "WalletAccountChangedError"],
+        ] as const
+      ).map(([why, name]) => [kind, why, name] as const),
+    ),
+  )("isn't announced for %s when, by the last look, %s", async (kind, why, name) => {
+    for (const allowance of [PRICE, 0n]) {
+      const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+      const request = wallet.request.bind(wallet);
+      chain = { allowance, time: NOW, listing: {} };
+      listen();
+      const phases: string[] = [];
+      let last = false;
+      // The approval, when there is one, went out with nothing wrong: only what is read right before the sale says so.
+      const reports: string[][] = [];
+      const reported = async () => {
+        last = allowance === 0n ? wallet.sent.length === 1 : true;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        reports.push([...phases]);
+        return { body: { ok: true, data: { reported: last && name === "ReportedTokenError" } } };
+      };
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: reported }]).client);
+      wallet.request = async (args) => {
+        if (last && why.endsWith("account") && args.method === "eth_accounts") return [NEXT];
+        if (last && why.endsWith("network") && args.method === "eth_chainId") return "0x89";
+        return request(args);
+      };
+      const failed = await buyerOf(kind)(wallet, (phase) => phases.push(phase)).catch((e: unknown) => e);
+      const before = allowance ? ["checking"] : ["checking", "approving"];
+      expect(reports.at(-1)).toEqual(before);
+      expect(phases).toEqual(before);
+      expect(purchaseFailure(failed, null).kind).toBe("error");
+      if (allowance) expect(failed).toMatchObject({ name });
+      else expect((failed as Error).message).toMatch(/^Your MANA authorization went out/);
+      expect(asked(wallet)).toEqual(allowance ? [] : ["approve"]);
+    }
+  });
+
+  it.each(["an order", "a signed listing"] as const)("is announced as it is asked: %s", async (kind) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    const request = wallet.request.bind(wallet);
+    listen();
+    const phases: string[] = [];
+    wallet.request = async (args) => {
+      if (args.method === "eth_sendTransaction") phases.push("asked");
+      return request(args);
+    };
+    await buyerOf(kind)(wallet, (phase) => phases.push(phase));
+    expect(phases).toEqual(["checking", "confirming", "asked", "pending"]);
+  });
+});
+
+describe("a purchase the buyer declines in the wallet", () => {
+  const no = Object.assign(new Error("User rejected the request."), { code: 4001 });
+  it.each(["an order", "a signed listing"] as const)("says that its approval went out, when it did: %s", async (kind) => {
+    for (const allowance of [PRICE, 0n]) {
+      const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+      chain = { allowance, time: NOW, listing: {} };
+      listen();
+      const failed = await buyerOf(kind)(wallet, (phase) => {
+        if (phase === "confirming") wallet.failNext("eth_sendTransaction", no);
+      }).catch((e: unknown) => e);
+      expect(purchaseFailure(failed, null)).toEqual({
+        kind: "error",
+        message: allowance
+          ? "You cancelled the request in your wallet. Nothing was bought."
+          : "Your MANA authorization went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that authorization off in Settings.",
+      });
+      expect(asked(wallet)).toEqual(allowance ? [] : ["approve"]);
+    }
+  });
+});

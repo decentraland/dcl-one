@@ -67,8 +67,14 @@
   width: 12px;
   height: 12px;
 }
-.balanceValue {
+.balanceValue,
+.balanceMark {
   color: var(--dcl-text-primary);
+}
+/* Under the web modal's title the line is body/md, and its figure stays body/sm-strong, as the offer dialogs draw it. */
+.titled .balanceValue {
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
 }
 /* A Credits balance is the shared amount (ShopCatalogueCreditsAmount): its coin sits 4px from the figure, in the line's
    own weight. */
