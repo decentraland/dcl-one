@@ -925,6 +925,7 @@ pub async fn update_community(
     {
         return error.into_response();
     }
+    // `open_community` stores this change, after every other one.
     let becomes_public = privacy == Some(false) && current.is_some_and(|c| c.1);
     try_resp!(map_db(
         sqlx::query(
@@ -939,7 +940,7 @@ pub async fn update_community(
         .bind(uuid)
         .bind(name.as_deref())
         .bind(description.as_deref())
-        .bind(privacy)
+        .bind(privacy.filter(|_| !becomes_public))
         .bind(visibility)
         .execute(&state.pool)
         .await
@@ -1045,38 +1046,34 @@ pub async fn update_community(
         .await;
         try_resp!(map_db(replaced));
     }
-    let accepted_request_ids: Vec<uuid::Uuid> = if becomes_public {
-        // The source bulk acceptance owns its transaction. Failure rolls back
-        // its membership/request changes, preserving the preceding UPDATE.
-        // Only pending requests: federation decisions keep rejected and
-        // cancelled rows, which the source deletes.
-        let mut guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
-        let mut tx = try_resp!(map_db(guard.begin().await));
-        try_resp!(map_db(sqlx::query(
-            "INSERT INTO social.community_members (community_id,member_address,role) \
-             SELECT $1,r.member_address,'member' FROM social.community_requests r \
-              WHERE r.community_id=$1 AND r.type='request_to_join' AND r.status='pending' \
-                AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
-                    WHERE b.community_id=r.community_id AND b.banned_address=r.member_address AND b.active) \
-             ON CONFLICT (community_id,member_address) DO NOTHING"
-        ).bind(uuid).execute(&mut *tx).await));
-        let ids = try_resp!(map_db(sqlx::query_scalar(
-            "DELETE FROM social.community_requests r WHERE r.community_id=$1 AND r.type='request_to_join' \
-                AND r.status='pending' AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
-                    WHERE b.community_id=r.community_id AND b.banned_address=r.member_address AND b.active) \
-             RETURNING r.id"
-        ).bind(uuid).fetch_all(&mut *tx).await));
-        try_resp!(map_db(tx.commit().await));
-        drop(guard);
-        ids
-    } else {
-        Vec::new()
-    };
-    if !accepted_request_ids.is_empty() {
-        state.fire_analytics(
-            "ACCEPT_ALL_REQUESTS_TO_JOIN",
-            json!({"community_id":id,"requests_ids":accepted_request_ids}),
-        );
+    if becomes_public {
+        let slot = OPENINGS.acquire().await.expect("the slots stay open");
+        let (answer, opened) = tokio::sync::oneshot::channel();
+        let (state, label) = (state.clone(), id.clone());
+        // In a task, so a request that ends early leaves nobody untold.
+        crate::shared::task::spawn(async move {
+            let _slot = slot;
+            let accepted = match open_community(&state.pool, uuid).await {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    let _ = answer.send(Err(error));
+                    return;
+                }
+            };
+            let _ = answer.send(Ok(()));
+            if accepted.is_empty() {
+                return;
+            }
+            let ids: Vec<_> = accepted.iter().map(|(request, _)| request).collect();
+            state.fire_analytics(
+                "ACCEPT_ALL_REQUESTS_TO_JOIN",
+                json!({"community_id":label,"requests_ids":ids}),
+            );
+            super::requests::requests_accepted(&state, uuid, &accepted).await;
+        });
+        try_resp!(map_db(
+            opened.await.unwrap_or(Err(sqlx::Error::WorkerCrashed))
+        ));
     }
     let detail = match map_db(
         queries::get_by_id(
@@ -1109,6 +1106,50 @@ pub async fn update_community(
         Json(json!({ "message": "Community updated successfully", "data": data })),
     )
         .into_response()
+}
+
+/// Communities whose new members are being told that the community is public.
+static OPENINGS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+/// Makes a private community public and accepts its pending requests to join,
+/// both or neither: a repeated edit finds a private community and does it all.
+/// A banned wallet's request stays, and so do the rejected and cancelled rows
+/// that federation decisions keep.
+async fn open_community(
+    pool: &sqlx::PgPool,
+    community: CommunityId,
+) -> sqlx::Result<Vec<(uuid::Uuid, Address)>> {
+    let mut guard = acquire_membership(pool, community).await?;
+    let mut tx = guard.begin().await?;
+    sqlx::query(
+        "UPDATE social.communities SET private = false, updated_at = timezone('UTC', now()) \
+          WHERE id = $1",
+    )
+    .bind(community)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO social.community_members (community_id,member_address,role) \
+         SELECT $1,r.member_address,'member' FROM social.community_requests r \
+          WHERE r.community_id=$1 AND r.type='request_to_join' AND r.status='pending' \
+            AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
+                WHERE b.community_id=r.community_id AND b.banned_address=r.member_address AND b.active) \
+         ON CONFLICT (community_id,member_address) DO NOTHING",
+    )
+    .bind(community)
+    .execute(&mut *tx)
+    .await?;
+    let accepted = sqlx::query_as(
+        "DELETE FROM social.community_requests r WHERE r.community_id=$1 AND r.type='request_to_join' \
+            AND r.status='pending' AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
+                WHERE b.community_id=r.community_id AND b.banned_address=r.member_address AND b.active) \
+         RETURNING r.id, r.member_address",
+    )
+    .bind(community)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(accepted)
 }
 
 /// Upstream's `communityThumbnail.getThumbnail(id) || 'N/A'` (the renamed and

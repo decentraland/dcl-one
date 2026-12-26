@@ -6557,10 +6557,12 @@ analytics, commits the ban, and removes its requests. A later failure preserves
 completed stages; voice eviction, member-status publication and the ban
 notification follow successful request removal. These are separate statements
 on the existing pool, with no transaction around external delivery. Updating a
-community commits its fields before thumbnail and place changes. Place removal
-and insertion commit separately. Changing privacy to public then accepts
-non-banned join requests in its own transaction: membership insertion and request
-deletion roll back together on failure, while the earlier privacy change stays.
+community commits its fields before thumbnail and place changes. A change to
+public comes last, in one transaction with the acceptance of non-banned join
+requests: privacy, membership insertion and request deletion roll back together
+on failure, and a repeated update does them again. The accepted members'
+notifications and online statuses follow that commit in a task of its own, for
+at most 8 communities and 4 members of each at a time.
 The atomic join-and-remove-requests operation remains separate from these
 workflows. Trigger-injected regressions cover one affected member, like and
 request, plus place replacement; they do not measure concurrent cutover or

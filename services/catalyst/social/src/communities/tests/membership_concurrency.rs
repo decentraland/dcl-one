@@ -226,6 +226,110 @@ async fn ban_serializes_join_and_both_request_acceptance_paths_across_its_commit
 }
 
 #[tokio::test]
+async fn a_change_to_public_stores_the_new_members_with_it_and_tells_them_without_its_request() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, asker) = (wallet(), wallet());
+    let id = rig.community(&owner, true).await;
+    rig.request(id, &asker, "request_to_join").await;
+    let edit = async || {
+        Case::new("put", format!("/v1/communities/{id}"))
+            .body(
+                b"privacy=public".to_vec(),
+                "application/x-www-form-urlencoded",
+            )
+            .signed(&owner)
+            .await
+    };
+    let stored = async || {
+        sqlx::query_as::<_, (bool, i64)>(
+            "SELECT private, (SELECT count(*) FROM social.community_requests WHERE community_id = $1) \
+             FROM social.communities WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+    };
+    // runs before this community gets a member
+    let gate = format!("social.gate_{}", Uuid::new_v4().simple());
+    let set_gate = async |step: &str| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE OR REPLACE FUNCTION {gate}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {step} RETURN NEW; END $$"
+        )))
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    };
+    set_gate("RAISE EXCEPTION 'refused';").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER new_member_gate BEFORE INSERT ON social.community_members FOR EACH ROW \
+         WHEN (NEW.community_id='{id}'::uuid) EXECUTE FUNCTION {gate}()"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+
+    let (status, _) = hit(&rig.app, edit().await).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(stored().await, (true, 1), "the owner can repeat the edit");
+
+    let key = (Uuid::new_v4().as_u128() as i64) & i64::MAX;
+    set_gate(&format!("PERFORM pg_advisory_xact_lock({key});")).await;
+    let mut barrier = rig.pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let (app, case) = (rig.app.clone(), edit().await);
+    let request = tokio::spawn(async move { hit(&app, case).await });
+    blocked_by(&rig.pool, pid).await;
+    assert_eq!(
+        stored().await,
+        (true, 1),
+        "neither is stored before the other"
+    );
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    barrier.commit().await.unwrap();
+    let told = async {
+        loop {
+            let kinds: Vec<String> = sqlx::query_scalar(
+                "SELECT type FROM social.notifications WHERE address = $1 AND metadata->>'communityId' = $2",
+            )
+            .bind(&asker.address)
+            .bind(id.to_string())
+            .fetch_all(&rig.pool)
+            .await
+            .unwrap();
+            if !kinds.is_empty() {
+                break kinds;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(10), told)
+        .await
+        .expect("the new member is told");
+    assert_eq!(told, ["community_request_to_join_accepted"]);
+    assert_eq!(stored().await, (false, 0));
+    assert_eq!(rig.role_of(id, &asker).await.as_deref(), Some("member"));
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER new_member_gate ON social.community_members; DROP FUNCTION {gate}()"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    rig.finish();
+}
+
+#[tokio::test]
 async fn interrupted_and_failed_bans_release_the_native_session_lock_and_keep_committed_kicks() {
     let _triggers = BAN_TRIGGERS.lock().await;
     let Some(rig) = Rig::new(Settings::for_tests()).await else {

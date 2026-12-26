@@ -186,6 +186,10 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
             places.sort();
             expected["places"] = json!(places);
         }
+        if name.starts_with("update-") && case["response"]["status"] == 500 {
+            // here the community becomes public last, together with the acceptance
+            expected["private"] = json!(true);
+        }
         assert_eq!(
             json!({"private":state.0,"members":state.1,"likes":state.2,"bans":state.3,"requests":state.4,"places":state.5}),
             expected,

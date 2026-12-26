@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -751,6 +752,38 @@ pub(super) async fn request_settled(
         state.member_status_changed(community, member, true).await;
     }
     notify_request(state, community, request_id, member, kind, status).await;
+}
+
+/// Requests accepted together whose members are told at the same time.
+const ACCEPTED_AT_A_TIME: usize = 4;
+
+/// What follows the requests accepted because their community became public:
+/// each member's notification, and the status of those online now.
+pub(super) async fn requests_accepted(
+    state: &super::State,
+    community: CommunityId,
+    accepted: &[(Uuid, Address)],
+) {
+    let online = state.online_wallets();
+    futures::stream::iter(accepted)
+        .for_each_concurrent(ACCEPTED_AT_A_TIME, |(request_id, member)| {
+            let online = online.contains(member.as_str());
+            async move {
+                if online {
+                    state.member_status_changed(community, member, true).await;
+                }
+                notify_request(
+                    state,
+                    community,
+                    *request_id,
+                    member,
+                    "request_to_join",
+                    "accepted",
+                )
+                .await;
+            }
+        })
+        .await;
 }
 
 /// Upstream `notifyStakeholdersAboutRequest` (`logic/community/requests.ts`
