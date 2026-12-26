@@ -189,7 +189,7 @@ export function useNextPage(list: string, { fetchStatus, isRefetchError, isFetch
       void refetch();
     } else setStep("failed");
   }, [step, fetchStatus, isRefetchError, fetchNextPage, refetch]);
-  const loading = (step !== "none" && step !== "failed") || isFetchingNextPage;
+  const loading = step === "asked" || step === "reread" || (step === "next" && fetchStatus !== "idle") || isFetchingNextPage;
   return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load: () => setStep("asked") };
 }
 

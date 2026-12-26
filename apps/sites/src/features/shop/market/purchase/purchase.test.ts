@@ -1830,6 +1830,20 @@ describe("a MANA approval still confirming", () => {
       await expect(buy(elsewhere, wallet.address, quick)).rejects.toBeInstanceOf(WrongNetworkError);
       expect([relayed.length, wallet.sent.length]).toEqual([0, 0]);
     });
+
+    it.each<[string, boolean, Error]>([
+      ["the wallet disconnected and no approval was needed", true, Object.assign(new Error("Disconnected."), { code: 4900 })],
+      ["its owner declined", false, Object.assign(new Error("User rejected the request."), { code: 4001 })],
+    ])("keeps the wallet's own error of its network when %s", async (_, approved, answer) => {
+      if (approved) allowance = AMOUNT;
+      const { provider, box } = switchable();
+      const wallet = box.current!;
+      let relayedOnce = approved;
+      onRelay = () => void (relayedOnce = true);
+      const failing = { request: (args) => (args.method === "eth_chainId" && relayedOnce ? Promise.reject(answer) : provider.request(args)) } as Eip1193Provider;
+      await expect(buy(failing, wallet.address, quick)).rejects.toBe(answer);
+      expect([relayed.length, wallet.sent.length]).toEqual([approved ? 0 : 1, 0]);
+    });
   });
 
   it("a nonce read that never answers ends the approval unprompted and unsent, and frees the next purchase", async () => {
