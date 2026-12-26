@@ -1,0 +1,71 @@
+.bar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 8;
+  display: flex;
+  gap: var(--s-2);
+  animation: arrive 250ms ease-out;
+}
+
+/* The buttons stand over any scene, so nothing of it shows through them. */
+.bar .button:global(.btn) {
+  background-color: var(--base-19);
+}
+
+.bar .button:global(.btn--primary) {
+  background-color: var(--primary-main);
+}
+
+.bar .button:global(.btn--primary):disabled {
+  background-color: var(--base-19);
+  color: var(--palette-neutral-gray4);
+  opacity: 1;
+}
+
+.bar svg {
+  flex: none;
+}
+
+/* Looks like the readout of a value that is typed for a move, and gives way to it. */
+.hint {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  z-index: 2;
+  max-width: calc(100% - 240px);
+  padding: 6px 12px;
+  overflow: hidden;
+  border: 1px solid var(--base-13);
+  border-radius: 6px;
+  background-color: var(--base-19);
+  color: var(--base-03);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+:global(.TransformInput) ~ .hint {
+  display: none;
+}
+
+.hint kbd {
+  color: var(--base-01);
+  font: inherit;
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+  }
+}

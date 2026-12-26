@@ -28,6 +28,7 @@ const PANEL_NAMES: Record<PanelName, string> = {
 const ASSETS_TAB_NAMES: Record<AssetsTab, string> = {
   [AssetsTab.FileSystem]: 'Local Assets',
   [AssetsTab.CustomAssets]: 'Custom Items',
+  [AssetsTab.Blueprints]: 'Blueprints',
   [AssetsTab.AssetsPack]: 'Asset Packs',
   [AssetsTab.DebugConsole]: 'Console',
   [AssetsTab.MobileDebugSession]: 'Mobile Debug',

@@ -11,6 +11,7 @@ import { withSdk } from '../../../hoc/withSdk';
 import { Block } from '../../Block';
 import { Container } from '../../Container';
 import { TextField, InfoTooltip, Label } from '../../ui';
+import { isTop } from '../../../lib/sdk/stage';
 import { getValue } from '../../../lib/logic/get-set-value';
 import { fromTransform, toTransform, fromTransformConfig, preserveRotationInput } from './utils';
 import { useTransformPreview } from './useTransformPreview';
@@ -21,6 +22,9 @@ import './TransformInspector.css';
 export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
   const { Transform, TransformConfig } = sdk.components;
   const entity = entities.find(entity => Transform.has(entity)) || entities[0];
+
+  // Where the top of an open blueprint stands is each copy's own, and not part of it.
+  const isPlacedByCopies = isTop(sdk.engine, entity);
 
   const hasTransform = useHasComponent(entity, Transform);
   const transform = Transform.getOrNull(entity) ?? undefined;
@@ -91,18 +95,21 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           type="number"
           {...getInputProps('position.x')}
           autoSelect
+          disabled={isPlacedByCopies}
         />
         <TextField
           leftLabel="Y"
           type="number"
           {...getInputProps('position.y')}
           autoSelect
+          disabled={isPlacedByCopies}
         />
         <TextField
           leftLabel="Z"
           type="number"
           {...getInputProps('position.z')}
           autoSelect
+          disabled={isPlacedByCopies}
         />
       </Block>
       <Block>
@@ -112,18 +119,21 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           type="number"
           {...getInputProps('rotation.x')}
           autoSelect
+          disabled={isPlacedByCopies}
         />
         <TextField
           leftLabel="Y"
           type="number"
           {...getInputProps('rotation.y')}
           autoSelect
+          disabled={isPlacedByCopies}
         />
         <TextField
           leftLabel="Z"
           type="number"
           {...getInputProps('rotation.z')}
           autoSelect
+          disabled={isPlacedByCopies}
         />
       </Block>
       <Block>

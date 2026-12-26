@@ -2,6 +2,7 @@ export enum AssetsTab {
   FileSystem = 'FileSystem',
   CustomAssets = 'CustomAssets',
   AssetsPack = 'AssetsPack',
+  Blueprints = 'Blueprints',
   DebugConsole = 'DebugConsole',
   MobileDebugSession = 'MobileDebugSession',
   RenameAsset = 'RenameAsset',

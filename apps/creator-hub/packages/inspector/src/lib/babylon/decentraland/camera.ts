@@ -23,6 +23,7 @@ type AnimationData = {
   endQuat: Quaternion;
   timePassed: number;
   duration: number;
+  isEased?: boolean;
 };
 
 export class CameraManager {
@@ -125,6 +126,19 @@ export class CameraManager {
       endQuat: Quaternion.fromLookAt(position, center),
       duration: 0.2,
       timePassed: 0,
+    };
+  }
+
+  /** Moves the camera to a pose in that many seconds. */
+  flyTo(position: Vector3, target: Vector3, duration: number) {
+    this.animation = {
+      startPos: this.camera.position,
+      endPos: position,
+      startQuat: Quaternion.fromLookAt(this.camera.position, this.camera.target),
+      endQuat: Quaternion.fromLookAt(position, target),
+      duration,
+      timePassed: 0,
+      isEased: true,
     };
   }
 
@@ -275,7 +289,8 @@ export class CameraManager {
       const dt = scene.getEngine().getDeltaTime();
       this.animation.timePassed += dt / 1000;
       this.animation.timePassed = Math.min(this.animation.duration, this.animation.timePassed);
-      const t = this.animation.timePassed / this.animation.duration;
+      const linear = this.animation.timePassed / this.animation.duration;
+      const t = this.animation.isEased ? linear * linear * (3 - 2 * linear) : linear;
 
       const position = Vector3.lerp(this.animation.startPos, this.animation.endPos, t);
       this.camera.position = new BABYLON.Vector3(position.x, position.y, position.z);

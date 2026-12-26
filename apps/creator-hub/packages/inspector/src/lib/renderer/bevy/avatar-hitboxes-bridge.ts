@@ -30,7 +30,13 @@ interface Channel {
 export interface AvatarHitboxesBridgeOptions {
   context: Pick<
     BevySceneContext,
-    'onChange' | 'editorComponents' | 'engine' | 'getForwardableComponent' | 'Transform'
+    | 'onChange'
+    | 'onStageChange'
+    | 'isInView'
+    | 'editorComponents'
+    | 'engine'
+    | 'getForwardableComponent'
+    | 'Transform'
   >;
   isRunning(): boolean;
   /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
@@ -59,6 +65,7 @@ export function createAvatarHitboxesBridge(
     for (const [entity] of context.engine.getEntitiesWith(avatarShape)) {
       // An AvatarShape on the Player changes the player's own avatar.
       if (entity < FIRST_SCENE_ENTITY || Hide.getOrNull(entity)?.value) continue;
+      if (!context.isInView(entity)) continue;
       npcs.push(entity);
     }
     const hitboxes: AvatarHitbox[] = [];
@@ -98,6 +105,8 @@ export function createAvatarHitboxesBridge(
     if (!component || watched.has(component.componentId)) post();
   });
 
+  const offStage = context.onStageChange(() => post());
+
   channel.onmessage = ({ data }: { data: unknown }) => {
     if (!data || typeof data !== 'object') return;
     const env = data as Partial<BusEnvelope>;
@@ -112,6 +121,7 @@ export function createAvatarHitboxesBridge(
     disconnect: () => {
       channel.onmessage = null;
       off();
+      offStage();
       channel.close();
     },
   };

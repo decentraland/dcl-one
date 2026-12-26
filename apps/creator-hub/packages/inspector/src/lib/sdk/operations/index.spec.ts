@@ -36,6 +36,7 @@ describe('createOperations', () => {
     expect(operations.updateSelectedEntity).toBeDefined();
     expect(operations.removeSelectedEntities).toBeDefined();
     expect(operations.duplicateEntity).toBeDefined();
+    expect(operations.duplicateEntities).toBeDefined();
     expect(operations.createCustomAsset).toBeDefined();
     expect(operations.getSelectedEntities).toBeDefined();
     expect(operations.setGround).toBeDefined();

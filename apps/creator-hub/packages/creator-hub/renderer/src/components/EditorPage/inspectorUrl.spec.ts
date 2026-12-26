@@ -80,6 +80,17 @@ describe('buildInspectorUrl', () => {
       );
     });
 
+    it('should let the inspector save the scene itself when the realm does not', () => {
+      const params = buildParams({ useBevy: true, bevyRealm: { url: bevyRealm.url } });
+      expect(params.has('dataLayerRpcWsUrl')).toBe(false);
+      expect(params.get('bevyRealm')).toBe('https://realm.example');
+    });
+
+    it("should not have it replace the scene's bundle then", () => {
+      const params = buildParams({ useBevy: true, bevyRealm: { url: bevyRealm.url } });
+      expect(params.has('binIndexJsUrl')).toBe(false);
+    });
+
     it('should pass the realm url to the engine', () => {
       expect(buildParams({ useBevy: true, bevyRealm }).get('bevyRealm')).toBe(
         'https://realm.example',
@@ -119,9 +130,8 @@ describe('buildInspectorUrl', () => {
 
   describe('when experimental tools are turned on', () => {
     it('should list them for the inspector', () => {
-      expect(buildParams({ experimentalTools: ['dcl.terrain'] }).get('experimentalTools')).toBe(
-        'dcl.terrain',
-      );
+      const params = buildParams({ experimentalTools: ['dcl.terrain', 'dcl.blueprints'] });
+      expect(params.get('experimentalTools')).toBe('dcl.terrain,dcl.blueprints');
     });
 
     it('should leave the parameter out when none are on', () => {

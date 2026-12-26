@@ -3,6 +3,7 @@ import { Engine } from '@dcl/ecs';
 import { vi } from 'vitest';
 
 import { createComponents, createEditorComponents } from '../sdk/components';
+import { guardParts } from '../sdk/blueprints/switch';
 import { addChild } from '../sdk/operations/add-child';
 import { removeEntity } from '../sdk/operations/remove-entity';
 import type { ToolManifest } from './manifest';
@@ -381,6 +382,27 @@ describe('createToolContext', () => {
     );
     await ctx.commit({ ecs: [{ op: 'removeEntity', entity: mine }] });
     expect(core.Name.getOrNull(mine)).toBeNull();
+  });
+
+  it('should leave the parts of a blueprint copy as they are', async () => {
+    const ctx = build();
+    const top = addChild(engine)(engine.RootEntity, 'Door');
+    const part = addChild(engine)(top, 'Handle');
+    editor.BlueprintInstance.create(top, {
+      blueprint: 'door',
+      revision: '1',
+      parts: [],
+      overrides: [],
+    });
+    const letGo = guardParts(engine);
+
+    await expect(ctx.commit({ ecs: [{ op: 'removeEntity', entity: part }] })).rejects.toThrow(
+      'part of a blueprint copy',
+    );
+    await expect(
+      ctx.commit({ ecs: [{ op: 'createEntity', ref: 'a', name: 'A', parent: top }] }),
+    ).rejects.toThrow('takes no new parts');
+    letGo();
   });
 
   it('removes its entity after the creator selected or hid it in the editor', async () => {

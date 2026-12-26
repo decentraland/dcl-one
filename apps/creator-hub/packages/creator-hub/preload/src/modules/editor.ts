@@ -11,7 +11,7 @@ import {
   type ProjectAssetsChangedEvent,
   type ProjectSceneSavedEvent,
 } from '/shared/types/ipc';
-import type { MobileDebugSessionInfo } from '/shared/types/ipc';
+import type { MobileDebugSessionInfo, RealmOptions } from '/shared/types/ipc';
 
 import { invoke } from '../services/ipc';
 import type { PreviewStartOptions } from '/shared/types/settings';
@@ -40,8 +40,8 @@ export async function startInspector() {
  * data-layer the embedded Bevy editor engine loads from). Returns the realm URL
  * and its data-layer WS URL, which the inspector iframe is configured with.
  */
-export async function startBevyRealm(path: string) {
-  return invoke('bevyRealm.start', path);
+export async function startBevyRealm(path: string, options?: RealmOptions) {
+  return invoke('bevyRealm.start', path, options);
 }
 
 export async function killBevyRealm(path: string) {

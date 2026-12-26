@@ -14,12 +14,11 @@ vi.mock('../../lib/logic/analytics', async importActual => ({
 }));
 
 function createSdk(selected: Entity[]) {
-  let nextClone = 900;
   return {
     operations: {
       getSelectedEntities: vi.fn(() => selected),
       removeSelectedEntities: vi.fn(),
-      duplicateEntity: vi.fn(() => nextClone++ as Entity),
+      duplicateEntities: vi.fn(() => []),
       dispatch: vi.fn(() => Promise.resolve()),
     },
     components: { Selection: { getOrNull: () => ({ gizmo: 0 }) } },
@@ -106,7 +105,7 @@ describe('tree context menu entity actions', () => {
     });
 
     it('should duplicate every selected entity', () => {
-      expect(sdk.operations.duplicateEntity).toHaveBeenCalledTimes(2);
+      expect(sdk.operations.duplicateEntities).toHaveBeenCalledTimes(1);
     });
 
     it('should track one Duplicate Entity with the selection count', () => {

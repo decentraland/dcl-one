@@ -9,6 +9,7 @@ import type {
   CatalogAssetDrop,
   IDrop,
   LocalAssetDrop,
+  BlueprintDrop,
   CustomAssetDrop,
 } from '../../lib/sdk/drag-drop';
 import { getNode, DROP_TYPES, isDropType, DropTypesEnum } from '../../lib/sdk/drag-drop';
@@ -69,6 +70,7 @@ import {
   FOCUS_SELECTED,
 } from '../../hooks/useHotkey';
 import { analytics, Event } from '../../lib/logic/analytics';
+import { duplicateEntities } from '../../lib/logic/duplicate-entities';
 import { groundHeightAt, raycastGround } from '../../lib/logic/ground';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
@@ -78,6 +80,7 @@ import {
   updateSceneSdk,
 } from '../../lib/sdk/operations/add-asset/scene-sdk';
 import { IncompatibleAssetModal } from '../IncompatibleAssetModal';
+import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { Warnings } from '../Warnings';
 import { CameraSpeed } from './CameraSpeed';
 import { Shortcuts } from './Shortcuts';
@@ -86,6 +89,8 @@ import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
+import { SdkScope } from '../SdkProvider';
+import { DocumentBar, OpenHint, useBlueprints } from '../Blueprints';
 import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
@@ -115,6 +120,8 @@ const Renderer: React.FC = () => {
     return () => setViewportElement(null);
   }, []);
   const sdk = useSdk();
+  const scene = useSceneSdk();
+  const blueprints = useBlueprints();
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
   const { pushNotification } = useSnackbar();
@@ -178,12 +185,12 @@ const Renderer: React.FC = () => {
         ? sdk.components.Selection.getOrNull(selectedEntities[0])?.gizmo
         : undefined;
     sdk.operations.removeSelectedEntities();
-    let insertAfter = copyEntities.length > 1 ? copyEntities[copyEntities.length - 1] : undefined;
-    copyEntities.forEach(entity => {
-      const cloned = sdk.operations.duplicateEntity(entity, preferredGizmo, insertAfter);
-      insertAfter = cloned;
-    });
-    void sdk.operations.dispatch();
+    duplicateEntities(
+      sdk,
+      copyEntities,
+      preferredGizmo,
+      copyEntities.length > 1 ? copyEntities[copyEntities.length - 1] : undefined,
+    );
   }, [sdk, copyEntities, isUIDesignerOpen]);
 
   const zoomIn = useCallback(() => {
@@ -400,6 +407,16 @@ const Renderer: React.FC = () => {
     }
   };
 
+  const placeBlueprint = async (id: string) => {
+    const position = await getDropPosition();
+    await blueprints?.run(async () => {
+      if (!sdk || !blueprints.session) return;
+      blueprints.session.place(id, position);
+      await sdk.operations.dispatch();
+      canvasRef.current?.focus();
+    });
+  };
+
   // A dropped image, sound or video spawns the matching catalog item pointed at that
   // file (#231), so the entity arrives with the components and basic view a
   // hand-placed item has instead of a bare component.
@@ -491,6 +508,11 @@ const Renderer: React.FC = () => {
           void importCustomAsset(item.value);
           return;
         }
+
+        if (isDropType<BlueprintDrop>(item, itemType, DropTypesEnum.Blueprint)) {
+          void placeBlueprint(item.value);
+          return;
+        }
       },
       hover(item: IDrop, monitor) {
         if (isDropType<CatalogAssetDrop>(item, monitor.getItemType(), DropTypesEnum.CatalogAsset)) {
@@ -505,7 +527,7 @@ const Renderer: React.FC = () => {
         }
       },
     }),
-    [addAsset, showSingleTileHint, setShowSingleTileHint],
+    [addAsset, placeBlueprint, showSingleTileHint, setShowSingleTileHint],
   );
 
   // Out-of-process renderers (Bevy) run the viewport in an iframe on top of the
@@ -555,11 +577,15 @@ const Renderer: React.FC = () => {
       )}
       {isLoading && <Loading />}
       <PreviewStatus />
+      <DocumentBar />
       <Warnings />
       <CameraSpeed />
-      <TransformInput />
-      {!hiddenPanels[PanelName.METRICS] && <Metrics />}
-      <SceneMinimap />
+      <TransformInput key={blueprints?.tabs?.active ?? 'scene'} />
+      <OpenHint />
+      <SdkScope sdk={scene}>
+        {!hiddenPanels[PanelName.METRICS] && <Metrics />}
+        <SceneMinimap />
+      </SdkScope>
       <EditorToolOverlay />
       {!hiddenPanels[PanelName.SHORTCUTS] && (
         <Shortcuts

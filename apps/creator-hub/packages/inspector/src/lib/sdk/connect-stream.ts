@@ -1,5 +1,5 @@
 import { AsyncQueue } from '@well-known-components/pushable-channel';
-import type { IEngine, Transport } from '@dcl/ecs';
+import type { Entity, IEngine, Transport } from '@dcl/ecs';
 
 import type { CrdtStreamMessage } from '../data-layer/remote-data-layer';
 import type { DataLayerRpcClient } from '../data-layer/types';
@@ -18,11 +18,13 @@ export function clearRollbackMark(engine: IEngine): void {
   for (const mark of rollbackMarks.get(engine) ?? []) mark.pending = false;
 }
 
+/** `filter` leaves out the entities that this data layer doesn't hold. Returns what disconnects. */
 export function connectCrdtToEngine(
   engine: IEngine,
   dataLayerStream: DataLayerRpcClient['crdtStream'],
   engineKey: string,
-) {
+  filter?: (entity: Entity) => boolean,
+): () => void {
   // <HERE BE DRAGONS (TRANSPORT)>
   const outgoingMessagesStream = new AsyncQueue<CrdtStreamMessage>((_, _action) => {});
   const rollbackMark = { pending: false };
@@ -31,8 +33,8 @@ export function connectCrdtToEngine(
   rollbackMarks.set(engine, marks);
 
   const transport: Transport = {
-    filter() {
-      return !outgoingMessagesStream.closed;
+    filter({ entityId }) {
+      return !outgoingMessagesStream.closed && (!filter || filter(entityId));
     },
     async send(message: Uint8Array) {
       if (outgoingMessagesStream.closed) return;
@@ -50,6 +52,7 @@ export function connectCrdtToEngine(
   engine.addTransport(transport);
 
   function onMessage(message: Uint8Array) {
+    if (outgoingMessagesStream.closed) return;
     if (message.byteLength) {
       Array.from(serializeCrdtMessages(`DataLayer>${engineKey}`, message, engine)).forEach($ =>
         console.log($),
@@ -61,7 +64,12 @@ export function connectCrdtToEngine(
 
   consumeAllMessagesInto(dataLayerStream(outgoingMessagesStream), onMessage).catch(e => {
     console.error(`${engineKey} consumeAllMessagesInto failed: `, e);
+    disconnect();
+  });
+
+  function disconnect() {
     outgoingMessagesStream.close();
     marks.delete(rollbackMark);
-  });
+  }
+  return disconnect;
 }

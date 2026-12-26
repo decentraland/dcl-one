@@ -1,6 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 import type { Vector3, Quaternion } from '@dcl/ecs-math';
 
+import type { SdkContextValue } from '../sdk/context';
 import type { SelectionMode } from '../sdk/operations/update-selected-entities';
 import type { GizmoType } from '../utils/gizmo';
 
@@ -72,6 +73,8 @@ export interface EventSubscriber<Events extends Record<string, unknown>> {
 export type PickModifiers = {
   /** Multi-select intent (Shift or Ctrl held at pick time). */
   multi: boolean;
+  /** To reach what is inside a copy of a blueprint, instead of the whole copy. */
+  alt?: boolean;
 };
 
 /**
@@ -100,6 +103,12 @@ export type RendererEvents = {
    * ECS selection itself.
    */
   pick: { target: PickTarget; modifiers: PickModifiers };
+
+  /** The user clicked twice, on what the `pick` around it says. */
+  doubleClick: void;
+
+  /** The user asked to open the blueprint of this copy. The inspector emits it from the two above. */
+  openCopy: { entity: Entity };
 
   /**
    * The user dragged a rectangle over the viewport. Carries every entity it touches,
@@ -159,18 +168,7 @@ export type RendererEvents = {
    * Renderers that move their own meshes during a drag (Babylon) ignore this. The
    * Transform panel shows these values until the dispatched commit reaches it.
    */
-  previewTransforms: {
-    transforms: Array<{
-      entity: Entity;
-      position: Vector3;
-      rotation: Quaternion;
-      scale: Vector3;
-      // The entity's parent (from its current Transform), so a renderer that
-      // REPLACES the whole component when previewing (Bevy's `set_component`)
-      // doesn't reset it. Undefined for a root-parented entity.
-      parent?: Entity;
-    }>;
-  };
+  previewTransforms: { transforms: PreviewTransform[] };
 
   /** The camera moved (user-driven). Lets the inspector mirror framing/minimap state. */
   cameraChange: void;
@@ -184,6 +182,18 @@ export type RendererEvents = {
 // renderer owns the actual transform + per-frame control. No camera object
 // ever leaves the renderer — only the scalars the UI genuinely needs.
 // ---------------------------------------------------------------------------
+
+/** Where to draw an entity for now, in the space of its parent. */
+export type PreviewTransform = {
+  entity: Entity;
+  position: Vector3;
+  rotation: Quaternion;
+  scale: Vector3;
+  parent?: Entity;
+};
+
+/** A box around something, in the space of the scene. */
+export type Bounds = { min: Vector3; max: Vector3 };
 
 export interface RendererCamera {
   /** Current movement speed (m/s) for the speed HUD. */
@@ -204,6 +214,8 @@ export interface RendererCamera {
   getPose(): { position: Vector3; target: Vector3; fov: number };
   /** Position + aim the camera (used by the scene RPC server). */
   setPose(position: Vector3, target: Vector3): void;
+  /** Moves the camera there in that many ms, or at once for 0. The creator can take over. */
+  flyTo?(position: Vector3, target: Vector3, ms: number): void;
   /** Detach/reattach viewport control — used while an overlay interaction owns the pointer. */
   setControlEnabled(enabled: boolean): void;
 }
@@ -612,6 +624,15 @@ export type ToolInstanceSet = {
   instances: ReadonlyMap<number, ToolTransform>;
 };
 
+/** An open blueprint, whose engine gets what the creator does in the viewport while it is shown. */
+export type Stage = {
+  /** The entity that all the others are under. */
+  root: Entity;
+  /** The top of the blueprint, whose place is not part of it. */
+  top: Entity;
+  sdk: Pick<SdkContextValue, 'engine' | 'operations' | 'components'>;
+};
+
 // ---------------------------------------------------------------------------
 // The core interface every renderer implements.
 // ---------------------------------------------------------------------------
@@ -693,6 +714,30 @@ export interface IRenderer {
    * breaking change.
    */
   getEntityAnimations(entity: Entity): Promise<RendererAnimation[]>;
+
+  /**
+   * Shows an open blueprint and nothing else, or the scene for null. What is on the stage and not
+   * shown stays out of view. See `lib/sdk/stage.ts`. Resolves once it is drawn.
+   */
+  showStage?(stage: Stage | null): Promise<void> | void;
+
+  /** Whether it can: an older engine may not. Without it, `showStage` always works. */
+  canShowStage?(): Promise<boolean>;
+
+  /** The space the entity takes with all that is in it, or null when that is not known. */
+  getBounds?(entity: Entity): Promise<Bounds | null>;
+
+  /** What the viewport is drawn on, to copy its picture from right away. */
+  getCanvas?(): HTMLCanvasElement | null;
+
+  /** Draws entities somewhere else than where the scene has them, until they are moved again. */
+  preview?(transforms: PreviewTransform[]): void;
+
+  /** Outlines entities on top of the selection. */
+  setOutlined?(entities: readonly Entity[]): void;
+
+  /** Whether the outlines and handles of the selection are drawn. */
+  setSelectionVisible?(visible: boolean): void;
 
   /** Toggle the editor ground grid. */
   setGridVisible(visible: boolean): void;

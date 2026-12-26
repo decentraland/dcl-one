@@ -2,7 +2,7 @@ import { expectSaga } from 'redux-saga-test-plan';
 import * as matchers from 'redux-saga-test-plan/matchers';
 import { throwError } from 'redux-saga-test-plan/providers';
 import type { IDataLayer } from '..';
-import { ErrorType, error, getAssetCatalog, getDataLayerInterface, importAsset } from '..';
+import { ErrorType, error, getAssetCatalog, getActiveDataLayer, importAsset } from '..';
 import { modelImported } from '../../app';
 import { importAssetSaga } from './import-asset';
 
@@ -18,7 +18,7 @@ describe('importAssetSaga', () => {
   };
   const saga = () =>
     expectSaga(importAssetSaga, importAsset.type).provide([
-      [matchers.call.fn(getDataLayerInterface), dataLayer],
+      [matchers.call.fn(getActiveDataLayer), dataLayer],
       [matchers.call.fn(importFile), {}],
     ]);
 
@@ -34,7 +34,7 @@ describe('importAssetSaga', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       return expectSaga(importAssetSaga, importAsset.type)
         .provide([
-          [matchers.call.fn(getDataLayerInterface), dataLayer],
+          [matchers.call.fn(getActiveDataLayer), dataLayer],
           [matchers.call.fn(importFile), throwError(new Error('EACCES'))],
         ])
         .put(error({ error: ErrorType.ImportAsset }))

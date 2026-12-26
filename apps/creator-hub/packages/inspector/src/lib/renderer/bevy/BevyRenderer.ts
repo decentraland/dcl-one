@@ -25,6 +25,7 @@ import type {
   SpawnPointController,
   SpawnPointTarget,
   PointerRay,
+  PreviewTransform,
   Unsubscribe,
 } from '../types';
 import type { GizmoType } from '../../utils/gizmo';
@@ -32,6 +33,7 @@ import type { SceneSpawnPointCoord } from '../../sdk/components';
 import { VERSIONS_REGISTRY } from '../../sdk/components/versioning/registry';
 import { BevySceneContext } from './BevySceneContext';
 import { consoleCommand } from './console';
+import { createPreview } from './preview-bridge';
 import type { EngineWindow } from './console';
 import { createGltfAnimationsLookup } from './gltf-animations';
 import { createSpawnPointController } from './spawn-point-controller';
@@ -185,6 +187,7 @@ export class BevyRenderer implements IRenderer {
   // Posts a camera dolly (zoom in/out) to the agent. Injected by `register`; null
   // in the conformance path (zoom is then a no-op).
   #postZoom: ((delta: number) => void) | null = null;
+  #postFly: ((position: Vector3, target: Vector3, seconds: number) => void) | null = null;
   // Gizmo world-alignment (the toolbar's "align to world" checkbox). The gizmo
   // itself is drawn/dragged by the editor-agent scene; this renderer owns the
   // SETTING so the toolbar can bind to it, and the selection bridge forwards it
@@ -312,6 +315,12 @@ export class BevyRenderer implements IRenderer {
         this.#cameraPosition = DclVector3.create(position.x, position.y, position.z);
         this.#cameraTarget = DclVector3.create(target.x, target.y, target.z);
       },
+      flyTo: (position, target, ms) => {
+        // As for a pose that is set: until the agent reports the next one.
+        this.#cameraPosition = DclVector3.create(position.x, position.y, position.z);
+        this.#cameraTarget = DclVector3.create(target.x, target.y, target.z);
+        this.#postFly?.(position, target, ms / 1000);
+      },
       setControlEnabled: () => {},
     };
   }
@@ -437,6 +446,11 @@ export class BevyRenderer implements IRenderer {
   /** Wire camera zoom (dolly in/out) to the agent over the bus. */
   setZoomPoster(post: (delta: number) => void): void {
     this.#postZoom = post;
+  }
+
+  /** Wire moving the camera to a pose, in seconds, to the agent over the bus. */
+  setFlyPoster(post: (position: Vector3, target: Vector3, seconds: number) => void): void {
+    this.#postFly = post;
   }
 
   /** Wire the spawn-point handle poster (shows/hides the handle over the bus). */
@@ -629,6 +643,13 @@ export class BevyRenderer implements IRenderer {
     return names.map(name => ({ name }));
   }
 
+  /** Set when it is mounted, as they need the bridges to the engine. */
+  showStage?: IRenderer['showStage'];
+  canShowStage?: IRenderer['canShowStage'];
+  getBounds?: IRenderer['getBounds'];
+  setOutlined?: IRenderer['setOutlined'];
+  setSelectionVisible?: IRenderer['setSelectionVisible'];
+
   setGridVisible(visible: boolean): void {
     this.#gridVisible = visible;
   }
@@ -663,6 +684,16 @@ export class BevyRenderer implements IRenderer {
       throw new Error('bevy screenshot unavailable (engine returned no PNG)');
     }
     return `data:image/png;base64,${reply}`;
+  }
+
+  getCanvas(): HTMLCanvasElement | null {
+    const { document } = (this.#engineWindow ?? {}) as { document?: Document };
+    return document?.querySelector('canvas') ?? null;
+  }
+
+  preview(transforms: PreviewTransform[]): void {
+    if (!this.#engineWindow) return;
+    createPreview({ engineWindow: this.#engineWindow })({ transforms });
   }
 
   dispose(): void {

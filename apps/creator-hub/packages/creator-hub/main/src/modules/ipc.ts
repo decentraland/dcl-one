@@ -97,7 +97,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   );
 
   // bevy realm (headless sdk-commands server feeding the embedded Bevy editor engine)
-  handle('bevyRealm.start', (_event, path) => bevyRealm.start(path));
+  handle('bevyRealm.start', (_event, path, options) => bevyRealm.start(path, options));
   handle('bevyRealm.kill', (_event, path) => bevyRealm.kill(path));
   handle('bevyRealm.ensure', (_event, path) => bevyRealm.ensure(path));
 

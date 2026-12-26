@@ -26,6 +26,7 @@ import { StateManager, OperationType } from './state-manager';
 import type { Operation } from './state-manager';
 import { SceneProvider } from './scene-provider';
 import { CompositeProvider, ENTITY_NAMES_PATH } from './composite-provider';
+import type { DocumentProvider } from './document-provider';
 import { UndoRedoProvider } from './undo-redo-provider';
 import { createStream } from './stream';
 
@@ -88,11 +89,15 @@ async function removeEmptyDirectoryRecursive(
   }
 }
 
+/** `document`: the engine holds something else than the scene, which this keeps. */
 export async function initRpcMethods(
   fs: FileSystemInterface,
   engine: IEngine,
   addEngineListener: (fn: OnChangeFunction) => void,
-): Promise<DataLayerRpcServer & { engine: IEngine }> {
+  document?: DocumentProvider,
+): Promise<
+  DataLayerRpcServer & { engine: IEngine; settle(): Promise<void>; clearHistory(): void }
+> {
   const currentCompositeResourcePath = getCurrentCompositePath();
   let inspectorPreferences = await readPreferencesFromFile(fs, INSPECTOR_PREFERENCES_PATH);
   const getInspectorPreferences = () => inspectorPreferences;
@@ -111,13 +116,15 @@ export async function initRpcMethods(
 
   addEngineListener(stateManager.createOnChangeHandler()); // register state manager to engine changes
 
-  const sceneProvider = await SceneProvider.create(fs);
-  const compositeProvider = await CompositeProvider.create(
-    fs,
-    engine,
-    getInspectorPreferences,
-    currentCompositeResourcePath,
-  );
+  const sceneProvider = document ? null : await SceneProvider.create(fs);
+  const compositeProvider =
+    document ??
+    (await CompositeProvider.create(
+      fs,
+      engine,
+      getInspectorPreferences,
+      currentCompositeResourcePath,
+    ));
   const undoRedoProvider = await UndoRedoProvider.create(fs, engine, getComposite, {
     enableValidation: true,
     enableStateVerification: true,
@@ -128,19 +135,22 @@ export async function initRpcMethods(
 
   // order here matters!!!!: undo-redo, scene, composite
   stateManager.registerProvider(undoRedoProvider);
-  stateManager.registerProvider(sceneProvider);
+  if (sceneProvider) stateManager.registerProvider(sceneProvider);
   stateManager.registerProvider(compositeProvider);
 
-  await installBin(fs);
+  if (!document) await installBin(fs);
 
   return {
     engine,
+    /** Resolves once the edits so far are in the history. */
+    settle: () => stateManager.executeTransaction('external', async () => {}),
+    clearHistory: () => undoRedoProvider.clearHistory(),
     async redo() {
       const transaction = await stateManager.executeTransaction('redo', async () => {
         return undoRedoProvider.redo();
       });
       await compositeProvider.saveComposite(true);
-      await sceneProvider.syncFromEngine(engine);
+      await sceneProvider?.syncFromEngine(engine);
       return transaction;
     },
 
@@ -149,7 +159,7 @@ export async function initRpcMethods(
         return undoRedoProvider.undo();
       });
       await compositeProvider.saveComposite(true);
-      await sceneProvider.syncFromEngine(engine);
+      await sceneProvider?.syncFromEngine(engine);
       return transaction;
     },
 
@@ -243,7 +253,7 @@ export async function initRpcMethods(
       return { basePath, assets: assets.map($ => ({ path: $ })) };
     },
 
-    async importAsset({ assetPackageName, basePath, content }) {
+    async importAsset({ assetPackageName, basePath, content, editFollows }) {
       return stateManager.executeTransaction('external', async () => {
         const baseFolder = basePath.length ? basePath + '/' : '';
         const undoAcc: FileOperation[] = [];
@@ -277,7 +287,7 @@ export async function initRpcMethods(
           }
           throw error;
         } finally {
-          undoRedoProvider.addUndoFile(undoAcc);
+          undoRedoProvider.addUndoFile(undoAcc, editFollows);
         }
         return {};
       });
@@ -331,8 +341,8 @@ export async function initRpcMethods(
       await compositeProvider.saveComposite(true);
       // Picks up Scene-component edits the engine holds but no transaction has merged yet,
       // then guarantees they reached scene.json.
-      await sceneProvider.syncFromEngine(engine);
-      await sceneProvider.flush();
+      await sceneProvider?.syncFromEngine(engine);
+      await sceneProvider?.flush();
       return {};
     },
 

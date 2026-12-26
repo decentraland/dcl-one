@@ -1,5 +1,6 @@
 import type { Entity } from '@dcl/ecs';
 
+import type { Stage } from '../types';
 import { BevySceneContext } from './BevySceneContext';
 import { createEntityHulls } from './entity-hulls';
 import type { Hull } from './gltf-hulls';
@@ -119,6 +120,16 @@ describe('createEntityHulls', () => {
       hulls.clear();
       expect(height((await read).get(item))).toEqual([[0, 1]]);
     });
+  });
+
+  it('should leave out what an open blueprint takes the place of', async () => {
+    context.Transform.create(item);
+    setModel(item, 'a.gltf');
+    expect((await create().read()).size).toBe(1);
+    context.setStage({ root: other } as Stage);
+    expect((await create().read()).size).toBe(0);
+    // A question about certain items is not about what is in view.
+    expect((await create().read(new Set([item]))).size).toBe(1);
   });
 
   it('should leave out items that draw nothing, and reserved entities', async () => {

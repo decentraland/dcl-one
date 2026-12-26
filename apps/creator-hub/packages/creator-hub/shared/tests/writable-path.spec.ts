@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isSceneContentPath } from '../writable-path';
+import { isEditorWritablePath, isSceneContentPath } from '../writable-path';
 
 describe('isSceneContentPath', () => {
   it.each([
@@ -61,5 +61,34 @@ describe('isSceneContentPath', () => {
     'CLAUDE.md/notes.txt',
   ])('refuses %s', path => {
     expect(isSceneContentPath(path)).toBe(false);
+  });
+});
+
+describe('isEditorWritablePath', () => {
+  it.each([
+    'assets/scene/main.composite',
+    '.editor/blueprints/2bdfa0ae-445b.json',
+    '.editor/blueprints/2bdfa0ae-445b.jpg',
+    '.editor\\blueprints\\2bdfa0ae-445b.json',
+  ])('allows %s', path => {
+    expect(isEditorWritablePath(path)).toBe(true);
+  });
+
+  it.each([
+    'package.json',
+    '.editor/project.json',
+    '.editor/blueprints',
+    '.editor/blueprints/run.js',
+    '.editor/blueprints/.hidden.json',
+    '.editor/blueprints/../project.json',
+    '.editor/blueprints/sub/door.json',
+    '.editor/blueprints/door.json/../../project.json',
+    '.editor/blueprints/door.json:stream',
+    '.editor/blueprints/door.json\n',
+    './.editor/blueprints/door.json',
+    'assets/.editor/blueprints/door.json',
+    '.vscode/blueprints/settings.json',
+  ])('refuses %s', path => {
+    expect(isEditorWritablePath(path)).toBe(false);
   });
 });

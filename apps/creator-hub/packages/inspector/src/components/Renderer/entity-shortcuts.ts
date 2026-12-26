@@ -1,10 +1,14 @@
+import { canRearrange } from '../../lib/sdk/blueprints';
 import { Event } from '../../lib/logic/analytics';
 import { duplicateEntities, takeSelectionGizmo } from '../../lib/logic/duplicate-entities';
 import { trackEntityAction } from '../../lib/logic/entity-analytics';
 import type { SdkContextValue } from '../../lib/sdk/context';
 
 export function deleteSelectedEntities(sdk: SdkContextValue) {
-  const selectedEntities = sdk.operations.getSelectedEntities();
+  const selectedEntities = sdk.operations
+    .getSelectedEntities()
+    .filter(entity => canRearrange(sdk.engine, entity));
+  if (selectedEntities.length === 0) return;
   selectedEntities.forEach(entity => sdk.operations.removeEntity(entity));
   void sdk.operations.dispatch();
   trackEntityAction(Event.DELETE_ENTITY, selectedEntities, 'shortcut');

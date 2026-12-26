@@ -19,7 +19,7 @@ export function isEqual(a: Json, b: Json): boolean {
 }
 
 /** What tells one entry of a component's list from another, or null for a list merged whole. */
-function entryKey(item: Json): string | null {
+export function entryKey(item: Json): string | null {
   if (!isObject(item)) return null;
   if (typeof item.jsonPayload !== 'undefined') return `action:${item.name}`;
   if (Array.isArray(item.actions)) return `trigger:${item.type}:${item.basicViewId ?? ''}`;

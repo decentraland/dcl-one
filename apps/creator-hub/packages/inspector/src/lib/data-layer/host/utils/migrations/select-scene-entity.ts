@@ -14,11 +14,7 @@ export function selectSceneEntity(engine: IEngine) {
       Selection.deleteFrom(entity);
     }
 
-    function system() {
-      engine.removeSystem(system);
-      Selection!.createOrReplace(engine.RootEntity, { gizmo: GizmoType.FREE });
-    }
-
-    engine.addSystem(system);
+    // Now rather than in a system: that could wait for the creator's first click, and undo it.
+    Selection.createOrReplace(engine.RootEntity, { gizmo: GizmoType.FREE });
   }
 }

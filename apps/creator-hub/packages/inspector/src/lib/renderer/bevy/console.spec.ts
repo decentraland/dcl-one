@@ -1,5 +1,5 @@
 import type { EngineWindow } from './console';
-import { consoleCommand, engineReady } from './console';
+import { consoleCommand, engineReady, quoteWord } from './console';
 
 /**
  * The same-origin console seam to the bevy engine. Exercised with a fake engine
@@ -36,6 +36,11 @@ describe('bevy console transport', () => {
       } as unknown as EngineWindow;
       expect(engineReady(win)).toBe(false);
     });
+  });
+
+  it('should quote a word that has spaces, quotes or backslashes', () => {
+    expect(quoteWord('assets/Bar 2.glb')).toBe('"assets/Bar 2.glb"');
+    expect(quoteWord('a "b" \\c')).toBe('"a \\"b\\" \\\\c"');
   });
 
   describe('consoleCommand', () => {

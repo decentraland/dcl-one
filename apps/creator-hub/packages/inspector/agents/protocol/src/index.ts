@@ -337,6 +337,13 @@ export type PageToScene =
   // The inspector sends the scene-local point to frame (its center); the agent
   // tweens the fly-camera to a fixed default standoff looking at it.
   | { kind: 'reset-camera'; position: BusVec3 }
+  // Move the editor camera to a scene-local position, looking at `target`, in that
+  // many seconds (0 = at once). Opening a blueprint and going back to the scene fly.
+  | { kind: 'fly-camera'; position: BusVec3; target: BusVec3; seconds: number }
+  // Show an open blueprint alone (`true`) or the scene (`false`). The host tells the
+  // engine; the agent puts a floor with a grid under it.
+  // Re-sent on `editor-ready`.
+  | { kind: 'set-stage'; shown: boolean }
   // Dolly the editor fly-camera along its look direction (the toolbar zoom in/out
   // buttons + scroll). `delta` > 0 zooms IN (move forward), < 0 zooms OUT; its
   // magnitude is a step count. The agent moves a fixed distance per step along the

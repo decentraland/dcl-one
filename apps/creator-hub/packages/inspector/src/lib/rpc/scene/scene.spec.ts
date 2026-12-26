@@ -11,6 +11,7 @@ import { resolveActiveSceneComponent } from '../../sdk/components/scene-metadata
 import { BevySceneContext } from '../../renderer/bevy/BevySceneContext';
 import { onSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
 import { onSmartItemUpdateRequest } from '../../logic/smart-item-update-requests';
+import { setUnsavedBlueprint } from '../../logic/unsaved-blueprint';
 import { onRiggedModelsForgotten } from '../../logic/rigged-model-cache';
 import { SceneClient } from './client';
 import { MAX_ENTITY_NAME_LENGTH } from './entity-args';
@@ -36,7 +37,7 @@ vi.mock('../../sdk/smart-item-updates', () => ({ hasOutdatedCopies: vi.fn(async 
 vi.mock('./index', () => ({ getSceneClient: vi.fn() }));
 vi.mock('../../logic/config', async orig => ({
   ...(await (orig as () => Promise<Record<string, unknown>>)()),
-  getConfig: () => ({ contentUrl: 'https://content.test' }),
+  getConfig: () => ({ contentUrl: 'https://content.test', experimentalTools: [] }),
 }));
 
 describe('SceneClient RPC', () => {
@@ -342,6 +343,20 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
     off();
 
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('should relay the question about an unsaved blueprint, and its answer', async () => {
+    expect(await host.request('has_unsaved_blueprint', {})).toBe(false);
+    expect(await host.request('is_blueprint_shown', {})).toBe(false);
+    const off = setUnsavedBlueprint({
+      isShown: () => true,
+      isUnsaved: () => true,
+      ask: async () => false,
+    });
+    expect(await host.request('is_blueprint_shown', {})).toBe(true);
+    expect(await host.request('has_unsaved_blueprint', {})).toBe(true);
+    expect(await host.request('ask_to_save_blueprint', {})).toBe(false);
+    off();
   });
 
   it('should still handle other agnostic controls (e.g. toggle_ground_grid)', async () => {

@@ -1,24 +1,28 @@
 import { AsyncQueue } from '@well-known-components/pushable-channel';
-import type { Transport } from '@dcl/ecs';
+import type { Entity, Transport } from '@dcl/ecs';
 
 import { consumeAllMessagesInto } from '../../logic/consume-stream';
 import type { DataLayerContext } from '../types';
 import { serializeEngine } from './utils/engine';
 
-/** `captureRollback` runs the engine update that applies a message flagged as a rollback. */
+/**
+ * `captureRollback` runs the engine update that applies a message flagged as a rollback. `filter`
+ * leaves out the entities that the other side has no use for.
+ */
 export function createStream(
   stream: AsyncIterable<{ data: Uint8Array; rollback?: boolean }>,
   ctx: Omit<DataLayerContext, 'fs'>,
   captureRollback: (update: () => void) => void,
+  filter?: (entity: Entity) => boolean,
 ): AsyncGenerator<{ data: Uint8Array }> {
   const queue = new AsyncQueue<{ data: Uint8Array }>(_ => {});
-  const engineSerialized = serializeEngine(ctx.engine);
+  const engineSerialized = serializeEngine(ctx.engine, filter);
 
   queue.enqueue({ data: engineSerialized });
 
   const transport: Transport = {
-    filter() {
-      return !queue.closed;
+    filter({ entityId }) {
+      return !queue.closed && (!filter || filter(entityId));
     },
     async send(message: Uint8Array) {
       if (queue.closed) return;

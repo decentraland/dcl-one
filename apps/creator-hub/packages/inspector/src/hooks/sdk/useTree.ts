@@ -11,6 +11,7 @@ import {
   ROOT,
 } from '../../lib/sdk/tree';
 import { debounce } from '../../lib/utils/debounce';
+import { canHoldChildren, canRearrange } from '../../lib/sdk/blueprints';
 import { getRoot } from '../../lib/sdk/nodes';
 import type { DropType } from '../../components/Tree/utils';
 import { useChange } from './useChange';
@@ -142,7 +143,7 @@ export const useTree = () => {
 
   const remove = useCallback(
     async (entity: Entity) => {
-      if (entity === ROOT || !sdk) return;
+      if (entity === ROOT || !sdk || !canRearrange(sdk.engine, entity)) return;
       sdk.operations.removeEntity(entity);
       await sdk.operations.dispatch();
       handleUpdate();
@@ -200,10 +201,18 @@ export const useTree = () => {
     [],
   );
   const isNotRoot = useCallback((entity: Entity) => !isRoot(entity), []);
+  const canMove = useCallback(
+    (entity: Entity) => isNotRoot(entity) && (!sdk || canRearrange(sdk.engine, entity)),
+    [sdk],
+  );
+  const canAddChild = useCallback(
+    (entity: Entity) => !sdk || canHoldChildren(sdk.engine, entity),
+    [sdk],
+  );
   const canRename = isNotRoot;
-  const canRemove = isNotRoot;
-  const canDuplicate = isNotRoot;
-  const canDrag = isNotRoot;
+  const canRemove = canMove;
+  const canDuplicate = canMove;
+  const canDrag = canMove;
   const canReorder = useCallback(
     (source: Entity, target: Entity, type: DropType) => {
       // can't reorder ROOT entity
@@ -212,9 +221,9 @@ export const useTree = () => {
       if (isRoot(target) && type === 'before') return false;
       // can't reorder entity in target "inside" target
       if (findParent(tree, source) === target && type === 'inside') return false;
-      return true;
+      return canMove(source) && canAddChild(getNewParent(target, type));
     },
-    [tree],
+    [tree, canMove, canAddChild, getNewParent],
   );
 
   return {
@@ -233,6 +242,7 @@ export const useTree = () => {
     isRoot,
     isHidden,
     canRename,
+    canAddChild,
     canRemove,
     canDuplicate,
     canDrag,

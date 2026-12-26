@@ -27,6 +27,7 @@
 - [SDK in dcl-one](adr/2026-10-26-sdk-in-dcl-one.md)
 - [Creator Hub in dcl-one](adr/2026-11-09-creator-hub-in-dcl-one.md)
 - [Creator Hub ships as the desktop app only](adr/2026-11-19-creator-hub-desktop-only.md)
+- [Blueprints in the Creator Hub](adr/2026-12-23-creator-hub-blueprints.md)
 - [Creators collections in Sites](adr/2026-11-19-creators-collections-in-sites.md)
 - [Shared Pulse and Explorer ENet](adr/2026-10-28-shared-pulse-enet.md)
 - [Pulse ENet interop evidence](adr/2026-11-23-pulse-enet-csharp-interop-evidence.md) (evidence)

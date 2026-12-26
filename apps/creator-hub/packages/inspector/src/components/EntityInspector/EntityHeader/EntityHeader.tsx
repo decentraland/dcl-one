@@ -6,6 +6,7 @@ import { EditorHexagon, GeneralAdd, GeneralDelete, GeneralEdit } from '@dcl/one-
 import { type WithSdkProps, withSdk } from '../../../hoc/withSdk';
 import { useChange } from '../../../hooks/sdk/useChange';
 import { isRoot, useEntityComponent } from '../../../hooks/sdk/useEntityComponent';
+import { canRearrange } from '../../../lib/sdk/blueprints';
 import { CAMERA, PLAYER, ROOT } from '../../../lib/sdk/tree';
 import { type SdkContextEvents, type SdkContextValue } from '../../../lib/sdk/context';
 import { getAssetByModel } from '../../../lib/logic/catalog';
@@ -14,6 +15,7 @@ import { useAppSelector } from '../../../redux/hooks';
 import { selectCustomAssets } from '../../../redux/app';
 
 import { Edit as EditInput } from '../../Tree/Edit';
+import { CopyDetails } from '../../Blueprints';
 import CustomAssetIcon from '../../Icons/CustomAsset';
 import { Dropdown } from '../../ui';
 
@@ -440,16 +442,20 @@ export default React.memo(
                     ),
                     onClick: () => enterEditMode(),
                   },
-                  {
-                    label: 'Delete Entity',
-                    leftIcon: (
-                      <GeneralDelete
-                        size="1em"
-                        aria-hidden
-                      />
-                    ),
-                    onClick: () => void handleRemoveEntity(),
-                  },
+                  ...(canRearrange(sdk.engine, entity)
+                    ? [
+                        {
+                          label: 'Delete Entity',
+                          leftIcon: (
+                            <GeneralDelete
+                              size="1em"
+                              aria-hidden
+                            />
+                          ),
+                          onClick: () => void handleRemoveEntity(),
+                        },
+                      ]
+                    : []),
                 ]}
               />
             ) : null}
@@ -464,6 +470,7 @@ export default React.memo(
             </span>
           </div>
         ) : null}
+        <CopyDetails entity={entity} />
         {showAddComponent ? (
           <div className="AddComponentRow">
             <Dropdown
