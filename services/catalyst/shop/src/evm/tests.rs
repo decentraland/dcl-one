@@ -1590,6 +1590,9 @@ fn oz_app_over_chain(pool: &PgPool, relayer_url: String, chain_url: String) -> a
         oz_relayer_id: Some("relayer-under-test".into()),
         oz_relayer_api_key: Some("api-key-under-test".into()),
         polygon_rpc_url: Some(chain_url),
+        // Every relayer here ends its status checks itself: only a hang takes this long.
+        oz_max_status_checks: 1,
+        oz_sleep_between_checks: crate::shared::test_wait::HANG_GUARD,
         ..Settings::for_tests()
     };
     assert!(settings.has_relayer());

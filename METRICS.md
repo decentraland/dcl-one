@@ -981,11 +981,26 @@ cache modes: the runtime's prepared statements may turn generic after five execu
   none, keeps its statement and plan. Up to 10,000 (`LISTED_SIGNER_CAP`, the largest measured), the joined shape for
   both networks. Past that, the exact reader, counted with reason `signers`.
 
-**Known limits.** These shapes still take the exact reader:
+**One category (2026-12-26).** `category=wearable` and `category=emote`, on a filled test database: PostgreSQL 18.7,
+61,950 tokens on sale in 4,528 pages of `shop.account_listing_token`, `random_page_cost` 4, `work_mem` 4 MB. The live
+reader answered both with a 503 at its 10 s bound. The page statement over the rows, `EXPLAIN (ANALYZE, BUFFERS)`
+execution time, custom plans, 20 runs of each in turns on a busy machine (so the lowest says more than the median):
+
+| Page | On sale | `jit` off, lowest / median | `jit` on, lowest / median |
+| --- | ---: | ---: | ---: |
+| No category | 61,950 | 95 / 204 ms | 108 / 228 ms |
+| `category=wearable` | 49,531 | 81 / 461 ms | 128 / 241 ms |
+| `category=emote` | 11,033 | 39 / 80 ms | 89 / 138 ms |
+
+- **The emotes' keys.** One hash of the emotes of `shop.items`, above the fence. Joining every item's type to the rows
+  instead took 2.3 to 4.7 times as long (four runs of each).
+- **No category.** The page's plan is the one it had.
+
+**Known limits.** These shapes still take the exact reader, with a category or without:
 - `first=0`, and any window with `first + skip` past 1,000. `first=24&skip=1000` took 5.6–6.7 s warm (24.3 s cold), and `skip=5000` 5.8–6.5 s. Ordering those pages like the projection (the chain and kind after the token) cost the same within noise.
 - Any explicit sort but the default. Through the route, one call each: `sortBy=cheapest` answered 503 at the 10 s bound (10.4 s), and `sortBy=recently_listed` answered 503 at 10.2 s (an earlier call: 200 in 9.9 s). `name` and `recently_sold` read exactly too. `sortBy=newest` is the default sort and reads the rows.
 
-No Shop page sends these unscoped shapes: each of its `/v1/nfts` reads is scoped by an owner or tenant, a category, a LAND filter or a contract.
+No Shop page sends these unscoped shapes: each of its `/v1/nfts` reads is scoped by an owner or tenant, `category=ens`, a LAND filter or a contract. None asks for every seller's wearables or emotes.
 
 ### Catalog legacy listings from the Account rows (2026-12-07)
 
