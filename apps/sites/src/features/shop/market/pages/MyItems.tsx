@@ -2,11 +2,11 @@
 //       catalyrst-v2 ui3/src/marketplace/pages/{MkAccountPage,MkOnSaleOnRentAccountSections,MkMyBids}.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { hashKey, keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
-import { Button, EmptyState, ShopManaNotice, shopManaNoticeActionClass, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSection, ShopFilterSidebar, ShopInventoryFilters, ShopBidList, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryButton, GeneralMarketplace, ShopOffer, ShopCategoryLandsIcon } from "@dcl/one-ui";
+import { Button, EmptyState, ShopManaNotice, shopManaNoticeActionClass, ShopMyItemsView, type ShopLandTab, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSection, ShopFilterSidebar, ShopInventoryFilters, ShopBidList, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryButton, GeneralMarketplace, ShopOffer, ShopCategoryLandsIcon } from "@dcl/one-ui";
 import type { SortOption } from "@shop/discovery/lib/itemsGrid";
 import { CATEGORIES, SUBCAT_MAP, subCategoryLabel } from "@shop/discovery/lib/categories";
 import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
@@ -21,7 +21,8 @@ import { useArchivedBids } from "../store/archivedBids";
 import AssetTile from "../components/AssetTile";
 import BidRow from "../components/BidRow";
 import { OffersApproval } from "../components/OffersApproval";
-import { EnsureQueryClient, LoadFailure, Loading } from "../components/kit";
+import { EnsureQueryClient, LoadFailure, Loading, useNextPage } from "../components/kit";
+import { LandSection } from "./myitems/LandSection";
 // From shop@2d3bf62:app/src/assets/empty/signin-empty.svg (Apache-2.0, Metaverse Holdings Ltd.).
 import signInArt from "./myitems/signin-empty.svg";
 
@@ -31,7 +32,7 @@ export type MyItemsSection = (typeof MY_ITEMS_SECTIONS)[number];
 const MARKETPLACE_SECTIONS: ReadonlySet<MyItemsSection | "creations"> = new Set(["land", "bids"]);
 
 const SECTION_LABEL: Record<MyItemsSection, string> = { wearables: "Wearables", emotes: "Emotes", names: "Names", land: "LAND", bids: "Bids" };
-const CATEGORY: Record<Exclude<MyItemsSection, "bids" | "land">, MyAssetsCategory> = { wearables: "wearable", emotes: "emote", names: "ens" };
+const CATEGORY: Record<OwnedSection, MyAssetsCategory> = { wearables: "wearable", emotes: "emote", names: "ens" };
 const SORTS = [
   { key: "newest", label: "filterBar.sortNewest", server: "newest" },
   { key: "name", label: "filterBar.sortName", server: "name" },
@@ -95,12 +96,16 @@ function ImportNudge({ address }: { address: string }) {
   );
 }
 
+/** The sections whose grid is the account's items: LAND and Bids have panels of their own. */
+type OwnedSection = Exclude<MyItemsSection, "bids" | "land">;
+
 type OwnedFilters = { status: Status; rarities: string[]; subCategory: string | null; search: string; sort: SortKey };
 
-function useOwned(address: string, section: Exclude<MyItemsSection, "bids">, f: OwnedFilters) {
+function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
   const showRarity = section === "wearables" || section === "emotes";
+  const queryKey = ["my-assets", address, section, f.status, f.rarities, f.subCategory, f.search, f.sort];
   const query = useInfiniteQuery({
-    queryKey: ["my-assets", address, section, f.status, f.rarities, f.subCategory, f.search, f.sort],
+    queryKey,
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
       const base = {
@@ -111,13 +116,6 @@ function useOwned(address: string, section: Exclude<MyItemsSection, "bids">, f: 
         onlyOnSale: f.status === "on_sale" || undefined,
         onlyNotOnSale: f.status === "not_for_sale" || undefined,
       };
-      if (section === "land") {
-        const [parcels, estates] = await Promise.all([
-          fetchMyAssets(shopClient(), address, { ...base, category: "parcel" }),
-          fetchMyAssets(shopClient(), address, { ...base, category: "estate" }),
-        ]);
-        return { items: [...parcels.assets, ...estates.assets], total: parcels.total + estates.total };
-      }
       const sub = showRarity && f.subCategory ? SUBCAT_MAP[f.subCategory] : undefined;
       const res = await fetchMyAssets(shopClient(), address, {
         ...base,
@@ -133,9 +131,10 @@ function useOwned(address: string, section: Exclude<MyItemsSection, "bids">, f: 
       return loaded < last.total && last.items.length > 0 ? loaded : undefined;
     },
   });
+  const next = useNextPage(hashKey(queryKey), query);
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const total = query.data?.pages[0]?.total ?? items.length;
-  return { query, items, total };
+  return { query, next, items, total };
 }
 
 function OwnedGrid({
@@ -145,21 +144,21 @@ function OwnedGrid({
   filtered,
   onClear,
 }: {
-  section: Exclude<MyItemsSection, "bids">;
+  section: OwnedSection;
   owned: ReturnType<typeof useOwned>;
   onSale: boolean;
   /** A search, status, rarity or sub-category narrows the list: an empty grid is then no match, not an empty backpack. */
   filtered: boolean;
   onClear: () => void;
 }) {
-  const { query, items } = owned;
+  const { query, next, items } = owned;
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
   const what = SECTION_LABEL[section].toLowerCase();
   if (query.isPending) return <ShopInventorySkeleton label={`Loading your ${what}…`} />;
-  if (query.isError) return <LoadFailure error={query.error} what={`Your ${what}`} onRetry={() => void query.refetch()} />;
-  return <ShopInventoryGrid empty={items.length===0} emptyArt={onSale ? salesEmptyIllustration : itemsEmptyIllustration} names={section==="names"} filtered={filtered} onClear={onClear} itemsHref={itemsHref} openItems={openItems} hasMore={query.hasNextPage} loadingMore={query.isFetchingNextPage} onLoadMore={()=>void query.fetchNextPage()}>
+  if (!query.data) return <LoadFailure error={query.error} what={`Your ${what}`} onRetry={() => void query.refetch()} />;
+  return <ShopInventoryGrid empty={items.length===0} emptyArt={onSale ? salesEmptyIllustration : itemsEmptyIllustration} names={section==="names"} filtered={filtered} onClear={onClear} itemsHref={itemsHref} openItems={openItems} hasMore={query.hasNextPage} loadingMore={next.loading} onLoadMore={next.load} failure={next.failed ? <LoadFailure error={query.error} what={`More of your ${what}`} onRetry={next.load} /> : null}>
  {items.map(asset=><AssetTile key={asset.id} asset={asset}/>)}
  </ShopInventoryGrid>
 }
@@ -225,7 +224,7 @@ function OwnedMain({
   onSubCategory,
 }: {
   address: string;
-  section: Exclude<MyItemsSection, "bids">;
+  section: OwnedSection;
   filtersOpen: boolean;
   setFiltersOpen: (v: boolean) => void;
   renderSidebar: (extra: ReactNode) => ReactNode;
@@ -273,7 +272,7 @@ function OwnedMain({
         onSort={(k) => setSort(k as SortKey)}
         sortOptions={[...SORTS]}
         // A failed read has no count: "0 Items" over an outage would read as an empty backpack.
-        total={owned.query.isError ? null : owned.total}
+        total={owned.query.isError && !owned.query.data ? null : owned.total}
         loading={owned.query.isPending}
         query={search}
         onOpenFilters={() => setFiltersOpen(true)}
@@ -290,12 +289,16 @@ export function MyItemsView({
   address,
   section,
   onSection,
+  landTab = "owned",
+  onLandTab,
   storeOn = true,
   bidId = null,
 }: {
   address: string;
   section: MyItemsSection | "creations";
   onSection: (s: MyItemsSection | "creations") => void;
+  landTab?: ShopLandTab;
+  onLandTab: (tab: ShopLandTab) => void;
   storeOn?: boolean;
   bidId?: string | null;
 }) {
@@ -370,6 +373,14 @@ export function MyItemsView({
       </BrowseLayout>
     );
   }
+  if (shown === "land") {
+    return (
+      <BrowseLayout sidebar={renderSidebar(null)} sidebarWidth={291} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
+        <ImportNudge address={address} />
+        <LandSection address={address} tab={landTab} onTab={onLandTab} onOpenFilters={() => setFiltersOpen(true)} />
+      </BrowseLayout>
+    );
+  }
   if (shown === "creations" || shown === "bids") {
     return (
       <BrowseLayout sidebar={renderSidebar(null)} sidebarWidth={291} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
@@ -404,11 +415,25 @@ export default function MyItems() {
   const [params, setParams] = useSearchParams();
   const storeOn = useMyStoreAccess(account, resolving) === "on";
   const section = params.get("section") === "creations" && !storeOn ? "creations" : sectionOf(params.get("section"));
+  // `on_rent` is the old Marketplace's section for the LAND an account rents.
+  const landTab: ShopLandTab = params.get("section") === "on_rent" || params.get("tab") === "rented" ? "rented" : "owned";
   const onSection = (next: MyItemsSection | "creations") =>
     setParams(
       (prev) => {
         const p = new URLSearchParams(prev);
         p.set("section", next);
+        p.delete("tab");
+        return p;
+      },
+      { replace: true },
+    );
+  const onLandTab = (tab: ShopLandTab) =>
+    setParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        p.set("section", "land");
+        if (tab === "rented") p.set("tab", tab);
+        else p.delete("tab");
         return p;
       },
       { replace: true },
@@ -417,7 +442,7 @@ export default function MyItems() {
     <EnsureQueryClient>
       {account ? (
         <ShopMyItemsView signedIn>
-          <MyItemsView address={account} section={section} onSection={onSection} storeOn={storeOn} bidId={params.get("bid")} />
+          <MyItemsView address={account} section={section} onSection={onSection} landTab={landTab} onLandTab={onLandTab} storeOn={storeOn} bidId={params.get("bid")} />
         </ShopMyItemsView>
       ) : (
         <ShopMyItemsView signedIn={false} signInArt={signInArt} onSignIn={host?.onSignIn} />

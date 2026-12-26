@@ -96,6 +96,10 @@ describe("ProfileAssetsScreen", () => {
       link = await screen.findByRole("link", { name: "Power Up 1" });
     });
 
+    it("should keep the default asset grid", () => {
+      expect(link.closest("[data-creations]")).toBeNull();
+    });
+
     it("should link each token to its Shop page", () => {
       expect(link.getAttribute("href")).toBe("/shop/token/0xabc/1");
     });

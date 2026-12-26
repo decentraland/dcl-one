@@ -4,7 +4,7 @@ import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ALLOWANCE_UNREAD } from "@shop/market/lib/allowance";
+import { AuthorizationUnreadError } from "@shop/market/lib/allowance";
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { ensureAllowance, erc20Abi, resetUnconfirmedAllowancesForTests, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { fakeWallet } from "../market/testing";
@@ -54,6 +54,8 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
     switches: [] as { method: string; chainId: number }[],
     /** How many of the owner's transactions the other chain has mined; unset, as many as Ethereum. */
     otherCount: undefined as bigint | undefined,
+    /** The wallet is back on Ethereum once it answered the count from the other chain, before anything else is asked. */
+    backAfterCount: false,
     /** The wallet tells its network changes (`chainChanged`). */
     tells: false,
     listeners: new Set<(...args: unknown[]) => void>(),
@@ -109,7 +111,13 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
         }
         case "eth_getTransactionCount": {
           if (!state.nonces) break;
-          if (wallet.chainId !== 1 && state.otherCount !== undefined) return hex(state.otherCount);
+          if (wallet.chainId !== 1 && state.otherCount !== undefined) {
+            if (state.backAfterCount) {
+              wallet.chainId = 1;
+              if (state.tells) for (const listener of [...state.listeners]) listener(hex(1n));
+            }
+            return hex(state.otherCount);
+          }
           const block = BigInt((args.params as [string, string])[1]);
           return hex(
             BigInt(
@@ -184,7 +192,7 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     state.lag = 1n;
     state.heads = 0;
 
-    await expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+    await expect(ask()).rejects.toThrow(new AuthorizationUnreadError(true));
     expect(state.heads).toBe(5);
     expect(wallet.sent).toHaveLength(1);
   });
@@ -232,7 +240,7 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     // On a fake clock each read waits exactly its limit (200 ms here), whatever else the machine is doing.
     vi.useFakeTimers();
     try {
-      const unread = expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+      const unread = expect(ask()).rejects.toThrow(new AuthorizationUnreadError(true));
       await vi.advanceTimersByTimeAsync(1_000);
       await unread;
     } finally {
@@ -275,7 +283,7 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
       const failed = ask({ pollMs: 0 }, 50).catch((e: unknown) => [e, Date.now() - start]);
       await vi.advanceTimersByTimeAsync(1_000);
       // Each waits its whole limit, and the two spend the budget: no gap is waited after them.
-      expect(await failed).toEqual([new Error(ALLOWANCE_UNREAD), 450]);
+      expect(await failed).toEqual([new AuthorizationUnreadError(true), 450]);
     } finally {
       vi.useRealTimers();
     }
@@ -344,7 +352,10 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     expect([wallet.sent.length, state.calls]).toEqual([1, ["latest"]]);
   });
 
-  it("keeps an approval that is still pending when the wallet goes to another chain only for its nonce count, and is back", async () => {
+  it.each([
+    ["for the next read", false],
+    ["before it answers", true],
+  ])("keeps an approval that is still pending when the wallet goes to another chain only for its nonce count, and is back %s", async (_, backAfterCount) => {
     const { state, ask, wallet } = chain();
     state.nonces = true;
     state.tells = true;
@@ -354,7 +365,8 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     state.minedAt.clear();
     state.history = [{ block: 0n, allowance: 0n }];
     state.otherCount = 1n;
-    state.switches = [{ method: "eth_getTransactionCount", chainId: 137 }, { method: "eth_chainId", chainId: 1 }];
+    state.backAfterCount = backAfterCount;
+    state.switches = [{ method: "eth_getTransactionCount", chainId: 137 }, ...(backAfterCount ? [] : [{ method: "eth_chainId", chainId: 1 }])];
 
     await expect(ask({ pollMs: 0, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError", txHash: state.sentHashes[0] });
     expect(state.switches).toHaveLength(0);

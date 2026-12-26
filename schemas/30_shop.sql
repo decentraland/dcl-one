@@ -502,9 +502,9 @@ VALUES ('70ab6873-4a03-4eb2-b331-4b8be0e0b8af', 'Wishlist', 'Find all your wishe
         '0x0000000000000000000000000000000000000000', false);
 
 -- The one cancellation record of a v3 trade this node knows: the signer's
--- own signed cancellation or an operator's force-cancel. The bids/orders
--- status rule is `open` unless expired or present here; on-chain executions
--- and signature-index invalidation wait for the trade_events indexer.
+-- own signed cancellation or an operator's force-cancel. A trade the chain
+-- shows as sold or cancelled (shop.trade_chain_state) keeps that status; an
+-- open one is cancelled when it is present here or expired.
 CREATE TABLE shop.trade_cancellations (
     target_hashed_signature text PRIMARY KEY,
     kind text NOT NULL,
@@ -17852,8 +17852,8 @@ CREATE UNIQUE INDEX item_notify_outbox_pending_once ON shop.item_notify_outbox (
 -- The worker's due set: WHERE status = 'pending' AND next_attempt_at <= now ORDER BY next_attempt_at, id LIMIT 100 FOR UPDATE SKIP LOCKED.
 CREATE INDEX item_notify_outbox_due_idx ON shop.item_notify_outbox (next_attempt_at, id) WHERE status = 'pending';
 
--- `on_sale` requires stock, a store minter and an approved collection in
--- `shop.items`. It is NULL until the first observation sets the baseline.
+-- `on_sale` says the item's creator sells it, from the store or through an
+-- open signed order. It is NULL until the first observation sets the baseline.
 -- `observed_at` records that baseline or the latest persisted change.
 -- Unchanged polls leave the timestamp alone. Only the false-to-true
 -- transition notifies waitlisted users (the upstream ITEM_PUBLISHED event).

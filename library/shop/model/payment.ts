@@ -23,7 +23,8 @@ export type WalletGuidance = {
   account: EvmAddress | null;
 };
 
-export type MissingFact = "contractRegistry" | "collectionItem" | "nameRegistry" | "manaUsdRate";
+/** `chainEndpoint`: the node's endpoint for the line's chain. Clients accept it before a server sends it. */
+export type MissingFact = "contractRegistry" | "collectionItem" | "nameRegistry" | "manaUsdRate" | "chainEndpoint";
 
 /**
  * `policy::Quote`: what one line costs in its chosen method. A USD-pegged trade's MANA quote also carries its USD price

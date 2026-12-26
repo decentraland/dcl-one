@@ -30,7 +30,7 @@
 //! old fetcher read it: a non-2xx answer reports nothing for that network,
 //! a transport failure or an unreadable body is a failure.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1507,7 +1507,7 @@ pub(crate) fn is_third_party_urn(urn: &str) -> bool {
     worn_third_party(urn).is_some()
 }
 
-/// The worn third-party URNs `owner` may keep, in the order the old lambdas
+/// The worn third-party URNs `owner` may keep, each once, in the order the old lambdas
 /// answered them (`tpw-ownership-checker.ts`): the linked items whose NFT is
 /// on L1, then those on L2. A linked item is
 /// kept when its entity's mappings include the NFT and the chain confirms it
@@ -1520,7 +1520,8 @@ pub async fn sanitize_third_party_urns(
     urns: &[String],
 ) -> Result<Vec<String>, String> {
     let mut linked: Vec<(&String, LinkedItem)> = Vec::new();
-    for urn in urns {
+    let mut seen: HashSet<&String> = HashSet::new();
+    for urn in urns.iter().filter(|urn| seen.insert(*urn)) {
         if let Some(WornThirdParty::Linked(item)) = worn_third_party(urn) {
             linked.push((urn, item));
         }
@@ -2277,6 +2278,42 @@ mod tests {
             confirm_linked_items(&state, OWNER, &[&item], &mappings).await,
             Ok(vec![true])
         );
+    }
+
+    /// A linked item worn more than once is asked and answered once, in the order first worn.
+    #[tokio::test]
+    async fn a_repeated_linked_item_is_checked_once() {
+        let (rpc, posts) = serve_chain().await;
+        let settings = with_rpcs(&format!("80002={rpc}"));
+        let Some(state) = crate::market::tests::support::state_with_db(settings).await else {
+            return;
+        };
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let asset = |item: &str| {
+            let tag = uuid::Uuid::new_v4().simple().to_string();
+            format!("urn:decentraland:amoy:collections-thirdparty:tp:c{tag}:{item}")
+        };
+        let contract = PLAIN_721.to_string().to_lowercase();
+        let (hat, shoes) = (asset("hat"), asset("shoes"));
+        for urn in [&hat, &shoes] {
+            crate::market::lambdas_tests::deploy(
+                &state.pool,
+                &format!("bafy{urn}"),
+                "wearable",
+                urn,
+                json!({ "id": urn, "mappings": { "amoy": { &contract: [{ "type": "any" }] } } }),
+                &[],
+            )
+            .await;
+        }
+        let worn = |asset: &str| format!("{asset}:amoy:{contract}:7");
+        let urns: Vec<String> = (0..60).flat_map(|_| [worn(&shoes), worn(&hat)]).collect();
+        let kept = sanitize_third_party_urns(&state, &OWNER.to_string(), &urns).await;
+        assert_eq!(kept, Ok(vec![worn(&shoes), worn(&hat)]));
+        // One batch of probes and one of owners.
+        assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

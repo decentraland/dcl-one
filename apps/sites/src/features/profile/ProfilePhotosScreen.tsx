@@ -44,7 +44,7 @@ type Visibility = "all" | "public" | "private";
 /** The visibility tabs, named in the site's language. */
 function visibilities(copy: ProfileCopy["screens"]): readonly CategoryOption<Visibility>[] {
   return [
-    { value: "all", label: copy.all, icon: <GeneralGallery size={20} aria-hidden="true" /> },
+    { value: "all", label: copy.photosAll, icon: <GeneralGallery size={20} aria-hidden="true" /> },
     { value: "public", label: copy.photosPublic, icon: <GeneralPublic size={20} aria-hidden="true" /> },
     { value: "private", label: copy.photosPrivate, icon: <GeneralLock size={20} aria-hidden="true" /> },
   ];
@@ -208,7 +208,7 @@ export function ProfilePhotosScreen({ profile, own }: ProfilePhotosScreenProps) 
               title={copy.noPhotosTitle}
               titleAnnouncedSeparately
               subtitle={copy.noPhotosSubtitle}
-              actions={<JumpInCTA href={playUrl()} size="lg" />}
+              actions={<JumpInCTA href={playUrl()} size="lg" label={text.placeJump} />}
             />
           ),
         }

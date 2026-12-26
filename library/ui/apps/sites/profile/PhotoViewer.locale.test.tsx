@@ -54,7 +54,7 @@ describe('PhotoViewer language', () => {
     expect(screen.getByRole('heading', { name: 'personas' })).toBeTruthy()
     expect(screen.getByText('invitado')).toBeTruthy()
     expect(screen.getByText('Wearables coleccionables')).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Entrar a Genesis Plaza' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Entrar a Genesis Plaza' })).toHaveTextContent('Entrar')
     expect(screen.getByRole('link', { name: 'Sam' }).parentElement).toHaveTextContent(
       'Foto tomada por Sam'
     )
@@ -71,6 +71,9 @@ describe('PhotoViewer language', () => {
       <SitesLocaleContext.Provider value={{ locale: 'fr', onSelect: NO_OP }}>
         {viewer()}
       </SitesLocaleContext.Provider>
+    )
+    expect(screen.getByRole('link', { name: 'Jump in to Genesis Plaza' })).toHaveTextContent(
+      'Jump in'
     )
     expect(screen.getByRole('link', { name: 'Share to X' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Sam' }).parentElement).toHaveTextContent(

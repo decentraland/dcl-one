@@ -1,15 +1,13 @@
-//! A LiveKit join or leave in a canonically named scene or world room. The gatekeeper's
-//! webhook publishes it for each `serve` and for the `multiplayer-hosting` scheduler.
-//! Every `serve` applies the World room events to its social online view.
+//! A verified LiveKit join or leave in a canonical scene, World scene or World lobby.
+//! Each `serve` invalidates the room's cached occupancy and periodically reads LiveKit.
+//! Pulse supplies social online status.
 //!
-//! Its nine fields are the ones that scheduler reads, plus the session, the time and the id it
-//! uses to order and deduplicate events; they are not the set of fields the gatekeeper's former
-//! SNS events carried.
+//! The multiplayer controller acts on wallet events for eligible scene rooms.
+//! It recovers missed joins from signed `GET /v1/scene-rooms?occupied=true` and
+//! checks occupancy with signed `GET /v1/scene-rooms/{realm}/{scene_id}`.
+//! Delivery is at most once. These reads recover current occupancy, not visit history.
 //!
-//! Hand-written rather than generated, in the style of the generated messages; the `.proto`
-//! beside this file (`catalyst.comms.bus.v1`) documents it. Delivery is at most once: the
-//! scheduler reconciles against `GET /scene-participants` and each `serve` reads LiveKit every
-//! 30 s, so a lost event is a late change, not a wrong one.
+//! The adjacent `.proto` documents this hand-written `catalyst.comms.bus.v1` message.
 
 use super::BusError;
 

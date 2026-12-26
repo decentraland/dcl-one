@@ -29,8 +29,58 @@ use crate::shared::notifications::SendFailure;
 
 const BASE: &str = "https://decentraland.org/shop/";
 
-/// to, item name, item url, unsubscribe url, outbox id.
-type Sent = (String, Option<String>, String, String, i64);
+type Sent = (String, Alert);
+
+fn links() -> Links {
+    Links {
+        shop_url: BASE.into(),
+        assets_url: "https://node.test/notifications/assets/email".into(),
+        preferences_url: "https://decentraland.org/account".into(),
+    }
+}
+
+/// The catalogue of these tests: the store's own rule over `shop.items`.
+async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
+    let from = pool.clone();
+    let sales = move |keys: Vec<(String, String)>| -> BoxFuture<'static, _> {
+        let pool = from.clone();
+        Box::pin(async move {
+            let (contracts, ids): (Vec<_>, Vec<_>) = keys.into_iter().unzip();
+            let rows: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT i.contract_address::text, i.item_id::text, i.name FROM shop.items i \
+                 JOIN unnest($1::text[], $2::text[]) k(c, id) ON k.c = i.contract_address AND k.id::numeric = i.item_id \
+                 WHERE i.available > 0 AND i.search_is_store_minter AND i.search_is_collection_approved",
+            )
+            .bind(contracts)
+            .bind(ids)
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(contract, id, name)| {
+                    let sale = ItemOnSale {
+                        name,
+                        image: "https://node.test/hat.png".into(),
+                        rarity: "epic".into(),
+                        network: "MATIC".into(),
+                    };
+                    ((contract, id), sale)
+                })
+                .collect())
+        })
+    };
+    super::delivery::watch_pass(pool, &sales, BASE).await
+}
+
+/// The inbox notices of an item, as (wallet, metadata).
+async fn notices(pool: &PgPool, contract: &str) -> Vec<(String, serde_json::Value)> {
+    sqlx::query_as("SELECT address::text, metadata FROM social.notifications WHERE type = $1 AND metadata->>'contractAddress' = $2 ORDER BY created_at, id")
+        .bind(KIND)
+        .bind(contract)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
 
 #[derive(Default)]
 struct Recorder {
@@ -58,23 +108,15 @@ impl AvailabilityMailer for Recorder {
     async fn send_item_available(
         &self,
         to: &str,
-        item_name: Option<&str>,
-        item_url: &str,
-        unsubscribe_url: &str,
-        outbox_id: i64,
+        alert: &Alert,
+        _: &Links,
     ) -> Result<Option<String>, SendFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(f) = self.fail_next.lock().pop() {
             return Err(f);
         }
-        self.sent.lock().push((
-            to.to_string(),
-            item_name.map(str::to_string),
-            item_url.to_string(),
-            unsubscribe_url.to_string(),
-            outbox_id,
-        ));
-        Ok(Some(format!("msg-{outbox_id}")))
+        self.sent.lock().push((to.to_string(), alert.clone()));
+        Ok(Some(format!("msg-{}", alert.outbox_id)))
     }
 }
 
@@ -154,53 +196,57 @@ fn email_format_and_body_schema_follow_ajv() {
 
 #[test]
 fn the_email_is_web2_copy_with_every_value_escaped() {
-    let e = render_item_available_email(
-        "<b>Hat</b> & \"cap\"",
-        "https://x.test/item/0xa/1?a=1&b=2",
-        Some("https://x.test/unsubscribe?contractAddress=0xa&itemId=1"),
-    );
+    let alert = Alert {
+        item_name: Some("<b>Hat</b> & \"cap\"".into()),
+        image: Some("https://x.test/hat.png?a=1&b=2".into()),
+        item_url: "https://x.test/item/0xa/1?a=1&b=2".into(),
+        outbox_id: 1,
+    };
+    let e = render_item_available_email(&alert, &links());
     assert_eq!(
-        e.subject, "An item you asked about is available again",
+        e.subject, "An item you asked about is now available",
         "the creator's item name never reaches the subject"
     );
     assert!(
         e.text
-            .contains("View it here: https://x.test/item/0xa/1?a=1&b=2")
-    );
-    assert!(
-        e.text
-            .contains("Stop these alerts: https://x.test/unsubscribe?contractAddress=0xa&itemId=1")
+            .contains("View item: https://x.test/item/0xa/1?a=1&b=2")
     );
     assert!(
         e.html
-            .contains("<strong>&lt;b&gt;Hat&lt;/b&gt; &amp; &quot;cap&quot;</strong>")
+            .contains("&lt;b&gt;Hat&lt;/b&gt; &amp; &quot;cap&quot; is now available")
     );
-    assert!(
-        e.html
-            .contains(r#"href="https://x.test/item/0xa/1?a=1&amp;b=2""#)
-    );
-    assert!(
-        e.html
-            .contains(r#"href="https://x.test/unsubscribe?contractAddress=0xa&amp;itemId=1""#)
-    );
+    for link in [
+        r#"href="https://x.test/item/0xa/1?a=1&amp;b=2""#,
+        r#"src="https://x.test/hat.png?a=1&amp;b=2""#,
+        r#"src="https://node.test/notifications/assets/email/logo.png""#,
+        r#"href="https://decentraland.org/account""#,
+    ] {
+        assert!(e.html.contains(link), "{link}");
+    }
     assert!(!e.html.contains("<b>Hat</b>"));
-    for banned in ["MANA", "wallet", "chain"] {
+    assert!(e.html.contains("</style>\n</head>"), "fits a phone");
+    for banned in ["MANA", "wallet", "chain", "Unsubscribe", "/unsubscribe"] {
         assert!(
             !e.html.contains(banned) && !e.text.contains(banned),
-            "{banned} is not web2 copy"
+            "{banned} is not in the copy"
         );
     }
-    let plain = render_item_available_email("Hat", "https://x.test/item/0xa/1", None);
-    assert!(!plain.html.contains("Unsubscribe") && !plain.text.contains("Stop these alerts"));
+    // Without a name or a picture a mail client can load.
+    let plain = render_item_available_email(
+        &Alert {
+            item_name: Some("  ".into()),
+            image: Some("/lambdas/hat.png".into()),
+            ..alert
+        },
+        &links(),
+    );
+    assert!(plain.html.contains("An item you wanted is now available"));
+    assert!(!plain.html.contains("hat.png"));
     assert_eq!(escape_html("a'b"), "a&#39;b");
 
     assert_eq!(
         item_url(BASE, "0xa", "1"),
         "https://decentraland.org/shop/item/0xa/1"
-    );
-    assert_eq!(
-        unsubscribe_url("https://decentraland.org/shop", "0xa", "1"),
-        "https://decentraland.org/shop/unsubscribe?contractAddress=0xa&itemId=1"
     );
     assert_eq!(backoff(1), std::time::Duration::from_secs(30));
     assert_eq!(backoff(3), std::time::Duration::from_secs(120));
@@ -229,8 +275,9 @@ async fn rig(configured: bool) -> Option<Rig> {
     let state = Arc::new(State::new(
         pool.clone(),
         mailer.clone(),
+        crate::market::tests::support::state_without_db(),
         Settings {
-            shop_base_url: BASE.into(),
+            links: links(),
             writes_enabled: true,
             ..Default::default()
         },
@@ -524,6 +571,7 @@ async fn notification_dispatch_sends_a_queued_waitlist_email_before_the_next_pol
     let state = Arc::new(State::new(
         r.pool.clone(),
         r.mailer.clone(),
+        crate::market::tests::support::state_without_db(),
         Settings {
             watch_interval: Duration::from_secs(600),
             delivery_interval: Duration::from_secs(600),
@@ -555,11 +603,16 @@ async fn notification_dispatch_sends_a_queued_waitlist_email_before_the_next_pol
             item_id: "1".into(),
             item_name: Some("Dispatch Hat".into()),
         };
-        assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
+        assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 1);
         while outbox_rows(&r.pool, &c).await != [("sent".to_owned(), 1)] {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(item_on_sale(&r.pool, &item, "duplicate").await.unwrap(), 0);
+        assert_eq!(
+            item_on_sale(&r.pool, &item, BASE, "duplicate")
+                .await
+                .unwrap(),
+            0
+        );
     })
     .await
     .unwrap();
@@ -589,17 +642,21 @@ async fn an_on_sale_signal_enqueues_once_and_the_worker_notifies_each_subscriber
     };
 
     assert_eq!(
-        item_on_sale(&r.pool, &item, "test").await.unwrap(),
+        item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(),
         2,
         "one row per pending subscriber of that item"
     );
     assert_eq!(
-        item_on_sale(&r.pool, &item, "test-again").await.unwrap(),
+        item_on_sale(&r.pool, &item, BASE, "test-again")
+            .await
+            .unwrap(),
         0,
         "a duplicate trigger enqueues nothing while the rows are pending"
     );
 
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!((summary.claimed, summary.sent), (2, 2), "{summary:?}");
     let sent = r.mailer.sent.lock().clone();
     let mut to: Vec<String> = sent.iter().map(|s| s.0.clone()).collect();
@@ -608,14 +665,10 @@ async fn an_on_sale_signal_enqueues_once_and_the_worker_notifies_each_subscriber
         to,
         vec!["one@example.com".to_string(), "two@example.com".to_string()]
     );
-    assert_eq!(sent[0].1.as_deref(), Some("Neon Hat"));
+    assert_eq!(sent[0].1.item_name.as_deref(), Some("Neon Hat"));
     assert_eq!(
-        sent[0].2,
+        sent[0].1.item_url,
         format!("https://decentraland.org/shop/item/{c}/1")
-    );
-    assert_eq!(
-        sent[0].3,
-        format!("https://decentraland.org/shop/unsubscribe?contractAddress={c}&itemId=1")
     );
     assert_eq!(
         outbox_rows(&r.pool, &c).await,
@@ -634,25 +687,31 @@ async fn an_on_sale_signal_enqueues_once_and_the_worker_notifies_each_subscriber
     assert!(msg.unwrap().starts_with("msg-"));
 
     // Notified rows are never re-notified: a second signal finds no pending subscriber; a second pass sends nothing.
-    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 0);
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 0);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!(summary.claimed, 0);
     assert_eq!(r.mailer.calls.load(Ordering::SeqCst), 2);
 
     // A re-subscribe queues again, and the next signal reaches them once more.
     subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
-    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 1);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!(summary.sent, 1);
 
     // An unsubscribe between enqueue and send skips the row without a send.
     subscribe(&r, &second, &c, "1", "two@example.com").await;
-    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 1);
     let h = signed_headers(&second, "delete", "/shop-api/v1/notify-requests").await;
     let (_, _, v) = send(&r.app, "DELETE", "/shop-api/v1/notify-requests", h, None).await;
     assert_eq!(v["unsubscribed"], 1);
     let before = r.mailer.calls.load(Ordering::SeqCst);
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!(
         (summary.claimed, summary.skipped, summary.sent),
         (1, 1, 0),
@@ -671,14 +730,16 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         item_id: "1".into(),
         item_name: None,
     };
-    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 1);
 
     // Transient: the row backs off (30 s after the first attempt) and the request stays pending.
     r.mailer
         .fail_next
         .lock()
         .push(SendFailure::Transient("sendgrid 503".into()));
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!((summary.claimed, summary.retried), (1, 1));
     let (status, attempts, next_in): (String, i32, f64) = sqlx::query_as(
         "SELECT status, attempts, EXTRACT(EPOCH FROM next_attempt_at - timezone('UTC', now()))::float8 FROM shop.item_notify_outbox WHERE contract_address = $1",
@@ -692,7 +753,9 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         (20.0..=31.0).contains(&next_in),
         "backoff 30 s, got {next_in}"
     );
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!(summary.claimed, 0, "not due yet");
 
     // The crash shape: a claim without an outcome leaves the row leased, due again after LEASE, still pending.
@@ -702,7 +765,9 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         .unwrap();
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].email, "one@example.com");
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!(
         summary.claimed, 0,
         "leased: nobody else takes it before the lease ends"
@@ -721,42 +786,61 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
     );
     // After the lease the row is delivered once, with the generic item name.
     sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!((summary.claimed, summary.sent), (1, 1));
-    assert_eq!(r.mailer.sent.lock().last().unwrap().1, None);
+    assert_eq!(r.mailer.sent.lock().last().unwrap().1.item_name, None);
     assert_eq!(
         outbox_rows(&r.pool, &c).await,
         vec![("sent".to_string(), 3)]
     );
 
-    // Permanent: failed at once. Transient past MAX_ATTEMPTS: failed.
+    // Permanent: failed at once. Anything that can heal: retried, however often it failed.
     subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
-    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 1);
     r.mailer
         .fail_next
         .lock()
         .push(SendFailure::Permanent("sendgrid 400".into()));
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!(summary.failed, 1);
     let claimed = Claimed {
         id: 0,
         request_id: 0,
-        attempts: MAX_ATTEMPTS,
+        attempts: 200,
+        lease_until: crate::shared::now_utc(),
         contract_address: c.clone(),
         item_id: "1".into(),
         item_name: None,
+        image: None,
         email: String::new(),
         request_pending: true,
     };
-    assert!(matches!(
-        outcome_of(&claimed, Err(SendFailure::Transient("x".into()))),
-        Outcome::Failed(_)
-    ));
-    for error in [SendFailure::NotConfigured, SendFailure::NoSigningKey] {
-        assert!(matches!(
-            outcome_of(&claimed, Err(error)),
-            Outcome::Failed(_)
-        ));
+    for error in [
+        SendFailure::Transient("x".into()),
+        SendFailure::NotConfigured,
+        SendFailure::NoSigningKey,
+    ] {
+        let outcome = outcome_of(&claimed, Err(error));
+        assert!(
+            matches!(outcome, Outcome::Retry { after, .. } if after == Duration::from_secs(3600)),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(
+        outcome_of(&claimed, Err(SendFailure::KeyRefused)),
+        Outcome::KeyRefused
+    );
+    for (attempts, ends) in [(4, false), (5, true), (200, true)] {
+        assert_eq!(
+            outcome_after(attempts, Err(SendFailure::Unanswered("timed out".into())))
+                == Outcome::Failed("timed out".into()),
+            ends,
+            "an email that may have arrived goes out five times at most"
+        );
     }
     let first_claim = Claimed {
         attempts: 1,
@@ -766,9 +850,111 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         outcome_of(&first_claim, Err(SendFailure::NotConfigured)),
         Outcome::Retry {
             after: backoff(1),
-            error: "email delivery not configured".into()
+            error: "email delivery not configured".into(),
         }
     );
+}
+
+#[test]
+fn a_pass_the_provider_took_nothing_of_is_told_from_the_others() {
+    let summary = |sent, failed, retried| PassSummary {
+        sent,
+        failed,
+        retried,
+        ..PassSummary::default()
+    };
+    assert!(summary(0, 0, 1).provider_down());
+    for answered in [summary(0, 0, 0), summary(1, 0, 1), summary(0, 1, 1)] {
+        assert!(!answered.provider_down(), "{answered:?}");
+    }
+}
+
+/// A refused key costs one provider call a pass and no alert.
+#[tokio::test]
+async fn a_refused_key_stops_the_pass_and_loses_no_alert() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
+    let second = scratch_wallet();
+    subscribe(&r, &second, &c, "1", "two@example.com").await;
+    let item = OnSaleItem {
+        contract_address: c.clone(),
+        item_id: "1".into(),
+        item_name: None,
+    };
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 2);
+    r.mailer.fail_next.lock().push(SendFailure::KeyRefused);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
+    assert_eq!((summary.claimed, summary.retried), (2, 0), "{summary:?}");
+    assert!(summary.key_refused && !summary.provider_down());
+    assert_eq!(r.mailer.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        outbox_rows(&r.pool, &c).await,
+        [("pending".into(), 0), ("pending".into(), 0)],
+        "a refused key spends no attempt"
+    );
+    let waits: Vec<f64> = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM next_attempt_at - timezone('UTC', now()))::float8 FROM shop.item_notify_outbox WHERE contract_address = $1")
+        .bind(&c)
+        .fetch_all(&r.pool)
+        .await
+        .unwrap();
+    assert!(
+        waits.iter().all(|wait| (270.0..=301.0).contains(wait)),
+        "both wait the five minutes: {waits:?}"
+    );
+
+    sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
+    assert_eq!((summary.sent, summary.key_refused), (2, false));
+}
+
+/// Refuses its key and loses the claim of the row it was given.
+struct LosesTheClaim(PgPool, AtomicUsize);
+
+#[async_trait::async_trait]
+impl AvailabilityMailer for LosesTheClaim {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    async fn send_html(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        custom_args: &serde_json::Value,
+    ) -> Result<Option<String>, SendFailure> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        let id = custom_args["shop_notify_outbox_id"].as_str().unwrap();
+        sqlx::query("UPDATE shop.item_notify_outbox SET attempts = attempts + 1 WHERE id = $1")
+            .bind(id.parse::<i64>().unwrap())
+            .execute(&self.0)
+            .await
+            .unwrap();
+        Err(SendFailure::KeyRefused)
+    }
+}
+
+#[tokio::test]
+async fn a_refused_key_stops_the_pass_whose_claim_was_lost_meanwhile() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
+    subscribe(&r, &scratch_wallet(), &c, "1", "two@example.com").await;
+    let item = OnSaleItem {
+        contract_address: c.clone(),
+        item_id: "1".into(),
+        item_name: None,
+    };
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 2);
+    let mailer = LosesTheClaim(r.pool.clone(), AtomicUsize::new(0));
+    let summary = run_pass(&r.pool, &mailer, &links()).await.unwrap();
+    assert_eq!((summary.lost, summary.key_refused), (1, true));
+    assert_eq!(mailer.1.load(Ordering::SeqCst), 1);
 }
 
 /// A batch's sends can outlast the claim's lease. The row is then claimed
@@ -783,13 +969,13 @@ async fn a_claim_whose_lease_ended_neither_sends_nor_records_over_the_next_claim
         item_id: "1".into(),
         item_name: None,
     };
-    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 1);
     let now = crate::shared::now_utc();
     let first = claim(&r.pool, now, BATCH).await.unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(
         claim_at_dispatch(&r.pool, &first[0]).await.unwrap(),
-        Some(true)
+        Some(None)
     );
     sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2 WHERE id = $1")
         .bind(first[0].id)
@@ -809,6 +995,7 @@ async fn a_claim_whose_lease_ended_neither_sends_nor_records_over_the_next_claim
             after: std::time::Duration::from_secs(30),
             error: "stale".into(),
         },
+        Outcome::KeyRefused,
     ] {
         assert!(!record(&r.pool, &first[0], now, &stale).await.unwrap());
     }
@@ -874,6 +1061,7 @@ async fn the_watcher_runs_on_every_replica_and_only_eligible_replicas_register_f
                 configured,
                 ..Default::default()
             }),
+            crate::market::tests::support::state_without_db(),
             Settings {
                 skip_delivery,
                 ..Default::default()
@@ -911,15 +1099,17 @@ async fn a_replica_without_mail_credentials_leaves_due_alerts_for_a_capable_repl
         item_id: "1".into(),
         item_name: None,
     };
-    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
-    let held = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!(item_on_sale(&r.pool, &item, BASE, "test").await.unwrap(), 1);
+    let held = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!(held, PassSummary::default());
     assert_eq!(outbox_rows(&r.pool, &c).await, [("pending".into(), 0)]);
     let capable = Recorder {
         configured: true,
         ..Default::default()
     };
-    let delivered = run_pass(&r.pool, &capable, BASE).await.unwrap();
+    let delivered = run_pass(&r.pool, &capable, &links()).await.unwrap();
     assert_eq!(delivered.sent, 1);
     assert_eq!(outbox_rows(&r.pool, &c).await, [("sent".into(), 1)]);
 }
@@ -937,6 +1127,7 @@ async fn fleet_skip_policy_leaves_subscribers_pending_even_on_a_mail_capable_rep
                 item_id: "1".into(),
                 item_name: None
             },
+            BASE,
             "test"
         )
         .await
@@ -944,7 +1135,7 @@ async fn fleet_skip_policy_leaves_subscribers_pending_even_on_a_mail_capable_rep
         1
     );
     let policy = DeliveryPolicy::for_replica(r.mailer.as_ref(), true).unwrap();
-    let summary = run_eligible_pass(&r.pool, r.mailer.as_ref(), BASE, policy)
+    let summary = run_eligible_pass(&r.pool, r.mailer.as_ref(), &links(), policy)
         .await
         .unwrap();
     assert_eq!((summary.claimed, summary.skipped, summary.sent), (1, 1, 0));
@@ -977,6 +1168,77 @@ async fn seed_item(pool: &PgPool, contract: &str, item_id: &str, available: i64,
     .execute(pool)
     .await
     .unwrap();
+}
+
+/// An alert that waited while its item left sale again is dropped, not its
+/// request: the item's next return sends it.
+#[tokio::test]
+async fn an_alert_for_an_item_off_sale_again_waits_for_its_next_return() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    let observe = async |available: i64| {
+        seed_item(&r.pool, &c, "5", available, true).await;
+        watch_pass(&r.pool).await.unwrap();
+    };
+    for available in [0, 3, 0] {
+        observe(available).await;
+    }
+    assert_eq!(outbox_rows(&r.pool, &c).await, [("pending".into(), 0)]);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
+    assert_eq!((summary.sent, summary.skipped), (0, 1), "{summary:?}");
+    let request: String = sqlx::query_scalar(
+        "SELECT status FROM shop.item_notify_requests WHERE contract_address = $1",
+    )
+    .bind(&c)
+    .fetch_one(&r.pool)
+    .await
+    .unwrap();
+    assert_eq!(request, "pending");
+
+    observe(3).await;
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
+    assert_eq!(summary.sent, 1, "{summary:?}");
+}
+
+/// The item's return can commit between the look that found it off sale and the skip: the
+/// watcher left the pending alert in place, so the skip must too.
+#[tokio::test]
+async fn an_alert_whose_item_returns_before_its_skip_is_still_sent() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    for available in [0, 3, 0] {
+        seed_item(&r.pool, &c, "5", available, true).await;
+        watch_pass(&r.pool).await.unwrap();
+    }
+    let now = crate::shared::now_utc();
+    let claimed = claim(&r.pool, now, BATCH).await.unwrap().remove(0);
+    let reason = claim_at_dispatch(&r.pool, &claimed).await.unwrap();
+    let skip = Outcome::Skipped(reason.unwrap().expect("off sale"));
+
+    let mut watcher = r.pool.begin().await.unwrap();
+    sqlx::query("UPDATE shop.item_availability_watch SET on_sale = true WHERE contract_address = $1 AND item_id = '5'")
+        .bind(&c)
+        .execute(&mut *watcher)
+        .await
+        .unwrap();
+    let (landed, ()) = tokio::join!(record(&r.pool, &claimed, now, &skip), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        watcher.commit().await.unwrap();
+    });
+    assert!(!landed.unwrap(), "the item is back on sale");
+    assert_eq!(outbox_rows(&r.pool, &c).await, [("pending".into(), 1)]);
+
+    sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
+    assert_eq!(summary.sent, 1, "{summary:?}");
 }
 
 #[tokio::test]
@@ -1030,10 +1292,12 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
         vec![("pending".to_string(), 0)],
         "no transition, no second row"
     );
-    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
     assert_eq!(summary.sent, 1);
     assert_eq!(
-        r.mailer.sent.lock()[0].1.as_deref(),
+        r.mailer.sent.lock()[0].1.item_name.as_deref(),
         Some("Neon Hat"),
         "the mirror's name rides on the email"
     );
@@ -1050,6 +1314,98 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
         .execute(&r.pool)
         .await
         .unwrap();
+}
+
+/// The inbox tells a subscriber once per return, beside the one email, and
+/// keeps to what the wallet turned off there.
+#[tokio::test]
+async fn an_item_on_sale_again_reaches_the_inbox_of_each_subscriber_that_takes_it() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    let muted = scratch_wallet();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    subscribe(&r, &muted, &c, "5", "two@example.com").await;
+    sqlx::query(
+        "INSERT INTO social.subscriptions (address, details) VALUES ($1, '{\"ignore_all_in_app\": true}')",
+    )
+    .bind(muted.address.to_lowercase())
+    .execute(&r.pool)
+    .await
+    .unwrap();
+    for available in [0, 3] {
+        assert_eq!(notices(&r.pool, &c).await, []);
+        seed_item(&r.pool, &c, "5", available, true).await;
+        watch_pass(&r.pool).await.unwrap();
+    }
+    watch_pass(&r.pool).await.unwrap();
+    let told = notices(&r.pool, &c).await;
+    assert_eq!(told.len(), 2);
+    let shown: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT address::text, read_at IS NULL FROM social.notifications \
+         WHERE type = $1 AND metadata->>'contractAddress' = $2",
+    )
+    .bind(KIND)
+    .bind(&c)
+    .fetch_all(&r.pool)
+    .await
+    .unwrap();
+    for (wallet, unread) in shown {
+        assert_eq!(unread, wallet == r.buyer.address.to_lowercase());
+    }
+    assert_eq!(
+        told[0].1,
+        json!({
+            "title": "Now available",
+            "description": "Neon Hat is now available in the Shop.",
+            "link": format!("https://decentraland.org/shop/item/{c}/5"),
+            "contractAddress": c,
+            "itemId": "5",
+            "nftName": "Neon Hat",
+            "image": "https://node.test/hat.png",
+            "rarity": "epic",
+            "network": "MATIC",
+        })
+    );
+    // Social's own mailer sends nothing for it: the waitlist's email does.
+    let mailed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.notification_deliveries d JOIN social.notifications n ON n.id = d.notification_id \
+         WHERE n.metadata->>'contractAddress' = $1 AND d.state = 'pending'",
+    )
+    .bind(&c)
+    .fetch_one(&r.pool)
+    .await
+    .unwrap();
+    assert_eq!(mailed, 0);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
+    assert_eq!(summary.sent, 2);
+}
+
+/// A look that failed is no verdict: nothing is recorded, so the item's
+/// return is still seen by the next pass.
+#[tokio::test]
+async fn a_catalogue_that_cannot_answer_decides_nothing() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    seed_item(&r.pool, &c, "5", 0, true).await;
+    watch_pass(&r.pool).await.unwrap();
+    seed_item(&r.pool, &c, "5", 3, true).await;
+    let down = |_: Vec<(String, String)>| -> BoxFuture<'static, _> {
+        Box::pin(async { anyhow::bail!("not ready") })
+    };
+    assert!(
+        super::delivery::watch_pass(&r.pool, &down, BASE)
+            .await
+            .is_err()
+    );
+    assert_eq!(outbox_rows(&r.pool, &c).await, []);
+    watch_pass(&r.pool).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), &links())
+        .await
+        .unwrap();
+    assert_eq!(summary.sent, 1);
 }
 
 #[tokio::test]

@@ -4529,11 +4529,21 @@
       "id": "rpc_unary:RPC:getBlockedUsers",
       "owner": "friends-settings-blocks",
       "status": "reviewed",
-      "result": "Returns only resolved profiles, retains full blocked total and original block time, bounds pages, and returns empty page on read failure. Public historical profile aliases retain avatar.userId. Single lookups and batch lists preserve the source cache-key and cached-first/fetched ordering, including duplicate aliases; request maps continue matching the wallet key.",
+      "result": "Returns only resolved profiles, retains full blocked total and original block time, and bounds pages. By choice, a failed read is a remote error where the source answers an empty page, and an unreadable profile source leaves the blocked addresses without names. Public historical profile aliases retain avatar.userId. Single lookups and batch lists preserve the source cache-key and cached-first/fetched ordering, including duplicate aliases; request maps continue matching the wallet key.",
       "evidence": [
         {
           "path": "services/catalyst/social/src/rpc/service/blocks.rs",
           "scope": "Source comparison includes upstream handler and underlying friends/settings/database/profile code, not registration alone."
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "a_failed_read_of_the_friends_or_blocks_is_an_error_not_an_empty_list",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "unreadable_profiles_leave_the_friends_and_blocked_users_by_address",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
         },
         {
           "path": "services/catalyst/social/src/rpc/tests/friends.rs",
@@ -4588,11 +4598,16 @@
       "id": "rpc_unary:RPC:getBlockingStatus",
       "owner": "friends-settings-blocks",
       "status": "reviewed",
-      "result": "Both directions are unpaginated; read failure returns both empty lists.",
+      "result": "Both directions are unpaginated. By choice, a failed read is a remote error where the source answers both empty lists, which a client would keep as its block list.",
       "evidence": [
         {
           "path": "services/catalyst/social/src/rpc/service/blocks.rs",
           "scope": "Source comparison includes upstream handler and underlying friends/settings/database/profile code, not registration alone."
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "a_failed_read_of_the_friends_or_blocks_is_an_error_not_an_empty_list",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
         },
         {
           "path": "services/catalyst/social/src/rpc/tests/friends.rs",
@@ -4627,11 +4642,21 @@
       "id": "rpc_unary:RPC:getFriends",
       "owner": "friends-settings-blocks",
       "status": "reviewed",
-      "result": "Filters unresolved profiles; reads active unblocked friends newest first; normalization bounds and source missing-profile response compared. Public historical profile aliases retain avatar.userId. Single lookups and batch lists preserve the source cache-key and cached-first/fetched ordering, including duplicate aliases; request maps continue matching the wallet key.",
+      "result": "Filters unresolved profiles; reads active unblocked friends newest first; normalization bounds and source missing-profile response compared. By choice, a failed read is a remote error where the source answers an empty page, and an unreadable profile source leaves the friends' addresses without names. Public historical profile aliases retain avatar.userId. Single lookups and batch lists preserve the source cache-key and cached-first/fetched ordering, including duplicate aliases; request maps continue matching the wallet key.",
       "evidence": [
         {
           "path": "services/catalyst/social/src/rpc/service/friends.rs",
           "scope": "Source comparison includes upstream handler and underlying friends/settings/database/profile code, not registration alone."
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "a_failed_read_of_the_friends_or_blocks_is_an_error_not_an_empty_list",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "unreadable_profiles_leave_the_friends_and_blocked_users_by_address",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
         },
         {
           "path": "services/catalyst/social/src/rpc/tests/friends.rs",

@@ -38,7 +38,7 @@ use super::types::{
     TradeCoupon, chain_id_column,
 };
 use crate::checkout::trade::TradeIn;
-use crate::evm::abi::{ItemToBuy, buyCall, executeOrderCall, offchain};
+use crate::evm::abi::{DecodeCall, ItemToBuy, buyCall, executeOrderCall, offchain};
 use crate::market::catalogue::{self, NetworkState, Purpose};
 
 /// `useCredits(UseCreditsArgs)` (tests/fixtures/shop/offchain-marketplace-contract@87350c63e/derived/selectors.json).
@@ -595,7 +595,7 @@ pub fn decode_use_credits(
     chain_id: ChainId,
 ) -> Result<UseCreditsCall, DecodeError> {
     let routes = manager_routes(chain_id).ok_or(DecodeError::UnknownChain(chain_id))?;
-    let call = credits_abi::useCreditsCall::abi_decode(calldata)
+    let call = credits_abi::useCreditsCall::decode_call(calldata)
         .map_err(|e| DecodeError::Args(e.to_string()))?;
     let args = call._args;
     let external = &args.externalCall;
@@ -613,7 +613,7 @@ pub fn decode_use_credits(
     };
     let call = if target == routes.legacy_marketplace {
         if selector == executeOrderCall::SELECTOR {
-            let order = executeOrderCall::abi_decode_raw(data)
+            let order = executeOrderCall::decode_call_args(data)
                 .map_err(|e| DecodeError::Args(format!("executeOrder: {e}")))?;
             ExternalCall::LegacyExecuteOrder {
                 venue,
@@ -626,7 +626,7 @@ pub fn decode_use_credits(
         }
     } else if routes.marketplaces.contains(&target) {
         if selector == offchain::acceptCall::SELECTOR {
-            let accept = offchain::acceptCall::abi_decode_raw(data)
+            let accept = offchain::acceptCall::decode_call_args(data)
                 .map_err(|e| DecodeError::Args(format!("accept: {e}")))?;
             ExternalCall::MarketplaceAccept {
                 venue,
@@ -638,7 +638,7 @@ pub fn decode_use_credits(
                 coupons: Vec::new(),
             }
         } else if selector == offchain::acceptWithCouponCall::SELECTOR {
-            let accept = offchain::acceptWithCouponCall::abi_decode_raw(data)
+            let accept = offchain::acceptWithCouponCall::decode_call_args(data)
                 .map_err(|e| DecodeError::Args(format!("acceptWithCoupon: {e}")))?;
             ExternalCall::MarketplaceAccept {
                 venue,
@@ -658,7 +658,7 @@ pub fn decode_use_credits(
         }
     } else if target == routes.collection_store {
         if selector == buyCall::SELECTOR {
-            let buy = buyCall::abi_decode_raw(data)
+            let buy = buyCall::decode_call_args(data)
                 .map_err(|e| DecodeError::Args(format!("buy: {e}")))?;
             ExternalCall::CollectionStoreBuy {
                 venue,
@@ -678,7 +678,7 @@ pub fn decode_use_credits(
     } else if target == routes.collection_manager {
         if selector == crate::credits::publication::createCollectionCall::SELECTOR {
             let publication =
-                crate::credits::publication::createCollectionCall::abi_decode_raw(data)
+                crate::credits::publication::createCollectionCall::decode_call_args(data)
                     .map_err(|e| DecodeError::Args(format!("createCollection: {e}")))?;
             ExternalCall::Custom {
                 venue,

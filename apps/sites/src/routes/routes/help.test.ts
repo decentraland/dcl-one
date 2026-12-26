@@ -24,7 +24,7 @@ describe("/help loader", () => {
       result = await call(new RouterContextProvider());
     });
 
-    it("should hand the page the production services, status page and Intercom workspace", () => {
+    it("should hand the page the local services, status page and Intercom workspace", () => {
       expect(result.data).toMatchObject({
         services: DEFAULT_STATUS_SERVICES,
         statusPageUrl: DEFAULT_STATUS_PAGE_URL,

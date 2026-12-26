@@ -118,6 +118,39 @@ describe("the network, read and changed only on request", () => {
     });
   });
 
+  describe("when a wallet's event methods throw once called", () => {
+    beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
+    afterEach(() => vi.restoreAllMocks());
+
+    it("follows nothing when it refuses a listener, and leaves none behind", () => {
+      const provider = fakeProvider({ chainId: CHAIN.POLYGON, account: BOOK.buyer });
+      const on = provider.on!.bind(provider);
+      provider.on = (event, listener) => {
+        if (event === "chainChanged") throw new Error("access revoked");
+        on(event, listener);
+      };
+      const onAccountsChanged = vi.fn();
+      const off = subscribeWallet(provider, { onAccountsChanged });
+      provider.emit("accountsChanged", [BOOK.reseller]);
+      expect(onAccountsChanged).not.toHaveBeenCalled();
+      expect(off).not.toThrow();
+    });
+
+    it("unsubscribes without throwing when it refuses to remove one, and still removes the others", () => {
+      const provider = fakeProvider({ chainId: CHAIN.POLYGON, account: BOOK.buyer });
+      const remove = provider.removeListener!.bind(provider);
+      provider.removeListener = (event, listener) => {
+        if (event === "accountsChanged") throw new Error("access revoked");
+        remove(event, listener);
+      };
+      const onChainChanged = vi.fn();
+      const off = subscribeWallet(provider, { onChainChanged });
+      expect(off).not.toThrow();
+      provider.emit("chainChanged", "0x1");
+      expect(onChainChanged).not.toHaveBeenCalled();
+    });
+  });
+
   it("reads eth_chainId, refuses the wrong chain without prompting, switches only when asked", async () => {
     const provider = fakeProvider({ chainId: CHAIN.ETHEREUM, account: BOOK.buyer });
     expect(await readChainId(provider)).toBe(1);

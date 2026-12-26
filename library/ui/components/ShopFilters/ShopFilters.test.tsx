@@ -38,6 +38,18 @@ describe('ShopFilters', () => {
 })
 
 describe('FilterSection', () => {
+  it('marks its header while a choice inside filters the list', () => {
+    const section = (selected?: boolean) => (
+      <FilterSection title="Advanced filters" open={false} onToggle={() => {}} selected={selected}>
+        rows
+      </FilterSection>
+    )
+    const view = render(section())
+    expect(screen.getByRole('button', { name: 'Advanced filters' })).not.toHaveAttribute('data-selected')
+    view.rerender(section(true))
+    expect(screen.getByRole('button', { name: 'Advanced filters' })).toHaveAttribute('data-selected')
+  })
+
   describe('when open', () => {
     beforeEach(() => {
       render(<Section />)
@@ -217,6 +229,16 @@ describe('ShopFiltersSheet', () => {
     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Show items' }))
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts a fixed section title one level under its own', () => {
+    render(
+      <ShopFiltersSheet title="Filters" closeLabel="Close filters" actionLabel="Show items" onClose={() => {}}>
+        <FilterSection title="My Items">rows</FilterSection>
+      </ShopFiltersSheet>
+    )
+    expect(screen.getByRole('heading', { level: 2, name: 'Filters' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'My Items' })).toBeInTheDocument()
   })
 
   it('runs its own action instead of closing when one is given', async () => {

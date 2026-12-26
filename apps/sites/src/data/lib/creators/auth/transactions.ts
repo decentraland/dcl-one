@@ -73,9 +73,13 @@ export const relayUrl = () => `${catalystUrl()}/transactions-api/v1`
  *   contract's chain; a creator who declines that, and a wallet whose estimate says the call would revert, get the
  *   relay's refusal. An email or social account only signs typed data, so it is offered nothing.
  */
-export async function sendContractTransaction(session: Session, call: ContractCall): Promise<string> {
+export async function sendContractTransaction(
+  session: Session,
+  call: ContractCall,
+  { live }: { live?: () => boolean } = {}
+): Promise<string> {
   try {
-    return await relayContractTransaction(session, call)
+    return await relayContractTransaction(session, call, live)
   } catch (refusal) {
     if (session.kind === 'managed' || !(refusal instanceof RelayRefusedError)) throw refusal
     try {
@@ -89,7 +93,7 @@ export async function sendContractTransaction(session: Session, call: ContractCa
   }
 }
 
-async function relayContractTransaction(session: Session, call: ContractCall): Promise<string> {
+async function relayContractTransaction(session: Session, call: ContractCall, live?: () => boolean): Promise<string> {
   const wallet = metaTransactionWallet(session, call.contract.chainId)
   const [active = ''] = await wallet.accounts()
   if (active.toLowerCase() !== session.address.toLowerCase()) {
@@ -104,7 +108,8 @@ async function relayContractTransaction(session: Session, call: ContractCall): P
     callContract,
     encodeContractCall(call),
     call.contract,
-    relayUrl()
+    relayUrl(),
+    { live }
   )
 }
 

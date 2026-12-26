@@ -201,6 +201,57 @@ mod tests {
     }
 
     #[test]
+    fn historical_routing_matches_lean() {
+        let mut cases = include_str!("historical_cases.txt").lines();
+        for raw in [
+            include_str!("../../../tests/fixtures/shop/collections-ethereum-v1-logs.json"),
+            include_str!("../../../tests/fixtures/shop/collections-polygon-logs.json"),
+        ] {
+            let capture: Value = serde_json::from_str(raw).unwrap();
+            let logs: Vec<RpcLog> =
+                serde_json::from_value(capture.get("logs").unwrap_or(&capture).clone()).unwrap();
+            assert!(!logs.is_empty());
+            for (i, seed) in logs.iter().enumerate() {
+                let line = cases.next().unwrap();
+                let mut fields = line.split_whitespace();
+                let height = fields.next().unwrap().parse::<i64>().unwrap();
+                let index = fields.next().unwrap().parse::<i64>().unwrap();
+                assert_eq!(crate::logs::log_position(seed), (height, index));
+                let next = logs.get(i + 1).unwrap_or(seed);
+                let address = seed.address.to_ascii_uppercase();
+                let topic = seed.topics[0].to_ascii_uppercase();
+                let single = group(&[&address], json!([topic]));
+                let wildcard = group(&[&address], json!([]));
+                let pair = group(&[&next.address], json!([[topic, next.topics[0]]]));
+                let filters = [
+                    filter_of(std::slice::from_ref(&single)).unwrap(),
+                    filter_of(&[wildcard]).unwrap(),
+                    filter_of(&[pair, single]).unwrap(),
+                ];
+                let filters: Vec<_> = filters.iter().collect();
+                let request = union(&filters);
+                let batch: Vec<_> = logs
+                    .iter()
+                    .filter(|l| reference(&request, l))
+                    .cloned()
+                    .collect();
+                let mut expected = fields.map(|ids| {
+                    ids.split(',')
+                        .map(|id| logs[id.parse::<usize>().unwrap()].clone())
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(batch, expected.next().unwrap(), "{line}");
+                assert_eq!(
+                    route(batch, &filters).collect::<Vec<_>>(),
+                    expected.collect::<Vec<_>>(),
+                    "{line}"
+                );
+            }
+        }
+        assert_eq!(cases.next(), None);
+    }
+
+    #[test]
     fn the_shared_read_and_its_split_give_each_projection_what_its_own_filter_takes() {
         let (a, b, c) = (
             "0x00000000000000000000000000000000000000aa",

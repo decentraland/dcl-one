@@ -324,6 +324,44 @@ async fn a_configured_sender_reports_its_error_without_stopping_the_report() {
     db.drop().await;
 }
 
+/// A pass in which every revocation failed is the job's error, so it is retried sooner.
+#[tokio::test]
+async fn a_sender_whose_revocations_all_failed_reports_an_error() {
+    use super::settlement::JOB_NAME;
+
+    let Some(db) = OwnDatabase::create("revoke_all_failed").await else {
+        return;
+    };
+    enqueue(&db.pool, &credit_hash(0xf3)).await;
+    let sender = Arc::new(revoker(&db.pool, "http://127.0.0.1:1", &random_key()));
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    let state = writer(&db.pool, true, Some(sender));
+    crate::spawn_transaction_reconciliation(&jobs, &economy(&db.pool, false), &state);
+    let report = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let reports = jobs.group_reports();
+            if let Some(job) = reports
+                .into_iter()
+                .find(|job| job.name == JOB_NAME && job.passes > 0)
+            {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        report
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("all 1 revocations failed")),
+        "{report:?}"
+    );
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    db.drop().await;
+}
+
 fn credit_hash(n: u64) -> String {
     format!("0x{n:064x}")
 }
@@ -632,6 +670,176 @@ async fn passes_send_a_queued_revocation_then_confirm_it() {
     assert_eq!((second.sent, second.confirmed, second.errors), (0, 1, 0));
     assert_eq!(state(&db.pool, &hash).await.0, "confirmed");
     assert_eq!(chain.lock().unwrap().sent.len(), 1);
+    db.drop().await;
+}
+
+/// A `pending` row outlives any RPC outage while its credit can be spent, and
+/// is closed unsent once the credit expired, its attempts spent or not.
+#[tokio::test]
+async fn an_unsent_revocation_is_retried_until_its_credit_expires() {
+    let Some(db) = OwnDatabase::create("revoke_outage").await else {
+        return;
+    };
+    let (live, expired) = (credit_hash(0xf1), credit_hash(0xf2));
+    for (id, hash, ttl) in [("live", &live, 300.0), ("expired", &expired, -1.0)] {
+        enqueue(&db.pool, hash).await;
+        sqlx::query("UPDATE credits.revocations SET authorization_id = $2, created_at = created_at - interval '1 minute' WHERE credit_hash = $1")
+            .bind(hash)
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+             VALUES ($1, $2, 500, 1, 'consumed', timezone('UTC', now()) + make_interval(secs => $3))",
+        )
+        .bind(id)
+        .bind(MANAGER)
+        .bind(ttl)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE credits.revocations SET attempts = 10, last_error = 'rpc down' WHERE credit_hash = $1")
+        .bind(&expired)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let key = random_key();
+    let down = revoker(&db.pool, "http://127.0.0.1:1", &key);
+    for pass in 0..12 {
+        let out = down.run_pass(None).await.unwrap();
+        assert_eq!((out.errors, out.expired), (1, usize::from(pass == 0)));
+        assert!(out.all_failed(), "{out:?}");
+    }
+    let (status, _, _, attempts) = state(&db.pool, &live).await;
+    assert_eq!((status.as_str(), attempts), ("pending", 0));
+    assert_eq!(state(&db.pool, &expired).await.0, "failed");
+    assert_eq!(
+        notes(&db.pool, &expired).await.0.as_deref(),
+        Some("the credit expired before it was revoked: rpc down")
+    );
+
+    // One an older version gave up on is sent too, with its attempts ahead of it.
+    sqlx::query("UPDATE credits.revocations SET attempts = 10 WHERE credit_hash = $1")
+        .bind(&live)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (url, chain) = fake_chain().await;
+    let up = revoker(&db.pool, &url, &key);
+    let out = up.run_pass(None).await.unwrap();
+    assert_eq!((out.sent, out.errors), (1, 0));
+    assert!(!out.all_failed());
+    let (status, tx_hash, _, attempts) = state(&db.pool, &live).await;
+    assert_eq!((status.as_str(), attempts), ("sent", 0));
+    chain
+        .lock()
+        .unwrap()
+        .receipts
+        .insert(tx_hash.unwrap(), "0x1");
+    let out = up.run_pass(None).await.unwrap();
+    assert_eq!((out.confirmed, out.errors), (1, 0));
+    db.drop().await;
+}
+
+/// `expired` counts the sends that were missed: not a row queued after its credit expired, and
+/// also when the pass fails later, since no other pass sees the closed rows.
+#[tokio::test]
+async fn only_revocations_queued_in_time_count_as_expired() {
+    let Some(db) = OwnDatabase::create("revoke_expired_count").await else {
+        return;
+    };
+    let (recorder, handle) = super::metrics_tests::recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let counted =
+        || super::metrics_tests::value(&handle, "credits_revocations_total{status=\"expired\"}");
+    sqlx::query(
+        "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+         VALUES ('expired', $1, 500, 1, 'consumed', timezone('UTC', now()) - interval '1 minute')",
+    )
+    .bind(MANAGER)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (in_time, late, live) = (credit_hash(0xe1), credit_hash(0xe2), credit_hash(0xe3));
+    for hash in [&in_time, &late, &live] {
+        enqueue(&db.pool, hash).await;
+    }
+    sqlx::query(
+        "UPDATE credits.revocations SET authorization_id = 'expired', created_at = CASE \
+             WHEN credit_hash = $1 THEN created_at - interval '2 minutes' ELSE created_at END \
+         WHERE credit_hash IN ($1, $2)",
+    )
+    .bind(&in_time)
+    .bind(&late)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE shop.worker_progress RENAME TO hidden")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (url, _chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    assert!(revoker.run_pass(None).await.is_err());
+    for hash in [&in_time, &late] {
+        assert_eq!(state(&db.pool, hash).await.0, "failed");
+    }
+    assert_eq!(counted(), 1.0);
+
+    sqlx::query("ALTER TABLE shop.hidden RENAME TO worker_progress")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let out = revoker.run_pass(None).await.unwrap();
+    assert_eq!((out.sent, out.expired), (1, 0));
+    assert_eq!(counted(), 1.0);
+    db.drop().await;
+}
+
+/// Closing expired rows is upkeep: when it fails, live revocations still go out.
+#[tokio::test]
+async fn a_failing_close_does_not_hold_back_live_revocations() {
+    let Some(db) = OwnDatabase::create("revoke_close_fails").await else {
+        return;
+    };
+    let hash = credit_hash(0xf4);
+    enqueue(&db.pool, &hash).await;
+    let expired = credit_hash(0xf5);
+    enqueue(&db.pool, &expired).await;
+    sqlx::query(
+        "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+         VALUES ('expired', $1, 500, 1, 'consumed', timezone('UTC', now()) - interval '1 second')",
+    )
+    .bind(MANAGER)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE credits.revocations SET authorization_id = 'expired' WHERE credit_hash = $1",
+    )
+    .bind(&expired)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION credits.refuse_close() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'close refused'; END; $$; \
+         CREATE TRIGGER refuse_close BEFORE UPDATE ON credits.revocations FOR EACH ROW \
+         WHEN (NEW.status = 'failed') EXECUTE FUNCTION credits.refuse_close()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let (url, _chain) = fake_chain().await;
+    let out = (revoker(&db.pool, &url, &random_key()).run_pass(None))
+        .await
+        .unwrap();
+    assert_eq!(out.expired, 0);
+    assert_eq!(state(&db.pool, &hash).await.0, "sent");
     db.drop().await;
 }
 

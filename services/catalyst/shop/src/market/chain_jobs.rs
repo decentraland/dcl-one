@@ -338,7 +338,7 @@ impl Acquisition {
 
 use crate::chain_index::runtime::schedule;
 use crate::chain_index::runtime::supervisor::{self, NetworkDriver, any_cancelled};
-use schedule::Phase;
+use schedule::{Apart, Phase};
 
 /// A task in flight: the slots it runs for and, for a shared walk, the count
 /// of the requests it attempts.
@@ -454,6 +454,18 @@ impl NetworkDriver for ShopDriver {
             return;
         }
         let others = companions(&self.network_config, slots, i, now);
+        let outcome = if others.is_empty() {
+            alone_because(&self.network_config, slots, i, now)
+        } else {
+            "shared"
+        };
+        for &j in others.iter().chain([&i]) {
+            if let Some(a) = &slots[j].acquisition {
+                chain_walk::WALKS
+                    .handle([a.index.indexer(), a.index.net().db_name(), outcome])
+                    .increment(1);
+            }
+        }
         if others.is_empty() {
             dispatch_attempt(
                 &self.ctx,
@@ -544,6 +556,33 @@ fn companions(
                 && network_config.projections[j].url == *url
         })
         .collect()
+}
+
+/// Why slot `i` found no companions: its own state first, then the peer on
+/// its endpoint that came nearest to joining.
+fn alone_because(
+    network_config: &NetworkConfig,
+    slots: &[Slot],
+    i: usize,
+    now: Instant,
+) -> &'static str {
+    if slots[i].must_walk_alone() {
+        return "alone";
+    }
+    let Some(at) = slots[i].shared_checkpoint() else {
+        return "unplaced";
+    };
+    let url = &network_config.projections[i].url;
+    (0..slots.len())
+        .filter(|&j| j != i && network_config.projections[j].url == *url)
+        .filter_map(|j| slots[j].apart(at, now, |a| !a.lost.is_cancelled() && a.failures == 0))
+        .min()
+        .map_or("no_peer", |apart| match apart {
+            Apart::NotDue => "not_due",
+            Apart::Busy => "busy",
+            Apart::Elsewhere => "elsewhere",
+            Apart::Unavailable => "unavailable",
+        })
 }
 
 fn dispatch_attempt(
@@ -2589,6 +2628,43 @@ mod tests {
         slots[1].acquisition.as_mut().unwrap().failures = 0;
         slots[1].after_alone(true);
         assert!(companions(&config, &slots, 0, now).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_solo_walk_names_the_nearest_reason_it_has_no_companion() {
+        let mut config = network_config(vec![
+            projection("a", "http://rpc"),
+            projection("b", "http://rpc"),
+            projection("c", "http://rpc"),
+        ]);
+        let now = Instant::now();
+        let mut slots: Vec<Slot> = (0..3)
+            .map(|i| slot(&config.projections[i], Some(checkpoint(98)), now))
+            .collect();
+        let because = |config: &NetworkConfig, slots: &[Slot]| {
+            assert!(companions(config, slots, 0, now).is_empty());
+            alone_because(config, slots, 0, now)
+        };
+        slots[2].acquisition.as_mut().unwrap().failures = 1;
+        slots[1].acquisition.as_ref().unwrap().lost.cancel();
+        assert_eq!(because(&config, &slots), "unavailable");
+        slots[2].acquisition.as_mut().unwrap().failures = 0;
+        slots[2].checkpoint = Some(checkpoint(97));
+        assert_eq!(because(&config, &slots), "elsewhere");
+        slots[2].phase = Phase::Running;
+        assert_eq!(because(&config, &slots), "busy");
+        slots[2].phase = Phase::Idle;
+        slots[2].checkpoint = Some(checkpoint(98));
+        slots[2].due = now + Duration::from_secs(1);
+        assert_eq!(because(&config, &slots), "not_due");
+        for peer in [1, 2] {
+            config.projections[peer].url = "http://other".into();
+        }
+        assert_eq!(because(&config, &slots), "no_peer");
+        slots[0].checkpoint = None;
+        assert_eq!(because(&config, &slots), "unplaced");
+        slots[0].after_alone(true);
+        assert_eq!(because(&config, &slots), "alone");
     }
 
     #[tokio::test]

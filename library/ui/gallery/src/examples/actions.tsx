@@ -779,10 +779,11 @@ export const actionEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'shapes',
-        title: 'Pill, round, open with a badge, large round and disabled',
+        title: 'Pill, brand pill, round, open with a badge, large round and disabled',
         render: () => (
           <div className={layout.row}>
             <BarButton>Map</BarButton>
+            <BarButton tone="brand">Create</BarButton>
             <BarButton shape="round" aria-label="Share">
               <MenusShare size={24} />
             </BarButton>

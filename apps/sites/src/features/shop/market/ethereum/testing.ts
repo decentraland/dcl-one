@@ -10,7 +10,8 @@ import { TurnTakenError, type Turn } from "./lock";
 import type { RecordStore, SendRecord } from "./records";
 import type { SignableTransaction, TransactionSigner } from "./thirdweb";
 
-export type ChainCall = { to: string; data: Hex };
+/** `block`: the one an eth_call reads at, when it names one. */
+export type ChainCall = { to: string; data: Hex; block?: bigint };
 
 export type FakeChain = {
   block: bigint;
@@ -25,6 +26,8 @@ export type FakeChain = {
   ethBalanceAt?: (block: bigint) => bigint;
   /** eth_call answers by `${to}:${selector}`; a function gets the call. Missing ones fail. */
   calls: Map<string, Hex | ((call: ChainCall) => Hex)>;
+  /** eth_getCode: no code anywhere unless it says so. `chainId`: Polygon is asked too. */
+  code?: (address: string, chainId: number) => string;
   /** eth_estimateGas: a number, or a function that may throw (a revert). */
   estimate: (call: ChainCall) => bigint;
   /** `price`: null when the node leaves it out of the receipt. */
@@ -64,7 +67,7 @@ const hex = (value: bigint | number) => `0x${value.toString(16)}`;
 
 /** Installs `chain` as the RPC; the returned function restores the previous transport. */
 export function installChain(chain: FakeChain): () => void {
-  return setRpcTransport(async (_chainId, method, params) => {
+  return setRpcTransport(async (chainId, method, params) => {
     chain.asked.push(method);
     switch (method) {
       case "eth_blockNumber":
@@ -73,13 +76,16 @@ export function installChain(chain: FakeChain): () => void {
         // Null past the newest one, as a node that is behind answers.
         return BigInt(params[0] as string) > chain.block ? null : { number: params[0], timestamp: hex(chain.time) };
       case "eth_call": {
-        const call = params[0] as ChainCall;
+        const tag = params[1];
+        const call = { ...(params[0] as ChainCall), ...(typeof tag === "string" && tag.startsWith("0x") ? { block: BigInt(tag) } : {}) };
         const answer = chain.calls.get(`${call.to.toLowerCase()}:${call.data.slice(0, 10)}`);
         if (answer === undefined) throw new RpcError(`no call scripted for ${call.to} ${call.data.slice(0, 10)}`, -32000);
         return typeof answer === "function" ? answer(call) : answer;
       }
       case "eth_estimateGas":
         return hex(chain.estimate(params[0] as ChainCall));
+      case "eth_getCode":
+        return chain.code?.(params[0] as string, chainId) ?? "0x";
       case "eth_getBalance":
         return hex(chain.ethBalanceAt?.(BigInt(params[1] as string)) ?? chain.ethBalance);
       case "eth_feeHistory":
@@ -122,12 +128,13 @@ export const ERC20_READS = parseAbi(["function balanceOf(address) view returns (
  * A signer for a key made now, as the in-app wallet would sign: it asks the attempt's guard first, and signs nothing when it
  * throws. `tamper` changes what it signs.
  */
-export function testSigner(tamper?: (tx: SignableTransaction) => SignableTransaction): TransactionSigner & { signed: SignableTransaction[] } {
+export function testSigner(tamper?: (tx: SignableTransaction) => SignableTransaction): TransactionSigner & { signed: SignableTransaction[]; signTypedData: ReturnType<typeof privateKeyToAccount>["signTypedData"] } {
   const key = privateKeyToAccount(generatePrivateKey());
   const signed: SignableTransaction[] = [];
   return {
     address: key.address.toLowerCase(),
     signed,
+    signTypedData: key.signTypedData,
     async signTransaction(tx, guard) {
       guard();
       signed.push(tx);

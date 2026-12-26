@@ -166,22 +166,31 @@ export function useRouterClick(): (href: string) => (event: MouseEvent<HTMLAncho
   };
 }
 
+/** The Shop page of a token its owner holds, where they can sell it. */
+export function tokenHref(token: { contractAddress: string; tokenId: string }): string {
+  return assetPage(token.contractAddress, token.tokenId, "token");
+}
+
 /** The public ShopCard's link: this router's, loaded on hover or focus. */
 export function ShopCardRouterLink({ href, ...props }: ShopCardLinkProps) {
   return <Link to={href} prefetch="intent" {...props} />;
 }
 
+/** An item's card. Its image, title and action open one page: the item's, or its token's when `tokenId` names a copy. */
 export function CreationCard({
   item,
+  tokenId,
   creator,
   actions,
 }: {
   item: ProfileCreation;
+  tokenId?: string;
   creator?: ShopCardCreator;
   actions?: boolean | "view";
 }) {
   const navigate = useRouterClick();
-  const href = assetPage(item.contractAddress, item.itemId, "item");
+  const { contractAddress, itemId } = item;
+  const href = tokenId === undefined ? assetPage(contractAddress, itemId, "item") : tokenHref({ contractAddress, tokenId });
   return (
     <CreationView
       item={item}

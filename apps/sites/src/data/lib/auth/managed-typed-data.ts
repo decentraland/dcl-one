@@ -228,10 +228,8 @@ function checkOperation(typedData: Record<string, unknown>, chainId: number, con
       const [operator, approved] = decoded.args;
       if (mana) refuse("The in-app wallet approves only Decentraland's contracts.");
       if (!approved) return false;
-      // Defence in depth: selling and accepting an offer are web3-only today, so no screen asks an email account for
-      // this grant. Should one, it is a listing's or an acceptance's, to the chain's current marketplace only. An offer
-      // on an older marketplace stays refused here, and the acceptance itself needs a relayed path before an email
-      // account can be granted this, or the grant would stand with nothing sent.
+      // A listing's or an offer's acceptance's (`resaleAuthority.ts`), to the chain's current marketplace only: an offer on
+      // an older marketplace stays refused here, and its screen says so before it asks for anything.
       if (operator.toLowerCase() !== latestOffChainMarketplace(chainId).address) refuse("The in-app wallet approves only Decentraland's contracts.");
       return true;
     }

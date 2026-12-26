@@ -30,7 +30,7 @@ pub struct ListingRef {
     pub acquisition: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LineRequest {
     /// Absent only for a NAME registration (`listing.name` names it).

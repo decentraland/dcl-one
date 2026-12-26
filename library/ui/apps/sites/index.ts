@@ -117,6 +117,7 @@ export {
 } from './events/types'
 export { default as ExFlowMapPage } from './flow-map/ExFlowMapPage'
 export { HelpAccordion } from './help/HelpAccordion'
+export { DiscordInvitePage } from './help/DiscordInvitePage'
 export { HelpChatBanner } from './help/HelpChatBanner'
 export { HelpPage } from './help/HelpPage'
 export { HelpSection } from './help/HelpSection'
