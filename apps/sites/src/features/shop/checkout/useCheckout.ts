@@ -941,6 +941,9 @@ export function useCheckout(
   // account can't pay, say) ends it, and what is left waits for the buyer's own press. The cart is the account's own by
   // then, the lines added before the sign-in adopted.
   const resumedCart = useRef<string | null>(null);
+  // It buys all of that cart or none of it: a line this account can't pay, or one the finished price check didn't cover
+  // (held back until the MANA balance arrived), leaves the rest to the buyer's press too.
+  const buysWholeCart = revalidation.pricedFor === revalidationIdentity(allLines) && allLines.every((l) => payableGroups.some((g) => g.lineIds.includes(l.id)));
   const cartIdentity = snapshot.account === (account?.toLowerCase() ?? null) && allLines.length > 0 ? revalidationIdentity(allLines) : null;
   useEffect(() => {
     if (!autoConfirm) {
@@ -953,11 +956,11 @@ export function useCheckout(
       setAutoConfirm(false);
       return;
     }
-    if (canConfirm && !running) {
+    if (canConfirm && buysWholeCart && !running) {
       setAutoConfirm(false);
       void confirm();
     }
-  }, [autoConfirm, cartIdentity, canConfirm, running, confirm]);
+  }, [autoConfirm, cartIdentity, canConfirm, buysWholeCart, running, confirm]);
 
   return {
     wallet,

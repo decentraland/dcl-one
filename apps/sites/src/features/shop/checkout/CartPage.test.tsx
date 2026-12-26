@@ -9,7 +9,7 @@ import { newCheckout } from "@shop/cart/machine";
 import { partitionCart } from "@shop/cart/partition";
 import type { CartLine } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
-import { bundleOrder, creatorOrder, storeMint, wearableResale, nameResale, parcelResale, BOOK } from "@shop/payment/fixtures";
+import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { lineRule, useCheckout } from "./useCheckout";
@@ -752,6 +752,45 @@ describe("the cart page", () => {
       await screen.findByText(/doesn't cover the items paid in MANA/);
       fireEvent.click(screen.getByRole("button", { name: "Remove Vintage Jacket" }));
       await boughtNothing(demo);
+    });
+  });
+
+  describe("a checkout resumed on an email account holding MANA buys the whole cart or nothing", () => {
+    const cartOf = (lines: DemoScenario["lines"]) => {
+      sessionStorage.setItem(RESUME_CART_KEY, "1");
+      onTestFinished(() => sessionStorage.clear());
+      onTestFinished(marketplaceOn());
+      const demo = createDemo({ session: "web2", lines: lines!.map((l) => ({ ...l, unseen: true })) });
+      demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+      const page = (held: boolean | null) => (
+        <ShopManaHeldContext.Provider value={held}>
+          <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+            <CartPage />
+          </DemoShell>
+        </ShopManaHeldContext.Provider>
+      );
+      return { demo, page };
+    };
+
+    it("waits for the price of a resale whose access came after the first price check", async () => {
+      const { demo, page } = cartOf(MIXED);
+      const view = render(page(null));
+      await waitFor(() => expect(within(screen.getByRole("article", { name: "Rainbow Hat" })).queryByText("Checking the price…")).toBeNull());
+      await act(() => new Promise((r) => setTimeout(r, 200)));
+      expect(demo.relay.posts).toHaveLength(0);
+      view.rerender(page(true));
+      // Both groups run: the resale's MANA is asked for, so the hat isn't bought by itself.
+      expect(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })).toBeTruthy();
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+    });
+
+    it("leaves a cart with a line that needs a web3 wallet to the buyer's press", async () => {
+      const { demo, page } = cartOf([MIXED![0]!, { offer: (s) => legacyOrder(s), listing: { orderId: "order-1" }, name: "Vintage Jacket" }]);
+      render(page(true));
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
     });
   });
 
