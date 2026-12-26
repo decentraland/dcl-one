@@ -8,6 +8,7 @@ use bevy::{
     diagnostic::FrameCount,
     ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
     math::{FloatOrd, Vec3Swizzles},
+    pbr::check_entities_needing_specialization,
     platform::collections::{HashMap, HashSet},
     prelude::*,
     reflect::TypePath,
@@ -43,7 +44,7 @@ use ipfs::{
     bevy_variants::VariantEntityKind, ipfs_path::IpfsPath, ActiveEntityTask, ActiveScenesTask,
     EntityDefinition, IpfsAssetServer, RealmInitialLocation, SceneIpfsLocation,
 };
-use scene_material::{BoundRegion, SceneBounds, FIXED_SCENE_HEIGHT};
+use scene_material::{BoundRegion, SceneBounds, SceneMaterial, FIXED_SCENE_HEIGHT};
 use system_bridge::{LiveSceneInfo, SystemApi, SystemBridge};
 
 use super::{update_world::CrdtExtractors, LoadSceneEvent, PrimaryUser, SceneSets, SceneUpdates};
@@ -149,6 +150,8 @@ pub(crate) fn realm_lifecycle_systems() -> ScheduleConfigs<ScheduleSystem> {
         .chain()
         .in_set(RealmLifecycle)
         .before(bevy::transform::TransformSystem::TransformPropagate)
+        // a departing scene's static draws are drawn in the frame they replace it
+        .before(check_entities_needing_specialization::<SceneMaterial>)
 }
 
 #[derive(Component, Debug)]
