@@ -65,6 +65,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A timer still waiting under a fake clock would never fire: the one that sends the next batch of names is shared, and
+  // no later test would get a name.
+  cleanup();
+  vi.runOnlyPendingTimers();
   vi.useRealTimers();
   restoreChain?.();
   restoreChain = null;
