@@ -1437,9 +1437,34 @@ mod tests {
         );
     }
 
+    /// `play` of each seed from 1 to `seeds`, over the machine's threads.
+    fn each_seed<T: Send>(seeds: u64, play: impl Fn(u64) -> T + Sync) -> Vec<T> {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+        let play = &play;
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (1..=workers)
+                .map(|first| {
+                    scope.spawn(move || {
+                        (first..=seeds)
+                            .step_by(workers as usize)
+                            .map(play)
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect()
+        })
+    }
+
     /// Over the path to a deployed server the rig agrees with the headed sessions over that path
     /// as it does with the local ones without it: on `clean` its jumps, its median position error
     /// and its lag stand within the agreement's tolerances of theirs, and on `n3` its lag.
+    /// `clean` plays a hundred seeds: the rig jumps about 10 times a minute there, near the 10.78
+    /// the sessions and the tolerance allow, and over twenty seeds one draw in three passes that
+    /// by chance.
     #[test]
     fn the_rig_on_the_path_measures_as_the_production_sessions_do() {
         let play = |name: &str| {
@@ -1449,13 +1474,14 @@ mod tests {
         let (clean, net) = play("clean");
         let (mut jumps, mut secs) = (0, 0.0);
         let (mut off, mut lags) = (Vec::new(), Vec::new());
-        for seed in 1..=seeds("clean") {
+        let runs = each_seed(100, |seed| {
             let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &clean);
             let recording = run(&clean, &net, Frames::at(60.0), seed, &mut receiver);
-            let (n, s) = analyzer_jumps(&recording);
+            (analyzer_jumps(&recording), analyzer_window(&recording))
+        });
+        for ((n, s), window) in runs {
             jumps += n;
             secs += s;
-            let window = analyzer_window(&recording);
             lags.push(window.lag * GRID * 1000.0);
             off.extend(window.off);
         }
