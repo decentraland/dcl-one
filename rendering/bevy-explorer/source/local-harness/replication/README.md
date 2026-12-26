@@ -68,6 +68,8 @@ files give apart as `start_*`. `settle` is the start that a position error leave
 first `ms` of a window of `window_ms` or longer, as the observer's delay still settles from the case before.
 Both reference files were measured so, and the rig's tests measure a run the same way. Both
 leave out the sessions whose sender began the case on a faster path that the server still remembered.
+`reference-production.json` also leaves out the first of a session's repeats of a case whose repeats are all
+shorter than 30 s (`pause-1.0`): the observer still draws it at the delay of the case before.
 
 | Network | Sender's hop | Observer's hop | Meant for |
 | --- | --- | --- | --- |
@@ -151,8 +153,8 @@ where losses or outages make the observer resync, the round trip decides how lon
 lost. On the way down the path comes before the observer's own network: a send reaches the hop's stall
 only after crossing it, and the stall releases it after the hop's own delay, so the path delays the
 stream but lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
-client's network and adds to the hop's delay. On `clean` the sessions lag 335 ms with it and 200 ms
-without. The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the
+client's network and adds to the hop's delay. On `clean` the sessions of the reference files lag 328 ms with it
+and 194 ms without. The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the
 self replica from `/net_impair <case> --reference production`; unset, it is `local`. Live sessions on a
 local server compare with `local`; on a deployed server the path is real and the tools add nothing.
 
