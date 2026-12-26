@@ -18,8 +18,8 @@ import { Modal } from '../../components/Modal/Modal'
 import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { Spinner } from '../../components/Spinner/Spinner'
-import { Stepper } from '../../components/Stepper/Stepper'
 import { GeneralCheck, GeneralTime } from '../../foundations/icons/general'
+import { ShopAuthorizeSteps } from './ShopAuthorizeSteps'
 import { ShopContractLink } from './ShopContractLink'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import illustrationSuccess from './assets/modal/illustration-success.png'
@@ -205,56 +205,19 @@ function Sending({ lead, steps }: ShopSendOfferSending) {
   )
 }
 
-type Complete = Extract<ShopSendOfferStep, { kind: 'complete' }>
-
-const COMPLETE_STEPS = ['Authorize', 'Sign'] as const
-
-/** Where the offer is, and what its step does. */
-function CompleteOffer({ item, step }: { item: ShopSendOfferItem; step: Complete }) {
-  const { at, busy } = step
-  const ref = useRef<HTMLDivElement>(null)
-  const waiting = busy !== undefined
-  // Each step takes the focus from the button that brought it, and from its own while it is off.
-  useEffect(() => ref.current?.focus(), [at, waiting])
-  const number = at === 'authorize' ? 1 : 2
-  const title = at === 'authorize' ? 'Authorize MANA' : 'Sign your offer'
-  const change = (
-    <>
-      You can change it anytime in{' '}
-      <a href={step.settingsHref} target="_blank" rel="noopener noreferrer" aria-label="Settings (opens in a new tab)">
-        Settings
-      </a>
-      .
-    </>
-  )
-  return (
-    <div ref={ref} className={styles.complete} tabIndex={-1} role="group" aria-label={title}>
-      <Stepper steps={COMPLETE_STEPS} current={number} label="Your offer's steps" summary={`Step ${number} of 2 · ${COMPLETE_STEPS[number - 1]}`} />
-      <div className={styles.says}>
-        <h3 className={styles.stepTitle}>{title}</h3>
-        {step.at === 'authorize' ? (
-          <p className={styles.lead}>
-            First, authorize the <ShopContractLink {...step.approval.contract} /> on {step.approval.chain} to use your MANA when a seller accepts your
-            offer. {step.networkFee ? 'No MANA is charged now: you only pay the network fee.' : 'Nothing is charged now.'}
-          </p>
-        ) : (
-          <p className={styles.lead}>
-            MANA authorized. Sign to place your offer of {step.amount} MANA for {item.name}.
-          </p>
-        )}
-      </div>
-      {waiting ? (
-        <Alert tone="info">{busy}</Alert>
-      ) : step.at === 'authorize' ? (
-        <Alert tone="info" title={step.approval.parts ? 'Only what your offers need' : 'Only what this offer needs'}>
-          Up to {step.approval.total} MANA
-          {step.approval.parts ? `: ${step.approval.parts.offer} for this offer and ${step.approval.parts.others} for your other open offers.` : '.'} {change}
-        </Alert>
-      ) : (
-        <Alert tone="success">It stays authorized even if you don&apos;t sign this offer. {change}</Alert>
-      )}
-      {step.status}
-    </div>
+/** Where an offer whose MANA isn't authorized yet is, and what its step does. */
+function CompleteOffer({ item, step }: { item: ShopSendOfferItem; step: Extract<ShopSendOfferStep, { kind: 'complete' }> }) {
+  const shared = { label: "Your offer's steps", action: 'Sign', settingsHref: step.settingsHref, busy: step.busy, status: step.status }
+  return step.at === 'authorize' ? (
+    <ShopAuthorizeSteps {...shared} at="authorize" permission={{ ...step.approval, of: 'mana', for: 'offer', networkFee: step.networkFee }} />
+  ) : (
+    <ShopAuthorizeSteps
+      {...shared}
+      at="action"
+      title="Sign your offer"
+      lead={`MANA authorized. Sign to place your offer of ${step.amount} MANA for ${item.name}.`}
+      unless="sign this offer"
+    />
   )
 }
 

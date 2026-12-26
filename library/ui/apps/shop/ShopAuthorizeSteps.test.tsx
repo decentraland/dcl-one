@@ -1,0 +1,70 @@
+import '@testing-library/jest-dom/vitest'
+import { cleanup, render, screen, within } from '@testing-library/react'
+import type { ComponentProps } from 'react'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { ShopAuthorizeSteps, type ShopPermission } from './ShopAuthorizeSteps'
+
+type Props = ComponentProps<typeof ShopAuthorizeSteps>
+
+afterEach(cleanup)
+
+const contract = { name: 'Decentraland Marketplace', href: 'https://example.com/address/0x1' }
+const mana: ShopPermission = { of: 'mana', for: 'purchase', total: '3,500', contract, chain: 'Ethereum', networkFee: true }
+const collection: ShopPermission = { of: 'collection', contract, chain: 'Polygon' }
+const buying = { label: "Your purchase's steps", action: 'Buy', settingsHref: '/shop/settings' }
+const authorize = (permission: ShopPermission, over: Partial<Props> = {}) => ({ ...buying, at: 'authorize', permission, ...over }) as Props
+const buy = (over: Partial<Props> = {}) =>
+  ({ ...buying, at: 'action', title: 'Buy Parcel 12,-4', lead: 'MANA authorized. Confirm to buy Parcel 12,-4 for 3,500 MANA.', unless: 'buy', ...over }) as Props
+
+const current = () =>
+  within(screen.getByRole('list', { name: "Your purchase's steps" }))
+    .getAllByRole('listitem')
+    .find((row) => row.getAttribute('aria-current') === 'step')
+
+describe('when a permission is still missing', () => {
+  it('should say that a purchase asks for its own MANA alone, and what it costs', () => {
+    render(<ShopAuthorizeSteps {...authorize(mana)} />)
+    const step = screen.getByRole('group', { name: 'Authorize MANA' })
+    expect(current()).toHaveTextContent('1Authorize')
+    expect(step).toHaveTextContent('First, authorize the Decentraland Marketplace on Ethereum to use your MANA for this purchase. No MANA is charged now: you only pay the network fee.')
+    expect(screen.getByRole('link', { name: 'Decentraland Marketplace (opens in a new tab)' })).toHaveAttribute('href', contract.href)
+    expect(screen.getByRole('status')).toHaveTextContent('Only what this purchase needsUp to 3,500 MANA. You can change it anytime in Settings.')
+  })
+
+  it("should say that a collection's covers every item of it, until it is turned off", () => {
+    render(<ShopAuthorizeSteps {...authorize(collection)} />)
+    const step = screen.getByRole('group', { name: 'Authorize the sale' })
+    expect(step).toHaveTextContent('First, authorize the Decentraland Marketplace on Polygon to transfer your items of this collection when you sell them.')
+    expect(screen.getByRole('status')).toHaveTextContent('Only the first time for this collectionIt covers every item of this collection in your account, until you turn it off in Settings.')
+    expect(screen.getByRole('link', { name: 'Settings (opens in a new tab)' })).toHaveAttribute('href', '/shop/settings')
+    expect(step).not.toHaveTextContent('MANA')
+  })
+})
+
+describe('when one press takes both steps', () => {
+  it('should go on by itself, saying what the wallet waits for and keeping the focus', () => {
+    const { rerender } = render(<ShopAuthorizeSteps {...authorize(mana, { busy: 'Authorize 3,500 MANA in your wallet.' })} />)
+    const said = screen.getByRole('status')
+    expect(said).toHaveTextContent(/^Authorize 3,500 MANA in your wallet\.$/)
+    expect(screen.getByRole('group', { name: 'Authorize MANA' })).toHaveFocus()
+    screen.getByRole('link', { name: /^Decentraland Marketplace/ }).focus()
+    rerender(<ShopAuthorizeSteps {...buy({ busy: 'Confirm the purchase in your wallet.' })} />)
+    expect(current()).toHaveTextContent('2Buy')
+    // The same region, so the new text is read out.
+    expect(screen.getByRole('status')).toBe(said)
+    expect(said).toHaveTextContent(/^Confirm the purchase in your wallet\.$/)
+    expect(screen.getByRole('group', { name: 'Buy Parcel 12,-4' })).toHaveFocus()
+  })
+})
+
+describe('when the action stops after its permission was given', () => {
+  it('should stay on the second step, with what went wrong and that the authorization stays', () => {
+    const { rerender } = render(<ShopAuthorizeSteps {...buy({ busy: 'Confirm the purchase in your wallet.' })} />)
+    rerender(<ShopAuthorizeSteps {...buy({ status: <p role="alert">You declined.</p> })} />)
+    expect(current()).toHaveTextContent('2Buy')
+    expect(screen.getByText('MANA authorized. Confirm to buy Parcel 12,-4 for 3,500 MANA.')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent("It stays authorized even if you don't buy. You can change it anytime in Settings.")
+    expect(screen.getByRole('alert')).toHaveTextContent('You declined.')
+  })
+})

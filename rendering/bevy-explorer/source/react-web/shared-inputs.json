@@ -7198,6 +7198,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopAuthorizeSteps.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopAuthorizeSteps.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopAuthorizeSteps.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopBids.module.css",
           "kind": "regular"
         },
@@ -20270,6 +20282,14 @@
       "sha256": "e3b8f31e318a48e986a120099402efe75786f08b263ebabb6fad2a6a4bd58ded"
     },
     {
+      "path": "library/ui/apps/shop/ShopAuthorizeSteps.module.css",
+      "sha256": "ff762787e051088a360520286ac70022f05626efaf64247cc33a1ff0c3d5d743"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "sha256": "65553839ff453af9da98339eab7fcba27c36892b316485a0f543defa263526d7"
+    },
+    {
       "path": "library/ui/apps/shop/ShopBids.module.css",
       "sha256": "def145e7234e1b7ceb37b3878bd66b4fcb09d43f1acf5386d346815777ca29ee"
     },
@@ -20691,11 +20711,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "fbdd12ac6cb633e213e98a93eee8520ea74f150b50ea9f328aae04c6ce79068d"
+      "sha256": "8c346655f27af411766bd8a6d7fdca6f5e7c7e4d538585ee33aec46efecd2862"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "af13cebd0fbee2630d805d1e314bb309a0ed723e7d7908cf9e24783f27ee67e7"
+      "sha256": "cc99d8a9747f3fe53b77aa4c83814def53354ab071f93ffe1ee946755e0dc11c"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
@@ -20923,7 +20943,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "f8fd184015773f274bfb519b9d6bbaca030fe731d02be585e1dafcdd02679961"
+      "sha256": "efbebff68cc28b950e5d0ef369cbf27f3635ad66c4b8b94f323cf554065eacc6"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -70442,6 +70462,81 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopContractLink.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopContractLink.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopContractLink.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopBids.tsx",
       "to": "library/shop/discovery/lib/rarity.ts",
       "kind": "native:runtime"
@@ -75858,6 +75953,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
       "to": "library/ui/apps/shop/ShopContractLink.tsx",
       "kind": "native:runtime"
     },
@@ -76049,21 +76159,6 @@
     {
       "from": "library/ui/apps/shop/ShopSendOffer.tsx",
       "to": "library/ui/components/Spinner/Spinner.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "to": "library/ui/components/Stepper/Stepper.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "to": "library/ui/components/Stepper/Stepper.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "to": "library/ui/components/Stepper/Stepper.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76394,6 +76489,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopApproveOffers.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
       "kind": "test:runtime"
     },
     {
@@ -102644,6 +102754,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopApproveOffers.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
       "kind": "type"
     },
     {
