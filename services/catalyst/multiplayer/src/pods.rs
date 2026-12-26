@@ -104,6 +104,8 @@ impl PodTemplate {
             "--require-pulse-grant".to_owned(),
             "--scene-threads".to_owned(),
             cli.scene_threads.to_string(),
+            "--compute-threads".to_owned(),
+            cli.compute_threads.to_string(),
         ];
         // Genesis City's realm, the node the controller reads `/about` from: content and signed
         // fetches name it, never the engine's `localhost:8000` default. It lists no scenes, and
@@ -809,6 +811,8 @@ mod tests {
                 "--require-pulse-grant",
                 "--scene-threads",
                 "2",
+                "--compute-threads",
+                "1",
                 "--realm",
                 "http://127.0.0.1:5000",
                 "--catalyst",
