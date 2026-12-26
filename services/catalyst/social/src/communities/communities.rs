@@ -926,6 +926,10 @@ pub async fn update_community(
         return error.into_response();
     }
     let becomes_public = privacy == Some(false) && current.is_some_and(|c| c.1);
+    let private_slot = match privacy {
+        Some(true) => Some(super::write_support::effect_slot().await),
+        _ => None,
+    };
     try_resp!(map_db(
         sqlx::query(
             "UPDATE social.communities SET \
@@ -944,6 +948,13 @@ pub async fn update_community(
         .execute(&state.pool)
         .await
     ));
+    if let Some(slot) = private_slot {
+        let state = state.clone();
+        crate::shared::task::spawn(async move {
+            let _slot = slot;
+            state.call_follows_privacy(uuid).await;
+        });
+    }
     // A rename broadcast starts after the first committed UPDATE, before the
     // separately fallible thumbnail, places and request-acceptance stages.
     let mut stored_signal = None;
@@ -1240,7 +1251,7 @@ pub async fn delete_community(
         .fetch_one(&state.pool)
         .await
     ));
-    state.community_closed_to_worlds(uuid);
+    state.community_closed(uuid);
     // upstream `broadcastCommunityDeleted`: the owner hears of a moderator's
     // removal, every other member of the deletion
     let metadata = json!({

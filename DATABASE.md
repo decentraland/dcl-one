@@ -6806,6 +6806,14 @@ reads its own row for that exact generation (one primary-key probe) and removes
 a participant without one.
 Credentials are answered only after the row commits, so a member who was not
 kicked, or who joined the chat again, has it.
+Social's membership, role, privacy and closing changes reach a live call after
+their own commit, through `VoiceEviction`; the client routes do it in at most 64
+tasks per process. A role change updates one seat's `is_moderator` through an
+index and writes nothing when it already matches, so the seat keeps its
+`webhook_version`. A ban and a change to private first read the community's
+seats by primary key prefix.
+Voice expiry also retires the room of a community that is inactive or
+suspended, with one primary-key probe of `social.communities` for each call.
 A generated intent stores its UUID in `room_id` and original community or call
 ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
 outside a transaction and successful completion removes only its own revision.

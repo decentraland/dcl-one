@@ -4,18 +4,152 @@
 //! `getActiveCommunityVoiceChatsForUser` (`logic/community-voice/
 //! community-voice.ts` at `b6b2cef`): a member's room carries no
 //! `positions`/`worlds`; a non-member's carries those of the community's
-//! places and is listed only when it has one.
+//! places and is listed only when it has one. Also how a live call follows
+//! its community: who may be in it, who moderates it and whether it goes on.
 
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 
-use crate::CommunityId;
+use crate::{Address, CommunityId, CommunityStanding};
+use futures::StreamExt;
 
 use super::dto::{ActiveCommunityVoiceChat, ActiveVoiceChatsData};
 use super::http::{CommError, EnvelopeData};
 use super::places::{destinations_of, positions_and_worlds};
+use super::standing::load_standing_from_database;
+use super::write_support::EFFECT_SLOTS;
 use super::{SharedState, queries, signed_path};
+
+/// Guests removed at a time from the call of a community that becomes private.
+const GUEST_REMOVALS: usize = 4;
+
+/// Each of these runs after its change is committed. A failure is logged and
+/// never fails the community request.
+impl super::State {
+    /// A leave or kick takes the seat in a private community. Anyone may
+    /// listen to a public one, so there a moderator only stops moderating.
+    pub(super) async fn call_follows_exit(
+        &self,
+        community: CommunityId,
+        wallet: &Address,
+        moderated: bool,
+    ) {
+        match queries::is_private(&self.pool, community).await {
+            Ok(Some(true)) => self.remove_from_call(community, wallet.as_str()).await,
+            Ok(Some(false)) if moderated => self.call_follows_role(community, wallet, false).await,
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, %community, %wallet, "privacy lookup for the voice call failed; the seat stays")
+            }
+        }
+    }
+
+    /// A banned wallet has no seat, in a public community either.
+    pub(super) async fn call_follows_ban(&self, community: CommunityId, wallet: &Address) {
+        if !self.call_seats(community).await.is_empty() {
+            self.remove_from_call(community, wallet.as_str()).await;
+        }
+    }
+
+    /// Owners and moderators keep a call open. Two changes can get here out of
+    /// order, so a changed seat is compared with the stored role again.
+    pub(super) async fn call_follows_role(
+        &self,
+        community: CommunityId,
+        wallet: &Address,
+        mut moderates: bool,
+    ) {
+        let Some(voice) = self.voice.get() else {
+            return;
+        };
+        let followed = async {
+            while voice
+                .set_moderator(community, wallet.as_str(), moderates)
+                .await?
+            {
+                let stored = load_standing_from_database(&self.pool, community, wallet)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .is_at_least(CommunityStanding::Moderator);
+                if stored == moderates {
+                    break;
+                }
+                moderates = stored;
+            }
+            Ok::<_, String>(())
+        };
+        if let Err(error) = followed.await {
+            tracing::warn!(error, %community, %wallet, "the voice call did not follow a role change");
+        }
+    }
+
+    /// A community that becomes private keeps only its members in the call.
+    pub(super) async fn call_follows_privacy(&self, community: CommunityId) {
+        let seats = self.call_seats(community).await;
+        if seats.is_empty() {
+            return;
+        }
+        let guests: Vec<String> = match sqlx::query_scalar(
+            "SELECT seat FROM unnest($2::text[]) AS seat WHERE NOT EXISTS \
+               (SELECT 1 FROM social.community_members m WHERE m.community_id = $1 AND m.member_address = seat)",
+        )
+        .bind(community)
+        .bind(&seats)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(guests) => guests,
+            Err(e) => {
+                tracing::warn!(error = %e, %community, "member lookup for the voice call failed; its guests stay");
+                return;
+            }
+        };
+        futures::stream::iter(&guests)
+            .for_each_concurrent(GUEST_REMOVALS, |guest| {
+                self.remove_from_call(community, guest)
+            })
+            .await;
+    }
+
+    /// Ends the call of a closed community in a task of its own. The voice
+    /// expiry job ends a call this one misses.
+    pub(super) fn end_call(&self, community: CommunityId) {
+        let (Some(voice), Ok(slot)) = (self.voice.get().cloned(), EFFECT_SLOTS.try_acquire())
+        else {
+            return;
+        };
+        crate::shared::task::spawn(async move {
+            let _slot = slot;
+            if let Err(error) = voice.end_call(community).await {
+                tracing::warn!(error, %community, "failed to end the voice call of a closed community");
+            }
+        });
+    }
+
+    async fn call_seats(&self, community: CommunityId) -> Vec<String> {
+        let Some(voice) = self.voice.get() else {
+            return Vec::new();
+        };
+        voice.seats(community).await.unwrap_or_else(|error| {
+            tracing::warn!(error, %community, "seat lookup for the voice call failed");
+            Vec::new()
+        })
+    }
+
+    async fn remove_from_call(&self, community: CommunityId, wallet: &str) {
+        let Some(voice) = self.voice.get() else {
+            tracing::warn!(%community, wallet, "no voice transport attached, the voice seat stays");
+            return;
+        };
+        match voice.evict(community, wallet).await {
+            Ok(()) => tracing::info!(%community, wallet, "removed a wallet from the voice call"),
+            Err(error) => {
+                tracing::warn!(error, %community, wallet, "failed to remove a wallet from the voice call")
+            }
+        }
+    }
+}
 
 /// What a community voice STARTED update carries beyond the name (upstream
 /// `startCommunityVoiceChat`): the positions and worlds of the community's

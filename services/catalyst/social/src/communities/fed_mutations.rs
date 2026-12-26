@@ -186,6 +186,9 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
         tx.commit().await
     }
     .await;
+    if applied.is_ok() && m.private == Some(true) {
+        ctx.state.call_follows_privacy(community).await;
+    }
     applied.map(|_| ok(signature_hash)).unwrap_or_else(db_err)
 }
 
@@ -215,7 +218,7 @@ pub(super) async fn delete(ctx: &Ctx<'_>, id: &str) -> Response {
     }
     .await;
     if let Ok(true) = applied {
-        ctx.state.community_closed_to_worlds(community);
+        ctx.state.community_closed(community);
     }
     applied.map(|_| ok(signature_hash)).unwrap_or_else(db_err)
 }
@@ -406,29 +409,33 @@ pub(super) async fn leave(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
     if !address.eq_ignore_ascii_case(signer.as_str()) {
         return err_json(StatusCode::FORBIDDEN, "path address must match signer");
     }
-    match load_standing(&ctx.state.pool, community, &signer).await {
+    let moderated = match load_standing(&ctx.state.pool, community, &signer).await {
         Ok(s) if s.tier() == CommunityStanding::Owner => {
             return err_json(
                 StatusCode::UNAUTHORIZED,
                 format!("The owner cannot leave the community {id}"),
             );
         }
-        Ok(_) => {}
+        Ok(s) => s.tier() == CommunityStanding::Moderator,
         Err(refusal) => return own_detail(&refusal),
-    }
-    role_action_reply(
-        apply_role_action(
-            ctx.state,
-            &signed,
-            &signed.message.community_id,
-            community,
-            &signer,
-            &signer,
-            "none",
-            async |_| Ok(()),
-        )
-        .await,
+    };
+    let result = apply_role_action(
+        ctx.state,
+        &signed,
+        &signed.message.community_id,
+        community,
+        &signer,
+        &signer,
+        "none",
+        async |_| Ok(()),
     )
+    .await;
+    if matches!(result, Ok(Some(_))) {
+        ctx.state
+            .call_follows_exit(community, &signer, moderated)
+            .await;
+    }
+    role_action_reply(result)
 }
 
 pub(super) async fn role(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
@@ -471,19 +478,23 @@ pub(super) async fn role(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
             "actor cannot assign roles for this member",
         );
     }
-    role_action_reply(
-        apply_role_action(
-            ctx.state,
-            &signed,
-            &m.community_id,
-            community,
-            &signer,
-            &target,
-            role,
-            async |_| Ok(()),
-        )
-        .await,
+    let result = apply_role_action(
+        ctx.state,
+        &signed,
+        &m.community_id,
+        community,
+        &signer,
+        &target,
+        role,
+        async |_| Ok(()),
     )
+    .await;
+    if matches!(result, Ok(Some(_))) {
+        ctx.state
+            .call_follows_role(community, &target, role == "mod")
+            .await;
+    }
+    role_action_reply(result)
 }
 
 pub(super) async fn ban(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
@@ -532,9 +543,7 @@ pub(super) async fn ban(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
     .await;
     match result {
         Ok(Some(sig)) => {
-            ctx.state
-                .evict_from_private_community_voice(community, &target)
-                .await;
+            ctx.state.call_follows_ban(community, &target).await;
             ok(sig)
         }
         other => role_action_reply(other),

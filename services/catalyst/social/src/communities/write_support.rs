@@ -13,6 +13,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use tracing::Instrument as _;
 
 use crate::{
     Address, AuthorityNotEstablished, CommunityId, CommunityPermission, CommunityStanding,
@@ -29,6 +30,8 @@ pub type Refusal = Box<Response>;
 pub(super) fn membership_lock(community: CommunityId) -> sqlx::postgres::PgAdvisoryLock {
     sqlx::postgres::PgAdvisoryLock::new(format!("social-community-membership:{community}"))
 }
+
+pub(super) type MembershipGuard = sqlx::postgres::PgAdvisoryLockGuard<MembershipConnection>;
 
 /// Own the existing pooled connection while acquisition can still be cancelled.
 /// SQLx's native guard queues an unlock, but returning a cancelled blocked query
@@ -72,7 +75,7 @@ tokio::task_local! {
 pub(super) async fn acquire_membership(
     pool: &sqlx::PgPool,
     community: CommunityId,
-) -> sqlx::Result<sqlx::postgres::PgAdvisoryLockGuard<MembershipConnection>> {
+) -> sqlx::Result<MembershipGuard> {
     let limits = (Duration::from_secs(1), "SET LOCAL lock_timeout = '750ms'");
     #[cfg(test)]
     let limits = TEST_MEMBERSHIP_LIMITS
@@ -96,6 +99,34 @@ pub(super) async fn acquire_membership(
     })
     .await
     .map_err(|_| sqlx::Error::PoolTimedOut)?
+}
+
+/// Bounds the changes whose effects still run. A handler takes a slot before
+/// it writes and before it takes a connection.
+pub(super) static EFFECT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+
+pub(super) async fn effect_slot() -> tokio::sync::SemaphorePermit<'static> {
+    EFFECT_SLOTS.acquire().await.expect("the slots stay open")
+}
+
+/// Runs a write and its effects in a task of its own and waits for it, so a
+/// request that ends early leaves neither half done.
+pub(super) async fn finish_in_task<T: Send + 'static>(
+    slot: tokio::sync::SemaphorePermit<'static>,
+    work: impl Future<Output = T> + Send + 'static,
+) -> T {
+    let work = async move {
+        let _slot = slot;
+        work.await
+    };
+    match crate::shared::task::spawn_with(work.in_current_span()).await {
+        Ok(answer) => answer,
+        Err(e) => match e.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            // Only a runtime that stops cancels the task, and it stops this request too.
+            Err(_) => std::future::pending().await,
+        },
+    }
 }
 
 pub fn refuse(code: StatusCode, message: impl Into<String>) -> Refusal {

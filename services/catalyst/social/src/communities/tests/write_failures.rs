@@ -11,6 +11,9 @@ impl super::super::VoiceEviction for VoiceCalls {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
+    fn seats(&self, _: CommunityId) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(vec!["0x00000000000000000000000000000000000000aa".into()]) })
+    }
 }
 #[tokio::test]
 async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
