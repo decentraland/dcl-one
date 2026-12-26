@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::broker::{
-    mined_released_tx, rebroadcast_recorded_buy, send_recorded_buy, sent_unrecorded, unreverted_txs,
+    mined_released_tx, rebroadcast_recorded_buy, registered_by_another_buy, send_recorded_buy,
+    sent_unrecorded, unreverted_txs,
 };
 use crate::checkout::calls::{
     PurchaseMode, build_mana_approve, build_name_mint, build_name_secondary, build_name_transfer,
@@ -232,10 +233,14 @@ pub async fn buy(
         charge_cents: body.charge_cents,
     });
     // The NAME may be taken by this key's own buy, its receipt not found yet:
-    // `nameTaken` is final, so it is answered only once that is ruled out.
+    // `nameTaken` is final, so it is answered only once that is ruled out, by
+    // the receipts or by the registration the index holds.
     if let Err(ApiError::PaymentRule(Refused(Refusal::NameTaken { .. }))) = &guarded {
         let own = unreverted_txs(&state, signer, &key).await?;
-        if !own.is_empty() {
+        if !own.is_empty()
+            && !registered_by_another_buy(&state, &key, &registrar_hex, name_token_id, &custody_hex)
+                .await
+        {
             let own = own.join(", ");
             tracing::error!(idempotency_key = %key, tx_hashes = %own, "the NAME is registered and the receipt of this key's own buy was not found; reconcile manually if a retry does not settle it");
             return Err(ApiError::RelayerTimeout(format!(
