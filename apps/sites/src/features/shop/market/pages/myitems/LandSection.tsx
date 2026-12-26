@@ -15,7 +15,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { manaText, shortDateText } from "../../../land/format";
 import LandCard from "../../../land/LandCard";
 import { CREATOR_HUB_HREF, SDK_DOCS_HREF } from "../../../land/links";
-import { formatDate, LoadFailure, nextPageFailed } from "../../components/kit";
+import { formatDate, LoadFailure, useNextPage } from "../../components/kit";
 
 const PAGE_SIZE = 48;
 
@@ -42,6 +42,7 @@ function OwnedLand({ address }: { address: string }) {
       return loaded < last.total && last.results.length > 0 ? loaded : undefined;
     },
   });
+  const next = useNextPage(query);
   if (query.isPending) return <ShopInventorySkeleton label="Loading your LAND…" />;
   if (!query.data) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
   const land = query.data.pages.flatMap((page) => page.results);
@@ -49,9 +50,9 @@ function OwnedLand({ address }: { address: string }) {
   return (
     <ShopOwnedLands
       hasMore={query.hasNextPage}
-      loadingMore={query.isFetchingNextPage}
-      onLoadMore={() => void query.fetchNextPage()}
-      failure={nextPageFailed(query) ? <LoadFailure error={query.error} what="More of your LAND" onRetry={() => void query.fetchNextPage()} /> : null}
+      loadingMore={next.loading}
+      onLoadMore={next.load}
+      failure={next.failed ? <LoadFailure error={query.error} what="More of your LAND" onRetry={next.load} /> : null}
     >
       {land.map((result, position) => (
         <LandCard key={result.nft.id} result={result} position={position} owned />

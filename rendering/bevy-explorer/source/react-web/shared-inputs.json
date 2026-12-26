@@ -20623,7 +20623,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "sha256": "089c2e84b6527dae5535b1c2b371b2c3cf83815f1e566b4207014c8b226c76d2"
+      "sha256": "1a0f83a38794dc95b0bcb40fa2a83a88d2ce8ce65984f8371a1dca22c56e6441"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentChoice.module.css",

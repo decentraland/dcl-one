@@ -8,8 +8,8 @@ import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
-import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
-import { useContext, useMemo, useState, type ReactNode } from "react";
+import { QueryClient, QueryClientContext, QueryClientProvider, type UseInfiniteQueryResult } from "@tanstack/react-query";
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -158,10 +158,23 @@ const SOURCE_TEXT: Record<string, string> = {
   "catalyrst-fed": "federation",
 };
 
-/** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
-/** A list whose next page failed, and isn't being asked for again: it keeps what it shows, with the failure after it. */
-export const nextPageFailed = (query: { isFetchNextPageError: boolean; isFetchingNextPage: boolean }) => query.isFetchNextPageError && !query.isFetchingNextPage;
+/**
+ * A list's next page: whether it is on its way, whether it failed (the list keeps what it shows, with the failure after it),
+ * and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would take that read's place.
+ */
+export function useNextPage({ isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage }: Pick<UseInfiniteQueryResult, "isFetching" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage">) {
+  const [asked, setAsked] = useState(false);
+  // Decided once drawn, not in the press: a read that has just begun may not be on the page yet.
+  useEffect(() => {
+    if (!asked || isFetching) return;
+    setAsked(false);
+    void fetchNextPage();
+  }, [asked, isFetching, fetchNextPage]);
+  const loading = asked || isFetchingNextPage;
+  return { loading, failed: isFetchNextPageError && !loading, load: () => setAsked(true) };
+}
 
+/** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
   // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.

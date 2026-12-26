@@ -892,6 +892,46 @@ describe("capabilities and caches", () => {
     expect(qc.getQueryState(own)!.isInvalidated).toBe(false);
   });
 
+  it.each([["held by the list", true], ["of another kind", false]])("leaves the LAND it had yet to read again still to be read, after a token is gone: %s", (_, held) => {
+    const qc = new QueryClient();
+    const [land, bought] = [parcelResult({ x: 1, y: 2 }), parcelResult({ x: 3, y: 4 })];
+    const own = myLandKey(BOOK.buyer, "owned");
+    const before = { pages: [{ results: [land, bought], total: 2 }], pageParams: [0] };
+    qc.setQueryData(own, before, { updatedAt: 1 });
+    void qc.invalidateQueries({ queryKey: own });
+    const token = held ? { contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId } : { contractAddress: BOOK.collection, tokenId: "42" };
+    patchManageCaches(qc, { address: BOOK.buyer, ...token }, { kind: "gone" });
+    expect(qc.getQueryState(own)!.isInvalidated).toBe(true);
+    if (held) expect(qc.getQueryData<InfiniteData<{ results: NftResult[] }>>(own)!.pages[0]!.results).toEqual([bought]);
+    else expect([qc.getQueryData(own), qc.getQueryState(own)!.dataUpdatedAt]).toEqual([before, 1]);
+  });
+
+  it("has the LAND it was reading as a token went read again, as that read is dropped", async () => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const own = myLandKey(BOOK.buyer, "owned");
+    qc.setQueryData(own, { pages: [{ results: [land], total: 1 }], pageParams: [0] });
+    let dropped = false;
+    void qc.prefetchQuery({ queryKey: own, staleTime: 0, queryFn: ({ signal }) => new Promise(() => signal.addEventListener("abort", () => (dropped = true))) });
+    await vi.waitFor(() => expect(qc.getQueryState(own)!.fetchStatus).toBe("fetching"));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId }, { kind: "gone" });
+    expect([dropped, qc.getQueryState(own)!.isInvalidated]).toEqual([true, true]);
+    expect(qc.getQueryData<InfiniteData<{ results: NftResult[] }>>(own)!.pages[0]!.results).toEqual([]);
+  });
+
+  it("counts a token that is gone in every page of its list, so none asks for a page past the last", () => {
+    const qc = new QueryClient();
+    const land = [1, 2, 3].map((x) => parcelResult({ x, y: 1 }));
+    const own = myLandKey(BOOK.buyer, "owned");
+    qc.setQueryData(own, { pages: [{ results: land.slice(0, 2), total: 3 }, { results: land.slice(2), total: 3 }], pageParams: [0, 2] });
+    const asset = (tokenId: string): MyAsset => ({ id: tokenId, contractAddress: BOOK.collection, tokenId, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null });
+    qc.setQueryData(["my-assets", BOOK.buyer, "wearables"], { pages: [{ items: [asset("1"), asset("2")], total: 3 }, { items: [asset("3")], total: 3 }], pageParams: [0, 2] });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land[0]!.nft.contractAddress, tokenId: land[0]!.nft.tokenId }, { kind: "gone" });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "1" }, { kind: "gone" });
+    const totals = (key: readonly unknown[]) => qc.getQueryData<InfiniteData<{ total: number }>>(key)!.pages.map((page) => page.total);
+    expect([totals(own), totals(["my-assets", BOOK.buyer, "wearables"])]).toEqual([[2, 2], [2, 2]]);
+  });
+
   it("reads the account's LAND again once a new listing is up, and nobody else's", () => {
     const qc = new QueryClient();
     const land = parcelResult();

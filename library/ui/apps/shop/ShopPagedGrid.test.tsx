@@ -69,6 +69,20 @@ describe('ShopPagedGrid', () => {
     expect(screen.getByRole('link', { name: 'Card 3' })).toHaveFocus()
   })
 
+  it('should take the keyboard back to the button when what failed goes away with no new card', () => {
+    const view = askForMore()
+    view.rerender(grid({ failed: true }))
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus()
+    view.rerender(grid())
+    expect(screen.getByRole('button', { name: 'Load more' })).toHaveFocus()
+  })
+
+  it('should take the keyboard to the last card when the next page brings none', () => {
+    const view = askForMore()
+    view.rerender(grid({ hasMore: false }))
+    expect(screen.getByRole('link', { name: 'Card 2' })).toHaveFocus()
+  })
+
   it('should leave focus where the account moved it meanwhile', () => {
     const view = askForMore()
     screen.getByRole('link', { name: 'Elsewhere' }).focus()

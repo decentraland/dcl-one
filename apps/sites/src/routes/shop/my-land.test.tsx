@@ -143,9 +143,31 @@ describe("My items › LAND", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     down = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    expect(screen.queryByText("We couldn't load more of your LAND.")).toBeNull();
     await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(60));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(within(screen.getAllByTestId("land-card")[48]!).getAllByRole("link")[0]).toHaveFocus();
+  });
+
+  it("asks for the next LAND once the ones it shows are read again, when it is asked meanwhile", async () => {
+    let rows = Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 }));
+    let answer = () => {};
+    let held: Promise<void> | null = null;
+    const slow: FakeRoute = { ...nfts([]), reply: async (request) => (await held, nfts(rows).reply(request)) };
+    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [slow, importable] });
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    // It bought one, which comes first.
+    rows = [parcelResult({ x: 99, y: 9 }), ...rows];
+    held = new Promise((resolve) => (answer = resolve));
+    act(() => void m.client.invalidateQueries({ predicate: isMyLand }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    answer();
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(61));
+    expect(m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip"))).toEqual(["0", "0", "48"]);
+    expect(within(screen.getAllByTestId("land-card")[0]!).getAllByRole("link")[0]).toHaveAttribute("href", `/shop/token/${LAND}/${landTokenId(99, 9)}`);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
   it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {

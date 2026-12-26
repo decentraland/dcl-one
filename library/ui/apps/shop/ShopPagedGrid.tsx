@@ -40,10 +40,12 @@ export function ShopPagedGrid({
     if (loadingMore || asked.current === null) return
     const at = document.activeElement
     const moved = at !== null && at !== document.body && !next.current?.contains(at)
-    const card = grid.current?.children[asked.current]
-    const target = failed
-      ? next.current?.querySelector('button')
-      : card?.querySelector<HTMLElement>(REACHABLE)
+    const card = (at?: Element | null) => at?.querySelector<HTMLElement>(REACHABLE)
+    // With no new card (none came, or what failed went away by itself), it goes on to the button, or to the last card.
+    const target =
+      (failed ? null : card(grid.current?.children[asked.current])) ??
+      next.current?.querySelector('button') ??
+      card(grid.current?.lastElementChild)
     if (!moved) target?.focus()
     if (moved || !failed) asked.current = null
   }, [loadingMore, failed])

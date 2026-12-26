@@ -21,7 +21,7 @@ import { useArchivedBids } from "../store/archivedBids";
 import AssetTile from "../components/AssetTile";
 import BidRow from "../components/BidRow";
 import { OffersApproval } from "../components/OffersApproval";
-import { EnsureQueryClient, LoadFailure, Loading, nextPageFailed } from "../components/kit";
+import { EnsureQueryClient, LoadFailure, Loading, useNextPage } from "../components/kit";
 import { LandSection } from "./myitems/LandSection";
 // From shop@2d3bf62:app/src/assets/empty/signin-empty.svg (Apache-2.0, Metaverse Holdings Ltd.).
 import signInArt from "./myitems/signin-empty.svg";
@@ -150,13 +150,14 @@ function OwnedGrid({
   onClear: () => void;
 }) {
   const { query, items } = owned;
+  const next = useNextPage(query);
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
   const what = SECTION_LABEL[section].toLowerCase();
   if (query.isPending) return <ShopInventorySkeleton label={`Loading your ${what}…`} />;
   if (!query.data) return <LoadFailure error={query.error} what={`Your ${what}`} onRetry={() => void query.refetch()} />;
-  return <ShopInventoryGrid empty={items.length===0} emptyArt={onSale ? salesEmptyIllustration : itemsEmptyIllustration} names={section==="names"} filtered={filtered} onClear={onClear} itemsHref={itemsHref} openItems={openItems} hasMore={query.hasNextPage} loadingMore={query.isFetchingNextPage} onLoadMore={()=>void query.fetchNextPage()} failure={nextPageFailed(query) ? <LoadFailure error={query.error} what={`More of your ${what}`} onRetry={() => void query.fetchNextPage()} /> : null}>
+  return <ShopInventoryGrid empty={items.length===0} emptyArt={onSale ? salesEmptyIllustration : itemsEmptyIllustration} names={section==="names"} filtered={filtered} onClear={onClear} itemsHref={itemsHref} openItems={openItems} hasMore={query.hasNextPage} loadingMore={next.loading} onLoadMore={next.load} failure={next.failed ? <LoadFailure error={query.error} what={`More of your ${what}`} onRetry={next.load} /> : null}>
  {items.map(asset=><AssetTile key={asset.id} asset={asset}/>)}
  </ShopInventoryGrid>
 }
