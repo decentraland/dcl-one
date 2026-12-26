@@ -37,7 +37,7 @@ export const CAREER_MONDAYS_EVENT_ID = "0795dec0-4862-4f19-a4d5-d0f3c3c3b559";
 export const TAKEOVER_TUESDAYS_EVENT_ID =
   "efc2bf0f-bf0d-447a-82a2-fe7a5650ca19";
 export const WATCH_PARTY_WEDNESDAYS_EVENT_ID =
-  "e22333e4-4277-4b59-b99b-ba3174e1dd29";
+  "790c339c-29fa-4664-b677-94d28bd4b6e8";
 
 /** The recurring events and their artwork. */
 export const WEEKLY_RITUALS = [
