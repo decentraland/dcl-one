@@ -69,7 +69,10 @@ export async function placeBid(opts: {
 }): Promise<Trade> {
   const { chainId } = opts.target;
   const spender = latestOffChainMarketplace(chainId).address;
-  const approval = { review: opts.review, chainId, spender, wait: opts.wait };
+  const { target } = opts;
+  // An offer for any copy of an item names no token to look at.
+  const beforeAsk = "tokenId" in target ? () => refuseReported(target) : undefined;
+  const approval = { review: opts.review, chainId, spender, wait: opts.wait, beforeAsk };
   const publish = async () => {
     opts.onPhase?.("signing");
     const trade = await createBidTrade({

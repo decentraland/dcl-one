@@ -12,7 +12,7 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await
 const { AllowMarketplace } = await import("./AllowMarketplace");
 
 const token = { name: "Parcel 12,-4", category: "parcel", contractAddress: `0x${"f8".repeat(20)}`, tokenId: "7", chainId: 1 } as never;
-const reviewed = { purchase: { kind: "action" as const, chainId: 1, action: { name: "allowSales" as const, args: {} as never }, item: { name: "Parcel 12,-4", kind: "Parcel" } } };
+const reviewed = { purchase: { kind: "action" as const, chainId: 1, action: { name: "allowSales" as const, args: {} as never }, token: { contractAddress: "0x01", tokenId: "7" }, item: { name: "Parcel 12,-4", kind: "Parcel" } } };
 
 describe("AllowMarketplace", () => {
   it.each([

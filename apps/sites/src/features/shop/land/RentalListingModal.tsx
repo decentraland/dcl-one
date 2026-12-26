@@ -38,6 +38,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, Dia
 import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { DialogHint, SummaryRows, TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { refuseReported } from "../market/lib/reported";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
 import styles from "../seller/pages/TokenSell.module.css";
 import rentStyles from "./RentOnEthereum.module.css";
@@ -179,6 +180,7 @@ function RentalListingDialog({
 
   const authorize = () =>
     run(async (review) => {
+      await refuseReported(asset);
       await ensureOperatorApproval(provider, {
         review,
         chainId: asset.chainId,
@@ -209,6 +211,8 @@ function RentalListingDialog({
 
   const removeOld = () =>
     run(async (review) => {
+      // Paid only to list it again, which would be refused. The removal dialog still takes it down.
+      await refuseReported(asset);
       const { signal } = gone.current;
       let submitted = false;
       await removeRental({
@@ -308,7 +312,7 @@ function RentalListingDialog({
           {alert}
           <DialogCtas>
             {cancel}
-            <DialogButton variant="primary" onClick={() => void authorize()}>
+            <DialogButton variant="primary" disabled={reported} onClick={() => void authorize()}>
               Allow
             </DialogButton>
           </DialogCtas>
@@ -321,7 +325,7 @@ function RentalListingDialog({
           {alert}
           <DialogCtas>
             {cancel}
-            <DialogButton variant="primary" onClick={() => setStep("form")}>
+            <DialogButton variant="primary" disabled={reported} onClick={() => setStep("form")}>
               Continue
             </DialogButton>
           </DialogCtas>
@@ -333,7 +337,7 @@ function RentalListingDialog({
             className={styles.form}
             onSubmit={(e) => {
               e.preventDefault();
-              if (!invalid && changed) setStep(editing ? "editConfirm" : "confirm");
+              if (!invalid && changed && !reported) setStep(editing ? "editConfirm" : "confirm");
             }}
           >
             <div className={styles.fields}>
@@ -379,7 +383,7 @@ function RentalListingDialog({
               ) : (
                 cancel
               )}
-              <DialogButton variant="primary" type="submit" disabled={invalid || !changed}>
+              <DialogButton variant="primary" type="submit" disabled={invalid || !changed || reported}>
                 {editing ? "Update listing" : "Continue"}
               </DialogButton>
             </DialogCtas>
@@ -401,7 +405,7 @@ function RentalListingDialog({
             <DialogButton variant="secondary" onClick={() => back()}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void sign()}>
+            <DialogButton variant="primary" disabled={reported} onClick={() => void sign()}>
               Confirm
             </DialogButton>
           </DialogCtas>
@@ -441,11 +445,11 @@ function RentalListingDialog({
               </DialogButton>
             ) : null}
             {stepOneDone ? (
-              <DialogButton variant="primary" onClick={() => void sign()}>
+              <DialogButton variant="primary" disabled={reported} onClick={() => void sign()}>
                 Sign message
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void removeOld()}>
+              <DialogButton variant="primary" disabled={reported} onClick={() => void removeOld()}>
                 Confirm transaction
               </DialogButton>
             )}

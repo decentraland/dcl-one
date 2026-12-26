@@ -59,6 +59,8 @@ async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Part
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-\d$/, reply: () => ({ body: { ok: true, data: stored } }) }, { method: "GET", path: /^\/v1\/reported-tokens\/1\/0x[0-9a-f]{40}\/7$/, reply: () => ({ body: { ok: true, data: { reported: s.reported } } }) }], { signer: SELLER }).client);
   return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, seller: SELLER, price: MANA(8), contractAddress: LAND, tokenId: "7", chainId: CHAIN.ETHEREUM, expiresAt: expiresAtMs, fingerprint: "0x", ...row } as Bid;
 }
+/** Whether the page the dialog is on reads the token as reported. */
+let told = false;
 function open(bid: Bid, env?: EthereumPurchaseEnv, over?: object) {
   const host: ShopWalletHost = {
     identity: { signer: SELLER, ephemeral: { address: `0x${"00".repeat(19)}01`, privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
@@ -71,7 +73,7 @@ function open(bid: Bid, env?: EthereumPurchaseEnv, over?: object) {
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ShopWalletProvider host={host}>
-          <AcceptEthereumOffer token={token(over)} bid={bid} onClose={onClose} env={env} />
+          <AcceptEthereumOffer token={token(over)} bid={bid} reported={told} onClose={onClose} env={env} />
         </ShopWalletProvider>
       </MemoryRouter>
     </QueryClientProvider>
@@ -90,6 +92,7 @@ beforeEach(() => {
   did = { refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) };
   Object.assign(s, { on: true, seen: [], sent: null, wallet: null, reported: false, states: { acceptOffer: { kind: "live" } }, rival: null, asked: [], views: { allowSales: view(), acceptOffer: view() } });
   resetCancelledOffersForTests();
+  told = false;
 });
 
 describe("when an email account accepts an offer on Ethereum", () => {
@@ -127,6 +130,21 @@ describe("when an email account accepts an offer on Ethereum", () => {
     fireEvent.click(allow.getByRole("button", { name: "Allow" }));
     expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("This item was reported as stolen.");
     expect(did.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, unknown>, string | null]>([
+    ["its review", {}, "shop-accept-blocked"],
+    ["a new fee to confirm", { review: null, send: { kind: "fee-moved", confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: ETH.balance, steps: [{ step: "accept", state: "waiting" }] } }, "shop-accept-blocked"],
+    ["one on its way", { review: null, busy: true, mustStayOpen: true, send: { kind: "sending", steps: [{ step: "accept", state: "sent" }] } }, null],
+  ])("should, once its page reads the token as reported, stop %s", async (_, over, blocked) => {
+    const page = open(await offer());
+    await screen.findByTestId("shop-accept-confirm");
+    s.views.acceptOffer = view(over);
+    told = true;
+    page.again();
+    if (blocked) expect(screen.getByTestId(blocked)).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+    else expect(screen.getByTestId("ethereum-send")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Accept offer|Confirm the new fee/ })).toBeNull();
   });
 
   it.each([

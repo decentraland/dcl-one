@@ -35,7 +35,7 @@ import { deployedOffChainMarketplaces, ERC20_ABI } from "@shop/market/lib/contra
 import { signedTradeTypedData } from "@shop/market/lib/resaleIntent";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
 import { DeadlineError, withDeadline } from "./deadline";
-import { sellsReported } from "../lib/reported";
+import { sellsReported, tokenReported } from "../lib/reported";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
@@ -195,7 +195,12 @@ export function createEthereumSender(deps: SenderDeps) {
         const allowance = await readable(() => onceBlockIsThere(() => callAt(chainId, block, { address: ethereumMana(chainId), abi: ERC20_ABI, functionName: "allowance", args: [self as Hex, tx.to as Hex] }), deps.sleep));
         if ((allowance as bigint) > intent.venue.manaCap) throw new SendRefusedError("intent");
       }
-      if (await sellsReported({ chainId, to: tx.to, data: tx.data })) throw new SendRefusedError("simulation", "reported");
+      // The sale this step is for, not only the sale itself: a MANA approval would be paid for one that is then refused.
+      const sale = stepCall(intent, "buy");
+      // No call names the token an offer's approval, or a permission to sell or rent, is for: its venue does.
+      const named = intent.venue.kind === "offer" || intent.venue.kind === "action" ? intent.venue.token : undefined;
+      const reported = named ? await tokenReported({ chainId, contractAddress: named.contract, tokenId: named.tokenId.toString() }) : sale ? await sellsReported({ chainId, ...sale }) : false;
+      if (reported) throw new SendRefusedError("simulation", "reported");
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {

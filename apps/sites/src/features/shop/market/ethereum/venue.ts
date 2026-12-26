@@ -39,8 +39,9 @@ export type EthereumPurchase =
   /**
    * The approval an offer needs before it is signed. `open`: what the account's other open offers on the newest marketplace
    * take; `price`: this one, 0n to cover the open ones again. It is the same one for the account whatever the offer is for.
+   * `token`: what this one is for, asked about before each step is paid; none when it only covers the open ones.
    */
-  | { kind: "offer"; chainId: number; open: bigint; price: bigint; item: ShopEthereumItem }
+  | { kind: "offer"; chainId: number; open: bigint; price: bigint; token?: { contractAddress: string; tokenId: string }; item: ShopEthereumItem }
   /** Cancels an offer the account signed, on the marketplace it was signed for. */
   | { kind: "cancel"; trade: Trade; item: ShopEthereumItem }
   /**
@@ -49,8 +50,8 @@ export type EthereumPurchase =
    * purchase: nothing changes who this one is for.
    */
   | { kind: "transfer"; chainId: number; contractAddress: string; tokenId: string; to: string; fingerprint?: Hex | null; item: ShopEthereumItem }
-  /** One of `ethereumActions.ts`, with what its page showed. */
-  | { kind: "action"; chainId: number; action: EthereumAction; item: ShopEthereumItem };
+  /** One of `ethereumActions.ts`, with what its page showed. `token`: what a permission is given for, asked about before it is paid. */
+  | { kind: "action"; chainId: number; action: EthereumAction; token?: { contractAddress: string; tokenId: string }; item: ShopEthereumItem };
 
 /** The chain a purchase settles on. */
 export function purchaseChain(purchase: EthereumPurchase, buildChainId: EthereumChainId): number {
@@ -234,7 +235,14 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
     case "offer": {
       const total = purchase.open + purchase.price;
       if (purchase.open < 0n || purchase.price < 0n || total <= 0n || total > OFFERS_CEILING) return null;
-      return { kind: "offer", marketplace: latestOffChainMarketplace(chainId).address.toLowerCase(), open: purchase.open, price: purchase.price };
+      if (purchase.token && !/^\d+$/.test(purchase.token.tokenId)) return null;
+      return {
+        kind: "offer",
+        marketplace: latestOffChainMarketplace(chainId).address.toLowerCase(),
+        open: purchase.open,
+        price: purchase.price,
+        ...namedToken(purchase.token),
+      };
     }
     case "cancel":
       return cancelVenue(purchase.trade, account, chainId);
@@ -249,9 +257,13 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
       return { kind: "transfer", contract, tokenId: BigInt(purchase.tokenId), to: purchase.to.toLowerCase(), fingerprint, record };
     }
     case "action":
-      return isAllowedAction(purchase.action, account, chainId) ? { kind: "action", action: purchase.action } : null;
+      if (purchase.token && !/^\d+$/.test(purchase.token.tokenId)) return null;
+      return isAllowedAction(purchase.action, account, chainId) ? { kind: "action", action: purchase.action, ...namedToken(purchase.token) } : null;
   }
 }
+
+/** The token an approval or a permission is for, as its venue carries it. */
+const namedToken = (token: { contractAddress: string; tokenId: string } | undefined) => (token ? { token: { contract: token.contractAddress.toLowerCase(), tokenId: BigInt(token.tokenId) } } : {});
 
 /** Whether the guard would let the account send `action`: asked first, so a page never reviews one it would refuse. */
 function isAllowedAction(action: EthereumAction, account: string, chainId: EthereumChainId): boolean {

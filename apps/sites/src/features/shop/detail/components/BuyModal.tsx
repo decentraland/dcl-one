@@ -50,6 +50,7 @@ import { GeneralVerified, JumpInCTA } from "@dcl/one-ui";
 import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { SHOP_BASE } from "@shop/route-aliases";
+import { purchaseStopped } from "../reportedToken";
 import { backpackDeepLink, jumpUrl } from "../lib/jump";
 import styles from "./BuyModal.module.css";
 import { useCombinedBuy } from "./CombinedBuy";
@@ -181,6 +182,8 @@ export type BuyModalProps = {
   onClose(): void;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
+  /** The token was reported as stolen: nothing more is asked for either. */
+  reported?: boolean;
 };
 
 export default function BuyModal(props: BuyModalProps) {
@@ -205,7 +208,8 @@ export default function BuyModal(props: BuyModalProps) {
 
 type Phase = "loading" | "nofunds" | "ready" | "processing" | "pending" | "complete" | "error";
 
-function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClose, changed = false }: BuyModalProps) {
+function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClose, changed: listingChanged = false, reported = false }: BuyModalProps) {
+  const changed = listingChanged || reported;
   // The resume this dialog opened with, kept for its life: the page drops its own copy once it is used (so a dialog
   // mounted again never reuses it), but this one still owes the buyer the price-change notice it implies.
   const [resume] = useState(given);
@@ -455,7 +459,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             notice={
               priceChanged || stepHeld || slowQuote || changed ? (
                 <span className={styles.notes}>
-                  {changed ? <span data-testid="purchase-changed">This listing changed. Close and review it again.</span> : null}
+                  {changed ? <span data-testid="purchase-changed">{purchaseStopped(reported)}</span> : null}
                   {priceChanged ? <span data-testid="price-changed">{TEXT.priceChanged}</span> : null}
                   {stepHeld ? (
                     <span data-testid="buy-modal-held">
@@ -496,7 +500,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             notice={
               changed ? (
                 <DialogWarning testId="purchase-changed">
-                  This listing changed. Close and review it again.
+                  {purchaseStopped(reported)}
                 </DialogWarning>
               ) : slowQuote ? (
                 <DialogWarning testId="buy-modal-quoting">
@@ -548,7 +552,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             ) : null}
             {changed ? (
               <DialogWarning testId="purchase-changed">
-                This listing changed. Close and review it again.
+                {purchaseStopped(reported)}
               </DialogWarning>
             ) : null}
             <DialogCtas>
