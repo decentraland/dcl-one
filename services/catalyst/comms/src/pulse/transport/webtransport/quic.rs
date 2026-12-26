@@ -380,23 +380,26 @@ impl Host {
         data: impl Into<Bytes>,
         charge: Charge,
     ) -> SendOutcome {
-        let queued = {
+        {
             let Some(handle) = self.peers.get(&peer_id) else {
                 return SendOutcome::NoPeer;
             };
-            let frame = Queued::charged(data.into(), charge);
-            if handle.abandoned.is_cancelled()
-                || handle.cmd_tx.send(PeerCommand::Stream(frame)).is_err()
-            {
+            if handle.abandoned.is_cancelled() {
                 return SendOutcome::Refused;
             }
-            handle.queue.bytes()
-        };
-        if queued > self.queue_limit {
-            self.queues.abandon(peer_id);
-            return SendOutcome::Refused;
+            // `charge` is in these bytes. A frame past the limit is not queued, or the writer
+            // would count it as failed too.
+            if handle.queue.bytes() <= self.queue_limit {
+                let frame = Queued::charged(data.into(), charge);
+                return match handle.cmd_tx.send(PeerCommand::Stream(frame)) {
+                    Ok(()) => SendOutcome::Sent,
+                    Err(_) => SendOutcome::Refused,
+                };
+            }
         }
-        SendOutcome::Sent
+        // `abandon` locks the entry for writing, so `handle` is gone by now.
+        self.queues.abandon(peer_id);
+        SendOutcome::Refused
     }
 
     /// Send an unreliable datagram to the peer, a `position` or another. `Refused` covers a session
@@ -817,6 +820,39 @@ mod tests {
         assert_eq!(counters.sent_packets.load(Ordering::Relaxed), 0);
     }
 
+    /// The writer counts the frames that waited; the one past the limit is only refused.
+    #[test]
+    fn a_frame_past_the_limit_is_refused_and_not_counted_by_the_writer() {
+        let counters = StreamCounters::default();
+        let (mut host, hash) = listen_counting(IDLE_TIMEOUT, counters.clone());
+        let address = host.local_addr();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _session = runtime.block_on(connect(address, hash));
+        let mut peer = None;
+        until("connect event", || {
+            if let Some(Event::Connect { peer_id, .. }) = host.service(Duration::from_millis(50)) {
+                peer = Some(peer_id);
+            }
+            peer.is_some()
+        });
+        let peer_id = peer.unwrap();
+        let mut send = |payload| {
+            let frame = frame(payload);
+            let charge = host.queues().charge(peer_id, frame.len()).unwrap();
+            // Room for the frames before this one.
+            host.queue_limit = host.queues().queued_for(peer_id) - usize::from(payload == 4);
+            host.send_stream_bytes(peer_id, frame, charge)
+        };
+
+        // The client never opens the reliable stream, so the frames wait in the queue.
+        assert_eq!([1, 2, 3].map(&mut send), [SendOutcome::Sent; 3]);
+        assert_eq!(send(4), SendOutcome::Refused);
+        assert_eq!(counters.backlogged.load(Ordering::Relaxed), 1);
+        until("the queue freed", || host.queues().bytes() == 0);
+        assert_eq!(counters.failures.load(Ordering::Relaxed), 3);
+        assert_eq!(counters.sent_packets.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn a_send_to_a_peer_with_no_session_has_no_peer_as_its_outcome() {
         let (host, _hash) = listen();
@@ -931,6 +967,14 @@ mod tests {
         queue_datagram(&queues, 10, true);
         assert!(queues.link_behind(1));
         caught_up(&queues).await;
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + crate::shared::test_wait::HANG_GUARD;
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn listen() -> (Host, Vec<u8>) {
