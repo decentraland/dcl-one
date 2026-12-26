@@ -192,6 +192,30 @@ class ReplicationMetricsTest(unittest.TestCase):
                 self.assertAlmostEqual(m['back_straight_max_cm'], 100 * size, delta=0.05)
                 self.assertEqual(m['back_straight_pm'] > 0, counted, m)
 
+    def test_a_steady_ride_has_its_straight_back_steps_on_either_side_of_the_running_speed(self):
+        # A jogs onto a platform and rides it straight on at about 1 m/s, where a player stands a little nearer its
+        # middle in one run than in another; B draws A 0.2 s late and steps back 2 cm once in the ride
+        def ride(speed):
+            def at(t):
+                return 4.0 * min(max(t - 1.5, 0.0), 0.5) + speed * min(max(t - 2.0, 0.0), 10.0), 0.0
+
+            late = 1 / FPS + 0.02 / speed
+            frames = [(k, k / FPS, at(k / FPS),
+                       {'pos': at(k / FPS - 0.2 - (late if k / FPS >= 7.0 else 0.0)), 'extrap': False, 'corr': 0.0}
+                       if k / FPS >= 0.25 else None) for k in range(14 * FPS)]
+            path = self.dir / f'custom__{speed}.jsonl'
+            write_recording(path, frames)
+            (_, m), = rm.measure(rm.from_recording(path))
+            return m
+
+        slow, fast = ride(0.96), ride(1.04)
+        for m in (slow, fast):
+            self.assertAlmostEqual(m['back_straight_max_cm'], 2.0, delta=0.1)
+            self.assertAlmostEqual(m['back_straight_pm'], 60 / 9.2, delta=0.4)  # one in the ride less 0.4 s each way
+        self.assertAlmostEqual(slow['back_straight_pm'], fast['back_straight_pm'], delta=0.1)
+        # back steps in all are still those of A running
+        self.assertEqual((slow['back_pm'], fast['back_pm'] > 0), (0.0, True))
+
     def test_a_stop_overshoot_counts_from_as_farthest_point(self):
         # after its jog east A stops at 4.5 s and slides back 6 cm over 0.32 s (down a slope, under 0.2 m/s), and B
         # draws A 0.2 s late: B's drawing of A's own slide is no overshoot. A B that runs 10 cm past A's

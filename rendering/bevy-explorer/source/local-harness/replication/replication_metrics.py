@@ -75,10 +75,11 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
   steady_s       seconds of steady motion kept; hitch_share, the share of steady motion left out
   back_pm, back_max_cm   on B's frames while A, at the lag, moves >= 1 m/s: runs of steps backwards
                  (> 1 mm) along A's direction, per minute, and the longest run's length
-  back_straight_pm, back_straight_max_cm   those starting while A keeps >= 0.5 m/s and turns less than
-                 20 degrees within 0.4 s each way and that reach 1 cm, per minute of such motion, and the
-                 longest of them all; back_stop_n and back_turn_n count those starting near A's start or stop,
-                 or in its turn
+  back_straight_pm, back_straight_max_cm   the same runs on a straight, where A keeps >= 0.5 m/s and turns
+                 less than 20 degrees within 0.4 s each way: those starting there that reach 1 cm, per minute of
+                 such motion, and the longest of them all. A need not run: a ride on a platform at about 1 m/s
+                 counts whichever side of it the speed falls. back_stop_n and back_turn_n count the runs of
+                 `back_pm` starting near A's start or stop, or in its turn
   stops, stop_over_max_cm   A's stops (from >= 2 m/s within 40 grid points to below 0.2 m/s for 0.4 s):
                  the farthest B draws A past the farthest point A itself reaches along its last direction
                  (up to 0.8 s after the stop, so that A sliding back counts as no overshoot), from 0.3 s
@@ -212,7 +213,7 @@ import traceback
 STEP = 1 / 60
 VEL = 6                # grid points in a velocity's and a velocity change's 0.1 s
 MOVING = 0.5           # A moves, m/s
-RUNNING = 1.0          # A runs: back steps, holes, m/s
+RUNNING = 1.0          # A runs: back steps but those on a straight, holes, m/s
 BACK_STRAIGHT = 0.01   # a run of back steps on a straight counts from this length, m: the self replica draws
                        # runs of 0.1-0.5 cm there that no headed observer draws
 WARMUP = 25.0          # a window's start, measured apart from its steady part, s
@@ -981,37 +982,46 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
             return 'turn'
         return 'straight'
 
-    back = {'straight': [0, 0.0], 'stop': [0, 0.0], 'turn': [0, 0.0], 'edge': [0, 0.0]}
-    back_n, back_cur, back_max, back_kind, run_s, straight_s = 0, 0.0, 0.0, None, 0.0, 0.0
-    back_straight_n = 0
+    back_kinds = dict.fromkeys(('straight', 'stop', 'turn', 'edge'), 0)
+    back_n, back_cur, back_max, run_s = 0, 0.0, 0.0, 0.0
+    # on a straight A only has to move, as in Δv's: at RUNNING a steady ride at about that speed is all or nothing
+    back_straight_n, straight_cur, straight_from, back_straight_max, straight_s = 0, 0.0, None, 0.0, 0.0
     ex_n = mov_n = 0
     for i in range(max(i0, 1), i1 if measured else 0):
         j = int((bt[i] - lag - t0) / STEP)
         if j < 6 or j >= n or va[j] is None:
-            back_cur = 0.0
+            back_cur = straight_cur = 0.0
             continue
         s = speed[j]
         if s >= MOVING and B['ex'][i] >= 0:
             mov_n += 1
             ex_n += B['ex'][i] == 1
-        if s < RUNNING or i in gaps:
+        if s < MOVING or i in gaps:
+            back_cur = straight_cur = 0.0
+            continue
+        kd = kind(j)
+        along = (B['x'][i] - B['x'][i - 1]) * va[j][0] / s + (B['z'][i] - B['z'][i - 1]) * va[j][1] / s
+        if kd == 'straight':
+            straight_s += bt[i] - bt[i - 1]
+        if along < -0.001:
+            if straight_cur == 0.0:
+                straight_from = kd
+            straight_cur -= along
+            if straight_from == 'straight':
+                back_straight_n += straight_cur >= BACK_STRAIGHT > straight_cur + along
+                back_straight_max = max(back_straight_max, straight_cur)
+        else:
+            straight_cur = 0.0
+        if s < RUNNING:
             back_cur = 0.0
             continue
         run_s += bt[i] - bt[i - 1]
-        kd = kind(j)
-        if kd == 'straight':
-            straight_s += bt[i] - bt[i - 1]
-        along = (B['x'][i] - B['x'][i - 1]) * va[j][0] / s + (B['z'][i] - B['z'][i - 1]) * va[j][1] / s
         if along < -0.001:
             if back_cur == 0.0:
                 back_n += 1
-                back_kind = kd
-                back[kd][0] += 1
+                back_kinds[kd] += 1
             back_cur -= along
-            if back_kind == 'straight' and back_cur >= BACK_STRAIGHT > back_cur + along:
-                back_straight_n += 1
             back_max = max(back_max, back_cur)
-            back[back_kind][1] = max(back[back_kind][1], back_cur)
         else:
             back_cur = 0.0
 
@@ -1066,8 +1076,8 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
         'dvs': dvs, 'jumps': jumps,
         **{f'dvs_{p}': dv_parts[p] for p in PARTS},
         'steady_s': steady_s, 'hitch_s': hitch_s, 'back_n': back_n, 'run_s': run_s, 'back_max': back_max,
-        'back_straight_n': back_straight_n, 'straight_s': straight_s, 'back_straight_max': back['straight'][1],
-        'back_stop_n': back['stop'][0], 'back_turn_n': back['turn'][0], 'overs': overs, 'stops_cut': cut,
+        'back_straight_n': back_straight_n, 'straight_s': straight_s, 'back_straight_max': back_straight_max,
+        'back_stop_n': back_kinds['stop'], 'back_turn_n': back_kinds['turn'], 'overs': overs, 'stops_cut': cut,
         'holes': holes, 'a_run_s': a_run_s, 'ex_n': ex_n, 'mov_n': mov_n,
         'corr_n': corr_n if b_s else 0, 'b_s': b_s, 'corr_max': corr_max,
         'hold_corr_n': corr_n if b_s and holds else 0,  # what a window without a hold corrects counts in no hold

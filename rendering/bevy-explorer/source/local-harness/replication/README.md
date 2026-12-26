@@ -236,7 +236,7 @@ catches look alike there, and only more runs tell them apart.
 | Stop overshoot | median of runs | max(4 cm, 50 %); only reported on `n3` and `mobile-4g-both`, where it is bimodal |
 | Runs overshooting > 20 cm | share | 50 points, also where the reference has none: one run of five moves the share by 20 |
 | Back steps per min | pooled | max(5, 50 %) |
-| Straight back steps per min | pooled | max(1, 50 %) |
+| Straight back steps per min, while the player keeps 0.5 m/s or more, a slow ride on a platform included | pooled | max(1, 50 %) |
 | Longest back step | median of runs | only reported |
 | Corrections > 0.25 m per min | pooled | max(2.5, 30 %); 50 % on `n3` |
 | Tier changes per min | pooled | max(4, 35 %) |
