@@ -32,7 +32,7 @@ use sqlx::Row;
 use super::catalog::{
     Builder, FRAGMENT_SMART_WEARABLE_V1, FRAGMENT_WEARABLE_V1, FRAGMENT_WEARABLE_V2,
     WEARABLE_ITEM_TYPES, escape_like, expand_urn_network_forms, push_item_id_filter,
-    push_item_ids_filter, unified_trades_cte, v3_minter_expr,
+    push_item_ids_filter, v3_minter_expr,
 };
 use super::catalogue::{self, Access, CatalogueRead, Purpose};
 use super::chain_walk::ChainNet;
@@ -1026,7 +1026,7 @@ pub(crate) async fn read_newest_offers(
 /// Where an items statement takes each item's open item order from.
 #[derive(Clone, Copy)]
 pub(crate) enum ItemOffers<'a> {
-    /// A lateral over the live `unified_trades` for each item it reaches.
+    /// A lateral over each item's own live orders ([`keyed_item_offers`]).
     PerItem,
     /// The request's winners, joined on the item's key. Never for `ids=`,
     /// whose lateral already reads only the requested items.
@@ -1102,7 +1102,7 @@ fn reads_trade(f: &ItemFilters, catalog: Option<&CatalogItemsParams>) -> bool {
 /// key-fixed filter, which reaches at most [`key_fixed_rows`] items. A `/v1`
 /// read whose members or order depend on the orders, or that names
 /// contracts, takes them once too ([`read_newest_offers`]), unless it reaches
-/// few items: each lateral reads every order of its item's contract.
+/// few items ([`FEW_ITEMS`]).
 pub(crate) fn reads_winners(
     f: &ItemFilters,
     rate: Option<&str>,
@@ -1184,8 +1184,9 @@ pub(crate) fn build_items_query_over(
         "a keyed read takes its items' orders per item"
     );
     let offers = if keyed { ItemOffers::PerItem } else { offers };
-    // The lateral's rows: the requested items' live orders, or every open
-    // trade's; none for the winners, which the statement carries.
+    let reads_trade = reads_trade(f, catalog);
+    // The lateral's rows: the item's live orders; none for the winners, which
+    // the statement carries, nor for a count that no order decides.
     let (item_source, lateral_offers) = match offers {
         ItemOffers::Winners(winners) => {
             let cte = winners.cte_sql(&mut b);
@@ -1194,23 +1195,20 @@ pub(crate) fn build_items_query_over(
         }
         ItemOffers::PerItem => {
             let now_p = b.bind_time(now);
-            let since_p = b.bind_opt_time(since);
-            if keyed {
-                b.push(&super::catalog::trade_cursors_cte_sql(&now_p));
+            b.push(&super::catalog::trade_cursors_cte_sql(&now_p));
+            let source = if keyed {
                 b.push(", ");
                 let keys = requested_items_cte(&mut b, &f.ids, served);
                 b.push(&keys);
-                (
-                    "requested_items k JOIN shop.items items USING (network, contract_address, item_id)",
-                    Some(keyed_item_offers(&now_p, &since_p)),
-                )
+                "requested_items k JOIN shop.items items USING (network, contract_address, item_id)"
             } else {
-                b.push(&unified_trades_cte(&now_p, &since_p));
-                (
-                    "shop.items items",
-                    Some("SELECT * FROM unified_trades u".to_owned()),
-                )
-            }
+                "shop.items items"
+            };
+            let offers = (!count_only || reads_trade).then(|| {
+                let since_p = b.bind_opt_time(since);
+                keyed_item_offers(&now_p, &since_p)
+            });
+            (source, offers)
         }
     };
     let mut wheres: Vec<String> = vec![served.sql("items")];
@@ -1454,7 +1452,6 @@ pub(crate) fn build_items_query_over(
          AND c.chain_id = items.chain_id AND {served}",
         served = served.sql("c"),
     );
-    let reads_trade = reads_trade(f, catalog);
     if count_only {
         // The count carries no window and joins the open trade only when a
         // predicate reads it: the approved default page is then one
@@ -2781,7 +2778,7 @@ mod tests {
                 item_id: Some(canonical.into()),
                 ..Default::default()
             });
-            assert!(sql.contains("items.item_id = $3::numeric"), "{sql}");
+            assert!(sql.contains("items.item_id = $2::numeric"), "{sql}");
             assert!(!sql.contains("items.item_id::text"), "{sql}");
         }
         for bad in ["", "00", "07", "-1", "abc", &"1".repeat(79)] {
@@ -2800,7 +2797,7 @@ mod tests {
         });
         assert!(
             single_contract.contains(
-                "items.contract_address = ANY($3) AND items.item_id = ANY($4::text[]::numeric[])"
+                "items.contract_address = ANY($2) AND items.item_id = ANY($3::text[]::numeric[])"
             ),
             "{single_contract}"
         );
@@ -2815,7 +2812,7 @@ mod tests {
         });
         assert!(
             single_item.contains(
-                "items.contract_address = ANY($3) AND items.item_id = ANY($4::text[]::numeric[])"
+                "items.contract_address = ANY($2) AND items.item_id = ANY($3::text[]::numeric[])"
             ),
             "{single_item}"
         );
@@ -2834,7 +2831,7 @@ mod tests {
             "multi-contract multi-item avoids cartesian SAOP probes: {multi}"
         );
         assert!(
-            multi.contains("(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest($3::text[], $4::text[]) AS k(c, i))"),
+            multi.contains("(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest($2::text[], $3::text[]) AS k(c, i))"),
             "multi-contract multi-item rejects cross-pairs: {multi}"
         );
 
@@ -3052,6 +3049,25 @@ mod tests {
                     .count();
                 assert_eq!(named, args.len(), "{query:?}, count {count_only}: {sql}");
             }
+        }
+    }
+
+    /// A per-item read finds an item's orders by the item's key, not among
+    /// all the trades of its contract.
+    #[test]
+    fn a_per_item_read_starts_at_the_items_own_orders() {
+        let now = chrono::DateTime::UNIX_EPOCH.naive_utc();
+        for query in [
+            &[("first", "2")][..],
+            &[("contractAddress", "0x1"), ("itemId", "1")],
+            &[("contractAddress", "0x1"), ("isOnSale", "true")],
+            &[("urn", "urn:decentraland:matic:collections-v2:0x1:1")],
+        ] {
+            let f = parse_filters(&pairs(query)).unwrap();
+            let served = ServedItems::mainnets();
+            let (sql, _) = build_items_query(&f, &served, None, None, now, None, false);
+            assert!(sql.contains("FROM shop.trade_assets_item a"), "{sql}");
+            assert!(!sql.contains("unified_trades AS"), "{sql}");
         }
     }
 
