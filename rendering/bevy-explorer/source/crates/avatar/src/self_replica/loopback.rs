@@ -668,6 +668,7 @@ mod tests {
     use comms::pulse::PulseSampleKind;
 
     use super::*;
+    use crate::link_sim::WIRE_OVERHEAD_BYTES;
 
     const WALLET: Address = Address::repeat_byte(0xbb);
 
@@ -715,7 +716,10 @@ mod tests {
         let bare = registration.encoded_len();
         assert_eq!(bare, 124, "as long as a live client's");
         let input = Input::Registration(registration);
-        assert_eq!(Input::wire_size(&(0.0, input)), bare + 2 + 8);
+        let weight = Input::wire_size(&(0.0, input));
+        assert_eq!(weight, bare + 2 + 8);
+        // the UDP datagrams of the headed sessions' registrations, in every packet log
+        assert_eq!(weight + WIRE_OVERHEAD_BYTES - 28, 160);
     }
 
     /// Run the loopback for `secs`, sending an input every 100 ms and an animation packet with the
