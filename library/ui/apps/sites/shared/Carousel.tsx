@@ -224,6 +224,11 @@ function Carousel<T>({
     event.preventDefault()
     event.stopPropagation()
   }
+  const onArrowClick = (event: MouseEvent<HTMLButtonElement>, offset: number) => {
+    // Only keyboard focus should keep autoplay paused after the pointer leaves.
+    if (event.detail > 0) event.currentTarget.blur()
+    move(offset)
+  }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!multiple || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
     rememberFocus()
@@ -315,13 +320,13 @@ function Carousel<T>({
               className={styles.previous}
               direction="left"
               aria-label={labels.previous}
-              onClick={() => move(-1)}
+              onClick={(event) => onArrowClick(event, -1)}
             />
             <NavArrow
               className={styles.next}
               direction="right"
               aria-label={labels.next}
-              onClick={() => move(1)}
+              onClick={(event) => onArrowClick(event, 1)}
             />
           </>
         )}

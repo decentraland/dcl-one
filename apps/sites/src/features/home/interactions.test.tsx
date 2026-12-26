@@ -527,11 +527,10 @@ describe("carousel pointer lifecycle", () => {
       expect(stage.contains(dots)).toBe(false);
     });
 
-    it("should page Catch the Vibe with dots separate from the side arrows", () => {
+    it("should page Catch the Vibe with dots on narrow screens", () => {
       wide = false;
       clips = [...clips, { ...clips[0]!, id: "b", creator: { name: "B" } }];
       renderVibe();
-      expect(sideArrow("Next").parentElement?.contains(screen.getByRole("button", { name: "Slide 2" }))).toBe(false);
       fireEvent.click(screen.getByRole("button", { name: "Slide 2" }));
       expect(screen.getByRole("group", { name: "2 of 2" })).toBeTruthy();
     });

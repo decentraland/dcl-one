@@ -355,3 +355,70 @@ describe.each(['catch-the-vibe', 'jump-into', 'weekly-rituals'])('when swiping %
     }
   )
 })
+
+describe('when Weekly Rituals rotates automatically', () => {
+  const current = () =>
+    browser.evaluate<string>(
+      `document.querySelector('#weekly-rituals [aria-current="true"]').ariaLabel`
+    )
+
+  beforeEach(async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1200,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 1'))
+    await browser.evaluate(
+      `document.querySelector('#weekly-rituals [aria-label="Next slide"]').scrollIntoView({ block: 'center' })`
+    )
+    await browser.session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]
+    })
+    await vi.waitFor(async () =>
+      expect(
+        await browser.evaluate(
+          `document.querySelector('#weekly-rituals [aria-live="off"]') !== null`
+        )
+      ).toBe(true)
+    )
+  })
+
+  it('resumes after a mouse click when the pointer leaves', async () => {
+    const point = await browser.evaluate<{ x: number; y: number }>(`(() => {
+      const box = document.querySelector('#weekly-rituals [aria-label="Next slide"]').getBoundingClientRect()
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    })()`)
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'] as const) {
+      await browser.session.send('Input.dispatchMouseEvent', {
+        type,
+        ...point,
+        button: 'left',
+        clickCount: 1
+      })
+    }
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 2'))
+    await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 3'), { timeout: 6500 })
+  }, 10000)
+
+  it('stays paused while the next arrow has keyboard focus', async () => {
+    await browser.evaluate(
+      `document.querySelector('#weekly-rituals [aria-label="Previous slide"]').focus()`
+    )
+    for (const type of ['keyDown', 'keyUp'] as const) {
+      await browser.session.send('Input.dispatchKeyEvent', {
+        type,
+        key: 'Tab',
+        code: 'Tab',
+        windowsVirtualKeyCode: 9
+      })
+    }
+    expect(await browser.evaluate('document.activeElement.ariaLabel')).toBe('Next slide')
+    // Wait past the four-second rotation interval.
+    await browser.evaluate('new Promise(resolve => setTimeout(resolve, 4500))')
+    expect(await current()).toBe('Go to slide 1')
+  }, 10000)
+})
