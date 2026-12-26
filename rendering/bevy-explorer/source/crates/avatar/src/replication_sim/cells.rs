@@ -1726,14 +1726,8 @@ const MOVEMENTS: [(&str, Result<&str, &str>); 15] = [
     ("S10", Ok("jump-running")),
     ("S11", Ok("double-jump")),
     ("S12", Ok("glide")),
-    (
-        "P1",
-        Err("keys move no platform: it takes a scene with one"),
-    ),
-    (
-        "P2",
-        Err("keys move no platform: it takes a scene with one"),
-    ),
+    ("P1", Ok("platform-ride")),
+    ("P2", Ok("platform-walk")),
 ];
 
 /// What of a cell the shared spec does not have, if anything: every cell is refused by it before it
