@@ -27,7 +27,12 @@ The builder answers items as `github.com/decentraland/builder-server` at
 - **Documents in order.** `builder.items.data` and `metrics` are `json`,
   written as `JSON.stringify` writes them, and `builder.item_contents` keeps
   each file's position. Bodies answer them as stored, and the content hashes
-  the node computes on a save match builder-server's byte for byte.
+  the node computes on a save match builder-server's byte for byte, except
+  that a third-party item without a description is hashed with an empty one,
+  as the web app deploys it.
+  `builder.items.mappings` is `jsonb`, so a third-party item's hash and its
+  body both write each token mapping's keys in one fixed order (`type`, `id`,
+  `ids`, `from`, `to`), the web app's and the deployed entities'.
 - **What a published item takes.** A standard item is published once it is
   minted and the copy of the Polygon collections subgraph holds it (or the
   node published it itself); its body then takes the chain's URN, price,
@@ -261,6 +266,9 @@ The builder answers items as `github.com/decentraland/builder-server` at
 
 - **`jsonb` documents.** `jsonb` reorders keys, so the node's content hashes
   would differ from the catalyst's for third-party and published items.
+- **`json` mappings.** A mapping has at most three known keys, so a fixed
+  order needs no stored one. A save compares `mappings` with the row's, and
+  `json` has no equality.
 - **Refusing a hash another wallet uploaded.** A creator who has the same
   bytes as another wallet, a common texture for example, couldn't name them
   before uploading, which is the order the clients save in.

@@ -13,6 +13,7 @@ import type { Collection } from './collections'
 import { THUMBNAIL_PATH } from './itemFiles'
 import { IMAGE_PATH, ItemType, VIDEO_PATH, type Item, type ItemData, type ItemRepresentation } from './items'
 import { getDeployableFiles } from './itemSync'
+import { inEachKeyOrder } from './mappings'
 import { generateCatalystImage } from './media'
 const EMPTY_ITEM_METRICS = { triangles: 0, materials: 0, textures: 0, meshes: 0, bodies: 0, entities: 1 }
 
@@ -157,6 +158,17 @@ function buildLinkedItemBaseMetadata(collection: Collection, item: Item) {
 export function computeLinkedItemContentHash(collection: Collection, item: Item): string {
   const metadata = buildLinkedItemBaseMetadata(collection, item)
   return keccak256Hash(metadata, Object.keys(metadata))
+}
+
+/**
+ * The item with its mappings in the key order its curated `contentHash` was computed over, so the entity built from it
+ * has that hash; null when its content is another. The Catalyst hashes the keys in the order the entity holds them.
+ */
+export function asCurated(collection: Collection, item: Item, contentHash: string): Item | null {
+  if (computeLinkedItemContentHash(collection, item) === contentHash) return item
+  if (!item.mappings) return null
+  const candidates = inEachKeyOrder(item.mappings).map(mappings => ({ ...item, mappings }))
+  return candidates.find(candidate => computeLinkedItemContentHash(collection, candidate) === contentHash) ?? null
 }
 
 /** The linked item's entity metadata: the hashed fields plus the Merkle proof the Catalyst checks them against. */

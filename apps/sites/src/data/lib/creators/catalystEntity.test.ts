@@ -2,9 +2,10 @@
 import './test/setup'
 import { describe, expect, it } from 'vitest'
 import { hashV1, keccak256Hash } from '@dcl/hashing'
-import { MappingType } from '@dcl/schemas'
+import { MappingType, type Mapping } from '@dcl/schemas'
 import type { Collection } from './collections'
 import {
+  asCurated,
   buildDeploymentForm,
   buildItemEntity,
   buildItemEntityMetadata,
@@ -309,6 +310,77 @@ describe('computeLinkedItemContentHash', () => {
   it('changes with the mappings, which are part of what curators approve', () => {
     const remapped: Item = { ...linked, mappings: { amoy: { '0xabc': [{ type: MappingType.SINGLE, id: '7' }] } } }
     expect(computeLinkedItemContentHash(linkedCollection, remapped)).not.toBe(SERVER_HASH)
+  })
+})
+
+describe('the token mapping of a linked item', () => {
+  const hats = { id: 'c1', urn: 'urn:decentraland:matic:collections-thirdparty:kestrel-gallery:hats' } as Collection
+  // The node's test of a saved item (services/catalyst/builder/src/tests/third_party_publish.rs) pins the same hashes.
+  const hatWith = (mapping: object): Item => ({
+    ...linked,
+    name: 'Hat',
+    description: 'A hat',
+    urn: `${hats.urn}:hat`,
+    contents: {
+      'thumbnail.png': 'bafkreiea6ypzmgcfes5fjw3wp3kjjbzzeqyk2jv7ltzo62ezaxzuaazf24',
+      'model.glb': 'bafkreietolchb3vn2xwntq6hjqvtznrt7drpf6wxtesqud3q2zjlnobf4q',
+      'image.png': 'bafkreidbaxlmy5vpiabsl2knlcgoken6lp63w45ug7ofd3fehel5pjb6hu'
+    },
+    metrics: { meshes: 1, bodies: 1, materials: 1, textures: 1, triangles: 12, entities: 1 },
+    data: { ...linked.data, category: 'hat', hides: ['hair'], tags: ['felt'] } as Item['data'],
+    mappings: { mainnet: { '0x2222222222222222222222222222222222222222': [mapping as Mapping] } }
+  })
+  const kinds = [
+    {
+      kind: 'one id',
+      answered: { type: 'single', id: '7' },
+      stored: { id: '7', type: 'single' },
+      hash: 'e2fdfe9e7ec64d7370d98ecfd2dabc9a0c9c221eb7d38fd292290b70e4401f09'
+    },
+    {
+      kind: 'a list',
+      answered: { type: 'multiple', ids: ['7', '10', '9'] },
+      stored: { ids: ['7', '10', '9'], type: 'multiple' },
+      hash: '3119a0e0c9ed2df5e824b4d7399940dcf00e7a83d3b9f9d8621154c234faa5f4'
+    },
+    {
+      kind: 'a range',
+      answered: { type: 'range', from: '1', to: '90' },
+      stored: { to: '90', from: '1', type: 'range' },
+      hash: 'd1c325239318f72029be6ee9c75c8bca3ad2e7f3bb8a68060effe4a66bd2230f'
+    }
+  ]
+
+  it('hashes as the node does when it takes any token', () => {
+    expect(computeLinkedItemContentHash(hats, hatWith({ type: 'any' }))).toBe(
+      'ecb748b9ade2ee7c824b16e8bc6864d6f35dc153500c49c4324af4b54a94ec36'
+    )
+  })
+
+  describe.each(kinds)('when it names $kind', ({ answered, stored, hash }) => {
+    it('hashes as the node does', () => {
+      expect(computeLinkedItemContentHash(hats, hatWith(answered))).toBe(hash)
+    })
+
+    it('keeps an item whose curated hash is the one of its answered keys', () => {
+      const item = hatWith(answered)
+      expect(asCurated(hats, item, hash)).toBe(item)
+    })
+
+    it.each([
+      ['the stored order, answered in the entities’', answered, stored],
+      ['the entities’ order, answered in the stored one', stored, answered]
+    ])('finds a hash made in %s', (_, shown, hashed) => {
+      const curatedHash = computeLinkedItemContentHash(hats, hatWith(hashed))
+      const curated = asCurated(hats, hatWith(shown), curatedHash)!
+      expect(JSON.stringify(curated.mappings)).toBe(JSON.stringify(hatWith(hashed).mappings))
+      expect(computeLinkedItemContentHash(hats, curated)).toBe(curatedHash)
+    })
+
+    it('gives nothing for the hash of another content', () => {
+      expect(asCurated(hats, { ...hatWith(answered), name: 'Cap' }, hash)).toBeNull()
+      expect(asCurated(hats, { ...hatWith(answered), mappings: undefined }, hash)).toBeNull()
+    })
   })
 })
 

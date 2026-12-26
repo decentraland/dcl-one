@@ -4397,7 +4397,9 @@ The builder answers a collection's body and its two listings from
   that changes the collection's URN moves its items' URNs to the new prefix
   in the same transaction, reading no content table: the claimed URN is free
   of every other third-party collection, so the moved items keep their own
-  URNs. A save that creates a collection also
+  URNs. A third-party item's content hash covers its URN, so the same
+  statement writes the hash of the item at its new URN
+  ("Builder items workload"). A save that creates a collection also
   counts its owner's drafts ("Drafts held per wallet" below).
 
 Invariants:
@@ -4522,7 +4524,12 @@ Tables and what they hold:
 - `builder.items`: one row per item. `data` and `metrics` are `json`
   documents kept as the save wrote them, keys in order, because a published
   item's content hash (`local_content_hash`) serializes them in that order.
-  `mappings` is `jsonb`. `urn_suffix` holds a third-party item's full URN and
+  `mappings` is `jsonb`, which keeps no key order: a save hashes each token
+  mapping with its keys as `type`, `id`, `ids`, `from`, `to`, the order the
+  web app and the deployed entities write, and a body answers them so. A
+  save keeps a stored hash made over the same content in `jsonb`'s key order,
+  so an item approved with one stays as approved.
+  `urn_suffix` holds a third-party item's full URN and
   the URN the node recorded when it published a standard item.
   `is_published` is the node's record of its own publication; a
   third-party item is published once it has an item curation.
@@ -4557,6 +4564,7 @@ Workload, at about 116,000 items, 51,700 collections and 420,000 content rows
 | a listing's document bytes, before its bodies (data, metrics, mappings and each file name and hash of the page's items) | primary key, `item_contents_pkey` | read with the bodies' transaction; a listing over 64 MiB is refused before its bodies |
 | an item save by URN, before its access decision: the item at the path's full URN in one of the provider's collections | `items_urn_idx` (partial, `urn_suffix IS NOT NULL`), then `collections_pkey` | 0.28 ms on 115,000 synthetic items in 500 collections, against a 12 ms scan without the index |
 | a save's and a send's write of `sent_files`: one item, the items of one collection, or the items a third-party publication names | `items_pkey`, `items_collection_created_idx` | not measured |
+| the content hashes of a linked collection's items as its URN changes: the items and their files, read one at a time, then one update | `items_collection_created_idx`, `item_contents_pkey` | a URN change of 1,000 items 42 ms, 33 ms without the hashes; of 500 items with 200 KB of documents each 0.43 s |
 | one item by id with its chain merge | primary keys | under 0.3 ms |
 | a save's contents for 198 files, and the upload record cleanup | `item_contents_pkey`, `item_contents_hash_idx` | under 10 ms warm |
 | the catalyst's entity at each listed item's URN (12,665 items, 1,500,000 synthetic deployments, 6,000 at the items' URNs, cold cache) | `active_pointers_pointer_ops_idx` per item, `deployments_entity_id_key` per hit | about 1.6 s for the whole collection; one item 0.5 ms |
