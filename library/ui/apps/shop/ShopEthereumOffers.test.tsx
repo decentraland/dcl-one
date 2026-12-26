@@ -279,6 +279,27 @@ describe('ShopEthereumSend for a transfer', () => {
       )
     })
 
+    it.each([
+      ['changed', false],
+      ["couldn't be read", null]
+    ] as const)('should say once that control of a NAME changed, and keep what a new try takes, when who controls it %s', (_, stillGiven) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[BETO]}
+          stillHeld
+          stillGiven={stillGiven}
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', cause: 'record-moved', steps: [{ step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `Control of the NAME changed after it was handed over, so this try wasn't sent. What you sent before to ${BETO} can still go through. The NAME is still yours. Trying again hands over control first.`
+      )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/control of it changed|couldn't check/)
+    })
+
     it('should name each of them', () => {
       out({}, [BETO, ANA])
       expect(screen.getByRole('status')).toHaveTextContent(`What you sent before to ${BETO} and to ${ANA} can still go through.`)
@@ -397,6 +418,51 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
+    it.each([
+      ['its record still theirs', { steps: [given, { step: 'transfer', state: 'waiting' }] }, true, 'The NAME is still yours, but the other account already decides where it points.'],
+      ['control moved', { cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, false, 'The NAME is still yours.']
+    ] as const)('should offer no new try while the store waits for another send, %s', (_, state, stillGiven, left) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven={stillGiven}
+          halfway
+          waits
+          state={{ kind: 'failed', reason: 'rejected', ...state } as ShopEthereumSendState}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(new RegExp(`${left.replace(/[.]/g, '\\.')}$`))
+      expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
+    it('should say to reload the page when the Estate changed since its review', () => {
+      render(<ShopEthereumSend purpose="transfer" state={{ kind: 'failed', reason: 'rejected', cause: 'estate-changed', steps: [] }} onClose={noop} />)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        "This Estate's parcels changed since you reviewed it, so nothing was sent. Nothing was charged. Reload the page to see it as it is now."
+      )
+    })
+
+    it('should offer to check again, not to try again, while the store waits for another send', () => {
+      const checkAgain = vi.fn()
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          halfway
+          waits
+          state={{ kind: 'failed', reason: 'rejected', steps: [given, { step: 'transfer', state: 'waiting' }] }}
+          onCheckAgain={checkAgain}
+          onClose={noop}
+        />
+      )
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+      expect(checkAgain).toHaveBeenCalledOnce()
+    })
+
     it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
       halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, true, null)
       expect(screen.getByRole('status')).toHaveTextContent(
@@ -420,6 +486,26 @@ describe('ShopEthereumSend for a transfer', () => {
       halfway({ cause: 'record-moved', steps }, stillHeld, true)
       expect(screen.getByRole('status')).toHaveTextContent(text)
       expect(screen.getByRole('status')).not.toHaveTextContent(/hands over control/)
+    })
+
+    it('should offer a new try when the page gives one, and only Done otherwise', () => {
+      const onRetry = vi.fn()
+      const { unmount } = render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          state={{ kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }}
+          onRetry={onRetry}
+          onClose={noop}
+        />
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(onRetry).toHaveBeenCalledOnce()
+      unmount()
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, true)
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
     })
 
     it('should say that it is still theirs and what is left when a one-step try fails, its record given before', () => {

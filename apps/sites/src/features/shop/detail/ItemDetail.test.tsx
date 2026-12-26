@@ -75,11 +75,11 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
   );
 }
 
-function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers; remoteFlags?: Record<string, boolean> } = {}) {
+function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers; remoteFlags?: Record<string, boolean>; contract?: string } = {}) {
   return render(
     <ShopHarness
       path="/shop/token/:contractAddress/:tokenId"
-      entry={{ pathname: `/shop/token/${COLLECTION}/${opts.tokenId ?? TOKEN_ID}`, state: opts.state }}
+      entry={{ pathname: `/shop/token/${opts.contract ?? COLLECTION}/${opts.tokenId ?? TOKEN_ID}`, state: opts.state }}
       session={opts.session ?? "web3"}
       offers={opts.offers ? fixtureOfferSource(opts.offers) : undefined}
       host={opts.host}
@@ -1316,6 +1316,28 @@ describe("the token route (one existing copy)", () => {
 
     it("a Polygon token that isn't a wearable or an emote has no relayed transfer, so it shows no Transfer", async () => {
       tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 137, network: "MATIC", category: "ens" }) });
+      const manage = await screen.findByTestId("manage-actions");
+      await waitFor(() => expect(within(manage).queryByTestId("owner-transfer")).toBeNull());
+      expect(manage.textContent).toContain("You own this");
+    });
+
+    it.each([
+      // 3LAUBasics, one of the collections with tokens on Ethereum that the Shop sends; the NAME registrar.
+      ["a wearable", "wearable", "0xe1ecb4e5130f493551c7d6df96ad19e5b431a0a9"],
+      ["a NAME", "ens", BOOK.registrar.contract.toLowerCase()],
+    ])("with the switch on, an email account transfers %s on Ethereum from its own address, and still can't resell it", async (_, category, contract) => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), contract, overrides: owned(false, { chainId: 1, network: "ETHEREUM", category, contractAddress: contract }) });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(await within(manage).findByTestId("owner-transfer")).toHaveAttribute("href", expect.stringMatching(/\/transfer$/));
+      expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+    });
+
+    it("with the switch on, a collection on Ethereum the Shop doesn't send keeps the wallet's way: no Transfer", async () => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM" }) });
       const manage = await screen.findByTestId("manage-actions");
       await waitFor(() => expect(within(manage).queryByTestId("owner-transfer")).toBeNull());
       expect(manage.textContent).toContain("You own this");
