@@ -2026,6 +2026,11 @@ mod tests {
             assert_eq!(result.request.unwrap().unwrap(), asked);
             assert_eq!(schedule.update_delay, 2 * POLL_INTERVAL);
             held.rollback().await.unwrap();
+            // The error can arrive before the refresh's transaction lets go of the mark.
+            sqlx::query("SELECT 1 FROM explore.world_place_updates FOR UPDATE")
+                .execute(pool)
+                .await
+                .unwrap();
             assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 1);
             let retry = poll_both(&mut schedule, pool).await;
             assert_eq!(retry.refreshed.unwrap().unwrap(), 1);
