@@ -449,6 +449,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 {terms.beyond ? (
                   <Alert
                     tone="warning"
+                    role="note"
                     action={
                       <a href={terms.beyond.getManaHref} target="_blank" rel="noopener noreferrer" aria-label="Get MANA (opens in a new tab)">
                         Get MANA

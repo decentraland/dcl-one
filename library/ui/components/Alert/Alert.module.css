@@ -127,5 +127,9 @@
     .icon {
       background: CanvasText;
     }
+
+    .drawn {
+      color: CanvasText;
+    }
   }
 }
