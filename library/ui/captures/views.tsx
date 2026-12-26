@@ -919,7 +919,7 @@ const SHOP_STEPS: readonly CaptureView[] = [
   {
     id: 'shop/steps/accept-authorize',
     title: "Accepting an offer: authorizing the collection's items, the first step",
-    shows: ['Authorize the sale', 'Only the first time for this collection'],
+    shows: ['Authorize the sale', 'on Polygon to transfer your items of this collection'],
     render: () =>
       inSteps('Accept offer', 'Authorize', {
         ...SELL_STEPS,
