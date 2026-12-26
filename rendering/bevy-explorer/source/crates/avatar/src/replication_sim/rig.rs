@@ -5,7 +5,10 @@
 use alloy_core::primitives::Address;
 use bevy::{math::Vec3, platform::time::Instant};
 use common::seeded_draws::SeededDraws;
-use comms::{link_sim::SenderFrames, pulse::PulseParcelGrid};
+use comms::{
+    link_sim::{truncated_gaussian, SenderFrames},
+    pulse::PulseParcelGrid,
+};
 
 use super::{
     sender::Sender,
@@ -26,18 +29,25 @@ pub const SOURCE_WALLET: Address = Address::repeat_byte(0xaa);
 pub(super) const TICK: f64 = TICK_SECS;
 /// How long the observer is recorded past the end of the scenario, seconds.
 const TAIL: f64 = 1.0;
-/// How far a live client's frame clock strays either way from the display's refresh, seconds:
-/// its frames take 14 to 20 ms at 60 fps, so the 0.1 s sending pace waits for a seventh frame
-/// about as often as the sixth reaches it.
-const CLOCK_JITTER: f64 = 0.002;
-/// The shortest and the longest refresh period of the recorded live clients, whose displays run at
-/// 60 Hz, seconds. The server ticks every 50.0 ms, so most clients' frames slide over a frame and
-/// more against its ticks within a run.
-const REFRESH_PERIODS: (f64, f64) = (0.016_640, 0.016_726);
+/// How a live client's frames fall, measured on both clients of 15 headed sessions on 60 Hz displays.
+/// Between slips the display refreshes every 16.667 ms (16.65 to 16.69 from the 5th to the 95th
+/// percentile). The sending pace of 0.1 s waits for a seventh frame about as often as the sixth
+/// reaches it, and the server ticks every 50.0 ms, so a slip also moves the frames against its ticks.
+const LIVE_CLOCK: FrameClock = FrameClock {
+    jitter: 0.001,
+    late_share: 0.2,
+    late_mean: 0.002,
+    slip_share: 0.0055,
+    slip_least: 0.0025,
+    slip_mean: 0.004,
+};
+/// The shortest time between two frames of a live client, seconds: a late frame leaves the next no
+/// sooner.
+const SHORTEST_FRAME: f64 = 0.005;
 /// The mixes of the two clients' frame clock streams ([`SeededDraws::mixed`]).
 const SENDER_CLOCK_STREAM: u64 = 0xA24B_AED4_963E_E407;
 const OBSERVER_CLOCK_STREAM: u64 = 0x2C1B_3C6D_4A98_E7F5;
-/// The mix of the stream of the two clients' refresh periods and the observer's phase.
+/// The mix of the stream of the two clients' phases.
 const REFRESH_STREAM: u64 = 0x51ED_270B_9F3A_6C11;
 
 /// The Pulse server's first tick for `seed`, seconds: the ticks fall where they will against the
@@ -47,15 +57,62 @@ fn first_tick(seed: u64) -> f64 {
     TICK * ((seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) % 50) as f64 / 50.0
 }
 
-/// A client's display: every refresh it renders one frame. A live one refreshes at a period of its
-/// own and its frames stray around the refreshes; an exact one's do neither.
+/// How the frames of a live client stray from its display's refreshes, and the refreshes from their
+/// own period. Times are in seconds.
+#[derive(Debug, Clone, Copy)]
+struct FrameClock {
+    /// The standard deviation of a frame's distance from its refresh, a Gaussian cut at
+    /// [`comms::link_sim::TRUNCATION_STD`].
+    jitter: f64,
+    /// The share of frames that come later still, and how much later on average, exponentially.
+    late_share: f64,
+    late_mean: f64,
+    /// The share of refreshes the display slips at: that one and all after it come later, by at
+    /// least the second number and on average the third on top, exponentially. Few slips are a whole
+    /// refresh, so the frames' phase wanders: a player running at a steady speed does not keep
+    /// meeting the position grid at the same few places.
+    slip_share: f64,
+    slip_least: f64,
+    slip_mean: f64,
+}
+
+/// An exponential draw of this mean.
+fn exponential(mean: f64, draws: &mut SeededDraws) -> f64 {
+    -mean * (1.0 - draws.draw()).ln()
+}
+
+impl FrameClock {
+    /// How much later than its period the next refresh comes.
+    fn slip(&self, draws: &mut SeededDraws) -> f64 {
+        if draws.draw() < self.slip_share {
+            self.slip_least + exponential(self.slip_mean, draws)
+        } else {
+            0.0
+        }
+    }
+
+    /// How far a frame falls from its refresh.
+    fn stray(&self, draws: &mut SeededDraws) -> f64 {
+        let late = if draws.draw() < self.late_share {
+            exponential(self.late_mean, draws)
+        } else {
+            0.0
+        };
+        self.jitter * truncated_gaussian(draws) + late
+    }
+}
+
+/// A client's display: every refresh it renders one frame. A live one's refreshes slip and its
+/// frames stray around them ([`FrameClock`]); an exact one's do neither.
 struct Display {
     /// When the refresh of the next frame falls, seconds.
     refresh: f64,
     /// Seconds between refreshes.
     period: f64,
-    /// How far a frame strays from its refresh either way, seconds.
-    jitter: f64,
+    /// A live client's; `None` for an exact one.
+    clock: Option<FrameClock>,
+    /// When the last frame came, seconds.
+    last: f64,
     draws: SeededDraws,
 }
 
@@ -64,7 +121,13 @@ impl Display {
     /// period, if given.
     fn next(&mut self, after: Option<f64>) -> f64 {
         self.refresh += after.unwrap_or(self.period);
-        self.refresh + self.jitter * (2.0 * self.draws.draw() - 1.0)
+        let Some(clock) = self.clock else {
+            return self.refresh;
+        };
+        self.refresh += clock.slip(&mut self.draws);
+        let frame = self.refresh + clock.stray(&mut self.draws);
+        self.last = frame.max(self.last + SHORTEST_FRAME);
+        self.last
     }
 }
 
@@ -74,21 +137,14 @@ impl Display {
 /// client's; an exact source's is at zero.
 fn displays(live: bool, fps: f64, seed: u64) -> (Display, Display) {
     let mut own = SeededDraws::mixed(seed, REFRESH_STREAM);
-    let mut period = |nominal: f64| {
-        if live {
-            let (shortest, longest) = REFRESH_PERIODS;
-            nominal / SOURCE_FRAME * (shortest + (longest - shortest) * own.draw())
-        } else {
-            nominal
-        }
-    };
-    let (source, observer) = (period(SOURCE_FRAME), period(1.0 / fps));
+    let (source, observer) = (SOURCE_FRAME, 1.0 / fps);
     let phase = if live { own.draw() } else { 1.0 };
     let source_phase = if live { own.draw() } else { 0.0 };
     let display = |refresh, period, stream| Display {
         refresh,
         period,
-        jitter: if live { CLOCK_JITTER } else { 0.0 },
+        clock: live.then_some(LIVE_CLOCK),
+        last: refresh,
         draws: SeededDraws::mixed(seed, stream),
     };
     (
@@ -508,6 +564,49 @@ mod tests {
             "{far} of {}: {live:?}",
             live.len()
         );
+    }
+
+    /// A live client's frames come as those of both clients of 15 headed sessions did: one in a
+    /// hundred within 10.0 to 10.8 ms of the one before, one in a hundred 22.9 to 24.0 ms after it
+    /// or later, 16.68 to 16.73 ms apart on average over a session. Their phase wanders: over a
+    /// second it moves by 4.0 to 6.1 ms (standard deviation), where frames that only stray around
+    /// steady refreshes keep it. Frames too even meet the position grid at the same few places while
+    /// a player runs, and the observer then jumps more often than a live one.
+    #[test]
+    fn live_frames_come_as_the_recorded_clients_do() {
+        let (mut gaps, mut moved) = (Vec::new(), Vec::new());
+        for seed in 1..=40 {
+            let (source, observer) = displays(true, 60.0, seed);
+            for mut display in [source, observer] {
+                let times: Vec<f64> = (0..3600).map(|_| 1000.0 * display.next(None)).collect();
+                gaps.extend(times.windows(2).map(|pair| pair[1] - pair[0]));
+                let mean = (times[3599] - times[0]) / 3599.0;
+                assert!((16.67..16.75).contains(&mean), "seed {seed}: {mean} ms");
+                // where the frames stand against a steady 60 Hz, the median of 15 frames
+                let phase: Vec<f64> = times
+                    .windows(15)
+                    .enumerate()
+                    .map(|(i, near)| {
+                        let mut near: Vec<f64> = near
+                            .iter()
+                            .enumerate()
+                            .map(|(k, t)| t - 1000.0 * SOURCE_FRAME * (i + k) as f64)
+                            .collect();
+                        near.sort_by(f64::total_cmp);
+                        near[7]
+                    })
+                    .collect();
+                moved.extend(phase.windows(61).step_by(5).map(|pair| pair[60] - pair[0]));
+            }
+        }
+        gaps.sort_by(f64::total_cmp);
+        let (short, long) = (gaps[gaps.len() / 100], gaps[gaps.len() * 99 / 100]);
+        assert!((9.5..=11.2).contains(&short), "{short} ms");
+        assert!((22.5..=24.5).contains(&long), "{long} ms");
+        let mean = moved.iter().sum::<f64>() / moved.len() as f64;
+        let spread =
+            (moved.iter().map(|m| (m - mean).powi(2)).sum::<f64>() / moved.len() as f64).sqrt();
+        assert!((4.0..=6.1).contains(&spread), "{spread} ms");
     }
 
     /// A live client's frames meet the keys at other moments in each run, so its runs rest on other
