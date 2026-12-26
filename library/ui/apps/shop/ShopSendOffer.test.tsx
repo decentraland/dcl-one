@@ -71,6 +71,8 @@ describe('when the offer dialog shows its form', () => {
     expect(screen.queryByText(/^Up to/)).toBeNull()
     rerender(<ShopSendOffer item={ITEM} step={form({ price: '1000000.5', amount: '1,000,000.5', canSend: true })} onClose={() => {}} />)
     expect(send()).toHaveAccessibleDescription('Up to 1,000,000.5 MANA will leave your account only if the seller accepts your offer.')
+    // It changes with each key typed, so only the button reads it out.
+    expect(screen.queryByRole('status')).toBeNull()
     rerender(<ShopSendOffer item={ITEM} step={form({ network: 'ethereum', price: '500', amount: '500', canSend: true })} onClose={() => {}} />)
     expect(send()).toHaveAccessibleDescription('Up to 500 MANA on Ethereum will leave your account only if the seller accepts your offer.')
   })

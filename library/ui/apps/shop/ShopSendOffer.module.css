@@ -36,10 +36,8 @@
     display: none;
   }
 
-  /* A field's error grows its column only: the other keeps its place at the top. The dark scheme draws the browser's
-     own calendar button light. */
+  /* A field's error grows its column only: the other keeps its place at the top. */
   .fields {
-    color-scheme: dark;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--dcl-space-16);
@@ -53,31 +51,6 @@
 
   .mark {
     color: var(--dcl-neutrals-silver);
-  }
-
-  /* The date's icon lies over the end of its input, where the browser's own button is, unseen: a press on it opens the
-     calendar. Firefox draws its own, which can't be hidden, so there it stays the only one. */
-  .fields input[type='date'] {
-    margin-inline-end: calc(-1 * (20px + var(--dcl-space-8)));
-  }
-
-  .fields input[type='date']::-webkit-calendar-picker-indicator {
-    width: 20px;
-    height: 20px;
-    margin: 0;
-    padding: 0;
-    opacity: 0;
-    cursor: pointer;
-  }
-
-  .fields span:has(> .calendar) {
-    pointer-events: none;
-  }
-
-  @supports (-moz-appearance: none) {
-    .calendar {
-      display: none;
-    }
   }
 
   /* A line under the fields, such as how long the offer lasts. */
