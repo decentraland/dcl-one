@@ -378,9 +378,9 @@ export async function acceptBid(opts: {
 /**
  * The first of an acceptance's two steps, alone: gives the marketplace of `bid` the permission it needs over the collection,
  * after the checks of an acceptance, and accepts nothing. Resolves once the permission is there, given now or before.
+ * An offer on the older contract needs none, so it throws `OfferMismatchError`.
  */
 export async function authorizeAcceptance(opts: Omit<Parameters<typeof acceptBid>[0], "approvalShown" | "authorized" | "onSubmitted">): Promise<void> {
-  if (!isBidTrade(opts.bid)) throw new OfferMismatchError();
   await sellToOffer({ ...opts, approvalShown: true }, true);
 }
 
@@ -442,6 +442,8 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     opts.onStep?.("accept");
     return guardStep(opts.provider, (to) => closing(acceptTrade({ provider: to.provider, review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait, buyer: opts.account })));
   }
+  // The older contract asks for no permission: the one request there is hands the token over.
+  if (permissionOnly) throw new OfferMismatchError();
   const owner = opts.account.toLowerCase();
   if ((await bounded(walletAccount(opts.provider), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS)) !== owner) throw new WalletAccountChangedError();
   // The token is sent to this contract, so it is the one the Shop knows and never another the bid names.
