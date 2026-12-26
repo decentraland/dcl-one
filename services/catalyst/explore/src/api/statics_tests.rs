@@ -1562,8 +1562,11 @@ async fn opensea_shares_its_slots_between_networks_and_contracts() {
     };
     let mut asked: Vec<_> = (0..21).map(|id| ask(1, id % 4 + 1, id)).collect();
     let mut seen = vec![outside(21).await];
-    asked.extend((21..63).map(|id| ask(1, id % 4 + 1, id)));
-    seen.push(outside(21).await);
+    // In two groups, so that the last token still waits when the first ones leave.
+    for group in [21..42, 42..63] {
+        asked.extend(group.map(|id| ask(1, id % 4 + 1, id)));
+        seen.push(outside(21).await);
+    }
     for left in asked.drain(..21) {
         left.abort();
     }
@@ -1576,19 +1579,22 @@ async fn opensea_shares_its_slots_between_networks_and_contracts() {
     for request in asked {
         let _ = request.await.unwrap();
     }
-    assert_eq!(seen, [21, 21, 42, 43, 75]);
+    assert_eq!(seen, [21, 21, 21, 42, 43, 75]);
 
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *stub.rpc_gate.lock() = Some(gate.clone());
     stub.hits.lock().clear();
-    // Eight requests of each of five /64s, then one of another /48.
+    // Eight requests of each of five /64s, the last ones past the share, then
+    // one of another /48 for a token that waits.
     let ask = |block: u16, id: u32| {
         let network = u16::try_from(id % 5).unwrap();
         let peer = [0x2001, 0xdb8, block, network, 0, 0, 0, 1];
         ask_from(peer.into(), id % 4 + 20, 200 + id)
     };
-    let mut asked: Vec<_> = (0..40).map(|id| ask(1, id)).collect();
+    let mut asked: Vec<_> = (0..32).map(|id| ask(1, id)).collect();
     let mut seen = vec![outside(32).await];
+    asked.extend((32..40).map(|id| ask(1, id)));
+    seen.push(outside(32).await);
     asked.push(ask(2, 39));
     seen.push(outside(33).await);
     gate.close();
@@ -1596,7 +1602,7 @@ async fn opensea_shares_its_slots_between_networks_and_contracts() {
         let _ = request.await.unwrap();
     }
     db.teardown().await;
-    assert_eq!(seen, [32, 33]);
+    assert_eq!(seen, [32, 32, 33]);
 }
 
 /// With nothing answering outside, a request ends by its deadline, also one
