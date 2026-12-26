@@ -112,6 +112,8 @@ describe('when the offer dialog shows its form', () => {
     render(<ShopSendOffer item={ITEM} step={step} onClose={() => {}} />)
     const warning = screen.getByText(/Your open offers add up to/).closest('[data-tone]')!
     expect(warning).toHaveAttribute('data-tone', 'warning')
+    // Its total changes with every key: no live region reads it, and Send offer does.
+    expect(warning).toHaveAttribute('role', 'note')
     expect(warning).toHaveTextContent('Your open offers add up to 1,100,000 MANA and you have 1,050,000. If one is accepted, you may need to add MANA for the others. Get MANA')
     expect(screen.getByRole('link', { name: 'Get MANA (opens in a new tab)' })).toHaveAttribute('href', '/wallets')
     const send = screen.getByRole('button', { name: 'Send offer' })

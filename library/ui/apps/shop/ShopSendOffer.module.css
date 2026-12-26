@@ -75,12 +75,6 @@
     margin-top: calc(-1 * var(--dcl-space-24));
   }
 
-  @media (max-width: 767px) {
-    .complete {
-      margin-top: calc(-1 * var(--dcl-space-8));
-    }
-  }
-
   .says {
     display: flex;
     flex-direction: column;

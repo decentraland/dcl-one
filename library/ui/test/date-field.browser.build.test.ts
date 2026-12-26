@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { productionBrowser } from './production-browser.helpers'
 const browser = productionBrowser('test/consumer/date-field-browser.tsx')
 const evaluate = browser.evaluate
@@ -61,6 +61,43 @@ describe('when a web field asks for a date', () => {
     expect([icons, shown, press]).toEqual([1, true, 'INPUT'])
     expect(Math.abs(inputEnd - iconEnd)).toBeLessThanOrEqual(8)
     expect(browser.session.runtimeErrors).toHaveLength(0)
+  })
+  it("should open the browser's picker from the calendar, whose own drawing isn't there", async () => {
+    const at = await evaluate<{ x: number; y: number }>(`(()=>{
+      const icon=document.querySelector('#date svg')
+      icon.style.visibility='hidden'
+      const r=icon.getBoundingClientRect()
+      return{x:r.x+r.width/2,y:r.y+r.height/2}
+    })()`)
+    const { data } = (await browser.session.send('Page.captureScreenshot', {
+      clip: { x: at.x - 10, y: at.y - 10, width: 20, height: 20, scale: 1 }
+    })) as { data: string }
+    const colours = await evaluate<string[]>(`(async()=>{
+      const image=new Image();image.src='data:image/png;base64,${data}';await image.decode()
+      const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height
+      const context=canvas.getContext('2d');context.drawImage(image,0,0)
+      const pixels=context.getImageData(0,0,image.width,image.height).data
+      const seen=new Set()
+      for(let k=0;k<pixels.length;k+=4)seen.add(pixels.slice(k,k+3).join(' '))
+      return [...seen]
+    })()`)
+    expect(colours).toHaveLength(1)
+    const press = async (x: number) => {
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+        await browser.session.send('Input.dispatchMouseEvent', {
+          type,
+          x,
+          y: at.y,
+          ...(type === 'mouseMoved' ? {} : { button: 'left', clickCount: 1 })
+        })
+    }
+    const open = () => evaluate<boolean>(`document.querySelector('#date input').matches(':open')`)
+    // Beside it, the press goes to the date.
+    await press(at.x - 40)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(await open()).toBe(false)
+    await press(at.x)
+    await vi.waitFor(async () => expect(await open()).toBe(true), { timeout: 3000 })
   })
   it("should leave Firefox its own button alone, which can't be hidden", async () => {
     expect(await asFirefox()).toBeGreaterThan(0)
