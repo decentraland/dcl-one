@@ -8,6 +8,7 @@ mod material;
 mod simulate;
 
 use bevy::{
+    app::PropagateStop,
     pbr::MaterialPlugin,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -29,6 +30,7 @@ use dcl_component::{
     },
     ComponentPosition, SceneComponentId,
 };
+use scene_material::highlight::Highlight;
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_world::{material::TextureResolver, AddCrdtInterfaceExt},
@@ -96,6 +98,7 @@ struct ParticleRenderers(Vec<Entity>);
 
 /// The live state of one particle system, on its renderer child entity.
 #[derive(Component)]
+#[require(PropagateStop<Highlight>)]
 pub struct ParticleEmitter {
     pub buffer: Handle<ShaderStorageBuffer>,
     pub capacity: u32,
