@@ -122,6 +122,12 @@ describe('Alert', () => {
       expect(screen.getByRole('status')).toHaveAttribute('data-tone', 'error')
       expect(screen.queryByRole('alert')).toBeNull()
     })
+
+    it('should be no live region as a note', () => {
+      render(<Alert role="note">Up to 10 MANA will leave your account.</Alert>)
+      expect(screen.getByRole('note')).toHaveTextContent('Up to 10 MANA will leave your account.')
+      expect(screen.queryByRole('status')).toBeNull()
+    })
   })
 
   describe('when no tone is given', () => {

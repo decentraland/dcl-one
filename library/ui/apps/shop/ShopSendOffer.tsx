@@ -418,7 +418,8 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           ) : null}
           <div className={styles.group}>
             {takes ? (
-              <Alert id={takesId} tone="info">
+              // It has the amount being typed, and the button reads it out: announced by itself, it would speak at every key.
+              <Alert id={takesId} tone="info" role="note">
                 {takes.network === 'ethereum'
                   ? `Up to ${takes.amount} MANA on Ethereum will leave your account only if the seller accepts your offer.`
                   : `Up to ${takes.amount} MANA will leave your account only if the seller accepts your offer.`}

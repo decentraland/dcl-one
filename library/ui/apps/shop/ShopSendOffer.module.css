@@ -36,10 +36,8 @@
     display: none;
   }
 
-  /* A field's error grows its column only: the other keeps its place at the top. The dark scheme draws the browser's
-     own calendar button light. */
+  /* A field's error grows its column only: the other keeps its place at the top. */
   .fields {
-    color-scheme: dark;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--dcl-space-16);

@@ -9,9 +9,10 @@ export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' |
   tone?: AlertTone
   /**
    * Not in Figma: the live region's role apart from the tone, for a message that must interrupt without the error
-   * colour (a price that changed before a purchase, drawn as a warning) or wait its turn in it. Defaults to the tone's.
+   * colour (a price that changed before a purchase, drawn as a warning) or wait its turn in it. `note` is no live region:
+   * for a message that changes with each key the visitor types. Defaults to the tone's.
    */
-  role?: 'alert' | 'status'
+  role?: 'alert' | 'status' | 'note'
   /**
    * `lg` is the notice a purchase ends on (Figma "Purchase completed"): a 2px rim in the tone's colour, a 44px icon centred
    * against the message and 20px text.
