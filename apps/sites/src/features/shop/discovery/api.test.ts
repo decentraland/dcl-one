@@ -310,7 +310,7 @@ describe("the detail reads", () => {
   });
 
   it("lists only an item's resales (a token and a trade each)", async () => {
-    const resales = await fetchItemResales(COLLECTION, ITEM_ID, { client: catalogClient(), creatorSales: OFF });
+    const resales = await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", { client: catalogClient(), creatorSales: OFF });
     expect(resales.map((r) => r.tokenId)).toEqual([TOKEN_ID]);
   });
 
@@ -319,15 +319,33 @@ describe("the detail reads", () => {
     const inMana = (tokenId: string, manaWei: string) => ({ ...RESALE_WEARABLE, source: "legacy", tokenId, tradeId: `trade-${tokenId}`, priceCredits: null, manaWei });
     const rows = [inMana("9", "12000000000000000000"), inMana("5", "30000000000000000000")];
     const client = catalogClient("ok", { "/v3/catalog/unified": (url: URL) => ({ data: url.searchParams.get("includeLegacySecondary") === "true" ? rows : [], total: 2 }) });
-    const resales = await fetchItemResales(COLLECTION, ITEM_ID, { client, creatorSales: OFF });
+    const resales = await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", { client, creatorSales: OFF });
     expect(resales.map((r) => [r.tokenId, r.manaWei])).toEqual([["9", "12000000000000000000"], ["5", "30000000000000000000"]]);
+  });
+
+  it("reads every page of an item's resales and classic orders, on the network asked for, each row once", async () => {
+    const page = (rows: unknown[]) => (url: URL) => {
+      expect(url.searchParams.get("network")).toBe("ETHEREUM");
+      const skip = Number(url.searchParams.get("skip") ?? 0);
+      // A listing made since the first page moves its last row onto the second one too.
+      return { data: rows.slice(skip && skip - 1, skip + 100), total: rows.length };
+    };
+    const many = Array.from({ length: 150 }, (_, i) => i + 1);
+    const client = catalogClient("ok", {
+      "/v3/catalog/unified": page(many.map((n) => ({ ...RESALE_WEARABLE, tokenId: String(n), tradeId: `trade-${n}` }))),
+      "/v1/orders": page(many.map((n) => ({ id: `order-${n}`, tokenId: String(n), owner: RESELLER, contractAddress: COLLECTION, price: "1", expiresAt: 0 }))),
+    });
+    const opts = { client, creatorSales: OFF };
+    const tokens = many.map(String);
+    expect((await fetchItemResales(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
+    expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
   });
 
   it("keeps classic orders without a signed trade, with their exact MANA", async () => {
     const client = catalogClient("ok", {
       "/v1/orders": { data: [{ tokenId: "5", issuedId: "5", owner: RESELLER, contractAddress: COLLECTION, price: "3000000000000000000", tradeId: null, expiresAt: 0 }, { tokenId: "6", owner: RESELLER, contractAddress: COLLECTION, price: "1", tradeId: "t" }] },
     });
-    expect(await fetchClassicItemOrders(COLLECTION, ITEM_ID, { client, creatorSales: OFF })).toEqual([{ tokenId: "5", issuedId: "5", seller: RESELLER, contractAddress: COLLECTION, priceWei: "3000000000000000000", expiresAt: null }]);
+    expect(await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", { client, creatorSales: OFF })).toEqual([{ tokenId: "5", issuedId: "5", seller: RESELLER, contractAddress: COLLECTION, priceWei: "3000000000000000000", expiresAt: null }]);
   });
 
   it("maps item metadata: utility trimmed, supply from a string, gender from body shapes", async () => {

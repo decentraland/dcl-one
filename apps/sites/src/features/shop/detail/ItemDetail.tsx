@@ -38,7 +38,7 @@ import { indexUnavailable } from "@shop/discovery/freshness";
 import { useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../discovery/catalogue-document";
 import { t } from "@shop/discovery/intl";
-import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { catalogNetwork, type CatalogItem } from "@shop/discovery/lib/catalogItem";
 import type { IconName } from "@shop/discovery/lib/iconName";
 import { categoryHref, genderHref, rarityHref, smartHref } from "@shop/discovery/lib/chip-links";
 import { genderIcon, slotIcon } from "../discovery/lib/itemIcons";
@@ -408,8 +408,17 @@ export default function ItemDetail() {
         ? pageItemId
         : null
     : routeItemId;
-  const resalesQ = useShopQuery(marketplace && validContract && saleItemId ? ["item-resales", contractAddress, saleItemId] : null, (signal) => fetchItemResales(contractAddress, saleItemId!, shopReads(signal)), { staleMs: 0 });
-  const classicQ = useShopQuery(marketplace && validContract && saleItemId ? ["classic-orders", contractAddress, saleItemId] : null, (signal) => fetchClassicItemOrders(contractAddress, saleItemId!, shopReads(signal)), { staleMs: 0 });
+  // And the network they are read on: the one the page shows. An item's is its listing's, else its own row's, which the
+  // card it was opened from stands in for until they are read.
+  const itemRow = listing ?? (listingQ.isLoading ? passedItem : (itemQ.data ?? passedItem));
+  const saleNetwork = isTokenRoute
+    ? ((token && catalogNetwork(token)) ?? "MATIC")
+    : itemRow || !(listingQ.isLoading || itemQ.isLoading)
+      ? ((itemRow && catalogNetwork(itemRow)) ?? "MATIC")
+      : null;
+  const salesKey = marketplace && validContract && saleItemId && saleNetwork ? ([contractAddress, saleItemId, saleNetwork] as const) : null;
+  const resalesQ = useShopQuery(salesKey && ["item-resales", ...salesKey], (signal) => fetchItemResales(...salesKey!, shopReads(signal)), { staleMs: 0 });
+  const classicQ = useShopQuery(salesKey && ["classic-orders", ...salesKey], (signal) => fetchClassicItemOrders(...salesKey!, shopReads(signal)), { staleMs: 0 });
   const tokenResale: UnifiedListing | null =
     isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (token ? r.chainId === token.chainId : isPolygon(r.chainId))) ?? null) : null;
   // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that

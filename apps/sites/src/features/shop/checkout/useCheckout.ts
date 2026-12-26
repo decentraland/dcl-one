@@ -742,7 +742,8 @@ export function useCheckout(
 
   // One checkout at a time: two callers in one effect flush both see `running` false, so the lock is a ref.
   const confirming = useRef(false);
-  const confirm = useCallback(async () => {
+  // `whole`: only if the last check of each price leaves every group standing. Nobody pressed for less.
+  const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
       stashResumeIntent({ type: "cart-checkout" });
       wallet.host?.onSignIn?.();
@@ -762,7 +763,7 @@ export function useCheckout(
       if (!resolved) return;
       const runnable = payableGroups.filter((g) => g.lineIds.every((id) => resolved.has(id)));
       narrowReview(reviewedCart.current, runnable);
-      if (runnable.length === 0) return;
+      if (runnable.length === 0 || (whole && runnable.length < payableGroups.length)) return;
       // Another tab may have paid from this cart meanwhile: its purchase is shown and followed, not this tab's last try, and
       // nothing starts.
       const lineIds = runnable.flatMap((g) => g.lineIds);
@@ -958,7 +959,7 @@ export function useCheckout(
     }
     if (canConfirm && buysWholeCart && !running) {
       setAutoConfirm(false);
-      void confirm();
+      void confirm({ whole: true });
     }
   }, [autoConfirm, cartIdentity, canConfirm, buysWholeCart, running, confirm]);
 

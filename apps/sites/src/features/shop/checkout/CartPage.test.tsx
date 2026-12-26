@@ -756,11 +756,11 @@ describe("the cart page", () => {
   });
 
   describe("a checkout resumed on an email account holding MANA buys the whole cart or nothing", () => {
-    const cartOf = (lines: DemoScenario["lines"]) => {
+    const cartOf = (lines: DemoScenario["lines"], resolvers?: DemoScenario["resolvers"]) => {
       sessionStorage.setItem(RESUME_CART_KEY, "1");
       onTestFinished(() => sessionStorage.clear());
       onTestFinished(marketplaceOn());
-      const demo = createDemo({ session: "web2", lines: lines!.map((l) => ({ ...l, unseen: true })) });
+      const demo = createDemo({ session: "web2", lines: lines!.map((l) => ({ ...l, unseen: true })), resolvers });
       demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
       const page = (held: boolean | null) => (
         <ShopManaHeldContext.Provider value={held}>
@@ -781,6 +781,19 @@ describe("the cart page", () => {
       view.rerender(page(true));
       // Both groups run: the resale's MANA is asked for, so the hat isn't bought by itself.
       expect(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })).toBeTruthy();
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+    });
+
+    it("buys nothing when the last check of the prices leaves the resale out", async () => {
+      // The resale's trade is gone by the time the resumed checkout checks it.
+      const trade = vi.fn(async () => null);
+      const { demo, page } = cartOf(MIXED, { trade });
+      render(page(true));
+      await waitFor(() => expect(trade).toHaveBeenCalled());
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.services.cart!.getSnapshot().checkout).toBeNull();
       expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
     });
 

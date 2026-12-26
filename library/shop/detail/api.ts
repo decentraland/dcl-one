@@ -5,7 +5,7 @@
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { Order } from "@catalyst-api/market/Order";
 import { fetchUnified, fetchShopListingsRaw, type Opts, type UnifiedListing } from "../discovery/api";
-import { toGender, type Gender } from "../discovery/lib/catalogItem";
+import { toGender, type CatalogNetwork, type Gender } from "../discovery/lib/catalogItem";
 import { isResale } from "../market/access-rule";
 
 function o(opts: Opts) {
@@ -35,10 +35,32 @@ export async function fetchPrimaryListingForItem(contractAddress: string, itemId
   return items.find((l) => !isResale(l)) ?? null;
 }
 
-/** An item's resales signed as trades, the cheapest first (the feed's order: one priced in MANA has no Credits price). */
-export async function fetchItemResales(contractAddress: string, itemId: string, opts: Opts): Promise<UnifiedListing[]> {
-  const { items } = await fetchUnified({ contractAddress, itemId, first: 100, sortBy: "cheapest", listingType: "secondary", manaResales: true }, opts);
-  return items.filter((i) => !!i.tokenId && !!i.tradeId);
+const LISTINGS_PAGE = 100;
+
+/** Every row of a paged read, once each: a listing made or sold between two pages can move one onto both. */
+async function everyRow<T>(page: (skip: number) => Promise<{ rows: T[]; total: number }>, key: (row: T) => string): Promise<T[]> {
+  const all = new Map<string, T>();
+  for (let skip = 0; ; ) {
+    const { rows, total } = await page(skip);
+    for (const row of rows) all.set(key(row), row);
+    skip += rows.length;
+    if (rows.length === 0 || skip >= total) return [...all.values()];
+  }
+}
+
+/**
+ * An item's resales signed as trades on `network` (Ethereum and Polygon contracts can share an address), the cheapest
+ * first (the feed's order: one priced in MANA has no Credits price).
+ */
+export async function fetchItemResales(contractAddress: string, itemId: string, network: CatalogNetwork, opts: Opts): Promise<UnifiedListing[]> {
+  const resales = await everyRow(
+    async (skip) => {
+      const { items, total } = await fetchUnified({ contractAddress, itemId, network, first: LISTINGS_PAGE, skip, sortBy: "cheapest", listingType: "secondary", manaResales: true }, opts);
+      return { rows: items, total };
+    },
+    (i) => i.tradeId ?? i.id,
+  );
+  return resales.filter((i) => !!i.tokenId && !!i.tradeId);
 }
 
 export async function fetchSecondarySaleState(contractAddress: string, opts: Opts): Promise<Record<string, { tradeId: string }>> {
@@ -53,12 +75,19 @@ export async function fetchSecondarySaleState(contractAddress: string, opts: Opt
 
 export type ClassicOrder = { tokenId: string; issuedId?: string; seller: string; contractAddress: string; priceWei: string; expiresAt: number | null };
 
-export async function fetchClassicItemOrders(contractAddress: string, itemId: string, opts: Opts): Promise<ClassicOrder[]> {
-  const json = await opts.client.market.orders<DataTotal<Order & { itemId?: string }>>(
-    { contractAddress, itemId, status: "open", sortBy: "cheapest", first: 100 },
-    o(opts),
+export async function fetchClassicItemOrders(contractAddress: string, itemId: string, network: CatalogNetwork, opts: Opts): Promise<ClassicOrder[]> {
+  const orders = await everyRow(
+    async (skip) => {
+      const json = await opts.client.market.orders<DataTotal<Order & { itemId?: string }>>(
+        { contractAddress, itemId, network, status: "open", sortBy: "cheapest", first: LISTINGS_PAGE, skip },
+        o(opts),
+      );
+      const rows = json.data ?? [];
+      return { rows, total: json.total ?? rows.length };
+    },
+    (row) => `${row.id}:${row.tokenId}`,
   );
-  return (json.data ?? [])
+  return orders
     .filter((row) => !row.tradeId && !!row.tokenId)
     .map((row) => ({
       tokenId: row.tokenId!,
