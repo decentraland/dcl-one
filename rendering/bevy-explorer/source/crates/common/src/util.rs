@@ -448,17 +448,29 @@ pub struct VolumePanning<'w, 's> {
 }
 
 impl VolumePanning<'_, '_> {
-    /// An emitter's distance gain and panning: centred at gain 1 when it is `global` or has no
-    /// position, otherwise its own rolloff to each listener.
+    /// An emitter's distance gain and panning: its own rolloff to each listener, unless it is
+    /// `global`.
     pub fn emitter_volume_and_panning(
         &self,
         emitter: &AudioEmitter,
         transform: Option<&GlobalTransform>,
         layers: Option<&RenderLayers>,
     ) -> (f32, f32) {
-        match (emitter.global, transform) {
-            (false, Some(gt)) => {
-                self.volume_and_panning_with(gt.translation(), layers, emitter.rolloff)
+        let rolloff = (!emitter.global).then_some(emitter.rolloff);
+        self.volume_and_panning(rolloff, transform, layers)
+    }
+
+    /// A sound's distance gain and panning: centred at gain 1 when it has no `rolloff` (it is
+    /// heard the same everywhere) or no position, otherwise its rolloff to each listener.
+    pub fn volume_and_panning(
+        &self,
+        rolloff: Option<Rolloff>,
+        transform: Option<&GlobalTransform>,
+        layers: Option<&RenderLayers>,
+    ) -> (f32, f32) {
+        match (rolloff, transform) {
+            (Some(rolloff), Some(gt)) => {
+                self.volume_and_panning_with(gt.translation(), layers, rolloff)
             }
             _ => (1.0, 0.5),
         }
@@ -524,11 +536,22 @@ impl VolumePanning<'_, '_> {
         for (transform, origin) in listeners {
             let sound_path = translation - origin;
             let distance = sound_path.length();
+            // nested transforms can put a sound infinitely far away, where it has no direction
+            if !distance.is_finite() {
+                continue;
+            }
             let volume = rolloff.gain(distance);
             // inside half a metre a sound has no side to speak of: its direction is a few
             // centimetres of movement, so it fades to the centre rather than flipping ears
             let side = if distance > f32::EPSILON {
-                transform.right().dot(sound_path / distance) * (distance / CENTRED_WITHIN).min(1.0)
+                // zero for a listener scaled to nothing, which has no direction either
+                let right = transform
+                    .affine()
+                    .transform_vector3(Vec3::X)
+                    .normalize_or_zero();
+                // two rounded unit vectors can come to more than 1
+                right.dot(sound_path / distance).clamp(-1.0, 1.0)
+                    * (distance / CENTRED_WITHIN).min(1.0)
             } else {
                 0.0
             };
@@ -1139,6 +1162,78 @@ mod tests {
                 emitter.global
             );
         }
+    }
+
+    /// Each transform of a scene is finite, but the place that nested ones add up to need not be:
+    /// a sound there is out of reach, not a gain that is no number.
+    #[test]
+    fn a_sound_infinitely_far_away_is_silent() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let camera = world
+            .spawn((GlobalTransform::IDENTITY, AudioReceiver::default()))
+            .id();
+        world.insert_resource(PrimaryCameraRes(camera));
+        let mut state = SystemState::<VolumePanning>::new(&mut world);
+        let pan = state.get(&world);
+        let parent = GlobalTransform::from_scale(Vec3::splat(1e30));
+        let at = parent.mul_transform(Transform::from_xyz(1e30, 0.0, 0.0));
+        assert_eq!(at.translation().x, f32::INFINITY);
+
+        let linear = Rolloff::Linear {
+            min_distance: 0.0,
+            max_distance: 60.0,
+        };
+        for rolloff in [Rolloff::Quadratic, Rolloff::InverseDistance, linear] {
+            assert_eq!(
+                pan.volume_and_panning(Some(rolloff), Some(&at), None),
+                (0.0, 0.5),
+                "{rolloff:?}"
+            );
+        }
+    }
+
+    /// The mixers take the square root of the panning and of what it leaves of 1: rounding must
+    /// not take a sound directly to one side past either end, however the listener is turned.
+    #[test]
+    fn a_sound_directly_to_one_side_is_panned_no_further_than_that_side() {
+        for turn in 0..2000 {
+            let turn = turn as f32;
+            let listener = GlobalTransform::from(
+                Transform::from_xyz(turn * 0.37, 1.6, turn * -0.73).with_rotation(
+                    bevy::math::Quat::from_euler(
+                        bevy::math::EulerRot::YXZ,
+                        turn * 0.137,
+                        (turn * 0.071).sin(),
+                        0.0,
+                    ),
+                ),
+            );
+            for (side, expected) in [(-1.0, 0.0), (1.0, 1.0)] {
+                let at = listener.transform_point(Vec3::X * side * (1.0 + turn * 0.01));
+                let origin = listener.translation();
+                let (_, panning) =
+                    VolumePanning::mix(at, Rolloff::Quadratic, [(&listener, origin)].into_iter());
+                assert!(
+                    (0.0..=1.0).contains(&panning) && (panning - expected).abs() < 1e-3,
+                    "turn {turn}, side {side}: {panning}"
+                );
+            }
+        }
+    }
+
+    /// A listener shrunk to nothing, such as a scene's camera on a tiny entity, has no right side.
+    #[test]
+    fn a_listener_without_a_direction_hears_a_centred_sound() {
+        let listener = GlobalTransform::from_scale(Vec3::splat(1e-30));
+        let (volume, panning) = VolumePanning::mix(
+            Vec3::X * 15.0,
+            Rolloff::Quadratic,
+            [(&listener, Vec3::ZERO)].into_iter(),
+        );
+        assert!((volume - 0.64).abs() < 1e-5, "{volume}");
+        assert_eq!(panning, 0.5);
     }
 
     /// A listening player with the camera 5 m behind it, and the voice system state over them.

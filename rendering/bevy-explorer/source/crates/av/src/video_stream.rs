@@ -50,6 +50,7 @@ pub fn av_sinks<T: AVPlayer>(
     image: Option<Handle<Image>>,
     playing: bool,
     repeat: bool,
+    #[cfg_attr(not(feature = "html"), expect(unused_variables))] spatial: bool,
 ) -> AVSinks<T> {
     let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);
@@ -85,6 +86,7 @@ pub fn av_sinks<T: AVPlayer>(
             state_sender,
             Some(url),
             T::HAS_VIDEO,
+            spatial,
             image.as_ref(),
         )
     };
@@ -105,6 +107,7 @@ pub fn av_sinks<T: AVPlayer>(
         state: state_receiver,
         sent_event: 0.,
         sent_volume: None,
+        sent_panning: None,
         sent_state: VideoState::VsNone,
         #[cfg(feature = "html")]
         retry,
@@ -219,6 +222,7 @@ pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> 
         state_sender,
         None,
         T::HAS_VIDEO,
+        false,
         image.as_ref(),
     );
     #[cfg(not(feature = "html"))]
@@ -236,6 +240,7 @@ pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> 
         state: state_receiver,
         sent_event: 0.,
         sent_volume: None,
+        sent_panning: None,
         sent_state: VideoState::VsNone,
         #[cfg(feature = "html")]
         retry,
@@ -259,6 +264,7 @@ mod tests {
             AVCommand::Repeat(true),
             AVCommand::Seek(2.0),
             AVCommand::Volume(0.5),
+            AVCommand::Panning(0.5),
             AVCommand::Dispose,
         ] {
             sinks.send_command(command).unwrap();
@@ -275,5 +281,17 @@ mod tests {
         drop(receiver);
         assert!(sinks.send_command(AVCommand::Pause).is_err());
         sinks.send_command(AVCommand::Dispose).unwrap();
+    }
+
+    /// A backend ends by itself when its source cannot be opened, and a spatial player's levels
+    /// go on changing with every step of the user.
+    #[test]
+    fn a_closed_backend_takes_level_changes_quietly() {
+        let mut sinks = noop_sinks::<VideoPlayer>(String::new(), None);
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        sinks.command_sender = Some(sender);
+        drop(receiver);
+        sinks.send_command(AVCommand::Volume(0.5)).unwrap();
+        sinks.send_command(AVCommand::Panning(0.5)).unwrap();
     }
 }

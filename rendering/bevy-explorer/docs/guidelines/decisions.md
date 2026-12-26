@@ -549,6 +549,34 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a player can quiet one without the other. A saved configuration without a streaming value
   starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
   for every other setting. A player who decreased Scene Volume sets the new slider once.
+- **Spatial videos and audio streams fade between their own distances.** With `spatial` true, a
+  `VideoPlayer` or `AudioStream` plays at full volume to `spatialMinDistance` (0 m unset), falls
+  in a straight line to silence at `spatialMaxDistance` (60 m unset) and pans to its side of the
+  camera, as in unity-explorer; all three fields apply while it plays. Without it the sound is the
+  same everywhere in the scene. Where the two clients differ:
+  - Unsetting `spatial` turns it off. unity-explorer keeps a player spatial when that is the
+    only change.
+  - A spatial player on an entity without a Transform is heard from its place in the scene, the
+    scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
+  - A stereo sound pans as a balance: each side keeps its own channel, the farther one fades and
+    the nearer one rises, up to √2 with the sound fully to that side. unity-explorer narrows a
+    stereo sound to a point first.
+  - Inside half a metre the sound fades to the centre, as every positioned sound here does.
+  - Its listeners are those of an AudioSource: the user's camera and any scene's TextureCamera with
+    a volume, each on the entity's camera layers. So a spatial player whose layers leave out the
+    default one is silent to the user, and a camera beside it holds it at its full volume.
+  - On the web, panning needs the page's audio context, which plays a source loaded without CORS
+    as silence. A video, and an audio stream that is spatial when it is created, load with CORS
+    from the start. Don't load every stream with CORS: one whose server sends no CORS headers
+    would fall silent.
+    - A stream made spatial later is loaded again with CORS, from the same position. A paused or
+      ended one is loaded again when it next plays.
+    - When the load with CORS fails, the stream plays without it, with its distance fade and no
+      panning (`panningRefused` in `/media_state`). That includes a server that sends CORS headers
+      only to a request with an `Origin` and says so in no `Vary`, when the browser answers from
+      its copy of the first load.
+    - CORS is tried again when the stream reopens after a failure.
+  - A LiveKit stream is never spatial, as in unity-explorer: a scene's screens share its track.
 - **Audio events count up across the engine.** unity-explorer stamps an `AudioEvent` with the
   scene's tick. Here `timestamp` is the protocol's monotonic counter, shared by every clip and
   audio stream (`MonotonicTimestamp<PbAudioEvent>`): a scene orders an entity's events by it, and

@@ -5,6 +5,7 @@ use bevy::{
     render::{
         render_asset::RenderAssetUsages,
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+        view::RenderLayers,
     },
 };
 use common::{
@@ -12,7 +13,7 @@ use common::{
     runtime_analytics::{MediaSourceType, RuntimeAnalytics},
     sets::SceneSets,
     structs::{AudioSettings, MonotonicTimestamp, PrimaryUser},
-    util::ReportErr,
+    util::{ReportErr, VolumePanning},
 };
 use dcl_component::proto_components::sdk::components::{PbAudioEvent, PbVideoEvent, VideoState};
 use ipfs::IpfsResource;
@@ -49,12 +50,14 @@ impl Plugin for VideoPlayerPlugin {
             )
                 .in_set(SceneSets::Input),
         );
+        // a positioned player is heard from where it and the listener are this frame
         app.add_systems(
-            Update,
+            PostUpdate,
             (
                 update_av_volume::<AudioStream>,
                 update_av_volume::<VideoPlayer>,
-            ),
+            )
+                .after(TransformSystem::TransformPropagate),
         );
 
         app.add_observer(new_audio_stream_source);
@@ -77,13 +80,17 @@ impl Plugin for VideoPlayerPlugin {
 fn new_audio_stream_source(
     trigger: Trigger<OnInsert, <AudioStream as AVPlayer>::Source>,
     mut commands: Commands,
-    av_players: Query<(&<AudioStream as AVPlayer>::Source, &ContainerEntity)>,
+    av_players: Query<(
+        &AudioStream,
+        &<AudioStream as AVPlayer>::Source,
+        &ContainerEntity,
+    )>,
     scenes: Query<&RendererSceneContext>,
     ipfs: Res<IpfsResource>,
 ) {
     let entity = trigger.target();
 
-    let (source, container_entity) = av_players
+    let (av_player, source, container_entity) = av_players
         .get(entity)
         .unwrap_or_else(|e| panic!("new_audio_stream_source query failed: {e}"));
     let Ok(context) = scenes.get(container_entity.root) else {
@@ -102,6 +109,7 @@ fn new_audio_stream_source(
             None,
             true,
             false,
+            av_player.rolloff().is_some(),
         ),
     };
 
@@ -175,6 +183,8 @@ fn new_video_player_source(
             context.hash.to_string(),
             Some(image.clone()),
             true,
+            false,
+            // every video is loaded with CORS
             false,
         ),
     };
@@ -275,13 +285,22 @@ fn player_config_added<T: AVPlayer>(
         .report();
 }
 
-/// Where a player's volume is decided: its config, the user's streaming setting, and silence
-/// while the user is outside its scene. The backend applies it at its output.
+/// Where a player's volume and panning are decided: its config, the user's streaming setting, its
+/// distance and direction while it is spatial, and silence while the user is outside its scene.
+/// The backend applies them at its output.
 fn update_av_volume<T: AVPlayer>(
-    mut av_players: Query<(&SceneEntity, &T::Config, &mut AVSinks<T>)>,
+    mut av_players: Query<(
+        &SceneEntity,
+        &T,
+        &T::Config,
+        Option<&GlobalTransform>,
+        Option<&RenderLayers>,
+        &mut AVSinks<T>,
+    )>,
     containing_scene: ContainingScene,
     player: Query<Entity, With<PrimaryUser>>,
     audio_settings: Res<AudioSettings>,
+    pan: VolumePanning,
 ) {
     let containing_scenes = player
         .single()
@@ -289,12 +308,28 @@ fn update_av_volume<T: AVPlayer>(
         .map(|player| containing_scene.get(player))
         .unwrap_or_default();
 
-    for (scene, config, mut sinks) in av_players.iter_mut() {
-        let volume = if containing_scenes.contains(&scene.root) {
-            config.volume() * audio_settings.streaming()
+    for (scene, av_player, config, transform, layers, mut sinks) in av_players.iter_mut() {
+        let rolloff = av_player.rolloff();
+        let (volume, panning) = if containing_scenes.contains(&scene.root) {
+            let (gain, panning) = pan.volume_and_panning(rolloff, transform, layers);
+            (
+                // the gains of several listeners add up
+                config.volume() * audio_settings.streaming() * gain.min(1.0),
+                panning,
+            )
         } else {
-            0.0
+            (0.0, 0.5)
         };
+        // sent from the first time the player is spatial, in the user's scene or not: panning a
+        // sound can cost the backend a reload, which a player that is heard the same everywhere
+        // never needs. A source that is still opening reloads at once, before the user walks in;
+        // one that is open and paused, as outside the scene, reloads when it next plays
+        if (rolloff.is_some() || sinks.sent_panning.is_some())
+            && sinks.sent_panning != Some(panning)
+        {
+            sinks.sent_panning = Some(panning);
+            sinks.send_command(AVCommand::Panning(panning)).report();
+        }
         if sinks.sent_volume != Some(volume) {
             sinks.sent_volume = Some(volume);
             sinks.send_command(AVCommand::Volume(volume)).report();
@@ -385,6 +420,7 @@ fn play_videos(
             state: _,
             sent_event: _,
             sent_volume: _,
+            sent_panning: _,
             sent_state: _,
             #[cfg(feature = "html")]
                 retry: _,
@@ -501,6 +537,7 @@ fn publish_av_player_state<T: AVPlayer>(
             state,
             sent_event,
             sent_volume: _,
+            sent_panning: _,
             sent_state,
             #[cfg(feature = "html")]
                 retry: _,
@@ -801,6 +838,7 @@ mod snapshot_tests {
                 sent_event: 0.,
                 sent_state: VideoState::VsLoading,
                 sent_volume: None,
+                sent_panning: None,
                 #[cfg(feature = "html")]
                 retry: tokio::sync::watch::channel(Default::default()).1,
                 _phantom: Default::default(),
@@ -847,5 +885,331 @@ mod snapshot_tests {
         app.world_mut().resource_mut::<SnapshotInProgress>().0 = false;
         app.update();
         assert_eq!(width(&app), 64);
+    }
+}
+
+#[cfg(test)]
+mod spatial_tests {
+    use super::*;
+    use common::{structs::PrimaryCameraRes, util::AudioReceiver};
+    use dcl_component::{
+        proto_components::sdk::components::{PbAudioStream, PbVideoPlayer},
+        SceneEntityId,
+    };
+    use dcl_types::SceneId;
+    use scene_runner::initialize_scene::{
+        LiveScenes, PortableKind, PortableScenes, PortableSource, ScenePointers,
+    };
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    /// The three spatial fields, as a scene writes them.
+    #[derive(Clone, Copy, Default)]
+    struct Spatial {
+        spatial: Option<bool>,
+        min: Option<f32>,
+        max: Option<f32>,
+    }
+
+    trait SpatialPlayer: AVPlayer {
+        fn at_half_volume(spatial: Spatial) -> Self;
+    }
+
+    impl SpatialPlayer for AudioStream {
+        fn at_half_volume(spatial: Spatial) -> Self {
+            PbAudioStream {
+                url: "https://example.com/stream".to_owned(),
+                volume: Some(0.5),
+                spatial: spatial.spatial,
+                spatial_min_distance: spatial.min,
+                spatial_max_distance: spatial.max,
+                ..Default::default()
+            }
+            .into()
+        }
+    }
+
+    impl SpatialPlayer for VideoPlayer {
+        fn at_half_volume(spatial: Spatial) -> Self {
+            PbVideoPlayer {
+                src: "https://example.com/video".to_owned(),
+                volume: Some(0.5),
+                spatial: spatial.spatial,
+                spatial_min_distance: spatial.min,
+                spatial_max_distance: spatial.max,
+                ..Default::default()
+            }
+            .into()
+        }
+    }
+
+    /// One player of the scene the user is in, with the listener at the origin facing -z, and the
+    /// commands the player is sent.
+    struct Setup {
+        app: App,
+        player: Entity,
+        commands: UnboundedReceiver<AVCommand>,
+    }
+
+    impl Setup {
+        fn new<T: SpatialPlayer>(spatial: Spatial, at: Vec3) -> Self {
+            let mut app = App::new();
+            app.init_resource::<AudioSettings>()
+                .init_resource::<ScenePointers>()
+                .add_systems(Update, update_av_volume::<T>);
+            let world = app.world_mut();
+            let scene = world.spawn_empty().id();
+            let mut live = LiveScenes::default();
+            live.scenes.insert("scene".to_owned(), scene);
+            world.insert_resource(live);
+            let mut portables = PortableScenes::default();
+            portables.insert(
+                "scene".to_owned(),
+                PortableSource {
+                    pid: "scene".to_owned(),
+                    parent_scene: None,
+                    ens: None,
+                    super_user: false,
+                    kind: PortableKind::Startup,
+                    realm_name: None,
+                },
+            );
+            world.insert_resource(portables);
+            world.spawn((PrimaryUser::default(), GlobalTransform::IDENTITY));
+            let camera = world
+                .spawn((GlobalTransform::IDENTITY, AudioReceiver::default()))
+                .id();
+            world.insert_resource(PrimaryCameraRes(camera));
+
+            let component = T::at_half_volume(spatial);
+            let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+            let mut sinks = noop_sinks::<T>(String::new(), None);
+            sinks.command_sender = Some(sender);
+            let player = world
+                .spawn((
+                    component.config(),
+                    component,
+                    sinks,
+                    SceneEntity {
+                        root: scene,
+                        scene_id: SceneId(scene),
+                        id: SceneEntityId::new(512, 0),
+                    },
+                    GlobalTransform::from_translation(at),
+                ))
+                .id();
+            Self {
+                app,
+                player,
+                commands,
+            }
+        }
+
+        fn write<T: SpatialPlayer>(&mut self, spatial: Spatial) {
+            self.app
+                .world_mut()
+                .entity_mut(self.player)
+                .insert(T::at_half_volume(spatial));
+        }
+
+        fn move_to(&mut self, at: Vec3) {
+            *self
+                .app
+                .world_mut()
+                .get_mut::<GlobalTransform>(self.player)
+                .unwrap() = GlobalTransform::from_translation(at);
+        }
+
+        /// The commands one frame sends.
+        fn frame(&mut self) -> Vec<AVCommand> {
+            self.app.update();
+            std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
+        }
+
+        /// The volume one frame sends.
+        fn volume(&mut self) -> Option<f32> {
+            self.frame().into_iter().find_map(|command| match command {
+                AVCommand::Volume(volume) => Some(volume),
+                _ => None,
+            })
+        }
+    }
+
+    fn assert_volume(sent: Option<f32>, expected: f32, case: &str) {
+        assert!(
+            sent.is_some_and(|sent| (sent - expected).abs() < 1e-5),
+            "{case}: sent {sent:?}, expected {expected}"
+        );
+    }
+
+    /// Full volume to the minimum distance, a straight line to silence at the maximum.
+    fn fades_between_its_distances<T: SpatialPlayer>() {
+        for (min, max, distance, gain) in [
+            (Some(10.0), Some(30.0), 5.0, 1.0),
+            (Some(10.0), Some(30.0), 10.0, 1.0),
+            (Some(10.0), Some(30.0), 15.0, 0.75),
+            (Some(10.0), Some(30.0), 25.0, 0.25),
+            (Some(10.0), Some(30.0), 30.0, 0.0),
+            (Some(10.0), Some(30.0), 45.0, 0.0),
+            // unset distances are 0 and 60 m
+            (None, None, 15.0, 0.75),
+            (None, None, 60.0, 0.0),
+        ] {
+            let spatial = Spatial {
+                spatial: Some(true),
+                min,
+                max,
+            };
+            let mut setup = Setup::new::<T>(spatial, Vec3::NEG_Z * distance);
+            assert_volume(
+                setup.volume(),
+                0.5 * gain,
+                &format!("{min:?} to {max:?} at {distance} m"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_spatial_audio_stream_fades_between_its_distances() {
+        fades_between_its_distances::<AudioStream>();
+    }
+
+    #[test]
+    fn a_spatial_video_fades_between_its_distances() {
+        fades_between_its_distances::<VideoPlayer>();
+    }
+
+    /// Each field takes effect while the player plays, and so does its movement.
+    fn follows_changes_while_it_plays<T: SpatialPlayer>() {
+        let mut setup = Setup::new::<T>(Spatial::default(), Vec3::NEG_Z * 20.0);
+        assert_volume(setup.volume(), 0.5, "not spatial");
+
+        let mut spatial = Spatial {
+            spatial: Some(true),
+            ..Default::default()
+        };
+        setup.write::<T>(spatial);
+        assert_volume(setup.volume(), 0.5 * 40.0 / 60.0, "spatial turned on");
+
+        spatial.max = Some(40.0);
+        setup.write::<T>(spatial);
+        assert_volume(setup.volume(), 0.25, "maximum moved in");
+
+        spatial.min = Some(20.0);
+        setup.write::<T>(spatial);
+        assert_volume(setup.volume(), 0.5, "minimum moved out");
+
+        setup.move_to(Vec3::NEG_Z * 30.0);
+        assert_volume(setup.volume(), 0.25, "moved away");
+
+        spatial.spatial = Some(false);
+        setup.write::<T>(spatial);
+        assert_volume(setup.volume(), 0.5, "spatial turned off");
+    }
+
+    #[test]
+    fn a_playing_audio_stream_follows_spatial_changes() {
+        follows_changes_while_it_plays::<AudioStream>();
+    }
+
+    #[test]
+    fn a_playing_video_follows_spatial_changes() {
+        follows_changes_while_it_plays::<VideoPlayer>();
+    }
+
+    /// The panning follows the side the player is on, and one whose `spatial` is turned off is
+    /// centred again.
+    fn pans_to_its_side<T: SpatialPlayer>() {
+        let mut spatial = Spatial {
+            spatial: Some(true),
+            ..Default::default()
+        };
+        let mut setup = Setup::new::<T>(spatial, Vec3::X * 15.0);
+        let expect = |setup: &mut Setup, expected: f32, case: &str| {
+            let sent = setup.frame().into_iter().find_map(|command| match command {
+                AVCommand::Panning(panning) => Some(panning),
+                _ => None,
+            });
+            assert!(
+                sent.is_some_and(|sent| (sent - expected).abs() < 1e-5),
+                "{case}: sent {sent:?}, expected {expected}"
+            );
+        };
+        expect(&mut setup, 1.0, "to the right");
+        setup.move_to(Vec3::NEG_X * 15.0);
+        expect(&mut setup, 0.0, "to the left");
+        setup.move_to(Vec3::NEG_Z * 15.0);
+        expect(&mut setup, 0.5, "ahead");
+        setup.move_to(Vec3::X * 15.0);
+        expect(&mut setup, 1.0, "to the right again");
+        spatial.spatial = Some(false);
+        setup.write::<T>(spatial);
+        expect(&mut setup, 0.5, "spatial turned off");
+    }
+
+    #[test]
+    fn a_spatial_audio_stream_pans_to_its_side() {
+        pans_to_its_side::<AudioStream>();
+    }
+
+    #[test]
+    fn a_spatial_video_pans_to_its_side() {
+        pans_to_its_side::<VideoPlayer>();
+    }
+
+    /// Outside the user's scene a spatial player is silent. The backend is told that it is spatial
+    /// all the same, so that a source that is still opening reloads before the user walks in.
+    #[test]
+    fn a_spatial_player_is_silent_outside_its_scene() {
+        let mut setup = Setup::new::<VideoPlayer>(
+            Spatial {
+                spatial: Some(true),
+                ..Default::default()
+            },
+            Vec3::X * 15.0,
+        );
+        setup.app.insert_resource(PortableScenes::default());
+        let sent = setup.frame();
+        assert!(
+            matches!(sent[..], [AVCommand::Panning(0.5), AVCommand::Volume(0.0)]),
+            "{sent:?}"
+        );
+    }
+
+    /// A scene's camera can listen beside the user's: a player near both is no louder than full.
+    #[test]
+    fn a_player_near_two_listeners_plays_at_full_volume() {
+        let spatial = Spatial {
+            spatial: Some(true),
+            min: Some(10.0),
+            ..Default::default()
+        };
+        let mut setup = Setup::new::<VideoPlayer>(spatial, Vec3::NEG_Z * 5.0);
+        setup
+            .app
+            .world_mut()
+            .spawn((GlobalTransform::IDENTITY, AudioReceiver::default()));
+        assert_volume(setup.volume(), 0.5, "beside two listeners");
+    }
+
+    /// A player that never was spatial is sent its volume once, wherever it is.
+    #[test]
+    fn a_player_that_is_not_spatial_is_sent_its_volume_alone() {
+        for spatial in [None, Some(false)] {
+            let mut setup = Setup::new::<VideoPlayer>(
+                Spatial {
+                    spatial,
+                    min: Some(1.0),
+                    max: Some(2.0),
+                },
+                Vec3::X * 50.0,
+            );
+            let sent = setup.frame();
+            assert!(
+                matches!(sent[..], [AVCommand::Volume(0.5)]),
+                "{spatial:?}: {sent:?}"
+            );
+            setup.move_to(Vec3::NEG_X * 5.0);
+            assert!(setup.frame().is_empty(), "{spatial:?}");
+        }
     }
 }
