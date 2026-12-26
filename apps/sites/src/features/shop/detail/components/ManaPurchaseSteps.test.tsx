@@ -7,6 +7,7 @@ import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
 import type { OrderPhase } from "../../market/purchase/executeOrder";
+import accessibility from "../../ShopAccessibility.module.css";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus } from "./ManaPurchaseSteps";
 
 const SPENDER = `0x${"5".repeat(40)}`;
@@ -44,6 +45,20 @@ describe("a purchase with MANA under way", () => {
     rerender(<ManaPurchaseSteps purchase={approving} />);
     expect(says).toHaveTextContent(/^Authorize 3,500 MANA in your wallet/);
     expect(purchaseStatus(approving)).toBe(CLEARING_FIRST);
+  });
+
+  it("sends the buyer to their wallet in the second step: seen in its text, and read out by its message", () => {
+    const { rerender } = render(<ManaPurchaseSteps purchase={after("approving", "confirming")} />);
+    const step = screen.getByRole("group", { name: "Buy Parcel 12,-4" });
+    expect(within(step).getByText("MANA authorized. Now confirm the purchase in your wallet: Parcel 12,-4 for 3,500 MANA.")).toBeVisible();
+    const says = within(step).getByRole("status");
+    expect(says).toHaveTextContent(/^Confirm the purchase in your wallet… Waiting for your wallet…$/);
+    // What the step says already isn't drawn a second time.
+    expect(within(says).getByText("Confirm the purchase in your wallet…")).toHaveClass(accessibility.visuallyHidden!);
+    // Once it is sent there is nothing left to confirm there.
+    rerender(<ManaPurchaseSteps purchase={after("approving", "confirming", "pending")} />);
+    expect(step).toHaveTextContent("MANA authorized. Your purchase was sent: Parcel 12,-4 for 3,500 MANA.");
+    expect(step).not.toHaveTextContent(/your wallet/);
   });
 
   it("leaves a dialog that shows something else by then as it is", () => {

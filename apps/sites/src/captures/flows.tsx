@@ -306,7 +306,7 @@ export const FLOWS: BuyFlow[] = [
       TOKEN_OPEN,
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat", "Paid with MANA from your wallet on Ethereum"], within: DIALOG },
       { id: "approving", title: "Buy asks the wallet to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "The purchase comes next."], within: DIALOG, release: "wallet" },
-      { id: "confirming", title: "Then to send the purchase", shows: ["Buy Nacho Hat", "Confirm the purchase in your wallet…"], within: DIALOG, release: "wallet" },
+      { id: "confirming", title: "Then to send the purchase", shows: ["Buy Nacho Hat", "Now confirm the purchase in your wallet: Nacho Hat for 12 MANA.", "Waiting for your wallet…"], within: DIALOG, release: "wallet" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!", "Your purchase was successful! Nacho Hat is on its way to your wallet."], within: DIALOG },
     ],
   },

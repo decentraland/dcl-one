@@ -10,6 +10,7 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import type { OrderPhase } from "../../market/purchase/executeOrder";
+import accessibility from "../../ShopAccessibility.module.css";
 
 /** What is bought, as it was when Buy was pressed: the listing on the page may change meanwhile. `spender`: the marketplace that takes the MANA. */
 type Buying = { name: string; price: ManaWei; chainId: ChainId; spender: string };
@@ -59,8 +60,11 @@ export function ManaPurchaseSteps({ purchase: { step, asked, buying } }: { purch
   const text = says(step, buying);
   if (!asked) return <ProcessingBody text={text} />;
   const chain = chainLabel(chainId);
-  const steps = { label: "Your purchase's steps", action: "Buy", settingsHref: shopPath("settings"), busy: text };
   const authorizing = step === "clearing" || step === "approving";
+  const sent = step === "pending";
+  // The second step's own text says what to do in the wallet. Its message is all that is read out as it comes, so it says it there too.
+  const busy = step === "confirming" ? <><span className={accessibility.visuallyHidden}>{text} </span>Waiting for your wallet…</> : text;
+  const steps = { label: "Your purchase's steps", action: "Buy", settingsHref: shopPath("settings"), busy };
   return (
     <>
       {authorizing ? (
@@ -77,7 +81,7 @@ export function ManaPurchaseSteps({ purchase: { step, asked, buying } }: { purch
           }}
         />
       ) : (
-        <ShopAuthorizeSteps {...steps} at="action" title={`Buy ${name}`} lead={`MANA authorized. Confirm to buy ${name} for ${manaOf(price)}.`} unless="buy" />
+        <ShopAuthorizeSteps {...steps} at="action" title={`Buy ${name}`} lead={`MANA authorized. ${sent ? "Your purchase was sent" : "Now confirm the purchase in your wallet"}: ${name} for ${manaOf(price)}.`} unless="buy" />
       )}
       <Button type="button" size="xl" viewport="responsive" loading>
         {authorizing ? "Authorize" : "Buy"}

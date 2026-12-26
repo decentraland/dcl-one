@@ -365,15 +365,16 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
 
     act(() => step("confirming"));
     const buying = screen.getByRole("group", { name: "Buy Vintage Jacket" });
-    expect(buying).toHaveTextContent("MANA authorized. Confirm to buy Vintage Jacket for 1 MANA.");
+    expect(buying).toHaveTextContent("MANA authorized. Now confirm the purchase in your wallet: Vintage Jacket for 1 MANA.");
     expect(within(dialog).getByRole("button", { name: /Buy/ })).toHaveAttribute("aria-disabled", "true");
     // The steps' own message reads out the ones after the first, so the dialog's region doesn't say them again.
     expect(within(buying).getByRole("status")).toBe(says);
-    expect(says).toHaveTextContent("Confirm the purchase in your wallet…");
+    expect(says).toHaveTextContent(/^Confirm the purchase in your wallet… Waiting for your wallet…$/);
     expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(ASKS);
 
     act(() => step("pending"));
-    expect(says).toHaveTextContent("Waiting for the transaction to confirm…");
+    expect(says).toHaveTextContent(/^Waiting for the transaction to confirm…$/);
+    expect(buying).toHaveTextContent("MANA authorized. Your purchase was sent: Vintage Jacket for 1 MANA.");
     await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
     expect(executeLegacyOrder).toHaveBeenCalledOnce();

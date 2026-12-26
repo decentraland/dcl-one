@@ -15,7 +15,7 @@ const collection: ShopPermission = { of: 'collection', contract, chain: 'Polygon
 const buying = { label: "Your purchase's steps", action: 'Buy', settingsHref: '/shop/settings' }
 const authorize = (permission: ShopPermission, over: Partial<Props> = {}) => ({ ...buying, at: 'authorize', permission, ...over }) as Props
 const buy = (over: Partial<Props> = {}) =>
-  ({ ...buying, at: 'action', title: 'Buy Parcel 12,-4', lead: 'MANA authorized. Confirm to buy Parcel 12,-4 for 3,500 MANA.', unless: 'buy', ...over }) as Props
+  ({ ...buying, at: 'action', title: 'Buy Parcel 12,-4', lead: 'MANA authorized. Now confirm the purchase in your wallet: Parcel 12,-4 for 3,500 MANA.', unless: 'buy', ...over }) as Props
 
 const current = () =>
   within(screen.getByRole('list', { name: "Your purchase's steps" }))
@@ -63,7 +63,7 @@ describe('when the action stops after its permission was given', () => {
     const { rerender } = render(<ShopAuthorizeSteps {...buy({ busy: 'Confirm the purchase in your wallet.' })} />)
     rerender(<ShopAuthorizeSteps {...buy({ status: <p role="alert">You declined.</p> })} />)
     expect(current()).toHaveTextContent('2Buy')
-    expect(screen.getByText('MANA authorized. Confirm to buy Parcel 12,-4 for 3,500 MANA.')).toBeInTheDocument()
+    expect(screen.getByText('MANA authorized. Now confirm the purchase in your wallet: Parcel 12,-4 for 3,500 MANA.')).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent("It stays authorized even if you don't buy. You can change it anytime in Settings.")
     expect(screen.getByRole('alert')).toHaveTextContent('You declined.')
   })
