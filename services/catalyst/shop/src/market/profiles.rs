@@ -720,7 +720,9 @@ async fn process_and_cache_observed(
         let key = entity_eth_address(entity).unwrap_or_default();
         let profile = profile.unwrap_or(Value::Null);
         let first = !key.is_empty() && filled.insert(key.clone());
-        if first && entity.get("metadata").is_some() {
+        if entity.get("metadata").is_none() {
+            tracing::warn!(address = %key, asked = pointers.len(), "a stored profile past its share of the read was left out");
+        } else if first {
             state.profile_cache.insert(
                 (key.clone(), observed.unwrap_or(looked_up)),
                 profile.clone(),
@@ -774,6 +776,8 @@ impl Failure {
 /// Reads `pointers`' entities and processes them under `looked_up`
 /// ([`process_and_cache_observed`], which fills the per-id cache): pointer
 /// -> its profile, `Null` (depending on nothing) for a pointer without one.
+/// One whose entity came without its metadata is not there: a read of fewer
+/// pointers may bring it.
 async fn read_profiles(
     state: &MarketplaceState,
     pointers: &[String],
@@ -790,8 +794,15 @@ async fn read_profiles(
     {
         read.entry(key).or_insert((profile, observed));
     }
+    let left_out: HashSet<String> = entities
+        .iter()
+        .filter(|entity| entity.get("metadata").is_none())
+        .filter_map(entity_eth_address)
+        .collect();
     for pointer in pointers {
-        read.entry(pointer.clone()).or_insert((Value::Null, None));
+        if !left_out.contains(pointer) {
+            read.entry(pointer.clone()).or_insert((Value::Null, None));
+        }
     }
     Ok(read)
 }
@@ -803,9 +814,9 @@ async fn read_profiles(
 /// read answered another request, so it is served only as a cache hit would
 /// be: a profile read under the publications this request looked up (or
 /// depending on none). A joined failure (a wallet of the other request's own
-/// may have failed it), a profile read under another publication, and a key
-/// whose read was dropped are read again here, for this request's keys
-/// alone.
+/// may have failed it), a profile read under another publication or left out
+/// for its size, and a key whose read was dropped are read again here, for
+/// this request's keys alone.
 async fn profiles_via_cache(
     state: &MarketplaceState,
     pointers: &[String],
@@ -1445,6 +1456,48 @@ mod tests {
                 .is_ok()
         );
         Some((Arc::new(state), reads, gate, tmp))
+    }
+
+    /// A profile asked for alone while a read of many holds it: that read's share leaves it out, so
+    /// it is read again with the limits of one.
+    #[tokio::test]
+    async fn a_large_profile_joined_to_a_read_of_many_is_read_again() {
+        let Some((state, _, gate, tmp)) = gated_read_through_state().await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let (address, entity_id) = (format!("0x{tag}00000000"), format!("bafyshare{tag}"));
+        let avatar =
+            json!({ "name": "tester", "avatar": {}, "description": "x".repeat(3_500_000) });
+        let metadata = json!({ "avatars": [avatar] });
+        super::super::tests::seed_profile(&state.pool, &address, &entity_id, metadata).await;
+        let many: Vec<String> = std::iter::once(address.clone())
+            .chain((1..PROFILE_BATCH_MAX).map(|i| format!("0x{tag}{i:08x}")))
+            .collect();
+        let batch = {
+            let state = state.clone();
+            tokio::spawn(async move {
+                profiles_via_cache(&state, &many)
+                    .await
+                    .map_err(|e| e.layer())
+            })
+        };
+        state.profile_flights.until(|c| c.reads_started() > 0).await;
+        let alone = {
+            let (state, address) = (state.clone(), address.clone());
+            tokio::spawn(async move {
+                fetch_profile_for_id(&state, &address)
+                    .await
+                    .map_err(|e| e.layer())
+            })
+        };
+        state.profile_flights.until(|c| c.joins() >= 1).await;
+        gate.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+        assert_eq!(batch.await.unwrap(), Ok(Vec::new()));
+        assert!(alone.await.unwrap().unwrap().is_some());
+        super::super::tests::unseed_profile(&state.pool, &address, &entity_id).await;
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     /// Concurrent misses of one profile under one publication share one read

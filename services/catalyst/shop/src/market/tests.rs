@@ -1010,7 +1010,12 @@ fn tag() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-async fn seed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str, metadata: Value) {
+pub(super) async fn seed_profile(
+    pool: &sqlx::PgPool,
+    address: &str,
+    entity_id: &str,
+    metadata: Value,
+) {
     sqlx::query(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
              entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
@@ -1030,7 +1035,7 @@ async fn seed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str, metad
         .unwrap();
 }
 
-async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
+pub(super) async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
     sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
         .bind(address)
         .execute(pool)
