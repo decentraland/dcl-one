@@ -1,13 +1,14 @@
 import React, { useId } from 'react';
 import { TbChevronDown } from 'react-icons/tb';
 
-import type { TerrainMode } from '../../../lib/tools/terrain/session';
-import { moreSettingsName } from './labels';
-
 import styles from './Overlay.module.css';
 
+/** The accessible name of a tool's "More settings" row: it says when a closed one hides a change. */
+export const moreSettingsName = (changedOutOfSight: boolean) =>
+  changedOutOfSight ? 'More settings, some changed' : 'More settings';
+
 /** Which tools' further settings are open, kept while the inspector runs. */
-export const openSections = new Set<TerrainMode>();
+export const openSections = new Set<string>();
 
 /**
  * A tool's further settings, under its card: one row opens and closes them in place. The row

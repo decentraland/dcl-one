@@ -236,6 +236,8 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
         tools.setPreviewMesh('conformance', null);
         tools.capturePointer(true);
         tools.capturePointer(false);
+        tools.setCursor?.('grab');
+        tools.setCursor?.(null);
       });
 
       it('draws copies of a model only when it says it can, and accepts and clears them', () => {

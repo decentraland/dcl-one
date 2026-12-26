@@ -108,6 +108,21 @@ describe('createBevyToolSurface', () => {
     surface.disconnect();
   });
 
+  it('should pass on keys the host window gets while the pointer is over the viewport', () => {
+    const keys: string[] = [];
+    surface.onKey?.(event => void keys.push(event.key));
+    const key = (k: string) =>
+      hostWindow.dispatchEvent(Object.assign(new Event('keydown'), { key: k }));
+
+    key('1');
+    sendRay();
+    key('2');
+    iframe.dispatchEvent(new Event('pointerleave'));
+    key('3');
+
+    expect(keys).toEqual(['2']);
+  });
+
   describe('whenModelShown', () => {
     const surfaceAnswering = (answer: (cmd: string, args: string[]) => Promise<string>) => {
       surface.disconnect();
@@ -337,6 +352,50 @@ describe('createBevyToolSurface', () => {
       press(engineWindow, 'pointerdown');
       press(next, 'pointerdown');
       expect(events.map(e => e.phase)).toEqual(['move', 'down']);
+    });
+  });
+
+  describe('when a tool shows a cursor', () => {
+    let parent: { style: { cursor: string } };
+    let tool: ReturnType<typeof createBevyToolSurface>;
+
+    beforeEach(() => {
+      parent = { style: { cursor: '' } };
+      tool = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        canvasParent: () => parent as unknown as HTMLElement,
+        editorCamera: editorCamera(),
+        channel,
+      });
+      tool.setCursor!('grab');
+    });
+
+    afterEach(() => tool.disconnect());
+
+    it('should put it around the canvas, and take it off again', () => {
+      expect(parent.style.cursor).toBe('grab');
+      tool.setCursor!(null);
+      expect(parent.style.cursor).toBe('');
+    });
+
+    it('should hide it while the scene runs', () => {
+      tool.setSuspended(true);
+      expect(parent.style.cursor).toBe('');
+      tool.setSuspended(false);
+      expect(parent.style.cursor).toBe('grab');
+    });
+
+    it('should bring it back on a rebooted engine', () => {
+      parent = { style: { cursor: '' } };
+      tool.resend();
+      expect(parent.style.cursor).toBe('grab');
+    });
+
+    it('should leave nothing behind', () => {
+      tool.disconnect();
+      expect(parent.style.cursor).toBe('');
     });
   });
 

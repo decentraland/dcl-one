@@ -87,6 +87,12 @@ export interface BevyToolSurfaceOptions {
   channel?: Channel;
   /** The engine console (a getter's worth: it follows a rebooted engine), for `/editor_mesh`. */
   console?: (cmd: string, args: string[]) => Promise<string>;
+  /**
+   * What holds the engine's canvas (a getter's worth: it follows a rebooted engine). A tool's
+   * cursor goes there: the canvas inherits it, and the engine still hides the cursor on the
+   * canvas itself while the camera turns.
+   */
+  canvasParent?: () => Pick<HTMLElement, 'style'> | null | undefined;
   /** Ends the browser's pointer lock in the engine page, so the cursor shows again. */
   releasePointerLock?: () => void;
 }
@@ -219,6 +225,11 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   let ray: ToolPointerEvent['ray'] | null = null;
   /** Buttons pressed over the viewport, so a release elsewhere still reaches the tool. */
   const pressed = new Set<number>();
+  let cursor: string | null = null;
+  const showCursor = () => {
+    const parent = options.canvasParent?.();
+    if (parent) parent.style.cursor = suspended ? '' : (cursor ?? '');
+  };
   /** Whether the camera button (right) is held over the viewport. */
   let cameraHeld = false;
 
@@ -517,12 +528,17 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   };
 
   const keyListeners = new Set<(event: ToolKeyEvent) => boolean | void>();
-  // The engine window has the keyboard while the pointer is over the viewport.
   const onKey = (event: Event) => {
     noteHeld(event);
     const key = event as KeyboardEvent;
     if (key.type === 'keydown' && key.key === 'Escape') setCameraHeld(false);
     if (keyListeners.size > 0) dispatchToolKey(keyListeners, event as KeyboardEvent);
+  };
+
+  // After a click on a panel the host window still has the keyboard while the creator points at
+  // the viewport.
+  const onHostKey = (event: Event) => {
+    if (ray) onKey(event);
   };
 
   let engineWindow = options.engineWindow;
@@ -539,6 +555,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   listenEngine(true);
   options.hostWindow?.addEventListener('pointerup', onUp, true);
   options.hostWindow?.addEventListener('blur', onHostBlur);
+  options.hostWindow?.addEventListener('keydown', onHostKey, true);
+  options.hostWindow?.addEventListener('keyup', onHostKey, true);
   options.iframe?.addEventListener('pointerleave', onLeave);
   const offCameraMode = options.editorCamera.onModeChange(syncCameraLock);
   syncCameraLock();
@@ -575,6 +593,10 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
         result = await wait(MODEL_SHOWN_TIMEOUT_MS);
       }
       return result === 'late' ? 'failed' : result;
+    },
+    setCursor(next) {
+      cursor = next;
+      showCursor();
     },
     capturePointer(on) {
       capture = on;
@@ -656,12 +678,14 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     setSuspended(next) {
       if (suspended === next) return;
       suspended = next;
+      showCursor();
       postPointerMode();
       for (const [id, lines] of overlays) {
         post({ kind: 'set-tool-overlay', id, lines: suspended ? [] : lines });
       }
     },
     resend() {
+      showCursor();
       postPointerMode();
       post({ kind: 'set-camera-lock-allowed', allowed: lockAllowed });
       if (!suspended) {
@@ -677,6 +701,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     },
     disconnect() {
       capture = false;
+      cursor = null;
+      showCursor();
       connected = false;
       offCameraMode();
       listeners.clear();
@@ -693,6 +719,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       options.iframe?.removeEventListener('pointerleave', onLeave);
       options.hostWindow?.removeEventListener('pointerup', onUp, true);
       options.hostWindow?.removeEventListener('blur', onHostBlur);
+      options.hostWindow?.removeEventListener('keydown', onHostKey, true);
+      options.hostWindow?.removeEventListener('keyup', onHostKey, true);
       listenEngine(false);
       channel.onmessage = null;
       channel.close();

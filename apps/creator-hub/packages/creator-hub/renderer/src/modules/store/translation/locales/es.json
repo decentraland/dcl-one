@@ -756,6 +756,10 @@
           "toggle": "Herramienta de terreno",
           "help": "Agrega un botón Terreno a la barra del editor de escenas para esculpir el suelo de tu escena. El terreno se guarda como modelos comunes, así que se ve en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
         },
+        "experimental_blocks": {
+          "toggle": "Herramienta de bloques",
+          "help": "Agrega un botón Bloques a la barra del editor de escenas, para dibujar cajas, rampas y escaleras y darles forma tirando de sus caras. Los bloques se guardan como modelos comunes, así que se ven en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esta opción."
+        },
         "dcl_dev_play": {
           "toggle": "Usar dcl.dev/play para la vista previa web",
           "help": "Abre la vista previa Web (Bevy) en dcl.dev/play en lugar de la versión anterior de decentraland.org. Se aplica la próxima vez que presiones Jugar. Si el navegador pide acceder a las aplicaciones de tu dispositivo, permítelo para que la escena pueda cargar. Solo en compilaciones de desarrollo."

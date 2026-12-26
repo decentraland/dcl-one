@@ -9,9 +9,9 @@ import {
   SETTINGS_PATH,
   sourcePath,
 } from './codec';
-import { TerrainField } from './field';
+import { CELL_HOLE, CELL_OPEN, TerrainField } from './field';
 import { createTerrainGround } from './ground';
-import { VISIBLE_LIFT } from './mesh';
+import { HOLE_BACKING_DEPTH, VISIBLE_LIFT } from './mesh';
 
 const layout = {
   base: { x: 0, y: 0 },
@@ -79,6 +79,67 @@ describe('createTerrainGround', () => {
       expect(
         ground.raycast({ origin: { x: 24, y: 20, z: 8 }, direction: { x: 0, y: -1, z: 0 } }),
       ).toBeNull();
+      ground.dispose();
+    });
+  });
+
+  describe('when a hole is cut in it', () => {
+    const cut = (flags: number) => {
+      const field = new TerrainField(layout);
+      field.heights.fill(2);
+      // The hole covers 4 to 12 m both ways.
+      for (let row = 0; row < field.cellRows; row++) {
+        for (let col = 0; col < field.cellColumns; col++) {
+          const [x, z] = [field.xOf(col), field.zOf(row)];
+          if (x >= 4 && x < 12 && z >= 4 && z < 12) field.flags[field.cellIndex(col, row)] = flags;
+        }
+      }
+      for (const parcel of layout.parcels) {
+        files.set(sourcePath(parcel), encodeParcel(field, parcel));
+      }
+    };
+    const down = (x: number, dx = 0) => ({
+      origin: { x, y: 10, z: 8 },
+      direction: { x: dx, y: -1, z: 0 },
+    });
+
+    it('should give the dark floor the creator sees in it, and where a ray meets it', async () => {
+      cut(CELL_HOLE);
+      const ground = createTerrainGround(ctx);
+      await settle();
+      const depth = Math.max(DEFAULT_SETTINGS.holeWall, HOLE_BACKING_DEPTH);
+      const floor = 2 + VISIBLE_LIFT - depth;
+      expect(ground.holeFloorAt!(8, 8)).toBeCloseTo(floor, 2);
+      expect(ground.holeFloorAt!(2, 8)).toBeNull();
+      expect(ground.raycastHole!(down(8))?.y).toBeCloseTo(floor, 2);
+      expect(ground.raycastHole!(down(2))).toBeNull();
+      // Into the hole's side, under the ground beside it.
+      expect(ground.raycastHole!(down(3, 1))).toBeNull();
+      ground.dispose();
+    });
+
+    it('should give no floor in a hole cut open', async () => {
+      cut(CELL_HOLE | CELL_OPEN);
+      const ground = createTerrainGround(ctx);
+      await settle();
+      expect(ground.hasHole!(8, 8)).toBe(true);
+      expect(ground.holeFloorAt!(8, 8)).toBeNull();
+      expect(ground.raycastHole!(down(8))).toBeNull();
+      ground.dispose();
+    });
+
+    it('should have no ground there, and tell the hole from a parcel without ground', async () => {
+      const field = new TerrainField(layout);
+      field.heights.fill(2);
+      field.flags.fill(CELL_HOLE);
+      for (const parcel of layout.parcels) {
+        files.set(sourcePath(parcel), encodeParcel(field, parcel));
+      }
+      const ground = createTerrainGround(ctx);
+      await settle();
+      expect(ground.heightAt(8, 8)).toBeNull();
+      expect(ground.hasHole!(8, 8)).toBe(true);
+      expect(ground.hasHole!(24, 8)).toBe(false);
       ground.dispose();
     });
   });

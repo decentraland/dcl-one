@@ -1,6 +1,13 @@
 import type { Entity, IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs';
 import { getComponentEntityTree, Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
 
+import {
+  groundHasHole,
+  groundHeightAt,
+  groundHoleFloorAt,
+  raycastGround,
+  raycastGroundHole,
+} from '../logic/ground';
 import { markOwnWrite } from '../logic/own-writes';
 import type { Operations } from '../sdk/operations';
 import { EditorComponentNames } from '../sdk/components';
@@ -170,6 +177,15 @@ export function createToolContext(options: {
     manifest,
     surface,
     catalog,
+    ground: manifest.permissions.ground
+      ? {
+          heightAt: groundHeightAt,
+          hasHole: groundHasHole,
+          holeFloorAt: groundHoleFloorAt,
+          raycast: raycastGround,
+          raycastHole: raycastGroundHole,
+        }
+      : null,
     scene: {
       async layout() {
         // The Bevy host may speak an older SceneMetadata version than this editor's latest.

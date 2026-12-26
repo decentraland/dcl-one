@@ -1,0 +1,127 @@
+/* What the shared overlay (../shared/Overlay.module.css) doesn't have. */
+/* Two-word names stay on one line, four tiles across. */
+.tile {
+  padding: 0;
+  white-space: nowrap;
+}
+
+.tile > span {
+  font-size: 12px;
+}
+
+.previewIcon {
+  color: var(--ui-designer-text);
+}
+
+.previewIcon svg {
+  display: block;
+  width: 36px;
+  height: 36px;
+}
+
+.snapping {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.textures {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.texture {
+  position: relative;
+  aspect-ratio: 1;
+  padding: 0;
+  background-size: cover;
+  border: 2px solid transparent;
+  border-radius: var(--shape-borderRadiusMedium);
+}
+
+.texture:hover {
+  border-color: var(--ui-muted);
+}
+
+.texture[aria-pressed="true"] {
+  border-color: var(--ui-designer-text);
+}
+
+.textureKey {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--ui-designer-text);
+  font-family: inherit;
+  font-size: 10px;
+}
+
+.color {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.swatch {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  color: var(--ui-designer-text);
+  border: 2px solid var(--ui-muted);
+  border-radius: var(--shape-borderRadiusMedium);
+}
+
+.swatch:hover,
+.swatch[aria-pressed="true"] {
+  border-color: var(--ui-designer-text);
+}
+
+.budget {
+  background: var(--panel);
+}
+
+.counts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.counts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.counts > [data-level="near"] dd {
+  color: var(--warning-main, #ffbc5b);
+}
+
+.counts > [data-level="over"] dd {
+  color: var(--error-main);
+}
+
+.counts small {
+  display: block;
+  color: var(--ui-muted);
+  font-size: 11px;
+}
+
+.counts dd {
+  flex: none;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}

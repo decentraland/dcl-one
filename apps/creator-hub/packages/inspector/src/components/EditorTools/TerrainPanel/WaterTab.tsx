@@ -12,7 +12,7 @@ import { CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint } from './Hint';
+import { Hint } from '../shared/Hint';
 
 type Rgba = [number, number, number, number];
 

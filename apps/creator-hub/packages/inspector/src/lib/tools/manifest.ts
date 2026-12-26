@@ -16,6 +16,8 @@ export type ToolPermissions = {
   components: string[];
   /** May list the asset packs' models and copy one into the scene (under `assets/asset-packs`). */
   catalog?: boolean;
+  /** May ask where the scene's ground is: the surface of a terrain, say. */
+  ground?: boolean;
 };
 
 export type ToolManifest = {

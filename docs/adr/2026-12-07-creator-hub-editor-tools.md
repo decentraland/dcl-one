@@ -6,8 +6,8 @@
 ## Context
 
 Creators want to sculpt the ground of their scenes. Terrain is the first of several advanced
-editing tools the Creator Hub's scene editor (`@dcl/inspector`) will gain; a level editor that
-draws and bevels blocks is the next. Each needs pointer input in the viewport, previews while
+editing tools the Creator Hub's scene editor (`@dcl/inspector`) will gain; Blocks, which draws
+and bevels blocks, is the next. Each needs pointer input in the viewport, previews while
 editing, its own source data and saving with undo. A scene must keep working in every
 Decentraland client (Bevy, Unity and the asset-bundle conversion), and the editor must work on
 the older data-layer host that `@dcl/sdk-commands` bundles for the Bevy viewport.
@@ -29,14 +29,18 @@ terrain is its first tool.
 3. **Viewports provide generic pieces only.** `IRenderer.tools` (`RendererToolSurface`) offers
    pointer rays, overlays, editor-only previews and hiding entities. A viewport previews either
    raw meshes or model files, and says which (`preview`). A tool works out its own hits against
-   its own data.
+   its own data. It can show a CSS cursor (`setCursor`). Both viewports set it on the element
+   around the canvas, for the canvas to inherit: Babylon scenes clear the canvas's own cursor on
+   every pointer move, and the Bevy engine hides it there while the camera turns.
 4. **Built-in tools use a plugin-ready API.** A tool reaches the editor only through
    `ToolContext`: asynchronous, plain data, checked against a manifest (`id`, `version`,
    `apiVersion` and the files and components it may read or touch). Built-in panels are React
    components; everything else a tool does could run in a sandbox unchanged. A tool shows its
    controls in the side panel (`Panel`) or over the viewport (`Overlay`); a tool with an
    overlay keeps the side panel closed while it runs, and its overlay hides while the scene
-   runs.
+   runs. Overlays share their parts (`components/EditorTools/shared`): the strip of tools, the
+   card beside it, hints, notices, the budget gauge, the label at the pointer and the list of
+   shortcuts.
 5. **Both viewports host tools.** Babylon draws previews as raw meshes. Bevy runs the engine
    in an iframe, where a scene can draw only primitives and model files, so its tool surface
    splits three ways: the editor agent scene streams the ray under the pointer and draws
@@ -73,7 +77,7 @@ terrain is its first tool.
    carries only the copies that moved, came or went. `instancing` says whether the viewport
    draws them; a tool that finds it false keeps its baked models, as before. The copies belong
    to the editor alone: never pickable, never colliding, never saved. Nothing in the capability
-   is about terrain, so a level editor can repeat props the same way.
+   is about terrain, so Blocks can repeat props the same way.
    In Bevy it is the editor-only console command `/editor_instances` (engine crate
    `scene_inspector`, `editor_instances.rs`): `put`, `patch`, `remove`, `clear`, `state` and
    `version`, with a binary payload of 44 bytes per copy whose layout, version number
@@ -105,14 +109,18 @@ terrain is its first tool.
    has ground, both work as before, at height 0 and at the item's own height. The arrow and
    plane handles keep the height the creator gives an item. The ground module
    (`lib/logic/ground.ts`) has no dependencies, so the Bevy page bridges can use it.
+   While any tool is on, the ground of every tool counts, since the scene shows a terrain whether
+   or not its tool is on. A tool with the `ground` permission can ask for the ground too
+   (`ToolContext.ground`), without knowing which tool it comes from; it also tells a hole from a
+   place that has no ground.
 
 A tool can be marked experimental. The editor then shows it only when the host lists its id in
 the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
-turns on "Terrain tool" in the Experimental tab of its settings. The toggle is in every build,
-production releases included, and is off by default. A change reloads the open editor. The
-host's list is the only gate: a page that loads the published inspector with
-`experimentalTools` in its address gets the tool, as with any other config parameter. Nothing
-it saves needs the tool to open, play or deploy.
+turns on "Terrain tool" in the Experimental tab of its settings, and `dcl.blocks` for "Blocks
+tool". Each toggle is in every build, production releases included, and is off by default. A
+change reloads the open editor. The host's list is the only gate: a page that loads the published
+inspector with `experimentalTools` in its address gets the tool, as with any other config
+parameter. Nothing it saves needs the tool to open, play or deploy.
 
 The editor fixes this work needed apply with every tool off, since they are fixes of the editor
 itself: the Bevy editor's Stop puts the player back on the spawn point once the scene's models
@@ -356,8 +364,98 @@ The tools' pictures (presets, textures) are files beside the bundle
   When the stroke is saved, the entities show their saved chunks again and the tool deletes the
   preview files that neither the scene nor an undo step uses. Fill has no preview.
 
+### Blocks
+
+The Blocks tool (`dcl.blocks`) draws boxes, ramps, stairs, cylinders and arches. A creator reshapes
+them by moving or extruding faces, moving edges and corners, framing a smaller face inside one
+(inset), cutting a line all the way around (loop cut) and cutting edges off (bevel), and combines
+blocks: cut one out of another, join them, or keep their overlap. Railings, trims, rows of copies
+and mirrored copies add blocks along a line or beside one that is there.
+
+- **Controls** are laid out as the terrain tool's. The strip has five tools: Draw, Shape, Copy,
+  Paint and Combine. The card shows the ways to work in the chosen one, a line on what to do next
+  and only the settings that matter there. Paint only picks faces, so painting can't move one, and
+  Combine picks blocks click by click. The number keys pick a tile, `[` and `]` step the grid and
+  `G` turns snapping on or off.
+- **The cursor and an outline say what a click does.** The cursor tells drawing, picking, adding
+  to the pick, ready to drag, dragging, raising, cutting, waiting and refused apart. Orange marks
+  what is selected or about to be cut; blue marks what a click takes and the blocks picked to
+  combine with it. Both colours show on snow and on dark ground, and no light changes them.
+- **Standing on the ground.** A shape is drawn where the pointer meets the ground or a level block
+  top, whichever is nearer, and ground hides the blocks behind it from picking. On a slope its top
+  is level, its height counts from the highest ground under it, and its sides go on down past the
+  lowest, so no gap shows. Ramps and stairs begin at the ground of their foot instead, so a player
+  can step on. The level is a grid line, so blocks on uneven ground still line up. An open terrain
+  hole leads to the scene's floor, where a cellar can be drawn; in a hole with a dark floor a shape
+  stands on that floor. On parcels without terrain it stands on the scene's floor. A duplicate
+  keeps its height over the ground, on the side where that leaves no gap, or sinks until none
+  shows. Blocks stay where they are when the ground changes: other blocks may line up with them.
+- **Source and output are one file.** A block is an entity with a `GltfContainer` on
+  `assets/blocks/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its `extras`,
+  the source: corners, faces, and for each face its openings, material, texture placement and
+  shading. The source has a version (1). So copying the model, by a duplicate or a custom item,
+  copies what is needed to edit it. The name is a hash of the block, so identical blocks share a
+  file. An edit writes a new file and points only the edited entity at it.
+- **Textures are files beside the models**, `assets/blocks/<name>-<hash>.<png|jpg>`, shared by
+  every block that shows them, with the terrain tool's rules for images. A face keeps its
+  texture's size in metres and place while it moves.
+- **Edits stay valid.** A move or extrusion that would give a face no area, turn the shape
+  inside out, or make two of its parts cross or touch is refused, and the panel says why. So is
+  one that takes a block out of the scene's parcels or above its height limit; a block already
+  outside can still be edited. Faces that end flat against another part of the same block are
+  refused too, though some of those would leave a valid volume. A face that a corner or edge move
+  bends out of flat is split into flat ones.
+- **Combining blocks** uses [Manifold](https://github.com/elalish/manifold) (`manifold-3d`,
+  Apache-2.0, a 602 KB WebAssembly file), which always gives closed shapes and says which source
+  face each result triangle came from. The tool puts those triangles back together into whole
+  faces, with openings where they have holes, and gives each the material and texture placement
+  of its source face, so the result is edited like any other block. The library runs in a worker
+  (`blocks-worker.js`) that starts with the first combine; nothing else loads it. Its licence
+  ships beside the worker (`public/LICENSE.manifold-3d`).
+- **Smooth shading** is a setting of each face: an angle in degrees, up to which its corners are
+  shaded round with the faces beside it. Cylinders, arches and round bevels start with it on. It
+  changes the drawn mesh only.
+- **Bevels** replace an edge by one flat strip, or by four that are shaded as a quarter circle.
+  An edge that goes inwards is filled the same way. Dragging a face bevels all its edges at once,
+  so their strips meet in the corners. The strips are plain faces, so a bevel can't be made
+  narrower or taken off later except by undo. Bevels and trims land on steps of 5 cm, or of the
+  grid where that is finer.
+- **Railings and trims are blocks of their own**, so they are painted, repeated and deleted
+  apart from what they stand on, and don't follow it when it moves or changes. A railing goes
+  straight from one spot to another, up stairs and slopes too, and each post stands on what is
+  under it. A trim beside the foot or the top of a wall goes around the block; beside a door, up,
+  over and down it; elsewhere around the face; or along one edge only.
+- **Copies:** a repeat adds up to 50 copies along a scene axis as one undo step. They share one
+  model, and each is an entity that keeps its height over the ground. A mirrored copy is a model
+  of its own rather than an entity with a negative scale, so it is edited like any other block.
+- **Colour tints a texture:** the face's colour multiplies it, and white leaves it as it is. The
+  card offers the colours the scene's blocks have, since every new one counts as a material.
+- **Collision:** the collider is the shape itself. Stairs collide as a ramp, so a player climbs
+  them smoothly, until a reshape leaves no ramp that fits or a cut goes through them, when they
+  collide as drawn.
+- **Merge** joins blocks into one entity and one model, whose parts stay editable.
+- **Limits:** a gauge shows triangles, entities, bodies, materials, textures and files against the
+  scene's limits as the share of the count nearest its own, and opens a list of them all. The
+  creator docs give 200 files a parcel; the content server in this repository caps a deployment at
+  3,000 files.
+- **Clean-up:** the files of replaced and deleted blocks stay on disk while an undo can point
+  back at them. Creator Hub deletes them when it next opens the scene, before the editor has an
+  undo history. The tool cannot do it: the scene host counts loading the scene as a step to
+  undo. A block file stays while the scene's code, a composite, a custom item or any JSON file
+  names it; a texture stays while a model that stays shows it. When something can't be read,
+  nothing is deleted. Files saved in the last minute wait for the next time.
+- **Deployment:** Creator Hub lists the unused files in the scene's `.dclignore` for the time
+  of a deploy, so a deploy in the same session does not upload them. When a file that can name
+  one was saved meanwhile, it collects the files again with nothing left out.
+- **Edit shape:** a tool can offer a way in from an entity's model (`EditorTool.editModel`).
+  The inspector shows its button on the entity's GLTF section.
+- **Files just saved:** the list of the scene's files is read again when a tool closes. Until
+  then the Bevy viewport's missing-model marker counts a file the tool saved as present.
+
 ## Consequences
 
+- Edges and corners behind a block are not shown and can't be picked, so the creator turns the
+  camera: Bevy's `/editor_mesh` has no way to draw over the scene.
 - Terrain works in every client with no client or protocol change.
 - The ground is a heightfield with holes: no caves or overhangs, and the walkable floor stays
   at 0.
