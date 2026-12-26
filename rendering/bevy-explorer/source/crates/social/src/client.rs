@@ -471,6 +471,15 @@ impl SocialClientHandler {
                     self.friends = friends;
                     self.blocked = blocked;
                     self.blocked_by = blocked_by;
+                    // a kept request can be from someone who is a friend or blocked by now
+                    let settled = |address: &Address| {
+                        self.friends.contains_key(address)
+                            || self.blocked.contains(address)
+                            || self.blocked_by.contains(address)
+                    };
+                    self.received_requests
+                        .retain(|address, _| !settled(address));
+                    self.sent_requests.retain(|address, _| !settled(address));
                     self.dm_privacy = dm_privacy;
                     self.is_initialized = true;
                     self.has_snapshot = true;

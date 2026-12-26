@@ -234,6 +234,25 @@ fn a_failed_read_at_connect_does_not_clear_the_blocks_or_the_requests() {
     let requester = address(REQUESTER);
     assert!(client.handler.received_requests.contains_key(&requester));
     assert!(client.handler.sent_requests.contains_key(&requester));
+
+    // The lists still fail, and the requester has become a friend or is blocked, either way.
+    for (read, answer) in [
+        (FRIENDS, field(1, &field(1, REQUESTER.as_bytes()))),
+        (BLOCKS, field(1, REQUESTER.as_bytes())),
+        (BLOCKS, field(2, REQUESTER.as_bytes())),
+    ] {
+        *answers.lock().unwrap() = all_answers();
+        client.connect_once(&runtime, &wallet);
+        assert!(client.handler.received_requests.contains_key(&requester));
+        answers.lock().unwrap().extend([
+            (RECEIVED, internal_server_error.clone()),
+            (SENT, internal_server_error.clone()),
+            (read, answer),
+        ]);
+        client.connect_once(&runtime, &wallet);
+        assert!(client.handler.received_requests.is_empty(), "{read}");
+        assert!(client.handler.sent_requests.is_empty(), "{read}");
+    }
 }
 
 #[test]
