@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CartLine } from "../model/purchase";
-import { isResale, listingTypeFor, marketplaceAccess, needsMarketplace, type MarketplaceAudience } from "./access-rule";
+import { emailTradingAccess, emailTradingToken, isResale, listingTypeFor, marketplaceAccess, needsMarketplace, type MarketplaceAudience } from "./access-rule";
 import { SIGNED_OUT, type Session } from "../model/settlement";
 import { evmAddress } from "../model/address";
 
@@ -89,5 +89,44 @@ describe("who a Marketplace feature is for", () => {
     expect(access(web3, "web3")).toBe("on");
     expect(access(web2, "web3", true)).toBe("off");
     expect(access(out, "web3")).toBe("off");
+  });
+});
+
+describe("when an email account sells, re-prices or takes down a resale of its own", () => {
+  const web2: Session = { kind: "web2", account: evmAddress("0x00000000000000000000000000000000000000a1") };
+  const web3: Session = { kind: "web3", wallet: evmAddress("0x00000000000000000000000000000000000000a1") };
+
+  it("should be on only with the Marketplace on for it, the switch on, an email session and its in-app signer here", () => {
+    expect(emailTradingAccess("on", true, web2, true)).toBe("on");
+    expect(emailTradingAccess("on", true, web2, false)).toBe("off");
+    expect(emailTradingAccess("on", true, web3, true)).toBe("off");
+    expect(emailTradingAccess("on", true, SIGNED_OUT, true)).toBe("off");
+    expect(emailTradingAccess("on", false, web2, true)).toBe("off");
+  });
+
+  it("should keep the Marketplace's own answer: off stays off, and pending waits", () => {
+    expect(emailTradingAccess("off", true, web2, true)).toBe("off");
+    expect(emailTradingAccess("pending", true, web2, true)).toBe("pending");
+  });
+
+  it("should wait while the switch is unread, and grant nothing then", () => {
+    expect(emailTradingAccess("on", null, web2, true)).toBe("pending");
+    expect(emailTradingAccess("on", null, web2, false)).toBe("off");
+  });
+
+  it("should relax only the audience: the Marketplace's switch, the host's resales and the wallet's readiness still hold", () => {
+    const relaxed = (flag: boolean | null, offered: boolean, resolving: boolean) => marketplaceAccess(flag, { session: web2, resolving }, offered, "everyone");
+    expect(emailTradingAccess(relaxed(true, true, false), true, web2, true)).toBe("on");
+    expect(emailTradingAccess(relaxed(false, true, false), true, web2, true)).toBe("off");
+    expect(emailTradingAccess(relaxed(true, false, false), true, web2, true)).toBe("off");
+    expect(emailTradingAccess(relaxed(true, true, true), true, web2, true)).toBe("pending");
+  });
+
+  it("should take only a Polygon collection's wearable or emote", () => {
+    expect(emailTradingToken({ chainId: 137, category: "wearable" })).toBe(true);
+    expect(emailTradingToken({ chainId: 80002, category: "emote" })).toBe(true);
+    expect(emailTradingToken({ chainId: 1, category: "wearable" })).toBe(false);
+    expect(emailTradingToken({ chainId: 137, category: "ens" })).toBe(false);
+    expect(emailTradingToken({ chainId: 1, category: "parcel" })).toBe(false);
   });
 });

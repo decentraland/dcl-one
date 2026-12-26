@@ -84,6 +84,14 @@ export const REMOTE_FLAG = {
    * read it.
    */
   ethereumByMagic: "shop-ethereum-by-magic",
+  /**
+   * An email account selling, re-pricing and taking down its own resale listing of a Polygon collection's wearable or
+   * emote, on the web Shop (market/access-rule.ts `emailTradingAccess`). Off (and while unread) those stay a web3 wallet's.
+   * The node can't tell an email account from a browser wallet, so the switch holds where the account signs: the web
+   * Shop's in-app signer signs a resale step only with it on, as this page last read it, for the one operation its screen
+   * reviewed. No host declares it, and the in-world Shop doesn't use it.
+   */
+  emailTrading: "shop-email-trading",
 } as const;
 
 export type RemoteFlag = (typeof REMOTE_FLAG)[keyof typeof REMOTE_FLAG];

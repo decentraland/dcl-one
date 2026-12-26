@@ -59,6 +59,7 @@ use crate::shared::identity::{
 };
 
 pub(crate) type ReconciledHolder = Result<Option<Address>, String>;
+pub(crate) type ReconciledHolders = std::collections::HashMap<String, ReconciledHolder>;
 
 // The access vocabulary `Policy` returns and reads lives in `comms::access`.
 pub use crate::comms::access::{
@@ -102,6 +103,8 @@ const _: () = assert!(
     ADMISSION_LOOKUP_BUDGET.as_millis() < ADMISSION_OWNER_TIMEOUT.as_millis(),
     "a lookup's budget ends before its admission's deadline"
 );
+/// ENS holders one list ([`Policy::shown_owners`]) reads at a time.
+const SHOWN_ENS_READS: usize = 8;
 /// How long admission reuses an authority answer, a fault included.
 pub const ADMISSION_OWNER_MEMO: std::time::Duration = std::time::Duration::from_secs(5);
 const ADMISSION_OWNER_MAX_ENTRIES: usize = 20_000;
@@ -361,6 +364,12 @@ fn dcl_label(world: &WorldName) -> Option<&str> {
     world.owner_label().filter(|_| world.is_dcl_world_name())
 }
 
+/// Whether grants recorded under the owner `issuer` still apply while `holder`
+/// holds the world's name: until another wallet does.
+pub(crate) fn issued_by_holder(issuer: &str, holder: Option<&Address>) -> bool {
+    holder.is_none_or(|holder| holder.as_str() == issuer)
+}
+
 /// A NAME source's owner answer as the owner questions take it.
 fn owner_answer(
     answer: Result<crate::chain_index::names::Answer<Option<String>>, NamesError>,
@@ -443,7 +452,7 @@ pub struct Policy {
     marketplace: Option<Arc<ChainIndex>>,
     /// The node's DCL NAME source ([`Policy::with_name_authority`]); `None`
     /// refuses every NAME ownership question the row itself cannot answer.
-    /// Every read here is an authorization.
+    /// Every read here is an authorization, except [`Policy::shown_owners`].
     name_authority: Option<Arc<dyn NameAuthority>>,
     /// The LAND manager document reader (`COMMS_LAND_OPERATORS_URL`), read
     /// only without an attached `land_authz` index; `None` admits no LAND
@@ -1106,13 +1115,50 @@ impl Policy {
     /// The live holders of many worlds at once for the background reconcile,
     /// batched and outside every memo: world key -> holder, or the fault.
     /// Personal worlds and names no live authority can own are left out.
-    pub(crate) async fn reconcile_owners(
-        &self,
-        worlds: &[WorldName],
-    ) -> std::collections::HashMap<String, ReconciledHolder> {
-        let mut out = std::collections::HashMap::new();
-        let mut dcl: Vec<(&WorldName, String)> = Vec::new();
-        let mut ens: Vec<String> = Vec::new();
+    pub(crate) async fn reconcile_owners(&self, worlds: &[WorldName]) -> ReconciledHolders {
+        let (ens, dcl) = self.held_by_name(worlds);
+        let mut out = ReconciledHolders::new();
+        if let (Some(resolver), false) = (self.ens.as_ref(), ens.is_empty()) {
+            let ens: Vec<String> = ens.iter().map(|w| w.key().to_string()).collect();
+            out.extend(resolver.owners_uncached(&ens).await);
+        }
+        out.extend(self.dcl_holders(&dcl, Purpose::Authorize).await);
+        out
+    }
+
+    /// [`Self::reconcile_owners`] for a list shown to someone, which grants
+    /// nothing: the DCL NAMEs in one [`Purpose::Display`] read, the ENS names
+    /// over their memo. A holder not read within [`ADMISSION_OWNER_TIMEOUT`]
+    /// is a fault.
+    pub(crate) async fn shown_owners(&self, worlds: &[WorldName]) -> ReconciledHolders {
+        use futures::StreamExt as _;
+        let (ens, dcl) = self.held_by_name(worlds);
+        let deadline = tokio::time::Instant::now() + ADMISSION_OWNER_TIMEOUT;
+        let late = |world: &WorldName| {
+            let fault = "owner lookup timed out".to_string();
+            (world.key().to_string(), Err(fault))
+        };
+        let dcl_read = tokio::time::timeout_at(deadline, self.dcl_holders(&dcl, Purpose::Display));
+        let ens_reads = futures::stream::iter(ens)
+            .map(|world| async move {
+                match tokio::time::timeout_at(deadline, self.live_name_owner(&world)).await {
+                    Ok(owner) => (world.key().to_string(), owner.map_err(|e| e.to_string())),
+                    Err(_) => late(&world),
+                }
+            })
+            .buffer_unordered(SHOWN_ENS_READS)
+            .collect::<Vec<_>>();
+        let (dcl_read, ens_read) = tokio::join!(dcl_read, ens_reads);
+        let mut out =
+            dcl_read.unwrap_or_else(|_| dcl.iter().map(|(world, _)| late(world)).collect());
+        out.extend(ens_read);
+        out
+    }
+
+    /// The `worlds` a live authority names the holder of: the ENS worlds, and
+    /// the DCL NAME worlds with their labels.
+    fn held_by_name(&self, worlds: &[WorldName]) -> (Vec<WorldName>, Vec<(WorldName, String)>) {
+        let (mut ens, mut dcl) = (Vec::new(), Vec::new());
         for world in worlds {
             if world.personal_owner().is_some()
                 || !self.ownable(world)
@@ -1121,23 +1167,30 @@ impl Policy {
                 continue;
             }
             if world.is_ens_world() {
-                ens.push(world.key().to_string());
+                ens.push(world.clone());
             } else if let Some(label) = dcl_label(world) {
-                dcl.push((world, label.to_string()));
+                dcl.push((world.clone(), label.to_string()));
             }
         }
-        if let (Some(resolver), false) = (self.ens.as_ref(), ens.is_empty()) {
-            out.extend(resolver.owners_uncached(&ens).await);
-        }
+        (ens, dcl)
+    }
+
+    /// The holders of DCL NAME worlds in one read of the NAME source.
+    async fn dcl_holders(
+        &self,
+        dcl: &[(WorldName, String)],
+        purpose: Purpose,
+    ) -> ReconciledHolders {
+        let mut out = ReconciledHolders::new();
         if let (Some(names), false) = (self.names_reader(), dcl.is_empty()) {
             let labels: Vec<String> = dcl.iter().map(|(_, l)| l.clone()).collect();
-            let answer = names.name_owners(&labels, Purpose::Authorize).await;
+            let answer = names.name_owners(&labels, purpose).await;
             for (world, label) in dcl {
                 // A label the source left out (two holders) is unknown, and an
                 // unavailable source is a fault: never a confirmed absence a
                 // reconcile would revoke on.
                 let owner = match &answer {
-                    Ok(answer) => match answer.value.get(&label) {
+                    Ok(answer) => match answer.value.get(label) {
                         Some(Some(owner)) => {
                             Address::parse(owner).map(Some).map_err(|e| e.to_string())
                         }
@@ -1279,15 +1332,71 @@ impl Policy {
         }
     }
 
-    /// Whether `actor` holds `permission` world-wide (no parcel scoping).
-    pub async fn has_world_wide_permission(
+    /// Whether the grants stored for `world` still apply. They were issued
+    /// under `issuer`, the owner `worlds.owner` named when they were read,
+    /// and stand only while the name authority names that same holder: after
+    /// a NAME transfer the previous owner's grants stop at once, before any
+    /// write drops them (`core::store::drop_previous_owner_grants`). A row
+    /// without an owner has no recorded issuer and its grants stand, as do
+    /// those of a world no live authority answers for and of a name nobody
+    /// holds. `admission` reads the holder as admission does
+    /// ([`Self::admission_owner`]), else as [`Self::is_owner`] does, on
+    /// `conn` when given.
+    async fn grants_stand(
+        &self,
+        conn: Option<&mut sqlx::PgConnection>,
+        world: &WorldName,
+        issuer: Option<&str>,
+        admission: bool,
+    ) -> Result<bool, AuthorityNotEstablished> {
+        let Some(issuer) = issuer else {
+            return Ok(true);
+        };
+        if self.personal_worlds.owner_of(world).is_some()
+            || !self.ownable(world)
+            || !self.has_live_authority(world)
+        {
+            return Ok(true);
+        }
+        let holder = if admission {
+            self.admission_owner(world, None).await?
+        } else {
+            self.live_name_owner_using(conn, world).await?
+        };
+        Ok(issued_by_holder(issuer, holder.as_ref()))
+    }
+
+    /// [`Self::grants_stand`] for the grant predicates that answer a store
+    /// error only: an undetermined holder refuses the grant (their callers
+    /// asked the authority for the owner first and stopped on its fault).
+    async fn grant_stands(
+        &self,
+        conn: Option<&mut sqlx::PgConnection>,
+        world: &WorldName,
+        grant: Option<Option<String>>,
+    ) -> bool {
+        let Some(issuer) = grant else {
+            return false;
+        };
+        self.grants_stand(conn, world, issuer.as_deref(), false)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%world, %error, "world owner undetermined; grant not applied (fail-closed)");
+                false
+            })
+    }
+
+    /// The stored owner of `world` when `actor` holds `permission`
+    /// world-wide (no parcel scoping); `None` without such a grant.
+    async fn world_wide_grant(
         &self,
         world: &WorldName,
         permission: Permission,
         actor: &Address,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> Result<Option<Option<String>>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM worlds.world_permissions wp \
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
+               SELECT 1 FROM worlds.world_permissions wp \
                WHERE wp.world_name = $1 AND wp.permission = $2 AND wp.address = $3 \
                  AND NOT EXISTS (SELECT 1 FROM worlds.world_permission_parcels wpp \
                                   WHERE (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address)))",
@@ -1295,25 +1404,49 @@ impl Policy {
         .bind(world.key())
         .bind(permission.as_str())
         .bind(actor)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
     }
 
-    /// Whether `actor` belongs to a community on `world`'s allow-list
-    /// ([`COMMUNITY_MEMBERSHIP_SQL`]).
+    /// Whether `actor` holds `permission` world-wide (no parcel scoping),
+    /// granted by the world's current owner ([`Self::grants_stand`]).
+    pub async fn has_world_wide_permission(
+        &self,
+        world: &WorldName,
+        permission: Permission,
+        actor: &Address,
+    ) -> Result<bool, sqlx::Error> {
+        let grant = self.world_wide_grant(world, permission, actor).await?;
+        Ok(self.grant_stands(None, world, grant).await)
+    }
+
+    /// The stored owner of `world` when `actor` belongs to a community on
+    /// its allow-list ([`COMMUNITY_MEMBERSHIP_SQL`]); `None` otherwise.
+    async fn community_grant(
+        &self,
+        world: &WorldName,
+        actor: &Address,
+    ) -> Result<Option<Option<String>>, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
+               SELECT 1 FROM {COMMUNITY_MEMBERSHIP_SQL} AND c.id IN \
+               (SELECT community_id FROM worlds.world_access_communities WHERE world_name = $1))"
+        )))
+        .bind(world.key())
+        .bind(actor)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Whether `actor` belongs to a community on `world`'s allow-list, as
+    /// the world's current owner listed it ([`Self::grants_stand`]).
     pub async fn is_listed_community_member(
         &self,
         world: &WorldName,
         actor: &Address,
     ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {COMMUNITY_MEMBERSHIP_SQL} AND c.id IN \
-               (SELECT community_id FROM worlds.world_access_communities WHERE world_name = $1))"
-        )))
-        .bind(world.key())
-        .bind(actor)
-        .fetch_one(&self.pool)
-        .await
+        let grant = self.community_grant(world, actor).await?;
+        Ok(self.grant_stands(None, world, grant).await)
     }
 
     /// The ids among `communities` `actor` is a member of, by the same rule.
@@ -1334,7 +1467,8 @@ impl Policy {
 
     /// Whether `actor` holds `permission` covering every parcel of `required`:
     /// world-wide, or parcel-scoped over the full set (an empty set is
-    /// covered by any grant). Both sides canonical `x,y`.
+    /// covered by any grant), granted by the world's current owner
+    /// ([`Self::grants_stand`]). Both sides canonical `x,y`.
     pub async fn has_permission_covering(
         &self,
         world: &WorldName,
@@ -1355,8 +1489,8 @@ impl Policy {
         actor: &Address,
         required: &ParcelSet,
     ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS ( \
+        let grant: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
                SELECT 1 FROM worlds.world_permissions wp \
                LEFT JOIN worlds.world_permission_parcels wpp \
                  ON (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address) \
@@ -1369,8 +1503,9 @@ impl Policy {
         .bind(permission.as_str())
         .bind(actor)
         .bind(required.canonical())
-        .fetch_one(&mut *conn)
-        .await
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(self.grant_stands(Some(conn), world, grant).await)
     }
 
     /// The deployed scenes of `world` whose footprint overlaps `parcels`.
@@ -1701,18 +1836,34 @@ impl Policy {
             AccessType::Unrestricted => Access::Allowed(AccessGrant::Unrestricted),
             AccessType::NftOwnership => Access::NotAllowed,
             AccessType::AllowList => {
+                // A list entry admits only as the current owner's. While
+                // the authority cannot answer, the stored owner's list
+                // applies, so admission stays available during an outage.
                 let listed = self
-                    .has_world_wide_permission(world, Permission::Access, actor)
+                    .world_wide_grant(world, Permission::Access, actor)
                     .await
                     .map_err(|e| store_unavailable("worlds.world_permissions", &e))?;
-                if listed {
-                    Access::Allowed(AccessGrant::AllowListed)
-                } else if self
-                    .is_listed_community_member(world, actor)
-                    .await
-                    .map_err(|e| store_unavailable("social.community_members", &e))?
-                {
-                    Access::Allowed(AccessGrant::Community)
+                let (grant, listed) = match listed {
+                    Some(issuer) => (AccessGrant::AllowListed, Some(issuer)),
+                    None => (
+                        AccessGrant::Community,
+                        self.community_grant(world, actor)
+                            .await
+                            .map_err(|e| store_unavailable("social.community_members", &e))?,
+                    ),
+                };
+                let stands = match &listed {
+                    Some(issuer) => self
+                        .grants_stand(None, world, issuer.as_deref(), true)
+                        .await
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(%world, %error, "world owner undetermined; stored owner's allow-list applied");
+                            true
+                        }),
+                    None => false,
+                };
+                if stands {
+                    Access::Allowed(grant)
                 } else {
                     Access::NotAllowed
                 }
@@ -1868,14 +2019,20 @@ impl Policy {
     }
 
     /// The deployment/streaming grantees of `world` whose grant is
-    /// world-wide or touches `parcels`, without the owner.
+    /// world-wide or touches `parcels`, without the owner. Only the current
+    /// owner's grants count ([`Self::grants_stand`], the holder read as
+    /// admission reads it): after a NAME transfer the previous owner's
+    /// grantees are not listed. While the holder is undetermined the stored
+    /// grantees are returned, as [`Self::protected_addresses`] keeps the
+    /// stored owner then.
     pub async fn world_grantees(
         &self,
         world: &WorldName,
         parcels: &ParcelSet,
     ) -> Result<BTreeSet<Address>, AuthorityNotEstablished> {
-        let grantees: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT wp.address FROM worlds.world_permissions wp \
+        let grantees: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT wp.address, w.owner FROM worlds.world_permissions wp \
+             LEFT JOIN worlds.worlds w ON w.name = wp.world_name \
              WHERE wp.world_name = $1 AND wp.permission IN ('deployment', 'streaming') \
                AND (NOT EXISTS (SELECT 1 FROM worlds.world_permission_parcels wpp \
                                  WHERE (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address)) \
@@ -1888,9 +2045,21 @@ impl Policy {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| store_unavailable("worlds.world_permissions", &e))?;
+        if let Some((_, issuer)) = grantees.first() {
+            let stand = self
+                .grants_stand(None, world, issuer.as_deref(), true)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%world, %error, "world owner undetermined; stored grantees kept");
+                    true
+                });
+            if !stand {
+                return Ok(BTreeSet::new());
+            }
+        }
         Ok(grantees
             .iter()
-            .filter_map(|a| Address::parse(a).ok())
+            .filter_map(|(a, _)| Address::parse(a).ok())
             .collect())
     }
 }
@@ -3499,6 +3668,28 @@ mod tests {
         indexed.hold();
         let owners = p.reconcile_owners(&worlds).await;
         assert_eq!(owners.len(), 3);
+        assert!(owners.values().all(Result::is_err), "{owners:?}");
+    }
+
+    /// ENS reads that hang end together at the list's one deadline, however
+    /// many there are, and the DCL NAMEs are answered beside them.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_of_holders_does_not_wait_for_a_hung_ens_endpoint() {
+        let (p, indexed) = indexed_policy();
+        let (resolver, ens) = crate::ens::test_support::resolver().await;
+        ens.hang.store(true, std::sync::atomic::Ordering::Relaxed);
+        let p = p.with_ens(Some(resolver), 1024);
+        let (dcl, holder) = (world_name(), wallet());
+        indexed.publish(dcl.label(), Some(&holder));
+        let mut worlds: Vec<WorldName> = (0..3 * SHOWN_ENS_READS)
+            .map(|i| WorldName::parse(&format!("hung{i}.eth")).unwrap())
+            .collect();
+        worlds.push(dcl.clone());
+        let started = tokio::time::Instant::now();
+        let mut owners = p.shown_owners(&worlds).await;
+        assert!(started.elapsed() <= ADMISSION_OWNER_TIMEOUT);
+        assert_eq!(owners.remove(dcl.key()), Some(Ok(Some(holder))));
+        assert_eq!(owners.len(), 3 * SHOWN_ENS_READS);
         assert!(owners.values().all(Result::is_err), "{owners:?}");
     }
 

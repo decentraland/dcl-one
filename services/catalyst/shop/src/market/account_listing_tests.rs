@@ -670,9 +670,10 @@ async fn the_off_switch_stops_capture_and_turning_it_on_rebuilds() {
 
 /// The fast reader takes the default Account page (an owner, on sale, 24
 /// from 0) and every seller's on-sale page up to `first + skip` = 1,000,
-/// social emotes not excluded, on a mainnet catalogue. Any other filter,
-/// page or catalogue goes to the exact reader. Every page of those filters,
-/// in or past the window, keeps the account order.
+/// of every category or of the wearables or the emotes, social emotes not
+/// excluded, on a mainnet catalogue. Any other filter, page or catalogue
+/// goes to the exact reader. Every page of those filters, in or past the
+/// window, keeps the account order.
 #[test]
 fn only_the_account_pages_take_the_rows() {
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
@@ -723,6 +724,8 @@ fn only_the_account_pages_take_the_rows() {
         "isOnSale=true&first=100&skip=900",
         "isOnSale=true&first=500&skip=900",
         "isOnSale=true&first=24&skip=48&includeSocialEmotes=true",
+        "isOnSale=true&first=24&skip=0&category=wearable",
+        "isOnSale=true&first=24&skip=976&category=emote&sortBy=newest",
     ] {
         assert!(gate(query, None), "{query}");
         assert!(gate(query, Some(LAND_MAINNET)), "{query}");
@@ -732,7 +735,9 @@ fn only_the_account_pages_take_the_rows() {
         "isOnSale=true&first=0&skip=0",
         "isOnSale=true&first=2&skip=999",
         "isOnSale=true&first=100&skip=901",
+        "isOnSale=true&first=100&skip=901&category=wearable",
         "isOnSale=false&first=24&skip=0",
+        "first=24&skip=0&category=emote",
         "first=24&skip=0",
     ] {
         assert!(!gate(query, None), "{query}");
@@ -742,6 +747,8 @@ fn only_the_account_pages_take_the_rows() {
     for query in [
         "isOnSale=true&first=2&skip=999",
         "isOnSale=true&first=24&skip=5000",
+        "isOnSale=true&first=24&skip=5000&category=wearable",
+        "isOnSale=true&first=24&skip=1000&category=emote",
         "isOnSale=true&first=0&skip=0",
         &format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
         &format!("owner={SELLER}&isOnSale=true"),
@@ -762,8 +769,12 @@ fn only_the_account_pages_take_the_rows() {
         "sortBy=cheapest",
         "sortBy=name",
         "sortBy=recently_sold",
-        "category=wearable",
+        "category=wearable&sortBy=cheapest",
+        "category=wearable&network=MATIC",
+        "category=emote&emotePlayMode=loop",
         "category=parcel",
+        "category=estate",
+        "category=ens",
         "network=MATIC",
         "network=ETHEREUM",
         "contractAddress=0x00000000000000000000000000000000000000c1",
@@ -805,6 +816,11 @@ fn only_the_account_pages_take_the_rows() {
             !ordered(&format!("isOnSale=true&first=24&skip=1000&{extra}")),
             "{extra}"
         );
+    }
+    // An owner's page names no category.
+    for category in ["wearable", "emote"] {
+        assert!(!gate(&format!("{base}&category={category}"), None));
+        assert!(!ordered(&format!("{base}&category={category}")));
     }
 }
 
@@ -2120,6 +2136,7 @@ async fn listed_run(
     pool: &PgPool,
     wide: bool,
     joined: bool,
+    category: Option<NftCategory>,
     settings: &str,
     scalars: &str,
 ) -> (serde_json::Value, i64) {
@@ -2129,7 +2146,7 @@ async fn listed_run(
         "{settings}
          PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
         types.join(", "),
-        listed_page_sql(wide, TOTAL_CAP, joined)
+        listed_page_sql(wide, TOTAL_CAP, joined, category)
     )))
     .execute(&mut *tx)
     .await
@@ -2169,6 +2186,7 @@ async fn listed_run(
 async fn listed_plans(
     pool: &PgPool,
     joined: bool,
+    category: Option<NftCategory>,
     signers: usize,
 ) -> Vec<(String, serde_json::Value, i64)> {
     let synthetic: Vec<(String, i16)> = (1..=signers).map(|g| (format!("ff{g:038x}"), 1)).collect();
@@ -2180,7 +2198,8 @@ async fn listed_plans(
                 let settings = format!(
                     "SET LOCAL plan_cache_mode = {mode}; SET LOCAL random_page_cost = {page_cost};"
                 );
-                let (plan, total) = listed_run(pool, wide, joined, &settings, &scalars).await;
+                let (plan, total) =
+                    listed_run(pool, wide, joined, category, &settings, &scalars).await;
                 plans.push((
                     format!("wide={wide} {mode} random_page_cost={page_cost}"),
                     plan,
@@ -2212,10 +2231,22 @@ fn token_reads(plan: &serde_json::Value) -> String {
 /// Each function scan under the CTE `listed` of `plan`, by alias, with the
 /// node type of the join nearest above it, sorted.
 fn function_scan_joins(plan: &serde_json::Value) -> Vec<(String, String)> {
-    fn walk(node: &serde_json::Value, under: bool, join: &str, out: &mut Vec<(String, String)>) {
+    joins_above(plan, "Function Scan")
+}
+
+/// Each node of type `below` under the CTE `listed` of `plan`, by alias,
+/// with the node type of the join nearest above it, sorted.
+fn joins_above(plan: &serde_json::Value, below: &str) -> Vec<(String, String)> {
+    fn walk(
+        node: &serde_json::Value,
+        below: &str,
+        under: bool,
+        join: &str,
+        out: &mut Vec<(String, String)>,
+    ) {
         let under = under || node["Subplan Name"].as_str() == Some("CTE listed");
         let kind = node["Node Type"].as_str().unwrap_or_default();
-        if under && kind == "Function Scan" {
+        if under && kind == below {
             let alias = node["Alias"].as_str().unwrap_or_default().to_owned();
             out.push((alias, join.to_owned()));
         }
@@ -2224,11 +2255,11 @@ fn function_scan_joins(plan: &serde_json::Value) -> Vec<(String, String)> {
             _ => join,
         };
         for child in node["Plans"].as_array().into_iter().flatten() {
-            walk(child, under, join, out);
+            walk(child, below, under, join, out);
         }
     }
     let mut scans = Vec::new();
-    walk(plan, false, "none", &mut scans);
+    walk(plan, below, false, "none", &mut scans);
     scans.sort();
     scans
 }
@@ -2283,7 +2314,7 @@ async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
     };
     let pool = &db.pool;
     seed_listed_plan_rows(pool).await;
-    let reads: Vec<_> = listed_plans(pool, false, 0)
+    let reads: Vec<_> = listed_plans(pool, false, None, 0)
         .await
         .into_iter()
         .map(|(label, plan, total)| (label, token_reads(&plan), total))
@@ -2293,6 +2324,55 @@ async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
         .filter(|(_, nodes, total)| nodes != "Seq Scan" || *total != 30_000)
         .collect();
     assert!(wrong.is_empty(), "{reads:#?}");
+    db.drop().await;
+}
+
+/// The page of a category reads the table by the same one sequential scan
+/// and meets the emotes' keys (the plan's one `Append`) in one hash or
+/// merge join, never by a nested loop, in both shapes, the narrow and wide
+/// statements, and both plan cache modes. A third of the 300 contracts sell
+/// an emote.
+#[tokio::test]
+async fn every_sellers_category_page_hashes_the_emotes() {
+    let Some(db) = OwnDb::create("account_listed_category_plan").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_listed_plan_rows(pool).await;
+    exec(
+        pool,
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
+             total_supply, max_supply, available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+         SELECT 'matic', c.address, i, 137, CASE WHEN g % 3 = 0 THEN 'emote_v1' ELSE 'wearable_v2' END,
+             'urn:decentraland:matic:collections-v2:' || c.address || ':' || i, c.address, 'rare', 1, 1, 0, 0, 'n', 'hat',
+             1, 1, 1, now()
+         FROM generate_series(0, 299) g
+         CROSS JOIN LATERAL (SELECT '0x' || lpad(to_hex(g), 40, '0') AS address) c, generate_series(0, 9) i",
+    )
+    .await;
+    exec(pool, "VACUUM ANALYZE shop.items").await;
+    let mut plans = Vec::new();
+    for (category, rows) in [
+        (NftCategory::Emote, 10_000),
+        (NftCategory::Wearable, 20_000),
+    ] {
+        for (joined, signers) in [(false, 0), (true, LISTED_SIGNER_LOOKUP + 1)] {
+            for (label, plan, total) in listed_plans(pool, joined, Some(category), signers).await {
+                let label = format!("{category:?} joined={joined} {label}");
+                let emotes = joins_above(&plan, "Append");
+                plans.push((label, token_reads(&plan), emotes, total == rows));
+            }
+        }
+    }
+    assert_eq!(plans.len(), 32);
+    let wrong: Vec<_> = plans
+        .iter()
+        .filter(|(_, reads, emotes, counted)| {
+            let hashed = |(_, join): &(String, String)| join == "Hash Join" || join == "Merge Join";
+            reads != "Seq Scan" || emotes.len() != 1 || !emotes.iter().all(hashed) || !counted
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{plans:#?}");
     db.drop().await;
 }
 
@@ -2314,7 +2394,7 @@ async fn every_sellers_joined_page_hashes_each_networks_signers() {
     seed_listed_plan_rows(pool).await;
     let mut plans = Vec::new();
     for signers in [LISTED_SIGNER_LOOKUP + 1, LISTED_SIGNER_CAP] {
-        for (label, plan, total) in listed_plans(pool, true, signers).await {
+        for (label, plan, total) in listed_plans(pool, true, None, signers).await {
             let reads = token_reads(&plan);
             plans.push((signers, label, reads, function_scan_joins(&plan), total));
         }
@@ -2389,17 +2469,17 @@ async fn every_sellers_joined_page_decides_as_the_lookup_at_the_cap() {
             .collect()
     };
     let scalars = listed_scalars(&eth, &matic, false);
-    let (_, lookup) = listed_run(pool, false, false, custom, &scalars).await;
+    let (_, lookup) = listed_run(pool, false, false, None, custom, &scalars).await;
     assert_eq!(lookup, 30_000 - dropped(&|s| s % 3 == 0));
-    let (plan, total) = listed_run(pool, false, true, &merged, &scalars).await;
+    let (plan, total) = listed_run(pool, false, true, None, &merged, &scalars).await;
     assert_eq!(joins(&plan), ["Merge Join", "Merge Join"]);
     assert_eq!(total, lookup, "merged");
-    let (plan, total) = listed_run(pool, false, true, &hashed, &scalars).await;
+    let (plan, total) = listed_run(pool, false, true, None, &hashed, &scalars).await;
     assert_eq!(joins(&plan), ["Hash Join", "Hash Join"]);
     assert_eq!(total, lookup, "hashed");
     let swapped = listed_scalars(&matic, &eth, false);
     for settings in [&merged, &hashed] {
-        let (_, total) = listed_run(pool, false, true, settings, &swapped).await;
+        let (_, total) = listed_run(pool, false, true, None, settings, &swapped).await;
         assert_eq!(
             total,
             30_000 - dropped(&|s| s % 5 == 0),

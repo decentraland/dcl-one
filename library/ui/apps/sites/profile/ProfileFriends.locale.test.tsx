@@ -55,12 +55,33 @@ function friendsDialog(props: Partial<DialogProps> = {}) {
 }
 
 describe('Friends dialog language', () => {
+  it('names the close control inside a friend profile', () => {
+    inLocale('es', friendsDialog({ profileView: { title: 'Sam', content: 'Sam', onBack: NO_OP } }))
+    expect(screen.getByRole('button', { name: 'Cerrar' })).toBeTruthy()
+  })
+
+  it('uses the same Japanese term in friendship notices as in the controls', () => {
+    const n = profileCopy.ja.friends.notices
+    for (const message of [
+      n.requestSent,
+      n.requestCancelled,
+      n.nowFriends('Sam'),
+      n.requestRejected,
+      n.removed('Sam'),
+      n.friendshipFailed
+    ]) {
+      expect(message).toContain('友だち')
+    }
+  })
+
   it("titles the dialog and names its search, rows and verified mark in the site's language", async () => {
     inLocale('es', friendsDialog())
     expect(screen.getByText('Amigos (2)')).toBeTruthy()
     expect(screen.getAllByText('Ver perfil')).toHaveLength(2)
     expect(screen.getByRole('img', { name: 'Verificado' })).toBeTruthy()
     await userEvent.setup().type(screen.getByLabelText('Buscar amigos'), 'sam')
+    expect(screen.getByRole('button', { name: 'Cerrar' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Borrar búsqueda' })).toBeTruthy()
     expect(screen.getByText('1 amigo coincide con tu búsqueda.')).toBeTruthy()
   })
 

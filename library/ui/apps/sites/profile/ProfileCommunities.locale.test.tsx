@@ -21,7 +21,8 @@ const COMMUNITY = {
   id: 'c1',
   picture: '',
   href: '/social/communities/c1',
-  copyHref: 'https://example.org/social/communities/c1',
+  ownerName: 'Ada',
+  privacy: 'public' as const,
   name: 'Builders',
   joined: true
 }
@@ -29,7 +30,22 @@ const COMMUNITY = {
 const NO_OP = () => {}
 
 describe('ProfileCommunities language', () => {
-  it("writes the count, the card's open action and its copy button in the site's language", () => {
+  it.each(['zh', 'ja', 'ko'] as const)('uses the owner role for the %s byline', (locale) => {
+    inLocale(
+      locale,
+      <ProfileCommunities
+        own={false}
+        communities={[COMMUNITY]}
+        total={1}
+        failed={false}
+        retry={NO_OP}
+        exploreHref="/communities"
+      />
+    )
+    expect(screen.getByText(`${profileCopy[locale].communityRole.owner} Ada`)).toBeTruthy()
+  })
+
+  it("writes the count, the card's open action and owner in the site's language", () => {
     inLocale(
       'es',
       <ProfileCommunities
@@ -41,10 +57,11 @@ describe('ProfileCommunities language', () => {
         exploreHref="/communities"
       />
     )
-    // Each card's copy button has its own status region, so find the count by its text.
     expect(screen.getByText('Mostrando 1 de 3 comunidades')).toHaveAttribute('role', 'status')
     expect(screen.getByRole('link', { name: 'Te uniste a Builders' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Copiar el enlace de Builders' })).toBeTruthy()
+    expect(screen.getByText('Por Ada')).toBeTruthy()
+    expect(screen.getByText('Pública')).toBeTruthy()
+    expect(screen.queryByRole('button')).toBeNull()
   })
 
   it("writes the owner's empty state and its action in the site's language", () => {

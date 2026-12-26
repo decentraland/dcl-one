@@ -163,7 +163,7 @@ export function ProfileFriendsDialog({
   }, [showingProfile])
   const listRef = useRef<HTMLUListElement>(null)
   const endRef = useRef<HTMLLIElement>(null)
-  const { friends: copy, tryAgain, verified } = useProfileCopy()
+  const { friends: copy, tryAgain, verified, placeDetail } = useProfileCopy()
   const needle = search.trim().toLowerCase()
   const visible = friends?.filter(
     ({ name, key, addressLabel }) =>
@@ -189,6 +189,7 @@ export function ProfileFriendsDialog({
     <Modal
       layout={profileView ? 'gallery' : 'titled'}
       closeButton={!profileView}
+      closeLabel={placeDetail.close}
       className={profileView ? styles.profileDialog : styles.friendsDialog}
       title={profileView?.title ?? title}
       returnFocusRef={returnFocusRef}
@@ -206,7 +207,7 @@ export function ProfileFriendsDialog({
               aria-label={copy.back(mutual)}
               onClick={profileView.onBack}
             />
-            <CloseButton variant="thick" onClick={close} />
+            <CloseButton aria-label={placeDetail.close} variant="thick" onClick={close} />
           </div>
           <div className={styles.profileScroll}>{profileView.content}</div>
         </>
@@ -215,6 +216,7 @@ export function ProfileFriendsDialog({
         <SearchBar
           appearance="semiTransparent"
           label={copy.search}
+          clearLabel={copy.clearSearch}
           placeholder={copy.search}
           value={search}
           onValueChange={setSearch}

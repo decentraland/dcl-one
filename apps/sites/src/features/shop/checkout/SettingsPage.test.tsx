@@ -31,7 +31,11 @@ const rowOf = (name: RegExp, chain: string) =>
 
 describe("the settings page (authorizations)", () => {
   beforeEach(() => marketplaceOn());
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    delete window.__DCL_PUBLIC__;
+  });
 
   it("signed out: draws the Marketplace's Get Started sign-in page", () => {
     renderSettings({ session: "signedOut" });
@@ -119,6 +123,21 @@ describe("the settings page (authorizations)", () => {
     renderSettings();
     await waitFor(() => expect(rowOf(/CollectionStore/, "Polygon").textContent).toContain("Not authorized"));
     expect(screen.getAllByTestId("authorization").some((r) => /CreditsManager/.test(r.textContent ?? ""))).toBe(false);
+  });
+
+  it("can revoke an allowance to the build manager after the runtime manager replaces it", async () => {
+    const built = `0x${"23".repeat(20)}`;
+    vi.stubEnv("VITE_SHOP_CHAIN_ID", "137");
+    vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", built);
+    window.__DCL_PUBLIC__ = { shopChainId: "137", shopCreditsManager: `0x${"45".repeat(20)}` };
+    const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [] }) } });
+    demo.chain.allowances.set(`137:${BOOK.buyer}:${built}`, 100n);
+    render(<DemoShell demo={demo} path="/shop/settings"><SettingsPage /></DemoShell>);
+    const revoke = await screen.findByRole("switch", { name: /CreditsManager \(previous\)/ });
+    await act(async () => fireEvent.click(revoke));
+    await waitFor(() => expect(demo.relay.posts.map(relayedApproval)).toEqual([
+      { owner: BOOK.buyer.toLowerCase(), spender: built, amount: 0n },
+    ]));
   });
 
   it("an allowance the CreditsManager holds from before is listed, and its switch only revokes it", async () => {

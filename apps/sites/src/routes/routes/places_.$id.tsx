@@ -136,6 +136,7 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
           notFound={!place}
           livePlayers={livePlayers ?? 0}
           mobile={mobile}
+          showMobileBackLabel
           onClose={() => location.state?.fromPlaces === true ? navigate(-1) : navigate("/places", { replace: true })}
           onCreator={(address) => navigate(`/profile/${address}`)}
           jumpHref={jumpHref}

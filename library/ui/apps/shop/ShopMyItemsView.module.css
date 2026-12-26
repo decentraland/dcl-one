@@ -55,10 +55,6 @@
     gap: 12px;
   }
 }
-.more {
-  display: flex;
-  justify-content: center;
-}
 .bids {
   display: grid;
   gap: 16px;

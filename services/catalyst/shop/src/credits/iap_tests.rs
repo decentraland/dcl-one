@@ -2778,7 +2778,7 @@ async fn the_revocation_pass_claims_sends_and_skips_withdrawn_rows() {
     let (_, out) = notify(&app, c.notification("REFUND", Some(bought[0].clone()))).await;
     assert_eq!(out["revocations"], 1, "{out}");
 
-    // A broadcast refused before it is sent keeps the attempt: the revocation is final.
+    // A broadcast refused before it is recorded spends no attempt.
     let out = revoker(Some(1)).run_pass(None).await.unwrap();
     assert_eq!(
         out,
@@ -2787,31 +2787,27 @@ async fn the_revocation_pass_claims_sends_and_skips_withdrawn_rows() {
             ..Default::default()
         }
     );
-    assert_eq!(revocation(&pool, &hash).await, ("pending".into(), 1, None));
+    assert_eq!(revocation(&pool, &hash).await, ("pending".into(), 0, None));
     assert_eq!(*sent.lock().unwrap(), 0);
-    let (_, out) = notify(
-        &app,
-        c.notification("REFUND_REVERSED", Some(bought[0].clone())),
-    )
-    .await;
-    assert_eq!(out["revocationsWithdrawn"], 0, "{out}");
 
-    // The next pass sends it and gives the claim back, then polls it confirmed.
+    // The next pass sends it, then polls it confirmed.
     let out = revoker(None).run_pass(None).await.unwrap();
     assert_eq!(out.sent, 1, "{out:?}");
     let (status, attempts, tx_hash) = revocation(&pool, &hash).await;
-    assert_eq!((status.as_str(), attempts), ("sent", 1));
+    assert_eq!((status.as_str(), attempts), ("sent", 0));
     assert!(tx_hash.is_some());
     assert_eq!(*sent.lock().unwrap(), 1);
     let out = revoker(None).run_pass(None).await.unwrap();
     assert_eq!(out.confirmed, 1, "{out:?}");
     assert_eq!(revocation(&pool, &hash).await.0, "confirmed");
 
-    // A revocation the reversal withdrew is never sent.
+    // A reversal withdraws one nothing was sent for, failed or not, and it is never sent.
     let w = scratch_wallet();
     let bought = buy(&app, &c, &w, 1).await;
     let withdrawn = pledge(&pool, &w.address, 400, 0, 300).await;
     notify(&app, c.notification("REFUND", Some(bought[0].clone()))).await;
+    let out = revoker(Some(1)).run_pass(None).await.unwrap();
+    assert_eq!(out.errors, 1, "{out:?}");
     let (_, out) = notify(
         &app,
         c.notification("REFUND_REVERSED", Some(bought[0].clone())),

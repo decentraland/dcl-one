@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use cef_offscreen::prelude::{Browsers, EditCommand, HostEmitEvent};
 use common::rpc::{RpcResultReceiver, RpcResultSender};
-use console::{DoAddConsoleCommand, PendingConsoleResponses};
+use console::{reply, DoAddConsoleCommand, PendingConsoleResponses};
 use serde_json::{json, Value};
 
 use super::{PageEnvelope, ReactHudCef};
@@ -87,7 +87,7 @@ struct Typing {
 /// Requests waiting for the page's answer, the input answered clicks and fills still owe, and the
 /// fills being typed.
 #[derive(Resource, Default)]
-struct HudCalls {
+pub(crate) struct HudCalls {
     last_id: u64,
     waiting: Vec<Call>,
     input: VecDeque<Step>,
@@ -149,6 +149,45 @@ impl HudCalls {
             sent_at: now,
             timeout,
         });
+    }
+
+    /// The command that holds the mouse: a `/hud_click` or `/hud_fill` that has not replied. From
+    /// the page's answer to its reply it owes the HUD a click, and a fill its typing after it.
+    fn mouse_holder(&self) -> Option<&'static str> {
+        let fills = !self.typing.is_empty()
+            || self
+                .waiting
+                .iter()
+                .any(|call| matches!(call.action, Action::Fill(..) | Action::Filled))
+            || self
+                .input
+                .iter()
+                .any(|step| matches!(step, Step::SelectAll | Step::Type { .. }));
+        let clicks = !self.input.is_empty()
+            || self
+                .waiting
+                .iter()
+                .any(|call| matches!(call.action, Action::Click));
+        if fills {
+            Some("hud_fill")
+        } else if clicks {
+            Some("hud_click")
+        } else {
+            None
+        }
+    }
+
+    /// The refusal a `/drag_at` gets while a `/hud_click` or `/hud_fill` has not replied
+    /// (`drag_at_cmd` in src/automation.rs asks). Such a command clicks once the page has said
+    /// where its control is, which would end the drag in the HUD, and the drag's press would take
+    /// the focus a fill types into.
+    pub(crate) fn drag_refusal(&self) -> Option<String> {
+        self.mouse_holder().map(|holder| {
+            reply::refusal(
+                format!("a HUD command holds the mouse ({holder}); retry when it has replied"),
+                Some(json!({ "holder": holder })),
+            )
+        })
     }
 }
 
@@ -337,7 +376,8 @@ fn hud_wait_cmd(
 // --- /hud_click ---
 
 /// Click the HUD control a selector names, with a real mouse click at its centre, if it is
-/// visible, enabled and not covered. The selector is as /hud_read takes it
+/// visible, enabled and not covered. The selector is as /hud_read takes it. Refused while a
+/// /drag_at holds the mouse
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/hud_click")]
 struct HudClickCommand {
@@ -349,6 +389,7 @@ struct HudClickCommand {
 fn hud_click_cmd(
     mut input: ConsoleCommand<HudClickCommand>,
     hud: Option<Res<ReactHudCef>>,
+    script: Option<Res<InputScript>>,
     mut calls: ResMut<HudCalls>,
     mut pending: ResMut<PendingConsoleResponses>,
     time: Res<Time>,
@@ -357,6 +398,10 @@ fn hud_click_cmd(
     let Some(Ok(command)) = input.take() else {
         return;
     };
+    // the click would end the drag in the page
+    if let Some(refusal) = script.as_ref().and_then(|script| script.drag_refusal()) {
+        return input.reply_failed(refusal);
+    }
     let page = match page(&hud) {
         Ok(page) => page,
         Err(e) => return input.reply_failed(e),
@@ -375,7 +420,8 @@ fn hud_click_cmd(
 // --- /hud_fill ---
 
 /// Type into the HUD field a selector names: click it, select its text and replace it, as typing
-/// would. JSON `{"name", "role", "index", "exact", "text"}`
+/// would. JSON `{"name", "role", "index", "exact", "text"}`. Refused while a /drag_at holds the
+/// mouse
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/hud_fill")]
 struct HudFillCommand {
@@ -387,6 +433,7 @@ struct HudFillCommand {
 fn hud_fill_cmd(
     mut input: ConsoleCommand<HudFillCommand>,
     hud: Option<Res<ReactHudCef>>,
+    script: Option<Res<InputScript>>,
     mut calls: ResMut<HudCalls>,
     mut pending: ResMut<PendingConsoleResponses>,
     time: Res<Time>,
@@ -395,6 +442,9 @@ fn hud_fill_cmd(
     let Some(Ok(command)) = input.take() else {
         return;
     };
+    if let Some(refusal) = script.as_ref().and_then(|script| script.drag_refusal()) {
+        return input.reply_failed(refusal);
+    }
     let selector = selector_from(&command.json);
     let Some(text) = selector
         .get("text")
@@ -566,6 +616,118 @@ fn reread_filled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_or_a_fill_that_has_not_replied_refuses_a_drag_naming_it() {
+        let mut calls = HudCalls::default();
+        assert_eq!(calls.drag_refusal(), None);
+        let (reply, _answer) = RpcResultSender::channel();
+        calls.waiting.push(Call {
+            id: 1,
+            action: Action::Fill("x".to_owned(), json!({})),
+            reply,
+            sent_at: 0.0,
+            timeout: PAGE_TIMEOUT_SECONDS,
+        });
+        let refusal: Value =
+            serde_json::from_str(&calls.drag_refusal().expect("a fill holds the mouse")).unwrap();
+        assert_eq!(
+            refusal["refused"],
+            "a HUD command holds the mouse (hud_fill); retry when it has replied"
+        );
+        assert_eq!(refusal["cause"]["holder"], "hud_fill");
+        // answered: the mouse is free in the same frame
+        calls.waiting.clear();
+        assert_eq!(calls.drag_refusal(), None);
+    }
+
+    #[test]
+    fn a_click_or_a_fill_holds_the_mouse_until_it_has_replied() {
+        fn waiting(action: Action) -> Call {
+            let (reply, _answer) = RpcResultSender::channel();
+            Call {
+                id: 1,
+                action,
+                reply,
+                sent_at: 0.0,
+                timeout: PAGE_TIMEOUT_SECONDS,
+            }
+        }
+        let holder = |fill: fn(&mut HudCalls)| {
+            let mut calls = HudCalls::default();
+            fill(&mut calls);
+            calls.mouse_holder()
+        };
+
+        assert_eq!(holder(|_| ()), None);
+        // reading the page moves no mouse
+        assert_eq!(
+            holder(|calls| {
+                calls.waiting.push(waiting(Action::List));
+                calls.waiting.push(waiting(Action::Read));
+                calls.waiting.push(waiting(Action::Wait(1.0)));
+            }),
+            None
+        );
+
+        // a click: while the page looks for the control, and until its reply has been played
+        assert_eq!(
+            holder(|calls| calls.waiting.push(waiting(Action::Click))),
+            Some("hud_click")
+        );
+        assert_eq!(
+            holder(|calls| {
+                let (reply, _answer) = RpcResultSender::channel();
+                calls.input.push_back(Step::Click(Vec2::ZERO));
+                calls.input.push_back(Step::Reply(reply, String::new()));
+            }),
+            Some("hud_click")
+        );
+        assert_eq!(
+            holder(|calls| {
+                let (reply, _answer) = RpcResultSender::channel();
+                calls.input.push_back(Step::Reply(reply, String::new()));
+            }),
+            Some("hud_click")
+        );
+
+        // a fill: its click, its typing, and the read of the field that answers it
+        assert_eq!(
+            holder(|calls| calls
+                .waiting
+                .push(waiting(Action::Fill("x".to_owned(), json!({}))))),
+            Some("hud_fill")
+        );
+        assert_eq!(
+            holder(|calls| {
+                let (reply, _answer) = RpcResultSender::channel();
+                calls.input.push_back(Step::Click(Vec2::ZERO));
+                calls.input.push_back(Step::SelectAll);
+                calls.input.push_back(Step::Type {
+                    text: "x".to_owned(),
+                    reply,
+                    selector: json!({}),
+                });
+            }),
+            Some("hud_fill")
+        );
+        assert_eq!(
+            holder(|calls| {
+                let (reply, _answer) = RpcResultSender::channel();
+                let (_typed, done) = RpcResultSender::channel();
+                calls.typing.push(Typing {
+                    done,
+                    reply,
+                    selector: json!({}),
+                });
+            }),
+            Some("hud_fill")
+        );
+        assert_eq!(
+            holder(|calls| calls.waiting.push(waiting(Action::Filled))),
+            Some("hud_fill")
+        );
+    }
 
     #[test]
     fn a_selector_is_json_or_a_name() {

@@ -64,6 +64,10 @@ pub(crate) enum Event {
     Reference {
         event_id: Uuid,
     },
+    /// The operator ended the wallet's sockets; each replica ends its own.
+    Disconnect {
+        address: String,
+    },
     /// A replica restored its Social subscription. Peers check their open private streams.
     PrivateRingCatchUp {},
 }
@@ -239,6 +243,7 @@ impl Event {
             Self::FriendshipAccepted { actor, friend } => {
                 address(actor) && address(friend) && actor != friend
             }
+            Self::Disconnect { address: wallet } => address(wallet),
             Self::CommunityDeleted { .. }
             | Self::Reference { .. }
             | Self::PrivateRingCatchUp {} => true,
@@ -374,6 +379,9 @@ impl Event {
             }
             Self::FriendshipAccepted { actor, friend } => {
                 super::service::announce_accepted_connectivity(ctx, &actor, &friend).await
+            }
+            Self::Disconnect { address } => {
+                ctx.disconnect_address(&address);
             }
             Self::Reference { event_id } => match ctx.db().social_event_payload(event_id).await {
                 Ok(Some(bytes)) => {

@@ -170,6 +170,7 @@ export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): 
       thumbnail: thumbnailUrl(baseUrl, item),
       equipped: true,
       shopUrl: shopUrls?.get(item),
+      bodyShapes: bodyShapesOf(def?.data?.representations),
       hides: def != null ? itemHides(def.data?.category ?? '', def.data, opts.bodyShape) : undefined
     }
   })

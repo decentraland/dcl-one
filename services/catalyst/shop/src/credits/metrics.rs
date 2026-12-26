@@ -28,7 +28,6 @@
 //! | --- | --- |
 //! | `credits_squid_head_known` | replaced by `credits_usage_index_ready`: the node reads CreditUsed logs with its own index, and the gauge is 1 while that index is published and fresh (the authorize lane is open) |
 //! | `credits_squid_head_lag_seconds` | replaced by `credits_usage_index_lag_seconds`, set while the index is ready |
-//! | `credits_granted_total`, `credits_amount_granted`, `credits_goals_completed_total` (`goal_id`, `season_id`), `credits_users_enrolled_total`, `credits_remaining_mana`, `credits_max_mana`, `credits_remaining_mana_claimed`, `credits_threshold_reached` (`season_id`, `season_name`), `captcha_failed_attempts_total`, `captcha_user_flagged_total` | not emitted yet (decentraland/dcl-one#2447): goal grants commit inside several sources' transactions, each to be counted after its own commit |
 //! | `credits_sale_proceeds_credited_total`, `credits_sale_proceeds_credited_cents_total`, `credits_sale_proceeds_fills_ignored_total`, `credits_sale_proceeds_pass_errors_total`, `credits_sale_proceeds_squid_schema_unsupported_total` | not applicable: the node has no treasury proceeds consumer |
 //! | `http_requests_total`, `http_request_duration_seconds`, `http_request_size_bytes` | replaced by the shared `dcl_http_*` families, `component="shop"`, routes under `/credits` |
 //! | `wkc_logger_logs_total` | not applicable: a process-wide count of `tracing` events would mix in every other area's logs |
@@ -130,7 +129,7 @@ const USAGES_UNPAID: GaugeFamily<0> = GaugeFamily::new(
 );
 const REVOCATIONS: CounterFamily<1> = CounterFamily::new(
     "credits_revocations_total",
-    "revokeCredits outcomes for consumed credits, by status.",
+    "revokeCredits outcomes for consumed credits, by status; expired counts credits that expired before a send.",
     None,
     &["status"],
 );
@@ -287,9 +286,20 @@ pub fn settlement(kind: &str, recovered: bool) {
     SETTLEMENTS.handle([kind, flag(recovered)]).increment(1);
 }
 
-/// One revocation pass's outcomes.
-pub fn revocations(sent: usize, confirmed: usize, failed: usize) {
-    for (status, n) in [("sent", sent), ("confirmed", confirmed), ("failed", failed)] {
+/// Revocations whose credit expired before they were sent.
+pub fn revocations_expired(rows: usize) {
+    if rows > 0 {
+        REVOCATIONS.handle(["expired"]).increment(rows as u64);
+    }
+}
+
+/// One revocation pass's outcomes, past the [`revocations_expired`] it counted itself.
+pub fn revocations(outcome: &super::settlement::RevocationOutcome) {
+    for (status, n) in [
+        ("sent", outcome.sent),
+        ("confirmed", outcome.confirmed),
+        ("failed", outcome.failed),
+    ] {
         if n > 0 {
             REVOCATIONS.handle([status]).increment(n as u64);
         }

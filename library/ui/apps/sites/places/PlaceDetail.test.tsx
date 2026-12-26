@@ -30,6 +30,16 @@ describe('PlaceDetail', () => {
     vi.resetAllMocks()
   })
 
+  it('lets the Places route display the back label and arrow as one mobile action', () => {
+    const onClose = vi.fn()
+    mount({ mobile: true, showMobileBackLabel: true, onClose })
+    const back = screen.getByRole('button', { name: 'Back to Places' })
+    expect(back).toHaveTextContent('Back to Places')
+    expect(back.firstElementChild?.tagName).toBe('svg')
+    fireEvent.click(back)
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
   it('keeps a live place in a dismissible dialog when opened over another page', () => {
     const onClose = vi.fn()
     mount({

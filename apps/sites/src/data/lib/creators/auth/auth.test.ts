@@ -6,9 +6,12 @@ import { createIdentityFromPrivateKey } from '../../auth/identity'
 import { clearIdentity, setIdentity } from '../../auth/session'
 import { forgetSignIn, recordSignIn } from '../../auth/signin-kind'
 import type { AuthLink } from '../../auth/types'
+import { setThirdwebSession } from '../../auth/thirdweb/session'
+import { ReviewEndedError, type ReviewToken } from '@shop/model/review'
 import {
   createAuthHeaders,
   currentSession,
+  heldSignIn,
   identityOf,
   isSocialLogin,
   signedFetch,
@@ -238,6 +241,66 @@ describe('auth', () => {
       it('should not measure the server clock', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1)
       })
+    })
+  })
+
+  describe("when a write is sent for a review an email account's new sign-in ends", () => {
+    const BASE = 'https://marketplace.example'
+    const STATUS_URL = /\/status$/
+    const behindMs = 2 * 60 * 60 * 1000
+    const posts = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls.filter(([url]) => !STATUS_URL.test(String(url)))
+    let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>>
+    let review: ReviewToken
+
+    beforeEach(() => {
+      setThirdwebSession({ token: 'token-for-the-test-1111', address })
+      // The review as an email account's dialog holds it: its own account's sign-in, as it was when it was read.
+      review = { live: heldSignIn({ address, kind: 'managed' }) }
+      fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>()
+      vi.stubGlobal('fetch', fetchMock)
+    })
+
+    afterEach(() => {
+      setThirdwebSession(null)
+      resetServerClock()
+      vi.unstubAllGlobals()
+    })
+
+    const post = () => signedFetch(address, BASE, '/v1/trades', { method: 'POST', body: '{}' }, {}, review)
+
+    it('should send it while the sign-in it was reviewed under lasts', async () => {
+      fetchMock.mockResolvedValue({ ok: true, status: 201 })
+      expect((await post()).status).toBe(201)
+      expect(posts(fetchMock)).toHaveLength(1)
+    })
+
+    it('should send nothing once a new sign-in of the same account comes while its headers are signed', async () => {
+      fetchMock.mockResolvedValue({ ok: true, status: 201 })
+      // The review is read before the headers are signed, which waits: the new sign-in lands during that wait.
+      const sent = post()
+      setThirdwebSession({ token: 'token-for-the-test-2222', address })
+      await expect(sent).rejects.toBeInstanceOf(ReviewEndedError)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('should send nothing more once a new sign-in comes while the clock is corrected after a refusal', async () => {
+      fetchMock.mockImplementation((url: string) => {
+        if (!STATUS_URL.test(url)) return Promise.resolve({ ok: false, status: 401 })
+        setThirdwebSession({ token: 'token-for-the-test-2222', address })
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ currentTime: Date.now() + behindMs }) })
+      })
+      await expect(post()).rejects.toBeInstanceOf(ReviewEndedError)
+      expect(posts(fetchMock)).toHaveLength(1)
+    })
+
+    it('should sign it again after a refusal while the sign-in lasts', async () => {
+      fetchMock.mockImplementation((url: string) => {
+        if (STATUS_URL.test(url))
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ currentTime: Date.now() + behindMs }) })
+        return Promise.resolve(posts(fetchMock).length > 1 ? { ok: true, status: 201 } : { ok: false, status: 401 })
+      })
+      expect((await post()).status).toBe(201)
+      expect(posts(fetchMock)).toHaveLength(2)
     })
   })
 

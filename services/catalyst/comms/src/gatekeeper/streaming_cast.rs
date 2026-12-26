@@ -69,7 +69,8 @@
 //! (it only skips `/get-scene-adapter`'s deployment check); upstream's Cast
 //! skips the place permission check for them when that setting is on.
 
-use crate::gatekeeper::{room_metadata, webhook::durable::WebhookSession};
+use crate::gatekeeper::room_metadata::{self, Editor};
+use crate::gatekeeper::{moderation::store::holds_grant, webhook::durable::WebhookSession};
 use parking_lot::Mutex;
 use std::time::Duration;
 
@@ -262,7 +263,7 @@ async fn key_ends(
                 None => None,
             }
             .unwrap_or_else(|| PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS));
-            scene::scene_manager_decision(state, &scene, &minter).await
+            scene::strict_scene_manager_decision(state, &scene, &minter).await
         }
     };
     match decision {
@@ -996,10 +997,23 @@ fn room_service_failure(room: &str, error: impl std::fmt::Debug) -> ApiError {
 
 /// Upstream's `addPresenter`: the room is created when missing, so a
 /// streamer can be a presenter before anyone joins.
-async fn add_presenter(state: &CommsState, room: &str, identity: &str) -> Result<(), ApiError> {
-    room_metadata::edit(state, room, identity, true)
+async fn add_presenter(
+    state: &CommsState,
+    room: &str,
+    identity: &str,
+    by: &Editor,
+) -> Result<(), ApiError> {
+    room_metadata::edit(state, room, identity, true, Some(by))
         .await
-        .map_err(|error| room_service_failure(room, error))
+        .map_err(|error| edit_failure(room, error))
+}
+
+/// A signer whose grant ended meanwhile gets the route's refusal.
+fn edit_failure(room: &str, error: ApiError) -> ApiError {
+    if error.message == NOT_PRESENTER_ADMIN_MSG {
+        return error;
+    }
+    room_service_failure(room, error)
 }
 
 /// How many streamer ids of one place `presenters` keeps. Each streamer
@@ -1860,7 +1874,7 @@ pub(crate) async fn evict_revoked_publishers(
 /// The `participant_joined` webhook for Cast publishers: a revoked key's
 /// publisher is removed (`refuse_revoked_publisher`); a streamer of the live
 /// credential is (again) a presenter, which a full reconnect's leave of the
-/// old session may have removed. Only a failed guard is an error.
+/// old session may have removed. That write waits for the room's metadata.
 pub async fn on_publisher_joined(
     state: &CommsState,
     room: &str,
@@ -1868,12 +1882,16 @@ pub async fn on_publisher_joined(
     watcher: Option<&Address>,
     proof: &WebhookSession,
     attempt: Uuid,
+    metadata_written: bool,
 ) -> Result<(), ApiError> {
     if refuse_on_join(state, room, identity, watcher).await? || !identity.starts_with("stream:") {
         return Ok(());
     }
     if !state.livekit.configured {
         return Ok(());
+    }
+    if !metadata_written {
+        return Err(ApiError::http(503, "Room metadata is not written yet"));
     }
     // The guard let it in, so the room has an active credential.
     let Some(access) = access_by_room(&state.pool, room).await? else {
@@ -1890,7 +1908,8 @@ pub async fn on_publisher_joined(
     Ok(())
 }
 
-/// The join guards of `participant_joined`: a publisher of a revoked key
+/// The join guards of `participant_joined`: a wallet that may no longer be in
+/// the room ([`refuse_player`]), a publisher of a revoked key
 /// ([`refuse_revoked_publisher`]), and a `watcher` (its wallet, from the
 /// token's attribute) banned or deny-listed since its token ([`super::barred`]),
 /// or banned from the room's scene. The removal of a banned wallet reads each room once, and
@@ -1907,7 +1926,8 @@ pub async fn refuse_on_join(
         return Ok(false);
     }
     if !audience && !identity.starts_with("watch:") {
-        return refuse_revoked_publisher(state, room, identity).await;
+        return Ok(refuse_player(state, room, identity).await?
+            || refuse_revoked_publisher(state, room, identity).await?);
     }
     let banned = if !audience && crate::rooms::parse_room(room).is_some() {
         // During rollout, do not let previously issued watcher tokens rejoin a scene.
@@ -1938,6 +1958,52 @@ pub async fn refuse_on_join(
         tracing::info!(room, identity, "Cast viewer refused on join");
     }
     Ok(banned)
+}
+
+/// Removes a wallet that `/get-scene-adapter` would refuse now in a Genesis
+/// scene room, or one without a seat in its community voice room.
+/// `revocation::sweep` covers the rooms of a World.
+async fn refuse_player(state: &CommsState, room: &str, identity: &str) -> Result<bool, ApiError> {
+    let Some(wallet) = crate::shared::livekit::address_from_identity(identity)
+        .and_then(|wallet| Address::parse(&wallet).ok())
+    else {
+        return Ok(false);
+    };
+    let refused = match crate::rooms::parse_room(room) {
+        Some(ParsedRoom::Local(scene)) => {
+            let key = match scene_ban_key(state, &scene).await? {
+                RoomBans::Key(key) => Some(key),
+                // A replaced scene has no place left to read scene bans under.
+                RoomBans::Lobby | RoomBans::Unresolved => None,
+            };
+            let now = chrono::Utc::now().naive_utc();
+            state.deny_list.is_denied(wallet.as_str()).await
+                || state
+                    .bans
+                    .ban(&wallet, key.as_ref(), None, now)
+                    .await?
+                    .is_some()
+        }
+        _ => match crate::rooms::community_room_parts(room) {
+            // Credentials are answered only once the seat is stored.
+            Some((community, generation)) => {
+                !state
+                    .voice_db
+                    .has_community_seat(community, generation, &wallet)
+                    .await?
+            }
+            None => false,
+        },
+    };
+    if refused {
+        state
+            .room_service()
+            .remove_participant(room, identity)
+            .await
+            .map_err(|e| ApiError::internal(format!("player join guard: {e}")))?;
+        tracing::info!(room, identity, "player refused on join");
+    }
+    Ok(refused)
 }
 
 /// Whether `identity`, a `stream:` or `presentation-bot:` publisher of
@@ -2151,13 +2217,16 @@ pub fn is_valid_presenter_identity(identity: &str) -> bool {
     place_ok && uuid_ok
 }
 
-/// The signed scene's room, once the signer owns or administers the place
+/// The signed scene's room and its signer, once they own or administer the place
 /// the room's active stream credential is stored for (upstream's
 /// `validatePresenterAdmin`): no stream 404, a vanished place 404, anyone
 /// else 403. A platform-banned or denied signer is refused first, as on the
 /// stream link: a banned wallet holds no Cast authority (upstream has no ban
 /// gate here).
-async fn presenter_room(state: &CommsState, sf: &SignedFetch) -> Result<String, ApiError> {
+async fn presenter_room(
+    state: &CommsState,
+    sf: &SignedFetch,
+) -> Result<(String, Editor), ApiError> {
     require_scene_metadata(sf, "sceneId is required in authMetadata")?;
     require_livekit(state)?;
     let device_id = device_identifier(&sf.metadata);
@@ -2202,9 +2271,18 @@ async fn presenter_room(state: &CommsState, sf: &SignedFetch) -> Result<String, 
         }
     }
     // The signed scene is the room's: its explicit admins are granted on
-    // its place key (`/scene-admin`), not on the credential's place.
+    // its place key (`/scene-admin`), not on the credential's place. The grant
+    // is read first, so the edit still notices one that ends in between.
+    let place = bound.place.admin_key();
+    let grant = holds_grant(&state.pool, place, &sf.signer)
+        .await
+        .map_err(|error| AuthorityNotEstablished::store_unavailable("social.scene_admins", &error))?
+        .then(|| place.to_owned());
     match scene::scene_manager_decision(state, &bound.place, &sf.signer).await {
-        PermissionDecision::Allowed => Ok(room),
+        PermissionDecision::Allowed => {
+            let wallet = sf.signer.clone();
+            Ok((room, Editor { wallet, grant }))
+        }
         PermissionDecision::Refused(AuthorityNotEstablished::RefusedLacksAuthority { .. }) => {
             Err(forbidden(NOT_PRESENTER_ADMIN_MSG))
         }
@@ -2230,7 +2308,7 @@ pub async fn list_presenters(
         state.eip1654(),
     )
     .await?;
-    let room = presenter_room(&state, &sf).await?;
+    let (room, _) = presenter_room(&state, &sf).await?;
     // Preserve the route's empty response for an absent or unreadable room;
     // a successful observation reads authority from its matching SQL incarnation.
     let presenters = match room_metadata::observe(&state, &room, None, true).await {
@@ -2275,8 +2353,8 @@ pub async fn promote_presenter(
     )
     .await?;
     checked_identity(&identity)?;
-    let room = presenter_room(&state, &sf).await?;
-    add_presenter(&state, &room, &identity).await?;
+    let (room, by) = presenter_room(&state, &sf).await?;
+    add_presenter(&state, &room, &identity, &by).await?;
     tracing::info!(room, "cast presenter promoted");
     Ok(Json(
         json!({ "message": "Participant promoted to presenter" }),
@@ -2298,10 +2376,10 @@ pub async fn demote_presenter(
     )
     .await?;
     checked_identity(&identity)?;
-    let room = presenter_room(&state, &sf).await?;
-    room_metadata::edit(&state, &room, &identity, false)
+    let (room, by) = presenter_room(&state, &sf).await?;
+    room_metadata::edit(&state, &room, &identity, false, Some(&by))
         .await
-        .map_err(|error| room_service_failure(&room, error))?;
+        .map_err(|error| edit_failure(&room, error))?;
     tracing::info!(room, "cast presenter demoted");
     Ok(Json(
         json!({ "message": "Participant demoted from presenter" }),

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { productionBrowser } from './production-browser.helpers'
 
 const browser = productionBrowser('test/consumer/pagination-dots-browser.tsx')
@@ -26,6 +26,16 @@ const dots = (row: string) =>
     })
   })()`)
 
+async function accessibleArrows() {
+  const tree = (await browser.session.send('Accessibility.getFullAXTree')) as {
+    nodes: { ignored: boolean; role?: { value: string }; name?: { value: string } }[]
+  }
+  return tree.nodes
+    .filter((node) => !node.ignored && node.role?.value === 'button')
+    .map((node) => node.name?.value)
+    .filter((name) => name === 'Previous slide' || name === 'Next slide')
+}
+
 const press = async (dot: Dot) => {
   for (const type of ['mousePressed', 'mouseReleased'] as const)
     await browser.session.send('Input.dispatchMouseEvent', {
@@ -42,6 +52,12 @@ beforeEach(async () => {
     features: [{ name: 'prefers-reduced-motion', value: 'reduce' }]
   })
   await browser.session.navigate(browser.origin)
+})
+
+afterEach(async () => {
+  await browser.session.send('Emulation.clearDeviceMetricsOverride')
+  await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  expect(browser.session.runtimeErrors).toEqual([])
 })
 
 describe('when the default dots render', () => {
@@ -64,6 +80,51 @@ describe('when the default dots render', () => {
 })
 
 describe('when Weekly Rituals clips its slides', () => {
+  it('should leave no pagination space below a single slide', async () => {
+    await dots('default')
+    const gap = await browser.evaluate<number>(`(() => {
+      const rail = document.querySelector('#single-ritual [aria-roledescription="carousel"]')
+      const slide = rail.querySelector('[aria-roledescription="slide"]')
+      return rail.getBoundingClientRect().bottom - slide.getBoundingClientRect().bottom
+    })()`)
+    expect(Math.abs(gap)).toBeLessThan(1)
+  })
+
+  it.each([767, 768, 990, 991, 1440])(
+    'should put arrows beside the slides only from desktop width at %ipx',
+    async (width) => {
+      await browser.session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      const controls = await browser.evaluate<{
+        arrows: number
+        dots: number
+        beside: boolean
+      }>(`(async () => {
+      for (let n = 0; n < 100 && !document.querySelector('#weekly-rituals [data-spacing]'); n++)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      const root = document.querySelector('#weekly-rituals')
+      root.scrollIntoView({ block: 'center' })
+      const slide = root.querySelector('[aria-roledescription="slide"]').getBoundingClientRect()
+      const arrows = [...root.querySelectorAll('button[data-appearance]')].filter(a => getComputedStyle(a).display !== 'none')
+      return {
+        arrows: arrows.length,
+        dots: root.querySelectorAll('[data-spacing] > button').length,
+        beside: arrows.every((a, index) => {
+          const box = a.getBoundingClientRect()
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+          return a.contains(hit) && box.top > slide.top && box.bottom < slide.bottom && (index ? box.left >= slide.right : box.right <= slide.left)
+        })
+      }
+    })()`)
+      expect(await accessibleArrows()).toEqual(width < 991 ? [] : ['Previous slide', 'Next slide'])
+      expect(controls).toEqual({ arrows: width < 991 ? 0 : 2, dots: 3, beside: true })
+    }
+  )
+
   it('should keep adjacent idle dot targets reachable at their edges', async () => {
     await browser.evaluate(`(async () => {
       for (let n = 0; n < 100 && !document.querySelector('#weekly-rituals [data-spacing]'); n++)
@@ -238,4 +299,172 @@ describe('when colours are forced', () => {
     expect(colours.hovered).toBe(colours.resting)
     expect(colours.outline).toBe(colours.highlight)
   })
+})
+
+async function swipe(x: number, y: number, dx: number, dy: number) {
+  for (let step = 0; step <= 6; step++) {
+    await browser.session.send('Input.dispatchTouchEvent', {
+      type: step === 0 ? 'touchStart' : 'touchMove',
+      touchPoints: [{ x: x + (dx * step) / 6, y: y + (dy * step) / 6 }]
+    })
+  }
+  await browser.session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+}
+
+describe.each(['catch-the-vibe', 'jump-into', 'weekly-rituals'])('when swiping %s', (id) => {
+  it.each([768, 990])(
+    'should page horizontally and allow vertical scrolling at %ipx',
+    async (width) => {
+      await browser.session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await dots('default')
+      const root = `document.querySelector('#${id} [aria-roledescription="carousel"]')`
+      const page = () =>
+        browser.evaluate<string>(
+          `${root}.querySelector('[aria-roledescription="slide"]').getAttribute('aria-label')`
+        )
+      const { x, y } = await browser.evaluate<{
+        x: number
+        y: number
+      }>(`(() => {
+      const rail = ${root}
+      const slide = rail.querySelector('[aria-roledescription="slide"]')
+      slide.scrollIntoView({ block: 'center' })
+      const box = slide.getBoundingClientRect()
+      return { x: box.left + box.width * 0.65, y: box.top + box.height * 0.4 }
+    })()`)
+      expect(await accessibleArrows()).toEqual([])
+      expect(await page()).toBe('Slide 1 of 3')
+      await swipe(x, y, -150, 0)
+      await vi.waitFor(async () => expect(await page()).toBe('Slide 2 of 3'))
+      const hit = await browser.evaluate<string | null>(
+        `document.elementFromPoint(${x}, ${y})?.closest('[aria-roledescription="slide"]')?.getAttribute('aria-label') ?? null`
+      )
+      expect(hit).toBe('Slide 2 of 3')
+      const before = await browser.evaluate<number>('scrollY')
+      await swipe(x, y, 0, 150)
+      await vi.waitFor(async () =>
+        expect(await browser.evaluate<number>('scrollY')).toBeLessThan(before)
+      )
+      expect(await page()).toBe('Slide 2 of 3')
+    }
+  )
+})
+
+describe('when Weekly Rituals rotates automatically', () => {
+  const current = () =>
+    browser.evaluate<string>(
+      `document.querySelector('#weekly-rituals [aria-current="true"]').ariaLabel`
+    )
+
+  beforeEach(async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1200,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 1'))
+    await browser.evaluate(
+      `document.querySelector('#weekly-rituals [aria-label="Next slide"]').scrollIntoView({ block: 'center' })`
+    )
+    await browser.session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]
+    })
+    await vi.waitFor(async () =>
+      expect(
+        await browser.evaluate(
+          `document.querySelector('#weekly-rituals [aria-live="off"]') !== null`
+        )
+      ).toBe(true)
+    )
+  })
+
+  const clickNext = async () => {
+    const point = await browser.evaluate<{ x: number; y: number }>(`(() => {
+      const box = document.querySelector('#weekly-rituals [aria-label="Next slide"]').getBoundingClientRect()
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    })()`)
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'] as const) {
+      await browser.session.send('Input.dispatchMouseEvent', {
+        type,
+        ...point,
+        button: 'left',
+        clickCount: 1
+      })
+    }
+  }
+
+  const leave = () =>
+    browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+
+  async function pressKey(key: 'Tab' | 'Enter') {
+    for (const type of ['keyDown', 'keyUp'] as const) {
+      await browser.session.send('Input.dispatchKeyEvent', {
+        type,
+        key,
+        code: key,
+        windowsVirtualKeyCode: key === 'Tab' ? 9 : 13,
+        text: type === 'keyDown' && key === 'Enter' ? '\r' : undefined
+      })
+    }
+  }
+
+  const state = () =>
+    browser.evaluate(`(() => {
+    const root = document.querySelector('#weekly-rituals')
+    const slide = root.querySelector('[aria-roledescription="slide"]')
+    return {
+      focused: document.activeElement === root.querySelector('[aria-label="Next slide"]'),
+      slide: slide.ariaLabel,
+      live: slide.ariaLive
+    }
+  })()`)
+
+  async function expectPaused(page: number) {
+    const expected = { focused: true, slide: `Slide ${page} of 3`, live: 'polite' }
+    await vi.waitFor(async () => expect(await state()).toEqual(expected))
+    // Wait past the four-second rotation interval.
+    await browser.evaluate('new Promise(resolve => setTimeout(resolve, 4500))')
+    expect(await state()).toEqual(expected)
+  }
+
+  it('pauses while hovered and resumes after the pointer leaves', async () => {
+    await clickNext()
+    await expectPaused(2)
+    await leave()
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 3'), { timeout: 6500 })
+  }, 15000)
+
+  it.each(['Enter', 'counted screen reader click', 'mouse then Enter'])(
+    'keeps focus and pauses after Tab and %s',
+    async (input) => {
+      await browser.evaluate(
+        `document.querySelector('#weekly-rituals [aria-label="Previous slide"]').focus()`
+      )
+      await pressKey('Tab')
+      expect(await browser.evaluate('document.activeElement.ariaLabel')).toBe('Next slide')
+      if (input === 'mouse then Enter') {
+        await clickNext()
+        await vi.waitFor(async () => expect(await current()).toBe('Go to slide 2'))
+        await leave()
+        await vi.waitFor(async () => expect(await state()).toMatchObject({ live: 'off' }))
+      }
+      if (input === 'counted screen reader click') {
+        await browser.evaluate(`document.activeElement.dispatchEvent(new MouseEvent('click', {
+          bubbles: true, cancelable: true, detail: 1, sourceCapabilities: null
+        }))`)
+      } else {
+        await pressKey('Enter')
+      }
+      await expectPaused(input === 'mouse then Enter' ? 3 : 2)
+    },
+    10000
+  )
 })

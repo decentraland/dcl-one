@@ -28,6 +28,11 @@ export type {
   PickModifiers,
   GroundPlane,
   Unsubscribe,
+  RendererToolSurface,
+  ToolPointerEvent,
+  ToolRay,
+  ToolOverlayShape,
+  ToolPreviewMesh,
 } from './types';
 
 // Open registration API.

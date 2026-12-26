@@ -533,7 +533,8 @@ impl Controller {
                 return Start::Error;
             }
         }
-        if let Err(refusal) = self.guards.take_start(Instant::now(), retry) {
+        let started_at = Instant::now();
+        if let Err(refusal) = self.guards.take_start(started_at, retry) {
             return Start::Refused(refusal);
         }
         let assignment = Assignment {
@@ -561,15 +562,15 @@ impl Controller {
                 Start::Created
             }
             Ok(Created::Exists) => {
-                self.guards.return_start(retry);
+                self.guards.return_start(started_at, retry);
                 Start::Exists
             }
             Ok(Created::Terminating) => {
-                self.guards.return_start(retry);
+                self.guards.return_start(started_at, retry);
                 Start::Terminating
             }
             Err(error) => {
-                self.guards.return_start(retry);
+                self.guards.return_start(started_at, retry);
                 tracing::warn!(%error, "creating the scene pod");
                 Start::Error
             }

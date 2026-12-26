@@ -3,6 +3,7 @@ import "../../test-setup";
 // Buy now's dialog over the cart's own fakes (checkout/demo): the screens upstream's BuyModal shows, and that the
 // purchase goes through the cart's checkout without ever touching the buyer's cart.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { CHECKOUT_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -47,6 +48,8 @@ type Opts = {
   routes?: Record<string, ReactNode>;
   /** The page has moved to another asset or listing since the dialog opened. */
   changed?: boolean;
+  /** The token was reported as stolen since the dialog opened. */
+  reported?: boolean;
 };
 
 function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
@@ -66,7 +69,7 @@ function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
   function Dialog() {
     const [now, set] = useState(opts.changed);
     setChangedNow = set;
-    return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} />;
+    return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} reported={opts.reported} />;
   }
   const dialog = (
     <DemoShell demo={demo} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
@@ -282,6 +285,27 @@ describe("Buy now's dialog", () => {
       expect(used).toBe(1);
     });
 
+    it.each<[string, Omit<DemoScenario, "lines">, string]>([
+      ["with enough Credits", { session: "web2" }, "buy-modal-buy"],
+      ["short on Credits", { session: "web2", balanceCents: 30 }, "buy-modal-topup"],
+    ])("a token reported as stolen, %s: it says so, and nothing is bought", async (_, scenario, button) => {
+      const { demo, opened } = renderBuy(scenario, { reported: true, seenAt: Date.now() });
+      const dialog = await settledDialog();
+      expect(within(dialog).getByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      expect(within(dialog).getByTestId(button)).toBeDisabled();
+      await act(async () => fireEvent.click(within(dialog).getByTestId(button)));
+      expect(authorizations(demo)).toHaveLength(0);
+      expect(opened).toEqual([]);
+    });
+
+    it("a token reported as stolen, at the method step: it says so, and Buy stays off", async () => {
+      renderBuy({ session: "web3" }, { reported: true, seenAt: Date.now(), tweak: holdMana(10n ** 21n) });
+      const dialog = await settledDialog();
+      const step = await within(dialog).findByTestId("payment-method-step");
+      expect(within(dialog).getByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      expect(within(step).getByRole("button", { name: "Buy" })).toBeDisabled();
+    });
+
     it("short on Credits: no pack checkout is created and nothing leaves for Stripe", async () => {
       const { demo, opened } = renderBuy({ session: "web2", balanceCents: 30 }, { changed: true });
       const dialog = await settledDialog();
@@ -328,10 +352,11 @@ describe("Buy now's dialog", () => {
       await waitFor(() => expect(confirm).toBeEnabled());
       await act(async () => fireEvent.click(confirm));
       await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
-      expect(leaving()).toBe(true);
+      // The question starts and ends in an effect, which runs just after what is drawn with it.
+      await waitFor(() => expect(leaving()).toBe(true));
       fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
       await screen.findByTestId("buy-error", undefined, { timeout: 5000 });
-      expect(leaving()).toBe(false);
+      await waitFor(() => expect(leaving()).toBe(false));
       unmount();
       expect(leaving()).toBe(false);
     });
@@ -758,6 +783,19 @@ describe("Buy now's dialog", () => {
     // The manager is approved exactly the 1.7 MANA shown, never an unlimited allowance.
     const manager = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
     expect(demo.relay.posts.map(relayedApproval).filter((a) => a !== null)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: manager, amount: 17n * 10n ** 17n }]);
+  });
+
+  it("the split isn't started while the cart's payment for the item has no answer: the dialog says to check that one", async () => {
+    const { demo, lineId } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
+    const buyer = BOOK.buyer.toLowerCase();
+    const payment = { to: BOOK.buyer, data: "0xda", nonce: "0", fromBlock: null, firstSentAt: 1, unansweredAt: 1 };
+    localStorage.setItem(CHECKOUT_KEY_PREFIX + buyer, JSON.stringify({ id: "cart", account: buyer, createdAt: 1, groups: [{ keyId: "k", lineIds: [lineId], status: "submitted", payment }] }));
+    const step = await within(await settledDialog()).findByTestId("payment-method-step");
+    await waitFor(() => expect(within(step).getByRole("button", { name: "Buy" })).toBeEnabled());
+    await act(async () => fireEvent.click(within(step).getByRole("button", { name: "Buy" })));
+    expect(await screen.findByText(/already have a payment for this item waiting for an answer/)).toBeInTheDocument();
+    expect(demo.shop.log.filter((r) => r.name === "authorizeCredit")).toEqual([]);
+    expect(demo.relay.posts).toEqual([]);
   });
 
   it("Buy now offers the split only while the page's rollout says so; off, short Credits are a top-up", async () => {
@@ -1322,6 +1360,20 @@ describe("Buy now's dialog", () => {
     expect(within(pending).getByRole("button", { name: "Check again" })).toBeTruthy();
     fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
     expect(closed()).toBe(1);
+  });
+
+  it("keeps a throttle visible when checking an unconfirmed payment without resending", async () => {
+    const { demo } = renderBuy({ session: "web2", relay: "refuse" });
+    Object.assign(demo.relay.state, { refuseStatus: 429, refuseEvidence: false, refuseBody: { code: "rate_limited" } });
+    const dialog = await settledDialog();
+    await pressBuy(dialog);
+    const pending = await within(dialog).findByTestId("buy-modal-pending", undefined, { timeout: 5000 });
+    expect(pending).toHaveTextContent("Too many fee-free requests");
+    const check = within(pending).getByRole("button", { name: "Check again" });
+    fireEvent.click(check);
+    await waitFor(() => expect(check).toBeEnabled());
+    expect(screen.getByTestId("buy-modal-pending")).toHaveTextContent("Too many fee-free requests");
+    expect(demo.relay.posts).toHaveLength(1);
   });
 
   it("a purchase the relay refuses ends on the cart's failure panel, with a retry and a way out", async () => {

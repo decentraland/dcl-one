@@ -32,6 +32,134 @@ fn resolution_error(error: ResolveError) -> ApiError {
     }
 }
 
+/// The signed `realm.hostname` as a URL. Explorer metadata carries a bare
+/// hostname; existing target callers also use an absolute realm URL.
+fn signed_realm_url(hostname: &str) -> Result<url::Url, ApiError> {
+    let absolute = if hostname.contains("://") {
+        hostname.to_owned()
+    } else {
+        format!("https://{hostname}")
+    };
+    let url = url::Url::parse(&absolute).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url)
+}
+
+fn is_loopback(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => *name == "localhost" || name.ends_with(".localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    }
+}
+
+/// The host clients reach this node at, from `PUBLIC_URL`. `None` when it is
+/// unset, not a URL or a loopback address (a development node).
+fn public_host(public_url: Option<&str>) -> Option<String> {
+    let url = url::Url::parse(public_url?.trim()).ok()?;
+    let host = url.host()?;
+    (!is_loopback(&host)).then(|| url.host_str().unwrap_or_default().to_ascii_lowercase())
+}
+
+/// A host name as the gateway reads `GATEWAY_DOMAIN` and each word of
+/// `GATEWAY_HOST_ALIASES`: lowercase DNS labels, no scheme, port or path.
+fn gateway_hostname(var: &str, value: &str) -> anyhow::Result<String> {
+    let label = |part: &str| {
+        let bytes = part.as_bytes();
+        let edge = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        (1..=63).contains(&bytes.len())
+            && bytes.first().is_some_and(edge)
+            && bytes.last().is_some_and(edge)
+            && bytes.iter().all(|byte| edge(byte) || *byte == b'-')
+    };
+    if value.len() > 253 || !value.split('.').all(label) {
+        anyhow::bail!("{var} expects lowercase DNS hostnames without a scheme, port or path");
+    }
+    Ok(value.to_owned())
+}
+
+/// The hosts a signed realm may stand on ([`check_realm_host`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RealmHosts {
+    /// Served with their subdomains: the `PUBLIC_URL` host and
+    /// `GATEWAY_DOMAIN` (the gateway's `<service>.<domain>` hosts).
+    domains: Vec<String>,
+    /// Served alone: the gateway's `GATEWAY_HOST_ALIASES`.
+    aliases: Vec<String>,
+}
+
+impl RealmHosts {
+    fn serve(&self, signed: &str) -> bool {
+        self.aliases.iter().any(|alias| signed == alias)
+            || self.domains.iter().any(|domain| {
+                signed == domain
+                    || signed
+                        .strip_suffix(domain.as_str())
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            })
+    }
+}
+
+/// The hosts this node is reached at: the `PUBLIC_URL` host and the gateway's
+/// `GATEWAY_DOMAIN` and `GATEWAY_HOST_ALIASES` (words separated by spaces or
+/// commas, as the gateway reads them). `None`, which checks nothing, when
+/// `PUBLIC_URL` is unset, not a URL or a loopback address (a development
+/// node). A gateway value the gateway itself refuses is an error.
+pub(in crate::gatekeeper) fn realm_hosts(
+    public_url: Option<&str>,
+    gateway_domain: Option<&str>,
+    gateway_host_aliases: Option<&str>,
+) -> anyhow::Result<Option<RealmHosts>> {
+    let domain = gateway_domain
+        .map(str::trim)
+        .filter(|domain| !domain.is_empty())
+        .map(|domain| gateway_hostname("GATEWAY_DOMAIN", domain))
+        .transpose()?;
+    let aliases = gateway_host_aliases
+        .unwrap_or_default()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !word.is_empty())
+        .map(|word| gateway_hostname("GATEWAY_HOST_ALIASES", word))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(public_host(public_url).map(|public| RealmHosts {
+        domains: std::iter::once(public).chain(domain).collect(),
+        aliases,
+    }))
+}
+
+/// Whether the realm host a scene signed is one this node serves: its public
+/// host or the gateway's domain, a subdomain of either (the gateway's
+/// `<service>.<domain>` hosts), one of the gateway's host aliases, or a
+/// loopback address (a local realm). Metadata without a realm host, and a
+/// node without a public host, keep their reading.
+pub(in crate::gatekeeper) fn check_realm_host(
+    metadata: &Value,
+    hosts: Option<&RealmHosts>,
+) -> Result<(), ApiError> {
+    let (Some(Value::String(hostname)), Some(hosts)) = (metadata.pointer("/realm/hostname"), hosts)
+    else {
+        return Ok(());
+    };
+    let url = signed_realm_url(hostname)?;
+    let host = url.host().ok_or_else(invalid)?;
+    // `url` lowercases an http(s) host.
+    if hosts.serve(url.host_str().unwrap_or_default()) || is_loopback(&host) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "Signed realm is not served by this node",
+        ))
+    }
+}
+
 pub(in crate::gatekeeper) struct Context<'a> {
     pub place: PlaceLookup<'a>,
     /// The current scene's room at the bound parcel.
@@ -74,23 +202,7 @@ impl<'a> Context<'a> {
         }
         let hostname = match metadata.pointer("/realm/hostname") {
             Some(Value::String(hostname)) => {
-                // Explorer metadata carries a bare hostname; existing target
-                // callers also use an absolute realm URL.
-                let absolute = if hostname.contains("://") {
-                    hostname.clone()
-                } else {
-                    format!("https://{hostname}")
-                };
-                let url = url::Url::parse(&absolute).map_err(|_| invalid())?;
-                if !matches!(url.scheme(), "http" | "https")
-                    || url.host_str().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                {
-                    return Err(invalid());
-                }
+                signed_realm_url(hostname)?;
                 Some(hostname.as_str())
             }
             Some(_) => return Err(invalid()),
@@ -101,6 +213,7 @@ impl<'a> Context<'a> {
 
     pub async fn resolve(state: &'a CommsState, metadata: &Value) -> Result<Self, ApiError> {
         let realm = Self::signed_realm(metadata, &state.settings.realm_name)?;
+        check_realm_host(metadata, state.settings.realm_hosts.as_ref())?;
         let raw_scene = required(metadata, "sceneId")?;
         let scene = SceneId::parse(raw_scene).map_err(|_| invalid())?;
         if scene.as_str() != raw_scene || (!realm.is_world() && raw_scene.contains(':')) {
@@ -443,5 +556,136 @@ mod tests {
         .map(|_| ())
         .unwrap_err();
         assert_eq!(err.code, 400);
+    }
+
+    /// On a node with a public host, a signed realm host must be that host, a
+    /// subdomain of it or loopback; metadata without one keeps its reading.
+    #[tokio::test]
+    async fn a_signed_realm_host_must_be_one_this_node_serves() {
+        let world = WorldName::parse("title.dcl.eth").unwrap();
+        let realm = RealmId::World(world.clone());
+        let scene = SceneId::parse("SceneB").unwrap();
+        let base = Parcel::parse("1,1").unwrap();
+        let resolved = ResolvedRoom {
+            room: crate::rooms::worlds_service_scene_room(&world, &scene),
+            realm: realm.clone(),
+            scene_id: Some(scene.clone()),
+            deployment: Some(ActiveDeployment {
+                scene_id: scene,
+                title: None,
+                parcels: [base].into_iter().collect(),
+                base,
+                namespace: SceneNamespace::new(&realm, base, None),
+                local: true,
+            }),
+        };
+        let mut state = state(StubPolicy::default(), StubBanStatus::default());
+        state.scenes = Arc::new(StubScenes {
+            room: Ok(resolved),
+            scene: Ok(None),
+        });
+        let signed = |hostname: &str| serde_json::json!({"realm":{"serverName":"title.dcl.eth","hostname":hostname},"sceneId":"SceneB","parcel":"1,1"});
+        let elsewhere = [
+            "other.example/world/title.dcl.eth",
+            "worlds-content-server.other.example",
+            "othernode.example",
+            "https://node.example.other.test/world/title.dcl.eth",
+            "192.0.2.7:8000",
+            // A host alias is served alone, and by its whole name.
+            "worlds-content-server.alias.example",
+            "otheralias.example",
+            "alias.example.other.test",
+        ];
+        // A node that names no public host checks nothing.
+        for public_url in [
+            None,
+            Some("http://127.0.0.1:5000"),
+            Some("http://localhost"),
+        ] {
+            state.settings.realm_hosts =
+                realm_hosts(public_url, Some("gateway.example"), Some("alias.example")).unwrap();
+            assert_eq!(state.settings.realm_hosts, None);
+            for hostname in elsewhere {
+                assert!(
+                    Context::resolve(&state, &signed(hostname)).await.is_ok(),
+                    "{hostname}"
+                );
+            }
+        }
+        state.settings.realm_hosts = realm_hosts(
+            Some(" https://Node.Example:8443/ "),
+            Some("gateway.example"),
+            Some("alias.example, play.example.net\nthird.example"),
+        )
+        .unwrap();
+        assert_eq!(
+            state.settings.realm_hosts.as_ref().unwrap().domains,
+            ["node.example", "gateway.example"]
+        );
+        for hostname in [
+            // The gateway's domain and its service hosts, and its host aliases.
+            "gateway.example/world/title.dcl.eth",
+            "worlds-content-server.gateway.example",
+            "alias.example",
+            "https://PLAY.example.net/world/title.dcl.eth",
+            "third.example",
+            "node.example",
+            "node.example/world/title.dcl.eth",
+            "https://NODE.example:8443/worlds-content-server/world/title.dcl.eth/",
+            "worlds-content-server.node.example",
+            "127.0.0.1",
+            "http://localhost:8000",
+            "[::1]:8000",
+        ] {
+            let context = Context::resolve(&state, &signed(hostname))
+                .await
+                .unwrap_or_else(|e| panic!("{hostname}: {}", e.message));
+            assert_eq!(context.place.place_id(), "SceneB");
+        }
+        for hostname in elsewhere {
+            let err = Context::resolve(&state, &signed(hostname))
+                .await
+                .map(|_| ())
+                .unwrap_err();
+            assert_eq!(
+                (err.code, err.message.as_str()),
+                (400, "Signed realm is not served by this node"),
+                "{hostname}"
+            );
+        }
+        let flat =
+            serde_json::json!({"realmName":"title.dcl.eth","sceneId":"SceneB","parcel":"1,1"});
+        assert!(Context::resolve(&state, &flat).await.is_ok());
+        // Without the gateway's settings, the public host alone is served.
+        state.settings.realm_hosts =
+            realm_hosts(Some("https://node.example"), None, Some(" ")).unwrap();
+        for hostname in ["gateway.example", "alias.example"] {
+            let err = Context::resolve(&state, &signed(hostname))
+                .await
+                .map(|_| ())
+                .unwrap_err();
+            assert_eq!(err.code, 400, "{hostname}");
+        }
+    }
+
+    /// The gateway's host settings are read as the gateway reads them.
+    #[test]
+    fn gateway_hosts_are_lowercase_dns_names() {
+        for (domain, aliases) in [
+            (Some("https://gateway.example"), None),
+            (Some("Gateway.example"), None),
+            (Some("gateway.example:8443"), None),
+            (None, Some("alias.example;root")),
+            (None, Some("alias.example -bad.example")),
+            (None, Some("alias..example")),
+        ] {
+            assert!(
+                realm_hosts(Some("https://node.example"), domain, aliases).is_err(),
+                "{domain:?} {aliases:?}"
+            );
+            // Refused on a node without a public host too.
+            assert!(realm_hosts(None, domain, aliases).is_err());
+        }
+        assert!(realm_hosts(None, Some(" "), Some("")).unwrap().is_none());
     }
 }

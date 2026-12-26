@@ -179,7 +179,7 @@ pub(crate) fn jobs_from_config(
         jobs::Jobs::new().with_wake_pool(pool.clone())
     };
     // Only fleet handlers subscribe to the deployment and client-event channels.
-    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE};
+    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE, SCENE};
     use crate::social::segment_webhooks::store::CLIENT_EVENTS_CHANNEL;
     let jobs = if !fleet_jobs {
         jobs
@@ -187,10 +187,14 @@ pub(crate) fn jobs_from_config(
         jobs.with_wake_channels(&[
             (DEPLOYMENT, "", DEPLOYMENT),
             (DEPLOYMENT, "profile:", PROFILE),
+            (DEPLOYMENT, "scene:", SCENE),
             (CLIENT_EVENTS_CHANNEL, "", CLIENT_EVENTS_CHANNEL),
         ])
     } else {
-        jobs.with_wake_channels(&[(DEPLOYMENT, "profile:", PROFILE)])
+        jobs.with_wake_channels(&[
+            (DEPLOYMENT, "profile:", PROFILE),
+            (DEPLOYMENT, "scene:", SCENE),
+        ])
     };
     Ok(jobs
         .with_fleet_jobs(fleet_jobs)
