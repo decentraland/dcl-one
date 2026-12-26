@@ -98,6 +98,8 @@ pub struct PruneOptions {
     /// How long an unlink batch waits for the exclusive store lock before the
     /// pass defers ([`gc::STORE_LOCK_TIMEOUT`]).
     pub store_lock_wait: Duration,
+    /// How long a batch pauses before its next hold ([`gc::HOLD_GAP`]).
+    pub hold_gap: Duration,
 }
 
 impl PruneOptions {
@@ -126,6 +128,7 @@ impl PruneOptions {
                 .map(|r| r.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default(),
             store_lock_wait: gc::STORE_LOCK_TIMEOUT,
+            hold_gap: gc::HOLD_GAP,
         }
     }
 
@@ -282,8 +285,7 @@ async fn unlink(
 async fn unlink_unreferenced(
     pool: &PgPool,
     storage: &Storage,
-    global_scenes_urn: &[String],
-    store_lock_wait: Duration,
+    opts: &PruneOptions,
     keys: &[String],
     report: &mut PruneReport,
 ) -> anyhow::Result<()> {
@@ -292,10 +294,10 @@ async fn unlink_unreferenced(
     }
     // Holds as the collector's: each ends once spent and takes at most twice what the last settled.
     let (mut rest, mut size) = (keys, gc::UNLINK_BATCH);
-    let pins = gc::Pins::new(storage, global_scenes_urn);
+    let pins = gc::Pins::new(storage, &opts.global_scenes_urn);
     while !rest.is_empty() {
         let batch = pins.admit_unlink().await.context(StorageUnavailable)?;
-        let mut lock = gc::lock_store_exclusive_within(pool, store_lock_wait).await?;
+        let mut lock = gc::lock_store_exclusive_within(pool, opts.store_lock_wait).await?;
         let started = std::time::Instant::now();
         let held = &rest[..rest.len().min(size)];
         let referenced: HashSet<String> = gc::referenced_among_on(&mut lock, pins, held).await?;
@@ -324,6 +326,9 @@ async fn unlink_unreferenced(
         lock.commit().await?;
         rest = &rest[settled..];
         size = (settled * 2).min(gc::UNLINK_BATCH);
+        if !rest.is_empty() {
+            tokio::time::sleep(opts.hold_gap).await;
+        }
     }
     Ok(())
 }
@@ -410,15 +415,7 @@ async fn pass(
         // The rows are gone even if a subsequent hold must defer.
         counter!(DEPLOYMENTS_PRUNED).increment(pruned.deployments);
         counter!(CONTENT_FILES_PRUNED).increment(pruned.content_files);
-        let result = unlink_unreferenced(
-            pool,
-            storage,
-            &opts.global_scenes_urn,
-            opts.store_lock_wait,
-            &pruned.keys,
-            &mut report,
-        )
-        .await;
+        let result = unlink_unreferenced(pool, storage, opts, &pruned.keys, &mut report).await;
         // A later hold can fail after some files have already been removed.
         counter!(BLOBS_UNLINKED).increment(report.blobs - before.blobs);
         counter!(BLOBS_KEPT).increment(report.blobs_kept - before.blobs_kept);
@@ -566,6 +563,7 @@ mod tests {
             interval: Duration::from_secs(3600),
             global_scenes_urn: Vec::new(),
             store_lock_wait: gc::STORE_LOCK_TIMEOUT,
+            hold_gap: gc::HOLD_GAP,
         }
     }
 
@@ -1216,8 +1214,7 @@ mod tests {
         let error = unlink_unreferenced(
             &pool,
             &storage,
-            &[],
-            gc::STORE_LOCK_TIMEOUT,
+            &options(Duration::ZERO, 1),
             &["key".into()],
             &mut PruneReport::default(),
         )
@@ -1258,6 +1255,57 @@ mod tests {
         let report = run_once(&pool, &recovered, &opts).await.unwrap();
         assert_eq!((report.deployments, report.content_files), (1, 1));
         assert!(!storage.exist(&blob).await.unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The exclusive store lock is free while a batch pauses between two holds.
+    #[tokio::test]
+    async fn a_batch_leaves_the_store_lock_free_between_its_holds() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("prune-gap-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let mut keys = Vec::new();
+        for n in 0..=gc::UNLINK_BATCH {
+            keys.push(put(&storage, &n.to_le_bytes()).await);
+        }
+        let left = async || {
+            let mut left = 0;
+            for key in &keys {
+                left += usize::from(storage.exist(key).await.unwrap());
+            }
+            left
+        };
+        let taker = async {
+            while storage.exist(&keys[0]).await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let lock = gc::lock_store_exclusive_uncounted(&pool, Duration::from_secs(5)).await;
+            lock.unwrap().rollback().await.unwrap();
+            let kept = left().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(left().await, kept, "a hold began during the pause");
+            kept
+        };
+        let opts = PruneOptions {
+            hold_gap: Duration::from_secs(3600),
+            ..options(Duration::ZERO, 1)
+        };
+        let mut report = PruneReport::default();
+        let kept = tokio::select! {
+            done = unlink_unreferenced(&pool, &storage, &opts, &keys, &mut report) => {
+                panic!("no pause between the holds: {done:?}")
+            }
+            kept = taker => kept,
+        };
+        assert!(kept > 0);
+
+        let (opts, mut rest) = (options(Duration::ZERO, 1), PruneReport::default());
+        unlink_unreferenced(&pool, &storage, &opts, &keys, &mut rest)
+            .await
+            .unwrap();
+        assert_eq!(left().await, 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
