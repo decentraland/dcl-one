@@ -1739,6 +1739,27 @@ describe("latest sales and owners", () => {
     expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Listings", "Owners", "Offers"]);
   });
 
+  it("signed out, Make an offer on an item on Ethereum leads to its owners, from the button and from the Offers tab", async () => {
+    onTestFinished(marketplaceOn());
+    itemPage({
+      session: "signedOut",
+      overrides: { ...answers({ sales: [], owners: [] }), "/v3/catalog/unified": { data: [], total: 0 }, "/v3/catalog/items": { data: [{ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM" }], total: 1 }, "/v1/items": { data: [{ ...ITEM_META, chainId: 1, network: "ETHEREUM" }], total: 1 }, "/v1/bids": () => ({ results: [], total: 0 }) },
+      host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }),
+    });
+    const tab = (name: string) => within(screen.getByTestId("item-activity")).getByRole("tab", { name });
+    const offers = async () => {
+      fireEvent.click(tab("Offers"));
+      await waitFor(() => expect(tab("Offers")).toHaveAttribute("aria-selected", "true"));
+    };
+    const button = await screen.findByTestId("cta-make-offer");
+    await offers();
+    fireEvent.click(button);
+    await waitFor(() => expect(tab("Owners")).toHaveAttribute("aria-selected", "true"));
+    await offers();
+    fireEvent.click(await screen.findByTestId("activity-make-offer"));
+    await waitFor(() => expect(tab("Owners")).toHaveAttribute("aria-selected", "true"));
+  });
+
   describe("for an email account with no MANA on Polygon", () => {
     const item = (chainId: number) => ({ "/v1/items": { data: [{ ...ITEM_META, chainId, network: chainId === 1 ? "ETHEREUM" : "MATIC" }], total: 1 } });
     const tabs = async (chainId: number, sends: boolean) => {

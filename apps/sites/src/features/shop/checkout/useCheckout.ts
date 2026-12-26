@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useQueryClient } from "@tanstack/react-query";
 
 import { partitionCart, type CartGroup, type CartPartition, type LineRefusal } from "@shop/cart/partition";
-import { type LineChange, type OfferFetcher } from "@shop/cart/revalidate";
+import { revalidationIdentity, type LineChange, type OfferFetcher } from "@shop/cart/revalidate";
 import { useCartRevalidation } from "../cart/revalidate";
 import { checkoutSummary, type CheckoutSummary } from "@shop/cart/machine";
 import { useCart, useShopWallet, type ShopWalletState } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -228,6 +228,7 @@ export type Blocker = { kind: BlockerKind; text: string };
 
 const IN_FLIGHT = "A purchase from this cart is still being confirmed.";
 export const OFF_MARKET = "Resales can't be bought in the Shop right now. Remove them to continue.";
+const OFF_ACCOUNT = "Some items can't be bought with your account. See the note on each item.";
 const CHECKING = "Checking prices and availability…";
 const NONE: string[] = [];
 const RUNNING = "Purchase in progress…";
@@ -273,6 +274,8 @@ export function useCheckout(
   const resaleAccess = useMarketplaceAccess("resales");
   const ethereumAccess = useMarketplaceAccess("ethereumResales");
   const web3Access = useMarketplaceAccess("web3");
+  // With the Marketplace on, a line that stays off is one this account can't pay: the line says what it takes.
+  const rollout = useMarketplaceAccess("everyone") === "on";
   const lineAccess = useCallback((line: CartLine) => ({ resales: resaleAccess, ethereumResales: ethereumAccess, web3: web3Access })[lineAudience(line)], [resaleAccess, ethereumAccess, web3Access]);
   const heldBack = useMemo(() => allLines.filter((l) => needsMarketplace(l) && lineAccess(l) !== "on").map((l) => l.id), [allLines, lineAccess]);
   const offMarket = useMemo(() => {
@@ -494,7 +497,7 @@ export function useCheckout(
     const add = (kind: BlockerKind, text: string) => out.push({ kind, text });
     if (allLines.length === 0) return out;
     if (session.kind === "signedOut") add("signIn", "Sign in to check out.");
-    if (offMarket.length > 0) add("offMarket", OFF_MARKET);
+    if (offMarket.length > 0) add("offMarket", rollout ? OFF_ACCOUNT : OFF_MARKET);
     if (wallet.accountMismatch) add("accountMismatch", "Your wallet switched to another account. Sign in again with it, or switch your wallet back.");
     if (review.kind === "outage") add("outage", "Prices can't be checked right now, so nothing can be bought. Try again in a moment.");
     if (review.kind === "checking" || heldBack.length > offMarket.length) add("checking", CHECKING);
@@ -518,7 +521,7 @@ export function useCheckout(
     }
     if (running) add("running", RUNNING);
     return out;
-  }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
+  }, [allLines.length, offMarket.length, rollout, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
   // What a fresh confirmation buys: the groups of the lines not yet sent (buyPartition) this buyer can pay now.
@@ -934,12 +937,26 @@ export function useCheckout(
     const done: Record<string, GroupResult> = Object.fromEntries(checkout.groups.map((g) => [g.keyId, { status: "confirmed", txHash: g.txHash }]));
     finish([], done, new Map());
   }, [checkout, running, allLines, services.cart, finish]);
+  // The hand-off buys the cart it came back to, never another: a line removed or changed while it waits (a resale this
+  // account can't pay, say) ends it, and what is left waits for the buyer's own press. The cart is the account's own by
+  // then, the lines added before the sign-in adopted.
+  const resumedCart = useRef<string | null>(null);
+  const cartIdentity = snapshot.account === (account?.toLowerCase() ?? null) && allLines.length > 0 ? revalidationIdentity(allLines) : null;
   useEffect(() => {
-    if (autoConfirm && canConfirm && !running) {
+    if (!autoConfirm) {
+      resumedCart.current = null;
+      return;
+    }
+    resumedCart.current ??= cartIdentity;
+    if (resumedCart.current !== cartIdentity) {
+      setAutoConfirm(false);
+      return;
+    }
+    if (canConfirm && !running) {
       setAutoConfirm(false);
       void confirm();
     }
-  }, [autoConfirm, canConfirm, running, confirm]);
+  }, [autoConfirm, cartIdentity, canConfirm, running, confirm]);
 
   return {
     wallet,

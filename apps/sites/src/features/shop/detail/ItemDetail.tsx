@@ -1317,7 +1317,8 @@ export default function ItemDetail() {
           viewer={account}
           bidHref={reported ? undefined : bidHref}
           reviewHref={owns && (canSell || accepting !== null) ? shopPath("tokenBids", params2) : undefined}
-          onMakeOffer={openOffer}
+          // Signed out, an Ethereum item's offer route would only lead back here.
+          onMakeOffer={picksCopy && session.kind === "signedOut" ? () => openActivity("owners") : openOffer}
           tab={activityTab}
           onTab={setActivityTab}
           trades={marketplace}

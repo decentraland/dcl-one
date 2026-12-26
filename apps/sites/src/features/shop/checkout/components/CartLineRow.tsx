@@ -64,6 +64,14 @@ function refusalText(refusal: LineRefusal): string {
   }
 }
 
+/** Why a Marketplace line can't be bought by this visitor. With the Marketplace on (`rollout`) it is what the account pays
+ * with: a listed resale on Polygon takes MANA there, and anything else a web3 wallet. */
+function offMarketText(line: CartLine, rollout: boolean): string {
+  if (!rollout) return "Resales can't be bought in the Shop right now. Remove it to continue.";
+  if (lineAudience(line) === "resales" && line.listing.tradeId) return "This is paid in MANA on Polygon, and your account has no MANA to spend. Remove it to continue.";
+  return "Paying for this in the cart needs a web3 wallet. Remove it to continue.";
+}
+
 export type CartLineRowProps = {
   line: CartLine;
   offer: PurchaseOffer | null;
@@ -137,6 +145,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
   // While access is pending the line waits, as "Checking the price…". Each line by its own audience (lineAudience).
   const lineAccess = useMarketplaceAccess(lineAudience(line));
   const offMarket = lineAccess === "off" && needsMarketplace(line);
+  const rollout = useMarketplaceAccess("everyone") === "on";
   const manaChain = offer ? manaChainOf(offer) : line.asset.chainId;
   const manaQuote = view?.options.find((o) => o.method === "mana")?.quote;
   const required = manaQuote?.method === "mana" ? mulMana(manaQuote.amount, quantity) : null;
@@ -216,7 +225,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
           {unavailable || soldOut || offMarket ? (
             <span className="shop-cartline__unavailable" data-kind={offMarket ? "off-market" : undefined}>
               <Icon name="warning-fill" size={24} className="shop-cartline__warn" />
-              {offMarket ? "Resales can't be bought in the Shop right now. Remove it to continue." : gone ? changeText(gone) : "Out of stock"}
+              {offMarket ? offMarketText(line, rollout) : gone ? changeText(gone) : "Out of stock"}
             </span>
           ) : (
             <>
