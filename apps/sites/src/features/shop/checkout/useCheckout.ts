@@ -233,6 +233,9 @@ const CHECKING = "Checking prices and availability…";
 const NONE: string[] = [];
 const RUNNING = "Purchase in progress…";
 
+/** What a cart holds, whatever the order and the way to pay: a sign-in clears each adopted line's method. */
+const cartContents = (lines: readonly CartLine[]) => lines.map((l) => `${l.id}x${l.quantity}`).sort().join(",");
+
 export function lineRule(line: CartLine, session: Session): Eligibility {
   const kind = line.listing.rentalId ? "rental" : assetKindOf(line.display.category ?? "");
   const sale = line.asset.token.kind === "item" ? "primaryMint" : kind === "name" && line.listing.name ? "primaryNameRegistration" : "secondary";
@@ -745,7 +748,7 @@ export function useCheckout(
   // `whole`: only if the last check of each price leaves every group standing. Nobody pressed for less.
   const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
-      stashResumeIntent({ type: "cart-checkout" });
+      stashResumeIntent({ type: "cart-checkout", cart: cartContents(allLines) });
       wallet.host?.onSignIn?.();
       return;
     }
@@ -801,7 +804,7 @@ export function useCheckout(
       confirming.current = false;
       setRunning(false);
     }
-  }, [account, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf]);
+  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf]);
 
   /** Follows the groups in flight, and starts no new payment: the buyer's check may only send again what they signed. */
   const watchInFlight = useCallback(
@@ -911,6 +914,9 @@ export function useCheckout(
   }, [checkout, deps, services.cart, qc, finish]);
 
   const [autoConfirm, setAutoConfirm] = useState(!!opts.autoConfirm);
+  // The cart Checkout was pressed on before the sign-in. The account's own saved lines join it then, and those were never
+  // on that screen: with any of them in the cart, the buyer presses Checkout again.
+  const pressedCart = useRef<string | null>(null);
   const claimsCartResume = opts.claimsCartResume !== false;
   useEffect(() => {
     // The cart's hand-off (a sign-in or a top-up taken from the cart) belongs to the cart's checkout alone: a
@@ -923,7 +929,9 @@ export function useCheckout(
     } catch {
       flagged = false;
     }
-    if (takeResumeIntent("cart-checkout") || flagged) setAutoConfirm(true);
+    const signedIn = takeResumeIntent("cart-checkout");
+    pressedCart.current = signedIn?.cart ?? null;
+    if (signedIn || flagged) setAutoConfirm(true);
   }, [account, claimsCartResume]);
   // A checkout whose every group is confirmed, found with its lines still in the cart (a reload between the last
   // confirmation and the lines' removal): the purchase is done, so it finishes as a run does, its lines receipted and
@@ -953,7 +961,7 @@ export function useCheckout(
     }
     resumedCart.current ??= cartIdentity;
     if (resumedCart.current === null) return;
-    if (resumedCart.current !== cartIdentity) {
+    if (resumedCart.current !== cartIdentity || (pressedCart.current !== null && pressedCart.current !== cartContents(allLines))) {
       setAutoConfirm(false);
       return;
     }
@@ -961,7 +969,7 @@ export function useCheckout(
       setAutoConfirm(false);
       void confirm({ whole: true });
     }
-  }, [autoConfirm, cartIdentity, canConfirm, buysWholeCart, running, confirm]);
+  }, [autoConfirm, cartIdentity, allLines, canConfirm, buysWholeCart, running, confirm]);
 
   return {
     wallet,

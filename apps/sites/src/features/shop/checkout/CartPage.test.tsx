@@ -809,16 +809,59 @@ describe("the cart page", () => {
 
   describe("a checkout resumed on the same cart buys it with no press", () => {
     const HAT: DemoScenario["lines"] = [MIXED![0]!];
+    const hatInCart = () => `${createDemo({ session: "web2", lines: HAT }).lines[0]!.id}x1`;
     afterEach(() => sessionStorage.clear());
 
     it.each([
-      ["a sign-in", () => stashResumeIntent({ type: "cart-checkout" })],
+      ["a sign-in", () => stashResumeIntent({ type: "cart-checkout", cart: hatInCart() })],
       ["a top-up", () => sessionStorage.setItem(RESUME_CART_KEY, "1")],
     ])("after %s", async (_from, armed) => {
       armed();
       const { demo } = renderCart({ session: "web2", lines: HAT });
       await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
       expect(demo.relay.posts).toHaveLength(1);
+    });
+
+    /** Checkout pressed signed out on the hat, then a sign-in to an account whose cart holds `saved`. */
+    const signInWith = async (saved: DemoScenario["lines"]) => {
+      const demo = createDemo({ session: "web2", lines: [...HAT!, ...saved!] });
+      const { cart } = demo;
+      const [hat, ...own] = cart.getSnapshot().lines;
+      cart.clear();
+      for (const line of own) cart.add(line);
+      cart.scopeTo(null);
+      cart.add(hat!);
+      const out = render(
+        <DemoShell demo={{ ...demo, host: createDemo({ session: "signedOut" }).host }}>
+          <CartPage />
+        </DemoShell>,
+      );
+      await clickWhenEnabled(confirmButton);
+      expect(sessionStorage.getItem("shop:resume_after_signin")).toContain(hat!.id);
+      out.unmount();
+      cart.scopeTo(BOOK.buyer);
+      render(
+        <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+          <CartPage />
+        </DemoShell>,
+      );
+      return demo;
+    };
+
+    it("pressed signed out, with nothing saved in the account's cart", async () => {
+      const demo = await signInWith([]);
+      await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+      expect(demo.relay.posts).toHaveLength(1);
+    });
+
+    it("but not with a line the account had saved: both wait for the buyer's own press", async () => {
+      const demo = await signInWith([{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Saved Boots" }]);
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(screen.getByRole("article", { name: "Saved Boots" })).toBeTruthy();
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(confirmButton()).toBeEnabled();
     });
 
     it("armed from the first render, before the account's cart takes in the lines added signed out", async () => {
