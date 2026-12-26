@@ -267,6 +267,11 @@ for the short reconciliation rounds even after older accepted assignments flush.
 `/stats/health` appends `feed_assignment_full`, counting rejected mailbox assignments;
 `feed_assignment_coalesced` remains zero for response compatibility.
 Undecodable frames close with 1007; restart closes every socket with 1012.
+After the welcome, a client packet with a `request_sequence` other than 0 is answered with an
+`Ack` that repeats it, whatever message it carries. A browser can neither send a WebSocket ping
+nor see a pong, so the Explorer sends an empty packet of this kind with each ping, every 15 s.
+The pinned upstream connector ignores the packet, and the Explorer never gives up a server that
+answers neither it nor pings.
 
 **Connector capacity.** All connector mounts share the primary's socket budget.
 API replicas add read capacity for statistics. The pinned

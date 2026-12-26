@@ -3,7 +3,7 @@ use crate::archipelago::session::{is_address, is_session_key, session_key_of};
 use crate::archipelago::state::AppState;
 use crate::auth::AuthChain;
 use crate::protocol::archipelago::archipelago::{
-    ChallengeResponseMessage, KickedMessage, KickedReason, ServerPacket, WelcomeMessage,
+    Ack, ChallengeResponseMessage, KickedMessage, KickedReason, ServerPacket, WelcomeMessage,
     client_packet, server_packet,
 };
 use crate::shared::routing::{any, get};
@@ -194,9 +194,13 @@ enum Stage {
 }
 
 fn craft(message: server_packet::Message) -> Vec<u8> {
+    craft_reply(0, message)
+}
+
+fn craft_reply(request_sequence: u64, message: server_packet::Message) -> Vec<u8> {
     let packet = ServerPacket {
         message: Some(message),
-        request_sequence: 0,
+        request_sequence,
     };
     let mut buf = Vec::with_capacity(packet.encoded_len());
     packet.encode(&mut buf).expect("ServerPacket encodes");
@@ -489,6 +493,14 @@ async fn handle_socket(
                                 }
                             }
                             Stage::Completed => {
+                                // How a browser, which can't send a ping, learns that the socket works.
+                                if packet.request_sequence != 0 {
+                                    let ack = server_packet::Message::Ack(Ack::default());
+                                    let ack = craft_reply(packet.request_sequence, ack);
+                                    if !io::send(&mut socket, Message::Binary(ack.into()), registration.as_ref().map(|current| &current.link)).await {
+                                        break;
+                                    }
+                                }
                                 let Some(client_packet::Message::Heartbeat(hb)) = packet.message else {
                                     continue;
                                 };
