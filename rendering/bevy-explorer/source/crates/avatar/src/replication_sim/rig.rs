@@ -625,6 +625,33 @@ mod tests {
         assert!(after[0] > 280.0 && after[19] < 305.0, "{after:.0?}");
     }
 
+    /// A jog's stop sends as a live client's does: as the player stands, 33 ms later the walk its
+    /// blend falls to (31 to 35 ms from the 10th to the 90th percentile of 80 stops in the packet
+    /// logs of the headed sessions), and the rest 174 ms after the walk (164 to 184 ms), with a send
+    /// of the pace between them.
+    #[test]
+    fn a_jogs_stop_sends_as_a_live_clients_does() {
+        let (mut walk, mut rest): (Vec<f64>, Vec<f64>) = (1..=20)
+            .map(|seed| {
+                let scenario = on_live_clock(&one_leg(false), seed);
+                let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+                let sent: Vec<f64> = scenario
+                    .clocked
+                    .iter()
+                    .filter_map(|frame| Some((frame.t, sender.frame(&scenario.rendered(frame.t))?)))
+                    // the leg ends at 2 s
+                    .filter(|(t, sent)| *t >= 2.0 && sent.state.is_some())
+                    .map(|(t, _)| 1000.0 * t)
+                    .collect();
+                (sent[1] - sent[0], sent[3] - sent[1])
+            })
+            .unzip();
+        walk.sort_by(f64::total_cmp);
+        rest.sort_by(f64::total_cmp);
+        assert!((31.0..=36.0).contains(&walk[10]), "{walk:.0?}");
+        assert!((164.0..=184.0).contains(&rest[10]), "{rest:.0?}");
+    }
+
     /// A live client moves its player by each frame of its clock for the whole of that frame's
     /// length, as the movement scene steps it: the first frame of a leg from standing too, and the
     /// one its key flips on.
