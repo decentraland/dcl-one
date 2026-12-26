@@ -1,5 +1,5 @@
-import { getStorageServerUrl } from './storage-url'
-import { assertIsServer, wrapSignedFetch } from './utils'
+import { storageRequest } from './storage-request'
+import { assertIsServer } from './utils'
 
 const MODULE_NAME = 'EnvVar'
 
@@ -19,11 +19,9 @@ export const EnvVar = {
   async get(key: string): Promise<string> {
     assertIsServer(MODULE_NAME)
 
-    const baseUrl = await getStorageServerUrl()
-    const url = `${baseUrl}/env/${encodeURIComponent(key)}`
-
-    const [error, data] = await wrapSignedFetch<{ value: string }>({
-      url
+    const [error, data] = await storageRequest<{ value: string }>({
+      method: 'GET',
+      path: `/env/${encodeURIComponent(key)}`
     })
 
     if (error) {

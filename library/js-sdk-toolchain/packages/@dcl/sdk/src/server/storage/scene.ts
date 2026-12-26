@@ -1,5 +1,6 @@
-import { getStorageServerUrl } from '../storage-url'
-import { assertIsServer, wrapSignedFetch } from '../utils'
+import { storageRequest } from '../storage-request'
+import type { FetchResult } from '../utils'
+import { assertIsServer } from '../utils'
 import type { GetOptions, GetValuesOptions, GetValuesResult, SetOptions, StorageConfigState } from './constants'
 import { createStorageConfig, MODULE_NAME } from './constants'
 import { createValueCache } from './value-cache'
@@ -83,26 +84,20 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
   const writes = createWriteQueue()
 
   async function executeSet(key: string, body: string): Promise<boolean> {
-    let baseUrl: string
+    let result: FetchResult<unknown>
     try {
-      baseUrl = await getStorageServerUrl()
+      result = await storageRequest({
+        method: 'PUT',
+        path: `/values/${encodeURIComponent(key)}`,
+        body,
+        contentType: 'application/json'
+      })
     } catch (error) {
       cache.delete(key)
       console.error(`Failed to set storage value '${key}': ${errorMessage(error)}`)
       return false
     }
-    const url = `${baseUrl}/values/${encodeURIComponent(key)}`
-
-    const [error] = await wrapSignedFetch({
-      url,
-      init: {
-        method: 'PUT',
-        headers: {
-          'content-type': 'application/json'
-        },
-        body
-      }
-    })
+    const [error] = result
 
     // Either way the entry changed server-side (or may have): detach any
     // overlapping in-flight GET so its stale response is not cached.
@@ -120,22 +115,14 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
   }
 
   async function executeDelete(key: string): Promise<boolean> {
-    let baseUrl: string
+    let result: FetchResult<unknown>
     try {
-      baseUrl = await getStorageServerUrl()
+      result = await storageRequest({ method: 'DELETE', path: `/values/${encodeURIComponent(key)}` })
     } catch (error) {
       cache.delete(key)
       throw new Error(`Failed to delete storage value '${key}': ${errorMessage(error)}`)
     }
-    const url = `${baseUrl}/values/${encodeURIComponent(key)}`
-
-    const [error, , status] = await wrapSignedFetch({
-      url,
-      init: {
-        method: 'DELETE',
-        headers: {}
-      }
-    })
+    const [error, , status] = result
 
     // Detach again: a GET may have started while the DELETE was in flight.
     inflightGets.delete(key)
@@ -177,15 +164,13 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
       const inflight = {} as { promise: Promise<T | null> }
       inflight.promise = (async () => {
         try {
-          let baseUrl: string
+          let result: FetchResult<{ value: T }>
           try {
-            baseUrl = await getStorageServerUrl()
+            result = await storageRequest<{ value: T }>({ method: 'GET', path: `/values/${encodeURIComponent(key)}` })
           } catch (error) {
             throw new Error(`Failed to get storage value '${key}': ${errorMessage(error)}`)
           }
-          const url = `${baseUrl}/values/${encodeURIComponent(key)}`
-
-          const [error, data, status] = await wrapSignedFetch<{ value: T }>({ url })
+          const [error, data, status] = result
 
           const isOwner = inflightGets.get(key) === inflight
 
@@ -252,12 +237,6 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
       assertIsServer(MODULE_NAME)
 
       const { prefix, limit, offset } = options ?? {}
-      let baseUrl: string
-      try {
-        baseUrl = await getStorageServerUrl()
-      } catch (error) {
-        throw new Error(`Failed to get storage values: ${errorMessage(error)}`)
-      }
       const parts: string[] = []
 
       if (!!prefix) {
@@ -273,11 +252,17 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
       }
 
       const query = parts.join('&')
-      const url = query ? `${baseUrl}/values?${query}` : `${baseUrl}/values`
 
       const watcher = cache.watch()
-      const [error, response] = await wrapSignedFetch<GetValuesResult>({ url })
-      watcher.stop()
+      let result: FetchResult<GetValuesResult>
+      try {
+        result = await storageRequest<GetValuesResult>({ method: 'GET', path: '/values', query })
+      } catch (error) {
+        throw new Error(`Failed to get storage values: ${errorMessage(error)}`)
+      } finally {
+        watcher.stop()
+      }
+      const [error, response] = result
 
       if (error) {
         throw new Error(`Failed to get storage values: ${errorMessage(error)}`)
