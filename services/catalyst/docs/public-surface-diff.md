@@ -158,7 +158,7 @@ Only volatile fields are replaced; a body is otherwise compared exactly as serve
 spacing and number spelling included). The run prints every replacement it used (also
 `normalized-fields.txt` in the capture folder): the `date`, `x-request-id`, `x-trace-id` and `traceparent` headers, listener ports in bodies and
 header values (`:<port>` after `127.0.0.1`, `localhost`, `0.0.0.0` or `[::1]`, never a bare
-number), the `/ws` challenge to sign (`dcl-<nonce>`), the `content-length` of a body that was
+number), the nonce of the `/ws` challenge to sign (`dcl-<nonce>`, or `dcl-archipelago:<host>:<nonce>` when the node names its host; the host is compared), the `content-length` of a body that was
 rewritten (a port or a volatile value changed its length), the scalar values of the body fields in `VOLATILE_KEYS` (clock values,
 including `lastPing`, the receipt time the statistics routes report, and snapshot ids; the replacement keeps the value's type, `<volatile:int>`), `_INBOX.*` bus subjects and, in Linux mode, the metric values and series
 named above.

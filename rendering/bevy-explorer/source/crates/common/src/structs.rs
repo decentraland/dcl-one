@@ -3891,6 +3891,17 @@ pub struct CommsConfig {
     pub adapter: Option<String>,
 }
 
+impl CommsConfig {
+    /// The adapter a client of this realm connects: `adapter`, without its `v3:` prefix, or
+    /// `fixed_adapter` when there is none.
+    pub fn selected_adapter(&self) -> Option<&str> {
+        self.adapter
+            .as_deref()
+            .map(|adapter| adapter.strip_prefix("v3:").unwrap_or(adapter))
+            .or(self.fixed_adapter.as_deref())
+    }
+}
+
 #[derive(Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfiguration {

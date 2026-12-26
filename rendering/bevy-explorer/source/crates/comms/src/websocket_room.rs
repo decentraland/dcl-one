@@ -220,7 +220,7 @@ async fn websocket_room_handler_inner(
         format!("wss://{remote_address}")
     };
 
-    crate::adapter::validate_url(&remote_address)?;
+    let url = crate::adapter::validate_url(&remote_address)?;
     let mut request = remote_address.into_client_request()?;
     request
         .headers_mut()
@@ -277,7 +277,7 @@ async fn websocket_room_handler_inner(
                 // send challenge response
                 debug!("websocket challenge received");
 
-                if !challenge_to_sign.starts_with("dcl-") {
+                if !crate::archipelago::may_sign_challenge(&challenge_to_sign, "ws-room", &url) {
                     error!("invalid challenge to sign");
                     return Err(anyhow!("invalid challenge to sign"));
                 }

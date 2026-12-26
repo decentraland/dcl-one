@@ -614,14 +614,8 @@ fn process_realm_change(
         }
 
         if let Some(comms) = realm.comms.as_ref() {
-            if let Some(adapter) = comms.adapter.as_ref() {
-                let real_adapter = adapter.strip_prefix("v3:").unwrap_or(adapter);
+            if let Some(adapter) = comms.selected_adapter() {
                 // realm transports are client-only (gate above): the single shared context
-                let Ok(context) = contexts.single() else {
-                    return;
-                };
-                manager.connect(real_adapter, context);
-            } else if let Some(adapter) = comms.fixed_adapter.as_ref() {
                 let Ok(context) = contexts.single() else {
                     return;
                 };

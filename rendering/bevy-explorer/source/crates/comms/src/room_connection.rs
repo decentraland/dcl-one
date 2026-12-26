@@ -552,6 +552,18 @@ pub(crate) fn finish_credentials(
     }
 }
 
+/// A task that has already finished with `value`, for a system that polls it.
+#[cfg(test)]
+pub(crate) fn finished_task<T: Send + 'static>(value: T) -> Task<T> {
+    let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(async move { value });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !task.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(task.is_finished());
+    task
+}
+
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
 mod tests {
@@ -726,14 +738,8 @@ mod tests {
 
     #[cfg(feature = "livekit")]
     fn completed(app: &App, result: Result<String, AdmissionError>) -> CredentialTask {
-        let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(async move { result });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !task.is_finished() && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(task.is_finished());
         CredentialTask {
-            task,
+            task: finished_task(result),
             identity: app.world().resource::<Wallet>().address().unwrap(),
         }
     }
