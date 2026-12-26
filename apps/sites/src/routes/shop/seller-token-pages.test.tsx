@@ -38,6 +38,8 @@ let refusal: () => Response | Promise<Response>;
 let relayed: Hex[] = [];
 /** Whether the Marketplace may already move the collection's items. */
 let approved = true;
+/** How many more reads of a permission that was given still miss it: the node that answers is behind. */
+let behind = 0;
 
 // A permission kept in page memory by one test is not the next one's.
 beforeEach(() => {
@@ -47,6 +49,7 @@ beforeEach(() => {
 beforeEach(() => {
   relayOk = true;
   approved = true;
+  behind = 0;
   refusal = () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_disabled", not_sent: true }), { status: 503 });
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -68,7 +71,7 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, market: (
     contracts: {
       ...emptyBooks,
       [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : market() },
-      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
+      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved && behind-- <= 0 : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
     ...over,
@@ -916,6 +919,56 @@ describe("List a token for sale: a resale, MANA only", () => {
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await authorize();
       expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't list it. You cancelled the request in your wallet. Nothing was listed.");
+    });
+
+    it("isn't asked for it twice while the node that answers is behind the one that confirmed it", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), publish(posted)] });
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      await sell("3");
+      await authorize();
+      await dialog().findByRole("group", { name: "Sign your listing" });
+      behind = 2;
+      await signIt();
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 1]);
+    });
+
+    it("says that it reads the item again, and not that the wallet has a request, until it asks", async () => {
+      const wallet = fakeWallet();
+      const nft = boots(wallet);
+      let answer = () => {};
+      let held: Promise<void> | undefined;
+      const slow: FakeRoute = { ...nft, reply: async (request) => (await held, nft.reply(request)) };
+      mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), slow, publish()] });
+      await sell("3");
+      await dialog().findByRole("group", { name: "Authorize the sale" });
+      held = new Promise((resolve) => (answer = resolve));
+      await authorize();
+      expect(await dialog().findByText("Checking your item…")).toBeInTheDocument();
+      expect([step(), wallet.signed.length]).toEqual(["Step 1 of 2 · Authorize", 0]);
+      expect(dialog().queryByText(/in your wallet/)).toBeNull();
+      answer();
+      expect(await dialog().findByRole("group", { name: "Sign your listing" })).toBeInTheDocument();
+    });
+
+    it("leaves its step when another listing shows up meanwhile", async () => {
+      const wallet = fakeWallet();
+      let listed = "old-1";
+      const routes = await repriced(wallet, [publish()]);
+      routes[1] = { method: "GET", path: /^\/v1\/orders$/, reply: (request) => book(jacket(wallet, listed)).reply(request) };
+      const { client } = mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      await sell("3");
+      await dialog().findByRole("group", { name: "Authorize the sale" });
+      listed = "old-2";
+      await act(() => client.invalidateQueries({ queryKey: ["private", wallet.address.toLowerCase(), "shop", "seller-listings"] }));
+      expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+      expect(dialog().queryByRole("group", { name: "Authorize the sale" })).toBeNull();
+      expect(dialog().queryByRole("button", { name: "Authorize" })).toBeNull();
+      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
     });
 
     it("says that its date passed when the day ends on a step, and asks for nothing", async () => {
