@@ -133,7 +133,7 @@ function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: stri
 }
 
 export function OfferEntry({ contractAddress, on, owned = false, creator = null, sendsOnEthereum = false, onClose }: OfferEntryProps) {
-  const access = useMarketplaceAccess("resales", { sendsOnEthereum });
+  const access = useMarketplaceAccess("mana", { sendsOnEthereum });
   const refused = access === "off";
   // Offers that stop being open to this account close the dialog for good: it doesn't come back with them.
   useEffect(() => {

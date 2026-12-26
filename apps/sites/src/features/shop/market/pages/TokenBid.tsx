@@ -46,7 +46,7 @@ function OnItem({ ids, itemId }: { ids: OfferIds; itemId: string }) {
 function OfferOver({ ids, chainId, reading = false }: { ids: OfferIds; chainId?: number; reading?: boolean }) {
   const navigate = useNavigate();
   const sendsOnEthereum = useSendsOnEthereum(chainId === undefined ? null : { chainId, contractAddress: ids.contractAddress });
-  const answer = useMarketplaceAccess("resales", { sendsOnEthereum });
+  const answer = useMarketplaceAccess("mana", { sendsOnEthereum });
   const access = answer === "off" && reading ? "pending" : answer;
   // Once the dialog is open it waits out an access being read again, as a wallet changing account (OfferEntry).
   const [opened, setOpened] = useState(false);

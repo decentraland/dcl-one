@@ -897,10 +897,12 @@ export default function ItemDetail() {
   // Figma pdp-buy-section, type=type8. An item on Ethereum takes no offers of its own: the button leads to its owners, each
   // the way to a copy's page, where its offer is made.
   const picksCopy = !offerOn && network === "ethereum";
+  // Signed out, an offer asks to sign in first: what the account can offer with isn't known until then.
+  const openOffer = offerOn && marketplace && !reported ? (session.kind === "signedOut" ? wallet.host?.onSignIn : () => setOffering(true)) : undefined;
   const makeOffer =
-    showActivity && marketplace && !owns && !reported && (offerOn || picksCopy) ? (
+    showActivity && marketplace && !owns && !reported && (openOffer || picksCopy) ? (
       <div className="shop-pdp__make-offer">
-        <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : setOffering(true))} data-testid="cta-make-offer">
+        <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
         </Button>
         {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
@@ -1315,7 +1317,7 @@ export default function ItemDetail() {
           viewer={account}
           bidHref={reported ? undefined : bidHref}
           reviewHref={owns && (canSell || accepting !== null) ? shopPath("tokenBids", params2) : undefined}
-          onMakeOffer={offerOn && marketplace && !reported ? () => setOffering(true) : undefined}
+          onMakeOffer={openOffer}
           tab={activityTab}
           onTab={setActivityTab}
           trades={marketplace}

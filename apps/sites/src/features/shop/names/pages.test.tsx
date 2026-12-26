@@ -191,6 +191,8 @@ describe("the NAMEs page's pills and nametag", () => {
     fireEvent.click(within(pills).getByRole("tab", { name: "Resale NAME" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?section=resale");
     expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
+    // LAND's link is for who is signed in, as in the Shop's bar.
+    expect(screen.queryAllByRole("link", { name: "Lands" })).toHaveLength(session === "signedOut" ? 0 : 1);
     fireEvent.click(within(screen.getByRole("tablist", { name: "NAMEs" })).getByRole("tab", { name: "Unique NAME" }));
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/);
   });

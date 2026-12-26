@@ -996,8 +996,13 @@ describe("the token route (one existing copy)", () => {
     expect(buy).toHaveTextContent("Buy with MANA");
     expect(screen.getByTestId("item-price")).toHaveTextContent("MANA");
     expect(screen.queryByTestId("pay-credits")).toBeNull();
+    // What the buyer needs is told once the account is known, never for a wallet that isn't there.
+    expect(screen.queryByText("This purchase is paid in MANA")).toBeNull();
     fireEvent.click(buy);
     expect(onSignIn).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("cta-make-offer"));
+    expect(onSignIn).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("web3 resale: MANA is the only choice", async () => {

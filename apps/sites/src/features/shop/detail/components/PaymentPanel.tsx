@@ -382,7 +382,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             </div>
           ) : null}
 
-          {guidance && current.method === "mana" && !needsWallet ? (
+          {guidance && current.method === "mana" && !needsWallet && !signInForMana ? (
             <ManaGuidance
               guidance={guidance}
               required={requiredMana}

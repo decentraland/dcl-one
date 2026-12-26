@@ -653,17 +653,10 @@ describe("Transfer", () => {
 describe("Place a bid: MANA only", () => {
   const listed = nftRow({ tokenId: "77", itemId: "7", name: "Glow Visor", owner: BOOK.reseller });
 
-  it("signed out, an offer link opens the dialog, which asks to sign in and sends nothing", async () => {
-    const onSignIn = vi.fn();
-    mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "signedOut", host: { onSignIn }, routes: [nfts([listed])] });
-    fireEvent.click(await screen.findByRole("button", { name: "Sign in with a wallet" }));
-    expect(onSignIn).toHaveBeenCalledOnce();
-    expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Price")).toBeNull();
-  });
-
-  it("bids are for a web3 session or MANA held: web2 with none, an offer link lands on the item's page alone", async () => {
+  it("bids are for a web3 session or MANA held: signed out, or web2 with none, an offer link lands on the item's page alone", async () => {
     for (const [who, path, page] of [
+      ["signedOut", `/shop/token/${BOOK.collection}/77/bid`, `/shop/token/${BOOK.collection}/77`],
+      ["signedOut", `/shop/item/${BOOK.collection}/7/bid`, `/shop/item/${BOOK.collection}/7`],
       ["web2", `/shop/token/${BOOK.collection}/77/bid`, `/shop/token/${BOOK.collection}/77`],
     ] as const) {
       const m = mountShop({ path, who, manaHeld: false, routes: [nfts([listed])] });
