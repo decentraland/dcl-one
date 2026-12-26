@@ -2753,6 +2753,29 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   never stop spinning. The held facing is re-applied over scene writes; skipping the billboard
   instead would show the scene's raw rotation and swing the camera with it. We don't keep Unity's
   distance: walking up to a billboard, it faces the player until they pass it.
+- **A web crash that memory caused says so, and nothing warns before it.** The crash screen reads
+  "The world ran out of memory" when the browser's error says it as the frames stop, when the
+  engine's allocator was refused memory (`src/memory.rs`), or when the graphics card refused a
+  texture or buffer before the errors that stopped the picture (`deploy/web/engine/boot.js`). The
+  Explorer Error's text starts with which memory ran out, and its source is that of the error that
+  told of it, if one did, even when a panic or a stall came after. A refusal that was survived names
+  a later crash too, for as long as the page lives: nothing says when its effect ends. The first
+  panic, or error that says memory ran out, that the frames did not outlive is what stopped them,
+  and what comes after it does not change the cause. So the engine's refusal names a stall or a
+  trap, but not a panic that came first. A hidden tab draws no frames, so there an early memory
+  error can name a later, unrelated crash. The graphics card's refusal names a flood of GPU errors
+  or a lost device, but not a stall. A lost device with no refusal before it stays an ordinary crash
+  unless its own message says memory, since the browser does not reliably say why it was lost. It
+  also explains the errors around it, such as a refused buffer. A browser that refuses the engine
+  its memory at start-up is not covered: the engine has not started, and the page shows its start-up
+  error.
+  No notice comes earlier because nothing the page can read moves before such a death. The memory
+  tiers (`MemoryPressure`) compare the engine's live allocations with 4 GiB: Warning starts at
+  2,867 MiB, and the web readings on record peak at 734 MiB. WebGPU tells neither how much
+  graphics memory there is nor how much is used, and a browser that ends the whole tab leaves no
+  page to say anything. Reopen with a reading that rises before a real death.
+  unity-explorer has no counterpart: it has no browser client, its memory budget only drives what
+  it loads and unloads, and its one player-facing check is of the machine's specs before it starts.
 
 ## Deliberate choices that look like mistakes
 

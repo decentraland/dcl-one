@@ -469,6 +469,13 @@ pub fn engine_crash_event(message: &str, source: &str) -> Option<String> {
         .map(|(url, body)| serde_json::json!({ "url": url, "body": body }).to_string())
 }
 
+/// The size in bytes of the last allocation the engine's memory refused, zero for none. For
+/// boot.js's crash watchdog, on the page thread: a refusal aborts the engine with no text.
+#[wasm_bindgen]
+pub fn engine_refused_allocation() -> usize {
+    crate::memory::refused_allocation()
+}
+
 /// Round-trip the page's object through JSON rather than `serde_wasm_bindgen::from_value`: that
 /// only visits the struct's own fields, so `deny_unknown_fields` would never see a misspelt key.
 pub(crate) fn parse_options(options: &JsValue) -> Result<EngineRunOptions, JsValue> {

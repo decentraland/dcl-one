@@ -25,6 +25,15 @@ describe('CrashModal', () => {
     expect(screen.getByRole('button', { name: /Dismiss/i })).toBeInTheDocument()
   })
 
+  it('says a crash from memory is one, and what can help', () => {
+    const { rerender } = render(<CrashModal error={{ message: 'unreachable', source: 'runtime' }} onReload={vi.fn()} />)
+    expect(screen.queryByText(/memory/i)).toBeNull()
+    rerender(<CrashModal error={{ message: 'unreachable', source: 'runtime', cause: 'memory' }} onReload={vi.fn()} />)
+    expect(screen.getByRole('alertdialog', { name: 'The world ran out of memory' })).toBeInTheDocument()
+    expect(screen.getByText(/close other tabs/i)).toBeInTheDocument()
+    expect(screen.getByText('unreachable')).toBeInTheDocument()
+  })
+
   it('holds the HUD input lock while mounted, releases it on unmount — the gate every global hotkey checks', () => {
     expect(isInputLocked()).toBe(false)
     const { unmount } = render(<CrashModal error={{ message: 'boom', source: 'launch' }} onReload={vi.fn()} />)

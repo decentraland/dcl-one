@@ -375,7 +375,7 @@ export const SECTIONS: FlowSection[] = [
             "panic \u{B7} wgpu error flood \u{B7} GPU lost \u{B7} no frames ~16 s",
           ),
           node("modal", "CRASH", {
-            sub: "\u{201C}The world crashed\u{201D} \u{B7} \u{201C}The 3D engine stopped unexpectedly.\u{201D}",
+            sub: "\u{201C}The world crashed\u{201D} \u{B7} \u{201C}The 3D engine stopped unexpectedly.\u{201D} \u{B7} from memory: \u{201C}The world ran out of memory\u{201D}",
           }),
         ],
         branches: [
@@ -1549,7 +1549,8 @@ apps/bevy-explorer/src/play and the engine crates in rendering/bevy-explorer/sou
 \u{2502}    \u{2500}[JUMP IN / card / Go to]\u{25B6} LOADING \u{B7} \u{2500}[Sign Out]\u{25B6} "Sign out?" \u{25B6} START
 \u{251C}\u{2500}\u{2500} LOADING  "LOADING N%" \u{B7} "TRAVELLING TO <realm>" \u{B7} tips \u{2039}\u{21C4}\u{203A} (10s) \u{25B6} WORLD
 \u{251C}\u{2500}\u{2500} crash: panic / wgpu flood / GPU lost / no frames ~16s \u{25B6} CRASH "The world
-\u{2502}    crashed" \u{2500}[Reload] \u{B7} \u{2500}[Dismiss] \u{B7} launch failure \u{25B6} "Something went wrong"
+\u{2502}    crashed" / "The world ran out of memory" \u{2500}[Reload] \u{B7} \u{2500}[Dismiss]
+\u{2502}    launch failure \u{25B6} "Something went wrong"
 \u{2502}    HUD render error \u{25B6} FATAL ERROR \u{2500}[Reload] \u{B7} offline \u{25B6} CONNECTION LOST
 \u{2502}
 \u{251C}\u{2500}\u{2500} WORLD  rail + chat + toasts (+ minimap)
