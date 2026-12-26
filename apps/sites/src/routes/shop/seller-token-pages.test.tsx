@@ -971,12 +971,15 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
     });
 
-    it("says that its date passed when the day ends on a step, and asks for nothing", async () => {
+    it.each([
+      ["the day chosen comes", 30],
+      ["the day chosen passes", 365],
+    ])("asks for another date when %s while a step is open, and asks for nothing", async (_, days) => {
       const wallet = fakeWallet();
       mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), publish()] });
       await sell("3");
       await dialog().findByRole("group", { name: "Authorize the sale" });
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 365 * 24 * 60 * 60 * 1000);
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + days * 24 * 60 * 60 * 1000);
       onTestFinished(() => void vi.restoreAllMocks());
       await authorize();
       expect(await dialog().findByText("Choose a date after today.")).toBeInTheDocument();

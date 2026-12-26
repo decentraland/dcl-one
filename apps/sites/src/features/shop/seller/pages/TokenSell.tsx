@@ -63,7 +63,7 @@ import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { refuseReported } from "../../market/lib/reported";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
-import { dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
@@ -380,6 +380,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const expiresAtMs = dateInputMs(expiresAt);
   /** Whether the listing's date is still ahead, in the whole seconds the Marketplace holds. */
   const dateOpen = () => dateAhead(expiresAtMs, now());
+  const dayPassed = () => !dateAfterToday(expiresAt, now());
   const invalidDate = dateProblem(expiresAt, now());
   const ready = book.isSuccess && !preparing && amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
@@ -390,11 +391,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
    * Marketplace's permission was found missing: `authorize` asks for that alone, and lists nothing.
    */
   async function list({ paid = false, at }: { paid?: boolean; at?: At } = {}) {
-    // The day passed while a step was open: only the form can take another date.
-    if (at && invalidDate) return setPhase({ kind: "form" });
-    if (!provider || !account || !ready || amount === null || busy) return;
-    // The date was checked as the form drew: a dialog left open past it lists nothing.
-    if (!dateOpen()) return setPhase({ kind: "form" });
+    if (busy) return;
+    // The day chosen came since the dialog was drawn: only the form can take another date, and drawn again it says so.
+    if (dayPassed()) return setPhase({ kind: "form" });
+    if (!provider || !account || !ready || amount === null) return;
     // The listing an email account replaces, as prepared. Signed in anew since it was read, even as the same account: it is
     // read again under this sign-in, and only a later press, once that read is done, goes on.
     const replaced = replacesSigned && prepared.kind === "ready" ? prepared : null;
