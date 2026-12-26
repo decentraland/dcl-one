@@ -35,6 +35,8 @@ jobs:
         run: python3 tooling/proto-source-check.py
       - name: Validate that JavaScript projects install with pnpm
         run: python3 tooling/package-manager-check.py
+      - name: Verify Credits signing sites
+        run: python3 -m unittest discover -s tooling/tests -p test_credit_signing.py
       - name: Validate backend module layers
         run: bash services/catalyst/scripts/check-module-dag.sh
       - name: Validate the tables modules reach in other areas' schemas

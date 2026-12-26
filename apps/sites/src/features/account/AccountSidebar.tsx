@@ -30,8 +30,6 @@ const SECTIONS: readonly Item[] = [
   { id: "notifications", href: "/account/notifications", Icon: MenusNotifications },
 ];
 
-/** Listed only while its flag is on. */
-
 /** The sections only an email (Magic) account has: its key and its deletion are Magic's to give. */
 const SECURITY: Item = { id: "security", href: "/account/security", Icon: GeneralLock };
 const DELETE: Item = { id: "delete", href: "/account/delete", Icon: GeneralDelete };

@@ -8520,6 +8520,13 @@ about every minute to observe time-dependent changes such as pledge expiry. A re
 and announcements meanwhile wait for it. Each read is one REPEATABLE READ,
 READ ONLY snapshot, so the spendable balance and the hold agree.
 
+A wallet flag in `credits.wallet_flags` or an operator block in
+`credits.wallets.is_blocked_for_claiming` causes a new signed balance stream
+to return HTTP 401 with `isBlockedForClaiming: true` and a generic message.
+The signed balance GET still returns the USD balance. An open stream
+reports the block on its next balance read. Wallet responses omit the
+administrative reason.
+
 The streams' reads are bounded so they never crowd the request pool: at most
 four run at once, the unprompted ones are spread by a fifth either way, a
 wallet holds at most 8 streams and a process 4096 (429 past either), and
@@ -9821,6 +9828,60 @@ producers and repeat the check. A missing result or any live obligation holds
 the rollout. Check the original service separately before its retirement,
 since its seasonal grants are excluded from the import. Existing signatures
 remain spendable on chain until expiry.
+
+Record the UTC instant and all five counts on each serving database. The
+claimed count includes fully spent grants. The remaining count matches uses
+by the complete credit identity, so a use with the same salt on another
+chain cannot hide an outstanding balance. Run this read-only check once per
+verification, with the usage index caught up.
+
+```sql
+BEGIN READ ONLY;
+WITH instant AS (SELECT timezone('UTC', transaction_timestamp()) AS at),
+live AS MATERIALIZED (
+    SELECT g.salt, g.chain_id, g.contract, g.credit_hash, g.address, g.amount_wei
+    FROM credits.goal_grants g CROSS JOIN instant i
+    WHERE g.claimed_at IS NOT NULL AND g.expires_at > i.at
+)
+SELECT i.at AS checked_at_utc,
+    (SELECT count(*) FROM credits.seasons
+     WHERE start_date <= i.at AND end_date >= i.at) AS current_seasons,
+    (SELECT count(*) FROM credits.seasons WHERE start_date > i.at) AS scheduled_seasons,
+    (SELECT count(*) FROM live) AS claimed,
+    (SELECT count(*) FROM live g WHERE g.amount_wei > COALESCE((
+        SELECT sum(u.value_wei) FROM credits.usages u
+        WHERE u.salt = g.salt AND u.chain_id = g.chain_id AND u.contract = g.contract
+          AND u.credit_id = g.credit_hash AND u.sender = g.address
+    ), 0)) AS claimed_with_balance,
+    (SELECT count(*) FROM credits.goal_grants
+     WHERE claimed_at IS NULL AND expires_at > i.at) AS unclaimed
+FROM instant i;
+ROLLBACK;
+```
+
+On the original service, check the [credits-server schema](https://github.com/decentraland/credits-server/tree/18f0c51af3ce48d8f7224e13d0e45c3ddf8b3b9d/src/migrations)
+separately. Check seasons there too. Its MANA grants use epoch seconds and
+can come from several sources. The total row (`all_sources = 1`) must
+exist even when there are no grants. Hold retirement if any count is
+nonzero or unavailable, including for grants with no recorded expiry.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT timezone('UTC', transaction_timestamp()) AS checked_at_utc,
+    count(*) FILTER (WHERE start_date <= timezone('UTC', transaction_timestamp())
+                      AND end_date >= timezone('UTC', transaction_timestamp())) AS current_seasons,
+    count(*) FILTER (WHERE start_date > timezone('UTC', transaction_timestamp())) AS scheduled_seasons
+FROM seasons;
+
+SELECT grouping(credit_source) AS all_sources, credit_source,
+    count(*) FILTER (WHERE claimed_at IS NOT NULL) AS claimed,
+    count(*) FILTER (WHERE claimed_at IS NULL) AS unclaimed
+FROM user_credits
+WHERE denomination = 'MANA'
+  AND (expires_at IS NULL OR expires_at > floor(extract(epoch FROM transaction_timestamp())))
+GROUP BY GROUPING SETS ((credit_source), ());
+ROLLBACK;
+```
 
 ## Camera reel import workload
 
