@@ -34,7 +34,7 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  height: calc(90vh - 96px);
+  min-height: calc(90vh - 96px);
   margin-top: 92px;
   overflow: hidden;
 }
@@ -691,6 +691,7 @@
   .faqsCta { width: 100%; }
 }
 @media (max-width: 767px) {
+  .hero { padding-block: var(--dcl-space-8); }
   .ctaDesktop { display: none; }
   .ctaMobile { display: inline-flex; }
   .desktopOnly { display: none; }
