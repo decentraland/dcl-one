@@ -90,6 +90,7 @@ struct World {
     stall_claim_response: bool,
     export_attempts: usize,
     delete_conflicts: usize,
+    delete_grace: Option<u64>,
 }
 
 type Interleaved = Box<dyn FnOnce(&mut World) + Send>;
@@ -168,6 +169,7 @@ async fn delete_pod(
 ) -> Response {
     let options: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let mut w = w.lock();
+    w.delete_grace = options["gracePeriodSeconds"].as_u64();
     let interleaved = w.before_delete.take();
     if let Some(run) = interleaved {
         run(&mut w);
@@ -845,6 +847,133 @@ async fn a_pod_mints_only_for_its_own_scene() {
 }
 
 #[tokio::test]
+async fn long_shutdown_requires_a_current_assignment_without_a_failure_stamp() {
+    let mut h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    let token = h.token_for(SCENE_A);
+    let request = json!({"v":1,"engineStart":0,"want":[],"shutdownBudget":true});
+    let short = json!({"v":1,"longShutdown":false});
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["deletionTimestamp"] =
+            json!((chrono::Utc::now() + chrono::Duration::seconds(90)).to_rfc3339());
+        pod["metadata"]["deletionGracePeriodSeconds"] = json!(90);
+    });
+    assert_eq!(
+        h.mint(&token, request.clone()).await.1,
+        json!({"v":1,"longShutdown":true})
+    );
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_FAILED_AT] =
+            json!(chrono::Utc::now().to_rfc3339());
+    });
+    assert_eq!(h.mint(&token, request.clone()).await.1, short);
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"]
+            .as_object_mut()
+            .unwrap()
+            .remove(assignment::ANNOTATION_FAILED_AT);
+    });
+    let room =
+        h.pod(SCENE_A).unwrap()["metadata"]["annotations"][assignment::ANNOTATION_ROOM].clone();
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_ROOM] =
+            json!("scene:old:bafkreiscenea")
+    });
+    assert_eq!(h.mint(&token, request.clone()).await.1, short);
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_ROOM] = room
+    });
+    assert_eq!(
+        h.mint(&token, request.clone()).await.1["longShutdown"],
+        true
+    );
+    Arc::get_mut(&mut h.minter).unwrap().realms =
+        catalyst_multiplayer::guards::Realms::new("boedo.dcl.eth", "");
+    assert_eq!(h.mint(&token, request.clone()).await.1, short);
+    h.edit_pod(SCENE_A, |pod| pod["metadata"]["uid"] = json!("replacement"));
+    assert_eq!(h.mint(&token, request).await.0, StatusCode::FORBIDDEN);
+}
+
+fn draining(h: &Harness, grace: i64, remaining: i64) {
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["deletionTimestamp"] =
+            json!((chrono::Utc::now() + chrono::Duration::seconds(remaining)).to_rfc3339());
+        pod["metadata"]["deletionGracePeriodSeconds"] = json!(grace);
+    });
+}
+
+#[tokio::test]
+async fn realm_revocation_shortens_an_existing_drain_without_extending_or_repeating_it() {
+    let mut h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    // Keep only the revoked scene occupied.
+    h.world.lock().rooms.remove("5,5");
+    draining(&h, 90, 85);
+    assert_eq!(
+        h.mint(
+            &h.token_for(SCENE_A),
+            json!({"v":1,"engineStart":0,"want":[],"shutdownBudget":true})
+        )
+        .await
+        .1["longShutdown"],
+        true
+    );
+    h.controller.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_some());
+    h.controller.guards = Guards::new(
+        "boedo.dcl.eth",
+        "",
+        6,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    for (grace, remaining) in [(90, 10), (15, 20)] {
+        draining(&h, grace, remaining);
+        h.controller.reconcile().await.unwrap();
+        assert!(h.world.lock().delete_grace.is_none());
+        assert!(h.pod(SCENE_A).is_some());
+    }
+    draining(&h, 90, 80);
+    h.controller.reconcile().await.unwrap();
+    assert_eq!(h.world.lock().delete_grace, Some(15));
+    assert!(h.pod(SCENE_A).is_none());
+}
+
+#[tokio::test]
+async fn shortening_a_failed_drain_guards_the_uid_and_resource_version() {
+    let h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    // Isolate deletion from reconciliation of other occupied rooms and replacement.
+    h.world.lock().rooms.clear();
+    draining(&h, 90, 85);
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_FAILED_AT] = json!("invalid");
+    });
+    let request = json!({"v":1,"engineStart":0,"want":[],"shutdownBudget":true});
+    assert_eq!(
+        h.mint(&h.token_for(SCENE_A), request).await.1["longShutdown"],
+        true
+    );
+    h.controller.reconcile().await.unwrap();
+    assert!(h.world.lock().delete_grace.is_none());
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_FAILED_AT] =
+            json!(chrono::Utc::now().to_rfc3339());
+    });
+    for (index, field) in ["uid", "resourceVersion"].into_iter().enumerate() {
+        h.world.lock().before_delete = Some(Box::new(move |w| {
+            w.pods.get_mut(&name_of(SCENE_A)).unwrap()["metadata"][field] = json!("changed");
+        }));
+        h.controller.reconcile().await.unwrap();
+        assert!(h.pod(SCENE_A).is_some());
+        assert_eq!(h.world.lock().delete_conflicts, index + 1);
+    }
+    h.controller.reconcile().await.unwrap();
+    assert_eq!(h.world.lock().delete_grace, Some(15));
+    assert!(h.pod(SCENE_A).is_none());
+}
+
+#[tokio::test]
 async fn unpinned_terminating_and_superseded_pods_are_refused() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;
@@ -958,6 +1087,7 @@ async fn an_emptied_room_s_pod_stops_after_the_grace_period() {
     });
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "stopped after the grace period");
+    assert_eq!(h.world.lock().delete_grace, Some(15));
 
     // Restarts never fail a pod; a failed one is stopped and its scene cools down.
     h.controller.handle_event(&join(SCENE_B)).await;
@@ -1041,7 +1171,7 @@ async fn concurrent_reconciles_leave_one_pod_for_the_listed_world_with_the_confi
 async fn a_world_scene_starts_only_for_its_own_world() {
     use catalyst_comms::rooms::worlds_service_scene_room;
     use catalyst_comms::world_identity::{SceneId, WorldName};
-    let h = harness().await;
+    let mut h = harness().await;
     {
         let mut w = h.world.lock();
         w.world_entities.insert(
@@ -1111,6 +1241,23 @@ async fn a_world_scene_starts_only_for_its_own_world() {
         body["roomAdapter"],
         "livekit:wss://livekit.example.org?access_token=scene:boedo.dcl.eth:bafkreiworld"
     );
+
+    // Denying the world must evict its occupied scene promptly.
+    h.controller.guards = Guards::new(
+        "*",
+        "boedo.dcl.eth",
+        6,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    h.controller.reconcile().await.unwrap();
+    assert!(
+        !h.world
+            .lock()
+            .pods
+            .contains_key(pod["metadata"]["name"].as_str().unwrap())
+    );
+    assert_eq!(h.world.lock().delete_grace, Some(15));
 }
 
 #[tokio::test]
@@ -1558,6 +1705,27 @@ async fn a_cooldown_of_zero_replaces_in_the_same_pass() {
     fail(&h, SCENE_A, "failed");
     h.controller.reconcile().await.unwrap();
     assert_ne!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], uid);
+    assert_eq!(h.world.lock().delete_grace, Some(15));
+}
+
+#[tokio::test]
+async fn completed_and_malformed_pods_keep_the_short_cleanup_grace() {
+    for reason in ["completed", "malformed"] {
+        let h = harness().await;
+        h.controller.handle_event(&join(SCENE_A)).await;
+        h.edit_pod(SCENE_A, |pod| {
+            if reason == "completed" {
+                pod["status"]["phase"] = json!("Succeeded");
+            } else {
+                pod["metadata"]["annotations"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("multiplayer.decentraland.org/urn");
+            }
+        });
+        h.controller.reconcile().await.unwrap();
+        assert_eq!(h.world.lock().delete_grace, Some(15), "{reason}");
+    }
 }
 
 #[tokio::test]
@@ -1762,7 +1930,7 @@ async fn a_stale_snapshot_never_deletes_or_patches_the_pod() {
     h.edit_pod(SCENE_A, |_| {});
     let pods = &h.controller.pods;
     assert!(
-        pods.delete(&name_of(SCENE_A), Some(&uid), Some(&rv))
+        pods.delete_with_grace(&name_of(SCENE_A), Some(&uid), Some(&rv), None)
             .await
             .is_err()
     );
@@ -1772,12 +1940,12 @@ async fn a_stale_snapshot_never_deletes_or_patches_the_pod() {
             .is_err()
     );
     assert!(
-        pods.delete(&name_of(SCENE_A), Some("uid-other"), None)
+        pods.delete_with_grace(&name_of(SCENE_A), Some("uid-other"), None, None)
             .await
             .is_err()
     );
     assert!(h.pod(SCENE_A).is_some());
-    pods.delete(&name_of(SCENE_A), Some(&uid), None)
+    pods.delete_with_grace(&name_of(SCENE_A), Some(&uid), None, None)
         .await
         .unwrap();
     assert!(h.pod(SCENE_A).is_none());
@@ -1923,6 +2091,7 @@ async fn a_superseded_scene_drains_and_its_replacement_starts() {
         "[scene controller] Scene pod stopped after a redeployment."
     );
     assert!(h.pod(SCENE_A).is_none());
+    assert_eq!(h.world.lock().delete_grace, None);
 }
 
 #[tokio::test]
@@ -1974,6 +2143,19 @@ async fn a_scene_whose_grant_would_not_fit_gets_no_pod() {
 }
 
 #[tokio::test]
+async fn a_misplaced_scene_is_evicted_promptly_even_with_players() {
+    let h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    h.world
+        .lock()
+        .footprints
+        .insert(SCENE_A.into(), vec!["9,9".into()]);
+    h.controller.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_none());
+    assert_eq!(h.world.lock().delete_grace, Some(15));
+}
+
+#[tokio::test]
 async fn nothing_active_at_the_base_never_drains_an_occupied_pod() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;
@@ -2012,6 +2194,7 @@ async fn a_realm_no_longer_allowed_stops_its_pods_and_mints_nothing() {
     );
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "stopped with players in the room");
+    assert_eq!(h.world.lock().delete_grace, Some(15));
 }
 
 #[tokio::test]
@@ -2183,6 +2366,7 @@ async fn a_pod_named_for_another_node_realm_is_stopped() {
     let controller = harness_controller(&h).with_genesis_room_realm(renamed);
     controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "the stale pod was stopped");
+    assert_eq!(h.world.lock().delete_grace, Some(15));
     let w = h.world.lock();
     assert!(
         w.pods.values().all(|pod| {

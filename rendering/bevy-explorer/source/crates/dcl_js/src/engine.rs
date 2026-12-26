@@ -402,7 +402,10 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
     let writers = op_state.take::<CrdtComponentInterfaces>();
 
     let mut results = match response {
-        Some(RendererResponse::Ok(updates, census, dt)) => {
+        Some(RendererResponse::Ok(updates, census, dt, closing)) => {
+            if let Some(notice) = closing {
+                op_state.put(notice);
+            }
             let stashed = op_state.try_take::<EngineTickDt>().map_or(0.0, |dt| dt.0);
             op_state.put(EngineTickDt(stashed + dt));
             // Lead with any buffered entity instantiations so the scene adopts the new entities

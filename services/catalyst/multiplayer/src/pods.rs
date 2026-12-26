@@ -385,7 +385,9 @@ impl PodTemplate {
                 host_ipc: Some(false),
                 // The engine restarts even after exit 0: a supervisor restart closes its stdin.
                 restart_policy: Some("Always".into()),
-                termination_grace_period_seconds: Some(15),
+                // Allow headless.rs CLOSE_WINDOW (60 s), the supervisor's overlapping
+                // Throttles::closing (65 s), and time for exit and telemetry.
+                termination_grace_period_seconds: Some(90),
                 node_selector: (!self.node_selector.is_empty()).then(|| self.node_selector.clone()),
                 tolerations: (!self.tolerations.is_empty()).then(|| {
                     self.tolerations
@@ -541,6 +543,18 @@ pub fn recorded_images(pod: &Pod) -> Option<(&str, &str)> {
     ))
 }
 
+/// No timestamp means the pod is not deleting. Without a grace period, no time
+/// is confirmed, even if the deletion timestamp is still in the future.
+pub(crate) fn deletion_budget_ms(pod: &Pod, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    let meta = &pod.metadata;
+    let deadline = meta.deletion_timestamp.as_ref()?.0.as_millisecond();
+    let grace_ms = meta
+        .deletion_grace_period_seconds
+        .unwrap_or_default()
+        .saturating_mul(1000);
+    Some((deadline - now.timestamp_millis()).min(grace_ms).max(0))
+}
+
 pub fn failed_at(pod: &Pod) -> Option<chrono::DateTime<chrono::Utc>> {
     pod.metadata
         .annotations
@@ -623,13 +637,15 @@ impl Pods {
     /// Idempotent: a pod already gone returns `Ok(false)`. `uid` (and `resource_version`, when the
     /// decision was made on a snapshot of the pod) must still match, so a recreated or changed
     /// pod is never deleted on a stale reading.
-    pub async fn delete(
+    pub async fn delete_with_grace(
         &self,
         name: &str,
         uid: Option<&str>,
         resource_version: Option<&str>,
+        grace_period_seconds: Option<u32>,
     ) -> kube::Result<bool> {
         let params = DeleteParams {
+            grace_period_seconds,
             preconditions: Some(kube::api::Preconditions {
                 uid: uid.map(str::to_owned),
                 resource_version: resource_version.map(str::to_owned),
@@ -765,6 +781,7 @@ mod tests {
                 .contains_key(ANNOTATION_SCENE_HOST_SANDBOX)
         );
         let spec = pod.spec.unwrap();
+        assert_eq!(spec.termination_grace_period_seconds, Some(90));
         let mut expected = default.spec.unwrap();
         let command = expected.containers[0].command.as_mut().unwrap();
         command.extend(["--scene-host-sandbox".to_owned(), "require".to_owned()]);

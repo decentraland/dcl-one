@@ -174,7 +174,7 @@ fn a_scene_on_a_sandboxed_host_can_still_fetch_and_open_a_websocket() {
                     born: Default::default(),
                     died: Default::default(),
                 };
-                let update = RendererResponse::Ok(Default::default(), census, 0.0);
+                let update = RendererResponse::Ok(Default::default(), census, 0.0, None);
                 renderer.send(update).unwrap();
             }
             SceneResponse::Error(e) => panic!("the scene failed: {e}"),

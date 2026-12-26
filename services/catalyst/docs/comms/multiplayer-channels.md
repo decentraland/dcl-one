@@ -102,7 +102,7 @@ a stale UID is refused.
 }
 ```
 
-- `want`: one or more distinct items; renewals ask only for what is expiring.
+- Credential requests list one or more distinct items in `want`. Renewals ask only for what is expiring.
 - `engineAddress`: the engine's session address from its `starting` event; required with
   `pulse-grant`. It must be `0x` and 40 hex digits; the controller lowercases it. Otherwise the
   request is refused with 400 `bad-request`.
@@ -161,7 +161,7 @@ request is logged with pod UID and kinds, never with the credential.
 | 403 | `not-assigned`: the pod is gone, is in another namespace, has another UID, lacks the `managed-by` label, has another `schema`, has no readable assignment, its realm is no longer allowed or is now denied, its room is no longer the one the node names for the scene, or the scene is not held at the pod's base or at exactly its recorded parcels | exit 78 |
 | 403 | `image-not-pinned`: the pod is not exactly the `engine` container plus the `supervisor` native sidecar, has an ephemeral container, or a container image is not pinned by digest, differs from the pair recorded on the pod at creation, or the record is missing | exit 78 |
 | 403 | `adapter-refused`: the gatekeeper refused the room adapter with a 4xx (configuration, never an outage) | exit 78 |
-| 409 | `terminating`: the pod is being deleted, or is stamped `failed-at` and held for the failure cooldown | exit 78 |
+| 409 | `terminating`: the pod is being deleted, or is stamped `failed-at` and held for the failure cooldown | exit 78 on initial mint. After adding the scene, request shutdown and exit 143 |
 | 409 | `stale-engine`, body `{"error":"stale-engine","expectedEngineStart":N}` | adopt `N` when it is ahead of the local count (never a lower one), keep it for the run and retry at once; otherwise retry up to 5 times, 5 s apart, re-reading the restart count each time; then exit 78 |
 | 409 | `superseded`: the content server names another entity active at the base parcel (nothing active there is `503`) | send `remove-scene`, exit 0 |
 | 413 | `payload-too-large`: a body over 4 KiB | fatal: exit 78 |
@@ -197,10 +197,11 @@ termination, else its last one:
 | 1 | setup error before the control channel opens, including a start count under `/run/scene-supervisor` that cannot be written, or the engine bridge or health listener stopping | restarted by the kubelet (never fails the pod) |
 | 75 | `scene-broken` | restarted by the kubelet (never fails the pod) |
 | 78 | fatal refusal from the credentials endpoint, or the engine's `scene-failed` | the controller stamps `failed-at` and keeps the pod for the failure cooldown, then deletes it and replaces it while the room has players |
-| 143 | SIGTERM or SIGINT | restarted by the kubelet (never fails the pod) |
+| 143 | SIGTERM, SIGINT or a terminating pod's refused renewal | restarted by the kubelet if the pod remains active |
 
-After a terminal control event the supervisor drains the engine's output for at most 2 s, so the
-scene's last log lines are exported, before it exits. A pod in phase `Failed` (evicted included)
+On a planned stop of an added scene the supervisor waits up to 65 s for removal as described below.
+For other terminal outcomes it drains output for at most 2 s to export the last log lines.
+A pod in phase `Failed` (evicted included)
 is handled like exit 78, and so is a stuck pod: created more than
 `MULTIPLAYER_STUCK_AFTER_SECS` (300) ago and still `Pending`, or with a container waiting
 on an image pull or a container-create error. Once stamped, the stamp decides, whatever the
@@ -235,6 +236,61 @@ EOF on the engine's stdin, and the engine exits. The supervisor is ready only on
 The existing protocol (`rendering/bevy-explorer/source/src/bin/headless.rs`): one JSON command
 per stdin line; control events on stdout as `@bevy-ctl {json}`; scene logs as `@scene-log`;
 stats as `@scene-stats`. These additions follow the storage delegation commands.
+
+**Closing an occupied scene.** A superseded renewal sends
+`{"type":"remove-scene","sceneId":"<hash>","reason":"redeploy"}`.
+Omitting `reason` requests immediate removal. The supervisor stops renewing credentials,
+drops readiness and waits up to two seconds for delivery. It retries a full command queue
+within that budget. Only a confirmed write with a reason starts the extended wait for
+the matching `scene-removed` acknowledgement or engine exit.
+
+Kubernetes normally signals the engine before its native sidecar. A SIGTERM causes the
+engine to emit `{"type":"shutdown-requested"}` on the control stream. After sending
+`add-scene`, the supervisor handles this event once per engine incarnation. It checks
+the deletion budget through the existing authenticated mint endpoint.
+It sends `{"v":1,"engineStart":0,"want":[],"shutdownBudget":true}` with
+the current restart count. The empty list is required for this request and makes older
+controllers reject it. The controller verifies the pod's namespace, UID, `managed-by`
+label and deletion timestamp. The response `{"v":1,"longShutdown":true}` contains no credentials.
+Long shutdown requires an allowed realm, its canonical room and no valid `failed-at` stamp.
+Both the deletion grace and time remaining must be at least 75 seconds to allow for
+command delivery, the removal wait and the final telemetry flush.
+
+A positive result sends `remove-scene` with reason `shutdown`. A false result requests
+immediate removal. A refusal or lookup failure leaves the engine to handle its own signal,
+so an engine event alone cannot authorize a stop. The lookup has a one-second timeout.
+A terminating renewal also checks the deletion budget. Without confirmation it requests
+immediate removal, as does a signal sent directly to the supervisor.
+
+If the realm is revoked during a drain, the next successful reconciliation
+requests a 15 s grace period when more than 15 s remain. The request checks
+the pod UID and resource version. The controller also checks for a valid
+`failed-at` stamp from before deletion, which already rules out a long warning.
+It skips failure detection for deleting pods. Changes in placement or room
+freshness alone do not shorten an ongoing drain.
+
+Shortening the grace period does not update the countdown players received.
+Kubernetes can kill the engine with SIGKILL within 2–15 s of the change.
+An engine still waiting for the original deadline can therefore exit without
+emitting `scene-removed` or flushing telemetry.
+
+The engine waits up to two seconds after observing SIGTERM for the supervisor's
+response. If none arrives, it removes the scene immediately, releasing delegations,
+grants and Credits without a closing window. The first notice fixes
+a monotonic deadline. The initial warning requires a connected LiveKit room with
+players. A confirmed closing scene can survive a temporary reconnect while
+players remain, up to the same deadline. Pulse-only participants cannot keep
+the scene open after the last such player leaves.
+
+The 90 s pod limit allows time for the 60 s notice, the
+supervisor's 65 s wait and cleanup. Only supersession uses the full limit among
+controller deletions. Revocation, failure recovery and empty-room cleanup retain a
+15 s deletion limit.
+
+The host puts `serverClosing` on the closing scene's local `sendBinary` response.
+It contains `reason` and `deadlineMs`, the estimated Unix deadline in milliseconds.
+The authoritative SDK relays the notice to players. A shorter infrastructure deadline,
+credential expiry, a broken room connection or a crash can cut the window short.
 
 **`starting` event, new field.** `{"type":"starting","realm":…,"address":"0x…"}`. `address` is the
 engine's guest session address, which signs its Pulse auth chain. It is emitted before the engine

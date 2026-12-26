@@ -26,8 +26,10 @@ use comms::{
         room::{Connecting, Disconnected, LivekitRoom, ServerRoomTerminal},
         LivekitTransport,
     },
+    room_connection::{RoomState, RoomStatus},
     AdapterManager, ServerSceneRooms,
 };
+use dcl_component::proto_components::kernel::apis::ServerClosing;
 use dcl_deno_ipc::{init_runtime_with, SandboxMode, SandboxRefused, EXIT_CONFIG};
 use dcl_types::SceneLogMessage;
 use ipfs::{map_realm_name, IpfsAssetServer};
@@ -35,6 +37,7 @@ use restricted_actions::process_startup_scenes;
 use scene_runner::{
     initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoadRetry, SceneLoading},
     renderer_context::RendererSceneContext,
+    SceneClosing,
 };
 use system_api_types::{
     launch_options::{help_heading::HEADLESS, LaunchOptions},
@@ -45,6 +48,7 @@ use wallet::{
     delegation::{CreditsDelegations, CreditsRefusal, StorageDelegation, StorageDelegations},
     sign_request, Wallet,
 };
+use web_time::Instant;
 
 // A linux-gnu build runs on glibc's malloc, which held less freed memory than mimalloc. A server
 // limits its arenas and trims them from a thread (`tune_for_server`); the choice is per build, so
@@ -296,6 +300,8 @@ enum ControlCommand {
     RemoveScene {
         #[serde(rename = "sceneId")]
         scene_id: String,
+        /// A command without a reason removes the scene immediately.
+        reason: Option<CloseReason>,
     },
     Status,
     /// Storage-delegation renewal (mirrors hammurabi's storage-delegation:response IPC):
@@ -325,6 +331,37 @@ enum ControlCommand {
     },
 }
 
+#[derive(serde::Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum CloseReason {
+    Shutdown,
+    Redeploy,
+}
+
+// The supervisor waits up to 65 s for scene-removed. Planned pod stops allow
+// 90 s in total, while a shorter external termination grace still wins.
+// Keep the SDK receive limit MAX_REMAINING_MS in sync with this window
+// (library/js-sdk-toolchain/packages/@dcl/sdk/src/network/server-closing.ts).
+const CLOSE_WINDOW: Duration = Duration::from_secs(60);
+
+fn begin_close(commands: &mut Commands, entity: Entity, reason: CloseReason, now: Instant) {
+    let wall_time = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .unwrap_or_default();
+    // Even two commands in the same frame must keep the first reason and deadline.
+    commands.entity(entity).try_insert_if_new(SceneClosing {
+        until: now + CLOSE_WINDOW,
+        notice: ServerClosing {
+            reason: match reason {
+                CloseReason::Shutdown => "shutdown",
+                CloseReason::Redeploy => "redeploy",
+            }
+            .into(),
+            deadline_ms: (wall_time + CLOSE_WINDOW).as_millis() as f64,
+        },
+    });
+}
+
 #[derive(Resource)]
 struct ControlChannel(std::sync::Mutex<std::sync::mpsc::Receiver<ControlCommand>>);
 
@@ -334,6 +371,8 @@ struct ControlChannel(std::sync::Mutex<std::sync::mpsc::Receiver<ControlCommand>
 #[derive(Resource, Default)]
 struct OrchestratedScenes {
     wanted: std::collections::HashMap<String, WantedScene>,
+    shutdown_started: Option<Instant>,
+    awaiting_budget: std::collections::HashSet<String>,
     /// removed scenes whose entity or room is still being torn down: a wanted entry for one
     /// of these waits, so an `add-scene` after a `remove-scene` restarts the scene however
     /// close together the two land
@@ -640,7 +679,12 @@ fn main() -> AppExit {
             .add_systems(
                 Update,
                 (
-                    (drain_control_commands, reconcile_scene_rooms).chain(),
+                    (
+                        drain_control_commands,
+                        finish_shutdown,
+                        reconcile_scene_rooms,
+                    )
+                        .chain(),
                     reap_scene_contexts,
                     demux_scene_logs,
                     request_delegation_renewals,
@@ -697,8 +741,16 @@ fn main() -> AppExit {
 /// (the Pulse driver sends its ENet DISCONNECT on drop; without it the server only notices
 /// us via its peer timeout). A repeated signal bails out hard.
 #[cfg(unix)]
-fn exit_on_shutdown_signal(mut sent: Local<bool>, mut exit: EventWriter<AppExit>) {
-    if !*sent && shutdown_signal::received() {
+fn exit_on_shutdown_signal(
+    mut sent: Local<bool>,
+    mut exit: EventWriter<AppExit>,
+    orch: Option<Res<OrchestratedScenes>>,
+) {
+    if !*sent && shutdown_signal::received() != 0 {
+        if shutdown_signal::terminating() && orch.is_some() {
+            // drain_control_commands owns the orchestrated exit.
+            return;
+        }
         *sent = true;
         info!("[headless] shutdown signal received, exiting");
         exit.write_default();
@@ -707,16 +759,20 @@ fn exit_on_shutdown_signal(mut sent: Local<bool>, mut exit: EventWriter<AppExit>
 
 #[cfg(unix)]
 mod shutdown_signal {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicI32, Ordering};
 
-    static RECEIVED: AtomicBool = AtomicBool::new(false);
+    static RECEIVED: AtomicI32 = AtomicI32::new(0);
 
-    pub fn received() -> bool {
+    pub fn received() -> libc::c_int {
         RECEIVED.load(Ordering::Relaxed)
     }
 
+    pub fn terminating() -> bool {
+        received() == libc::SIGTERM
+    }
+
     extern "C" fn flag(signal: libc::c_int) {
-        if RECEIVED.swap(true, Ordering::Relaxed) {
+        if RECEIVED.swap(signal, Ordering::Relaxed) != 0 {
             // a repeated signal means the graceful exit isn't getting there; bail out hard
             unsafe { libc::_exit(128 + signal) };
         }
@@ -728,6 +784,13 @@ mod shutdown_signal {
                 libc::signal(sig, flag as *const () as libc::sighandler_t);
             }
         }
+    }
+}
+
+#[cfg(not(unix))]
+mod shutdown_signal {
+    pub fn terminating() -> bool {
+        false
     }
 }
 
@@ -1076,6 +1139,12 @@ fn request_delegation_renewals(
 /// resources. Rooms are not touched here; `reconcile_scene_rooms` does that.
 fn drain_control_commands(
     control: Res<ControlChannel>,
+    mut commands: Commands,
+    closing: Query<(&RendererSceneContext, &SceneClosing)>,
+    contexts: Res<comms::global_crdt::CrdtContexts>,
+    players: Query<&comms::global_crdt::ForeignPlayer>,
+    rooms: Res<ServerSceneRooms>,
+    status: Query<RoomStatus, With<comms::Transport>>,
     mut orch: ResMut<OrchestratedScenes>,
     mut portables: ResMut<PortableScenes>,
     mut scene_realms: ResMut<comms::global_crdt::SceneRealms>,
@@ -1127,8 +1196,35 @@ fn drain_control_commands(
         }
     };
 
+    let occupied = |id: &str, already_closing: bool| {
+        let (Some(context), Some((_, room))) = (contexts.0.get(id), rooms.0.get(id)) else {
+            return false;
+        };
+        let Ok(status) = status.get(*room) else {
+            return false;
+        };
+        // A reconnect can preserve an existing warning until its original deadline.
+        match status.state() {
+            RoomState::Connected => {}
+            RoomState::Reconnecting if already_closing => {}
+            _ => return false,
+        }
+        players
+            .iter()
+            .any(|player| player.context == *context && player.transports.contains(room))
+    };
+    let now = Instant::now();
+    let pending = planned_removals(
+        &mut orch,
+        shutdown_signal::terminating(),
+        closing
+            .iter()
+            .map(|(ctx, scene)| (ctx.hash.as_ref(), ctx.broken(), scene)),
+        |id| occupied(id, true),
+        now,
+    );
     let rx = control.0.lock_ignore_poison();
-    while let Ok(cmd) = rx.try_recv() {
+    for cmd in pending.into_iter().chain(rx.try_iter()) {
         match cmd {
             ControlCommand::AddScene {
                 scene_id,
@@ -1140,6 +1236,12 @@ fn drain_control_commands(
                 realm,
                 pulse_grant,
             } => {
+                if orch.shutdown_started.is_some() && !orch.wanted.contains_key(&scene_id) {
+                    ctl_emit(&serde_json::json!({
+                        "type": "error", "scene": scene_id, "error": "worker shutting down"
+                    }));
+                    continue;
+                }
                 if let Some(encoded) = &storage_delegation {
                     store_delegation(&scene_id, encoded, &mut delegations);
                 }
@@ -1203,7 +1305,23 @@ fn drain_control_commands(
                 orch.wanted
                     .insert(scene_id, WantedScene { urn, credential });
             }
-            ControlCommand::RemoveScene { scene_id } => {
+            ControlCommand::RemoveScene { scene_id, reason } => {
+                orch.awaiting_budget.remove(&scene_id);
+                if let Some(ctx) = scenes.iter().find(|ctx| ctx.hash.as_ref() == scene_id) {
+                    if let Some(reason) = reason {
+                        if orch.wanted.contains_key(&scene_id)
+                            && !orch.removed.contains(&scene_id)
+                            && ctx.tick_number > 0
+                            && !ctx.broken()
+                            && occupied(&scene_id, closing.contains(ctx.scene_id.0))
+                        {
+                            begin_close(&mut commands, ctx.scene_id.0, reason, now);
+                            continue;
+                        }
+                    }
+                    // Also cancels an insertion queued earlier in this batch.
+                    commands.entity(ctx.scene_id.0).try_remove::<SceneClosing>();
+                }
                 portables.remove(&scene_id);
                 // takes a mint in flight with it; the room goes in reconcile_scene_rooms
                 orch.wanted.remove(&scene_id);
@@ -1254,6 +1372,56 @@ fn drain_control_commands(
                 }
             }
         }
+    }
+}
+
+/// SIGTERM arrives before the sidecar knows the deletion budget. A failed
+/// lookup could be a revocation, so only explicit confirmation permits a warning.
+fn planned_removals<'a>(
+    orch: &mut OrchestratedScenes,
+    terminating: bool,
+    closing: impl Iterator<Item = (&'a str, bool, &'a SceneClosing)>,
+    occupied: impl Fn(&str) -> bool,
+    now: Instant,
+) -> Vec<ControlCommand> {
+    let mut pending = Vec::new();
+    if terminating && orch.shutdown_started.is_none() {
+        orch.shutdown_started = Some(now);
+        orch.awaiting_budget.extend(orch.wanted.keys().cloned());
+        if !orch.awaiting_budget.is_empty() {
+            ctl_emit(&serde_json::json!({"type": "shutdown-requested"}));
+        }
+    }
+    for (id, broken, scene) in closing {
+        orch.awaiting_budget.remove(id);
+        if broken || now >= scene.until || !occupied(id) {
+            pending.push(ControlCommand::RemoveScene {
+                scene_id: id.to_owned(),
+                reason: None,
+            });
+        }
+    }
+    if let Some(start) = orch.shutdown_started {
+        if now >= start + Duration::from_secs(2) {
+            pending.extend(orch.awaiting_budget.drain().map(|scene_id| {
+                ControlCommand::RemoveScene {
+                    scene_id,
+                    reason: None,
+                }
+            }));
+        }
+    }
+    pending
+}
+
+/// Chained after drain so this sees all deferred insertions and removals.
+fn finish_shutdown(
+    orch: Res<OrchestratedScenes>,
+    closing: Query<(), With<SceneClosing>>,
+    mut exit: EventWriter<AppExit>,
+) {
+    if orch.shutdown_started.is_some() && orch.awaiting_budget.is_empty() && closing.is_empty() {
+        exit.write_default();
     }
 }
 
@@ -1313,7 +1481,9 @@ fn reconcile_scene_rooms(
         orch.removed
             .retain(|scene_id| present.contains(scene_id.as_str()));
     }
-    let OrchestratedScenes { wanted, removed } = &mut *orch;
+    let OrchestratedScenes {
+        wanted, removed, ..
+    } = &mut *orch;
     for (scene_id, wanted) in wanted.iter_mut() {
         if removed.contains(scene_id) {
             continue;
@@ -1603,6 +1773,332 @@ fn emit_failed_scene_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scene_app() -> (App, Entity, std::sync::mpsc::Sender<ControlCommand>) {
+        let mut app = App::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.insert_resource(ControlChannel(std::sync::Mutex::new(rx)))
+            .init_resource::<comms::global_crdt::CrdtContexts>()
+            .init_resource::<comms::global_crdt::SceneRealms>()
+            .init_resource::<comms::SceneRoomConnection>()
+            .init_resource::<ServerSceneRooms>()
+            .init_resource::<common::structs::CurrentRealm>()
+            .init_resource::<OrchestratedScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<StorageDelegations>()
+            .init_resource::<CreditsDelegations>()
+            .init_resource::<AppConfig>()
+            .init_resource::<comms::pulse::grant::PulseListenerGrants>()
+            .add_systems(Update, (drain_control_commands, finish_shutdown).chain());
+        let world = app.world_mut();
+        let scene = spawn_scene(world);
+        world.resource_mut::<OrchestratedScenes>().wanted.insert(
+            "a".into(),
+            WantedScene {
+                urn: String::new(),
+                credential: RoomCredential::Spent,
+            },
+        );
+        world
+            .resource_mut::<comms::global_crdt::SceneRealms>()
+            .0
+            .insert("a".into(), "realm".into());
+        (app, scene, tx)
+    }
+
+    fn spawn_scene(world: &mut World) -> Entity {
+        let entity = world.spawn_empty().id();
+        let mut ctx = RendererSceneContext::new(
+            dcl_types::SceneId(entity),
+            "a".into(),
+            String::new(),
+            false,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            Default::default(),
+            vec![],
+            Default::default(),
+            vec![],
+            entity,
+            0.0,
+            false,
+            "sdk",
+            false,
+            true,
+        );
+        ctx.tick_number = 1;
+        world.entity_mut(entity).insert(ctx);
+        entity
+    }
+
+    #[test]
+    fn duplicate_stops_keep_the_first_deadline_and_do_not_reach_a_replacement() {
+        let (mut app, scene, _tx) = scene_app();
+        let world = app.world_mut();
+        let now = Instant::now();
+        begin_close(&mut world.commands(), scene, CloseReason::Redeploy, now);
+        begin_close(
+            &mut world.commands(),
+            scene,
+            CloseReason::Shutdown,
+            now + Duration::from_secs(10),
+        );
+        world.flush();
+        let closing = world.get::<SceneClosing>(scene).unwrap();
+        assert_eq!(closing.until, now + CLOSE_WINDOW);
+        assert_eq!(closing.notice.reason, "redeploy");
+        world.despawn(scene);
+        spawn_scene(world);
+        app.update();
+        // The old deadline must not drive removal of a new scene with the same hash.
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .wanted
+            .contains_key("a"));
+    }
+
+    fn add_room_player(app: &mut App) -> Entity {
+        use comms::global_crdt::{
+            process_transport_updates, ChatEvent, CrdtContexts, DiscardPlayerUpdates,
+            ForeignPlayer, GlobalCrdtState, PlayerMessage, PlayerPositionEvent,
+            PlayerSceneAnimEvent, PlayerUpdate, ProfileEvent, PulseCarriesSceneAnimation,
+            ReactionEvent,
+        };
+
+        app.init_resource::<Time>()
+            .init_resource::<DiscardPlayerUpdates>()
+            .init_resource::<PulseCarriesSceneAnimation>()
+            .init_resource::<comms::scene_messages::SceneMessageTraffic>()
+            .add_event::<common::rpc::RpcCallEvent>()
+            .add_event::<ProfileEvent>()
+            .add_event::<PlayerPositionEvent>()
+            .add_event::<PlayerSceneAnimEvent>()
+            .add_event::<common::structs::EmoteLifecycleEvent>()
+            .add_event::<ChatEvent>()
+            .add_event::<comms::chat_reaction::ChatReactionEvent>()
+            .add_event::<ReactionEvent>()
+            .add_systems(PreUpdate, process_transport_updates);
+        let state = GlobalCrdtState::new(Some("a".into()));
+        let updates = state.get_sender();
+        let context = app.world_mut().spawn(state).id();
+        app.world_mut()
+            .resource_mut::<CrdtContexts>()
+            .0
+            .insert("a".into(), context);
+        for transport_type in [comms::TransportType::Pulse, comms::TransportType::Livekit] {
+            let livekit = matches!(transport_type, comms::TransportType::Livekit);
+            let room = app
+                .world_mut()
+                .spawn(comms::Transport {
+                    transport_type,
+                    sender: tokio::sync::mpsc::channel(1).0,
+                    control: None,
+                    context,
+                })
+                .id();
+            if livekit {
+                app.world_mut().entity_mut(room).insert((
+                    comms::SceneRoom("a".into()),
+                    comms::room_connection::RoomRecovery::default(),
+                ));
+                app.world_mut()
+                    .resource_mut::<ServerSceneRooms>()
+                    .0
+                    .insert("a".into(), ("livekit:test".into(), room));
+            }
+            updates
+                .send(
+                    PlayerUpdate {
+                        transport_id: room,
+                        message: PlayerMessage::Joined,
+                        address: Default::default(),
+                    }
+                    .into(),
+                )
+                .unwrap();
+        }
+        app.update();
+        let world = app.world_mut();
+        let player = world.query::<&ForeignPlayer>().single(world).unwrap();
+        assert_eq!(player.transports.len(), 2);
+        world.resource::<ServerSceneRooms>().0["a"].1
+    }
+
+    fn request_shutdown(tx: &std::sync::mpsc::Sender<ControlCommand>) {
+        tx.send(ControlCommand::RemoveScene {
+            scene_id: "a".into(),
+            reason: Some(CloseReason::Shutdown),
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn pulse_and_unconnected_room_membership_cannot_hold_a_scene_open() {
+        let (mut app, scene, tx) = scene_app();
+        add_room_player(&mut app);
+        request_shutdown(&tx);
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).is_none());
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .removed
+            .contains("a"));
+    }
+
+    #[test]
+    fn missing_budget_reply_removes_the_scene_before_exit() {
+        let (mut app, scene, _tx) = scene_app();
+        let mut orch = app.world_mut().resource_mut::<OrchestratedScenes>();
+        assert!(planned_removals(
+            &mut orch,
+            true,
+            std::iter::empty(),
+            |_| true,
+            Instant::now()
+        )
+        .is_empty());
+        app.update();
+        assert!(app.should_exit().is_none());
+        app.world_mut()
+            .resource_mut::<OrchestratedScenes>()
+            .shutdown_started = Some(Instant::now() - Duration::from_secs(3));
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).is_none());
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .wanted
+            .is_empty());
+        assert!(app
+            .world()
+            .resource::<comms::global_crdt::SceneRealms>()
+            .0
+            .is_empty());
+        assert!(matches!(app.should_exit(), Some(AppExit::Success)));
+    }
+
+    // Use the socket input of RoomStatus to exercise connected rooms without
+    // creating a LiveKit SDK connection in a unit test.
+    fn occupied_scene() -> (App, Entity, Entity, std::sync::mpsc::Sender<ControlCommand>) {
+        let (mut app, scene, tx) = scene_app();
+        let room = add_room_player(&mut app);
+        let health = comms::room_connection::ConnectionHealth::default();
+        health.connected();
+        app.world_mut().entity_mut(room).insert(health);
+        (app, scene, room, tx)
+    }
+
+    #[test]
+    fn broken_scene_releases_its_occupied_room_before_the_deadline() {
+        let (mut app, scene, _, tx) = occupied_scene();
+        request_shutdown(&tx);
+        app.update();
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).unwrap().until > Instant::now());
+        app.world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .state = scene_runner::renderer_context::SceneState::Broken;
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).is_none());
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .removed
+            .contains("a"));
+    }
+
+    fn reconnect(world: &mut World, room: Entity) {
+        world
+            .get::<comms::room_connection::ConnectionHealth>(room)
+            .unwrap()
+            .disconnected();
+        world
+            .get_mut::<comms::room_connection::RoomRecovery>(room)
+            .unwrap()
+            .retry
+            .attempts = 1;
+    }
+
+    #[test]
+    fn reconnect_keeps_an_existing_countdown_without_extending_it() {
+        let (mut app, scene, room, tx) = occupied_scene();
+        request_shutdown(&tx);
+        app.update();
+        let deadline = app.world().get::<SceneClosing>(scene).unwrap().until;
+        reconnect(app.world_mut(), room);
+        app.update();
+        request_shutdown(&tx);
+        app.update();
+        assert_eq!(
+            app.world().get::<SceneClosing>(scene).unwrap().until,
+            deadline
+        );
+        app.world_mut()
+            .get_mut::<SceneClosing>(scene)
+            .unwrap()
+            .until = Instant::now();
+        app.update();
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .removed
+            .contains("a"));
+    }
+
+    #[test]
+    fn reconnect_releases_the_scene_when_only_pulse_membership_remains() {
+        let (mut app, scene, room, tx) = occupied_scene();
+        request_shutdown(&tx);
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).is_some());
+        let world = app.world_mut();
+        reconnect(world, room);
+        let mut players = world.query::<&mut comms::global_crdt::ForeignPlayer>();
+        let mut player = players.single_mut(world).unwrap();
+        assert!(player.transports.remove(&room));
+        assert_eq!(player.transports.len(), 1);
+        app.update();
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .removed
+            .contains("a"));
+    }
+
+    #[test]
+    fn reconnect_cannot_start_a_countdown() {
+        let (mut app, scene, room, tx) = occupied_scene();
+        reconnect(app.world_mut(), room);
+        request_shutdown(&tx);
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).is_none());
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .removed
+            .contains("a"));
+    }
+
+    #[test]
+    fn immediate_and_planned_removals_use_the_same_control_channel() {
+        let parse = |json| serde_json::from_str::<ControlCommand>(json).unwrap();
+        assert!(matches!(
+            parse(r#"{"type":"remove-scene","sceneId":"a"}"#),
+            ControlCommand::RemoveScene { reason: None, .. }
+        ));
+        assert!(matches!(
+            parse(r#"{"type":"remove-scene","sceneId":"a","reason":"redeploy"}"#),
+            ControlCommand::RemoveScene {
+                reason: Some(CloseReason::Redeploy),
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn scene_host_sandbox_cli_accepts_and_advertises_the_same_modes() {

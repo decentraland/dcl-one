@@ -1695,6 +1695,7 @@ mod tests {
         /// Ask the scene where its script's time goes, ahead of the answer of that number,
         /// over that many milliseconds of its time.
         profiles: Option<(usize, u32)>,
+        closing: Option<dcl_component::proto_components::kernel::apis::ServerClosing>,
     }
 
     impl Engine {
@@ -1849,7 +1850,12 @@ mod tests {
                     // each answer hands the scene one second
                     let (store, census) = engine.tells_with(times.len() - 1);
                     renderer_sx
-                        .send(RendererResponse::Ok(store, census, 1.0))
+                        .send(RendererResponse::Ok(
+                            store,
+                            census,
+                            1.0,
+                            engine.closing.clone(),
+                        ))
                         .unwrap();
                 }
                 SceneResponse::ImmediateRpcCall(call) => {
@@ -2859,7 +2865,7 @@ mod tests {
                     logs.extend(tick_logs.into_iter().map(|log| log.message));
                     let (store, census) = engine.tells_with(tick);
                     renderer_sx
-                        .send(RendererResponse::Ok(store, census, 1.0))
+                        .send(RendererResponse::Ok(store, census, 1.0, None))
                         .unwrap();
                 }
                 (_, other) => panic!("unexpected response: {other:?}"),
@@ -3126,6 +3132,7 @@ mod tests {
                             died: Default::default(),
                         },
                         0.0,
+                        None,
                     ));
                 }
                 Some(_) => (),

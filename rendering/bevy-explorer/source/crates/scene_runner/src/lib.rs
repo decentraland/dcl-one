@@ -103,6 +103,13 @@ pub mod update_scene;
 pub mod update_world;
 pub mod util;
 
+/// A planned stop belongs to this instance, even when a replacement has the same hash.
+#[derive(Component)]
+pub struct SceneClosing {
+    pub until: Instant,
+    pub notice: dcl_component::proto_components::kernel::apis::ServerClosing,
+}
+
 // bookkeeping struct for javascript execution of scenes
 #[derive(Resource)]
 pub struct SceneUpdates {
@@ -1916,6 +1923,7 @@ fn send_scene_updates(
         &GlobalTransform,
         Has<SuperUserScene>,
         Option<&mut scene_traffic::SceneTraffic>,
+        Option<&SceneClosing>,
         Has<FixedCaptureClock>,
     )>,
     mut updates: ResMut<SceneUpdates>,
@@ -2007,7 +2015,7 @@ fn send_scene_updates(
 
     updates.scene_queue.pop_front();
 
-    let (_, mut context, scene_transform, is_super, traffic, capture) =
+    let (_, mut context, scene_transform, is_super, traffic, closing, capture) =
         scenes.get_mut(ent).unwrap();
 
     // only live scenes are queued, so this only fails if the scene broke this frame
@@ -2191,7 +2199,8 @@ fn send_scene_updates(
     if let Some(mut traffic) = traffic {
         traffic.record_sent(&crdt);
     }
-    if let Err(e) = sender.send(RendererResponse::Ok(crdt, census, dt)) {
+    let notice = closing.map(|scene| scene.notice.clone());
+    if let Err(e) = sender.send(RendererResponse::Ok(crdt, census, dt, notice)) {
         error!(
             "failed to send updates to scene {ent:?} [{:?}]: {e:?}",
             context.base

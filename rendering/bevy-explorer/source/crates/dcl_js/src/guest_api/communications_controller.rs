@@ -41,8 +41,15 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
                     }
                 }
             }
-            let data = comms::op_comms_recv_binary(state).await.map_err(text)?;
-            Ok(proto::SendBinaryResponse { data }.encode_to_vec())
+            let data = comms::op_comms_recv_binary(state.clone())
+                .await
+                .map_err(text)?;
+            let server_closing = state.borrow().try_borrow::<proto::ServerClosing>().cloned();
+            Ok(proto::SendBinaryResponse {
+                data,
+                server_closing,
+            }
+            .encode_to_vec())
         }
         "Send" => {
             let request = decode::<proto::RealSendRequest>(request)?;
@@ -77,6 +84,26 @@ mod tests {
 
     fn send_binary(state: &Rc<RefCell<TestState>>, request: proto::SendBinaryRequest) -> Reply {
         futures_lite::future::block_on(call(state.clone(), "SendBinary", &request.encode_to_vec()))
+    }
+
+    #[test]
+    fn closing_is_local_to_one_scene_and_survives_an_empty_poll() {
+        let closing = scene_state();
+        let other = scene_state();
+        let notice = proto::ServerClosing {
+            reason: "redeploy".into(),
+            deadline_ms: 1_800_000_060_000.0,
+        };
+        closing.borrow_mut().put(notice.clone());
+        let poll = |state| {
+            let reply = send_binary(state, Default::default()).unwrap();
+            proto::SendBinaryResponse::decode(reply.as_slice())
+                .unwrap()
+                .server_closing
+        };
+        assert_eq!(poll(&closing).as_ref(), Some(&notice));
+        assert_eq!(poll(&other), None);
+        assert_eq!(poll(&closing), Some(notice));
     }
 
     #[test]

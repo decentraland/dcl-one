@@ -68,6 +68,8 @@ pub enum MintError {
     /// `409 superseded`: send `remove-scene` and exit 0.
     #[error("the scene's entity is no longer active")]
     Superseded,
+    #[error("the pod is terminating")]
+    Terminating,
 }
 
 /// Timings; the defaults are the contract's.
@@ -151,6 +153,26 @@ impl MintClient {
             token_path,
             policy,
         })
+    }
+
+    /// One bounded lookup. An older controller rejects the empty credential list.
+    /// None means the engine must use its own fallback if it received SIGTERM.
+    pub async fn shutdown_budget(&self, engine_start: u64) -> Option<bool> {
+        let token = std::fs::read_to_string(&self.token_path).ok()?;
+        let mut response = self.http.post(self.url.clone())
+            .bearer_auth(token.trim())
+            .json(&serde_json::json!({"v":1,"engineStart":engine_start,"want":[],"shutdownBudget":true}))
+            .timeout(Duration::from_secs(1))
+            .send().await.ok()?;
+        if response.status() != reqwest::StatusCode::OK {
+            return None;
+        }
+        let bytes = read_capped(&mut response).await.ok()?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        if body["v"] != 1 {
+            return None;
+        }
+        body["longShutdown"].as_bool()
     }
 
     /// Mints `want`, retrying transient failures until it succeeds or fails for good.
@@ -318,9 +340,8 @@ impl MintClient {
                 Attempt::StaleEngine(expected)
             }
             (409, "superseded") => Attempt::Fail(MintError::Superseded),
-            // `terminating` includes a pod held for the failure cooldown: exiting 78 again is
-            // what the contract asks, and the kubelet's back-off spaces the retries
-            (403, "not-assigned" | "image-not-pinned") | (409, "terminating") => {
+            (409, "terminating") => Attempt::Fail(MintError::Terminating),
+            (403, "not-assigned" | "image-not-pinned") => {
                 Attempt::Fail(MintError::Fatal(format!("{status} {code}")))
             }
             (429 | 503, _) if status == 429 || retry_after.is_some() => {
