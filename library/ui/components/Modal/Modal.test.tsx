@@ -909,23 +909,6 @@ describe("when the modal is a page's own content", () => {
     expect(display).toEqual(['base none', '(max-width: 767px) inline-flex'])
   })
 
-  it('keeps the title bar at heading/4 and its content 48px under it on a phone', () => {
-    const sheet = postcss.parse(readFileSync(join(__dirname, 'Modal.module.css'), 'utf8'))
-    const phone = new Map<string, string>()
-    sheet.walkAtRules('media', (media) => {
-      if (media.params !== '(max-width: 767px)') return
-      media.walkRules((rule) => {
-        rule.walkDecls(/^(font-size|gap)$/, (decl) => {
-          for (const selector of rule.selectors) phone.set(selector + ' ' + decl.prop, decl.value)
-        })
-      })
-    })
-    expect(phone.get('.title font-size')).toBe('var(--dcl-font-size-heading-5)')
-    expect(phone.get('.titleBar .title font-size')).toBe('var(--dcl-font-size-heading-4)')
-    expect(phone.get('.root[open] gap')).toBe('var(--dcl-space-32)')
-    expect(phone.get(".root[data-layout='titled'][open] gap")).toBe('var(--dcl-space-48)')
-  })
-
   it('should promote a canonical detail to a native modal on a phone', () => {
     phone = true
     const onClose = vi.fn()

@@ -462,6 +462,10 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 ) : null}
               </div>
             ) : null}
+            {/* The warning's appearance, read out once: its figures change with every key, and Send offer reads those. */}
+            <span className={styles.srOnly} role="status">
+              {terms?.beyond ? 'With this offer, your open offers add up to more than your MANA.' : null}
+            </span>
             {step.status}
           </div>
         </form>

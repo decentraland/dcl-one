@@ -57,6 +57,23 @@ describe('when the modal draws a message', () => {
   })
 })
 
+describe('when the modal draws a title bar', () => {
+  it.each([1440, 390])(
+    'should keep the title at 20px and its content 48px under the bar at %ipx',
+    async (width) => {
+      await open('layout=titled', width, 900)
+      const drawn = await browser.evaluate(`(() => {
+        const title = document.querySelector('dialog h2')
+        const body = document.querySelector('[data-body]')
+        // The bar and the content are the dialog's own rows, whatever each holds.
+        const row = (node) => { while (node.parentElement.tagName !== 'DIALOG') node = node.parentElement; return node.getBoundingClientRect() }
+        return { size: getComputedStyle(title).fontSize, gap: Math.round(row(body).top - row(title).bottom) }
+      })()`)
+      expect(drawn).toEqual({ size: '20px', gap: 48 })
+    }
+  )
+})
+
 describe('when the modal draws an event detail', () => {
   it('should draw an 880px card, its cover edge to edge, 90px clear of a tall detail', async () => {
     const m = await open('layout=detail&tall=1', 1440, 900)
