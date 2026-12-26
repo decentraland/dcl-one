@@ -9,14 +9,15 @@
 
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import type { ChainId } from "@shop/model/chain";
+import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { chainLabel, chainName, type ChainId } from "@shop/model/chain";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensureManaAllowance } from "../lib/mana";
-import { refuseReported } from "../lib/reported";
+import { refuseReported, ReportedTokenError } from "../lib/reported";
 import { acceptTrade, ListingMismatchError, plainListing, TRADE_ASSET, type Trade } from "../lib/trades";
-import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
 
 /** `clearing`: an earlier MANA allowance that falls short goes to zero first, on Ethereum alone. */
 export type OrderPhase = "clearing" | "approving" | "confirming" | "pending";
@@ -49,13 +50,22 @@ async function buyerOf({ provider, account, wait }: { provider: Eip1193Provider;
   return buyer;
 }
 
-/** A sale stopped because the wallet left the buyer's account says whether this purchase's approval had gone out. */
+/**
+ * A sale that stopped before the wallet was asked for it, once this purchase's own approval had gone out: it says so, as that
+ * approval stands. Anything else is as it was: the wallet may have had the sale.
+ */
 function stoppedAfterApproval(e: unknown, approval: string | null): unknown {
-  if (e instanceof WalletAccountChangedError && approval !== null) return new WalletAccountChangedError({ approvalSent: true });
-  // The review ended while the approval waited on the wallet: that approval stands, and no sale went.
-  if (e instanceof ReviewEndedError && approval !== null) {
+  if (approval === null) return e;
+  if (e instanceof WalletAccountChangedError) return new WalletAccountChangedError({ approvalSent: true });
+  if (e instanceof ReportedTokenError) return new ReportedTokenError({ approvalSent: true });
+  if (e instanceof ReviewEndedError) {
     return Object.assign(new ReviewEndedError("Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."), { approvalSent: true });
   }
+  const stopped = (what: string, next: string) =>
+    Object.assign(new Error(`Your MANA approval went out, but your wallet then ${what}, so the purchase stopped before it was sent and nothing was bought. ${next}`, { cause: e }), { approvalSent: true });
+  // This page's own class, by identity: a wallet's error with that name may come after it sent the sale.
+  if (e instanceof WrongNetworkError) return stopped(`switched to ${chainName(e.current) ?? "another network"}`, `Switch back to ${chainLabel(e.required)} and buy again.`);
+  if (walletSilent(e)) return stopped("stopped answering", "Check that your wallet is unlocked, then buy again.");
   return e;
 }
 

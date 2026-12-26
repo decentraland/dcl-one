@@ -11,7 +11,7 @@ import { encodeFunctionData } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
-import { ALLOWANCE_UNREAD, AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
+import { AllowanceClearedError, AuthorizationUnreadError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
 import { overBy } from "@shop/market/lib/sent";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
@@ -98,7 +98,7 @@ async function allowanceSince(chainId: ChainId, owner: string, spender: string, 
       // No answer, or a node that hasn't got that block: tried again with a new head.
     }
   }
-  throw new Error(ALLOWANCE_UNREAD);
+  throw new AuthorizationUnreadError(true);
 }
 
 /**
@@ -212,7 +212,7 @@ async function decideApproval(
   try {
     allowance = await allowed();
   } catch {
-    throw new Error(ALLOWANCE_UNREAD);
+    throw new AuthorizationUnreadError(!!earlier || approvalFloors.has(key));
   }
   if (allowance >= opts.amount) {
     await stillOn(opts.provider, owner, ms);

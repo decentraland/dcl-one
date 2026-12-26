@@ -1318,6 +1318,39 @@ describe("a token reported as stolen", () => {
     }
   });
 
+  const WENT = "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings.";
+  const ONLY = "This item was reported as stolen, so this can't be completed.";
+  it.each<[string, "an older order" | "a signed listing", boolean, string]>([
+    ["says that its approval went out when it was reported only then", "an older order", false, WENT],
+    ["says that its approval went out when it was reported only then", "a signed listing", false, WENT],
+    ["says no approval went out when it needed none", "an older order", true, ONLY],
+    ["says no approval went out when it needed none", "a signed listing", true, ONLY],
+  ])("%s, for %s (already allowed: %s)", async (_, kind, covered, message) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    const market = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
+    const price = manaFromWhole(1);
+    restore = fakeChain({ contracts: { [market]: { abi: MARKETPLACE_ABI, answer: () => 0n }, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => (covered ? price : 0n) } } });
+    const shown = { contractAddress: BOOK.land, tokenId: "42" };
+    const creation = await createManaListing({ review: reviewAttempt(), provider: fakeWallet({ key: `0x${"7".repeat(64)}`, chainId: CHAIN.ETHEREUM }), nft: { ...shown, chainId: CHAIN.ETHEREUM }, priceWei: price, expiresAtMs: Date.now() + 60_000 });
+    const { setShopClient } = await import("@play/shop/api");
+    const { fakeShop } = await import("../testing");
+    // Only the sale's own read finds the report: the first is the approval's, asked only when one is needed.
+    let asked = 0;
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: ++asked > (covered ? 0 : 1) } } }) }]).client);
+    try {
+      const given = { review: reviewAttempt(), provider: wallet, account: wallet.address, wait: noWait };
+      const failed = await (kind === "an older order"
+        ? executeLegacyOrder({ ...given, order: { ...shown, price: price.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address } })
+        : buyTradeWithMana({ ...given, trade: { ...creation, id: "t", contract: market }, token: shown })
+      ).catch((e: unknown) => e);
+      expect(failed).toMatchObject({ name: "ReportedTokenError", approvalSent: !covered });
+      expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message, final: true });
+      expect(wallet.sent).toHaveLength(covered ? 0 : 1);
+    } finally {
+      setShopClient(null);
+    }
+  });
+
   it("is never paid for: a purchase through a trade stops before its MANA approval", async () => {
     const seller = fakeWallet({ key: `0x${"7".repeat(64)}` });
     const wallet = fakeWallet();
@@ -1730,6 +1763,63 @@ describe("a MANA approval still confirming", () => {
     expect(other.sent).toHaveLength(0);
   });
 
+  describe.each<[string, (provider: Eip1193Provider, buyer: string, wait: WaitOptions) => Promise<string>]>([
+    ["an older order", (provider, buyer, wait) =>
+      executeLegacyOrder({ review: reviewAttempt(), provider, account: buyer, order: { contractAddress: BOOK.collection, tokenId: "42", price: AMOUNT.toString(), chainId: CHAIN.POLYGON, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address }, wait })],
+    ["a signed listing", async (provider, buyer, wait) => {
+      restore?.();
+      restore = fakeChain({
+        contracts: {
+          [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+          [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? allowance : 0n) },
+        },
+      });
+      const creation = await createManaListing({ review: reviewAttempt(), provider: fakeWallet({ key: `0x${"7".repeat(64)}` }), nft: { contractAddress: BOOK.collection, tokenId: "42", chainId: CHAIN.POLYGON }, priceWei: AMOUNT, expiresAtMs: Date.now() + 60_000 });
+      return buyTradeWithMana({ review: reviewAttempt(), provider, account: buyer, trade: { ...creation, id: "t", contract: MARKET }, wait });
+    }],
+  ])("%s, once its approval went out", (_, buy) => {
+    const WENT = "Your MANA approval went out, but your wallet then";
+    const STOPPED = "so the purchase stopped before it was sent and nothing was bought.";
+    it.each<[string, { chain?: unknown; accounts?: unknown }, string]>([
+      ["is on another network", { chain: "0x1" }, `${WENT} switched to Ethereum, ${STOPPED} Switch back to Polygon and buy again.`],
+      ["is on a network the Shop has no name for", { chain: "0x2105" }, `${WENT} switched to another network, ${STOPPED} Switch back to Polygon and buy again.`],
+      ["is locked", { accounts: [] }, `${WENT} stopped answering, ${STOPPED} Check that your wallet is unlocked, then buy again.`],
+      ["doesn't answer", { accounts: new Promise(() => {}) }, `${WENT} stopped answering, ${STOPPED} Check that your wallet is unlocked, then buy again.`],
+    ])("says so when the wallet %s", async (_, moved, message) => {
+      const { provider, box } = switchable();
+      const wallet = box.current!;
+      let answers: { chain?: unknown; accounts?: unknown } = {};
+      onRelay = () => void (answers = moved);
+      const moving = {
+        request: (args) => (args.method === "eth_chainId" && answers.chain ? answers.chain : args.method === "eth_accounts" && answers.accounts ? answers.accounts : provider.request(args)) as Promise<unknown>,
+      } as Eip1193Provider;
+      const failed = await buy(moving, wallet.address, quick).catch((e: unknown) => e);
+      expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message });
+      expect(failed).toMatchObject({ approvalSent: true, cause: expect.any(Error) });
+      expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
+    });
+
+    it.each<[string, Error]>([
+      ["a wallet's own error of another network", Object.assign(new Error("Wrong network."), { name: "WrongNetworkError", current: 1, required: 137 })],
+      ["a wallet that disconnected with the purchase in hand", Object.assign(new Error("Disconnected."), { code: 4900 })],
+    ])("doesn't say that it stopped before it was sent on %s", async (_, answer) => {
+      const { provider, box } = switchable();
+      const wallet = box.current!;
+      onRelay = () => wallet.failNext("eth_sendTransaction", answer);
+      await expect(buy(provider, wallet.address, quick)).rejects.toBe(answer);
+      expect(relayed).toHaveLength(1);
+    });
+
+    it("says only what happened when it needed no approval", async () => {
+      allowance = AMOUNT;
+      const { provider, box } = switchable();
+      const wallet = box.current!;
+      const elsewhere = { request: (args) => (args.method === "eth_chainId" ? Promise.resolve("0x1") : provider.request(args)) } as Eip1193Provider;
+      await expect(buy(elsewhere, wallet.address, quick)).rejects.toBeInstanceOf(WrongNetworkError);
+      expect([relayed.length, wallet.sent.length]).toEqual([0, 0]);
+    });
+  });
+
   it("a nonce read that never answers ends the approval unprompted and unsent, and frees the next purchase", async () => {
     nonceStalled = true;
     const wallet = fakeWallet();
@@ -1797,7 +1887,7 @@ describe("a MANA approval still confirming", () => {
   it("an allowance read that fails before sending sends nothing, and frees the next purchase", async () => {
     allowanceDown = true;
     const wallet = fakeWallet();
-    await expect(approve(wallet)).rejects.toThrow(/couldn't read your MANA allowance/);
+    await expect(approve(wallet)).rejects.toThrow("We couldn't read your MANA authorization. Nothing was sent. Try again in a moment.");
     expect(relayed).toHaveLength(0);
     allowanceDown = false;
     await expect(approve(wallet)).resolves.toBe(approvalHash(1));

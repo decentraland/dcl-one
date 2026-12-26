@@ -9,7 +9,7 @@ import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -40,7 +40,7 @@ import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
-import { purchaseStopped } from "../reportedToken";
+import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
 
 type LandTradeBuyProps = {
@@ -99,6 +99,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the order on the page, and when the dialog goes.
   const changed = listingChanged || reported;
+  const reportedNow = useRef(reported);
+  reportedNow.current = reported;
   const attempts = useReviewAttempts(changed);
   const [trade, setTrade] = useState<{ value: Trade | null; failed: boolean }>({ value: null, failed: false });
   useEffect(() => {
@@ -173,7 +175,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       });
       bought(hash);
     } catch (e) {
-      const failure = purchaseFailure(e, sent);
+      const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
@@ -295,7 +297,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed ? undefined : () => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

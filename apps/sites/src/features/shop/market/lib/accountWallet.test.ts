@@ -338,6 +338,17 @@ describe("the browser wallet of the signed-in account", () => {
         expect(state.asked).toHaveLength(1);
       });
 
+      it("is heard no more on the network when it refuses to stop telling its account", async () => {
+        const { heard, wallet } = moving("eth_chainId", {});
+        const stop = wallet.removeListener!;
+        wallet.removeListener = (event, listener) => {
+          if (event === "accountsChanged") throw new Error("revoked");
+          return stop(event, listener);
+        };
+        expect(await send(wallet)).toBe(HASH);
+        expect(heard.get("chainChanged")!.size).toBe(0);
+      });
+
       it("is asked nothing for a signature when it says that it left the account as it answered", async () => {
         const { state, wallet } = walletOn([A]);
         const answer = wallet.request;
