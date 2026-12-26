@@ -1899,9 +1899,11 @@ fn candidate_legs_apart(
     // Ids of several contracts filter as pairs, which a page's LAND leg joins
     // after reading every parcel and estate: the LAND tokens among them bound
     // it by key, and drop no row the outer filter keeps. Not on the other
-    // legs, where a token id alone matches every collection.
+    // legs, where a token id alone matches every collection, nor on ranked
+    // keys, which the ids filtered already.
+    let ranked = matches!(from, Candidates::RankedLand(_));
     let land_tokens = match land {
-        Some(net) if sources.land && ethereum && !f.ids.is_empty() => {
+        Some(net) if sources.land && ethereum && !ranked && !f.ids.is_empty() => {
             let (contracts, tokens) = parse_nft_ids(&f.ids);
             let tokens: Vec<String> = contracts
                 .iter()
@@ -10339,6 +10341,7 @@ mod tests {
         let ((page, _), _) =
             build_nfts_query(&f, sources_for(&f), Some(LAND_MAINNET), 1, 0, 1, None);
         assert!(page.contains("rental_keys AS MATERIALIZED"));
+        assert!(!page.contains("tr.token_id = ANY("));
         let reference = NftFilters {
             is_on_rent: false,
             ..f.clone()
@@ -10361,8 +10364,9 @@ mod tests {
 
     /// Ids of several contracts, LAND's or not, reach the LAND leg as a key
     /// probe: their page and total never scan every parcel and estate, in
-    /// the custom and the generic plan. 20,000 parcels and 2,000 estates,
-    /// analyzed.
+    /// the custom and the generic plan. The same for a page sorted by price,
+    /// which reads the leg in two parts, and for the listed ones. 20,000
+    /// parcels and 2,000 estates, some listed, analyzed.
     #[tokio::test]
     async fn ids_of_several_contracts_never_scan_all_land() {
         let Some(own) = crate::market::tests::support::OwnDb::create("nftidsplan").await else {
@@ -10377,7 +10381,11 @@ mod tests {
              SELECT '{ESTATE_REGISTRY_MAINNET}', g, '{owner}', 20000 + g, 0 FROM generate_series(1, 2000) g; \
              INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) \
              SELECT g, g % 2000 + 1, g, 0 FROM generate_series(1, 10000) g; \
-             ANALYZE land_authz.token_right, land_authz.estate_land"
+             INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             SELECT 'ethereum', '{LAND_REGISTRY_MAINNET}', g, 'p' || g, '{owner}', 'open', '{owner}', g, 4000000000000, g, g, 1, 0 FROM generate_series(1, 3000) g WHERE g <> 12; \
+             INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             SELECT 'ethereum', '{ESTATE_REGISTRY_MAINNET}', g, 'e' || g, '{owner}', 'open', '{owner}', g, 4000000000000, g, g, 1, 0 FROM generate_series(1, 500) g WHERE g <> 14; \
+             ANALYZE land_authz.token_right, land_authz.estate_land, shop.nft_order"
         )))
         .execute(&pool)
         .await
@@ -10394,9 +10402,23 @@ mod tests {
             (ESTATE_REGISTRY_MAINNET, "14"),
         ];
         let items = [(c1, "11"), (c2, "12")];
-        for (ids, found) in [(&land[..], &land[..]), (&items[..], &[])] {
+        let listed = [land[0], land[2]];
+        let cheapest = Some(("sortBy", "cheapest"));
+        let on_sale = Some(("isOnSale", "true"));
+        for (ids, extra, found) in [
+            (&land[..], None, &land[..]),
+            (&land[..], cheapest, &land[..]),
+            (&land[..], on_sale, &listed[..]),
+            (&items[..], None, &[]),
+            (&items[..], cheapest, &[]),
+            (&items[..], on_sale, &[]),
+        ] {
             let ids: Vec<String> = ids.iter().map(|(c, t)| format!("{c}-{t}")).collect();
-            let query: Vec<(&str, &str)> = ids.iter().map(|id| ("id", id.as_str())).collect();
+            let query: Vec<(&str, &str)> = ids
+                .iter()
+                .map(|id| ("id", id.as_str()))
+                .chain(extra)
+                .collect();
             let f = parse_filters(&pairs(&query)).unwrap();
             assert!(crate::market::nfts::merges_land(&f));
             let s = Sources {
@@ -10459,7 +10481,7 @@ mod tests {
                             node["Index Cond"]
                                 .as_str()
                                 .is_some_and(|cond| cond.contains("token_id")),
-                            "{mode} plan of the {what}, {ids:?}: {node:#}"
+                            "{mode} plan of the {what}, {query:?}: {node:#}"
                         );
                     }
                 }
