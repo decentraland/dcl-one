@@ -777,17 +777,28 @@ mod tests {
             offset: 480,
             ..page(None)
         };
-        for filters in [page(None), page(Some("7")), newest] {
+        let refused = PlaceListFilters {
+            refused_worlds: std::sync::Arc::new(vec!["refused.dcl.eth".into()]),
+            ..page(None)
+        };
+        for filters in [page(None), page(Some("7")), newest, refused] {
             let (sql, binds, live) =
                 super::super::list_sql_from(&filters, true, super::super::ListSource::catalogue());
-            assert!(binds.is_empty() && live.is_empty(), "{binds:?} {live:?}");
-            let custom: Vec<String> =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")))
-                    .bind(filters.limit)
-                    .bind(filters.offset)
-                    .fetch_all(&pool)
-                    .await
-                    .unwrap();
+            assert_eq!(binds.len(), usize::from(!filters.refused_worlds.is_empty()));
+            assert!(live.is_empty(), "{live:?}");
+            let mut explain = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")));
+            for bind in &binds {
+                explain = super::super::query::bind_param(explain, bind);
+            }
+            let custom: Vec<String> = explain
+                .bind(filters.limit)
+                .bind(filters.offset)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| sqlx::Row::get(row, 0))
+                .collect();
             let generic: Vec<String> =
                 sqlx::raw_sql(sqlx::AssertSqlSafe(format!("EXPLAIN (GENERIC_PLAN) {sql}")))
                     .fetch_all(&pool)
@@ -802,6 +813,37 @@ mod tests {
                 assert!(!text.contains("Seq Scan on place "), "{text}");
             }
         }
+    }
+
+    /// The Genesis places of a list are counted from an index alone, also
+    /// while the name of a World is refused.
+    #[tokio::test]
+    async fn places_are_counted_from_an_index_while_a_world_is_refused() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        sqlx::raw_sql("SET enable_seqscan = off; SET enable_bitmapscan = off")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let filters = PlaceListFilters {
+            only_places: true,
+            refused_worlds: std::sync::Arc::new(vec!["refused.dcl.eth".into()]),
+            ..Default::default()
+        };
+        let (clause, binds) = super::super::query::build_where_from(&filters, true, 1, false);
+        assert_eq!(binds.len(), 1);
+        let sql =
+            format!("EXPLAIN (GENERIC_PLAN) SELECT count(*) FROM explore.place WHERE {clause}");
+        let plan: Vec<String> = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| sqlx::Row::get(row, 0))
+            .collect();
+        let text = plan.join("\n");
+        assert!(text.contains("Index Only Scan"), "{text}");
     }
 
     /// `id`, `world_name` and `base_position` have no bound together, only

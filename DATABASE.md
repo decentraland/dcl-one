@@ -6340,6 +6340,14 @@ sends one at login (`only_sdk7=true`, 48 rows).
   refuse a row that is valid without it. A page reads them from the row, not
   its document.
 - Lists that name Worlds or parcels skip the check, and lookups never had it.
+- While the Worlds area refuses the name of a World this node holds, each list
+  also has `(world IS FALSE OR lower(world_name) <> ALL($n))` with those names,
+  which the indexes of the Genesis places imply, so a count of those stays
+  index-only. Otherwise its statement has no such condition.
+- Those names come from one read of the World names of `explore.place_indexed`
+  and `worlds.worlds`, at most every 10 seconds in each process (2,000 Worlds
+  take PostgreSQL 4 to 8 ms from a warm cache). It runs beside the request that
+  finds them old; only the first list of a process waits for it.
 
 A write of a place runs the function once, about 0.01 ms, and adds one
 boolean entry to each index of its table.

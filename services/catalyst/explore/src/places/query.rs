@@ -362,6 +362,15 @@ pub(super) fn build_where_from(
         clauses.push(format!("(world IS FALSE OR id = lower(world_name){scene})"));
     }
     clauses.push(SHOW_IN_PLACES_CLAUSE.to_string());
+    if !f.refused_worlds.is_empty() {
+        // `world IS FALSE` as the indexes state it, so a count of Genesis
+        // places still reads its index alone.
+        clauses.push(format!(
+            "(world IS FALSE OR lower(world_name) <> ALL(${idx}))"
+        ));
+        binds.push(Bind::TextArray(f.refused_worlds.to_vec()));
+        idx += 1;
+    }
     if f.only_categorized {
         clauses.push("array_length(categories, 1) > 0".to_string());
     }
