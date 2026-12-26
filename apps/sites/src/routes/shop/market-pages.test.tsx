@@ -2124,6 +2124,29 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       });
 
       it.each([
+        ["Authorize", false],
+        ["Sign offer", false],
+        ["Authorize", true],
+      ] as const)("goes back to the form from %s, and asks the wallet for nothing, when the day chosen comes while the balance is read (one still confirming: %s)", async (step, sent) => {
+        let comes = false;
+        const balance = () => {
+          // Its end is still ahead.
+          if (comes) vi.setSystemTime(FIXTURE_NOW + 30 * 86_400_000);
+          return 1000n * WHOLE;
+        };
+        const m = sent ? await confirming({ balance }) : step === "Authorize" ? await start({ balance }) : await authorized({ balance });
+        const before = [signedKinds(m), relayed.length];
+        comes = true;
+        press(step);
+        expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+        expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+        expect(screen.getByText(sent || step === "Sign offer" ? "The offer wasn't sent." : "Nothing was sent.")).toBeInTheDocument();
+        expect(send()).toBeDisabled();
+        expect([signedKinds(m), relayed.length]).toEqual(before);
+        expect(m.posted).toHaveLength(0);
+      });
+
+      it.each([
         ["Authorize", "was drawn again since", true],
         ["Authorize", "was not drawn since", false],
         ["Sign offer", "was drawn again since", true],

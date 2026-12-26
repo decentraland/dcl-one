@@ -297,6 +297,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         const said = went && e instanceof EstateCheckError ? new Error(`${e.why} ${unsent}`, { cause: e }) : (e as Error);
         throw e instanceof EstateCheckError && !e.later ? inForm(said) : said;
       });
+      // The day chosen may have come during those reads, with its end still ahead: only the form can take another date.
+      if (dayPassed()) throw inForm(new Error(unsent));
       if (!review.live()) throw new ReviewEndedError(`This offer changed before it was signed. ${unsent}`);
       // The wallet signs this bid and no other: the item, the MANA and the expiry confirmed here.
       const confirmed = confirmIntent({

@@ -100,6 +100,20 @@ describe("a wallet's offer on an Estate", () => {
     expect(posted).toEqual([]);
   });
 
+  it("should ask the wallet for nothing when the day chosen comes while its parcels are read", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now(), shouldAdvanceTime: true });
+    const { wallet, dialog, send } = await open(estate);
+    await waitFor(() => expect(send()).toBeEnabled());
+    vi.mocked(readEstateAsShown).mockImplementation(async () => {
+      vi.setSystemTime(Date.now() + 30 * 86_400_000);
+      return { fingerprint: FINGERPRINT, asShown: true } as never;
+    });
+    fireEvent.click(send());
+    expect(await within(dialog).findByText("Choose a date after today.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Nothing was sent.")).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
   it("should keep an authorization still confirming on its step when its parcels can't be read, and say that the offer wasn't sent once they changed", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
     restore();
