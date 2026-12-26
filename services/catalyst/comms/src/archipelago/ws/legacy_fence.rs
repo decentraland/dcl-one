@@ -513,6 +513,33 @@ mod tests {
         socket.finish().await;
     }
 
+    /// Each of these leaves the assignment and the Pulse row as they were.
+    #[tokio::test]
+    async fn a_ban_and_a_new_admission_fence_are_noticed_by_the_next_check() {
+        for change in [
+            "INSERT INTO social.user_bans(banned_address,banned_by,reason) VALUES ($1,'fixture','fixture')",
+            "UPDATE social.island_admission_fences SET generation=generation+1 WHERE wallet=$1",
+            "UPDATE social.island_admission_fences SET token_floor=token_floor+1 WHERE wallet=$1",
+        ] {
+            let Some(mut socket) = Fixture::new(true).await else {
+                return;
+            };
+            socket.deliver().await;
+            let done = sqlx::query(change)
+                .bind(&socket.wallet)
+                .execute(&socket.pool)
+                .await
+                .unwrap();
+            assert_eq!(done.rows_affected(), 1, "{change}");
+            socket.poll().await;
+            assert!(!socket.announced_again(), "{change}");
+            advance(36).await;
+            socket.poll().await;
+            assert!(socket.announced_again(), "{change}");
+            socket.finish().await;
+        }
+    }
+
     #[tokio::test]
     async fn without_a_required_generation_every_poll_checks() {
         let Some(mut socket) = Fixture::new(false).await else {
