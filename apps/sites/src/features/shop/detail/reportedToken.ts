@@ -2,12 +2,18 @@
 import { useRef } from "react";
 
 import { useShopQuery } from "@dcl/one-ui";
+import { ReviewEndedError } from "@shop/model/review";
 import { shopReads } from "@/data/lib/shop/reads";
+import { ReportedTokenError } from "../market/lib/reported";
 
 export const REPORTED_LINE = "This item was reported as stolen. It can't be bought, sold or rented here.";
 
 /** What a purchase open on its page says once it can't go on: the token was reported, or its listing isn't the one reviewed. */
 export const purchaseStopped = (reported: boolean): string => (reported ? REPORTED_LINE : "This listing changed. Close and review it again.");
+
+/** What stopped a purchase, once its token is `reported`: the report ended its review, not a change of its listing. */
+export const stoppedByReport = (e: unknown, reported: boolean): unknown =>
+  reported && e instanceof ReviewEndedError ? new ReportedTokenError({ approvalSent: (e as { approvalSent?: boolean }).approvalSent }) : e;
 
 /**
  * True only when the node says so: while it can't tell, or the read is out or failed, the page shows no warning. An old

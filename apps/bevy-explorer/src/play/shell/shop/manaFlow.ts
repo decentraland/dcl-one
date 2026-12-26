@@ -42,6 +42,7 @@ import {
 } from './manaPurchase'
 import { boundedReader, deadline, manaIncluded, resolveMana, verifiedVenue } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 import { isGaslessUnavailable, isSignatureDeclined, provedNotSent, readMetaTxNonce, relaySignedMetaTransaction } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
+import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { STORAGE_REFUSED, type Ledger } from './ledger'
 import { assertWalletAccount, WalletRefusal } from './walletGuard'
 import type { Checkout, DialogSlot, ManaQuote, ManaQuotePart, Operation, Quote, QuotePart, ShellPurchaseHandlers, ShellPurchaseView, ShellShopServices, ShellShopWallet } from './purchase'
@@ -74,6 +75,8 @@ export function authorizeFailure(e: unknown): string {
   }
   const limit = relayLimitText(e)
   if (limit) return limit
+  // Refused by the page's own guard, before the wallet was asked: its words say why.
+  if (e instanceof RefusedBeforeWallet) return e.message
   if (isSignatureDeclined(e) || isRejection(e)) return 'You declined the authorization in your wallet.'
   if (isPendingTxError(e)) return "Your authorization is still confirming, and your purchase hasn't been submitted. Try again in a moment."
   return friendlyError(e, AUTHORIZE_NOT_THROUGH)

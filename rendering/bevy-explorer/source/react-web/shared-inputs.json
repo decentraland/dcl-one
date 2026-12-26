@@ -15931,7 +15931,7 @@
     },
     {
       "path": "library/shop/model/chain.ts",
-      "sha256": "ee760324f036a8080bf5156a064db76f2d9382585b1d06b26c74e5f14ce42001"
+      "sha256": "0c047db9053e5a2aa5821dd5521fd67c493d86af5afb54d443fa93ad0b060f7e"
     },
     {
       "path": "library/shop/model/decimal.ts",

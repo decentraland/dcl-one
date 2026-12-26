@@ -13,8 +13,11 @@ export class ReportedTokenError extends Error {
   override name = "ReportedTokenError";
   /** EIP-1193's 4100, as the flows read a refusal before the network. */
   readonly code = 4100;
-  constructor() {
-    super(ERROR_COPY.reported);
+  /** This purchase's own MANA approval had gone out by then, and stands. */
+  readonly approvalSent: boolean;
+  constructor({ approvalSent = false }: { approvalSent?: boolean } = {}) {
+    super(approvalSent ? "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings." : ERROR_COPY.reported);
+    this.approvalSent = approvalSent;
   }
 }
 

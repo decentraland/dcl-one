@@ -4,7 +4,7 @@ import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ALLOWANCE_UNREAD } from "@shop/market/lib/allowance";
+import { AuthorizationUnreadError } from "@shop/market/lib/allowance";
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { ensureAllowance, erc20Abi, resetUnconfirmedAllowancesForTests, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { fakeWallet } from "../market/testing";
@@ -192,7 +192,7 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     state.lag = 1n;
     state.heads = 0;
 
-    await expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+    await expect(ask()).rejects.toThrow(new AuthorizationUnreadError(true));
     expect(state.heads).toBe(5);
     expect(wallet.sent).toHaveLength(1);
   });
@@ -240,7 +240,7 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     // On a fake clock each read waits exactly its limit (200 ms here), whatever else the machine is doing.
     vi.useFakeTimers();
     try {
-      const unread = expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+      const unread = expect(ask()).rejects.toThrow(new AuthorizationUnreadError(true));
       await vi.advanceTimersByTimeAsync(1_000);
       await unread;
     } finally {
@@ -283,7 +283,7 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
       const failed = ask({ pollMs: 0 }, 50).catch((e: unknown) => [e, Date.now() - start]);
       await vi.advanceTimersByTimeAsync(1_000);
       // Each waits its whole limit, and the two spend the budget: no gap is waited after them.
-      expect(await failed).toEqual([new Error(ALLOWANCE_UNREAD), 450]);
+      expect(await failed).toEqual([new AuthorizationUnreadError(true), 450]);
     } finally {
       vi.useRealTimers();
     }

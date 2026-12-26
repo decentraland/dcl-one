@@ -4,24 +4,13 @@
 // account the wallet is asked nothing, and the site follows it (`wallet-account-switch.ts`): the page opens again as that
 // account, or asks it to sign in. An email account's in-app signer names its own account and needs none of this.
 
-import { RefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
-import { askedFor, refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
-import { ERROR_COPY } from "@shop/checkout/lib/errors";
+import { askedFor, readChainId, refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { ReviewEndedError } from "@shop/model/review";
 import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 
 import { askingAccounts, eventMethods } from "@/data/lib/auth/wallet-account-switch";
-import { WalletAccountChangedError } from "./tx";
-
-/** The wallet didn't say which account it is on: it is locked, or doesn't answer. It was asked for nothing else. */
-class WalletUnreadError extends RefusedBeforeWallet {
-  override name = "WalletUnreadError";
-  readonly code = 4100;
-  constructor() {
-    super(ERROR_COPY.walletUnauthorized);
-  }
-}
+import { WalletAccountChangedError, WalletUnreadError } from "./tx";
 
 /**
  * The account a request asks its owner to confirm for; undefined for one the wallet answers on its own. A kind of
@@ -52,11 +41,10 @@ async function currentAccount(wallet: Eip1193Provider): Promise<string> {
 const handedOut = new WeakMap<Eip1193Provider, { account: string; guarded: Eip1193Provider }>();
 
 async function currentChain(wallet: Eip1193Provider): Promise<number> {
-  // A wallet can throw at the call itself, before it returns a promise: that is a failed read too.
-  const ask = async () => wallet.request({ method: "eth_chainId" });
-  const chain = Number(await bounded(ask(), READ_TIMEOUT_MS).catch(() => NaN));
-  if (!Number.isSafeInteger(chain)) throw new WalletUnreadError();
-  return chain;
+  // Read as `requireChain` reads it. A wallet that throws at the call itself is a failed read too.
+  return bounded(readChainId(wallet), READ_TIMEOUT_MS).catch(() => {
+    throw new WalletUnreadError();
+  });
 }
 
 /**
@@ -70,10 +58,12 @@ function leaving(wallet: Eip1193Provider, account: string, chainId?: number): { 
     ["chainChanged", (chain) => { if (chainId !== undefined && Number(chain) !== chainId) state.moved = true; }],
   ];
   const each = (method: "on" | "removeListener") => {
-    try {
-      for (const [event, listener] of said) events?.[method].call(wallet, event, listener);
-    } catch {
-      // An extension can refuse a listener, or revoke access to its provider while the page is open.
+    for (const [event, listener] of said) {
+      try {
+        events?.[method].call(wallet, event, listener);
+      } catch {
+        // An extension can refuse a listener, or revoke access to its provider while the page is open: the other one still goes.
+      }
     }
   };
   const state = { moved: false, stop: () => each("removeListener") };

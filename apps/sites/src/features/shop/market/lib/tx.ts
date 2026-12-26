@@ -13,7 +13,7 @@ import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { askingFor, isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
-import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
+import { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
 import { ReportedTokenError, sellsReported } from "./reported";
 import { rpc } from "./rpc";
@@ -95,6 +95,25 @@ export class WalletAccountChangedError extends RefusedBeforeWallet {
   }
 }
 
+/** The wallet didn't say which account or network it is on: it is locked, or doesn't answer. It was asked for nothing else. */
+export class WalletUnreadError extends RefusedBeforeWallet {
+  override name = "WalletUnreadError";
+  readonly code = 4100;
+  constructor() {
+    super(ERROR_COPY.walletUnauthorized);
+  }
+}
+
+/** The wallet names no account: it is locked, or not connected to this site. It keeps `Error`'s name, as failure reports know it. */
+class NoWalletAccountError extends Error {
+  constructor() {
+    super("Connect your wallet to continue.");
+  }
+}
+
+/** Whether what stopped a write is that the wallet didn't answer the reads made right before it is asked: it was asked for nothing. */
+export const walletSilent = (e: unknown): boolean => e instanceof WalletUnreadError || e instanceof NoWalletAccountError || e instanceof ReadTimeoutError;
+
 export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
@@ -133,8 +152,9 @@ export function walletRefused(e: unknown): boolean {
  * `onSubmitted` had it: only that says the sale went out. A wait that ran out or a revert before it was the MANA
  * approval's. An approval still confirming carries its hash, and a second Buy then would send a second approval,
  * so that answer offers none. `clears`: what is still confirming is the clearing before that approval. `allows`: what that approval would allow.
+ * `final`: another Buy can't succeed, as the token is reported.
  */
-export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean; allows: bigint | null } | { kind: "error"; message: string };
+export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean; allows: bigint | null } | { kind: "error"; message: string; final?: true };
 
 /** What the dialog says while one of those two keeps confirming. */
 export const stillPending = (failure: { kind: "pending" | "approval-pending"; txHash: string }): string =>
@@ -150,13 +170,13 @@ export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailur
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };
-  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought." };
+  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(e instanceof ReportedTokenError ? { final: true } : {}) };
 }
 
 export async function walletAccount(provider: Eip1193Provider): Promise<string> {
   const accounts = (await provider.request({ method: "eth_accounts" })) as string[] | undefined;
   const account = accounts?.[0];
-  if (!account) throw new Error("Connect your wallet to continue.");
+  if (!account) throw new NoWalletAccountError();
   return account.toLowerCase();
 }
 
