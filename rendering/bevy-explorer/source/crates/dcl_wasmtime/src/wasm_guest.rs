@@ -245,8 +245,8 @@ const PRECOMPILED_FEATURES: &[&str] = if cfg!(target_arch = "x86_64") {
 };
 
 /// Where the precompiled form of `wasm` is: beside the executable and nowhere else, since it is
-/// native code. Its name says what it was compiled from, so one left by another build is not
-/// found.
+/// native code. Its name says what wasm it was compiled from, not by which wasmtime: a new
+/// executable needs `write_precompiled_runtime` again.
 fn precompiled_path(asset: RuntimeAsset, wasm: &[u8]) -> std::io::Result<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -257,7 +257,21 @@ fn precompiled_path(asset: RuntimeAsset, wasm: &[u8]) -> std::io::Result<std::pa
 
 fn open_precompiled(asset: RuntimeAsset) -> Option<std::fs::File> {
     let wasm = runtime(asset)?.1.ok()?;
-    std::fs::File::open(precompiled_path(asset, &wasm).ok()?).ok()
+    let opened = precompiled_path(asset, &wasm).and_then(std::fs::File::open);
+    opened
+        .inspect_err(|e| {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                warn_unusable(asset, e);
+            }
+        })
+        .ok()
+}
+
+fn warn_unusable(asset: RuntimeAsset, error: &dyn std::fmt::Debug) {
+    warn!(
+        "{} is compiled now, its precompiled form cannot be used: {error:?}",
+        asset.name()
+    );
 }
 
 /// The precompiled modules there are, opened before the host restricts filesystem access.
@@ -271,7 +285,8 @@ fn opened_precompiled(asset: RuntimeAsset) -> Option<std::fs::File> {
     let at = MODULES
         .iter()
         .position(|module| module.name() == asset.name())?;
-    opened[at].as_ref()?.try_clone().ok()
+    let file = opened[at].as_ref()?.try_clone();
+    file.inspect_err(|e| warn_unusable(asset, e)).ok()
 }
 
 /// A module of the scene runtime: `precompiled` where this host can run it, or `wasm` compiled
@@ -289,10 +304,7 @@ fn runtime_module(
                 info!("{} was precompiled", asset.name());
                 return Ok(module);
             }
-            Err(e) => warn!(
-                "{} is compiled now, its precompiled form cannot be used: {e:?}",
-                asset.name()
-            ),
+            Err(e) => warn_unusable(asset, &e),
         }
     }
     Module::new(&ENGINE, wasm)
@@ -313,15 +325,23 @@ fn precompile(wasm: &[u8]) -> wasmtime::Result<Vec<u8>> {
 /// Compile the modules of the scene runtime and leave them beside this executable, where its
 /// next runs load them instead of compiling. An error if this host cannot load what it wrote.
 pub fn write_precompiled_runtime() -> anyhow::Result<Vec<std::path::PathBuf>> {
+    // a module there is mapped from a file opened to be executed, which `File::open` does not ask
+    anyhow::ensure!(!cfg!(windows), "not supported on Windows");
     let mut written = Vec::new();
     for asset in MODULES {
         let (from, wasm) =
             runtime(asset).ok_or_else(|| anyhow::anyhow!("there is no {}", asset.name()))?;
         let wasm = wasm.map_err(|error| anyhow::anyhow!("{from}: {error}"))?;
         let path = precompiled_path(asset, &wasm)?;
-        std::fs::write(&path, precompile(&wasm)?)?;
+        // a running host has the file it loaded mapped, so that one is replaced, not written over
+        let unchecked = path.with_extension("unchecked");
+        std::fs::write(&unchecked, precompile(&wasm)?)?;
         // SAFETY: written just above.
-        unsafe { Module::deserialize_file(&ENGINE, &path) }?;
+        if let Err(e) = unsafe { Module::deserialize_file(&ENGINE, &unchecked) } {
+            let _ = std::fs::remove_file(&unchecked);
+            return Err(e.into());
+        }
+        std::fs::rename(&unchecked, &path)?;
         written.push(path);
     }
     Ok(written)
@@ -2230,20 +2250,25 @@ mod tests {
         unsafe { Module::deserialize(&plain, &precompiled) }.unwrap();
     }
 
-    // One left by another build has another name, and one this host cannot run is not the end of
-    // the scene: its wasm is compiled.
+    // One of other wasm has another name, and one this host cannot run is not the end of the
+    // scene: its wasm is compiled. The wasm here rounds the other way, to tell which one ran.
+    #[cfg(not(windows))]
     #[test]
-    fn a_precompiled_module_that_cannot_be_used_is_compiled_again() {
+    fn a_precompiled_module_is_loaded_and_one_that_cannot_be_used_is_compiled_again() {
         let asset = RuntimeAsset::Guest;
         let path = precompiled_path(asset, ROUNDS).unwrap();
         assert_eq!(path.parent(), std::env::current_exe().unwrap().parent());
-        assert_ne!(path, precompiled_path(asset, b"another build").unwrap());
+        assert_ne!(path, precompiled_path(asset, b"other wasm").unwrap());
 
-        for written in [precompile(ROUNDS).unwrap(), b"not a module".to_vec()] {
+        let rounds_up = String::from_utf8_lossy(ROUNDS).replace("floor", "ceil");
+        for (written, number) in [
+            (precompile(ROUNDS).unwrap(), 2.0),
+            (b"not a module".to_vec(), 3.0),
+        ] {
             std::fs::write(&path, written).unwrap();
             let file = std::fs::File::open(&path).unwrap();
-            let module = runtime_module(asset, Some(file), ROUNDS).unwrap();
-            assert_eq!(rounded(&module, 2.5), 2.0);
+            let module = runtime_module(asset, Some(file), rounds_up.as_bytes()).unwrap();
+            assert_eq!(rounded(&module, 2.5), number);
         }
         std::fs::remove_file(&path).unwrap();
     }

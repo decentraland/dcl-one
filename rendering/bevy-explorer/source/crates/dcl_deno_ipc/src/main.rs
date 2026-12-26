@@ -160,6 +160,9 @@ fn main() -> Result<()> {
         std::process::exit(sandbox_self_test(mode));
     }
     if name_str == "--precompile-runtime" {
+        if let Some(arg) = args.next() {
+            anyhow::bail!("unknown argument {arg}");
+        }
         for path in dcl_wasmtime::write_precompiled_runtime()? {
             println!("{}", path.display());
         }

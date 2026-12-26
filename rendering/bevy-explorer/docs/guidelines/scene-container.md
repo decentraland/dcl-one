@@ -190,7 +190,8 @@ server that starts a process for each scene pays for that every time, so the hea
 `dcl_deno_ipc --precompile-runtime` when it is built, which leaves the compiled modules beside
 the executable. The sidecar loads those, and compiles as before where there are none (the
 packages) or where the host cannot run them. They use the CPU features `PRECOMPILED_FEATURES`
-names in `crates/dcl_wasmtime`, whatever the building machine has.
+names in `crates/dcl_wasmtime` and no other the building machine has. The command loads what it
+wrote, so that machine needs those features too: x86-64-v3 for an x86-64 image.
 
 ## Debugging a scene's JavaScript
 
