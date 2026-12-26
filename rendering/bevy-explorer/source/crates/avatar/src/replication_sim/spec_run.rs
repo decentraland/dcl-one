@@ -1089,51 +1089,137 @@ mod tests {
     /// percentile 121 ms), measured as [`holes`] measures it.
     const LIVE_MARGIN_MS: f64 = 154.0;
 
+    /// A hole this long or longer, milliseconds, is a long one, the analyzers' `hole300_pm`.
+    const LONG_HOLE_MS: f64 = 300.0;
+
+    /// The long holes of the live observers under `wifi-spike`, and all their holes: 96 sessions
+    /// of web clients on local and deployed servers. The longest lasts 338 ms.
+    const LIVE_LONG_HOLES: Holes = Holes { long: 10, all: 413 };
+
+    /// The rig's share of long holes differs from the live one when chance alone would bring as
+    /// few of them, or as many, less often than this.
+    const CHANCE: f64 = 0.01;
+
+    #[derive(Clone, Copy, Debug)]
+    struct Holes {
+        long: usize,
+        all: usize,
+    }
+
+    impl Holes {
+        fn of(holes: &[(f64, f64)]) -> Self {
+            Self {
+                long: holes.iter().filter(|(ms, _)| *ms >= LONG_HOLE_MS).count(),
+                all: holes.len(),
+            }
+        }
+
+        /// The chances of a draw with as few long holes as these or fewer, and of one with as
+        /// many or more, if these and `other` have one share of them: the long holes of both
+        /// fall among all the holes of both at random (Fisher's exact test).
+        fn chances(self, other: Self) -> (f64, f64) {
+            let long = self.long + other.long;
+            // the ways to choose `k` of `n`, as a logarithm
+            let ways = |n: usize, k: usize| -> f64 {
+                (0..k).map(|i| ((n - i) as f64 / (i + 1) as f64).ln()).sum()
+            };
+            let chance = |k: usize| {
+                if k > self.all || long - k > other.all {
+                    return 0.0;
+                }
+                (ways(self.all, k) + ways(other.all, long - k) - ways(self.all + other.all, long))
+                    .exp()
+            };
+            (
+                (0..=self.long).map(chance).sum(),
+                (self.long..=long).map(chance).sum(),
+            )
+        }
+
+        fn as_live(self) -> bool {
+            let (as_few, as_many) = self.chances(LIVE_LONG_HOLES);
+            as_few >= CHANCE && as_many >= CHANCE
+        }
+    }
+
+    /// The [`holes`] of the web observer under `wifi-spike` over seeds 1 to `seeds`, its
+    /// downlink's stalls `stall_ms` long or, with `None`, the case's.
+    fn wifi_spike_holes(seeds: u64, stall_ms: Option<f64>) -> Vec<(f64, f64)> {
+        let (scenario, mut net) =
+            scenario(link_cases::find("wifi-spike").unwrap(), None, local()).unwrap();
+        let stall = net.observer_stall.as_mut().unwrap();
+        stall.ms = stall_ms.unwrap_or(stall.ms);
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+        let (scenario, net) = (&scenario, &net);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (1..=workers)
+                .map(|first| {
+                    scope.spawn(move || {
+                        (first..=seeds)
+                            .step_by(workers as usize)
+                            .flat_map(|seed| {
+                                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, scenario);
+                                holes(&run(scenario, net, FPS, seed, &mut receiver))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect()
+        })
+    }
+
     /// The observer's downlink under `wifi-spike` stalls 300 ms every 8 ± 4 s, and the playhead
     /// runs out of states before the stall ends. The live rig's web client stamps its receipts a
     /// frame or two after the datagrams arrive, so its receipts spread over a frame more, its
     /// target delay takes that spread in and the states it plays toward lead its playhead
     /// further. Its receipts also lead the clock its playback reads, by 12 ms (the live
     /// client's, 11.9 ms at the median), so its playhead plays that much further behind each
-    /// state it reads. Over ten seeds the rig's web client keeps a margin of 140 ms or more at
-    /// the median before each hole (147 ms on these seeds, the live client's 154 ms; it falls below
-    /// 140 ms with its receipts on its playback's clock or stamped at their arrival), and no hole
-    /// outlasts the stall by an observer's frame (217 and 268 ms at the median and the 90th
-    /// percentile): a stall that starts as the newest state runs out leaves a hole of its length
-    /// and the frame that draws the state that ends it.
+    /// state it reads. Over a hundred seeds the rig's web client keeps a margin of 140 ms or more
+    /// at the median before each hole (151 ms on these seeds, the live client's 154 ms; it falls
+    /// below 140 ms with its receipts on its playback's clock or stamped at their arrival). A few
+    /// holes outlast the stall, live as in the rig; the rig has as large a share of them as the
+    /// live observers, neither none nor clearly more ([`Holes::as_live`]), over 300 holes or more.
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
-        let (scenario, net) =
-            scenario(link_cases::find("wifi-spike").unwrap(), None, local()).unwrap();
-        let mut found = Vec::new();
-        for seed in 1..=10 {
-            let recording = run(
-                &scenario,
-                &net,
-                Frames::at(60.0),
-                seed,
-                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
-            );
-            found.extend(holes(&recording).into_iter().map(|hole| (seed, hole)));
-        }
-        let report = found
-            .iter()
-            .map(|(seed, (length, margin))| format!("s{seed} {length:.0}/{margin:.0}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        assert!(found.len() >= 30, "holes (ms/margin ms): {report}");
-        let longest = found
-            .iter()
-            .map(|(_, (length, _))| *length)
-            .fold(0.0, f64::max);
-        let mut margins: Vec<f64> = found.iter().map(|(_, (_, margin))| *margin).collect();
+        let found = wifi_spike_holes(100, None);
+        assert!(
+            found.len() >= 300,
+            "{} holes (ms, margin ms): {found:.0?}",
+            found.len()
+        );
+        let long = Holes::of(&found);
+        assert!(
+            long.as_live(),
+            "{long:?}, the live observers {LIVE_LONG_HOLES:?}; chances of as few and as many \
+             {:.4?}; holes (ms, margin ms): {found:.0?}",
+            long.chances(LIVE_LONG_HOLES)
+        );
+        let mut margins: Vec<f64> = found.iter().map(|(_, margin)| *margin).collect();
         margins.sort_by(f64::total_cmp);
         let margin = margins[margins.len() / 2];
         assert!(
-            longest < 300.0 + 1000.0 / 60.0 && margin >= 140.0,
-            "longest hole {longest:.0} ms, margin {margin:.0} ms at the median (live \
-             {LIVE_MARGIN_MS} ms); holes (ms/margin ms): {report}"
+            margin >= 140.0,
+            "margin {margin:.0} ms at the median (live {LIVE_MARGIN_MS} ms); holes (ms, margin \
+             ms): {found:.0?}"
         );
+    }
+
+    /// The share of long holes tells a rig whose downlink stalls 350 ms from the live observers
+    /// over a fifth of the seeds, and a rig without long holes, or with 6 % of them, over as many
+    /// holes as a hundred seeds give.
+    #[test]
+    fn a_share_of_long_holes_unlike_the_live_one_is_told() {
+        let longer = Holes::of(&wifi_spike_holes(20, Some(350.0)));
+        let (_, as_many) = longer.chances(LIVE_LONG_HOLES);
+        assert!(as_many < CHANCE, "{longer:?}: {as_many:.4}");
+        for (long, as_live) in [(0, false), (5, true), (11, true), (26, false)] {
+            let rig = Holes { long, all: 440 };
+            assert_eq!(rig.as_live(), as_live, "{rig:?}");
+        }
     }
 
     /// The analyzers' grid (`replication_metrics.py`): positions are read every 1/60 s, a velocity
