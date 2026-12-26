@@ -16401,10 +16401,16 @@ Invariants:
 - A buy is signed only after the registrar answered that the NAME is free
   and no released hash read as confirmed. A released hash read as confirmed
   is recorded again without another look.
-- A taken NAME is refused for good (422) only once every transaction of the
-  key, released or recorded, is read as reverted. While one has no receipt it
-  may be what registered the NAME, so the answer is a 504 that names it and
-  the row stays as it is.
+- A taken NAME is refused for good (422) once every transaction of the key,
+  released or recorded, is read as reverted, or once the NAME's indexed
+  registration is another buy's. That is the `name_registered` row of
+  `shop.nft_event` (read through `nft_event_token_idx`; the registrar
+  registers a NAME once and never frees it) whose transaction this ledger
+  holds under another key, or whose beneficiary is not this buy's.
+- Otherwise a transaction without a receipt may be what registered the NAME,
+  also under a hash nobody recorded (another one sent at its nonce). The
+  answer is a 504 that names it and the row stays as it is, also while the
+  index has no complete row or cannot be read.
 - The takeover of a `pending` claim with no recorded transaction compares
   `updated_at`, the claimant's own claim time, against the taking-over
   replica's clock; the claimant's record is fenced on that exact value, so

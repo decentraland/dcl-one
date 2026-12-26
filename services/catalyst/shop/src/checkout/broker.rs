@@ -7,6 +7,7 @@
 //! next claim with its key re-arms it, first checking the released hashes
 //! for a receipt that arrived after all.
 
+use alloy_primitives::U256;
 use chrono::NaiveDateTime;
 
 use crate::checkout::calls::BrokerCall;
@@ -113,6 +114,41 @@ pub(crate) async fn unreverted_txs(
     Ok(unreverted)
 }
 
+/// Whether the indexed registration of the NAME `token_id` is another buy's
+/// than `key`'s. The registrar registers a NAME once and never frees it, so
+/// that log names the transaction that took it: another buy's when this ledger
+/// holds it under another key, or when it registered the NAME for another
+/// beneficiary. Any other one may be this key's own, replaced at its nonce, so
+/// it proves nothing; nor does a registration not indexed yet, one indexed
+/// without its transaction, or a failed read.
+pub(crate) async fn registered_by_another_buy(
+    state: &SharedState,
+    key: &str,
+    registrar: &str,
+    token_id: U256,
+    beneficiary: &str,
+) -> bool {
+    sqlx::query_scalar(
+        "SELECT COALESCE(bool_and(COALESCE(e.tx_hash IS NOT NULL \
+           AND COALESCE(p.idempotency_key <> $1, e.to_address <> $4), false)), false) \
+         FROM shop.nft_event e \
+         LEFT JOIN shop.broker_purchases p \
+           ON p.tx_hash = e.tx_hash OR p.released_tx_hashes @> ARRAY[e.tx_hash::text] \
+         WHERE e.network = 'ethereum' AND e.contract_address = $2 AND e.token_id = $3::numeric \
+           AND e.kind = 'name_registered'",
+    )
+    .bind(key)
+    .bind(registrar)
+    .bind(token_id.to_string())
+    .bind(beneficiary)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!(idempotency_key = %key, error = %e, "the NAME's indexed registration could not be read");
+        false
+    })
+}
+
 /// Whether the key's claim, kept from before a send followed its record, names
 /// no transaction: it may have sent one.
 pub(crate) async fn sent_unrecorded(state: &SharedState, key: &str) -> Result<bool, ApiError> {
@@ -210,7 +246,7 @@ pub(crate) async fn rebroadcast_recorded_buy(
     }
     Err(ApiError::Conflict(format!(
         "broker buy {key:?}'s recorded transaction {tx_hash} can never mine (a finalized \
-         transaction holds its nonce); nothing was spent, and the next buy request buys again"
+         transaction holds its nonce); nothing was spent, and the next buy request tries again"
     )))
 }
 

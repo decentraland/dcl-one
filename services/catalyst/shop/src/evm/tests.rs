@@ -6304,6 +6304,231 @@ async fn a_taken_name_is_refused_once_every_transaction_of_the_key_reverted() {
     delete_key(&pool, "broker_purchases", &key).await;
 }
 
+/// Indexes the registration of `label` as the NAMEs' index does: in the
+/// transaction `tx_hash`, for `beneficiary`.
+async fn index_registration(
+    pool: &PgPool,
+    (network, registrar): (&str, &str),
+    label: &str,
+    tx_hash: Option<&str>,
+    beneficiary: Option<&str>,
+) {
+    let token_id = crate::types::NameLabel::parse(label).unwrap().token_id();
+    sqlx::query("DELETE FROM shop.nft_event")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, to_address, detail, tx_hash) \
+         VALUES ($1, 100, 1, 1700000000, 'name_registered', $2, $2, $3::numeric, $4, $5, $6)",
+    )
+    .bind(network)
+    .bind(registrar)
+    .bind(token_id.to_string())
+    .bind(beneficiary)
+    .bind(label)
+    .bind(tx_hash)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A buy whose transaction never mined and whose NAME somebody else registered
+/// is refused for good once the indexed registration says so. While it says
+/// nothing, or could be this key's own buy under a hash nobody recorded, the
+/// answer stays a 504.
+#[tokio::test]
+async fn a_taken_name_is_refused_once_the_index_shows_another_buy_registered_it() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(db) = crate::test_db::OwnDatabase::create("name_taken").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = dead_looking_name_buy(&pool, &chain, "OutBid").await;
+    let path = "/v1/broker/names/buy";
+    assert_eq!(keyed_post(&app, path, &key, &body).await.0, 504);
+    age_dead_look(&pool, &key, 11, None).await;
+    assert_eq!(keyed_post(&app, path, &key, &body).await.0, 409);
+    *chain.token_owner.lock().unwrap() = Some(VICTIM.parse().unwrap());
+    let attempts = chain.send_attempts.load(SeqCst);
+
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "not indexed yet: {reply}");
+
+    let custody: String = sqlx::query_scalar(
+        "SELECT escrow_address FROM shop.broker_purchases WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mainnet = ("ethereum", crate::market::nft_index::DCL_REGISTRAR);
+    let testnet = ("ethereum", "0x7518456ae93eb98f3e64571b689c626616bb7f30");
+    let polygon = ("matic", crate::market::nft_index::DCL_REGISTRAR);
+    let foreign = format!("0x{}", "ab".repeat(32));
+    let unknown = format!("0x{}", "cd".repeat(32));
+    let others = format!("0x{}", "ef".repeat(32));
+    // Another key bought the NAME for the same beneficiary.
+    sqlx::query(
+        "INSERT INTO shop.broker_purchases \
+             (idempotency_key, tx_hash, collection, escrow_address, price_wei, chain_id, mode, status) \
+         VALUES ('another-key', $1, $2, $3, 100, 1, 'name-mint', 'confirmed')",
+    )
+    .bind(&others)
+    .bind(mainnet.1)
+    .bind(&custody)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (case, index, label, tx_hash, beneficiary, answer) in [
+        ("no transaction", mainnet, "outbid", None, Some(VICTIM), 504),
+        (
+            "this key's own",
+            mainnet,
+            "outbid",
+            Some(&released),
+            Some(custody.as_str()),
+            504,
+        ),
+        (
+            "a hash nobody recorded",
+            mainnet,
+            "outbid",
+            Some(&unknown),
+            Some(custody.as_str()),
+            504,
+        ),
+        (
+            "no beneficiary",
+            mainnet,
+            "outbid",
+            Some(&foreign),
+            None,
+            504,
+        ),
+        (
+            "another NAME",
+            mainnet,
+            "outbids",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another registrar",
+            testnet,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another network",
+            polygon,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another key's",
+            mainnet,
+            "outbid",
+            Some(&others),
+            Some(custody.as_str()),
+            422,
+        ),
+        (
+            "another beneficiary's",
+            mainnet,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            422,
+        ),
+        (
+            "in capitals",
+            mainnet,
+            "OUTBID",
+            Some(&foreign),
+            Some(VICTIM),
+            422,
+        ),
+    ] {
+        index_registration(
+            &pool,
+            index,
+            label,
+            tx_hash.map(String::as_str),
+            beneficiary,
+        )
+        .await;
+        for _ in 0..2 {
+            let (status, reply) = keyed_post(&app, path, &key, &body).await;
+            assert_eq!(status, answer, "{case}: {reply}");
+            if answer == 422 {
+                refused(status, &reply, "nameTaken", case);
+            } else {
+                assert!(reply.to_string().contains(&released), "{case}: {reply}");
+            }
+        }
+    }
+
+    // Sold on to this buy's beneficiary since: still another's registration.
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, from_address, to_address, tx_hash) \
+         SELECT network, 200, 1, 1700000100, 'transfer', emitter, contract_address, token_id, \
+             to_address, $1, $2 FROM shop.nft_event",
+    )
+    .bind(&custody)
+    .bind(&unknown)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    refused(status, &reply, "nameTaken", "transferred since");
+
+    // The other key's buy, released as dead, mined after all.
+    index_registration(&pool, mainnet, "outbid", Some(&others), Some(&custody)).await;
+    sqlx::query(
+        "UPDATE shop.broker_purchases SET tx_hash = NULL, released_tx_hashes = ARRAY[$1] \
+         WHERE idempotency_key = 'another-key'",
+    )
+    .bind(&others)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    refused(status, &reply, "nameTaken", "another key's released buy");
+
+    // A claim from before a send followed its record may have sent one.
+    for (write_ahead, answer) in [(false, 409), (true, 422)] {
+        sqlx::query("UPDATE shop.broker_purchases SET write_ahead = $2 WHERE idempotency_key = $1")
+            .bind(&key)
+            .bind(write_ahead)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(status, answer, "write_ahead {write_ahead}: {reply}");
+    }
+
+    sqlx::query("ALTER TABLE shop.nft_event RENAME TO nft_event_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "the index cannot be read: {reply}");
+
+    assert_eq!(recorded_purchase(&pool, &key).await.status, "error");
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts, "nothing sent");
+    db.drop().await;
+}
+
 const NEW_KEY_ADVICE: &str = "Buy under a new key";
 
 /// A key whose buy failed before its record sent nothing, so another purchase
