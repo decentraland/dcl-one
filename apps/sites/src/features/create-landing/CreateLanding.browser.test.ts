@@ -81,3 +81,28 @@ it.each([320, 390])("should keep both long Create links centered with room for k
     await page.send("Emulation.clearDeviceMetricsOverride");
   }
 }, 30_000);
+
+it.each([
+  [320, 568],
+  [320, 719],
+  [375, 667],
+  [390, 719],
+  [390, 844],
+  [430, 932],
+])("keeps the heading and action inside the hero at %i × %i", async (width, height) => {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  try {
+    await page.load();
+    await page.until('document.querySelector("h1")');
+    const bounds = await page.evaluate<number[]>(`document.fonts.ready.then(() => {
+      const title = document.querySelector("h1");
+      const hero = title.closest("section");
+      const action = [...hero.querySelectorAll("a")].find(link => link.getClientRects().length);
+      const box = hero.getBoundingClientRect();
+      return [title.getBoundingClientRect().top - box.top, box.bottom - action.getBoundingClientRect().bottom];
+    })`);
+    expect(Math.min(...bounds)).toBeGreaterThanOrEqual(0);
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}, 30_000);
