@@ -456,6 +456,36 @@ async fn final_response_after_kill_is_delivered() {
     assert_eq!(host.delivered().await, (scene, 1));
 }
 
+// The connection holds 64 KiB, so it takes no more updates while the host reads none, and the
+// channel drops the oldest. The host is told where some are missing.
+#[tokio::test]
+async fn updates_dropped_before_the_host_are_reported_in_their_place() {
+    let mut host = Host::connect();
+    host.start_scene(false).await;
+    let update = |data| GlobalCrdtStateUpdate::Crdt(data, dcl_component::Localizer::None);
+    assert!(host.global.send(update(vec![0; 100 * 1024])).is_ok());
+    for sent in 0..40 {
+        assert!(host.global.send(update(vec![sent])).is_ok());
+    }
+
+    loop {
+        match host.read().await {
+            EngineToScene::GlobalUpdate(0, GlobalCrdtStateUpdate::Missed) => break,
+            EngineToScene::GlobalUpdate(0, GlobalCrdtStateUpdate::Crdt(..)) => (),
+            _ => panic!("expected a global update"),
+        }
+    }
+
+    for sent in 24..40 {
+        let EngineToScene::GlobalUpdate(0, GlobalCrdtStateUpdate::Crdt(data, _)) =
+            host.read().await
+        else {
+            panic!("expected the updates the channel still held");
+        };
+        assert_eq!(data, [sent]);
+    }
+}
+
 // component payloads cross to the scene host as one binary value each: as a sequence of numbers,
 // every byte from 0x80 up would take two
 #[test]

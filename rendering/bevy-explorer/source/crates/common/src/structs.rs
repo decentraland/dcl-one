@@ -3761,6 +3761,20 @@ pub enum GlobalCrdtStateUpdate {
     /// Vertical FOV of the active camera, in radians. Pushed when the value
     /// changes (camera zoom etc.).
     CameraFov(f32),
+    /// Updates were lost before this one, on the way to the scenes that read it.
+    Missed,
+    /// Every last-write value the context holds, for the scenes that missed updates: a player
+    /// it names nothing of has left.
+    Snapshot(Vec<GlobalCrdtMessage>),
+}
+
+/// One crdt message of a [`GlobalCrdtStateUpdate::Snapshot`], as `GlobalCrdtStateUpdate::Crdt` has
+/// one.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GlobalCrdtMessage {
+    #[serde(with = "crate::rpc::binary_bytes")]
+    pub data: Vec<u8>,
+    pub localizer: dcl_component::Localizer,
 }
 
 /// The animation graph nodes an avatar or a glTF container exposes: the default clip, and the

@@ -678,6 +678,7 @@ mod scene_log_budget_tests {
         s.put(AllocatorContext(ctx()));
         s.put(dcl_types::interface::CrdtComponentInterfaces::default());
         s.put(dcl_types::RpcCalls::default());
+        s.put(dcl_component::SceneOrigin(bevy::prelude::Vec3::ZERO));
         s.put(KillFlag::default());
         s
     }
@@ -821,6 +822,125 @@ mod scene_log_budget_tests {
         }
 
         assert_eq!(begin_tick(&mut *state.borrow_mut()), 0.016 + 0.017);
+    }
+
+    /// A scene that reads a small global channel, with what it has asked of the engine.
+    struct GlobalReader {
+        state: Rc<RefCell<TestState>>,
+        global: tokio::sync::broadcast::Sender<GlobalCrdtStateUpdate>,
+        renderer: tokio::sync::mpsc::UnboundedSender<RendererResponse>,
+        responses: dcl_types::SceneResponseReceiver,
+    }
+
+    impl GlobalReader {
+        fn new(channel: usize) -> Self {
+            let (renderer, renderer_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (global, global_rx) = tokio::sync::broadcast::channel(channel);
+            let (sx, responses) = scene_response_channel();
+            let mut s = crdt_state();
+            s.put(Arc::new(Mutex::new(renderer_rx)));
+            s.put(global_rx);
+            s.put(SceneResponseSender::new(dcl_types::SceneId::DUMMY, sx));
+            Self {
+                state: Rc::new(RefCell::new(s)),
+                global,
+                renderer,
+                responses,
+            }
+        }
+
+        fn send(&self, update: GlobalCrdtStateUpdate) {
+            assert!(self.global.send(update).is_ok());
+        }
+
+        /// What the scene's script receives at `now`, and whether it asked for a snapshot.
+        fn tick(&mut self, now: f64) -> (Vec<Vec<u8>>, bool) {
+            let census = dcl_types::SceneCensus {
+                born: Default::default(),
+                died: Default::default(),
+            };
+            let reply = RendererResponse::Ok(Default::default(), census, 0.0);
+            assert!(self.renderer.send(reply).is_ok());
+            self.state
+                .borrow_mut()
+                .put(dcl_types::SceneElapsedTime(now));
+            let received = futures_lite::future::block_on(
+                super::engine::op_crdt_recv_from_renderer(self.state.clone()),
+            );
+            let asked = matches!(
+                self.responses.try_recv(),
+                Ok((_, dcl_types::SceneResponse::MissedGlobalUpdates))
+            );
+            (received, asked)
+        }
+    }
+
+    fn player(id: u16, generation: u16) -> dcl_component::SceneEntityId {
+        dcl_component::SceneEntityId { id, generation }
+    }
+
+    fn put(id: dcl_component::SceneEntityId, timestamp: u32) -> Vec<u8> {
+        use dcl_component::{SceneComponentId, SceneCrdtTimestamp};
+        let component = SceneComponentId::PLAYER_IDENTITY_DATA;
+        dcl_types::crdt::put_component(&id, &component, &SceneCrdtTimestamp(timestamp), Some(&[7]))
+    }
+
+    fn update(data: Vec<u8>) -> GlobalCrdtStateUpdate {
+        GlobalCrdtStateUpdate::Crdt(data, dcl_component::Localizer::None)
+    }
+
+    fn snapshot(messages: &[Vec<u8>]) -> GlobalCrdtStateUpdate {
+        let message = |data: &Vec<u8>| common::structs::GlobalCrdtMessage {
+            data: data.clone(),
+            localizer: dcl_component::Localizer::None,
+        };
+        GlobalCrdtStateUpdate::Snapshot(messages.iter().map(message).collect())
+    }
+
+    // A scene too slow to read that a player left would keep them forever, and take the one who
+    // got the freed id as a second player of that id.
+    #[test]
+    fn a_scene_that_missed_updates_catches_up_from_a_snapshot() {
+        let (stays, leaves, takes_over) = (player(32, 0), player(33, 0), player(33, 1));
+        let mut scene = GlobalReader::new(4);
+        scene.send(update(put(stays, 1)));
+        scene.send(update(put(leaves, 1)));
+        assert!(!scene.tick(0.0).1, "nothing was missed");
+
+        scene.send(update(dcl_types::crdt::delete_entity(&leaves)));
+        scene.send(update(put(takes_over, 1)));
+        for timestamp in 2..=4 {
+            scene.send(update(put(stays, timestamp)));
+        }
+        let (received, asked) = scene.tick(0.1);
+        assert!(received.is_empty(), "the removal was missed");
+        assert!(asked, "the scene asks for what it missed");
+        assert!(!scene.tick(0.2).1, "once, while it waits");
+
+        scene.send(snapshot(&[put(stays, 1), put(takes_over, 1)]));
+        scene.send(update(put(stays, 5)));
+        let (received, asked) = scene.tick(0.3);
+        assert_eq!(
+            received,
+            [
+                dcl_types::crdt::delete_entity(&leaves),
+                put(takes_over, 1),
+                put(stays, 5)
+            ],
+            "the one who left, then the one who came, nothing the scene had, then what follows"
+        );
+        assert!(!asked);
+        assert!(!scene.tick(5.0).1, "the scene is up to date");
+    }
+
+    // A forwarder between the engine and the scene that lost updates says so in their place.
+    #[test]
+    fn a_scene_asks_again_for_a_snapshot_that_does_not_come() {
+        let mut scene = GlobalReader::new(4);
+        scene.send(GlobalCrdtStateUpdate::Missed);
+        assert!(scene.tick(0.0).1);
+        assert!(!scene.tick(0.9).1);
+        assert!(scene.tick(1.1).1);
     }
 
     // Engine-initiated deletes reach the stores only via the census (the scene never sends a

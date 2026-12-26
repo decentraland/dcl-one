@@ -13,8 +13,8 @@ use common::{
     rpc::{PeerMessage, RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
-        EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
-        PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
+        EmoteMask, GlobalCrdtMessage, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress,
+        PlayerLanguage, PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
         EMOTE_TRANSITION_SECONDS,
     },
     util::{AsH160, ModifyComponentExt},
@@ -129,6 +129,13 @@ impl Plugin for GlobalCrdtPlugin {
         app.init_resource::<VoiceMessageStreams>();
 
         app.add_event::<EmoteLifecycleEvent>();
+        app.add_event::<SceneMissedGlobalUpdates>();
+        app.add_systems(
+            Update,
+            send_missed_updates
+                .run_if(on_event::<SceneMissedGlobalUpdates>)
+                .in_set(common::sets::SceneSets::Input),
+        );
         app.add_systems(
             Update,
             (
@@ -175,6 +182,26 @@ impl Plugin for GlobalCrdtPlugin {
         app.add_event::<ProfileEvent>();
         app.add_event::<ChatEvent>();
         app.add_event::<ReactionEvent>();
+    }
+}
+
+/// The scene with this hash lost updates of its crdt context.
+#[derive(Event)]
+pub struct SceneMissedGlobalUpdates(pub Arc<str>);
+
+/// Answers the scenes that lost updates, once for each context: every scene of a context reads
+/// the same channel.
+fn send_missed_updates(
+    mut missed: EventReader<SceneMissedGlobalUpdates>,
+    contexts: Res<CrdtContexts>,
+    states: Query<&GlobalCrdtState>,
+) {
+    let missed: HashSet<Entity> = missed
+        .read()
+        .filter_map(|SceneMissedGlobalUpdates(hash)| contexts.try_for_scene_hash(hash))
+        .collect();
+    for state in states.iter_many(missed) {
+        state.send_snapshot();
     }
 }
 
@@ -499,6 +526,26 @@ impl GlobalCrdtState {
         }
 
         (store, self.int_sender.subscribe())
+    }
+
+    /// Send all that the context holds, in its place among the updates. Grow-only values are left
+    /// out: a scene would take each as a new one.
+    fn send_snapshot(&self) {
+        let mut messages = Vec::new();
+        for (component_id, state) in &self.store.lww {
+            let localizer = self
+                .localizers
+                .get(component_id)
+                .unwrap_or(&Localizer::None);
+            messages.extend(state.last_write.iter().map(|(id, entry)| {
+                let value = entry.is_some.then_some(entry.data.as_slice());
+                GlobalCrdtMessage {
+                    data: put_component(id, component_id, &entry.timestamp, value),
+                    localizer: localizer.clone(),
+                }
+            }));
+        }
+        self.send_update(GlobalCrdtStateUpdate::Snapshot(messages), "snapshot");
     }
 
     pub fn set_bounds(&mut self, min: IVec2, max: IVec2) {
@@ -3094,6 +3141,65 @@ mod tests {
         app.world_mut().despawn(gone);
         app.update();
         assert!(foreign_players(&mut app).is_empty());
+    }
+
+    // Both scenes read the one channel of their context, so one snapshot answers both.
+    #[test]
+    fn scenes_that_missed_updates_are_sent_what_their_context_holds() {
+        let mut app = App::new();
+        app.add_event::<SceneMissedGlobalUpdates>()
+            .add_systems(Update, send_missed_updates);
+        let mut state = GlobalCrdtState::new(None);
+        let (gone, player) = (SceneEntityId::new(32, 0), SceneEntityId::new(33, 0));
+        for id in [gone, player] {
+            state.write_player_identity(id, Address::ZERO, false);
+        }
+        let pose = DclTransformAndParent {
+            parent: SceneEntityId::WORLD_ORIGIN,
+            ..Default::default()
+        };
+        state.update_crdt(
+            SceneComponentId::TRANSFORM,
+            CrdtType::LWW_ANY,
+            player,
+            &pose,
+        );
+        state.delete_entity(gone);
+        let mut updates = state.subscribe(Vec3::ZERO).1;
+        let context = app.world_mut().spawn(state).id();
+        app.insert_resource(CrdtContexts(HashMap::from_iter([
+            ("a".to_owned(), context),
+            ("b".to_owned(), context),
+        ])));
+
+        for hash in ["a", "b"] {
+            app.world_mut()
+                .send_event(SceneMissedGlobalUpdates(hash.into()));
+        }
+        app.update();
+
+        let Ok(GlobalCrdtStateUpdate::Snapshot(messages)) = updates.try_recv() else {
+            panic!("expected a snapshot");
+        };
+        assert!(updates.try_recv().is_err(), "one for the context");
+        let mut held: Vec<_> = messages
+            .iter()
+            .map(|message| {
+                let mut header = DclReader::new(&message.data[8..16]);
+                let id: SceneEntityId = header.read().unwrap();
+                let component: SceneComponentId = header.read().unwrap();
+                let localized = matches!(message.localizer, Localizer::Transform);
+                (component.0, id, localized)
+            })
+            .collect();
+        held.sort_by_key(|(component, ..)| *component);
+        assert_eq!(
+            held,
+            [
+                (SceneComponentId::TRANSFORM.0, player, true),
+                (SceneComponentId::PLAYER_IDENTITY_DATA.0, player, false),
+            ]
+        );
     }
 
     /// The addresses scenes know players by: the `PlayerIdentityData` of every scene entity
