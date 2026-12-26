@@ -149,6 +149,8 @@ use crate::storage::Storage;
 
 pub const DEPLOYMENTS_CACHE_TTL: Duration = Duration::from_secs(5);
 pub const DEPLOYMENTS_CACHE_MAX_ENTRIES: usize = 1000;
+/// The heap the memo may hold (`DATABASE.md`, "Response memo bounds").
+const DEPLOYMENTS_CACHE_BYTES: usize = 64 << 20;
 
 /// The subset of [`crate::config::Config`] the content routes read, with the
 /// derived defaults (public URLs, timeouts) resolved once at startup.
@@ -781,7 +783,11 @@ impl ContentState {
             deployments_cache: TtlMap::bounded(
                 DEPLOYMENTS_CACHE_TTL,
                 DEPLOYMENTS_CACHE_MAX_ENTRIES,
-            ),
+            )
+            // A body's buffer grew by doubling, so it can hold twice its length.
+            .max_bytes(DEPLOYMENTS_CACHE_BYTES, |key, body| {
+                2 * key.capacity() + 2 * body.len()
+            }),
             switches: RwLock::new(None),
             switches_behind: AtomicBool::new(false),
             writes: OnceLock::new(),

@@ -13,6 +13,7 @@
 //! owning nothing.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Request, State};
@@ -497,12 +498,14 @@ async fn items_by_owner(
         include_definitions,
         publications,
     );
-    let body = super::readers::shared_response(&state.by_owner_cache, key, || {
+    let body = super::readers::shared_response(&state.by_owner_cache, key, || async {
         owned_items_body(state, &copies, include_definitions, extract)
+            .await
+            .map(Arc::new)
     })
     .await;
     match body {
-        Ok(body) => Json(body).into_response(),
+        Ok(body) => Json(&*body).into_response(),
         Err(response) => response,
     }
 }
