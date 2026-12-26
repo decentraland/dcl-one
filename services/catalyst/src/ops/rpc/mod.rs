@@ -259,6 +259,8 @@ pub struct State {
     client_sockets: Arc<clients::Shares>,
     /// `routes::SOCKET_IDLE`.
     socket_idle: Duration,
+    /// `routes::SOCKET_SEND`.
+    socket_send: Duration,
 }
 
 pub type Shared = Arc<State>;
@@ -312,6 +314,7 @@ impl State {
             sockets: Arc::new(tokio::sync::Semaphore::new(routes::MAX_SOCKETS)),
             client_sockets: clients::Shares::new(routes::MAX_SOCKETS_PER_ADDRESS),
             socket_idle: routes::SOCKET_IDLE,
+            socket_send: routes::SOCKET_SEND,
         })
     }
 

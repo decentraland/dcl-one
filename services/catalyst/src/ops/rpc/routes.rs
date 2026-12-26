@@ -8,7 +8,8 @@
 //! on a socket gets a JSON-RPC error and the socket stays open. While it holds
 //! all it may for one upstream, a request for that one gets the JSON-RPC error
 //! over HTTP too. A `POST` whose body does not arrive in time is a 408, and a
-//! socket without a request for `State::socket_idle` is closed.
+//! socket without a request for `State::socket_idle`, or that takes longer than
+//! `State::socket_send` to read an answer, is closed.
 
 use std::time::Duration;
 
@@ -42,6 +43,9 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a socket may stay open without a request, the time after which the
 /// gateway closes one that is silent. The Explorer opens it again by itself.
 pub(super) const SOCKET_IDLE: Duration = Duration::from_mins(10);
+
+/// How long a socket may take to read an answer.
+pub(super) const SOCKET_SEND: Duration = Duration::from_mins(1);
 
 /// How long the close of an idle socket may take to send.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -150,7 +154,7 @@ async fn next_request(socket: &mut Socket) -> Option<Utf8Bytes> {
 }
 
 /// The idle time runs from an answer to the next request, whatever pings come
-/// between, and again for a client that does not read its answer.
+/// between.
 async fn handle_socket(socket: WebSocket, state: Shared, network: String, client: Client) {
     let mut socket = Socket::new(socket, "rpc_relay");
     loop {
@@ -164,7 +168,7 @@ async fn handle_socket(socket: WebSocket, state: Shared, network: String, client
         };
         let answer = answer(&state, &network, client, request).await;
         let answer = Message::Text(answer.to_string().into());
-        let Ok(Ok(())) = timeout(state.socket_idle, socket.send(answer)).await else {
+        let Ok(Ok(())) = timeout(state.socket_send, socket.send(answer)).await else {
             return;
         };
     }
@@ -692,7 +696,7 @@ mod tests {
         let upstream = Router::new().route("/", post(move || std::future::ready(long.clone())));
         tokio::spawn(axum::serve(listener, upstream).into_future());
         let mut state = test_state(&[("polygon", &url)]);
-        std::sync::Arc::get_mut(&mut state).unwrap().socket_idle = Duration::from_secs(1);
+        std::sync::Arc::get_mut(&mut state).unwrap().socket_send = Duration::from_secs(1);
         let relay = serve(&state).await;
         let mut ws = connect(relay, "203.0.113.7").await.unwrap();
         let request = json!({"id": 1, "method": "eth_gasPrice"}).to_string();
