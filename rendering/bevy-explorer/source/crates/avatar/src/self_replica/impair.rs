@@ -723,11 +723,12 @@ mod tests {
             reference: Some(reference.to_owned()),
             ..Default::default()
         };
+        let path = crate::link_cases::reference("production").unwrap().path_ms;
         for name in ["clean", "n3", "wifi-spike"] {
             let production = impairment(name, &on("production")).unwrap().net;
             assert_eq!(production.name, name);
-            assert_eq!(production.pulse.path_ms, 64.0, "{name}");
-            assert_eq!(production.observer_up, Some(LinkSpec::delay(64.0)));
+            assert_eq!(production.pulse.path_ms, path, "{name}");
+            assert_eq!(production.observer_up, Some(LinkSpec::delay(path)));
             for net in [
                 impairment(name, &on("local")).unwrap().net,
                 impairment(name, &Changes::default()).unwrap().net,
@@ -743,7 +744,7 @@ mod tests {
         };
         let slower = impairment("n3", &slower).unwrap();
         for hop in [slower.net.sender_hop(), slower.net.pulse] {
-            assert_eq!((hop.one_way_ms, hop.delay_ms()), (50.0, 114.0));
+            assert_eq!((hop.one_way_ms, hop.delay_ms()), (50.0, 50.0 + path));
         }
         let running = impairment("n3", &on("production")).unwrap();
         let delay = Changes {
@@ -752,8 +753,8 @@ mod tests {
         };
         assert_eq!(changed(&running, &delay).unwrap().net, slower.net);
         let reported = impairment_json(&slower);
-        assert_eq!(reported["senderPulse"]["pathMs"], 64.0);
-        assert_eq!(reported["pulse"]["pathMs"], 64.0);
+        assert_eq!(reported["senderPulse"]["pathMs"], path);
+        assert_eq!(reported["pulse"]["pathMs"], path);
         // how a case plays is chosen with its name, not on conditions that run
         for refused in [
             on("production"),

@@ -8,10 +8,11 @@ web client) and two live sessions through a deployed Pulse server.
 | --- | --- |
 | `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it is meant for, and the references they compare with |
 | `reference-local.json` | What headed web sessions on a local server measured of `clean` and `n3` with `s62`, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to these |
+| `reference-production.json` | The same of `clean`, `clean-far`, `j30-up`, `n3`, `mobile-4g-both` and `pause-1.0` (its own script `j4p`), on that server with the path to a deployed one on every hop |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
-| `s62-genesis.txt` | The path a production session's player took playing `s62` from the centre of Genesis parcel -115,-122, which the rig's `s62-genesis` source plays |
+| `s62-genesis.txt` | The path a live session's player took playing `s62` from the centre of Genesis parcel -115,-122, which the rig's `s62-genesis` source plays |
 
 Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
@@ -59,9 +60,16 @@ way, so a sender that runs past it never comes closer than that: `until_closer_m
 below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump`, `teleport-run` and
 `ledge`, and the tests of the spec run (below) play `clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`,
 `n3`. Of every other `ci` case, CI checks only that it maps to the link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
-`local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
-one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
-that reference adds it.
+`local`, our own server on the measuring machine, and `production`, the same server behind the path to a
+deployed one. `path_ms` there is the one-way delay of that path, half the round trip measured to the
+deployed server. It belongs to the reference, so no case has it, and only a comparison with
+that reference adds it. A window of 50 s or longer is measured without its first 25 s, which the reference
+files give apart as `start_*`. `settle` is the start that a position error leaves out of a shorter one: the
+first `ms` of a window of `window_ms` or longer, as the observer's delay still settles from the case before.
+Both reference files were measured so, and the rig's tests measure a run the same way. Both
+leave out the sessions whose sender began the case on a faster path that the server still remembered.
+`reference-production.json` also leaves out the first of a session's repeats of a case whose repeats are all
+shorter than 30 s (`pause-1.0`): the observer still draws it at the delay of the case before.
 
 | Network | Sender's hop | Observer's hop | Meant for |
 | --- | --- | --- | --- |
@@ -145,8 +153,8 @@ where losses or outages make the observer resync, the round trip decides how lon
 lost. On the way down the path comes before the observer's own network: a send reaches the hop's stall
 only after crossing it, and the stall releases it after the hop's own delay, so the path delays the
 stream but lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
-client's network and adds to the hop's delay. Without it the rig and the self replica lag 133 to 150 ms
-less than production on `clean`. The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the
+client's network and adds to the hop's delay. On `clean` the sessions of the reference files lag 328 ms with it
+and 194 ms without. The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the
 self replica from `/net_impair <case> --reference production`; unset, it is `local`. Live sessions on a
 local server compare with `local`; on a deployed server the path is real and the tools add nothing.
 
@@ -291,16 +299,16 @@ ten, the spread between seeds alone can put a case outside the agreement. `REPLI
 plays that script in every case in place of its own, for a network of the rig's own scenarios (`n3`,
 `j30-both`) that live sessions ran with `s62`, as those sessions ran it: under the hosts, LiveKit as
 they leave it and the observer's resync requests up unimpaired. `REPLICATION_SIM_REFERENCE=production`
-adds the path to the deployed server, to compare with its sessions. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
+adds the path to a deployed server, to compare with the sessions over it. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
 they are no stand-in for a case whose stall comes once or at random.
 
-`REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a deployed
-server play it on, from the centre of Genesis parcel -115,-122. There the player runs up and
+`REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground of a live session in Genesis City,
+from the centre of parcel -115,-122. There the player runs up and
 down the terrain: its speed moves between 2.6 and 9 m/s on a jog, and over its steady motion its
 velocity changes by 0.48 m/s over a tenth of a second at the 90th percentile, where on the flat
 ground of the plain `s62` the source moves at the movement scene's 8 and 10 m/s exactly and
 changes by none. The source keeps the script's keys, facing and clips and moves along `s62-genesis.txt`, the
-path of the moving player of a production session without impairment (30 points a second, each
+path of the moving player of that session, which ran without impairment (30 points a second, each
 moving stretch shifted onto the script's start of it, standing between them), at the velocity
 that path gives. Velocity jumps on a source whose speed holds and on one whose speed changes are
 different measures, so compare a live session on the parcel with the rig on `s62-genesis`, not on
@@ -308,7 +316,8 @@ different measures, so compare a live session on the parcel with the rig on `s62
 
 On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
 either side: its jumps and median position error on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
-as_the_local_sessions_do`).
+as_the_local_sessions_do`). Over the production reference's path it is held in the same way to
+`reference-production.json` (`as_the_production_sessions_do`).
 
 A key script's client renders on a live client's frame clock, up to 2 ms either way off the display's
 refresh, and its player moves by each frame's own length, as a live client's does. With the player kept on
