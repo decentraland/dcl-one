@@ -273,8 +273,9 @@ export function computeAabb(doc: Document): { width: number; height: number; dep
     for (const prim of mesh.listPrimitives()) {
       const pos = prim.getAttribute("POSITION");
       if (!pos) continue;
-      const pMin = pos.getMin([0, 0, 0]);
-      const pMax = pos.getMax([0, 0, 0]);
+      // KHR_mesh_quantization stores normalized integers: decode them to the values the vertices stand for
+      const pMin = pos.getMinNormalized([0, 0, 0]);
+      const pMax = pos.getMaxNormalized([0, 0, 0]);
       // transform the 8 AABB corners — exact for affine transforms
       for (const x of [pMin[0], pMax[0]]) for (const y of [pMin[1], pMax[1]]) for (const z of [pMin[2], pMax[2]]) {
         const c = transformPoint(world, [x, y, z]);

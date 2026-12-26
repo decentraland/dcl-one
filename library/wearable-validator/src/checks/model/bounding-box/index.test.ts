@@ -14,6 +14,14 @@ describe("bounding-box (M-08)", () => {
     assert.equal(status(result, "bounding-box"), "failed");
   });
 
+  it("measures quantized positions by the values they stand for", async () => {
+    const fits = await validate(await wearableZip({ quantizedPositions: true }), { checks: ["bounding-box"] });
+    assert.equal(status(fits, "bounding-box"), "passed");
+    assert.match(fits.checks[0].measured ?? "", /^1 × 1 × 0\.1\d* m$/);
+    const large = await validate(await wearableZip({ skinned: false, quantizedPositions: true, nodeScale: 3 }), { checks: ["bounding-box"] });
+    assert.match(String(found(large, "bounding-box")[0]?.measured), /^3 × 3 × 0\.3\d* m$/);
+  });
+
   it("passes a model that fits", async () => {
     const result = await validate(await wearableZip(), { checks: ["bounding-box"] });
     assert.equal(status(result, "bounding-box"), "passed");
