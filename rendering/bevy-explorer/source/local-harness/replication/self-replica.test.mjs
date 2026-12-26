@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, nominal, parseArgs, runCell } from './self-replica.mjs'
+import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, answerLaunchGate, nominal, parseArgs, runCell } from './self-replica.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./self-replica.mjs', import.meta.url))
 const SPEC = JSON.parse(fs.readFileSync(new URL('./cases.json', import.meta.url), 'utf8'))
@@ -68,6 +68,11 @@ test('a case the self replica cannot run is refused before a browser opens', () 
     assert.equal(refusal('--profiles', profile, '--scenarios', 'jump-running'), undefined, profile)
   }
   assert.equal(refusal('--profiles', 'n9', '--scenarios', 'jump-standing'), undefined)
+  // the page reads a Pulse server as host:port and drops any other, so the run would go elsewhere
+  for (const server of ['https://127.0.0.1:7743', '127.0.0.1:7743/', 'user@127.0.0.1:7743', '127.0.0.1', '127.0.0.1:77433', '::1:7743']) {
+    assert.match(refusal('--pulse', server) ?? '', /--pulse takes host:port/, server)
+  }
+  for (const server of ['127.0.0.1:7743', '[::1]:7743', 'pulse.example.com:443']) assert.equal(refusal('--pulse', server), undefined, server)
 })
 
 /** The commands a cell sends, from a console that answers as the engine does, on a clock with no waits. */
@@ -97,6 +102,8 @@ async function commandsOf(t, profile, scenario) {
     if (line.startsWith('/self_replica drain')) return lines.splice(0).join('\n')
     if (line === '/movement_state') return '{"actual":[0,0,0]}'
     if (line === '/world_state') return '{"position":[0,0,0]}'
+    if (line === '/pulse_state') return '{"sceneAnimation":true}'
+    if (line.startsWith('/self_replica start')) return '{"overPulse":true}'
     if (line.startsWith('/move_player_to')) {
       // the reply comes 50 ms after the move ends
       await new Promise((done) => setTimeout(done, Number(line.split(' ')[4] ?? 0) * 1000 + 50))
@@ -110,6 +117,41 @@ async function commandsOf(t, profile, scenario) {
   t.mock.restoreAll()
   return sent
 }
+
+/** What the recorder sends a page whose launch gate shows `rows`; `null`, no gate and the engine up. */
+async function gateAnswers(rows, ...args) {
+  const sent = []
+  const driver = {
+    ready: () => (rows ? new Promise(() => {}) : Promise.resolve()),
+    console: async (line, { startScreen }) => {
+      assert.equal(startScreen, true, 'the engine is not up behind the gate')
+      const [command, selector] = [line.split(' ')[0], JSON.parse(line.slice(line.indexOf(' ')))]
+      if (command !== '/hud_read') sent.push(`${command} ${selector.name}`)
+      if (command === '/hud_read' && !rows) return '{"found":false}'
+      const text = `This link carries parameters: ${(rows ?? []).map(([name, value]) => `${name} = ${value} Whoever runs it decides.`).join(' ')} Unless`
+      return JSON.stringify({ found: true, role: 'alertdialog', text })
+    }
+  }
+  await answerLaunchGate(driver, parseArgs(args))
+  return sent
+}
+
+test('the launch gate is answered for the values of --pulse and --cert and no other', async () => {
+  const flags = ['--pulse', '127.0.0.1:7743', '--cert', 'ab12']
+  const [server, cert] = [['pulseServer', '127.0.0.1:7743'], ['pulseCertificateHash', 'ab12']]
+  const through = ['/hud_wait Advanced', '/hud_click Advanced', '/hud_wait Continue anyway', '/hud_click Continue anyway']
+  assert.deepEqual(await gateAnswers([server, cert], ...flags), through)
+  assert.deepEqual(await gateAnswers([cert], ...flags), through)
+  // a value the page trusts, and a run without the options
+  assert.deepEqual(await gateAnswers(null, ...flags), [])
+  assert.deepEqual(await gateAnswers([server]), [])
+  await assert.rejects(gateAnswers([server, cert, ['baseDomain', 'example.com']], ...flags), /refused.*baseDomain = example\.com/)
+  await assert.rejects(gateAnswers([['pulseServer', 'example.com:1']], ...flags), /refused.*pulseServer = example\.com:1/)
+  await assert.rejects(gateAnswers([], ...flags), /refused/)
+  // the page shows the server as it parsed it
+  assert.deepEqual(await gateAnswers([server, cert], '--pulse', '127.0.0.1:07743', '--cert', 'ab12'), through)
+  assert.deepEqual(await gateAnswers([['pulseServer', '[::1]:7743']], '--pulse', '[0:0:0:0:0:0:0:1]:7743'), through)
+})
 
 test('the replica is served at the tier of its case', async (t) => {
   for (const [profile, tier] of [['clean', 'near'], ['clean-mid', 'mid'], ['j30-up-far', 'far']]) {

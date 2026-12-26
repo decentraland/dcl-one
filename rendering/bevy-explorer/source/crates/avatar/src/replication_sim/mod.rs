@@ -4,7 +4,9 @@
 //! model of the Pulse server's ticks and the Pulse decoder, which the self replica runs too), then
 //! a [`Receiver`] that turns what arrives into the remote avatar's pose and clip, frame by frame
 //! ([`rig`]). [`metrics`] compares the observer's recording with the source's, and
-//! [`perception`] measures what an observer notices of the path.
+//! [`perception`] measures what an observer notices of the path. [`dump`] writes a cell's runs in
+//! the self replica's recording format, for the analyzers that read the other test layers, and
+//! [`spec_run`] plays the shared case spec's cases as the live tools do, into the same format.
 //!
 //! [`Loopback`]: crate::self_replica::loopback::Loopback
 //!
@@ -29,12 +31,14 @@
 mod bad_network;
 mod cells;
 mod current;
+mod dump;
 mod metrics;
 mod perception;
 mod rig;
 mod sender;
 mod silence;
 mod source;
+mod spec_run;
 
 use std::collections::BTreeMap;
 

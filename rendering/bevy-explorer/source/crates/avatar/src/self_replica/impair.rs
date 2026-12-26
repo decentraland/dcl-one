@@ -12,7 +12,7 @@ use crate::link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_S
 /// and its independent draws reorder sends, which the sequenced Pulse channel then drops as stale:
 /// a loss the conditions do not name. [`NON_REORDERING`] gives each rig condition with jitter a
 /// twin without it.
-const PROFILES: [(&str, Net); 15] = [
+static PROFILES: [(&str, Net); 15] = [
     ("clean", Net::CLEAN),
     ("n0", Net::N0),
     ("n1", Net::N1),
@@ -130,6 +130,9 @@ pub(super) struct Changes {
     /// A local Pulse server's default Windows timer under the observer's Pulse hop, on or off
     /// ([`Net::with_server_timer`]), whatever `path` names.
     pub(super) server_timer: Option<bool>,
+    /// The reference of the case spec whose sessions a case plays as, over the path to its server
+    /// (`local`, which has none, when absent).
+    pub(super) reference: Option<String>,
 }
 
 fn share(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
@@ -163,21 +166,33 @@ pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
 }
 
 /// The conditions `profile` names with `changes` made to them, checked: a profile, or else a case
-/// of the shared case spec (`crate::link_cases`).
+/// of the shared case spec (`crate::link_cases`). With the hosts on, a case of the spec, the
+/// rig's own among them, plays as the live tools play it ([`crate::link_cases::Case::net_live`]),
+/// with LiveKit as they leave it; with a reference it does too, over the path to its server.
 pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
     let name = profile.to_ascii_lowercase();
-    let net = match profiles().find(|(known, _)| *known == name) {
-        Some((_, net)) => net,
-        None => match crate::link_cases::find(&name) {
-            Some(case) => case.net()?,
-            None => {
-                let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
-                return Err(format!(
-                    "profile `{profile}`: use one of {}, a case of cases.json, or current",
-                    names.join(", ")
-                ));
-            }
-        },
+    let live = changes.hosts == Some(true) || changes.reference.is_some();
+    let reference = changes.reference.as_deref().unwrap_or("local");
+    let reference = crate::link_cases::reference(&reference.to_ascii_lowercase())?;
+    let net = match (
+        crate::link_cases::find(&name),
+        profiles().find(|(known, _)| *known == name),
+    ) {
+        (Some(case), _) if live => case.net_live(reference)?,
+        (None, _) if changes.reference.is_some() => {
+            return Err(format!(
+                "profile `{profile}` with --reference: use a case of cases.json"
+            ))
+        }
+        (_, Some((_, net))) => net,
+        (Some(case), None) => case.net()?,
+        (None, None) => {
+            let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
+            return Err(format!(
+                "profile `{profile}`: use one of {}, a case of cases.json, or current",
+                names.join(", ")
+            ));
+        }
     };
     Ok(Impairment {
         label: name,
@@ -187,7 +202,15 @@ pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment,
 
 /// The `current` conditions with `changes` made to them, checked: what the debug panel's numbers
 /// set one at a time. The label keeps what set them, each option given once, at its last value.
+/// The hosts and the reference choose how a case plays, LiveKit and the ways up with it, so they
+/// go with its name.
 pub(super) fn changed(current: &Impairment, changes: &Changes) -> Result<Impairment, String> {
+    if changes.hosts.is_some() || changes.reference.is_some() {
+        return Err(
+            "--hosts and --reference choose how a case plays: name it, as in /net_impair n3 --hosts on"
+                .to_owned(),
+        );
+    }
     Ok(Impairment {
         label: current.label.clone(),
         net: changed_net(current.net, changes)?,
@@ -284,7 +307,12 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     ] {
         check_non_reordering(path, spec)?;
     }
-    if *changes != Changes::default() {
+    // a reference is part of the case it plays, not a change to it
+    let changed = Changes {
+        reference: None,
+        ..changes.clone()
+    };
+    if changed != Changes::default() {
         net.name = "custom";
     }
     Ok(net)
@@ -325,6 +353,7 @@ pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
 fn spec_json(spec: &LinkSpec) -> serde_json::Value {
     json!({
         "oneWayMs": spec.one_way_ms,
+        "pathMs": spec.server_path_ms(),
         "jitterMs": spec.jitter_ms,
         "jitterShape": match spec.jitter_shape {
             Jitter::Uniform => "uniform",
@@ -660,6 +689,7 @@ mod tests {
         let net = impairment("mobile-4g-both", &none).unwrap().net;
         assert_eq!(net.name, "mobile-4g-both");
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.04, 2.0));
+        // the live tools leave LiveKit unimpaired
         assert_eq!(net.livekit, LinkSpec::delay(0.0));
         let net = impairment("bloat-up", &none).unwrap().net;
         assert_eq!(
@@ -679,9 +709,71 @@ mod tests {
         assert_eq!(reported["stallStartSpreadMs"], 8000.0);
         assert_eq!(reported["stallSpreadMs"], 4000.0);
         assert_eq!(reported["observerUp"]["oneWayMs"], 0.0);
+        assert_eq!(reported["pulse"]["pathMs"], 0.0);
         assert_eq!(reported["pulse"]["webtransport"], true);
         let net = from_now(&wifi.net, 10_000.0);
         assert_eq!(net.observer_stall.unwrap().at_ms, 10_000.0);
+    }
+
+    /// `--reference` plays a case over the path to that reference's server, under the case's own
+    /// name; nothing else adds the path, and a condition that is no case has no reference
+    #[test]
+    fn a_reference_brings_its_path_to_a_case() {
+        let on = |reference: &str| Changes {
+            reference: Some(reference.to_owned()),
+            ..Default::default()
+        };
+        for name in ["clean", "n3", "wifi-spike"] {
+            let production = impairment(name, &on("production")).unwrap().net;
+            assert_eq!(production.name, name);
+            assert_eq!(production.pulse.path_ms, 64.0, "{name}");
+            assert_eq!(production.observer_up, Some(LinkSpec::delay(64.0)));
+            for net in [
+                impairment(name, &on("local")).unwrap().net,
+                impairment(name, &Changes::default()).unwrap().net,
+            ] {
+                assert_eq!(net.pulse.path_ms, 0.0, "{name}");
+                assert_eq!(net.livekit.path_ms, 0.0, "{name}");
+            }
+        }
+        // a delay changes the client's networks, not the path past them
+        let slower = Changes {
+            delay_ms: Some(50.0),
+            ..on("production")
+        };
+        let slower = impairment("n3", &slower).unwrap();
+        for hop in [slower.net.sender_hop(), slower.net.pulse] {
+            assert_eq!((hop.one_way_ms, hop.delay_ms()), (50.0, 114.0));
+        }
+        let running = impairment("n3", &on("production")).unwrap();
+        let delay = Changes {
+            delay_ms: Some(50.0),
+            ..Default::default()
+        };
+        assert_eq!(changed(&running, &delay).unwrap().net, slower.net);
+        let reported = impairment_json(&slower);
+        assert_eq!(reported["senderPulse"]["pathMs"], 64.0);
+        assert_eq!(reported["pulse"]["pathMs"], 64.0);
+        // how a case plays is chosen with its name, not on conditions that run
+        for refused in [
+            on("production"),
+            on("nowhere"),
+            Changes {
+                hosts: Some(true),
+                ..Default::default()
+            },
+            Changes {
+                hosts: Some(false),
+                ..Default::default()
+            },
+        ] {
+            let error = changed(&running, &refused).unwrap_err();
+            assert!(error.contains("name it"), "{error}");
+        }
+        let error = impairment("clean", &on("nowhere")).unwrap_err();
+        assert!(error.contains("local, production"), "{error}");
+        let error = impairment("n1-nr", &on("production")).unwrap_err();
+        assert!(error.contains("a case of cases.json"), "{error}");
     }
 
     /// `--hosts` puts the live rig's sending browser under any conditions' sender's hop, and
@@ -695,12 +787,17 @@ mod tests {
         };
         let net = impairment("clean", &on).unwrap().net;
         assert_eq!(net.name, "custom");
+        // the case `clean` with the hosts on plays as the live tools play it
+        let live = Net {
+            observer_up: Some(LinkSpec::delay(0.0)),
+            ..Net::CLEAN
+        };
         assert_eq!(
             Net {
                 name: Net::CLEAN.name,
                 ..net
             },
-            Net::CLEAN.with_hosts(true).with_server_timer(true)
+            live.with_hosts(true).with_server_timer(true)
         );
         let browser = Changes {
             hosts: Some(true),
@@ -710,8 +807,8 @@ mod tests {
         assert_eq!(browser.pulse.host, None);
         assert_eq!(browser.sender_hop().host, Some(HostPath::BROWSER));
         assert!(browser.pulse.webtransport && browser.sender_hop().webtransport);
-        // the rig's own cases played as the live tools play them send their resync requests up
-        // the live rig's clean uplink, whatever their downlink
+        // the rig's own cases played as the live tools play them send their resync requests up the
+        // live rig's uplink, whatever their downlink, and leave LiveKit as the live tools leave it
         for name in ["n3", "j30-both"] {
             let rig = impairment(name, &Changes::default()).unwrap().net;
             assert_eq!(rig.observer_up, None, "{name}");
@@ -720,7 +817,20 @@ mod tests {
                 ..Default::default()
             };
             let live = impairment(name, &hosts).unwrap().net;
+            let case = crate::link_cases::find(name)
+                .unwrap()
+                .net_live(crate::link_cases::reference("local").unwrap())
+                .unwrap();
+            assert_eq!(
+                live,
+                Net {
+                    name: "custom",
+                    ..case
+                },
+                "{name}"
+            );
             assert_eq!(live.observer_up, Some(LinkSpec::delay(0.0)), "{name}");
+            assert_eq!(live.livekit.delay_ms(), 0.0, "{name}");
             assert_eq!(live.pulse.loss, rig.pulse.loss, "{name}");
         }
         let reported = impairment_json(&Impairment {

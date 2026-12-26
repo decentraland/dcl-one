@@ -160,10 +160,12 @@ class Recording:
         self.g_extrap = np.array(G["extrap"], dtype=bool)[gkeep]
 
     def pulse(self, net=None):
-        """The delay and jitter of the sender's Pulse hop, ms: its own when the conditions set it apart."""
+        """The delay, the path to the server included, and the jitter of the sender's Pulse hop, ms: its own
+        when the conditions set it apart."""
         net = net or self.header.get("net") or {}
         pulse = net.get("senderPulse") or net.get("pulse") or {}
-        return float(pulse.get("oneWayMs") or 0.0), float(pulse.get("jitterMs") or 0.0)
+        one_way = float(pulse.get("oneWayMs") or 0.0) + float(pulse.get("pathMs") or 0.0)
+        return one_way, float(pulse.get("jitterMs") or 0.0)
 
 
 def fit_shift(gt, go, src, sel):
@@ -199,7 +201,7 @@ def frame_back(tau, p_t, n):
 
 def playhead_tau(rec, src, gt, go, settled, src_masked, obs_masked):
     """The player's time the ghost plays at each ghost frame: `tSrc` less the uplink, fitted per network
-    segment inside [oneWayMs, oneWayMs + jitterMs], and STAGE_FRAMES recorded frames back when the
+    segment inside [pathMs + oneWayMs, pathMs + oneWayMs + jitterMs], and STAGE_FRAMES recorded frames back when the
     player's send carries the pose of the frame before (`tSent`, which holds no uplink, decides; without
     it, the fit of the segment with the most moving frames)."""
     segs = [(0.0, *rec.pulse())]

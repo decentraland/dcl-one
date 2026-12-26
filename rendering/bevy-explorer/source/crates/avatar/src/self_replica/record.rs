@@ -5,8 +5,10 @@
 //!   `mid` or `far`), `offsetEast` (metres the ghost is drawn east of where it plays; its
 //!   recorded `pos` has it taken off), `tuning` (what reaches the ghost and where it is
 //!   drawn, as `/self_replica status` reports it), `playback` (how every remote avatar plays, the
-//!   ghost among them, as `/remote_playback show` reports it) and `net` (the conditions, as
-//!   `/net_impair` reports them).
+//!   ghost among them, as `/remote_playback show` reports it), `net` (the conditions, as
+//!   `/net_impair` reports them), `inputBudget` and `observerEast` (as `/self_replica start` took
+//!   them) and `overPulse` (whether this client's Pulse connection carried the scene animation at
+//!   the start, as the live clients' does; without it the clips go in the animation packet).
 //! - `frame`, one a rendered frame from the first after the start: `i`, `t` and `dt` (real
 //!   seconds since the start, the one clock of both sides), `player` and `ghost` ([`Side`]; `ghost`
 //!   is null while the client shows none: until its first state arrived and from a `left` to the
@@ -32,7 +34,7 @@ use crate::remote_timeline::{buffer::Point, legacy_animation::Announced};
 
 use super::{loopback::LoopbackStats, move_kind_name, server::CLOCK_START_MS};
 
-pub(super) const FORMAT: &str = "dcl-self-replica/2";
+pub(crate) const FORMAT: &str = "dcl-self-replica/2";
 
 /// One clip on an avatar's animation player in a frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,7 +92,7 @@ pub(super) struct FrameIo {
     pub(super) anims: u32,
 }
 
-pub(super) fn round(v: f64, places: i32) -> Value {
+pub(crate) fn round(v: f64, places: i32) -> Value {
     if !v.is_finite() {
         return Value::Null;
     }
@@ -191,7 +193,7 @@ pub(super) fn point_json(point: &Point, offset_east: f32) -> Value {
 }
 
 /// A heading in radians, as unwrapped as it comes, in degrees within `[-180, 180)`.
-fn yaw_degrees(radians: f32) -> f32 {
+pub(crate) fn yaw_degrees(radians: f32) -> f32 {
     (radians.to_degrees() + 180.0).rem_euclid(360.0) - 180.0
 }
 
@@ -202,7 +204,7 @@ fn yaw_degrees(radians: f32) -> f32 {
 /// the ghost plays behind the player), `lead` (how far the newest state is ahead of the playhead,
 /// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `interval` (the
 /// measured delta interval, s).
-pub(super) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
+pub(crate) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
     let server_zero = CLOCK_START_MS / 1000.0;
     json!({
         "d": round(probe.target_delay, 4),

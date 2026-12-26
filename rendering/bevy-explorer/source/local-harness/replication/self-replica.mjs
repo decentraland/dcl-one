@@ -6,16 +6,28 @@
 //   node local-harness/replication/self-replica.mjs [--url http://localhost:5173/] [--out <dir>]
 //     [--profiles clean,n1-nr,n2-nr,n4-nr]
 //     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start] (any key script of cases.json)
-//     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40]
-//     [--seed 1] [--offset 1] [--fps 60] [--headed] [--no-table] [--dry-run]
+//     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40] [--start x,z]
+//     [--seed 1] [--offset 1] [--fps 60] [--impair '--hosts on'] [--headed] [--no-table] [--dry-run]
+//     [--pulse 127.0.0.1:7743] [--cert <sha-256 of a self-signed Pulse certificate>]
 //
 // One Chrome (the web driver's, a temporary profile, muted) opens the page in preview mode
 // (`?preview`, which the commands need) and signs in as a guest (`?guest=1`), and
 // plays every cell: profiles x scenarios. A cell
-// that fails or comes back incomplete gets a new Chrome and one retry. Per cell it writes
+// that fails or comes back incomplete gets a new Chrome and one retry; a refused one gets none. Per cell it writes
 // `<profile>__<scenario>.jsonl` (the recording) and `.meta.json` (the replies, the marks
 // of the scenario on the recording's clock, errors); then `matrix.json` and, unless `--no-table`,
 // `table.md` from `uv run self-replica-table.py <out>`. Exit 0 when every cell is complete.
+//
+// `--start` is the world position, metres east and north, where each cell's player must stand
+// after the teleport to `--position`, within 1 m; a cell that starts elsewhere is refused. Every
+// cell's meta records where the player started (`replies.startPosition`).
+//
+// `--pulse` and `--cert` name the Pulse server the page connects to (`pulseServer`,
+// `pulseCertificateHash`), as the live sessions do; the recorder answers the page's launch gate for
+// those two values and no other. A cell of a cases.json case is refused unless
+// `/self_replica start` replies `overPulse: true`: the client's Pulse connection carries the scene
+// animation, as the live clients' does, so its clips go in its Pulse inputs and not in the
+// animation packet.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -127,11 +139,31 @@ export async function nominal(name) {
 
 // ---------------------------------------------------------------------------------------------------------
 
+/** A cell's `/net_impair` arguments: its profile, then the run's `--impair` options. */
+const impairArgs = (cell, o) => (o.impair ? `${cell.profile} ${o.impair}` : cell.profile)
+
+/**
+ * A Pulse server as the page reads it (`normaliseServiceUrl` of `react-web/src/lib/baseDomain.ts`,
+ * an authority service): host:port behind a non-special scheme, with no path, query, fragment or
+ * user; `null` for a value the page drops. The recorder also asks for the port.
+ */
+export function pageAuthority(value) {
+  const a = value.trim()
+  if (a === '' || /[/?#@]/.test(a)) return null
+  try {
+    const u = new URL(`dummy://${a}`)
+    return u.hostname === '' || u.port === '' ? null : u.host.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
 export function parseArgs(argv) {
   const o = {
     url: 'http://localhost:5173/', out: null, profiles: ['clean', 'n1-nr', 'n2-nr', 'n4-nr'],
     scenarios: DEFAULT_SCENARIOS, realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
     position: [20, 40], seed: 1, offset: 1, fps: 60, drainEvery: 2, headed: false, table: true, dryRun: false,
+    impair: '', pulse: null, cert: null, start: null,
   }
   const list = (v) => v.split(',').map((s) => s.trim()).filter(Boolean)
   for (let i = 0; i < argv.length; i++) {
@@ -145,10 +177,16 @@ export function parseArgs(argv) {
       case '--realm': o.realm = v(); break
       case '--base-domain': o.baseDomain = v(); break
       case '--position': o.position = v().split(',').map(Number); break
+      case '--start': o.start = v().split(',').map(Number); break
       case '--seed': o.seed = Number(v()); break
       case '--offset': o.offset = Number(v()); break
       case '--fps': o.fps = Number(v()); break
       case '--headed': o.headed = true; break
+      // options every cell's /net_impair takes after its profile, e.g. `--hosts on`
+      case '--impair': o.impair = v().trim(); break
+      // the Pulse server the page connects to, host:port, and its self-signed certificate's SHA-256
+      case '--pulse': o.pulse = v().trim(); break
+      case '--cert': o.cert = v().trim(); break
       case '--no-table': o.table = false; break
       case '--dry-run': o.dryRun = true; break
       default: throw new Error(`unknown argument ${a}`)
@@ -165,9 +203,13 @@ export function parseArgs(argv) {
     if (held) throw new Error(`profile ${held}: its hold needs a script with a hold step, and ${s} has none (its case plays ${caseOf(held).script})`)
   }
   if (o.position.length !== 2 || !o.position.every(Number.isInteger)) throw new Error('--position takes a parcel x,y')
+  if (o.start && (o.start.length !== 2 || !o.start.every(Number.isFinite))) throw new Error('--start takes a world x,z in metres')
   if (!Number.isInteger(o.seed) || o.seed < 0) throw new Error('--seed takes a non-negative integer')
   if (!Number.isFinite(o.offset) || Math.abs(o.offset) > 100) throw new Error('--offset takes metres within 100')
   if (!Number.isFinite(o.fps) || o.fps < 10 || o.fps > 240) throw new Error('--fps takes 10 to 240')
+  if (o.cert && !o.pulse) throw new Error('--cert names the certificate of the --pulse server: give --pulse too')
+  // the page drops a server it cannot read, and connects to its default
+  if (o.pulse && pageAuthority(o.pulse) == null) throw new Error(`--pulse takes host:port, which the page reads, not ${o.pulse}`)
   if (!o.out) {
     const d = new Date(), p2 = (n) => String(n).padStart(2, '0')
     o.out = `self-replica-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
@@ -192,6 +234,8 @@ export function pageUrl(o) {
   page.searchParams.set('baseDomain', o.baseDomain)
   page.searchParams.set('realm', o.realm)
   page.searchParams.set('position', o.position.join(','))
+  if (o.pulse) page.searchParams.set('pulseServer', o.pulse)
+  if (o.cert) page.searchParams.set('pulseCertificateHash', o.cert)
   return page.href
 }
 
@@ -210,10 +254,47 @@ const sameRealm = (state, want) => {
   return [state.realm, state.realmName].some((r) => r && (norm(r) === norm(want) || norm(r).endsWith(`/world/${norm(want)}`)))
 }
 
+/**
+ * Answers the page's launch gate for the values of `--pulse` and `--cert`, which the page accepts from
+ * no link unasked. Whoever ran the recorder gave them, so it continues past the gate when every row the
+ * gate shows is one of them (the server in lower case, as the page reads it), for this launch only;
+ * any other row is refused. Without either option it does nothing, and a gate that shows stays up.
+ */
+export async function answerLaunchGate(driver, o) {
+  const given = new Map([['pulseServer', o.pulse && pageAuthority(o.pulse)], ['pulseCertificateHash', o.cert]].filter(([, value]) => value))
+  if (!given.size) return
+  // a page that trusts the values shows no gate and starts the engine
+  let end
+  const started = driver.ready({ timeout: 300_000 }).then(() => { end = {} }, (error) => { end = { error } })
+  const page = (command, selector) => driver.console(`${command} ${JSON.stringify(selector)}`, { timeout: 300_000, startScreen: true })
+  const dialog = { name: 'This Launch Link Is Not Trusted', role: 'alertdialog' }
+  for (;;) {
+    // the page has no commands until its document has loaded
+    const gate = await Promise.race([started, page('/hud_read', dialog).then(JSON.parse).catch(() => undefined)])
+    if (end?.error) throw end.error
+    if (end) return
+    if (gate?.found) {
+      const rows = [...gate.text.matchAll(/(\w+) = (\S+)/g)].map(([, name, value]) => [name, value])
+      const others = rows.filter(([name, value]) => given.get(name) !== value)
+      if (!rows.length || others.length) {
+        throw new Error(`refused: the page's launch gate asks about ${others.map((row) => row.join(' = ')).join(', ') || 'no value it names'}, ` +
+          'and the recorder answers it only for the values of --pulse and --cert')
+      }
+      for (const name of ['Advanced', 'Continue anyway']) {
+        await page('/hud_wait', { name, role: 'button', state: 'actionable' })
+        await page('/hud_click', { name, role: 'button' })
+      }
+      return
+    }
+    await sleep(500)
+  }
+}
+
 /** A driver Chrome signed in as a guest, in the world, on `--realm`. */
 async function boot(o) {
   const driver = await launch({ url: pageUrl(o), headless: !o.headed, args: CHROME_FLAGS })
   try {
+    await answerLaunchGate(driver, o)
     await driver.ready({ timeout: 300_000 })
     const world = async () => JSON.parse(await driver.console('/world_state'))
     let state = await waitFor('the world', 300_000, async () => { const s = await world(); return s.inWorld && s })
@@ -241,7 +322,7 @@ export async function runCell(driver, o, cell) {
   const metaPath = cell.out.replace(/\.jsonl$/, '.meta.json')
   fs.mkdirSync(path.dirname(cell.out), { recursive: true })
   fs.writeFileSync(cell.out, '')
-  const meta = { cell: { profile: cell.profile, scenario: cell.scenario }, seed: o.seed, offset: o.offset,
+  const meta = { cell: { profile: cell.profile, scenario: cell.scenario }, impair: o.impair, seed: o.seed, offset: o.offset,
     fps: o.fps, modelGap: caseOf(cell.profile)?.model_gap, startedAt: new Date().toISOString(), marks: [], replies: {}, errors: [] }
   const con = (line, timeout = 60_000) => driver.console(line, { timeout })
   const json = async (line, timeout) => JSON.parse(await con(line, timeout))
@@ -265,11 +346,30 @@ export async function runCell(driver, o, cell) {
     meta.replies.moveToStart = await con(`/move_player_to ${start.at.join(' ')} --camera-target ${start.look_at.join(' ')} --wait`)
   }
   await still()
-  if ((await json('/world_state')).keyboardClaimed === true) await con('/press_key Escape')
+  const world = await json('/world_state')
+  if (world.keyboardClaimed === true) await con('/press_key Escape')
+  // /world_state's position: x east, y up, z north
+  meta.replies.startPosition = world.position ?? null
+  if (o.start) {
+    const [x, , z] = world.position ?? []
+    const off = Math.hypot(x - o.start[0], z - o.start[1])
+    if (!(off <= 1)) {
+      throw new Error(`refused: the player starts at ${JSON.stringify(world.position)}, ${off.toFixed(1)} m from ` +
+        `--start ${o.start.join(',')}`)
+    }
+  }
+
+  // --- a case's cell runs only with the scene animation over Pulse, as the live clients send it
+  const needsPulse = CASES.includes(cell.profile)
+  if (needsPulse) {
+    meta.replies.pulse = await waitFor('Pulse carrying the scene animation (/pulse_state sceneAnimation)', 60_000,
+      async () => { const p = await json('/pulse_state'); return p.sceneAnimation === true && p })
+      .catch((e) => { meta.errors.push(e.message); return null })
+  }
 
   // --- the conditions and the playback settings, then the replica, served at the case's tier
   const tier = caseOf(cell.profile)?.tier ?? 'near'
-  meta.replies.netImpair = await json(`/net_impair ${cell.profile}`)
+  meta.replies.netImpair = await json(`/net_impair ${impairArgs(cell, o)}`)
   meta.replies.playback = await json('/remote_playback reset')
   let started
   for (let attempt = 0; ; attempt++) {
@@ -283,6 +383,14 @@ export async function runCell(driver, o, cell) {
   }
   const tStart = now()
   meta.replies.start = safeJson(started)
+  meta.overPulse = meta.replies.start?.overPulse ?? null
+  if (needsPulse && meta.overPulse !== true) {
+    await con('/self_replica stop').catch(() => {})
+    for (let n = 0; n < 100 && linesOf(await con('/self_replica drain --max-lines 5000')).length; n++);
+    throw new Error(`refused: the case ${cell.profile} runs with the scene animation over Pulse, as the live clients ` +
+      `send it, and /self_replica start replied overPulse ${meta.overPulse}: give --pulse <host:port> ` +
+      '(and --cert for a self-signed server) of a Pulse server that carries it')
+  }
 
   // --- drain beside the script: the header first, the footer last
   let header = false, footer = false, ghost = false, draining = true, maxSpeed = 0
@@ -319,13 +427,13 @@ export async function runCell(driver, o, cell) {
   const held = new Set()
   const key = (code, state) => con(`/press_key ${code} --state ${state}`)
   const rearm = async () => {
-    try { meta.replies.netRestall = await json(`/net_impair ${cell.profile}`); k.mark('stall-armed') } catch (e) { meta.errors.push(`restall: ${e.message}`) }
+    try { meta.replies.netRestall = await json(`/net_impair ${impairArgs(cell, o)}`); k.mark('stall-armed') } catch (e) { meta.errors.push(`restall: ${e.message}`) }
   }
   const t0 = now()
   const k = {
     down: async (code) => { held.add(code); await key(code, 'down') },
     up: async (code) => { held.delete(code); await key(code, 'up') },
-    tap: async (code, ms = 80) => { await key(code, 'down'); await sleep(ms); await key(code, 'up') },
+    tap: async (code) => { await key(code, 'down'); await sleep(SPEC.tap_ms); await key(code, 'up') },
     until: async (T) => {
       const left = t0 + T - now()
       if (left > 20) await sleep(left - 15)
@@ -349,6 +457,8 @@ export async function runCell(driver, o, cell) {
   }
   try {
     await SCENARIOS[cell.scenario].script(k)
+    // a held burst's catch-up outlasts the script
+    if (k.holds) await sleep(SPEC.after_hold_ms)
   } finally {
     for (const code of held) await key(code, 'up').catch(() => {})
     draining = false
@@ -387,6 +497,8 @@ async function record(o) {
           try { fs.writeFileSync(c.out.replace(/\.jsonl$/, `.error${attempt}.jpg`), await driver.screenshot()) } catch {}
         }
         log({ cell: `${c.profile}/${c.scenario}`, attempt, error })
+        // a refusal is the server's or the options' answer, the same on a new browser
+        if (error?.startsWith('refused:')) break
         if (attempt === 1) await fresh()
       }
       journal.cells.push({ ...c, seconds: (Date.now() - t) / 1000, complete: !!meta?.complete, error })

@@ -768,6 +768,7 @@ mod tests {
             t_play: None,
             playback: None,
             ground: None,
+            grounded: true,
             pair: None,
         }
     }
@@ -1132,6 +1133,7 @@ mod tests {
         let mut s = run_at(t);
         let air = (t - 2.0).max(0.0) as f32;
         s.pos.y = (12.6 * air - 20.0 * air * air).max(0.0);
+        s.grounded = s.pos.y <= 0.0;
         s
     }
 
@@ -1180,6 +1182,7 @@ mod tests {
         } else {
             (0.8 + 6.0 * second - 5.0 * second * second).max(0.0)
         };
+        s.grounded = s.pos.y <= 0.0;
         s
     }
 
@@ -1209,6 +1212,7 @@ mod tests {
         let mut s = jog_at(t);
         let up = (t - 3.0).max(0.0) as f32;
         s.pos.y = (4.0 * up - 5.0 * up * up).max(0.0);
+        s.grounded = s.pos.y <= 0.0;
         s
     }
 

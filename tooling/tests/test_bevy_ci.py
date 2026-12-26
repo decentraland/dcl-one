@@ -927,6 +927,16 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes') if selected[lane]},
                          {'test'})
 
+    def test_the_scene_constants_the_rig_reads_select_the_test_suite_and_web(self):
+        for name in ci.RIG_SCENE_READS:
+            with self.subTest(path=name):
+                self.assertTrue((Path(__file__).parents[2] / name).is_file())
+                before = self.git('rev-parse', 'HEAD')
+                self.write(name, 'changed')
+                selected = ci.select(before, self.commit())
+                self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes') if selected[lane]},
+                                 {'test', 'web'})
+
     def test_cargo_lock_selects_native_matrix_only_when_the_locked_packages_change(self):
         def lock(*packages, dependencies=()):
             entries = ''.join(f'[[package]]\nname = "{name}"\nversion = "{version}"\n' for name, version in packages)
