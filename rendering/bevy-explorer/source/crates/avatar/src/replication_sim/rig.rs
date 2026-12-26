@@ -5,7 +5,10 @@
 use alloy_core::primitives::Address;
 use bevy::{math::Vec3, platform::time::Instant};
 use common::seeded_draws::SeededDraws;
-use comms::pulse::PulseParcelGrid;
+use comms::{
+    link_sim::{truncated_gaussian, SenderFrames},
+    pulse::PulseParcelGrid,
+};
 
 use super::{
     sender::Sender,
@@ -14,7 +17,6 @@ use super::{
 };
 use crate::{
     foreign_dynamics::PlaybackProbe,
-    link_sim::{truncated_gaussian, SenderFrames},
     self_replica::{
         loopback::Loopback,
         server::{CLOCK_START_MS, TICK_SECS},
@@ -60,7 +62,7 @@ fn first_tick(seed: u64) -> f64 {
 #[derive(Debug, Clone, Copy)]
 struct FrameClock {
     /// The standard deviation of a frame's distance from its refresh, a Gaussian cut at
-    /// [`crate::link_sim::TRUNCATION_STD`].
+    /// [`comms::link_sim::TRUNCATION_STD`].
     jitter: f64,
     /// The share of frames that come later still, and how much later on average, exponentially.
     late_share: f64,
@@ -266,6 +268,11 @@ pub struct Probes {
     pub at: Vec<f64>,
 }
 
+/// The mean time the Pulse path of `net` takes over both hops, seconds.
+pub fn pulse_delay(net: &Net) -> f64 {
+    (net.sender_hop().delay_ms() + net.pulse.delay_ms()) / 1000.0
+}
+
 /// Play `scenario` under `net` into `receiver`, with the observer's frames at `frames` and the
 /// network's draws from `seed`.
 pub fn run(
@@ -427,7 +434,7 @@ fn play(
         Recording {
             source,
             observer,
-            path_delay: net.pulse_delay(),
+            path_delay: pulse_delay(net),
         },
         Probes {
             stops_lost: loopback.stops_lost(),

@@ -2,9 +2,8 @@
 //! name, their non-reordering twins, and any of their parameters changed.
 
 use bevy::prelude::*;
+use comms::link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD};
 use serde_json::json;
-
-use crate::link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD};
 
 /// The conditions by name: `clean`, the replication rig's N0 to N6, its very bad networks N7 to
 /// N10 and its weak sender (`weak-sender`), and `custom`, which starts clean with the
@@ -306,6 +305,15 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
         ("livekit", &net.livekit),
     ] {
         check_non_reordering(path, spec)?;
+        if spec.loss > spec.most_loss() {
+            return Err(format!(
+                "the {path} path loses at most a share of {:.3} in runs of --burst {}: give less \
+                 than --loss {}",
+                spec.most_loss(),
+                spec.burst_len,
+                spec.loss
+            ));
+        }
     }
     // a reference is part of the case it plays, not a change to it
     let changed = Changes {
@@ -547,6 +555,13 @@ mod tests {
             ..Default::default()
         })
         .contains("--burst"));
+        // one send in ten passes, but runs of 2 pass at least one in three
+        assert!(refused(Changes {
+            loss: Some(0.9),
+            burst: Some(2.0),
+            ..Default::default()
+        })
+        .contains("--burst"));
         assert!(refused(Changes {
             jitter_shape: Some("gauss".into()),
             ..Default::default()
@@ -677,7 +692,7 @@ mod tests {
         let net = from_now(&pause, 10_000.0);
         assert_eq!(
             net.sender_hop().stall,
-            Some(Stall::once(13_500.0, 14_500.0))
+            Some(Stall::hold(13_500.0, 14_500.0))
         );
     }
 

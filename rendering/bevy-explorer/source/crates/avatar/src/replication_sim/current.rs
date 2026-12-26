@@ -282,15 +282,12 @@ impl Receiver for CurrentReceiver {
 
 #[cfg(test)]
 mod tests {
-    use comms::pulse::PulseSampleKind;
+    use comms::{link_sim::Net, pulse::PulseSampleKind};
 
     use super::*;
-    use crate::{
-        link_sim::Net,
-        replication_sim::{
-            rig::{run, Frames, SOURCE_WALLET},
-            source::Scenario,
-        },
+    use crate::replication_sim::{
+        rig::{run, Frames, SOURCE_WALLET},
+        source::Scenario,
     };
 
     /// The avatar crate's systems of `app`'s `Update`, in the order they run, but for `leave_out`.

@@ -1,10 +1,11 @@
 //! A seeded model of one network path, for replaying the movement and animation of another player
 //! under chosen network conditions: delay, jitter, rare long delays, loss in bursts, reordering,
-//! duplicates, a bottleneck with a queue, stalls, and the timing the end host itself gives its sends ([`HostPath`]). It knows nothing of
-//! Bevy or of what it carries, and draws from a seeded generator ([`SeededDraws`]), so the same
-//! seed gives the same deliveries on every run and platform. The replication rig's tests replay
-//! scripted players through it, and the self replica (`crate::self_replica`) sends this client's
-//! own player through it.
+//! duplicates, a bottleneck with a queue, stalls, and the timing the end host itself gives its
+//! sends ([`HostPath`]). It knows nothing of Bevy or of what it carries, and draws from a seeded
+//! generator ([`SeededDraws`]), so the same seed gives the same deliveries on every run and
+//! platform. The replication rig's tests in `avatar` replay scripted players through it, the self
+//! replica there (`avatar::self_replica`) sends this client's own player through it, and the tests
+//! of the native Pulse uplink carry the datagrams of two real ENet hosts over it.
 //!
 //! A [`Link`] is one direction of one connection, and each send names the delivery of its channel:
 //! Pulse inputs and deltas go unreliable and sequenced, Pulse joins, full states, emotes and
@@ -19,9 +20,10 @@
 //! after a lost transmission are transmissions too, and step the chain as they go, and a lost
 //! reliable send goes again once they are acknowledged.
 //!
-//! It models each channel's delivery rather than running ENet's own wire, as the Pulse transport's
-//! seeded tests in `comms` do: a model is fast enough to replay many runs in a unit test, and it
-//! delivers the same in every build.
+//! For the players it models each channel's delivery rather than running ENet's own wire: a model
+//! is fast enough to replay many runs in a unit test, and it delivers the same in every build. The
+//! uplink's tests put every datagram on the unreliable channel instead, and ENet's own
+//! reliability, ordering and retransmission run on top.
 //!
 //! Times are milliseconds on the caller's clock, as `f64`.
 
@@ -30,7 +32,7 @@ use std::collections::VecDeque;
 use common::seeded_draws::SeededDraws;
 
 /// How far a non-reordering jitter's draws may fall from the mean, in standard deviations.
-pub(crate) const TRUNCATION_STD: f64 = 3.0;
+pub const TRUNCATION_STD: f64 = 3.0;
 
 /// How each send's delay varies around [`LinkSpec::one_way_ms`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
@@ -93,7 +95,7 @@ pub struct LinkSpec {
     pub one_way_ms: f64,
     /// A delay ahead of the stretch the rest of the spec impairs: a send reaches it this long
     /// after it is made, so a stall ([`Self::stall`]) holds a send only once it has come this
-    /// far and releases it after [`Self::one_way_ms`] alone. The production path between a
+    /// far, and one it holds has [`Self::one_way_ms`] at most to go. The production path between a
     /// deployed server and the observer's own network, which a stall of that network comes
     /// after. Without a stall it adds to the delay as [`Self::one_way_ms`] does.
     pub path_ms: f64,
@@ -109,7 +111,8 @@ pub struct LinkSpec {
     /// The share of sends lost, in `[0, 1)`.
     pub loss: f64,
     /// The mean number of sends a loss lasts. `1` or less loses each send on its own; more loses
-    /// them in runs of that mean length (a two-state Gilbert-Elliott chain), at the same share.
+    /// them in runs of that mean length (a two-state Gilbert-Elliott chain), at the same share up
+    /// to [`Self::most_loss`].
     pub burst_len: f64,
     /// The share of sends held back by an extra [`Self::reorder_delay_ms`], so that later sends
     /// overtake them.
@@ -121,8 +124,10 @@ pub struct LinkSpec {
     /// and QUIC do, so a duplicate shows only when it overtakes the original.
     pub duplicate: f64,
     pub bottleneck: Option<Bottleneck>,
-    /// The path is blocked for a while: sends made then, and sends on their way that would arrive
-    /// then, wait in it and leave at its end, one behind the other ([`STALL_DRAIN_MS`]).
+    /// The path is blocked for a while: a send on its way that would arrive then arrives as the
+    /// stall ends, unless the stall is a hold ([`Stall::on_command`]), and one made then sets out
+    /// at its end and takes its delay from there. Either waits again for a repeat it would arrive
+    /// in. A stall lets out what it held one send behind the other ([`STALL_DRAIN_MS`]).
     pub stall: Option<Stall>,
     /// The end host's own timing under the network: when a send leaves it for the path.
     pub host: Option<HostPath>,
@@ -156,6 +161,11 @@ pub struct Stall {
     /// The seed of the draws that place the stalls. The links of one connection share it, so
     /// they stall together.
     pub seed: u64,
+    /// A hold, started on command as the live tools' relay starts one: it blocks only the sends
+    /// that reach its place in the path once it has started, and those already past that place
+    /// arrive when they are due, even inside it. The relay knows a stall of set or drawn times in
+    /// advance and holds the sends on their way into it as well, as a stall without this does.
+    pub on_command: bool,
 }
 
 /// The shortest time between the end of one stall and the start of the next when a spread places
@@ -178,6 +188,15 @@ impl Stall {
             start_spread_ms: 0.0,
             spread_ms: 0.0,
             seed: 0,
+            on_command: false,
+        }
+    }
+
+    /// The path held on command from `at_ms` to `end_ms` ([`Self::on_command`]).
+    pub const fn hold(at_ms: f64, end_ms: f64) -> Self {
+        Self {
+            on_command: true,
+            ..Self::once(at_ms, end_ms)
         }
     }
 
@@ -281,6 +300,15 @@ impl LinkSpec {
     /// on ([`Self::path_ms`], [`Self::onward_ms`]).
     pub fn server_path_ms(&self) -> f64 {
         self.path_ms + self.onward_ms
+    }
+
+    /// The largest share of sends that runs of [`Self::burst_len`] can lose: at least one send
+    /// passes between two runs.
+    pub fn most_loss(&self) -> f64 {
+        if self.burst_len <= 1.0 {
+            return 1.0;
+        }
+        self.burst_len / (1.0 + self.burst_len)
     }
 
     /// How long a reordered send is held back beyond its delay: [`Self::reorder_ms`], or by
@@ -392,8 +420,8 @@ pub struct Link<T> {
     reliable: VecDeque<Reliable<T>>,
     /// The newest send the sequenced channel delivered.
     newest_sequenced: Option<u64>,
-    /// The latest arrival so far, which no later send may come before under a jitter that keeps
-    /// the order ([`Jitter::keeps_order`]).
+    /// The latest arrival under the conditions in force, which no later send may come before under
+    /// a jitter that keeps the order ([`Jitter::keeps_order`]).
     clump_floor_ms: f64,
     /// When the path's bottleneck has passed what it took so far ([`LinkSpec::bottleneck`]).
     busy_until_ms: f64,
@@ -409,9 +437,9 @@ pub struct Link<T> {
     stalls: Vec<(f64, f64)>,
     stalls_of: Option<Stall>,
     stall_draws: SeededDraws,
-    /// The end of the stall that last held a send, when it lets the next one go, and the draws of
+    /// The end of each stall that held a send with when it lets the next one go, and the draws of
     /// where in a millisecond it lets the first go.
-    draining: Option<(f64, f64)>,
+    draining: Vec<(f64, f64)>,
     drain_draws: SeededDraws,
     in_flight: Vec<InFlight<T>>,
     stats: LinkStats,
@@ -425,7 +453,7 @@ const STALL_STREAM: u64 = 0x9FB2_1C65_1E98_DF25;
 const DRAIN_STREAM: u64 = 0x5851_F42D_4C95_7F2D;
 
 /// A standard normal draw of `draws` cut at [`TRUNCATION_STD`]: a draw past it is drawn again.
-pub(crate) fn truncated_gaussian(draws: &mut SeededDraws) -> f64 {
+pub fn truncated_gaussian(draws: &mut SeededDraws) -> f64 {
     loop {
         // Box-Muller; `1 - draw` is in (0, 1], so its logarithm is finite
         let radius = (-2.0 * (1.0 - draws.draw()).ln()).sqrt();
@@ -468,7 +496,7 @@ impl<T> Link<T> {
             stalls: Vec::new(),
             stalls_of: None,
             stall_draws: SeededDraws::mixed(0, STALL_STREAM),
-            draining: None,
+            draining: Vec::new(),
             drain_draws: SeededDraws::mixed(seed, DRAIN_STREAM),
             in_flight: Vec::new(),
             stats: LinkStats::default(),
@@ -482,9 +510,29 @@ impl<T> Link<T> {
     }
 
     /// Change the conditions from the next transmission on. Sends already on their way keep the
-    /// arrival they were given.
+    /// arrival they were given, a stall of the earlier conditions included, and delay none made
+    /// from now on, which may overtake them whatever the jitter; a reliable channel still delivers
+    /// in order. The bottleneck starts with an empty queue and the loss chain outside a burst, with
+    /// no probes due for an earlier loss. [`Self::set_loss`] changes the losses alone.
     pub fn set_spec(&mut self, spec: LinkSpec) {
         self.spec = spec;
+        self.losing = false;
+        self.probe_at = None;
+        self.draining.clear();
+        self.clump_floor_ms = f64::NEG_INFINITY;
+        self.busy_until_ms = f64::NEG_INFINITY;
+    }
+
+    /// Change the share of sends lost from the next transmission on, starting outside a burst. The
+    /// path stays the same one: its queue and the order of its sends carry over.
+    pub fn set_loss(&mut self, loss: f64) {
+        self.spec.loss = loss;
+        self.losing = false;
+    }
+
+    /// The conditions in force.
+    pub fn spec(&self) -> &LinkSpec {
+        &self.spec
     }
 
     pub fn stats(&self) -> LinkStats {
@@ -627,9 +675,9 @@ impl<T> Link<T> {
     }
 
     /// When one copy of a send that reaches the hop at `sent_ms` arrives, unless the queue drops
-    /// it. A stall releases it the hop's own delay before it arrives.
+    /// it ([`LinkSpec::stall`]).
     fn carry(&mut self, sent_ms: f64, bytes: usize) -> Option<f64> {
-        let sent_ms = self.queue(sent_ms, bytes)?;
+        let left_ms = self.queue(sent_ms, bytes)?;
         let jitter = match self.spec.jitter_shape {
             Jitter::Uniform | Jitter::Fifo => (self.draw() * 2.0 - 1.0) * self.spec.jitter_ms,
             Jitter::NonReordering => truncated_gaussian(&mut self.draws) * self.spec.jitter_ms,
@@ -643,12 +691,12 @@ impl<T> Link<T> {
         if reordered {
             delay += self.spec.reorder_delay_ms();
         }
-        let arrival = match self
-            .stall_end(sent_ms)
-            .or_else(|| self.stall_end(sent_ms + delay))
-        {
-            Some(end) => self.drain(end) + delay,
-            None => self.behind_drain(sent_ms) + delay,
+        let set_out_ms = self.pass_stalls(left_ms);
+        // a hold lets what was past its place when it started arrive when it is due
+        let arrival = if self.spec.stall.is_some_and(|stall| stall.on_command) {
+            set_out_ms + delay
+        } else {
+            self.pass_stalls(set_out_ms + delay)
         };
         // A reordered send is overtaken: the sends behind it wait neither for it nor, on its
         // account, for each other.
@@ -661,23 +709,42 @@ impl<T> Link<T> {
         }
     }
 
+    /// When a send that is at a stall's place in the path at `at_ms` passes it: at once while the
+    /// path is open, else as the stall lets it out, unless another blocks it by then.
+    fn pass_stalls(&mut self, mut at_ms: f64) -> f64 {
+        let Some(mut end_ms) = self.stall_end(at_ms) else {
+            return self.behind_drain(at_ms);
+        };
+        loop {
+            at_ms = self.drain(end_ms);
+            match self.stall_end(at_ms) {
+                Some(next) => end_ms = next,
+                None => return at_ms,
+            }
+        }
+    }
+
     /// When the stall that ends at `end_ms` lets the next send it holds go.
     fn drain(&mut self, end_ms: f64) -> f64 {
-        let at = match self.draining {
-            Some((end, next)) if end == end_ms => next,
-            _ => end_ms + self.drain_draws.draw(),
-        };
-        self.draining = Some((end_ms, at + STALL_DRAIN_MS));
+        if let Some((_, next)) = self.draining.iter_mut().find(|(end, _)| *end == end_ms) {
+            let at = *next;
+            *next += STALL_DRAIN_MS;
+            return at;
+        }
+        let at = end_ms + self.drain_draws.draw();
+        self.draining.push((end_ms, at + STALL_DRAIN_MS));
         at
     }
 
-    /// When a send that reaches the open path at `sent_ms` leaves it: behind what the last stall
-    /// still lets out.
-    fn behind_drain(&mut self, sent_ms: f64) -> f64 {
-        match self.draining {
-            Some((end, next)) if (end..next).contains(&sent_ms) => self.drain(end),
-            _ => sent_ms,
-        }
+    /// When a send that reaches the open path at `at_ms` leaves it: behind what a stall still lets
+    /// out.
+    fn behind_drain(&mut self, at_ms: f64) -> f64 {
+        let behind = self
+            .draining
+            .iter()
+            .find(|(end, next)| (*end..*next).contains(&at_ms))
+            .map(|(end, _)| *end);
+        behind.map_or(at_ms, |end_ms| self.drain(end_ms))
     }
 
     /// The end of the stall that blocks the path at `at_ms`, if one does.
@@ -716,8 +783,12 @@ impl<T> Link<T> {
         }
         let every = stall.every_ms.unwrap_or_default();
         while let Some(&(start, _)) = self.stalls.last().filter(|(start, _)| *start <= at_ms) {
-            let gap = (every + (self.stall_draws.draw() * 2.0 - 1.0) * stall.spread_ms)
-                .max(stall.ms + STALL_MIN_GAP_MS);
+            let gap = if stall.spread_ms > 0.0 {
+                (every + (self.stall_draws.draw() * 2.0 - 1.0) * stall.spread_ms)
+                    .max(stall.ms + STALL_MIN_GAP_MS)
+            } else {
+                every
+            };
             self.stalls.push((start + gap, start + gap + stall.ms));
         }
     }
@@ -869,9 +940,7 @@ pub struct Net {
     pub name: &'static str,
     pub pulse: LinkSpec,
     pub livekit: LinkSpec,
-    /// Only the observer's hop stalls: everything sent to it while it stalls, in milliseconds of
-    /// the run, and everything on its way that would arrive then, leaves at the stall's end, one
-    /// behind the other (see [`LinkSpec::stall`]).
+    /// Only the observer's hop stalls, in milliseconds of the run, as [`LinkSpec::stall`] says.
     pub observer_stall: Option<Stall>,
     /// Not the network's but the sender's: a client that renders only this many frames a second,
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
@@ -946,23 +1015,6 @@ impl Net {
             sender_pulse: (up != pulse).then_some(up),
             ..self
         }
-    }
-
-    /// Whether the conditions are clean enough for the stricter thresholds.
-    #[cfg(test)]
-    pub fn clean(&self) -> bool {
-        let quiet = |spec: &LinkSpec| spec.jitter_ms <= 10.0 && spec.loss == 0.0;
-        quiet(&self.pulse)
-            && quiet(&self.sender_hop())
-            && quiet(&self.livekit)
-            && self.observer_stall.is_none()
-            && self.sender_fps.is_none()
-    }
-
-    /// The mean time the Pulse path takes over both hops, seconds.
-    #[cfg(test)]
-    pub fn pulse_delay(&self) -> f64 {
-        (self.sender_hop().delay_ms() + self.pulse.delay_ms()) / 1000.0
     }
 
     /// No delay, jitter or loss on either path.
@@ -1056,7 +1108,7 @@ impl Net {
     /// of four on average (15 to 25 % over a few seconds).
     pub const N8: Net = Net::both("N8 congested Wi-Fi, 20% loss in bursts", CONGESTED_WIFI);
     /// N9, a mobile handover: N1's good link with the observer's hop out for 2 s every 10 s, from
-    /// 2 s in; what it holds leaves at the end of each outage, one behind the other.
+    /// 2 s in, each a [`LinkSpec::stall`].
     pub const N9: Net = Net {
         observer_stall: Some(Stall::every(2000.0, 4000.0, 10_000.0)),
         ..Net::both(
@@ -1318,7 +1370,8 @@ mod tests {
         }
     }
 
-    /// a send on its way when the stall starts, due to arrive inside it, waits with the rest
+    /// a send on its way when the stall starts, due to arrive inside it, arrives as it ends; one
+    /// sent in it sets out then
     #[test]
     fn a_stall_also_holds_what_is_on_its_way() {
         let spec = LinkSpec {
@@ -1330,22 +1383,39 @@ mod tests {
             link.send(sent, Delivery::Unreliable, n);
         }
         let delivered = link.deliver(f64::INFINITY);
-        assert_eq!(delivered[0], (90.0, 0));
         assert!(delivered.iter().map(|(_, n)| *n).eq(0..4), "{delivered:?}");
-        assert!(
-            delivered[1..]
-                .iter()
-                .all(|(at, _)| (620.0..621.2).contains(at)),
-            "{delivered:?}"
-        );
+        for ((at, n), expected) in delivered.iter().zip([90.0, 600.0, 620.0, 620.0]) {
+            let late = if *n == 0 { 1e-6 } else { 1.2 };
+            assert!((0.0..late).contains(&(at - expected)), "send {n}: {at}");
+        }
+    }
+
+    /// a hold lets a send that was past its place when it started arrive when it is due, inside
+    /// it too, and holds one sent in it as a stall does
+    #[test]
+    fn a_hold_lets_what_is_on_its_way_arrive_on_time() {
+        let spec = LinkSpec {
+            stall: Some(Stall::hold(100.0, 600.0)),
+            ..LinkSpec::delay(20.0)
+        };
+        let mut link = Link::new(spec, 2);
+        for (sent, n) in [(70.0, 0), (85.0, 1), (590.0, 2), (600.0, 3)] {
+            link.send(sent, Delivery::Unreliable, n);
+        }
+        let delivered = link.deliver(f64::INFINITY);
+        assert!(delivered.iter().map(|(_, n)| *n).eq(0..4), "{delivered:?}");
+        for ((at, n), expected) in delivered.iter().zip([90.0, 105.0, 620.0, 620.0]) {
+            let late = if *n < 2 { 1e-6 } else { 1.2 };
+            assert!((0.0..late).contains(&(at - expected)), "send {n}: {at}");
+        }
     }
 
     /// a path ahead of a stall delays a stream but leaves the hole the stall makes in it as it
-    /// is: a send reaches the stall the path's delay after it is made and leaves it the hop's own
-    /// delay before it arrives. Ten sends a second across a 300 ms stall on a 20 ms hop behind a
-    /// 64 ms path arrive with the gaps they have without the path, at most the stall, the hop and
-    /// a send interval, whatever the stream's phase against the stall; stacked into the hop's
-    /// delay, the path holds every send the stall releases for its whole delay again
+    /// is: a send reaches the stall the path's delay after it is made. Ten sends a second across a
+    /// 300 ms stall on a 20 ms hop behind a 64 ms path arrive with the gaps they have without the
+    /// path, at most the stall and a send interval, whatever the stream's phase against the stall;
+    /// stacked into the hop's delay, the path has more sends on their way for the stall to catch,
+    /// and the gaps differ
     #[test]
     fn a_path_ahead_of_a_stall_leaves_its_hole_as_it_is() {
         let gaps = |path_ms: f64, one_way_ms: f64| {
@@ -1376,9 +1446,9 @@ mod tests {
                 "{got:?}"
             );
         };
-        near(gaps(0.0, 20.0), 321.0, 420.0);
-        near(gaps(64.0, 20.0), 321.0, 420.0);
-        near(gaps(0.0, 84.0), 385.0, 484.0);
+        near(gaps(0.0, 20.0), 321.0, 400.0);
+        near(gaps(64.0, 20.0), 321.0, 400.0);
+        near(gaps(0.0, 84.0), 317.0, 400.0);
         // without a stall the path adds to the delay as the hop's own does
         let spec = LinkSpec {
             path_ms: 64.0,
@@ -1786,6 +1856,84 @@ mod tests {
         assert_eq!(link.deliver(f64::INFINITY), vec![(10.0, 0), (101.0, 1)]);
     }
 
+    /// new conditions start outside a burst of losses, and send no probes for a loss of the
+    /// earlier ones
+    #[test]
+    fn a_new_spec_starts_its_own_loss_chain() {
+        let bursts = |loss| LinkSpec {
+            loss,
+            burst_len: 1000.0,
+            ..LinkSpec::delay(10.0)
+        };
+        let mut link = Link::new(bursts(0.5), 1);
+        let mut sent = 0;
+        while link.stats().lost == 0 {
+            link.send(f64::from(sent), Delivery::Unreliable, sent);
+            sent += 1;
+        }
+        link.set_spec(bursts(0.001));
+        for n in sent..sent + 100 {
+            link.send(f64::from(n), Delivery::Unreliable, n);
+        }
+        assert_eq!(link.stats().lost, 1);
+
+        let web = LinkSpec {
+            webtransport: true,
+            ..LinkSpec::delay(10.0)
+        };
+        let mut link = Link::new(web, 1);
+        link.send_lost(0.0);
+        link.set_spec(web);
+        link.send(10_000.0, Delivery::Unreliable, 0);
+        assert_eq!(link.stats().probes, 0);
+    }
+
+    /// a change of the loss share ends the burst and leaves the queue, the order and the draws of
+    /// the path as they were
+    #[test]
+    fn a_new_loss_share_changes_the_losses_alone() {
+        let spec = LinkSpec {
+            jitter_ms: 80.0,
+            jitter_shape: Jitter::Fifo,
+            bottleneck: Some(Bottleneck {
+                rate_kbps: 12.0,
+                queue_ms: 300.0,
+            }),
+            ..LinkSpec::delay(100.0)
+        };
+        let deliveries = |switched: bool| {
+            let mut link = Link::new(spec, 4);
+            for n in 0..200u32 {
+                if switched && n % 7 == 0 {
+                    link.set_loss(0.5);
+                    link.set_loss(0.0);
+                }
+                link.send(f64::from(n) * 30.0, Delivery::UnreliableSequenced, n);
+            }
+            let delivered = link.deliver(f64::INFINITY);
+            (delivered, link.stats())
+        };
+        assert!(deliveries(false).1.queue_dropped > 0);
+        assert_eq!(deliveries(true), deliveries(false));
+
+        let mut link = Link::new(
+            LinkSpec {
+                loss: 0.5,
+                burst_len: 1000.0,
+                ..LinkSpec::delay(10.0)
+            },
+            1,
+        );
+        while link.stats().lost == 0 {
+            link.send(0.0, Delivery::Unreliable, 0);
+        }
+        link.set_loss(0.001);
+        for _ in 0..100 {
+            link.send(0.0, Delivery::Unreliable, 0);
+        }
+        assert_eq!(link.stats().lost, 1);
+    }
+
     /// a repeating stall holds what is sent inside each of its repeats and releases it at that
     /// repeat's end, and leaves the sends between them alone
     #[test]
@@ -1819,7 +1967,6 @@ mod tests {
         assert_eq!(Net::N10.observer_stall, Net::N9.observer_stall);
         assert_eq!(Net::N10.sender_fps, Net::WEAK_SENDER.sender_fps);
         for net in [Net::N7, Net::N8, Net::N9, Net::N10, Net::WEAK_SENDER] {
-            assert!(!net.clean(), "{}", net.name);
             // a non-reordering jitter within a third of its delay
             for spec in [net.pulse, net.livekit] {
                 assert!(
@@ -1866,6 +2013,7 @@ mod tests {
         start_spread_ms: 8000.0,
         spread_ms: 4000.0,
         seed: 7,
+        on_command: false,
     };
 
     fn stalls_of(stall: Stall, link_seed: u64, until_ms: f64) -> Vec<(f64, f64)> {
@@ -1933,6 +2081,24 @@ mod tests {
         }
         let later = stalls_of(tight.shifted(10_000.0), 1, 130_000.0);
         assert!((later[0].0 - stalls[0].0 - 10_000.0).abs() < 1.0);
+    }
+
+    /// without a spread the repeats keep their period from the drawn start, however short the
+    /// time between them
+    #[test]
+    fn a_drawn_start_leaves_the_period_as_asked() {
+        let steady = Stall {
+            ms: 500.0,
+            every_ms: Some(550.0),
+            start_spread_ms: 550.0,
+            spread_ms: 0.0,
+            ..WIFI_SPIKE
+        };
+        let stalls = stalls_of(steady, 1, 60_000.0);
+        assert!(stalls.len() > 100, "{}", stalls.len());
+        for pair in stalls.windows(2) {
+            assert!((pair[1].0 - pair[0].0 - 550.0).abs() <= 1.0, "{pair:?}");
+        }
     }
 
     /// The percentile of `values` as the rig takes it: the value at `n · p / 100` in order.

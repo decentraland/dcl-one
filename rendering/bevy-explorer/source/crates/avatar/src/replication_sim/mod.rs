@@ -1,6 +1,6 @@
 //! How another player's movement and locomotion animation reach this client, replayed on a virtual
 //! clock: a scripted source player ([`source`]), the client's own sender ([`sender`]), the
-//! network between the two clients ([`Loopback`]: the network paths of [`crate::link_sim`], a
+//! network between the two clients ([`Loopback`]: the network paths of [`comms::link_sim`], a
 //! model of the Pulse server's ticks and the Pulse decoder, which the self replica runs too), then
 //! a [`Receiver`] that turns what arrives into the remote avatar's pose and clip, frame by frame
 //! ([`rig`]). [`metrics`] compares the observer's recording with the source's, and
@@ -44,10 +44,11 @@ use std::collections::BTreeMap;
 
 use bevy::math::Vec3;
 use collectibles::EmoteUrn;
+use comms::link_sim::Net;
 
 use crate::animate::{URN_DOUBLE_JUMP, URN_GLIDE, URN_IDLE, URN_JUMP, URN_RUN, URN_WALK};
 use crate::{
-    foreign_dynamics::PlaybackProbe, link_sim::Net, remote_timeline::curve::Fitted,
+    foreign_dynamics::PlaybackProbe, remote_timeline::curve::Fitted,
     self_replica::loopback::Arrival,
 };
 

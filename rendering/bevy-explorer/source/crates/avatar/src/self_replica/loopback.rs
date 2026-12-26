@@ -18,15 +18,17 @@ use std::{collections::VecDeque, time::Duration};
 
 use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
-use comms::pulse::{
-    PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt, DATAGRAM_HEADER_SIZE,
-    STREAM_HEADER_SIZE,
+use comms::{
+    link_sim::{Delivery, Link, LinkSpec, LinkStats, Net, Stall},
+    pulse::{
+        PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt, DATAGRAM_HEADER_SIZE,
+        STREAM_HEADER_SIZE,
+    },
 };
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 use prost::Message as _;
 
 use super::server::{InputBudget, Server, Tier};
-use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net, Stall};
 
 /// What reaches the observer's avatar from the network. The transports have done their own
 /// decoding (the Pulse decoder has rebuilt the state from its deltas); nothing of the avatar's
@@ -125,7 +127,7 @@ enum Input {
 }
 
 /// The bytes by which QUIC's frame of a stream, which names its offset and its length, outgrows
-/// the frame of a datagram that [`crate::link_sim::WIRE_OVERHEAD_BYTES`] counts.
+/// the frame of a datagram that [`comms::link_sim::WIRE_OVERHEAD_BYTES`] counts.
 const STREAM_FRAME_EXTRA: usize = 4;
 
 impl Input {
@@ -382,6 +384,17 @@ impl Loopback {
         self.request_lags.push(now_ms - _arrival_ms);
         self.resyncs
             .send(now_ms, Delivery::ReliableOrdered, request);
+    }
+
+    /// Take the loss shares of `net`, the network in force with other losses, from the next
+    /// transmission on. The queues and the order of the links carry over.
+    pub fn set_loss(&mut self, net: &Net) {
+        let hops = hops(net, self.seed);
+        self.inputs.set_loss(hops.inputs.loss);
+        self.down.set_loss(hops.down.loss);
+        self.resyncs.set_loss(hops.resyncs.loss);
+        self.livekit_up.set_loss(hops.livekit_up.loss);
+        self.livekit_down.set_loss(hops.livekit_down.loss);
     }
 
     /// Change the network from the next transmission on; sends on their way keep their arrival.
@@ -645,10 +658,9 @@ fn sample_ms(now_ms: f64) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use comms::pulse::PulseSampleKind;
+    use comms::{link_sim::WIRE_OVERHEAD_BYTES, pulse::PulseSampleKind};
 
     use super::*;
-    use crate::link_sim::WIRE_OVERHEAD_BYTES;
 
     const WALLET: Address = Address::repeat_byte(0xbb);
 
@@ -920,6 +932,40 @@ mod tests {
         assert_eq!(at, vec![100.0, 201.0]);
     }
 
+    /// each link runs under the conditions of its own hop: as the loopback starts, after a change
+    /// of network, and after a change of its losses
+    #[test]
+    fn each_link_takes_the_conditions_of_its_hop() {
+        let net = |ms: f64, loss: f64| {
+            let hop = |ms: f64| LinkSpec {
+                loss,
+                ..LinkSpec::delay(ms)
+            };
+            Net {
+                sender_pulse: Some(hop(ms + 1.0)),
+                observer_up: Some(hop(ms + 2.0)),
+                livekit: hop(ms + 3.0),
+                observer_stall: Some(Stall::once(ms, 2.0 * ms)),
+                ..Net::both("apart", hop(ms))
+            }
+        };
+        let check = |loopback: &Loopback, net: &Net| {
+            let hops = hops(net, 7);
+            assert_eq!(*loopback.inputs.spec(), hops.inputs);
+            assert_eq!(*loopback.down.spec(), hops.down);
+            assert_eq!(*loopback.resyncs.spec(), hops.resyncs);
+            assert_eq!(*loopback.livekit_up.spec(), hops.livekit_up);
+            assert_eq!(*loopback.livekit_down.spec(), hops.livekit_down);
+        };
+        let first = net(10.0, 0.1);
+        let mut loopback = Loopback::new(&first, Tier::Near, 7, WALLET, Instant::now());
+        check(&loopback, &first);
+        loopback.set_net(&net(50.0, 0.2));
+        check(&loopback, &net(50.0, 0.2));
+        loopback.set_loss(&net(50.0, 0.0));
+        check(&loopback, &net(50.0, 0.0));
+    }
+
     /// Run the loopback for `secs` with seed `seed`, as [`run`] does, and give what reached the
     /// observer as one line a delivery: its arrival, then the movement's sequence, kind, server
     /// tick, position and teleport flag, or the animation packet's sequence.
@@ -1092,6 +1138,29 @@ mod tests {
         assert!(at.iter().any(|t| (5000.0..11_000.0).contains(t)));
     }
 
+    /// The stalls of a hop of `spec` in its first minute, as (start, end): when a path with
+    /// nothing else on it holds a send made each millisecond.
+    fn stalls_in_a_minute(spec: LinkSpec) -> Vec<(f64, f64)> {
+        let mut link = Link::new(
+            LinkSpec {
+                stall: spec.stall,
+                ..LinkSpec::delay(0.0)
+            },
+            0,
+        );
+        for sent in (0..60_000).map(f64::from) {
+            link.send(sent, Delivery::Unreliable, sent);
+        }
+        let mut stalls: Vec<(f64, f64)> = link
+            .deliver(f64::INFINITY)
+            .into_iter()
+            .filter(|(arrival, sent)| arrival > sent)
+            .map(|(end, start)| (start, end))
+            .collect();
+        stalls.dedup_by_key(|(_, end)| *end);
+        stalls
+    }
+
     /// A stall of random times holds the links down to the observer at the same times, placed by
     /// the run's seed, and the sender's connection at times of its own. The live tools' relay
     /// stalls only the way down, so the observer's resync requests go up unstalled
@@ -1106,13 +1175,8 @@ mod tests {
             .net()
             .unwrap();
         let stalls = |net: &Net, seed| {
-            let mut loopback = Loopback::new(net, Tier::Near, seed, WALLET, Instant::now());
-            [
-                loopback.down.stalls_before(60_000.0),
-                loopback.resyncs.stalls_before(60_000.0),
-                loopback.livekit_down.stalls_before(60_000.0),
-                loopback.inputs.stalls_before(60_000.0),
-            ]
+            let hops = hops(net, seed);
+            [hops.down, hops.resyncs, hops.livekit_down, hops.inputs].map(stalls_in_a_minute)
         };
         let [down, resyncs, livekit, inputs] = stalls(&wifi, 3);
         assert!(down.len() >= 4, "{down:?}");
@@ -1140,7 +1204,7 @@ mod tests {
     /// them has the server place each state at its sample time, which takes most of it off.
     #[test]
     fn the_browsers_send_path_is_the_only_spread_of_the_sends() {
-        use crate::link_sim::HostPath;
+        use comms::link_sim::HostPath;
         let late = |net: &Net, sample_times: bool| {
             let loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
             let loopback = if sample_times {
@@ -1344,7 +1408,7 @@ mod tests {
         assert_eq!(burst.stats().resyncs_up.retransmits, 0);
         // a request inside one of the observer's stalls goes up at once, over the path alone
         let mut wifi = Loopback::new(&case("wifi-spike"), Tier::Near, 3, WALLET, Instant::now());
-        let (start, end) = wifi.down.stalls_before(60_000.0)[0];
+        let (start, end) = stalls_in_a_minute(hops(&case("wifi-spike"), 3).down)[0];
         let inside = (start + end) / 2.0;
         assert_eq!(requests(&mut wifi, &[inside])[0].0, inside + path);
         // the rig's own burst conditions delay and lose them as they do the deltas

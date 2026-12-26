@@ -40,12 +40,10 @@
 use std::sync::{Arc, LazyLock};
 
 use bevy::math::Vec3;
+use comms::link_sim::{Net, Stall};
 
 use super::source::{Held, Key, Moved, Scenario, Track};
-use crate::{
-    link_cases::{self, Case, Reference, Step, SCENARIOS},
-    link_sim::{Net, Stall},
-};
+use crate::link_cases::{self, Case, Reference, Step, SCENARIOS};
 
 /// The key that toggles the walk, as the live drivers tap it.
 const WALK_TOGGLE: &str = "ControlLeft";
@@ -289,7 +287,6 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::link_sim::{HostPath, TRUNCATION_STD};
     use crate::replication_sim::{
         cells::report,
         current::CurrentReceiver,
@@ -299,6 +296,7 @@ mod tests {
         source::SOURCE_FRAME,
     };
     use crate::self_replica::server::Tier;
+    use comms::link_sim::{HostPath, TRUNCATION_STD};
 
     fn local() -> &'static Reference {
         link_cases::reference("local").unwrap()
@@ -469,7 +467,7 @@ mod tests {
     /// the live tools play runs the same network with and without the script named.
     #[test]
     fn a_rig_case_on_a_key_script_runs_as_its_live_session() {
-        use crate::link_sim::{HostPath, LinkSpec};
+        use comms::link_sim::{HostPath, LinkSpec};
         for name in ["n3", "j30-both"] {
             let case = link_cases::find(name).unwrap();
             assert!(scenario(case, None, production()).is_err(), "{name}");
