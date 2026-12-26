@@ -9,6 +9,8 @@ export interface Props {
   empty?: string;
   multiple?: boolean;
   searchable?: boolean;
+  /** Draws the list as the design system's menu panel, with its search bar. */
+  menu?: boolean;
   selectedValue?: Option | Option[];
   minWidth?: number;
   isField?: boolean;

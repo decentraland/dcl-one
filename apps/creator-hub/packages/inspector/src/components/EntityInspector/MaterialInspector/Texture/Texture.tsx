@@ -111,6 +111,7 @@ const TextureInspector = withSdk<Props>(({ label, texture, files, getInputProps 
           options={videoPlayerOptions}
           value={getTextureProps('videoPlayerEntity').value}
           searchable
+          menu
           onChange={getTextureProps('videoPlayerEntity').onChange}
         />
       ) : null}

@@ -16,6 +16,8 @@ export type Props = React.SelectHTMLAttributes<HTMLSelectElement> & {
   label?: React.ReactNode;
   value?: string | number | readonly string[] | any[];
   searchable?: boolean;
+  /** Draws the list as the design system's menu panel (Menu, MenuItem, SearchField). */
+  menu?: boolean;
   error?: string | boolean;
   info?: React.ReactNode;
   multiple?: boolean;

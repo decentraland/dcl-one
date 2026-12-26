@@ -1391,6 +1391,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
                   .sort((a, b) => a.label.localeCompare(b.label))}
                 value={getActionTypeForDropdown(action)}
                 searchable
+                menu
                 onChange={e => handleChangeType(e, idx)}
               />
             </div>

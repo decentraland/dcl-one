@@ -212,6 +212,7 @@ export default React.memo(
                         options={actions}
                         value={action.name}
                         searchable
+                        menu
                         onChange={e => handleChangeAction(e, idx, trigger)}
                       />
                     </div>

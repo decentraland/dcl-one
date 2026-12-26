@@ -224,6 +224,7 @@ const TriggerSection = withSdk<TriggerSectionProps>(({ sdk, entity, label, basic
               options={actions}
               value={action.name}
               searchable
+              menu
               onChange={e => handleChangeAction(e, idx, trigger)}
             />
           </div>
