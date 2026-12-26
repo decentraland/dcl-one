@@ -14,10 +14,14 @@ use bevy::{
 use common::structs::NoRenderApp;
 use dcl_component::{
     component_name_registry::{derive_component_name, make_proto_closures},
-    ComponentNameRegistry, CrdtType, DclReader, FromDclReader, SceneComponentId,
+    ComponentNameRegistry, CrdtType, DclReader, DclWriter, FromDclReader, SceneComponentId,
+    SceneCrdtTimestamp, SceneEntityId, ToDclWriter,
 };
 use dcl_types::{
-    crdt::{growonly::CrdtGOState, lww::CrdtLWWState},
+    crdt::{
+        growonly::CrdtGOState,
+        lww::{CrdtLWWState, LWWEntry},
+    },
     interface::{ComponentPosition, CrdtStore},
 };
 use scene_material::SceneMaterial;
@@ -366,11 +370,37 @@ impl AddCrdtInterfaceExt for App {
     }
 }
 
-// a default system for processing LWW comonent updates
-pub(crate) fn process_crdt_lww_updates<
-    D: FromDclReader + std::fmt::Debug,
-    C: Component + TryFrom<D>,
->(
+/// Settles a scene's write of one of its components that was made before the scene read the
+/// engine's own write of that component, such as the end of a clip played once. A removal is
+/// sent to the scene again, as the write it has yet to read would give it the component back.
+/// Any other write goes through `settle`, replaces what the scene sent and is sent to the
+/// scene, whose next tick starts from it. Returns the timestamp of what the scene was sent, or
+/// `None` for a removal and for a write that does not decode, which is left as it came.
+///
+/// Call it on a write found stale, before the write is applied
+/// ([`process_crdt_lww_updates`]).
+pub fn settle_stale_lww_write<D: FromDclReader + ToDclWriter>(
+    context: &mut RendererSceneContext,
+    write: &mut LWWEntry,
+    component: SceneComponentId,
+    crdt_type: CrdtType,
+    id: SceneEntityId,
+    settle: impl FnOnce(&mut D),
+) -> Option<SceneCrdtTimestamp> {
+    if !write.is_some {
+        context.clear_crdt(component, crdt_type, id);
+        return None;
+    }
+    let mut value = D::from_reader(&mut DclReader::new(&write.data)).ok()?;
+    settle(&mut value);
+    write.data.clear();
+    DclWriter::new(&mut write.data).write(&value);
+    Some(context.update_crdt(component, crdt_type, id, &value))
+}
+
+/// The default system for processing LWW component updates. It is public so that a system which
+/// settles a component's writes first can be ordered before it.
+pub fn process_crdt_lww_updates<D: FromDclReader + std::fmt::Debug, C: Component + TryFrom<D>>(
     mut commands: Commands,
     mut scenes: Query<(
         Entity,

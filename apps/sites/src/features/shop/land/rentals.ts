@@ -49,7 +49,7 @@ import type { ChainId } from "@shop/model/chain";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import type { TxLook } from "../market/components/useTxWatch";
 import { lookAt } from "../market/purchase/lookAtPurchase";
-import { ReportedTokenError, sellsReported } from "../market/lib/reported";
+import { refuseReported, ReportedTokenError, sellsReported } from "../market/lib/reported";
 import { readContract as readMarketContract } from "../market/lib/rpc";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -466,7 +466,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     wait: input.wait,
     review,
     beforePrompt: async () => {
-      await rentable("Nothing was sent.");
+      await Promise.all([rentable("Nothing was sent."), refuseReported(asset)]);
     },
   }).catch((e: unknown) => {
     // An approval that stopped after clearing an earlier one says so itself (AllowanceClearedError).

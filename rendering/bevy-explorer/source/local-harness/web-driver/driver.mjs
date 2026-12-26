@@ -4,7 +4,7 @@
 //   - Console commands. `console(line)` runs `await window.engine_console_command(line)` in the
 //     app frame.
 //   - Trusted input. The page (library/explorer-core/lib/hudAutomation.ts) calls
-//     `window.__dclTrustedInput(json)` for a click, a key or text to insert instead of
+//     `window.__dclTrustedInput(json)` for a click, a step of a drag, a key or text to insert instead of
 //     dispatching DOM events. The runner installs that function in every frame with
 //     `Runtime.addBinding` and answers each request with `Input.dispatchMouseEvent`,
 //     `dispatchKeyEvent` or `insertText` on the top-level page, so the page sees `isTrusted`
@@ -741,6 +741,8 @@ class Driver {
     switch (request.op) {
       case 'click':
         return this.#click(context, request);
+      case 'mouse':
+        return this.#mouse(context, request);
       case 'key':
         return this.#key(request);
       case 'insertText':
@@ -777,7 +779,31 @@ class Driver {
   }
 
   async #click(context, { x, y, button }) {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('a trusted click needs numeric "x" and "y"');
+    const { bit, mouse } = await this.#mouseAt(context, 'click', { x, y, button });
+    await mouse('mouseMoved', { buttons: 0 });
+    await mouse('mousePressed', { button, buttons: bit, clickCount: 1 });
+    await mouse('mouseReleased', { button, buttons: 0, clickCount: 1 });
+  }
+
+  // One step of a drag: `down` moves there and presses, `move` moves there with the button held,
+  // `up` releases there.
+  async #mouse(context, { type, x, y, button }) {
+    if (type !== 'down' && type !== 'move' && type !== 'up') throw new Error(`unknown mouse type \`${type}\`: use down, move or up`);
+    const { bit, mouse } = await this.#mouseAt(context, 'mouse', { x, y, button });
+    if (type === 'down') {
+      await mouse('mouseMoved', { buttons: 0 });
+      await mouse('mousePressed', { button, buttons: bit, clickCount: 1 });
+    } else if (type === 'move') {
+      await mouse('mouseMoved', { button, buttons: bit });
+    } else {
+      await mouse('mouseReleased', { button, buttons: 0, clickCount: 1 });
+    }
+  }
+
+  // Checks a mouse request, waits for its document's first frame and returns the button's bit and
+  // a sender of mouse events at the point, offset into the top-level page.
+  async #mouseAt(context, op, { x, y, button }) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`a trusted ${op} needs numeric "x" and "y"`);
     const bit = MOUSE_BUTTONS[button];
     if (bit == null) throw new Error(`unknown button \`${button}\`: use left, right or middle`);
     // settled already for a document `ready()` has seen; a call from another waits here, for less
@@ -789,9 +815,7 @@ class Driver {
     const offset = await this.#frameOffset(context);
     const at = { x: offset.x + x, y: offset.y + y, modifiers: this.#modifiers };
     const mouse = (type, extra) => this.#send('Input.dispatchMouseEvent', { type, ...at, ...extra }, this.#page);
-    await mouse('mouseMoved', { buttons: 0 });
-    await mouse('mousePressed', { button, buttons: bit, clickCount: 1 });
-    await mouse('mouseReleased', { button, buttons: 0, clickCount: 1 });
+    return { bit, mouse };
   }
 
   async #key({ code, key, keyCode, text, location = 0, state }) {

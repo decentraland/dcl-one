@@ -255,7 +255,7 @@ function StackedPurchaseDemo() {
           ]}
         >
           <p className={textClasses.bodyMd} style={{ margin: 0 }}>
-            Your offer has been sent successfully! You can find your bid in your offers.
+            You can track your offer in My offers.
           </p>
         </Modal>
       ) : null}

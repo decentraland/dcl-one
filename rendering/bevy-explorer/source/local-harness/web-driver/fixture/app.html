@@ -6,7 +6,7 @@
 
   ?mode=hud (default)  installs the real HUD commands (hudAutomation.js, which the test serves
                        from library/explorer-core/lib/hudAutomation.ts) and so /hud_click, /hud_fill,
-                       /press_key and /click_at.
+                       /press_key, /click_at and /drag_at.
   ?mode=protocol       installs only /fixture_input, a bare client of the wire protocol written
                        here, so the driver is tested without hudAutomation.ts.
   ?mode=probe          calls the binding once and posts what happened to the parent: for a frame
@@ -52,6 +52,8 @@
     for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click', 'auxclick', 'contextmenu', 'keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'change']) {
       document.addEventListener(type, record, true)
     }
+    // a move with a button held, as a drag's are; a bare move (a click's first) is left out
+    document.addEventListener('pointermove', (event) => { if (event.buttons !== 0) record(event) }, true)
 
     // --- the console, as engine.js builds it: page commands run here, the rest go to the engine ---
     window.__dclPageCommands = {

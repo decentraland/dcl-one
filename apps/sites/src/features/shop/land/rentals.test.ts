@@ -2,7 +2,10 @@
 import "../test-setup";
 import { hashTypedData, recoverTypedDataAddress, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
+import { ReportedTokenError } from "../market/lib/reported";
 
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { CHAIN } from "@shop/model/chain";
@@ -321,6 +324,16 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
     });
 
+    it("asks the wallet for no MANA approval of a LAND reported as stolen, and offers no other try", async () => {
+      setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported: true } }) } } as unknown as ShopClient);
+      onTestFinished(() => setShopClient(null));
+      const { wallet, done } = rent({}, 0n);
+      const failed = await done.catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(ReportedTokenError);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This item was reported as stolen, so this can't be completed." });
+      expect(wallet.sent).toEqual([]);
+    });
+
     it("sends no rental when its owner takes the permission back while the approval is on its way", async () => {
       let every = true;
       const wallet = fakeWallet({
@@ -370,6 +383,14 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
       expect(failed).toMatchObject({ name: "AllowanceClearedError", cause: expect.any(RentalUnavailableError) });
       expect(txOutcome(failed)).toEqual({ kind: "failed", retry: true, text: "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent." });
+    });
+
+    it("says both that the allowance was cleared and that the LAND was reported since, and offers no other try", async () => {
+      onTestFinished(() => setShopClient(null));
+      const { wallet, done } = rent({}, 3n * 10n ** 18n, (s) => void (s === "awaiting-approval" && setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported: true } }) } } as unknown as ShopClient)));
+      const failed = await done.catch((e: unknown) => e);
+      expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent. This item was reported as stolen, so this can't be completed." });
     });
 
     it("says that the allowance was cleared when the wallet then declines the new one", async () => {

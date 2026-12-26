@@ -3,6 +3,8 @@ import "../test-setup";
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { bid } from "../market/fixtures";
+import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../market/store/cancelledOffers";
 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -956,7 +958,7 @@ describe("the token route (one existing copy)", () => {
     it.each([true, false])("takes an offer from the buy section, the token on sale or not (%s)", async (onSale) => {
       await visit({ onSale });
       fireEvent.click(await screen.findByTestId("cta-make-offer"));
-      await screen.findByLabelText("Price");
+      await screen.findByLabelText("Offer amount");
       expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     });
 
@@ -965,7 +967,7 @@ describe("the token route (one existing copy)", () => {
       fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
       fireEvent.click(await screen.findByTestId("activity-make-offer"));
       // The dialog that says it is loading gives way to the one with the form.
-      await screen.findByLabelText("Price");
+      await screen.findByLabelText("Offer amount");
       const dialog = screen.getByRole("dialog", { name: "Make an offer" });
       expect(within(dialog).getByText(/Offers last 7 days unless you pick another date/)).toBeInTheDocument();
     });
@@ -1200,7 +1202,7 @@ describe("the token route (one existing copy)", () => {
       expect(screen.queryByTestId("activity-make-offer")).toBeNull();
     });
 
-    it("asks for review again in a purchase opened before the report was read, and buys nothing", async () => {
+    it("says so in a purchase opened before the report was read, and buys nothing", async () => {
       const wallet = fakeWallet({ chainId: 1 });
       const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
       let release = (): void => undefined;
@@ -1223,13 +1225,26 @@ describe("the token route (one existing copy)", () => {
         const dialog = await screen.findByTestId("legacy-order-buy");
         await waitFor(() => expect(within(dialog).getByTestId("order-buy")).toBeEnabled());
         await act(async () => release());
-        expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+        expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
         expect(within(dialog).getByTestId("order-buy")).toBeDisabled();
         await act(async () => fireEvent.click(within(dialog).getByTestId("order-buy")));
         expect(wallet.sent).toEqual([]);
       } finally {
         restore();
       }
+    });
+
+    it.each([
+      ["leaves its owner the way to an acceptance under way", true],
+      ["takes its owner to no offers", false],
+    ])("%s", async (_, under) => {
+      if (under) reserveOfferAccept(tokenKey({ chainId: 137, contractAddress: COLLECTION, tokenId: TOKEN_ID }), { offer: "t-1" });
+      onTestFinished(resetCancelledOffersForTests);
+      tokenPage({ host: fixtureHost("web3", RESELLER), overrides: { ...answer(true), "/v1/bids": { results: [bid({ id: "b-1", tradeId: "t-1", seller: RESELLER, tokenId: TOKEN_ID })], total: 1 } } });
+      await screen.findByTestId("token-reported");
+      fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
+      await screen.findByTestId("activity-offer");
+      expect(screen.queryAllByTestId("activity-review-offers")).toHaveLength(under ? 1 : 0);
     });
 
     it("shows no warning while the node can't tell", async () => {

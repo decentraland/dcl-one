@@ -2502,7 +2502,7 @@ mod tests {
         assert_eq!(found.id, name);
         assert!(found.is_world_catalogue_row(), "{found:?}");
         let resolved = super::super::moderation::resolve(
-            &pool,
+            &mut pool.acquire().await.unwrap(),
             &super::super::moderation::Target::World(&mixed),
         )
         .await
@@ -2528,7 +2528,7 @@ mod tests {
             "the lookup finds the scene row, which the write routes refuse"
         );
         let resolved = super::super::moderation::resolve(
-            &pool,
+            &mut pool.acquire().await.unwrap(),
             &super::super::moderation::Target::World(&scene_only),
         )
         .await

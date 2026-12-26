@@ -9,9 +9,10 @@ import { useBuyManaPending } from "./useBuyManaPending";
 /**
  * Buying by card what a transaction on Ethereum is short of, MANA or ETH: the dialog to show, if any, and what opens it.
  * An order already on its way opens on its status, so nobody pays twice, and the funds are read again once an order ends
- * or its dialog closes. `free`: the screen that asks can give way to the dialog.
+ * or its dialog closes. `free`: the screen that asks can give way to the dialog. `stopped`: what it would pay for can't go
+ * on (a token reported as stolen), so no new order is opened; one already opened is followed.
  */
-export function useEthereumFunding({ account, free, refresh }: { account: string | null; free: boolean; refresh: () => void }) {
+export function useEthereumFunding({ account, free, refresh, stopped = false }: { account: string | null; free: boolean; refresh: () => void; stopped?: boolean }) {
   const byCard = useBuyManaByCard();
   const mana = useBuyManaPending(account);
   const eth = useBuyManaPending(account, { currency: "ETH" });
@@ -46,6 +47,7 @@ export function useEthereumFunding({ account, free, refresh }: { account: string
         network={resume?.network ?? "ethereum"}
         resume={resume}
         unpaidToIntro
+        stopped={stopped}
         onClose={() => {
           orders[currency].closeDialog();
           setBuying(null);
