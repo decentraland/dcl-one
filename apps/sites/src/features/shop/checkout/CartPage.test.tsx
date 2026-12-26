@@ -756,7 +756,7 @@ describe("the cart page", () => {
     });
   });
 
-  describe("a checkout resumed on an email account holding MANA buys the whole cart or nothing", () => {
+  describe("a checkout resumed on an email account holding MANA never buys part of the cart without asking for the rest", () => {
     const cartOf = (lines: DemoScenario["lines"], resolvers?: DemoScenario["resolvers"]) => {
       sessionStorage.setItem(RESUME_CART_KEY, "1");
       onTestFinished(() => sessionStorage.clear());
@@ -780,7 +780,7 @@ describe("the cart page", () => {
       await act(() => new Promise((r) => setTimeout(r, 200)));
       expect(demo.relay.posts).toHaveLength(0);
       view.rerender(page(true));
-      // Both groups run: the resale's MANA is asked for, so the hat isn't bought by itself.
+      // Both groups run, the hat's first: what matters is that the resale's MANA is asked for.
       expect(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })).toBeTruthy();
       expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
     });
@@ -796,6 +796,22 @@ describe("the cart page", () => {
       expect(demo.relay.posts).toHaveLength(0);
       expect(demo.services.cart!.getSnapshot().checkout).toBeNull();
       expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+    });
+
+    it("waits for a press once the balance took more than a minute", async () => {
+      const { demo, page } = cartOf(MIXED);
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      onTestFinished(() => timers.mockRestore());
+      const view = render(page(null));
+      await waitFor(() => expect(within(screen.getByRole("article", { name: "Rainbow Hat" })).queryByText("Checking the price…")).toBeNull());
+      const minute = timers.mock.calls.filter(([, delay]) => delay === 60_000);
+      expect(minute).toHaveLength(1);
+      act(() => (minute[0]![0] as () => void)());
+      view.rerender(page(true));
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(screen.queryByTestId("authorize-step-action")).toBeNull();
     });
 
     it("leaves a cart with a line that needs a web3 wallet to the buyer's press", async () => {

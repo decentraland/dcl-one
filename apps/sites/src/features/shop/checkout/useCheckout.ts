@@ -231,6 +231,8 @@ export const OFF_MARKET = "Resales can't be bought in the Shop right now. Remove
 const OFF_ACCOUNT = "Some items can't be bought with your account. See the note on each item.";
 const CHECKING = "Checking prices and availability…";
 const NONE: string[] = [];
+/** How long a checkout resumed after a sign-in or a top-up may wait for its prices and balances before it needs a press. */
+const RESUME_WITHIN_MS = 60_000;
 const RUNNING = "Purchase in progress…";
 
 /** What a cart holds, whatever the order and the way to pay: a sign-in clears each adopted line's method. */
@@ -950,9 +952,9 @@ export function useCheckout(
   // account can't pay, say) ends it, and what is left waits for the buyer's own press. The cart is the account's own by
   // then, the lines added before the sign-in adopted.
   const resumedCart = useRef<string | null>(null);
-  // It buys all of that cart or none of it: a line this account can't pay, or one the finished price check didn't cover
+  // It starts only when it can take in all of that cart: a line this account can't pay, or one the finished price check didn't cover
   // (held back until the MANA balance arrived), leaves the rest to the buyer's press too.
-  const buysWholeCart = revalidation.pricedFor === revalidationIdentity(allLines) && allLines.every((l) => payableGroups.some((g) => g.lineIds.includes(l.id)));
+  const paysWholeCart = revalidation.pricedFor === revalidationIdentity(allLines) && allLines.every((l) => payableGroups.some((g) => g.lineIds.includes(l.id)));
   const cartIdentity = snapshot.account === (account?.toLowerCase() ?? null) && allLines.length > 0 ? revalidationIdentity(allLines) : null;
   useEffect(() => {
     if (!autoConfirm) {
@@ -965,11 +967,17 @@ export function useCheckout(
       setAutoConfirm(false);
       return;
     }
-    if (canConfirm && buysWholeCart && !running) {
+    if (canConfirm && paysWholeCart && !running) {
       setAutoConfirm(false);
       void confirm({ whole: true });
     }
-  }, [autoConfirm, cartIdentity, allLines, canConfirm, buysWholeCart, running, confirm]);
+  }, [autoConfirm, cartIdentity, allLines, canConfirm, paysWholeCart, running, confirm]);
+  // A purchase that starts long after the page came back surprises the buyer: past this, it waits for a press.
+  useEffect(() => {
+    if (!autoConfirm) return;
+    const late = setTimeout(() => setAutoConfirm(false), RESUME_WITHIN_MS);
+    return () => clearTimeout(late);
+  }, [autoConfirm]);
 
   return {
     wallet,
