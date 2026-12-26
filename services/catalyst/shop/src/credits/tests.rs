@@ -12778,6 +12778,7 @@ async fn credits_attach_the_maintenance_tick_and_no_fulfilment_or_escrow_job() {
 mod card_admission_tests {
     use super::super::card_admission::{ProfileHistory, Reservation};
     use super::*;
+    use axum::response::IntoResponse;
     use chrono::{Duration, NaiveDateTime};
 
     fn card_app(state: SharedState) -> Router {
@@ -13283,6 +13284,396 @@ mod card_admission_tests {
             .is_ok()
         );
         assert_eq!(purchase_grants(&db.pool, &address).await, 0);
+        db.drop().await;
+    }
+
+    /// What the events of a Checkout Session carry, its order in the metadata.
+    #[derive(Clone)]
+    struct Named {
+        session: String,
+        order: String,
+        address: String,
+        cents: i64,
+        currency: &'static str,
+    }
+
+    impl Named {
+        fn event(&self, kind: &str, payment_status: &str) -> String {
+            let intent = (kind != "expired").then(|| format!("pi_{}", self.session));
+            json!({ "id": unique("evt_named"), "type": format!("checkout.session.{kind}"), "data": { "object": {
+                "id": self.session, "payment_status": payment_status, "payment_intent": intent,
+                "amount_total": self.cents, "currency": self.currency,
+                "metadata": { "orderId": self.order, "address": self.address },
+            } } })
+            .to_string()
+        }
+    }
+
+    /// A pending checkout whose session id never came back, and the session
+    /// Stripe holds for it.
+    async fn unattached_checkout(credits: &Credits) -> Named {
+        let named = Named {
+            session: unique("cs_named"),
+            order: unique("ord_named"),
+            address: scratch_wallet().address,
+            cents: 3000,
+            currency: "usd",
+        };
+        reserve(
+            credits,
+            &named.address,
+            3000,
+            &named.order,
+            true,
+            None,
+            &settings(),
+        )
+        .await
+        .unwrap();
+        named
+    }
+
+    async fn order_row(pool: &PgPool, order: &str) -> (String, Option<String>, Option<String>) {
+        sqlx::query_as(
+            "SELECT status, stripe_checkout_session, stripe_payment_intent \
+             FROM credits.purchases WHERE order_id = $1",
+        )
+        .bind(order)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Whether the wallet's next checkout is admitted.
+    async fn admits_another(credits: &Credits, address: &str) -> bool {
+        reserve(
+            credits,
+            address,
+            3000,
+            &unique("another"),
+            true,
+            None,
+            &settings(),
+        )
+        .await
+        .is_ok()
+    }
+
+    /// Stripe's events close or settle, once, a checkout whose session id never
+    /// came back, in any order and however often they arrive.
+    #[tokio::test]
+    async fn card_checkout_without_its_session_id_follows_stripes_events() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_unattached",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = webhook_state(&db.pool);
+        let api = card_app(state.clone());
+        let expired = ("expired", "unpaid");
+        let unpaid = ("completed", "unpaid");
+        let paid = ("completed", "paid");
+        let cleared = ("async_payment_succeeded", "paid");
+        let bounced = ("async_payment_failed", "unpaid");
+        for (events, status, grants) in [
+            (vec![expired, expired], "abandoned", 0),
+            (vec![paid, paid, cleared, expired], "paid", 1),
+            (vec![cleared, unpaid, paid], "paid", 1),
+            (vec![unpaid, unpaid], "pending", 0),
+            (vec![unpaid, expired, cleared, cleared], "paid", 1),
+            (vec![unpaid, bounced, unpaid], "failed", 0),
+            (vec![bounced, unpaid, expired], "failed", 0),
+            (vec![expired, paid, paid], "paid", 1),
+        ] {
+            let named = unattached_checkout(&state.credits).await;
+            assert!(!admits_another(&state.credits, &named.address).await);
+            for (kind, payment_status) in &events {
+                let event = named.event(kind, payment_status);
+                for _ in 0..2 {
+                    assert_eq!(deliver(&api, &event).await.0, StatusCode::OK);
+                }
+            }
+            let row = order_row(&db.pool, &named.order).await;
+            assert_eq!(row.0, status, "{events:?}");
+            assert_eq!(row.1.as_ref(), Some(&named.session), "{events:?}");
+            assert_eq!(
+                purchase_grants(&db.pool, &named.address).await,
+                grants,
+                "{events:?}"
+            );
+            assert_eq!(
+                admits_another(&state.credits, &named.address).await,
+                matches!(status, "abandoned" | "failed"),
+                "{events:?}"
+            );
+            if status == "paid" {
+                // The refund finds the payment the event attached.
+                let refund = json!({ "id": unique("evt_refund"), "type": "charge.refunded", "data": { "object": {
+                    "payment_intent": row.2.unwrap(), "amount_refunded": 3000 } } });
+                assert_eq!(deliver(&api, &refund.to_string()).await.0, StatusCode::OK);
+                assert_eq!(available(&db.pool, &named.address).await, "0", "{events:?}");
+            }
+        }
+        db.drop().await;
+    }
+
+    /// Two events of one payment that arrive together credit it once, also
+    /// while the request that opened the checkout attaches the session.
+    #[tokio::test]
+    async fn card_checkout_without_its_session_id_is_credited_once_by_events_that_arrive_together()
+    {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_unattached_together",
+            crate::db::scratch::Schema::Full,
+            6,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = webhook_state(&db.pool);
+        let api = card_app(state.clone());
+        for attaches in [false, true].repeat(5) {
+            let named = unattached_checkout(&state.credits).await;
+            let id: i64 =
+                sqlx::query_scalar("SELECT id FROM credits.purchases WHERE order_id = $1")
+                    .bind(&named.order)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
+            let (one, two) = (
+                named.event("completed", "paid"),
+                named.event("async_payment_succeeded", "paid"),
+            );
+            let (a, b, ()) = tokio::join!(deliver(&api, &one), deliver(&api, &two), async {
+                if attaches {
+                    let credits = &state.credits;
+                    credits
+                        .attach_card_provider(id, &named.session, true)
+                        .await
+                        .unwrap();
+                }
+            });
+            assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+            assert_eq!(order_row(&db.pool, &named.order).await.0, "paid");
+            assert_eq!(purchase_grants(&db.pool, &named.address).await, 1);
+        }
+        db.drop().await;
+    }
+
+    /// A session moves only the order it was opened for: one it names but does
+    /// not match stays as it is, and its own session still settles it.
+    #[tokio::test]
+    async fn card_checkout_session_is_attached_only_to_the_order_it_matches() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_unmatched",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = webhook_state(&db.pool);
+        let api = card_app(state.clone());
+        let events = [
+            ("expired", "unpaid"),
+            ("completed", "unpaid"),
+            ("completed", "paid"),
+            ("async_payment_succeeded", "paid"),
+            ("async_payment_failed", "unpaid"),
+        ];
+        let other = scratch_wallet().address;
+        type Change = Box<dyn Fn(&mut Named)>;
+        let changes: [(&str, Change); 4] = [
+            ("wallet", Box::new(move |n| n.address = other.clone())),
+            ("amount", Box::new(|n| n.cents = 2999)),
+            ("currency", Box::new(|n| n.currency = "eur")),
+            ("order", Box::new(|n| n.order = unique("ord_unknown"))),
+        ];
+        for (what, change) in &changes {
+            let own = unattached_checkout(&state.credits).await;
+            let mut wrong = own.clone();
+            change(&mut wrong);
+            wrong.session = unique("cs_wrong");
+            for (kind, payment_status) in events {
+                let event = wrong.event(kind, payment_status);
+                assert_eq!(deliver(&api, &event).await.0, StatusCode::OK);
+                assert_eq!(
+                    order_row(&db.pool, &own.order).await,
+                    ("pending".to_string(), None, None),
+                    "{what}: {kind} {payment_status}"
+                );
+            }
+            assert_eq!(
+                deliver(&api, &own.event("completed", "paid")).await.0,
+                StatusCode::OK
+            );
+            assert_eq!(order_row(&db.pool, &own.order).await.0, "paid", "{what}");
+            assert_eq!(purchase_grants(&db.pool, &own.address).await, 1, "{what}");
+            assert_eq!(
+                purchase_grants(&db.pool, &wrong.address).await,
+                i64::from(wrong.address == own.address)
+            );
+        }
+
+        // An order that holds a session keeps it, and a session another order holds stays there.
+        let (held, free) = (
+            unattached_checkout(&state.credits).await,
+            unattached_checkout(&state.credits).await,
+        );
+        assert_eq!(
+            deliver(&api, &held.event("completed", "unpaid")).await.0,
+            StatusCode::OK
+        );
+        let before = order_row(&db.pool, &held.order).await;
+        assert_eq!(before.1.as_ref(), Some(&held.session));
+        let mut second = held.clone();
+        second.session = unique("cs_second");
+        let mut borrowed = free.clone();
+        borrowed.session = held.session.clone();
+        for (kind, payment_status) in [("expired", "unpaid"), ("completed", "paid")] {
+            assert_eq!(
+                deliver(&api, &second.event(kind, payment_status)).await.0,
+                StatusCode::OK
+            );
+            assert_eq!(order_row(&db.pool, &held.order).await, before, "{kind}");
+        }
+        assert_eq!(
+            deliver(&api, &borrowed.event("expired", "unpaid")).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(order_row(&db.pool, &held.order).await, before);
+        assert_eq!(
+            order_row(&db.pool, &free.order).await,
+            ("pending".to_string(), None, None)
+        );
+        db.drop().await;
+    }
+
+    /// A client that goes away while Stripe answers leaves a purchase that
+    /// holds its payment's id, on both routes. When the answer itself is lost,
+    /// the session's expiry closes the order by the metadata its form sent.
+    #[tokio::test]
+    async fn card_purchase_keeps_its_payment_when_the_request_is_cut() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("card_cut", crate::db::scratch::Schema::Full, 5)
+                .await
+        else {
+            return;
+        };
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let answer = Arc::new(tokio::sync::Notify::new());
+        let forms = Arc::new(std::sync::Mutex::new(Vec::<HashMap<String, String>>::new()));
+        let slow = |reply: Value| {
+            let (asked, answer, forms) = (asked.clone(), answer.clone(), forms.clone());
+            axum::routing::post(move |body: String| {
+                let (asked, answer, forms) = (asked.clone(), answer.clone(), forms.clone());
+                let reply = reply.clone();
+                async move {
+                    let form: HashMap<String, String> =
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect();
+                    let lost = form
+                        .get("line_items[0][quantity]")
+                        .is_some_and(|q| q == "2");
+                    forms.lock().unwrap().push(form);
+                    asked.notify_one();
+                    if lost {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    answer.notified().await;
+                    axum::Json(reply).into_response()
+                }
+            })
+        };
+        let stripe = Router::new()
+            .route(
+                "/v1/checkout/sessions",
+                slow(json!({ "id": "cs_cut", "url": "https://example.com/checkout" })),
+            )
+            .route(
+                "/v1/payment_intents",
+                slow(json!({ "id": "pi_cut", "client_secret": "secret_stub" })),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, stripe).await.unwrap() });
+        let mut state = webhook_state(&db.pool);
+        let mutable = Arc::get_mut(&mut state).unwrap();
+        mutable.card_profiles = Arc::new(Profile(None));
+        mutable.settings.checkout_success_url = "https://example.com/success".into();
+        mutable.settings.checkout_cancel_url = "https://example.com/cancel".into();
+        mutable.stripe = Some(super::super::stripe::StripeClient::new(
+            "placeholder".into(),
+            base,
+            Outbound::for_tests(),
+        ));
+        let api = card_app(state.clone());
+
+        let checkout = "/shop-api/v1/pack-orders";
+        let intent = "/credits/packs/credits_usd_5/intent";
+        for (path, body, column, id) in [
+            (
+                checkout,
+                Some(json!({ "packId": "credits_usd_5" })),
+                "stripe_checkout_session",
+                "cs_cut",
+            ),
+            (intent, None, "stripe_payment_intent", "pi_cut"),
+        ] {
+            let wallet = scratch_wallet();
+            {
+                let request = call(&api, &wallet, "post", path, &[], body);
+                tokio::pin!(request);
+                tokio::select! {
+                    out = &mut request => panic!("Stripe has not answered: {out:?}"),
+                    () = asked.notified() => {}
+                }
+            }
+            answer.notify_one();
+            wait_until("the purchase holds its payment's id", || async {
+                sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+                    "SELECT {column} FROM credits.purchases WHERE address = $1"
+                )))
+                .bind(&wallet.address)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+                .as_deref()
+                    == Some(id)
+            })
+            .await;
+        }
+
+        let wallet = scratch_wallet();
+        let body = Some(json!({ "packId": "credits_usd_5", "quantity": 2 }));
+        let (status, out) = call(&api, &wallet, "post", checkout, &[], body).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{out}");
+        let form = forms.lock().unwrap().pop().unwrap();
+        let order = form["metadata[orderId]"].clone();
+        assert_eq!(
+            order_row(&db.pool, &order).await,
+            ("pending".to_string(), None, None)
+        );
+        let lost = Named {
+            session: "cs_lost".into(),
+            order,
+            address: form["metadata[address]"].clone(),
+            cents: 1000,
+            currency: "usd",
+        };
+        assert_eq!(
+            deliver(&api, &lost.event("expired", "unpaid")).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(order_row(&db.pool, &lost.order).await.0, "abandoned");
+        server.abort();
         db.drop().await;
     }
 
