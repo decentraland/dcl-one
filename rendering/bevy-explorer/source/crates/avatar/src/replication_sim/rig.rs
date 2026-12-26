@@ -100,6 +100,15 @@ fn displays(live: bool, fps: f64, seed: u64) -> (Display, Display) {
 
 /// How often a client announces its profile's version, seconds (`comms::profile`).
 const PROFILE_EVERY: f64 = 5.0;
+/// The fewest frames the sender stands connected on its open uplink before a case narrows it, 9.7 s.
+/// In five live sessions of `rate-up` it sent its first state 9.7 to 10.3 s before the case, and the
+/// round trip grew by the bottleneck's 62 ms as the case began.
+const STAND_FRAMES: usize = 582;
+/// How many frames longer it may stand, by the seed: the second between two states of a player at
+/// rest, so the last of them falls anywhere before the player sets off, as in those sessions.
+const STAND_SPREAD: f64 = 60.0;
+/// The mix of the stream that draws it.
+const STAND_STREAM: u64 = 0x94D0_49BB_1331_11EB;
 /// The mix of the stream that places the first announcement ([`SeededDraws::mixed`]).
 const PROFILE_STREAM: u64 = 0xA3EC_6476_5935_9ACD;
 
@@ -290,8 +299,8 @@ fn play(
     let scenario = clocked.as_ref().unwrap_or(scenario);
     // a step on a frame the weak sender does not render sounds on the next one it does
     let mut step = None;
-    // the live runner connects before it narrows the uplink, so the first clip is registered and the
-    // round trip measured on the open path
+    // the live runner connects before it narrows the uplink and lets the player stand, so the first
+    // clip is registered and the round trip and the sender's clock are measured on the open path
     let mut open = net.sender_hop().bottleneck.map(|_| Net {
         sender_pulse: Some(LinkSpec {
             bottleneck: None,
@@ -323,7 +332,25 @@ fn play(
     let mut source = Vec::with_capacity(scenario.frames.len());
     let mut observer = Vec::new();
 
-    let end = scenario.duration + TAIL;
+    // the run's clock starts with the stand, whose frames are dropped at the end; the case's own
+    // frames stay where its clock has them
+    let stand = if open.is_some() {
+        let longer = SeededDraws::mixed(seed, STAND_STREAM).draw() * STAND_SPREAD;
+        STAND_FRAMES + longer as usize
+    } else {
+        0
+    };
+    let case_t = stand as f64 * SOURCE_FRAME;
+    assert!(
+        stand == 0 || net.sender_hop().stall.is_none(),
+        "a stall is timed from the case's start, a stand before it would move it"
+    );
+    let case_times = source_times;
+    let source_times: Vec<f64> = (0..stand)
+        .map(|frame| case_times[0] + frame as f64 * SOURCE_FRAME)
+        .chain(case_times.iter().map(|t| case_t + t))
+        .collect();
+    let end = case_t + scenario.duration + TAIL;
     let mut source_i = 0usize;
     let mut source_t = source_times[0];
     let mut frame_t = observer_display.refresh;
@@ -334,7 +361,13 @@ fn play(
         }
         let now_ms = now * 1000.0;
         if now == source_t {
-            let mut rendered = scenario.rendered(source_t);
+            if source_i == stand && open.take().is_some() {
+                loopback.set_net(net);
+            }
+            // the frame's own time in the case: one taken back from the run's clock rounds, and may
+            // find the frame before
+            let mut rendered = scenario.rendered(case_times[source_i.saturating_sub(stand)]);
+            rendered.t = source_t;
             step = rendered.step.or(step);
             if sender_frames.frame(now_ms) {
                 if let Some(due) = profile_t.as_mut().filter(|due| **due <= now) {
@@ -347,15 +380,13 @@ fn play(
                         loopback.register(now_ms, registration);
                     }
                     loopback.send(now_ms, sent.state, sent.anim);
-                    if open.take().is_some() {
-                        loopback.set_net(net);
-                    }
                 }
             }
             // the path itself, which the frames above all stand on, is recorded at the exact frames,
             // with the clip the client shows on each
-            let frame = &scenario.frames[source_i.min(scenario.frames.len() - 1)];
-            let shown = scenario.rendered(source_i as f64 * SOURCE_FRAME);
+            let case_i = source_i.saturating_sub(stand);
+            let frame = &scenario.frames[case_i.min(scenario.frames.len() - 1)];
+            let shown = scenario.rendered(case_i as f64 * SOURCE_FRAME);
             source.push(Sample {
                 t: source_i as f64 * SOURCE_FRAME,
                 pos: frame.pos,
@@ -399,7 +430,7 @@ fn play(
             }
             for probe in receiver.probes() {
                 if probe.address == SOURCE_WALLET && loopback.probe(now_ms, probe.seq) {
-                    probes.push(now);
+                    probes.push(now - case_t);
                 }
             }
             let refresh = observer_display.refresh;
@@ -411,11 +442,16 @@ fn play(
             frame_t = observer_display.next(hiccup);
         }
     }
+    let recording = Recording {
+        source,
+        observer,
+        path_delay: net.pulse_delay(),
+    };
     (
-        Recording {
-            source,
-            observer,
-            path_delay: net.pulse_delay(),
+        if stand > 0 {
+            recording.from(case_t)
+        } else {
+            recording
         },
         Probes {
             stops_lost: loopback.stops_lost(),
@@ -430,7 +466,7 @@ mod tests {
     use super::*;
     use crate::{
         link_cases,
-        replication_sim::{content_hash, current::CurrentReceiver, spec_run},
+        replication_sim::{content_hash, current::CurrentReceiver, source::Held, spec_run},
     };
 
     /// On `rate-up` the browser sends the first registration of the jog again while the
@@ -463,6 +499,49 @@ mod tests {
             repeating >= 15 && (1.5..=2.5).contains(&lost),
             "repeats {repeats:?}, dropped {dropped:?}"
         );
+    }
+
+    /// Before `rate-up` narrows the uplink the sender has stood connected for as long as a live one:
+    /// it has sent the 10 to 12 states and the profile announcements of that time, one a second and
+    /// one every 5 s. The recording has the case alone, from its start.
+    #[test]
+    fn the_sender_stands_connected_before_its_uplink_narrows() {
+        let narrow = spec_run::scenario(
+            link_cases::find("rate-up").unwrap(),
+            None,
+            link_cases::reference("local").unwrap(),
+        )
+        .unwrap()
+        .1;
+        let open = Net {
+            sender_pulse: Some(LinkSpec {
+                bottleneck: None,
+                ..narrow.sender_hop()
+            }),
+            ..narrow
+        };
+        let still = Held {
+            from: 0.0,
+            to: 2.0,
+            keys: Vec::new(),
+            walk: false,
+        };
+        let scenario = Scenario::keys("a stand", vec![still]);
+        for seed in 1..=5 {
+            let [(narrow, narrow_sent), (open, open_sent)] = [narrow, open].map(|net| {
+                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+                let frames = Frames::at(60.0);
+                let (recording, probes) =
+                    play(&scenario, &net, frames, seed, &mut receiver, false, true);
+                (recording, probes.uplink.sent)
+            });
+            let before = narrow_sent - open_sent;
+            assert!((11..=16).contains(&before), "seed {seed}: {before} sends");
+            assert_eq!(narrow.source.len(), open.source.len(), "seed {seed}");
+            assert!(narrow.source[0].t.abs() < 1e-6, "seed {seed}");
+            // the observer has the avatar placed when the case begins
+            assert!(narrow.observer[0].t < 0.02, "seed {seed}");
+        }
     }
 
     /// The three runs of a cell, seeds 1, 2 and 3, meet the server's ticks at phases at least a
