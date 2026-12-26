@@ -7,7 +7,8 @@
 //! `Retry-After`, or a 429 while it holds all it may for that client; a payload
 //! on a socket gets a JSON-RPC error and the socket stays open. While it holds
 //! all it may for one upstream, a request for that one gets the JSON-RPC error
-//! over HTTP too. A `POST` whose body does not arrive in time is a 408.
+//! over HTTP too. A `POST` whose body does not arrive in time is a 408, and a
+//! socket without a request for `State::socket_idle` is closed.
 
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures::{SinkExt, StreamExt};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use tokio::time::timeout;
@@ -36,6 +38,13 @@ pub const MAX_SOCKETS_PER_ADDRESS: u32 = 256;
 /// How long a `POST` may take to send its body, which holds its bytes from the
 /// start. The gateway sends a request on once it has read all of it.
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a socket may stay open without a request, the time after which the
+/// gateway closes one that is silent. The Explorer opens it again by itself.
+pub(super) const SOCKET_IDLE: Duration = Duration::from_mins(10);
+
+/// How long the close of an idle socket may take to send.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -124,26 +133,40 @@ async fn answer(state: &Shared, network: &str, client: Client, text: Utf8Bytes) 
     relay::handle_payload(state, network, payload, size).await
 }
 
-async fn handle_socket(socket: WebSocket, state: Shared, network: String, client: Client) {
-    use futures::{SinkExt, StreamExt};
-    let mut socket = dcl_metrics::ws::Socket::new(socket, "rpc_relay");
-    while let Some(incoming) = socket.next().await {
-        let Ok(msg) = incoming else { break };
-        match msg {
-            Message::Text(t) => {
-                let reply = answer(&state, &network, client, t).await;
-                if socket
-                    .send(Message::Text(reply.to_string().into()))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Message::Ping(ref p) if socket.send(Message::Pong(p.clone())).await.is_err() => break,
-            Message::Close(_) => break,
+type Socket = dcl_metrics::ws::Socket<WebSocket>;
+
+/// The next request on a socket, whose pings are answered meanwhile; `None`
+/// once it has ended.
+async fn next_request(socket: &mut Socket) -> Option<Utf8Bytes> {
+    while let Some(Ok(message)) = socket.next().await {
+        match message {
+            Message::Text(request) => return Some(request),
+            Message::Ping(ping) => socket.send(Message::Pong(ping)).await.ok()?,
+            Message::Close(_) => return None,
             _ => {}
         }
+    }
+    None
+}
+
+/// The idle time runs from an answer to the next request, whatever pings come
+/// between, and again for a client that does not read its answer.
+async fn handle_socket(socket: WebSocket, state: Shared, network: String, client: Client) {
+    let mut socket = Socket::new(socket, "rpc_relay");
+    loop {
+        let request = match timeout(state.socket_idle, next_request(&mut socket)).await {
+            Ok(Some(request)) => request,
+            Ok(None) => return,
+            Err(_) => {
+                let _ = timeout(CLOSE_TIMEOUT, socket.send(Message::Close(None))).await;
+                return;
+            }
+        };
+        let answer = answer(&state, &network, client, request).await;
+        let answer = Message::Text(answer.to_string().into());
+        let Ok(Ok(())) = timeout(state.socket_idle, socket.send(answer)).await else {
+            return;
+        };
     }
 }
 
@@ -153,7 +176,6 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::{Request, header};
-    use futures::{SinkExt, StreamExt};
     use serde_json::json;
     use tower::ServiceExt;
 
@@ -626,6 +648,64 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    /// A request keeps a socket open, a ping does not.
+    #[tokio::test]
+    async fn a_socket_without_a_request_is_closed() {
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (url, _upstream) = mock_upstream(true).await;
+        let mut state = test_state(&[("polygon", &url)]);
+        let idle = Duration::from_secs(2);
+        std::sync::Arc::get_mut(&mut state).unwrap().socket_idle = idle;
+        let relay = serve(&state).await;
+        let mut ws = connect(relay, "203.0.113.7").await.unwrap();
+        for _ in 0..2 {
+            tokio::time::sleep(idle * 6 / 10).await;
+            let answer = ask(&mut ws, &json!({"id": 1, "method": "net_version"})).await;
+            assert_eq!(answer["result"], json!("137"));
+        }
+        let answered = std::time::Instant::now();
+        let mut pings = tokio::time::interval(idle / 20);
+        let closed = timeout(Duration::from_secs(20), async {
+            loop {
+                tokio::select! {
+                    _ = pings.tick() => ws.send(Message::Ping(Default::default())).await.unwrap(),
+                    message = ws.next() => match message.unwrap().unwrap() {
+                        Message::Close(_) => break,
+                        message => assert!(message.is_pong(), "{message}"),
+                    }
+                }
+            }
+        });
+        closed.await.expect("pings do not keep the socket");
+        assert!(answered.elapsed() > idle * 9 / 10);
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_does_not_read_its_answer_is_closed() {
+        let long = json!({"id": 1, "result": "0".repeat(8 << 20)}).to_string();
+        let long = axum::body::Bytes::from(long);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let upstream = Router::new().route("/", post(move || std::future::ready(long.clone())));
+        tokio::spawn(axum::serve(listener, upstream).into_future());
+        let mut state = test_state(&[("polygon", &url)]);
+        std::sync::Arc::get_mut(&mut state).unwrap().socket_idle = Duration::from_secs(1);
+        let relay = serve(&state).await;
+        let mut ws = connect(relay, "203.0.113.7").await.unwrap();
+        let request = json!({"id": 1, "method": "eth_gasPrice"}).to_string();
+        ws.send(tokio_tungstenite::tungstenite::Message::text(request))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(20), async {
+            while !state.client_sockets.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the relay stops sending");
     }
 
     #[tokio::test]
