@@ -25,9 +25,7 @@ use super::http::{
     get_pagination_params, handler_error as err_json,
 };
 use super::profiles::ProfileInfo;
-use super::thumbnail::{
-    StoreThumbnailError, detect_image_mime_type, store_thumbnail, validate_thumbnail,
-};
+use super::thumbnail::{StoreThumbnailError, store_thumbnail, validate_thumbnail};
 use super::write_support::{
     ClientCommunityWriteAuthority, Refusal, acquire_membership, load_client_standing, map_db,
     parse_community_id, parse_form,
@@ -286,9 +284,7 @@ pub async fn get_raw_thumbnail(
     }
     match state.storage.retrieve(&hash).await {
         Ok(Some(bytes)) => {
-            let content_type = detect_image_mime_type(&bytes)
-                .map(|m| m.as_str())
-                .unwrap_or("image/png");
+            let content_type = crate::shared::image_type::image_type(&bytes).unwrap_or("image/png");
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
             if let Ok(v) = HeaderValue::from_str(&bytes.len().to_string()) {
                 headers.insert(header::CONTENT_LENGTH, v);

@@ -2,6 +2,7 @@
 //! /world/:name/settings (which rejects violations) and the deploy path (which
 //! treats them as "not expressed" so an otherwise valid deployment survives).
 
+use crate::shared::image_type::{IMAGE_SIGNATURE_BYTES, image_type};
 use catalyst_storage::Storage;
 
 pub const VALID_RATINGS: [&str; 5] = ["RP", "E", "T", "A", "R"];
@@ -41,28 +42,6 @@ pub fn storable_skybox_time(n: f64) -> Option<i32> {
     i32::try_from(crate::shared::casts::f64_to_i64(n)).ok()
 }
 
-/// Longest magic-byte signature checked below (RIFF....WEBP).
-pub const THUMBNAIL_SIGNATURE_BYTES: usize = 12;
-
-/// Thumbnails are stored and later served verbatim, so anything that is not a real
-/// raster image (HTML/SVG/scripts smuggled as a "thumbnail") must be rejected.
-pub fn detect_image_format(buf: &[u8]) -> Option<&'static str> {
-    const PNG: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    if buf.len() >= 8 && buf[..8] == PNG {
-        return Some("png");
-    }
-    if buf.len() >= 3 && buf[0] == 0xff && buf[1] == 0xd8 && buf[2] == 0xff {
-        return Some("jpeg");
-    }
-    if buf.len() >= 6 && (&buf[..6] == b"GIF87a" || &buf[..6] == b"GIF89a") {
-        return Some("gif");
-    }
-    if buf.len() >= 12 && &buf[..4] == b"RIFF" && &buf[8..12] == b"WEBP" {
-        return Some("webp");
-    }
-    None
-}
-
 /// Keeps a scene's navmapThumbnail hash only when its stored bytes are one of the image
 /// formats the settings endpoint accepts. Missing, unreadable and unsupported files
 /// contribute no thumbnail; a failed moderation authority read remains an error.
@@ -74,7 +53,7 @@ pub async fn storable_thumbnail_hash(
     thumbnail_from_signature(
         hash,
         storage
-            .read_range(hash, 0, THUMBNAIL_SIGNATURE_BYTES as u64 - 1)
+            .read_range(hash, 0, IMAGE_SIGNATURE_BYTES as u64 - 1)
             .await,
     )
 }
@@ -88,7 +67,7 @@ pub async fn storable_thumbnail_hash_on(
     thumbnail_from_signature(
         hash,
         storage
-            .read_range_on(conn, hash, 0, THUMBNAIL_SIGNATURE_BYTES as u64 - 1)
+            .read_range_on(conn, hash, 0, IMAGE_SIGNATURE_BYTES as u64 - 1)
             .await,
     )
 }
@@ -106,7 +85,7 @@ fn thumbnail_from_signature(
             return Ok(None);
         }
     };
-    if detect_image_format(&signature).is_some() {
+    if image_type(&signature).is_some() {
         Ok(Some(hash.to_string()))
     } else {
         tracing::info!(hash = %hash, "ignoring scene thumbnail that is not a supported image");
@@ -152,22 +131,6 @@ mod tests {
         assert_eq!(storable_skybox_time(-2147483649.0), None);
         assert_eq!(storable_skybox_time(f64::NAN), None);
         assert_eq!(storable_skybox_time(f64::INFINITY), None);
-    }
-
-    #[test]
-    fn image_magic_bytes_detection() {
-        assert_eq!(
-            detect_image_format(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]),
-            Some("png")
-        );
-        assert_eq!(detect_image_format(&[0xff, 0xd8, 0xff, 0, 0]), Some("jpeg"));
-        assert_eq!(detect_image_format(b"GIF89a...."), Some("gif"));
-        let mut webp = b"RIFF".to_vec();
-        webp.extend_from_slice(&[0, 0, 0, 0]);
-        webp.extend_from_slice(b"WEBP");
-        assert_eq!(detect_image_format(&webp), Some("webp"));
-        assert!(detect_image_format(b"<svg xmlns=").is_none());
-        assert!(detect_image_format(b"GIF8XX").is_none());
     }
 
     #[tokio::test]
