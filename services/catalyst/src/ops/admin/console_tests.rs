@@ -887,6 +887,59 @@ async fn social_calls_follow_the_social_gate_and_name_the_wallet_as_moderator() 
     cleanup(&pool, &actor).await;
 }
 
+/// A page that goes away while a broadcast runs: the broadcast is stored and
+/// recorded.
+#[tokio::test]
+async fn a_call_whose_page_goes_away_is_recorded() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (app, actor, cookie) =
+        console(&pool, true, social_domains(&pool, true, Some(TOKEN)).await).await;
+    let mut lock = pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE social.notifications IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let body = json!({ "type": "badge_granted", "metadata": "{}", "addresses": random_address() });
+    let page = tokio::spawn({
+        let (app, cookie) = (app.clone(), cookie.clone());
+        async move { post(&app, &cookie, "/admin/api/notifications/broadcast", body).await }
+    });
+    let waits =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))";
+    let until = async |sql: &'static str| {
+        for _ in 0..500 {
+            let met: bool = sqlx::query_scalar(sql)
+                .bind(holder)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if met {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    };
+    assert!(until(waits).await, "the broadcast waits on the lock");
+    page.abort();
+    assert!(page.await.unwrap_err().is_cancelled());
+    lock.rollback().await.unwrap();
+    let recorded = "SELECT $1 > 0 AND EXISTS (SELECT 1 FROM ops.admin_audit WHERE action = 'notifications.broadcast')";
+    assert!(until(recorded).await, "the broadcast is recorded");
+    let rows = console_rows(&pool, &actor).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].1.as_str(), rows[0].3.as_str()),
+        ("notifications.broadcast", "ok")
+    );
+}
+
 async fn worlds_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Domains {
     let policy = Arc::new(crate::worlds::policy::Policy::new(
         pool.clone(),
@@ -1291,24 +1344,45 @@ async fn creator_calls_follow_the_create_gate() {
         StatusCode::BAD_REQUEST,
         "the builder's status rule: {body}"
     );
+    // The page sends its list as `item_ids`, an array.
+    for (name, ids) in [
+        ("itemIds", json!([item])),
+        ("item_ids", json!([item])),
+        ("item_ids", json!(item)),
+    ] {
+        let (status, body) = post(
+            &app,
+            &cookie,
+            "/admin/api/builder/items-status",
+            json!({ "collection_id": collection, name: ids, "status": "approved" }),
+        )
+        .await;
+        assert!(
+            matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
+            ),
+            "the builder's own answer for an unknown collection, or while its copy can't tell: {status} {body}"
+        );
+    }
     let (status, body) = post(
         &app,
         &cookie,
         "/admin/api/builder/items-status",
-        json!({ "collection_id": collection, "itemIds": [item], "status": "approved" }),
+        json!({ "collection_id": collection, "item_ids": [item, 5], "status": "approved" }),
     )
     .await;
-    assert!(
-        matches!(
-            status,
-            StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
-        ),
-        "the builder's own answer for an unknown collection, or while its copy can't tell: {status} {body}"
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a list with something else in it: {body}"
     );
     let rows = console_rows(&pool, &actor).await;
     assert_eq!(
         rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
         vec![
+            "builder.items.status",
+            "builder.items.status",
             "builder.items.status",
             "builder.item.status",
             "camera-reel.image.review",
