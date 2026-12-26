@@ -410,6 +410,42 @@ describe('DateRangeDropdown', () => {
   })
 })
 
+describe('when the event calendar is inside a focusable page', () => {
+  it('should keep month presses inside the calendar and let Tab leave it', async () => {
+    const user = userEvent.setup()
+    render(
+      <div tabIndex={-1}>
+        <DateRangeDropdown
+          selection="day"
+          today="2026-10-25"
+          todayLabel="Today"
+          min="2026-10-25"
+          value="2026-10-25"
+          locale="en-US"
+          triggerLabel="Event dates"
+          onSelect={vi.fn()}
+        />
+        <button type="button">After</button>
+      </div>
+    )
+    await user.click(screen.getByRole('button', { name: 'Event dates' }))
+    for (const [name, month] of [['Next month', 'November 2026'], ['Previous month', 'October 2026']] as const) {
+      const arrow = screen.getByRole('button', { name })
+      expect(arrow).toHaveAttribute('tabindex', '0')
+      await user.click(arrow)
+      expect(screen.getByRole('grid', { name: month })).toBeInTheDocument()
+    }
+    expect(screen.getByRole('button', { name: 'Sunday, October 25, 2026' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Next month' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
 describe('when a single-day dropdown excludes today', () => {
   it('should disable Today and commit the chosen date immediately', async () => {
     const user = userEvent.setup()
