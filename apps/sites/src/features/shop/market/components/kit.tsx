@@ -161,15 +161,17 @@ const SOURCE_TEXT: Record<string, string> = {
 /** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
+  // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
+  const named = what.charAt(0).toLowerCase() + what.slice(1);
   return (
     <div className="mk-note mk-note--error" role="alert" data-testid={outage ? "shop-outage" : "shop-error"}>
       {outage ? (
         <p>
-          We can't load {what.toLowerCase()} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
+          We can't load {named} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
           Nothing is missing from your account; try again later.
         </p>
       ) : (
-        <p>We could not load {what.toLowerCase()}.</p>
+        <p>We couldn't load {named}.</p>
       )}
       {onRetry ? (
         <Button size="sm" variant="secondary" onClick={onRetry}>

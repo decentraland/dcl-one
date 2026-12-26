@@ -99,6 +99,8 @@ export {
 export { ShopFittingRoom } from './ShopFittingRoom'
 
 export { ShopLandCard } from './ShopPropertyCards'
+export { ShopLandTabs, ShopNoOwnedLand, ShopOwnedLands, ShopRentedLands } from './ShopMyLand'
+export type { ShopLandTab, ShopRentedLand, ShopRentedLandStep } from './ShopMyLand'
 export type { ShopLandAerialShot } from './ShopLandAerial'
 export { ShopNameCard } from './ui/ShopNameCard'
 export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'

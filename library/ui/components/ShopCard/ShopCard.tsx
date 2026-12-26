@@ -88,6 +88,8 @@ export type ShopCardProps = {
    * default; the catalogue variant picks its own by the viewport.
    */
   flapSize?: 'regular' | 'large'
+  /** The corner flap's colour: the rarity's, or `neutral` for what has none, as the design draws a LAND's. */
+  flapTone?: 'rarity' | 'neutral'
   /** A sale's tag over the thumbnail, e.g. "-20%", drawn as the design system's discount-badge. */
   discount?: string
   /** A corner ribbon over the thumbnail's bottom right, e.g. "On sale": a word to a line along the diagonal. */
@@ -186,6 +188,7 @@ function ShopCardBody({
   rarityDescription,
   categoryIcon,
   flapSize = 'regular',
+  flapTone = 'rarity',
   discount,
   ribbon,
   creator,
@@ -278,6 +281,7 @@ function ShopCardBody({
       data-disabled={onSelect && selectDisabled || undefined}
       data-rarity={tint}
       data-flap={flapSize === 'large' ? 'large' : undefined}
+      data-flap-tone={flapTone === 'neutral' ? 'neutral' : undefined}
       data-compact={compactAction != null || undefined}
       data-note={note != null || undefined}
     >

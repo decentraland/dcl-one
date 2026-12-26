@@ -28,6 +28,7 @@ import EthereumRentalAction from "./EthereumRentalAction";
 import RentOnEthereum from "./RentOnEthereum";
 import RentalTxModal, { type RentalTxKind } from "./RentalTxModal";
 import { refreshRentalListing, waitUntilClaimed, waitUntilRentalCloses } from "./rentals";
+import { CREATOR_HUB_HREF } from "./links";
 import { dropSentRental, keepSentRental, useSentRental, type SentRental } from "./sentRentals";
 import { REVERTED } from "./txText";
 import { TxRevertedError, txHref } from "@dcl/one-ui/apps/shop/land/evm";
@@ -65,7 +66,7 @@ function ManageSignIn({ onSignIn }: { onSignIn?: () => void }) {
   );
 }
 
-export const CREATOR_HUB_HREF = "/download/creator-hub";
+export { CREATOR_HUB_HREF };
 
 export type ManageAssetProps = {
   client?: ShopClient;

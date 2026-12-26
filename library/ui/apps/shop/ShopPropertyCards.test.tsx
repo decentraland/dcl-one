@@ -21,8 +21,21 @@ describe('ShopLandCard', () => {
       expect(coords.querySelector('svg')).not.toBeNull()
       expect(within(card).getByTitle('LAND')).toBeTruthy()
       expect(card.querySelector('[class*="flap"] svg')).not.toBeNull()
+      // The design's large flap at every width, in grey: a LAND has no rarity to tint it.
+      expect(card).toHaveAttribute('data-flap', 'large')
+      expect(card).toHaveAttribute('data-flap-tone', 'neutral')
       expect(within(card).getByText('500')).toBeTruthy()
       expect(card).toHaveTextContent('MANA')
+    })
+  })
+
+  describe("when the LAND is the account's own", () => {
+    it('should keep its price and offer nothing to buy', () => {
+      const view = render(<ShopLandCard {...base} location="10,20" kind="parcel" sale="500" />)
+      expect(screen.getByTestId('land-card-buy')).toBeTruthy()
+      view.rerender(<ShopLandCard {...base} location="10,20" kind="parcel" sale="500" owned />)
+      expect(screen.getByText('500')).toBeTruthy()
+      expect(screen.queryByTestId('land-card-buy')).toBeNull()
     })
   })
 
