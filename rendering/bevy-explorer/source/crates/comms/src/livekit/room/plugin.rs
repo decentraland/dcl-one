@@ -165,6 +165,7 @@ fn poll_connecting_rooms(
 }
 
 #[allow(clippy::result_large_err)] // RoomError is livekit's, and connect failures are rare
+#[allow(clippy::field_reassign_with_default)] // livekit's RoomOptions is non-exhaustive
 async fn connect_to_room(address: String, token: String) -> Result<LivekitRoom, AdmissionError> {
     let mut options = RoomOptions::default();
     options.auto_subscribe = false;

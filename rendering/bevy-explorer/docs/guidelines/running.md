@@ -1072,8 +1072,8 @@ of the contract.
 - **Local SDK builds install through overrides, never `file:` paths** in a scene's
   `package.json`. The `@dcl/sdk` tarball carries internal `file:` references that break once
   moved.
-- **Wasm clippy is not a CI gate** and fails on known warnings in the livekit web code. The
-  wasm build is the gate; see contributing for when it's required.
+- **CI lints the wasm target too**, in the *Clippy* job with the web build's nightly toolchain;
+  see [contributing](contributing.md#before-pushing) for the command.
 - **Pulse locally** is a .NET server built from source. `.NET` lives under `~/.dotnet` on
   macOS; port 5000 is taken by AirPlay so override `HttpService__Port`; ENet needs
   `BindHost: "::"`.
