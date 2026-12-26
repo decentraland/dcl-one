@@ -535,8 +535,9 @@ pub fn server_mode() -> bool {
     SERVER_MODE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether the async compute pool runs its jobs off the engine's thread. Not on the headless
-/// page, which starts no worker for it (`src/headless/web.rs`).
+/// Whether the async compute pool is given a thread of its own. Not on the headless page, which
+/// starts no worker for it (`src/headless/web.rs`). True on the client's page even if its worker's
+/// script did not load, and the engine's thread runs the jobs.
 pub fn async_compute_off_thread() -> bool {
     !(cfg!(target_arch = "wasm32") && server_mode())
 }

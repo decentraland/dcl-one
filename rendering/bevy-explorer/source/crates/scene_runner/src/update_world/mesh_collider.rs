@@ -273,7 +273,7 @@ fn start_build((positions, indices): ColliderShapeInput<'_>) -> ShapeBuild {
     let built = shape.clone();
     let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
         // a build that panicked would leave its model hidden for good. Native only: on web it
-        // aborts, and the client stops with its worker (`report_async_worker_lost`)
+        // aborts, and the client stops with the worker that ran it (`report_async_worker_lost`)
         let shape = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             build_collider_shape((&positions, indices))
         }))
