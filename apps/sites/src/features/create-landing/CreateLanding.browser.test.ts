@@ -91,6 +91,7 @@ it.each([
   [390, 719],
   [390, 844],
   [430, 932],
+  [844, 390],
 ])("keeps the heading and focused action inside the hero at %i × %i", async (width, height) => {
   const errorStart = page.runtimeErrors.length;
   await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
@@ -98,14 +99,17 @@ it.each([
     await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     await page.load();
     await page.send("Page.bringToFront");
-    const action = `[...document.querySelectorAll("section a")].find(a => a.textContent === "Explore the Creator Docs")`;
+    const label = width < 768 ? "Explore the Creator Docs" : "Download Creator Hub";
+    const action = `[...document.querySelectorAll("section a")].find(a => a.textContent === ${JSON.stringify(label)})`;
     await page.until(`document.querySelector("h1 span")?.textContent === "Wearables" && ${action}?.offsetWidth`);
+    const faces = await page.evaluate<number>('document.fonts.load("700 48px Inter", "Wearables").then(fonts => fonts.length)');
+    expect(faces).toBeGreaterThan(0);
     await page.evaluate(`document.fonts.ready.then(() => ${action}.closest("section").nextElementSibling.focus())`);
     for (const type of ["keyDown", "keyUp"]) {
       await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
     }
     const box = await page.evaluate<{
-      top: number; bottom: number; height: number; focused: boolean; extent: number; inter: boolean;
+      top: number; bottom: number; height: number; focused: boolean; extent: number; family: string;
     }>(`(() => {
       const action = ${action};
       const hero = action.closest("section").getBoundingClientRect();
@@ -116,10 +120,10 @@ it.each([
         height: hero.height,
         focused: action.matches(":focus-visible") && css.outlineStyle !== "none",
         extent: parseFloat(css.outlineOffset) + parseFloat(css.outlineWidth),
-        inter: document.fonts.check("700 48px Inter", "Wearables"),
+        family: getComputedStyle(document.querySelector("h1")).fontFamily.split(",")[0].trim(),
       };
     })()`);
-    expect(box.inter).toBe(true);
+    expect(box.family).toBe("Inter");
     expect(box.focused).toBe(true);
     expect(box.extent).toBeGreaterThan(0);
     expect(box.top).toBeGreaterThanOrEqual(0);
