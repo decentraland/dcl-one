@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createShopClient } from "@shop/api/shop";
 import {
@@ -339,6 +339,16 @@ describe("the detail reads", () => {
     const tokens = many.map(String);
     expect((await fetchItemResales(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
     expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
+  });
+
+  it("stops at ten pages of an item's resales, the cheapest ones", async () => {
+    const unified = vi.fn((url: URL) => {
+      const skip = Number(url.searchParams.get("skip") ?? 0);
+      return { data: Array.from({ length: 100 }, (_, i) => ({ ...RESALE_WEARABLE, tokenId: String(skip + i), tradeId: `trade-${skip + i}` })), total: 5000 };
+    });
+    const resales = await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", { client: catalogClient("ok", { "/v3/catalog/unified": unified }), creatorSales: OFF });
+    expect(unified).toHaveBeenCalledTimes(10);
+    expect(resales.map((r) => r.tokenId)).toEqual(Array.from({ length: 1000 }, (_, i) => String(i)));
   });
 
   it("keeps classic orders without a signed trade, with their exact MANA", async () => {

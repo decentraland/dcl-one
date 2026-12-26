@@ -36,16 +36,19 @@ export async function fetchPrimaryListingForItem(contractAddress: string, itemId
 }
 
 const LISTINGS_PAGE = 100;
+/** An item with more listings than these pages hold shows its cheapest: the reads are asked for on every visit. */
+const MAX_LISTING_PAGES = 10;
 
-/** Every row of a paged read, once each: a listing made or sold between two pages can move one onto both. */
+/** Every row of a paged read (up to MAX_LISTING_PAGES), once each: a listing made or sold between two pages can move one onto both. */
 async function everyRow<T>(page: (skip: number) => Promise<{ rows: T[]; total: number }>, key: (row: T) => string): Promise<T[]> {
   const all = new Map<string, T>();
-  for (let skip = 0; ; ) {
+  for (let read = 0, skip = 0; read < MAX_LISTING_PAGES; read++) {
     const { rows, total } = await page(skip);
     for (const row of rows) all.set(key(row), row);
     skip += rows.length;
-    if (rows.length === 0 || skip >= total) return [...all.values()];
+    if (rows.length === 0 || skip >= total) break;
   }
+  return [...all.values()];
 }
 
 /**
