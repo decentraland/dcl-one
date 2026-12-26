@@ -606,8 +606,8 @@ prost-build = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
 [patch.crates-io]
-# livekit 0.9.7 plus two commits: participant_identity on RoomEvent::DataReceived (the sender
-# of data that arrives before its participant announcement; PR'd upstream as
+# livekit 0.9.7 plus patches/client-sdk-rust: participant_identity on RoomEvent::DataReceived (the
+# sender of data that arrives before its participant announcement; PR'd upstream as
 # livekit/rust-sdks#1574, drop that commit when it lands in a release), and the webrtc-sys
 # build downloading the ffmpeg/BoringSSL-prefixed libwebrtc prebuilts (upstream's macOS/Windows
 # archives carry unprefixed symbols that shadow the engine's own ffmpeg). The sibling crates
