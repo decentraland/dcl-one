@@ -15003,6 +15003,15 @@ builds it from its own indexes.
   under the same floor. A PNG answer takes one grid
   for its validators, cache key and body, and for an estate's
   dissolved-estate redirect.
+- **Image cache:** each process keeps rendered map images in memory, at most
+  256 of them and 128 MiB. An image without prices or rental listings (both
+  minimaps, and a map, parcel or estate image without `on-sale` and
+  `listed-for-rent`) depends on the land alone: its cache key and ETag carry
+  the land version (`/v2/tiles/info`'s `landVersion`), its ETag also the
+  renderer's version, and it stays until the land changes or the cache needs
+  its room, the one read least lately first. The other images carry the grid's
+  stamp in their ETag and go after two minutes or with the next revision. A
+  render stores its image even when the request that started it has left.
 - **Rules:** atlas-server's `buildTile`, `addSpecialTiles`,
   `getEstateFlags` and `applyTrades`, with its roads and plazas vendored
   (`special_tiles.json`). The rules and the known differences are in the

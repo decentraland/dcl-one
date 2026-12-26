@@ -1,5 +1,6 @@
 //! The atlas API's conditional-request headers: `Last-Modified` from the
-//! grid stamp, a weak ETag from stamp + cache key, and the
+//! grid stamp, a weak ETag from the version of the body's inputs (the stamp,
+//! or the land version of an image without prices) + cache key, and the
 //! `max-age`/`stale-while-revalidate` policy upstream serves.
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -55,13 +56,13 @@ pub fn not_modified(
     }
 }
 
-pub fn etag_for(last_modified_ms: i64, key: &str) -> String {
+pub fn etag_for(version: impl std::fmt::LowerHex, key: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in key.bytes() {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    format!("W/\"{last_modified_ms:x}-{h:x}\"")
+    format!("W/\"{version:x}-{h:x}\"")
 }
 
 /// `If-None-Match` names `etag`: `*`, or any entry of its list compared
@@ -140,7 +141,7 @@ mod tests {
 
     #[test]
     fn if_none_match_answers_304_weak_or_strong() {
-        let etag = etag_for(5, "k");
+        let etag = etag_for(5_i64, "k");
         let mut h = HeaderMap::new();
         h.insert(
             header::IF_NONE_MATCH,
