@@ -385,6 +385,8 @@ describe("AcceptOfferDialog", () => {
       await accept();
       await authorize();
       expect(await screen.findByText("Authorize it in your wallet, then wait for Polygon to confirm it.")).toBeInTheDocument();
+      // The step reads it out: the dialog's own region would say it a second time.
+      expect(screen.getByTestId("shop-accept-status")).toBeEmptyDOMElement();
       expect(step()).toBe("Step 1 of 2 · Authorize");
       expect(screen.getByRole("button", { name: /Authorize/ })).toHaveAttribute("aria-disabled", "true");
       expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
@@ -697,6 +699,26 @@ describe("AcceptOfferDialog", () => {
       open("105313");
       await screen.findByTestId("shop-accept-summary");
       await waitFor(() => expect(screen.queryByTestId("shop-accept-approval")).toBeNull());
+    });
+
+    it("should say nothing more of it when the dialog is opened again after the Authorize step, with the offer not accepted", async () => {
+      approved = false;
+      relay = gives;
+      const wallet = fakeWallet();
+      const bid = await signedOffer(bidderWallet());
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+      const token = { ...toMyAsset(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address })), owner: wallet.address };
+      const open = () => mount(wallet, <AcceptOfferDialog token={token} bid={bid} onClose={vi.fn()} wait={noWait} />, "web3", client);
+      open();
+      await typeTheAmount();
+      await waitFor(() => expect(notice()).toHaveTextContent(ASKS));
+      await acceptIt();
+      await authorize();
+      await screen.findByRole("heading", { name: "Accept the offer" });
+      cleanup();
+      open();
+      await screen.findByTestId("shop-accept-summary");
+      expect(screen.queryByTestId("shop-accept-approval")).toBeNull();
     });
 
     it("should not be said of a legacy offer, whose token goes to the Bid contract", async () => {
