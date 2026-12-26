@@ -323,7 +323,8 @@ async fn closed_communities_refuse_new_requests_and_auto_accept() {
 }
 
 /// A suspended community is in neither its members' lists nor the invites a
-/// host can send, and no total counts it.
+/// host can send, and no total counts it. Nor is it in a wallet's own requests
+/// and invites, whose total counts every pending row.
 #[tokio::test]
 async fn a_suspended_community_leaves_the_member_and_invite_lists() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
@@ -356,5 +357,15 @@ async fn a_suspended_community_leaves_the_member_and_invite_lists() {
     assert_eq!(listed["data"]["total"], 1, "{listed}");
     assert_eq!(past["data"]["total"], 1, "{past}");
     assert_eq!(ids(&invites["data"]), [open.to_string()]);
+
+    for kind in ["request_to_join", "invite"] {
+        let asker = wallet();
+        let asked = rig.request(open, &asker, kind).await;
+        rig.request(suspended, &asker, kind).await;
+        let path = format!("/v1/members/{}/requests?type={kind}", asker.address);
+        let (_, asking) = hit(&rig.app, Case::new("get", &path).signed(&asker).await).await;
+        assert_eq!(ids(&asking["data"]["results"]), [asked.to_string()]);
+        assert_eq!(asking["data"]["total"], 2, "{asking}");
+    }
     rig.finish();
 }

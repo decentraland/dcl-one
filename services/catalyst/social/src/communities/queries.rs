@@ -1024,7 +1024,7 @@ type RequestCommunityRow = (Uuid, String, String, String, bool, bool, i64, bool,
 
 /// Paginate pending requests before resolving their communities, as the source
 /// adapter and aggregateRequestsWithCommunities do. Keep the raw request snapshot
-/// and order even when its community lookup excludes inactive or banning rows.
+/// and order even when its community lookup excludes inactive, suspended or banning rows.
 pub async fn list_requests_by_member(
     pool: &PgPool,
     member: &Address,
@@ -1069,7 +1069,8 @@ pub async fn list_requests_by_member(
                 c.unlisted, COALESCE(m.role, 'none') \
          FROM social.communities c \
          LEFT JOIN social.community_members m ON m.community_id = c.id AND m.member_address = $2 \
-         WHERE c.id = ANY($1) AND c.active AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
+         WHERE c.id = ANY($1) AND c.active AND NOT c.suspended \
+           AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
                WHERE b.community_id = c.id AND b.banned_address = $2 AND b.active)",
     )
     .bind(&ids)
