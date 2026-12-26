@@ -19,6 +19,7 @@ import { isShopApiError } from "@shop/api/client";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { isMyLand } from "@shop/land/my-land";
 import { fetchToken } from "@shop/market/lib/api";
 import { latestOffChainMarketplace, marketplaceForTrade, marketplaceName } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -549,8 +550,15 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
-      // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
-      // the token again.
+      // Taken down in this attempt: My items stops showing its price, and is read again for a listing that may be up. Then, or
+      // when the network rejected it (most often a listing already sold or removed), the pages read the token again.
+      if (down) {
+        patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
+        void qc.invalidateQueries({ queryKey: ["my-assets", account] });
+        void qc.invalidateQueries({ predicate: isMyLand });
+        void qc.invalidateQueries({ queryKey: ["owned-token", token.contractAddress, token.tokenId] });
+        void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
+      }
       if (down || callRejected(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // An email account's operation that ended before a step was handed over: the in-app wallet or the page refused it, and
       // nothing more went out. A step that went out, or may have, still says so.

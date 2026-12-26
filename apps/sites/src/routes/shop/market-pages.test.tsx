@@ -65,6 +65,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A timer still waiting under a fake clock would never fire: the one that sends the next batch of names is shared, and
+  // no later test would get a name.
+  cleanup();
+  vi.runOnlyPendingTimers();
   vi.useRealTimers();
   restoreChain?.();
   restoreChain = null;
@@ -295,6 +299,38 @@ describe("My items", () => {
     await waitFor(() => expect(last().get("isOnSale")).toBeNull());
     expect(last().get("search")).toBe("hat");
     expect(screen.getByRole("searchbox", { name: "Search your items" })).toHaveValue("hat");
+  });
+
+  it.each([
+    ["as they start to be read again", 0],
+    ["while they are read again", 30],
+  ])("drops the next page asked for %s once another list is shown", async (_, ms) => {
+    let answer = () => {};
+    let held: Promise<void> | null = null;
+    const pages: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/nfts$/,
+      reply: async ({ url }) => (url.searchParams.get("isOnSale") === null && (await held), { body: { data: url.searchParams.get("skip") === "0" ? OWNED_WEARABLES : [nftRow({ tokenId: "900", name: "Next page hat" })], total: 100 } }),
+    };
+    const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [pages, importable(0)] });
+    const asked = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => `${r.url.searchParams.get("isOnSale") ?? "all"} ${r.url.searchParams.get("skip")}`);
+    const pause = (time: number) => act(() => new Promise((resolve) => setTimeout(resolve, time)));
+    await screen.findAllByTestId("shop-asset-tile");
+    held = new Promise((resolve) => (answer = resolve));
+    act(() => void m.client.invalidateQueries({ queryKey: ["my-assets"] }));
+    if (ms) await pause(ms);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
+    // Time enough for a page nobody asked for, here and, once it is read, in the list before.
+    await pause(100);
+    answer();
+    await pause(100);
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
+    await pause(100);
+    expect(asked()).toEqual(["all 0", "all 0", "false 0", "all 0"]);
   });
 
   it("keeps the items it shows when the next page can't be read, and asks for that page again", async () => {

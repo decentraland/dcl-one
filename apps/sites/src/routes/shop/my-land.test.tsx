@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
+import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { landTokenId } from "@shop/land/contracts";
@@ -168,6 +169,66 @@ describe("My items › LAND", () => {
     expect(m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip"))).toEqual(["0", "0", "48"]);
     expect(within(screen.getAllByTestId("land-card")[0]!).getAllByRole("link")[0]).toHaveAttribute("href", `/shop/token/${LAND}/${landTokenId(99, 9)}`);
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  /** 60 LANDs shown up to the 48th, then one more bought, which comes first; `state` answers from then on. */
+  async function bought(state: { down: boolean }) {
+    let rows = Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 }));
+    const route: FakeRoute = { ...nfts([]), reply: (request) => (state.down ? { status: 500, body: { ok: false, message: "boom" } } : nfts(rows).reply(request)) };
+    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [route, importable] });
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    rows = [parcelResult({ x: 99, y: 9 }), ...rows];
+    return { ...m, skips: () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip")) };
+  }
+  const links = () => screen.getAllByTestId("land-card").map((land) => within(land).getAllByRole("link")[0]!.getAttribute("href"));
+  const BOUGHT = `/shop/token/${LAND}/${landTokenId(99, 9)}`;
+
+  it("reads the LAND it shows again before the next, when the last read of it failed", async () => {
+    const state = { down: false };
+    const m = await bought(state);
+    state.down = true;
+    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    // Still down: the LAND shown stays, and what it was asked for says that it failed.
+    expect(await screen.findByText("We couldn't load more of your LAND.")).toBeInTheDocument();
+    expect(links()).toHaveLength(48);
+    state.down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    await waitFor(() => expect(links()).toHaveLength(61));
+    expect(new Set(links()).size).toBe(61);
+    expect(links()[0]).toBe(BOUGHT);
+    expect(m.skips()).toEqual(["0", "0", "0", "0", "48"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stops saying that the next LAND failed once the list is read again by itself", async () => {
+    const state = { down: false };
+    const m = await bought(state);
+    state.down = true;
+    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("We couldn't load more of your LAND.");
+    state.down = false;
+    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
+    await waitFor(() => expect(links()[0]).toBe(BOUGHT));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    expect(links()).toHaveLength(48);
+  });
+
+  it("waits for a read that is paused while offline before asking for the next LAND", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const m = await bought({ down: false });
+    onlineManager.setOnline(false);
+    act(() => void m.client.invalidateQueries({ predicate: isMyLand }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    expect(m.skips()).toEqual(["0"]);
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(links()).toHaveLength(61));
+    expect(links()[0]).toBe(BOUGHT);
+    expect(m.skips()).toEqual(["0", "0", "48"]);
   });
 
   it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {

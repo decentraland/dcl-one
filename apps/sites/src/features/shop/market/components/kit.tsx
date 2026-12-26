@@ -158,20 +158,35 @@ const SOURCE_TEXT: Record<string, string> = {
   "catalyrst-fed": "federation",
 };
 
+type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage" | "refetch">;
+
 /**
- * A list's next page: whether it is on its way, whether it failed (the list keeps what it shows, with the failure after it),
- * and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would take that read's place.
+ * The next page of `list`: whether it is on its way, whether it failed (the list keeps what it shows, with the failure after
+ * it), and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would take that read's
+ * place. When their last read failed they are read again first, as a page after them would count them as just read. Called
+ * beside the query, so that both are of the same render.
  */
-export function useNextPage({ isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage }: Pick<UseInfiniteQueryResult, "isFetching" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage">) {
-  const [asked, setAsked] = useState(false);
-  // Decided once drawn, not in the press: a read that has just begun may not be on the page yet.
+export function useNextPage(list: string, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
+  const [step, setStep] = useState<"none" | "asked" | "reread" | "failed">("none");
+  // What was asked of another list ends with it.
+  const [shown, setShown] = useState(list);
+  if (shown !== list) {
+    setShown(list);
+    setStep("none");
+  }
+  // Decided once drawn, not in the press: a read that has just begun may not be on the page yet. One paused offline hasn't ended.
   useEffect(() => {
-    if (!asked || isFetching) return;
-    setAsked(false);
-    void fetchNextPage();
-  }, [asked, isFetching, fetchNextPage]);
-  const loading = asked || isFetchingNextPage;
-  return { loading, failed: isFetchNextPageError && !loading, load: () => setAsked(true) };
+    if ((step !== "asked" && step !== "reread") || fetchStatus !== "idle") return;
+    if (!isRefetchError) {
+      setStep("none");
+      void fetchNextPage();
+    } else if (step === "asked") {
+      setStep("reread");
+      void refetch();
+    } else setStep("failed");
+  }, [step, fetchStatus, isRefetchError, fetchNextPage, refetch]);
+  const loading = step === "asked" || step === "reread" || isFetchingNextPage;
+  return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load: () => setStep("asked") };
 }
 
 /** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
