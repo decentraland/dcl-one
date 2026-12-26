@@ -297,6 +297,27 @@ describe("My items", () => {
     expect(screen.getByRole("searchbox", { name: "Search your items" })).toHaveValue("hat");
   });
 
+  it("keeps the items it shows when the next page can't be read, and asks for that page again", async () => {
+    let down = true;
+    const more: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/nfts$/,
+      reply: ({ url }) => (url.searchParams.get("skip") === "0" ? { body: { data: OWNED_WEARABLES, total: 100 } } : down ? { status: 500, body: { ok: false, message: "boom" } } : { body: { data: [nftRow({ tokenId: "900", name: "Next page hat" })], total: OWNED_WEARABLES.length + 1 } }),
+    };
+    mountShop({ path: "/shop/my-items", who: "web3", routes: [more, importable(0)] });
+    const shown = (await screen.findAllByTestId("shop-asset-tile")).length;
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("We couldn't load more of your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(shown);
+    expect(screen.getByTestId("browse-count")).toHaveTextContent("100");
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(shown + 1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByTestId("shop-asset-tile").at(-1)).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it("on a phone, Wearables opened from LAND keeps the filters drawer open to choose a sub-category", async () => {
     const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(), importable(0)] });
     fireEvent.click(await screen.findByTestId("open-filters"));

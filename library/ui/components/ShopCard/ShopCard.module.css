@@ -221,6 +221,10 @@
     fill: var(--shop-card-rarity);
   }
 
+  .card[data-flap-tone='neutral'] .flapSolid {
+    fill: var(--dcl-neutrals-cloudy-sky);
+  }
+
   .flapShadow {
     fill: var(--dcl-neutrals-shadow);
     opacity: 0.2;

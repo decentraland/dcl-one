@@ -62,7 +62,7 @@ function ModalFixture() {
           pageContent={kind === 'page' || query.has('route')}
           title="Genesis Plaza"
           description={layout === 'message' ? 'You will return to Genesis Plaza.' : undefined}
-          image={layout === 'message' ? undefined : cover}
+          image={layout === 'message' || kind === 'titled' ? undefined : cover}
           desktopDetailClose={query.has('cover-close') ? 'cover' : undefined}
           onClose={() => {
             document.body.dataset.closes = String(Number(document.body.dataset.closes ?? 0) + 1)

@@ -71,6 +71,8 @@ describe('when the offer dialog shows its form', () => {
     expect(screen.queryByText(/^Up to/)).toBeNull()
     rerender(<ShopSendOffer item={ITEM} step={form({ price: '1000000.5', amount: '1,000,000.5', canSend: true })} onClose={() => {}} />)
     expect(send()).toHaveAccessibleDescription('Up to 1,000,000.5 MANA will leave your account only if the seller accepts your offer.')
+    // It changes with each key typed, so only the button reads it out.
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
     rerender(<ShopSendOffer item={ITEM} step={form({ network: 'ethereum', price: '500', amount: '500', canSend: true })} onClose={() => {}} />)
     expect(send()).toHaveAccessibleDescription('Up to 500 MANA on Ethereum will leave your account only if the seller accepts your offer.')
   })
@@ -110,12 +112,73 @@ describe('when the offer dialog shows its form', () => {
     render(<ShopSendOffer item={ITEM} step={step} onClose={() => {}} />)
     const warning = screen.getByText(/Your open offers add up to/).closest('[data-tone]')!
     expect(warning).toHaveAttribute('data-tone', 'warning')
+    // Its total changes with every key: no live region reads it, and Send offer does.
+    expect(warning).toHaveAttribute('role', 'note')
     expect(warning).toHaveTextContent('Your open offers add up to 1,100,000 MANA and you have 1,050,000. If one is accepted, you may need to add MANA for the others. Get MANA')
     expect(screen.getByRole('link', { name: 'Get MANA (opens in a new tab)' })).toHaveAttribute('href', '/wallets')
     const send = screen.getByRole('button', { name: 'Send offer' })
     expect(send).toHaveAccessibleDescription(/^Up to 1,000,000 MANA will leave .* Your open offers add up to 1,100,000 MANA/)
     fireEvent.click(send)
     expect(step.onSend).toHaveBeenCalledOnce()
+  })
+
+  it('should say once that the open offers pass the balance, each time that warning appears', () => {
+    const at = (total?: string) => (
+      <ShopSendOffer item={ITEM} step={form({ amount: '10', canSend: true, ...(total ? { beyondBalance: { total, balance: '15', getManaHref: '/wallets' } } : {}) })} onClose={() => {}} />
+    )
+    const { rerender } = render(at())
+    // There before it has anything to say: a status that arrives with its words may not be read.
+    const status = screen.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
+    const said: string[] = []
+    const watch = new MutationObserver(() => said.push(status.textContent ?? ''))
+    watch.observe(status, { childList: true, characterData: true, subtree: true })
+    const after = (total?: string) => {
+      rerender(at(total))
+      if (watch.takeRecords().length) said.push(status.textContent ?? '')
+    }
+    const words = 'With this offer, your open offers add up to more than your MANA.'
+    after('16')
+    expect(said).toEqual([words])
+    after('17')
+    after('170')
+    expect(said).toEqual([words])
+    after()
+    after('16')
+    expect(said).toEqual([words, '', words])
+    watch.disconnect()
+    // The warning itself, with its figures, isn't a live region.
+    expect(status).not.toContainElement(screen.getByText(/Your open offers add up to 16 MANA/))
+  })
+
+  it('should not say it again when the warning only left while the new amount was checked', () => {
+    const at = (total: string | null, funds: 'checking' | 'read') => (
+      <ShopSendOffer
+        item={ITEM}
+        step={form({
+          network: 'ethereum',
+          amount: '10',
+          ethereum: funds === 'read' ? { kind: 'covered' } : { kind: 'pays', funds, onBuyMana: vi.fn(), onBuyEth: vi.fn(), onItsWay: vi.fn(), onRetry: vi.fn() },
+          ...(total ? { beyondBalance: { total, balance: '15', getManaHref: '/wallets' } } : {})
+        })}
+        onClose={() => {}}
+      />
+    )
+    const { rerender } = render(at(null, 'checking'))
+    // By its words: the check of the balance has a status of its own.
+    const said = () => screen.queryByText('With this offer, your open offers add up to more than your MANA.')
+    expect(said()).toBeNull()
+    rerender(at('16', 'read'))
+    const first = said()
+    expect(first).toHaveAttribute('role', 'status')
+    rerender(at(null, 'checking'))
+    expect(screen.queryByText(/Your open offers add up to/)).toBeNull()
+    expect(said()).toBe(first)
+    rerender(at('17', 'read'))
+    expect(said()).toBe(first)
+    // The amount is settled and the balance covers them all.
+    rerender(at(null, 'read'))
+    expect(said()).toBeNull()
   })
 
   it('should close from the title bar without sending', () => {

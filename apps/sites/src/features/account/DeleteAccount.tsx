@@ -8,7 +8,6 @@ import {
   GeneralFavorites,
   GeneralGift,
   GeneralMarketplace,
-  GeneralWarningError,
   InputWebCreatorTools,
   MenusEditProfile,
   MenusFriends,
@@ -58,7 +57,7 @@ export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
 
   return (
     <section className={styles.root} aria-labelledby={titleId}>
-      <Alert tone="error" role="status" icon={<GeneralWarningError aria-hidden="true" />} title={<span id={titleId}>{COPY.title}</span>}>
+      <Alert tone="error" role="status" title={<span id={titleId}>{COPY.title}</span>}>
         {COPY.irreversible}
       </Alert>
 

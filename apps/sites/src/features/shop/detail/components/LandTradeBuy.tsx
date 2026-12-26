@@ -162,6 +162,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     try {
       const hash = await buyTradeWithMana({
         provider,
+        account: wallet.account,
         review: attempts.begin(),
         trade: current,
         token: land,

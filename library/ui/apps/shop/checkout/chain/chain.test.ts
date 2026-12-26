@@ -16,6 +16,7 @@ import {
 } from "viem";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { askedFor, refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { CHAIN } from "@shop/model/chain";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { createShopContracts } from "@shop/checkout/chain/contracts";
@@ -35,7 +36,7 @@ import {
   SignatureDeclinedError,
 } from "./metatx";
 import { createRpcReader, defaultSleep, waitForReceipt, type ChainReader } from "./rpc";
-import { accountCodeKind, isWalletRefusal, sendAndConfirm, TxPendingError, TxRevertedError } from "./wallet";
+import { RefusedBeforeWallet, accountCodeKind, isWalletRefusal, sendAndConfirm, TxPendingError, TxRevertedError } from "./wallet";
 
 const FIXTURES = join(__dirname, "../../../../../../services/catalyst/tests/fixtures/shop");
 const read = (p: string) => readFileSync(join(FIXTURES, p), "utf8");
@@ -395,6 +396,24 @@ describe("relaying a meta-transaction", () => {
     expect(posts).toEqual([]);
   });
 
+  it.each<[string, Error]>([
+    ["its own refusal", new RefusedBeforeWallet("Your wallet is on another account.")],
+    ["another error it marks as one", refusedBeforeWallet(new WrongNetworkError(1, 137))],
+  ])("a signature the page refused before the wallet got it is that refusal, as it came, and sends nothing: %s", async (_what, refusal) => {
+    const fetchImpl = vi.fn();
+    const review = reviewAttempt();
+    const guarded = {
+      request: async (args: object) => {
+        expect(askedFor(args)).toEqual({ review });
+        throw refusal;
+      },
+    };
+    await expect(
+      relayMetaTransaction({ review, provider: guarded, reader: fakeReader(), target, from, functionData: "0x12", fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toBe(refusal);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("with an exact nonce, a nonce that reads as any other (behind or ahead) asks the wallet nothing and sends nothing", async () => {
     const asked: string[] = [];
     const provider = {
@@ -570,6 +589,15 @@ describe("the buyer-submitted rail", () => {
 
   it("refuses the wrong network before prompting", async () => {
     await expect(sendAndConfirm({ review: reviewAttempt(), ...opts, provider: provider(1), reader: fakeReader() })).rejects.toMatchObject({ name: "WrongNetworkError" });
+  });
+
+  it("tells whoever guards the wallet what it is for: its review and its network", async () => {
+    const asked: object[] = [];
+    const wallet = provider(137);
+    const review = reviewAttempt();
+    const ok = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "success", blockNumber: 1n }) });
+    await sendAndConfirm({ review, ...opts, provider: { request: (args) => (asked.push(args), wallet.request(args)) }, reader: ok });
+    expect(asked.map((request) => askedFor(request))).toEqual([undefined, expect.objectContaining({ review, chainId: 137 })]);
   });
 
   it("reports the broadcast, then resolves only on a successful receipt", async () => {

@@ -33,7 +33,8 @@ export function ShopLandCard({
   rent,
   location,
   kind = 'parcel',
-  aerial
+  aerial,
+  owned = false
 }: {
   name: string
   href: string
@@ -49,11 +50,13 @@ export function ShopLandCard({
   kind?: 'parcel' | 'estate'
   /** The drone shot shown on hover; the host plans it from the satellite tiles. */
   aerial?: ShopLandAerialShot
+  /** The account's own LAND: it keeps its price, with nothing to buy. */
+  owned?: boolean
 }) {
   const Anchor = linkComponent ?? 'a'
   const rentalPrice =
     rent === undefined ? undefined : (
-      <span>
+      <span className={styles.perDay}>
         <ShopCardPrice kind="mana" network={network} amount={rent} />
         <span>/day</span>
       </span>
@@ -84,6 +87,8 @@ export function ShopLandCard({
       }
       mediaBadges={rent !== undefined && <span className={styles.rental}>Listed for rent</span>}
       categoryIcon={<GeneralMapPin aria-hidden="true" />}
+      flapSize="large"
+      flapTone="neutral"
       subtitle={<span className={styles.network}>{network === 'polygon' ? 'Polygon' : 'Ethereum'}</span>}
       badges={
         <>
@@ -107,7 +112,7 @@ export function ShopLandCard({
       }
       footer={sale !== undefined ? rentalPrice : undefined}
       actions={
-        sale !== undefined ? (
+        sale !== undefined && !owned ? (
           // the design's primary md button, on a link to the LAND's page through the host's link component, as the
           // card's own link is (Button renders only a plain anchor); out of the tab order and the accessibility tree,
           // since the card's link is the one announced

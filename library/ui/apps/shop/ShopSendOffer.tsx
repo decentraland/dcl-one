@@ -7,7 +7,7 @@
 // under way, and a message in place of the fields when the buyer can't offer. The caller owns the offer, the balance and
 // the write; this only draws them.
 
-import { useEffect, useId, useRef, type MouseEventHandler, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
 
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
@@ -19,7 +19,7 @@ import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { Stepper } from '../../components/Stepper/Stepper'
-import { GeneralCalendar, GeneralCheck, GeneralTime } from '../../foundations/icons/general'
+import { GeneralCheck, GeneralTime } from '../../foundations/icons/general'
 import { ShopContractLink } from './ShopContractLink'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import illustrationSuccess from './assets/modal/illustration-success.png'
@@ -279,6 +279,11 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
     if (wasHeld.current && !held && document.activeElement === document.body) outcome.current?.focus()
     wasHeld.current = held
   }, [held])
+  // While the balance is checked for the amount just typed the warning leaves: what it said last still stands, not said again.
+  const checking = step.kind === 'form' && step.ethereum?.kind === 'pays' && step.ethereum.funds === 'checking'
+  const [warned, setWarned] = useState(false)
+  const beyond = (step.kind === 'form' && !!step.beyondBalance) || (checking && warned)
+  if (beyond !== warned) setWarned(beyond)
   if (step.kind === 'sent')
     return (
       <Modal
@@ -405,7 +410,6 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 type="date"
                 value={step.expiresAt}
                 min={step.minExpiresAt}
-                trailingIcon={<GeneralCalendar size={20} className={styles.calendar} />}
                 error={step.expiresAtError}
                 onChange={(event) => step.onExpiresAt(event.target.value)}
               />
@@ -419,7 +423,8 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           ) : null}
           <div className={styles.group}>
             {takes ? (
-              <Alert id={takesId} tone="info">
+              // It has the amount being typed, and the button reads it out: announced by itself, it would speak at every key.
+              <Alert id={takesId} tone="info" role="note">
                 {takes.network === 'ethereum'
                   ? `Up to ${takes.amount} MANA on Ethereum will leave your account only if the seller accepts your offer.`
                   : `Up to ${takes.amount} MANA will leave your account only if the seller accepts your offer.`}
@@ -449,6 +454,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 {terms.beyond ? (
                   <Alert
                     tone="warning"
+                    role="note"
                     action={
                       <a href={terms.beyond.getManaHref} target="_blank" rel="noopener noreferrer" aria-label="Get MANA (opens in a new tab)">
                         Get MANA
@@ -463,6 +469,11 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
             ) : null}
             {step.status}
           </div>
+          {/* The warning's appearance, read out once: its figures change with every key, and Send offer reads those. It stays
+              out of the group, which takes no room while it is empty. */}
+          <span className={styles.srOnly} role="status">
+            {beyond ? 'With this offer, your open offers add up to more than your MANA.' : null}
+          </span>
         </form>
       ) : (
         step.message
