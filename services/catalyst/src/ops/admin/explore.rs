@@ -42,10 +42,9 @@
 //! The overrides are local authority an operator owns, so the writes are
 //! behind `OPS_WRITES_ENABLED` (the console's own switch); the listings and
 //! the reloads (a rebuild of in-memory state from rows already stored) are
-//! open. The explorer-api `config-*` (the runtime key/value map, process
-//! state no route reads) and `challenges`/`identities` (the `/auth-api`
-//! sign-in relay's pending requests and parked identities, process state)
-//! are module calls too; like the relay's allowlist edits they change no
+//! open. The explorer-api `challenges`/`identities` (the `/auth-api` sign-in
+//! relay's pending requests and parked identities, process state) are module
+//! calls too; like the relay's allowlist edits they change no
 //! user-authoritative row, so they are audited and not gated by
 //! `OPS_WRITES_ENABLED`.
 
