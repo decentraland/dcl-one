@@ -40,6 +40,7 @@ import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { purchaseStopped } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
 
 type LandTradeBuyProps = {
@@ -62,6 +63,8 @@ type LandTradeBuyProps = {
    * and the press's token (`@shop/model/review`) is revoked for good. Buying it takes closing and confirming again.
    */
   changed?: boolean;
+  /** The token was reported as stolen: nothing more is asked for either. */
+  reported?: boolean;
   /** How often a purchase still confirming is looked at; tests shorten it. */
   watchMs?: number;
 };
@@ -87,7 +90,7 @@ export function tradeManaPrice(trade: Trade): ManaWei | null {
   return leg?.assetType === TRADE_ASSET.ERC20 ? (BigInt(leg.amount) as ManaWei) : null;
 }
 
-export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed = false, watchMs }: LandTradeBuyProps) {
+export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed: listingChanged = false, reported = false, watchMs }: LandTradeBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -95,6 +98,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the order on the page, and when the dialog goes.
+  const changed = listingChanged || reported;
   const attempts = useReviewAttempts(changed);
   const [trade, setTrade] = useState<{ value: Trade | null; failed: boolean }>({ value: null, failed: false });
   useEffect(() => {
@@ -246,7 +250,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           </DialogNote>
           {changed ? (
             <DialogWarning testId="purchase-changed">
-              This listing changed. Close and review it again.
+              {purchaseStopped(reported)}
             </DialogWarning>
           ) : null}
           {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}

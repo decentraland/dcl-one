@@ -69,7 +69,7 @@ import plazaPinIcon from "./landbranch-assets/plaza-pin.svg";
 import roadLanesIcon from "./landbranch-assets/road-lanes.svg";
 import userIcon from "./landbranch-assets/user.svg";
 import { CancelEthereumOffer } from "../../market/components/CancelEthereumOffer";
-import { useCancelledOffers } from "../../market/store/cancelledOffers";
+import { offerKey, tokenKey, useAcceptingOffer, useCancelledOffers } from "../../market/store/cancelledOffers";
 import { EnsureQueryClient } from "../../market/components/kit";
 import { useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
@@ -743,13 +743,14 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   const priceWei = order ? parseManaWei(order.price) : null;
   const buyable = !!order && !!priceWei && !brokenListing && !noLand && !reported;
   const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
-  const buyChanged = buying && (reported || buyingFor !== orderReviewKey);
+  const buyChanged = buying && buyingFor !== orderReviewKey;
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
   const offersHere = useSendsOnEthereum(nft);
   // What it can manage from there: a rental listing to remove, a LAND to claim back, and its LAND to put up for sale or for rent.
   const tradesHere = useTradesOnEthereum(nft);
   const manages = tradesHere || (offersHere && !!rental && !!account && (rentalOpen || canBeClaimed(account, rental, asset)));
   const onEthereum = useEthereumPay({
+    reported,
     token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
     listing:
       buyable && !web3
@@ -914,6 +915,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
           land={{ contractAddress: nft.contractAddress.toLowerCase(), tokenId: nft.tokenId }}
           parcels={land.kind === "estate" ? land.parcels : undefined}
           changed={buyChanged}
+          reported={reported}
           onClose={closeBuy}
           onDone={readAgainOnClose}
           onPending={readAgainOnClose}
@@ -929,6 +931,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
           quoted={priceWei as ManaWei}
           parcels={land.kind === "estate" ? land.parcels : undefined}
           changed={buyChanged}
+          reported={reported}
           onClose={closeBuy}
           onDone={readAgainOnClose}
           onPending={readAgainOnClose}
@@ -1246,6 +1249,7 @@ function BidList({
   const trades = useTradesOnEthereum({ chainId, contractAddress });
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const cancelled = useCancelledOffers();
+  const accepting = useAcceptingOffer(tokenKey({ chainId, contractAddress, tokenId }));
   const rows: Bid[] = bids.data?.results ?? [];
   if (!rows.length) {
     if (bids.error) return failed ? <>{failed(bids.refetch)}</> : null;
@@ -1263,7 +1267,8 @@ function BidList({
           const canUpdate = actions && isBidder && !bid.tradeId && !locked;
           const cancels = !actions && pays && isBidder && !!bid.tradeId;
           const gone = cancels && cancelled.has(bid.tradeId!);
-          const answer = !actions ? (trades && isSeller && !!bid.tradeId && !locked ? "Accept" : null) : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
+          // An acceptance on its way is followed on that page, whatever locks the others.
+          const answer = isSeller && accepting === offerKey(bid) ? "View status" : !actions ? (trades && isSeller && !!bid.tradeId && !locked ? "Accept" : null) : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
               <div className="shop-landtoken__stat">

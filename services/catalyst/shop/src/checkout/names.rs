@@ -5,13 +5,16 @@ use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::broker::{rebroadcast_recorded_buy, send_recorded_buy};
+use super::broker::{
+    mined_released_tx, rebroadcast_recorded_buy, send_recorded_buy, sent_unrecorded, unreverted_txs,
+};
 use crate::checkout::calls::{
     PurchaseMode, build_mana_approve, build_name_mint, build_name_secondary, build_name_transfer,
     minted_token_id_from_logs, parse_address, parse_token_id, parse_wei, parse_wei_allow_zero,
 };
 use crate::checkout::claims::{
-    BrokerPurchaseClaim, Claim, NameTransferClaim, claim_broker_purchase, claim_name_transfer,
+    BrokerClaim, BrokerPurchaseClaim, Claim, NameTransferClaim, claim_broker_purchase,
+    claim_name_transfer, prior_broker_purchase,
 };
 use crate::checkout::recorded::{
     self, DEAD_CONFIRM_SECS, DEAD_RELEASE_MAX_AGE_DAYS, Ledger, Recheck,
@@ -22,6 +25,8 @@ use crate::evm::errors::ApiError;
 use crate::evm::handlers::admin::require_admin;
 use crate::evm::handlers::{idempotency_key, require_broadcast_enabled};
 use crate::evm::signer::{DirectSigner, ReceiptOutcome};
+use crate::guards::Refused;
+use crate::policy::Refusal;
 use crate::types::chain_id_column;
 
 fn name_mint_price() -> U256 {
@@ -166,9 +171,51 @@ pub async fn buy(
         }
         _ => parse_token_id(body.token_id.as_deref().unwrap_or_default())?,
     };
-    let registered =
-        crate::guards::broker::name_registration(signer, registrar, chain_id, name_token_id).await;
-    crate::guards::broker::guard_name_buy(crate::guards::broker::NameBuyFacts {
+    let Some(key) = idempotency_key(&headers, body.idempotency_key.as_deref()) else {
+        return Err(ApiError::InvalidTransaction(
+            "Idempotency-Key is required for name buys (funds safety: it prevents a retry from re-buying)".into(),
+        ));
+    };
+    let registrar_hex = format!("{registrar:#x}");
+    let custody_hex = format!("{beneficiary:#x}");
+    let buyer_hex = format!("{buyer:#x}");
+    let purchase = BrokerPurchaseClaim {
+        key: &key,
+        collection: &registrar_hex,
+        item_id: name_for_row.as_deref(),
+        token_id: token_id_for_row.as_deref(),
+        buyer_address: &buyer_hex,
+        escrow_address: &custody_hex,
+        price_wei: &price_wei.to_string(),
+        chain_id: chain_id_column(chain_id)?,
+        mode: mode.as_str(),
+        trade_hashed_signature: None,
+        usd_amount_wei: None,
+        mana_usd_rate_wei: None,
+    };
+    // A recorded registration sends nothing new, and once mined it is what
+    // makes the NAME taken, as is one released as dead that mined after all:
+    // only a buy that would send asks the registrar.
+    let recorded = match mode {
+        PurchaseMode::NameMint => prior_broker_purchase(&state.pool, &purchase)
+            .await?
+            .map(|prior| own_claim(&key, prior))
+            .transpose()?
+            .filter(|claim| claim.tx_hash.is_some()),
+        _ => None,
+    };
+    let mined = match (mode, &recorded) {
+        (PurchaseMode::NameMint, None) => mined_released_tx(&state, signer, &key)
+            .await?
+            .and_then(|(tx, outcome)| (outcome == ReceiptOutcome::Confirmed).then_some(tx)),
+        _ => None,
+    };
+    let registered = if recorded.is_some() || mined.is_some() {
+        crate::types::Lookup::Absent
+    } else {
+        crate::guards::broker::name_registration(signer, registrar, chain_id, name_token_id).await
+    };
+    let guarded = crate::guards::broker::guard_name_buy(crate::guards::broker::NameBuyFacts {
         chain_id,
         buyer,
         mode,
@@ -183,41 +230,38 @@ pub async fn buy(
         price_wei,
         registered,
         charge_cents: body.charge_cents,
-    })?;
-
-    let Some(key) = idempotency_key(&headers, body.idempotency_key.as_deref()) else {
-        return Err(ApiError::InvalidTransaction(
-            "Idempotency-Key is required for name buys (funds safety: it prevents a retry from re-buying)".into(),
-        ));
-    };
-
-    let registrar_hex = format!("{registrar:#x}");
-    let custody_hex = format!("{beneficiary:#x}");
-    let buyer_hex = format!("{buyer:#x}");
+    });
+    // The NAME may be taken by this key's own buy, its receipt not found yet:
+    // `nameTaken` is final, so it is answered only once that is ruled out.
+    if let Err(ApiError::PaymentRule(Refused(Refusal::NameTaken { .. }))) = &guarded {
+        let own = unreverted_txs(&state, signer, &key).await?;
+        if !own.is_empty() {
+            let own = own.join(", ");
+            tracing::error!(idempotency_key = %key, tx_hashes = %own, "the NAME is registered and the receipt of this key's own buy was not found; reconcile manually if a retry does not settle it");
+            return Err(ApiError::RelayerTimeout(format!(
+                "the NAME is registered, maybe by this key's own transaction ({own}), whose \
+                 receipt was not found; nothing was sent by this request. Retry to settle it, and \
+                 check that transaction before treating the buy as failed; if it is never found, \
+                 reconcile manually"
+            )));
+        }
+        if sent_unrecorded(&state, &key).await? {
+            return Err(unrecorded_buy(&key));
+        }
+    }
+    guarded?;
 
     let claimed_at = crate::evm::now();
-    let claim = claim_broker_purchase(
-        &state.pool,
-        &BrokerPurchaseClaim {
-            key: &key,
-            collection: &registrar_hex,
-            item_id: name_for_row.as_deref(),
-            token_id: token_id_for_row.as_deref(),
-            buyer_address: &buyer_hex,
-            escrow_address: &custody_hex,
-            price_wei: &price_wei.to_string(),
-            chain_id: chain_id_column(chain_id)?,
-            mode: mode.as_str(),
-            trade_hashed_signature: None,
-            usd_amount_wei: None,
-            mana_usd_rate_wei: None,
-        },
-        claimed_at,
-    )
-    .await?;
+    let claim = match recorded {
+        Some(claim) => claim,
+        None => own_claim(
+            &key,
+            claim_broker_purchase(&state.pool, &purchase, claimed_at).await?,
+        )?,
+    };
 
     let tx_hash = if claim.claimed || claim.rearmed {
-        let tx = send_recorded_buy(&state, signer, &key, claimed_at, call).await?;
+        let tx = send_recorded_buy(&state, signer, &key, claimed_at, mined, call).await?;
         confirm_name_buy(&state, signer, &key, mode, registrar, beneficiary, &tx).await?;
         tx
     } else {
@@ -239,6 +283,37 @@ pub async fn buy(
         "txHash": tx_hash,
         "mode": mode.as_str(),
     })))
+}
+
+/// The claim under `key` when it is this request's purchase, else a 409. The
+/// other buy may have been sent or still be, so a new key is advised only
+/// when its row proves that nothing was.
+fn own_claim(key: &str, prior: BrokerClaim) -> Result<Claim, ApiError> {
+    if prior.same_purchase {
+        return Ok(prior.claim);
+    }
+    let recorded = prior
+        .claim
+        .tx_hash
+        .map(|tx| format!(", recorded as transaction {tx}"))
+        .unwrap_or_default();
+    let advice = if prior.nothing_sent {
+        "nothing was sent under this key. Buy under a new key"
+    } else {
+        "nothing was sent by this request. Settle that buy before buying under another key"
+    };
+    Err(ApiError::Conflict(format!(
+        "Idempotency-Key {key:?} belongs to another name buy (its mode, registrar, name, buyer or \
+         beneficiary differs){recorded}; {advice}"
+    )))
+}
+
+/// The answer for a claim that may have sent a transaction it does not name.
+fn unrecorded_buy(key: &str) -> ApiError {
+    ApiError::Conflict(format!(
+        "name buy {key:?} failed under a claim that did not record its transaction before \
+         sending; it may have been broadcast, so it is not bought again \u{2014} reconcile manually"
+    ))
 }
 
 async fn confirm_name_buy(
@@ -318,11 +393,7 @@ async fn resume_name_buy(
                     "name buy {key:?} is being re-armed by a concurrent request; retry"
                 )));
             }
-            Err(ApiError::Conflict(format!(
-                "name buy {key:?} failed under a claim that did not record its transaction \
-                 before sending; it may have been broadcast, so it is not bought again \u{2014} \
-                 reconcile manually"
-            )))
+            Err(unrecorded_buy(key))
         }
         "sent" => {
             let tx = tx_hash.ok_or_else(|| {

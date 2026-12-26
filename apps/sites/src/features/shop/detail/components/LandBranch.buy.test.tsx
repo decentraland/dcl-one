@@ -208,12 +208,12 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(executor.mock.calls.length).toBe(calls);
   });
 
-  it("a report read while its dialog is open: the dialog asks for review again, and nothing is bought", async () => {
+  it("a report read while its dialog is open: the dialog says so, and nothing is bought", async () => {
     let release = (): void => undefined;
     report = new Promise<void>((r) => (release = r));
     await openBuy({ press: false });
     await act(async () => release());
-    expect(await screen.findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+    expect(await screen.findByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
     const confirm = screen.getByTestId("order-buy");
     expect(confirm).toBeDisabled();
     const executor = vi.mocked(kind === "trade" ? buyTradeWithMana : executeLegacyOrder);

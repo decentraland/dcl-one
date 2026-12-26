@@ -3,6 +3,8 @@
 import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTransaction, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { landNetwork } from "@shop/land/contracts";
 import { deployedOffChainMarketplaces, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
@@ -142,6 +144,38 @@ describe("an account's offers on Ethereum", () => {
       expect(await s.confirm()).toBe(true);
       expect(s.snapshot()).toMatchObject({ send: null, review: null, busy: false, mustStayOpen: false, done: { kind: "approved", steps: [{ step: "approve", state: "confirmed", fee: 40_000n }] } });
       expect(mined).toEqual(["approve 25"]);
+    });
+
+    describe("and its token is reported as stolen", () => {
+      let asked: unknown[];
+      /** Reported once `from` transactions were mined. */
+      const reportedFrom = (from: number) => setShopClient({ market: { reportedToken: async (token: unknown) => (asked.push(token), { ok: true, data: { reported: mined.length >= from } }) } } as unknown as ShopClient);
+      const onToken = (): EthereumPurchase => ({ ...(offer(5n * M, 20n * M) as Extract<EthereumPurchase, { kind: "offer" }>), token: { contractAddress: net.land, tokenId: "7" } });
+      beforeEach(() => void (asked = []));
+      afterEach(() => setShopClient(null));
+
+      it.each<[string, bigint, number, string[], string]>([
+        ["pay for no approval", 0n, 0, [], "waiting"],
+        ["pay for no reset either", 20n * M, 0, [], "waiting"],
+        ["stop between the reset and the approve", 20n * M, 1, ["approve 0"], "waiting"],
+      ])("should %s", async (_, before, from, paid, state) => {
+        allowance = before;
+        reportedFrom(from);
+        const s = store(onToken());
+        await s.refresh();
+        expect(await s.confirm()).toBe(false);
+        expect(mined).toEqual(paid);
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "reported", steps: [{ step: "approve", state }] });
+        expect(asked[0]).toEqual({ chainId: TEST_CHAIN, contractAddress: net.land.toLowerCase(), tokenId: "7" });
+      });
+
+      it("should still cover the open offers again, which are for no token of its own", async () => {
+        reportedFrom(0);
+        const s = store(offer(0n, 20n * M));
+        await s.refresh();
+        expect(await s.confirm()).toBe(true);
+        expect([mined, asked]).toEqual([["approve 20"], []]);
+      });
     });
 
     it("should reset it first when it is set, shown as one step", async () => {

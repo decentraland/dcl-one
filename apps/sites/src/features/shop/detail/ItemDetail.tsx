@@ -24,6 +24,7 @@ import type { PaymentMethod } from "@shop/model/settlement";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { shopPath } from "@shop/route-pages";
 import FavoriteButton from "../market/components/FavoriteButton";
+import { tokenKey, useAcceptingOffer } from "../market/store/cancelledOffers";
 import { fetchCatalogItems, fetchCollection, fetchCollectionItems, fetchRelatedItems, type UnifiedListing } from "@shop/discovery/api";
 import { cardEligibility } from "@shop/discovery/cardPrice";
 import { cartInputFor } from "../discovery/components/AssetCard";
@@ -684,7 +685,10 @@ export default function ItemDetail() {
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
   // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
   const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
+  // An offer its owner already accepted, and may still go through: it is followed on the offers' page, whatever stops the others.
+  const accepting = useAcceptingOffer(tokenKey({ chainId: current.chainId, contractAddress, tokenId: routeTokenId ?? "" }));
   const onEthereum = useEthereumPay({
+    reported,
     // LAND's own page (LandBranch) follows its purchases.
     token: isTokenRoute && !tokenIsLand && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
     listing:
@@ -1317,7 +1321,7 @@ export default function ItemDetail() {
           network={network}
           viewer={account}
           bidHref={reported ? undefined : bidHref}
-          reviewHref={owns && canSell ? shopPath("tokenBids", params2) : undefined}
+          reviewHref={owns && (canSell || accepting !== null) ? shopPath("tokenBids", params2) : undefined}
           onMakeOffer={offerOn && marketplace && !reported ? () => setOffering(true) : undefined}
           tab={activityTab}
           onTab={setActivityTab}
@@ -1370,11 +1374,11 @@ export default function ItemDetail() {
               onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
               onClose={() => setBuyNow(null)}
               changed={
-                reported ||
-                (buyNow.line
+                buyNow.line
                   ? buyNow.reviewed !== reviewKey
-                  : !!buyNow.reviewedLineId && (!liveBuyLine || cartLineId(liveBuyLine.asset, liveBuyLine.listing) !== buyNow.reviewedLineId))
+                  : !!buyNow.reviewedLineId && (!liveBuyLine || cartLineId(liveBuyLine.asset, liveBuyLine.listing) !== buyNow.reviewedLineId)
               }
+              reported={reported}
             />
           ) : null}
           {buyingOrder && routeTokenId ? (
@@ -1385,7 +1389,8 @@ export default function ItemDetail() {
               tokenId={routeTokenId}
               order={buyingOrder.order}
               quoted={buyingOrder.quoted}
-              changed={reported || buyingOrder.reviewed !== reviewKey}
+              changed={buyingOrder.reviewed !== reviewKey}
+              reported={reported}
               onClose={closeOrderBuy}
               onDone={readOrderAgainOnClose}
               onPending={readOrderAgainOnClose}

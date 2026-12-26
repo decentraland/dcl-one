@@ -860,6 +860,24 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(reply).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ["at once: nothing is asked", 0, []],
+      ["once the permission went out: its listing isn't taken down", 1, ["setApprovalForAll"]],
+    ] as const)("stops on a token reported as stolen %s", async (_, asked, calls) => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const report: FakeRoute = { method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: selling && relayed.length >= asked } } }) };
+      let selling = false;
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [report, publish(posted)]) });
+      await price("3");
+      fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+      await screen.findByTestId("shop-sell-warning");
+      selling = true;
+      fireEvent.click(dialog().getByRole("button", { name: "Sell for 3 MANA" }));
+      expect(await dialog().findByRole("alert")).toHaveTextContent("This item was reported as stolen, so this can't be completed.");
+      expect([relayedCalls(), wallet.sent.length, posted.length]).toEqual([calls, 0, 0]);
+    });
+
     it("a listing that changes while the permission is confirmed isn't taken down, and nothing is listed", async () => {
       const wallet = fakeWallet();
       const posted: unknown[] = [];
