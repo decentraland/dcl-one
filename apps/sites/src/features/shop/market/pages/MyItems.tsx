@@ -2,7 +2,7 @@
 //       catalyrst-v2 ui3/src/marketplace/pages/{MkAccountPage,MkOnSaleOnRentAccountSections,MkMyBids}.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { hashKey, keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
@@ -103,8 +103,9 @@ type OwnedFilters = { status: Status; rarities: string[]; subCategory: string | 
 
 function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
   const showRarity = section === "wearables" || section === "emotes";
+  const queryKey = ["my-assets", address, section, f.status, f.rarities, f.subCategory, f.search, f.sort];
   const query = useInfiniteQuery({
-    queryKey: ["my-assets", address, section, f.status, f.rarities, f.subCategory, f.search, f.sort],
+    queryKey,
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
       const base = {
@@ -130,9 +131,10 @@ function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
       return loaded < last.total && last.items.length > 0 ? loaded : undefined;
     },
   });
+  const next = useNextPage(hashKey(queryKey), query);
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const total = query.data?.pages[0]?.total ?? items.length;
-  return { query, items, total };
+  return { query, next, items, total };
 }
 
 function OwnedGrid({
@@ -149,8 +151,7 @@ function OwnedGrid({
   filtered: boolean;
   onClear: () => void;
 }) {
-  const { query, items } = owned;
-  const next = useNextPage(query);
+  const { query, next, items } = owned;
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);

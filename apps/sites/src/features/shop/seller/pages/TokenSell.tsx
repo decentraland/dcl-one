@@ -549,8 +549,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
-      // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
-      // the token again.
+      // Taken down in this attempt: My items stops showing its price. Then, or when the network rejected it (most often a
+      // listing already sold or removed), the pages read the token again.
+      if (down) patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
       if (down || callRejected(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // An email account's operation that ended before a step was handed over: the in-app wallet or the page refused it, and
       // nothing more went out. A step that went out, or may have, still says so.

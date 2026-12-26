@@ -42,7 +42,7 @@ function OwnedLand({ address }: { address: string }) {
       return loaded < last.total && last.results.length > 0 ? loaded : undefined;
     },
   });
-  const next = useNextPage(query);
+  const next = useNextPage(address, query);
   if (query.isPending) return <ShopInventorySkeleton label="Loading your LAND…" />;
   if (!query.data) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
   const land = query.data.pages.flatMap((page) => page.results);
