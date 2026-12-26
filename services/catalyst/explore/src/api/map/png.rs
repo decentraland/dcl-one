@@ -851,12 +851,10 @@ mod tests {
     #[tokio::test]
     async fn an_image_without_prices_stays_until_the_land_changes() {
         let state = crate::api::tests_support::state_without_db().await;
-        let get = async |kind: &str, on_sale: bool, headers: HeaderMap| {
+        let get = async |kind: &str, prices: Option<&str>, headers: HeaderMap| {
             let state = State(state.clone());
-            let q = Query(HashMap::from([(
-                "on-sale".to_string(),
-                on_sale.to_string(),
-            )]));
+            let shown = prices.map(|flag| (flag.to_string(), "true".to_string()));
+            let q = Query(shown.into_iter().collect());
             match kind {
                 "map" => map_png(state, headers, q).await,
                 "parcel" => parcel_map_png(state, headers, Path(("1".into(), "1".into())), q).await,
@@ -879,36 +877,37 @@ mod tests {
         state.map.set(first);
 
         let cases = [
-            ("map", false),
-            ("parcel", false),
-            ("estate", false),
-            ("minimap", false),
-            ("estatemap", false),
-            ("map", true),
-            ("parcel", true),
-            ("estate", true),
+            ("map", None),
+            ("parcel", None),
+            ("estate", None),
+            ("minimap", None),
+            ("estatemap", None),
+            ("map", Some("on-sale")),
+            ("parcel", Some("on-sale")),
+            ("estate", Some("on-sale")),
+            ("map", Some("listed-for-rent")),
         ];
         let mut tags = Vec::new();
-        for (kind, on_sale) in cases {
-            let resp = get(kind, on_sale, HeaderMap::new()).await;
+        for (kind, prices) in cases {
+            let resp = get(kind, prices, HeaderMap::new()).await;
             assert_eq!(resp.status(), StatusCode::OK, "{kind}");
             tags.push(resp.headers()[header::ETAG].clone());
         }
 
         for (grid, land_changed) in [(repriced, false), (joined, true)] {
             assert!(state.map.install_newer(grid));
-            for ((kind, on_sale), tag) in cases.into_iter().zip(&tags) {
-                let kept = !on_sale && !land_changed;
+            for ((kind, prices), tag) in cases.into_iter().zip(&tags) {
+                let kept = prices.is_none() && !land_changed;
                 let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
                 let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-                let resp = get(kind, on_sale, HeaderMap::new()).await;
+                let resp = get(kind, prices, HeaderMap::new()).await;
                 assert_eq!(resp.status(), StatusCode::OK, "{kind}");
                 assert_eq!(resp.headers()[header::ETAG] == tag, kept, "{kind}");
                 let scrape = recorder.handle().render();
                 let result = if kept { "hit" } else { "miss" };
                 assert!(counts_one(&scrape, kind, result), "{kind}: {scrape}");
                 let known = HeaderMap::from_iter([(header::IF_NONE_MATCH, tag.clone())]);
-                let status = get(kind, on_sale, known).await.status();
+                let status = get(kind, prices, known).await.status();
                 assert_eq!(status == StatusCode::NOT_MODIFIED, kept, "{kind}");
             }
         }
