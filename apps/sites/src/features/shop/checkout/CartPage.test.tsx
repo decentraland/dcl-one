@@ -801,11 +801,13 @@ describe("the cart page", () => {
       // The resale's trade is gone by the time the resumed checkout checks it.
       const trade = vi.fn(async () => null);
       const { demo, page } = cartOf(MIXED, { trade });
+      const startCheckout = vi.spyOn(demo.services.cart!, "startCheckout");
       render(page(true));
       await waitFor(() => expect(trade).toHaveBeenCalled());
       await waitFor(() => expect(confirmButton()).toBeEnabled());
       await act(() => new Promise((r) => setTimeout(r, 300)));
       expect(demo.relay.posts).toHaveLength(0);
+      expect(startCheckout).not.toHaveBeenCalled();
       expect(demo.services.cart!.getSnapshot().checkout).toBeNull();
       expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
     });
