@@ -1217,9 +1217,24 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(within(editor).getByRole("button", { name: "Confirm transaction" })).toBeDisabled();
   });
 
+  it("pays for no removal when the report reaches the page once it was read again, and says so once", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [approved], writes: [rentalsAbi] });
+    let answer!: () => void;
+    const read = vi.spyOn(reportedReads, "refuseReported").mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    onTestFinished(() => read.mockRestore());
+    const editor = await openEdit(wallet);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    act(() => setReported(true));
+    await act(async () => answer());
+    expect(await within(editor).findByRole("button", { name: "Confirm transaction" })).toBeDisabled();
+    expect(within(editor).getAllByRole("alert").map((alert) => alert.textContent)).toEqual([REPORTED_LINE]);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
   it("says how a removal already sent ended when the LAND is reported meanwhile", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [approved], writes: [rentalsAbi], autoMine: false });
     const editor = await openEdit(wallet);
+    await waitFor(() => expect(wallet.sent).toHaveLength(1));
     act(() => setReported(true));
     expect(await within(editor).findByText(/still confirming/)).toBeInTheDocument();
     expect(within(editor).getByText(REPORTED_LINE)).toBeInTheDocument();

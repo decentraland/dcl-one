@@ -227,6 +227,19 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it("should hold the permission to its date until it is signed", async () => {
+    allowed = false;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    const holds = confirm.mock.calls[0]!.at(-1) as unknown as () => boolean;
+    expect(holds()).toBe(true);
+    vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
+    expect(holds()).toBe(false);
+  });
+
   it("should go on to the review, paying for nothing, when the permission was given meanwhile", async () => {
     await pressAllow(() => (allowed = true));
     expect(await screen.findByTestId("shop-sell-confirm")).toBeInTheDocument();

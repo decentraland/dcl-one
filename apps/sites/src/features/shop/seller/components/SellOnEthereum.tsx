@@ -277,6 +277,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         title="Sell item"
         blocked={stopped}
         beforeAllow={stillNeeded}
+        holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
           setStage({ kind: "review" });

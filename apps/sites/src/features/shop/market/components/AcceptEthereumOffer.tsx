@@ -5,7 +5,7 @@
 import { GeneralVerified, InputWebCreatorTools, ShopEthereumNotice, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -46,15 +46,25 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Another offer on the token was accepted from this browser, and may still go through. */
 class TokenTakenError extends Error {}
 
+/** The acceptances read on this page, by account and offer: one that was sent is followed even once its offer can't be read. */
+const readHere = new Map<string, Pick<Read, "accept" | "allow">>();
+
+const wasSent = (account: string, read: Pick<Read, "accept">, chainId: EthereumChainId, env?: EthereumPurchaseEnv) =>
+  persistedEthereumSend(account, read.accept.purchase, chainId, env?.records)?.some((record) => record.outcome === undefined || record.outcome === "success") ?? false;
+
 /** The offer as signed, matched to `bid`, with what the chain says of it and of the permission it needs, at one block. */
 async function readOffer(bid: Bid, token: TokenRecord, account: string, env?: EthereumPurchaseEnv): Promise<Read> {
-  const { accept, allow } = await prepareAcceptance(bid, token, account);
   const chainId = token.chainId as EthereumChainId;
+  const key = `${account.toLowerCase()}|${tokenKey(token)}|${offerKey(bid)}`;
+  // One this browser sent already is followed to its end, whatever became of the offer since: it may have expired meanwhile.
+  const earlier = readHere.get(key);
+  if (earlier && wasSent(account, earlier, chainId, env)) return { ...earlier, allowed: true, ended: null };
+  const { accept, allow } = await prepareAcceptance(bid, token, account);
   const item = { name: tokenName(token), kind: tokenKind(token), image: token.image || undefined };
   const read = { accept: { purchase: { kind: "action" as const, chainId, action: accept, item } }, allow: { purchase: { kind: "action" as const, chainId, action: allow, token: { contractAddress: token.contractAddress, tokenId: token.tokenId }, item } } };
-  // One this browser sent already is followed to its end, whatever the chain says of the offer since.
-  const sent = persistedEthereumSend(account, read.accept.purchase, chainId, env?.records);
-  if (sent?.some((record) => record.outcome === undefined || record.outcome === "success")) return { ...read, allowed: true, ended: null };
+  readHere.set(key, read);
+  // The same after a reload, once it is read.
+  if (wasSent(account, read, chainId, env)) return { ...read, allowed: true, ended: null };
   // Another offer's acceptance, or a transfer, may still take the token: this one would revert then, its fee paid.
   const rival = await rivalOf(chainId, account, (env?.records ?? pageRecords).show(account), purchaseKey(read.accept.purchase, chainId), Date.now());
   if (rival?.earlierTransfer) return { ...read, allowed: false, ended: null, behind: { txUrl: explorerTxUrl(chainId, rival.hash) } };
@@ -157,7 +167,13 @@ function Accept({ token, bid, reported = false, reviewed, moved, capable, onClos
   const name = tokenName(token);
   const price = acceptablePrice(bid);
   const collectionName = useCollectionName(bid.contractAddress);
-  const { view, done, under, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: "accept", done: "sold", feeTestId: "shop-accept-fee", onClose, env, onConfirmFee: () => void follow(view.confirmFee) });
+  // Read again right before it is signed, as the page knows it then.
+  const reportedNow = useRef(reported);
+  useLayoutEffect(() => {
+    reportedNow.current = reported;
+  }, [reported]);
+  const unreported = () => !reportedNow.current;
+  const { view, done, under, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: "accept", done: "sold", feeTestId: "shop-accept-fee", onClose, env, onConfirmFee: () => void follow(() => view.confirmFee(unreported)), stopped: reported });
 
   // No other offer on this token is accepted from this page while this one may still go through.
   const hold = useRef<OfferReservation | null>(null);
@@ -253,7 +269,7 @@ function Accept({ token, bid, reported = false, reviewed, moved, capable, onClos
     hold.current ??= reserveOfferAccept(tokenKey(token), { offer: offerKey(bid), purchase: purchaseKey(reviewed.purchase, token.chainId as EthereumChainId) });
     if (!hold.current) return setTaken(true);
     openIn.set(hold.current, self);
-    follow(view.confirm);
+    follow(() => view.confirm(unreported));
   };
   return (
     <DialogShell {...shell} busy={view.busy} tall>
