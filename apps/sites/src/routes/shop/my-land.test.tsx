@@ -112,11 +112,10 @@ describe("My items › LAND", () => {
   });
 
   it("with no LAND, each pill leads to the LAND page: what is for sale, or for rent", async () => {
-    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts([]), rentals([]), importable] });
+    mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts([]), rentals([]), importable] });
     expect(await screen.findByRole("link", { name: "See LAND for sale" })).toHaveAttribute("href", "/shop/lands");
     fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
-    fireEvent.click(await screen.findByRole("link", { name: "See LAND for rent" }));
-    await waitFor(() => expect(m.router.state.location.pathname + m.router.state.location.search).toBe("/shop/lands?onlyOnRent=true"));
+    expect(await screen.findByRole("link", { name: "See LAND for rent" })).toHaveAttribute("href", "/shop/lands?onlyOnRent=true");
   });
 
   it("says what could not be read, and reads it again", async () => {
