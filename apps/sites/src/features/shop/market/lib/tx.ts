@@ -52,16 +52,16 @@ export function isTxPending(e: unknown): e is TxPendingError {
 export const SALE_STILL_PENDING = "Your purchase was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also close this: it goes on either way, and it is never sent twice.";
 
 /** A buy dialog's answer when the wait that ran out was the MANA approval's: the sale itself was never sent. */
-export const APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was bought yet. We'll keep checking here, and you can finish your purchase once it confirms.";
+export const APPROVAL_STILL_PENDING = "Your MANA authorization is still confirming, so nothing was bought yet. We'll keep checking here, and you can finish your purchase once it confirms.";
 
 /** What a buy dialog says over its Buy once that approval confirmed. */
-export const APPROVAL_CONFIRMED = "Your MANA approval confirmed. Press Buy to finish your purchase.";
+export const APPROVAL_CONFIRMED = "Your MANA authorization confirmed. Press Buy to finish your purchase.";
 
 /** The same once what confirmed was the clearing of an earlier allowance (`@shop/market/lib/allowance`). */
 export const ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. Press Buy to finish your purchase: your wallet will ask for the new one first.";
 
 /** A buy dialog's answer when that approval can't confirm any more: the wallet cancelled it, or sent something else in its place. */
-export const APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
+export const APPROVAL_DROPPED = "Your MANA authorization was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
 
 /** A buy dialog's answer when the purchase itself reverted. */
 const SALE_REVERTED = "The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought.";
@@ -73,7 +73,7 @@ export const SALE_DROPPED = "Your purchase was cancelled or replaced in your wal
 export const RELOAD_IF_CANCELLED = " If you cancelled it in your wallet, reload the page to try again.";
 
 /** A buy dialog's answer when the MANA approval reverted: the sale was never sent. */
-export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";
+export const APPROVAL_REVERTED = "Your MANA authorization failed on-chain, so nothing was bought. Buy again to send a new one.";
 
 /** What someone reads when their wallet is on another account than their sign-in: only one of these two ends it. */
 export const WALLET_ON_ANOTHER_ACCOUNT = ERROR_COPY.otherAccount;
@@ -88,7 +88,7 @@ export class WalletAccountChangedError extends RefusedBeforeWallet {
   constructor(opts: { approvalSent?: boolean } = {}) {
     super(
       opts.approvalSent
-        ? "Your MANA approval went out, but your wallet then switched accounts, so the purchase stopped before it was sent and nothing was bought. Switch back to the account you started with and buy again."
+        ? "Your MANA authorization went out, but your wallet then switched accounts, so the purchase stopped before it was sent and nothing was bought. Switch back to the account you started with and buy again."
         : WALLET_ON_ANOTHER_ACCOUNT,
     );
     this.approvalSent = !!opts.approvalSent;
@@ -105,8 +105,8 @@ export class ListingEndedError extends RefusedBeforeWallet {
   constructor(opts: { approvalSent?: boolean } = {}) {
     super(
       opts.approvalSent
-        ? "Your MANA approval went out, but this listing was then sold, changed or taken down, so nothing was bought. You can turn that approval off in Settings."
-        : "This listing was sold, changed or taken down, so nothing was bought. Refresh the page to see it as it is now.",
+        ? "Your MANA authorization went out, but this listing is no longer available, so nothing was bought. You can turn that authorization off in Settings."
+        : "This listing is no longer available, so nothing was bought. Refresh the page to see it as it is now.",
     );
     this.approvalSent = !!opts.approvalSent;
   }

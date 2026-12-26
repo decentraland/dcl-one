@@ -514,7 +514,7 @@ describe("LegacyOrderBuy as it closes", () => {
 describe("LegacyOrderBuy on an order that changes", () => {
   it.each([
     ["before the approval", "This purchase changed or was closed before this step, so nothing more was sent."],
-    ["after the approval went out", "Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
+    ["after the approval went out", "Your MANA authorization went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
   ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Cancel alone", async (_when, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
@@ -540,7 +540,7 @@ describe("LegacyOrderBuy on an order that changes", () => {
 
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
-    ["after the approval went out", true, "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings."],
+    ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
   ])("reported while the wallet asks (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
@@ -559,7 +559,7 @@ describe("LegacyOrderBuy on an order that changes", () => {
 
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
-    ["after the approval went out", true, "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings."],
+    ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
   ])("found reported by the purchase itself (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new ReportedTokenError({ approvalSent }));

@@ -327,11 +327,35 @@ export const FLOWS: BuyFlow[] = [
     title: "The wallet rejects the approval",
     answers: READS,
     effects: { ...NOTHING, wallet: [ETHEREUM_APPROVE] },
-    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, declines: true }),
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, declines: "first" }),
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
       { id: "declined", title: "Buy, and the wallet says no: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["You cancelled the request in your wallet. Nothing was bought."], within: DIALOG },
+    ],
+  },
+  {
+    id: "shop/buy/ethereum-declined-sale",
+    title: "The wallet approves the MANA and rejects the purchase",
+    answers: READS,
+    effects: { ...NOTHING, receipts: ["success"], wallet: [ETHEREUM_APPROVE, ETHEREUM_ORDER] },
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, declines: "after-approval" }),
+    steps: [
+      TOKEN_OPEN,
+      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
+      { id: "declined", title: "Buy, and the wallet says no to the purchase: what stays authorized is said", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["you then cancelled the purchase in your wallet, so nothing was bought."], within: DIALOG },
+    ],
+  },
+  {
+    id: "shop/buy/ethereum-sold",
+    title: "Somebody else buys it while the approval confirms",
+    answers: READS,
+    effects: { ...NOTHING, receipts: ["success"], wallet: [ETHEREUM_APPROVE] },
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: { ...ETHEREUM_ORDER_BOOK, sold: true }, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM } }),
+    steps: [
+      TOKEN_OPEN,
+      { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
+      { id: "sold", title: "Buy, and the wallet is never asked for a purchase that would fail", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["this listing is no longer available, so nothing was bought."], within: DIALOG },
     ],
   },
   {

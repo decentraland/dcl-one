@@ -28,8 +28,8 @@ const NONE = `0x${"0".repeat(40)}`;
 const NOW = 4_000_000_000;
 const ENDS = NOW + 3_600;
 
-const GONE = "This listing was sold, changed or taken down, so nothing was bought. Refresh the page to see it as it is now.";
-const WENT = "Your MANA approval went out, but this listing was then sold, changed or taken down, so nothing was bought. You can turn that approval off in Settings.";
+const GONE = "This listing is no longer available, so nothing was bought. Refresh the page to see it as it is now.";
+const WENT = "Your MANA authorization went out, but this listing is no longer available, so nothing was bought. You can turn that authorization off in Settings.";
 
 type Listing = { seller?: string; id?: Hex; price?: bigint; owner?: unknown; cancelled?: unknown; order?: unknown };
 type State = { allowance: bigint; time?: number; listing: Listing };
@@ -178,7 +178,7 @@ describe("a purchase the buyer declines in the wallet", () => {
         kind: "error",
         message: allowance
           ? "You cancelled the request in your wallet. Nothing was bought."
-          : "Your MANA approval went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that approval off in Settings.",
+          : "Your MANA authorization went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that authorization off in Settings.",
       });
       expect(asked(wallet)).toEqual(allowance ? [] : ["approve"]);
     }

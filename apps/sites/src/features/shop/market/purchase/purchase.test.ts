@@ -1322,7 +1322,7 @@ describe("a token reported as stolen", () => {
     }
   });
 
-  const WENT = "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings.";
+  const WENT = "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings.";
   const ONLY = "This item was reported as stolen, so this can't be completed.";
   it.each<[string, "an older order" | "a signed listing", boolean, string]>([
     ["says that its approval went out when it was reported only then", "an older order", false, WENT],
@@ -1419,7 +1419,7 @@ describe("a legacy on-chain order", () => {
     const err = await executeLegacyOrder({ review, provider: readBeforeSend(wallet, 2, () => review.revoke()), account: wallet.address, order, wait: noWait }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ReviewEndedError);
     expect(err).toMatchObject({ approvalSent: true });
-    expect(purchaseFailure(err, null)).toEqual({ kind: "error", message: expect.stringMatching(/^Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought\./) });
+    expect(purchaseFailure(err, null)).toEqual({ kind: "error", message: expect.stringMatching(/^Your MANA authorization went out, but this listing changed or its dialog closed first, so nothing was bought\./) });
     expect(wallet.sent.map((tx) => tx.to.toLowerCase())).toEqual([MANA_ETH.toLowerCase()]);
   });
 
@@ -1737,7 +1737,7 @@ describe("a MANA approval still confirming", () => {
     expect(err).toMatchObject({ name: "WalletAccountChangedError", approvalSent: true });
     expect(relayed).toHaveLength(1);
     expect(other.sent).toHaveLength(0);
-    expect(purchaseFailure(err, null)).toEqual({ kind: "error", message: expect.stringMatching(/approval went out.*nothing was bought/) });
+    expect(purchaseFailure(err, null)).toEqual({ kind: "error", message: expect.stringMatching(/authorization went out.*nothing was bought/) });
   });
 
   it("a trade whose wallet switched accounts after its approval went out sends no accept from the other account", async () => {
@@ -1782,7 +1782,7 @@ describe("a MANA approval still confirming", () => {
       return buyTradeWithMana({ review: reviewAttempt(), provider, account: buyer, trade: { ...creation, id: "t", contract: MARKET }, wait });
     }],
   ])("%s, once its approval went out", (_, buy) => {
-    const WENT = "Your MANA approval went out, but your wallet then";
+    const WENT = "Your MANA authorization went out, but your wallet then";
     const STOPPED = "so the purchase stopped before it was sent and nothing was bought.";
     const disconnected = () => Promise.reject(Object.assign(new Error("Disconnected."), { code: 4900 }));
     const SILENT = `${WENT} stopped answering, ${STOPPED} Check that your wallet is unlocked, then buy again.`;

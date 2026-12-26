@@ -52,8 +52,11 @@ export type BuyScenario = {
   catalog?: CatalogAnswers;
   /** MANA the buyer holds, by chain. */
   mana?: Partial<Record<137 | 1, bigint>>;
-  /** The token's open order on its chain's legacy marketplace, as the chain answers it while the purchase is under way. */
-  order?: { seller: string; price: bigint };
+  /**
+   * The token's open order on its chain's legacy marketplace, as the chain answers it while the purchase is under way.
+   * `sold`: somebody else buys it while this buyer's approval confirms.
+   */
+  order?: { seller: string; price: bigint; sold?: boolean };
   /** The checkout's stand-ins: Credits balance, card switch, authorization, relay, receipts, the wallet's chain. */
   checkout?: Omit<DemoScenario, "session" | "lines" | "path" | "storage">;
   /** Gates held until a step releases them: each wallet prompt (signature or transaction), each relay answer. */
@@ -64,8 +67,8 @@ export type BuyScenario = {
   declared?: HostShopFlags;
   /** How each transaction the wallet sends itself ends on chain, in order (the relay's are `checkout.confirm`): mined, unless said. */
   mined?: ("success" | "reverted")[];
-  /** The wallet refuses its first prompt, as a buyer pressing Reject. */
-  declines?: boolean;
+  /** The wallet refuses a prompt, as a buyer pressing Reject: its first one, or the one after the MANA approval is mined. */
+  declines?: "first" | "after-approval";
   /**
    * The effects' negative controls only: what the app sends, changed on its way to the stand-ins, as a bug sending it
    * elsewhere would. `to` swaps a transaction's destination (one address for another), `chain` the chain a signature is
@@ -232,8 +235,8 @@ function Elsewhere() {
   return <p data-capture-elsewhere>{location.pathname}</p>;
 }
 
-/** What the chain answers of a token on sale: its order, and that its seller still holds it. Null for any other read. */
-function listedAs({ seller, price }: { seller: string; price: bigint }, data: Hex): Hex | null {
+/** What the chain answers of a token on sale: its order, and that its seller still holds it. `sold`: neither any more. Null for any other read. */
+function listedAs({ seller, price }: { seller: string; price: bigint }, data: Hex, sold: boolean): Hex | null {
   const abi = [...TOKEN_ABI, ...LEGACY_MARKETPLACE_ABI];
   let call: ReturnType<typeof decodeFunctionData<typeof abi>>;
   try {
@@ -241,8 +244,9 @@ function listedAs({ seller, price }: { seller: string; price: bigint }, data: He
   } catch {
     return null;
   }
-  if (call.functionName === "ownerOf") return encodeFunctionResult({ abi, functionName: "ownerOf", result: seller as Hex });
+  if (call.functionName === "ownerOf") return encodeFunctionResult({ abi, functionName: "ownerOf", result: (sold ? BOOK.creator : seller) as Hex });
   if (call.functionName !== "orderByAssetId") return null;
+  if (sold) return encodeFunctionResult({ abi, functionName: "orderByAssetId", result: [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n] });
   const tomorrow = BigInt(Math.floor(Date.now() / 1000) + 86_400);
   return encodeFunctionResult({ abi, functionName: "orderByAssetId", result: [`0x${"01".repeat(32)}`, seller as Hex, call.args[0], price, tomorrow] });
 }
@@ -279,7 +283,7 @@ export function buyWorld(scenario: BuyScenario) {
   const prompted: unknown[] = [];
   /** Each signed meta-transaction: the chain and contract it is for, and the call it carries, as signed. */
   const signed: { chain: number | null; contract: string; from: string; data: string }[] = [];
-  if (scenario.declines) wallet.next = "reject";
+  if (scenario.declines === "first") wallet.next = "reject";
   wallet.request = async (args) => {
     if (args.method === "wallet_switchEthereumChain") prompted.push({ switch: Number.parseInt((args.params?.[0] as { chainId: string }).chainId, 16) });
     if (!SIGNING.has(args.method)) return answer(args);
@@ -312,19 +316,22 @@ export function buyWorld(scenario: BuyScenario) {
   // A transaction the wallet sent, as the chain mines it: its receipt, and an approval's allowance read back after it,
   // only for an approval at the chain's MANA: one sent to another contract approves nothing the checkout reads.
   let sends = 0;
+  let approved = false;
   const mine = (chainId: number, hash: string, to: string | undefined, data: Hex) => {
     const status = scenario.mined?.[sends++] ?? "success";
     demo.chain.receipts.set(hash.toLowerCase(), status);
     if (status !== "success" || data.slice(0, 10) !== "0x095ea7b3" || !to || address(to) !== MANA_TOKEN[chainId]) return;
     const { args } = decodeFunctionData({ abi: ERC20_ABI, data });
     demo.chain.allowances.set(`${chainId}:${wallet.account.toLowerCase()}:${address(args[0])}`, args[1] as bigint);
+    approved = true;
+    if (scenario.declines === "after-approval") wallet.next = "reject";
   };
   // The market's own reads (an order's allowance, its receipts) go to the same chain, never a public RPC.
   setRpcTransport(async (chainId, method, params) => {
     if (method === "eth_getBlockByNumber" && scenario.order) return { timestamp: `0x${Math.floor(Date.now() / 1000).toString(16)}` };
     if (method === "eth_call") {
       const [{ to, data }] = params as [{ to: string; data: Hex }];
-      const listed = scenario.order && listedAs(scenario.order, data);
+      const listed = scenario.order && listedAs(scenario.order, data, !!scenario.order.sold && approved);
       if (listed) return listed;
       try {
         return await demo.chain.call(chainId, to, data);

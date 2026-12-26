@@ -64,13 +64,13 @@ function stoppedAfterApproval(e: unknown, approval: string | null): unknown {
   if (e instanceof ReportedTokenError) return new ReportedTokenError({ approvalSent: true });
   if (e instanceof ListingEndedError) return new ListingEndedError({ approvalSent: true });
   if (declined(e)) {
-    return Object.assign(new Error("Your MANA approval went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that approval off in Settings.", { cause: e }), { approvalSent: true });
+    return Object.assign(new Error("Your MANA authorization went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that authorization off in Settings.", { cause: e }), { approvalSent: true });
   }
   if (e instanceof ReviewEndedError) {
-    return Object.assign(new ReviewEndedError("Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."), { approvalSent: true });
+    return Object.assign(new ReviewEndedError("Your MANA authorization went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."), { approvalSent: true });
   }
   const stopped = (what: string, next: string) =>
-    Object.assign(new Error(`Your MANA approval went out, but your wallet then ${what}, so the purchase stopped before it was sent and nothing was bought. ${next}`, { cause: e }), { approvalSent: true });
+    Object.assign(new Error(`Your MANA authorization went out, but your wallet then ${what}, so the purchase stopped before it was sent and nothing was bought. ${next}`, { cause: e }), { approvalSent: true });
   // This page's own class, by identity: a wallet's error with that name may come after it sent the sale.
   if (e instanceof WrongNetworkError) return stopped(`switched to ${chainName(e.current) ?? "another network"}`, `Switch back to ${chainLabel(e.required)} and buy again.`);
   if (walletSilent(e)) return stopped("stopped answering", "Check that your wallet is unlocked, then buy again.");
