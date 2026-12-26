@@ -102,50 +102,10 @@ pub async fn read_body(
     Ok(chunk)
 }
 
-pub use common::scene_http::scene_client_builder;
-
-/// The default client for a scene's own requests. On the authoritative server redirects are
-/// disabled entirely (a 3xx must not silently re-target or forward signed headers). The
-/// desktop client keeps following them — matching the browser — but through
-/// [`public_only_redirect`]: a hostname hop is re-resolved by the client's public-only resolver at
-/// connect, and an IP-literal hop (dialled with no DNS lookup, so the resolver never sees it)
-/// is vetted by the policy.
-pub fn build_scene_client(allow_private: bool, is_server: bool) -> reqwest::Client {
-    scene_client_builder(allow_private)
-        .redirect(if is_server {
-            reqwest::redirect::Policy::none()
-        } else {
-            public_only_redirect(allow_private)
-        })
-        .build()
-        .unwrap()
-}
+pub use common::scene_http::{build_scene_client, public_only_redirect, scene_client_builder};
 
 /// Parse a URL host component as an IP literal, tolerating the brackets the `url` crate keeps
 /// around an IPv6 literal (`[::1]`). Returns `None` for a hostname.
 pub fn host_ip_literal(host: &str) -> Option<std::net::IpAddr> {
     common::util::strip_ipv6_brackets(host).parse().ok()
-}
-
-/// Redirect policy for the desktop client. Redirects are followed (as the browser would), but
-/// a hop onto a non-public IP *literal* is refused: reqwest dials an IP literal with no DNS
-/// lookup, so the client's public-only resolver — which vets every hostname hop at connect — never sees
-/// it. This is the redirect-time twin of [`reject_non_public_proxy`]. `allow_private`
-/// (preview or a native system scene) permits the local network but never link-local / metadata.
-pub fn public_only_redirect(allow_private: bool) -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(move |attempt| {
-        // Policy::custom replaces reqwest's built-in hop cap, so re-impose the default of 10.
-        if attempt.previous().len() >= 10 {
-            return attempt.error("too many redirects".to_string());
-        }
-        if let Some(ip) = attempt.url().host_str().and_then(host_ip_literal) {
-            let permitted = allow_private && common::util::is_private_lan(&ip);
-            if !permitted && common::util::is_forbidden_ip(&ip) {
-                return attempt.error(format!(
-                    "redirect to non-public address {ip} is not allowed"
-                ));
-            }
-        }
-        attempt.follow()
-    })
 }

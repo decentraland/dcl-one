@@ -8,9 +8,8 @@ mod debug_panel;
 mod download;
 mod failed_remotes;
 use common::sync::MutexExt;
-#[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
-use download::{InFlightDownloads, RequestMetrics};
+use download::{DownloadClient, InFlightDownloads, RequestMetrics};
 pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
@@ -1284,7 +1283,15 @@ pub struct IpfsIo {
     #[cfg(not(target_arch = "wasm32"))]
     allowed_file_roots: std::sync::RwLock<Vec<PathBuf>>,
     client: reqwest::Client,
-    // downloads under way, by url (`share_download`)
+    // Send the request for a url an entity named in place of a file it deploys (`read`), by
+    // whether the local network is open to it (`DownloadClient::EntityUrl`)
+    #[cfg(not(target_arch = "wasm32"))]
+    entity_url_clients: [std::sync::OnceLock<reqwest::Client>; 2],
+    // Whether the urls of an entity may name the local network outside preview: `true` for one
+    // registered as such (`add_local_network_collection`), `false` once another registration
+    // has used its id. Written under the context's write lock
+    local_network_entities: std::sync::RwLock<HashMap<String, bool>>,
+    // downloads under way, by url and the client that sends them (`share_download`)
     in_flight: InFlightDownloads,
     // urls that failed, answered from memory on a repeat request (`failed_remotes`)
     failed_remotes: std::sync::Mutex<FailedRemotes>,
@@ -1333,6 +1340,9 @@ impl IpfsIo {
                 .user_agent("DCLExplorer/0.1")
                 .build()
                 .unwrap(),
+            #[cfg(not(target_arch = "wasm32"))]
+            entity_url_clients: Default::default(),
+            local_network_entities: Default::default(),
             in_flight: Default::default(),
             failed_remotes: Default::default(),
             bevy_variants: Default::default(),
@@ -1649,13 +1659,73 @@ impl IpfsIo {
         modifier: Option<IpfsModifier>,
         metadata: Option<String>,
     ) {
-        Self::insert_collection(
+        let mut context = self.context.blocking_write();
+        self.end_local_network_urls(&hash);
+        Self::insert_collection(&mut context, hash, collection, modifier, metadata);
+    }
+
+    /// [`Self::add_collection`] for an entity whose urls may name loopback and LAN addresses
+    /// outside preview, as every entity's may in preview: a scene whose own requests reach
+    /// them, the bundled HUD or an operator-selected system scene, outside the authoritative
+    /// server (`dcl_js::request_policy::allow_private_network`). The caller decides that, not
+    /// the entity: an entity file names its own id, so the allowance holds only while every
+    /// registration of the id came through here. An id registered by [`Self::add_collection`],
+    /// before or after, has none for the rest of the session. Returns whether the allowance
+    /// holds.
+    pub fn add_local_network_collection(
+        &self,
+        hash: String,
+        collection: ContentMap,
+        modifier: Option<IpfsModifier>,
+        metadata: Option<String>,
+    ) -> bool {
+        self.insert_local_network_collection(
             &mut self.context.blocking_write(),
             hash,
             collection,
             modifier,
             metadata,
-        );
+        )
+    }
+
+    fn insert_local_network_collection(
+        &self,
+        context: &mut IpfsContext,
+        hash: String,
+        collection: ContentMap,
+        modifier: Option<IpfsModifier>,
+        metadata: Option<String>,
+    ) -> bool {
+        let allowed = {
+            let mut entities = self.local_network_entities.write_ignore_poison();
+            let registered = context.entities.contains_key(&hash);
+            *entities.entry(hash.clone()).or_insert(!registered)
+        };
+        if !allowed {
+            warn!("entity `{hash}` is also registered as an ordinary entity: its urls reach public addresses only");
+        }
+        Self::insert_collection(context, hash, collection, modifier, metadata);
+        allowed
+    }
+
+    /// Whether the urls of the entity `hash` may name the local network outside preview
+    /// ([`Self::add_local_network_collection`]).
+    pub fn local_network_urls_allowed(&self, hash: &str) -> bool {
+        self.local_network_entities
+            .read_ignore_poison()
+            .get(hash)
+            .is_some_and(|allowed| *allowed)
+    }
+
+    /// An entity registered without the local network allowance has used the id `hash`: the
+    /// allowance of that id, if any, ends for the session.
+    fn end_local_network_urls(&self, hash: &str) {
+        let mut entities = self.local_network_entities.write_ignore_poison();
+        if let Some(allowed) = entities.get_mut(hash) {
+            if std::mem::take(allowed) {
+                warn!("entity `{hash}` is now registered as an ordinary entity: its urls reach public addresses only");
+            }
+        }
     }
 
     /// [`Self::add_collection`] for async code (an asset loader), which must not block.
@@ -1666,13 +1736,9 @@ impl IpfsIo {
         modifier: Option<IpfsModifier>,
         metadata: Option<String>,
     ) {
-        Self::insert_collection(
-            &mut *self.context.write().await,
-            hash,
-            collection,
-            modifier,
-            metadata,
-        );
+        let mut context = self.context.write().await;
+        self.end_local_network_urls(&hash);
+        Self::insert_collection(&mut context, hash, collection, modifier, metadata);
     }
 
     fn insert_collection(
@@ -2084,8 +2150,8 @@ impl IpfsIo {
     /// The path [`Self::read`] takes for a scene's `readFile` of `file`, with the file's content
     /// hash. A scene reads only what its own content map names. A name shaped as a url is refused
     /// before the map is consulted: an asset load fetches such a name as itself when the map lacks
-    /// it (`IpfsType::url_target`), and refusing it here keeps that path out of reach even if the
-    /// map changes before the read.
+    /// it and the load is for an image (`IpfsPath::unlisted_url`), and refusing it here keeps that
+    /// path out of reach even if the map changes before the read.
     pub async fn scene_file(
         &self,
         scene_hash: &str,
@@ -2389,6 +2455,39 @@ fn active_entities_from_response(body: &[u8]) -> Result<Vec<EntityDefinition>, a
 }
 
 impl IpfsIo {
+    /// The url `ipfs_path` is fetched from when an entity named it in place of a file it
+    /// deploys (`IpfsType::unlisted_url`). One under the variants base is the engine's own (a
+    /// LOD), not the entity's.
+    fn entity_url<'a>(&self, ipfs_path: &'a IpfsPath, context: &IpfsContext) -> Option<&'a str> {
+        ipfs_path
+            .unlisted_url(context)
+            .filter(|url| !self.bevy_variants.serves(url))
+    }
+
+    /// The client that fetches `url`, which an entity named in place of a file it deploys, for
+    /// `ipfs_path`, or why it is not fetched. Only an image is: a texture's source can be an
+    /// external url, while a model, a sound or any other file is one the entity deploys. The url
+    /// must be http(s) and name no address of this machine or its network; the local network is
+    /// open to preview and to an entity [`Self::add_local_network_collection`] registered, as it
+    /// is to a scene's own requests. What a host name resolves to and where it redirects are the
+    /// client's to vet, under the same allowance.
+    fn entity_url_client(
+        &self,
+        ipfs_path: &IpfsPath,
+        url: &str,
+    ) -> Result<DownloadClient, anyhow::Error> {
+        anyhow::ensure!(
+            ipfs_path.is_image_variant() && ipfs_path::is_http_url(url),
+            "file not found in content map: {url:?} (only an image loads from a url)"
+        );
+        let local_network = self.is_preview
+            || ipfs_path
+                .scene_hash()
+                .is_some_and(|hash| self.local_network_urls_allowed(hash));
+        common::util::assert_public_literal(url, local_network)?;
+        Ok(DownloadClient::EntityUrl { local_network })
+    }
+
     /// Read an asset: a plain path from the default reader, an ipfs path from the cache or the
     /// remote (`download`).
     pub async fn read<'a>(
@@ -2448,6 +2547,18 @@ impl IpfsIo {
                 return Ok(Box::new(VecReader::new(daft_buffer)));
             }
 
+            // a content file its entity does not deploy names a url. One under the variants base
+            // is the engine's own (a LOD); any other is the entity's
+            let entity_url_client = {
+                let context = self.context.read().await;
+                self.entity_url(&ipfs_path, &context)
+                    .map(|url| self.entity_url_client(&ipfs_path, url))
+            };
+            let client = match entity_url_client {
+                Some(client) => ipfs_io_read_state.send_failure(client.map_err(wrap_err))?,
+                None => DownloadClient::General,
+            };
+
             // a content file (scene, wearable or emote) abgen has a verified variant of reads as
             // what that variant decodes to (a texture's DDS)
             if let Some(variant) = self.read_bevy_variant(&ipfs_path, path).await {
@@ -2499,6 +2610,19 @@ impl IpfsIo {
 
             let context = self.context.read().await;
             let remote = ipfs_path.to_url(&context).map_err(wrap_err);
+            // the content map may have changed since the read was classified above: what is
+            // fetched is what was classified, or nothing
+            let reclassified = self.entity_url(&ipfs_path, &context).is_some();
+            let remote = remote.and_then(|remote| {
+                if reclassified == (client != DownloadClient::General) {
+                    Ok(remote)
+                } else {
+                    Err(wrap_err(anyhow!(
+                        "the content map changed while `{}` was read",
+                        path.display()
+                    )))
+                }
+            });
 
             if remote.is_err() {
                 // check for default file
@@ -2594,17 +2718,18 @@ impl IpfsIo {
                     .failed_remotes
                     .lock_ignore_poison();
                 if self.is_preview {
-                    failed.forget(&remote);
+                    failed.forget(&remote, client);
                     None
                 } else {
                     // the answer may pass when the failure it repeats may
                     failed
                         .repeat(
                             &remote,
+                            client,
                             Instant::now(),
                             matches!(cache_key, Some(CacheKey::Content(_))),
                         )
-                        .map(|repeat| (repeat, failed.may_pass(&remote)))
+                        .map(|repeat| (repeat, failed.may_pass(&remote, client)))
                 }
             };
             if let Some((repeat, may_pass)) = repeat {
@@ -2625,16 +2750,18 @@ impl IpfsIo {
             let Some(key) = cache_key else {
                 let data = self
                     .clone()
-                    .download(token, path.to_owned(), remote, None, scene)
+                    .download(token, path.to_owned(), remote, None, scene, client)
                     .await?;
                 return Ok(Box::new(AsyncCursor::new(data)));
             };
-            // one download per url: a second read of a url already in flight (the same file
-            // under another asset path, say) takes the first's bytes instead of queueing a
-            // download of its own behind everything requested since. By url, not by hash: a
+            // one download per url and client: a second read of a url already in flight from
+            // the same client (the same file under another asset path, say) takes the first's
+            // bytes instead of queueing a download of its own behind everything requested
+            // since. By url, not by hash: a
             // name the hash check can't verify is shared unchecked, and a scene names its own
             // server
-            let (download, task) = self.share_download(key, token, path.to_owned(), remote, scene);
+            let (download, task) =
+                self.share_download(key, token, path.to_owned(), remote, scene, client);
             let joined = task.is_none();
             if let Some(task) = task {
                 IoTaskPool::get().spawn_compat(task).detach();
@@ -3617,7 +3744,8 @@ mod tests {
                 "first".into(),
                 format!("http://{address}/first"),
                 None,
-                None
+                None,
+                crate::DownloadClient::General
             )
             .await
             .is_err());

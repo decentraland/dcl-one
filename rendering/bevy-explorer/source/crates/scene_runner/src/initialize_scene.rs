@@ -321,13 +321,18 @@ pub(crate) fn load_scene_entity(
 
 pub(crate) fn load_scene_json(
     mut commands: Commands,
-    mut loading_scenes: Query<(Entity, &mut SceneLoading, &SceneEntityDefinitionHandle)>,
+    mut loading_scenes: Query<(
+        Entity,
+        &mut SceneLoading,
+        &SceneEntityDefinitionHandle,
+        Has<SuperUserScene>,
+    )>,
     scene_definitions: Res<Assets<EntityDefinition>>,
     ipfas: IpfsAssetServer,
 ) {
-    for (entity, mut state, h_scene) in loading_scenes
+    for (entity, mut state, h_scene, super_user) in loading_scenes
         .iter_mut()
-        .filter(|(_, state, _)| matches!(**state, SceneLoading::SceneEntity))
+        .filter(|(_, state, ..)| matches!(**state, SceneLoading::SceneEntity))
     {
         let mut fail = |msg: &str| {
             warn!("{entity:?} failed to initialize scene: {msg}");
@@ -358,12 +363,31 @@ pub(crate) fn load_scene_json(
             continue;
         }
 
-        ipfas.ipfs().add_collection(
-            definition.id.clone(),
-            definition.content.clone(),
-            None,
-            definition.metadata.as_ref().map(|v| v.to_string()),
-        );
+        // the images a system scene names by url follow the address rule of its own requests
+        // (`dcl_js::request_policy::allow_private_network`)
+        let local_network_urls = super_user && !server_mode();
+        // an entity file names its own id: an ordinary scene under a system scene's id would
+        // replace that scene's files, so it is not loaded
+        if !local_network_urls && ipfas.ipfs().local_network_urls_allowed(&definition.id) {
+            fail("Scene entity has the id of a system scene");
+            continue;
+        }
+        let metadata = definition.metadata.as_ref().map(|v| v.to_string());
+        if local_network_urls {
+            ipfas.ipfs().add_local_network_collection(
+                definition.id.clone(),
+                definition.content.clone(),
+                None,
+                metadata,
+            );
+        } else {
+            ipfas.ipfs().add_collection(
+                definition.id.clone(),
+                definition.content.clone(),
+                None,
+                metadata,
+            );
+        }
 
         let crdt = definition.content.hash("main.crdt").map(|_| {
             ipfas

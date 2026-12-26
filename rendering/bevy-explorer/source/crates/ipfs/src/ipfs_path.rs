@@ -178,15 +178,8 @@ impl IpfsType {
                 collection
                     .and_then(|collection| collection.hash(file_path))
                     .map(|hash| format!("{base_url}{hash}"))
-                    .or_else(|| {
-                        // A server or an offline capture must never fetch a scene-supplied
-                        // URL on a miss. Ordinary clients use this for remote LOD meshes.
-                        if context.require_content_map || common::structs::server_mode() {
-                            None
-                        } else {
-                            is_url(file_path).then_some(file_path.to_owned())
-                        }
-                    })
+                    // the one rule for a miss, which `IpfsIo::read` gates the fetch by
+                    .or_else(|| self.unlisted_url(context).map(str::to_owned))
                     .ok_or_else(|| match collection {
                         None => anyhow::anyhow!("required collection hash not found: {scene_hash}"),
                         Some(_) => anyhow::anyhow!(
@@ -201,6 +194,30 @@ impl IpfsType {
             }
             IpfsType::IndexDb { .. } => panic!(),
         }
+    }
+
+    /// The url a content file is fetched from when its entity's content map does not hold it:
+    /// one the file's name gives, not the entity's content server. `url_target` takes its
+    /// fallback from here, so what is fetched as a url is what this names. A server or an
+    /// offline capture never fetches one; ordinary clients use it for images and remote LOD
+    /// meshes.
+    fn unlisted_url(&self, context: &IpfsContext) -> Option<&str> {
+        let IpfsType::ContentFile {
+            content_hash,
+            file_path,
+        } = self
+        else {
+            return None;
+        };
+        let listed = context
+            .entities
+            .get(content_hash)
+            .is_some_and(|entity| entity.collection.hash(file_path).is_some());
+        (!listed
+            && !context.require_content_map
+            && !common::structs::server_mode()
+            && is_url(file_path))
+        .then_some(file_path)
     }
 
     // true when `hash` is the content's own id, taken from data a server gave us. The other
@@ -231,11 +248,11 @@ impl IpfsType {
                 .entities
                 .get(scene_hash)
                 .and_then(|entity| entity.collection.hash(file_path))
+                // not in the content map, or no content map registered: only a url can still be
+                // fetched, under the one rule `url_target` fetches it by
                 .or_else(|| {
-                    // not in the content map, or no content map registered: only a url can still
-                    // be fetched (see `url_target`)
-                    (!context.require_content_map && is_url(file_path))
-                        .then(|| Cow::Owned(digest_name(file_path)))
+                    self.unlisted_url(context)
+                        .map(|url| Cow::Owned(digest_name(url)))
                 }),
             IpfsType::UrlCached { hash, .. } => Some(Cow::Borrowed(hash)),
             IpfsType::Entity { hash, .. } => Some(Cow::Borrowed(hash)),
@@ -733,6 +750,18 @@ impl IpfsPath {
             anyhow::anyhow!(e)
         })?;
         Ok(url.to_string())
+    }
+
+    /// The url this path is fetched from when it is a content file its entity does not deploy
+    /// (`IpfsType::unlisted_url`). `IpfsIo::read` decides whether it may be fetched.
+    pub(crate) fn unlisted_url(&self, context: &IpfsContext) -> Option<&str> {
+        self.ipfs_type.unlisted_url(context)
+    }
+
+    /// An image loaded on the path of its settings ([`image_variant`]): a scene's texture, or
+    /// one a glTF references by uri ([`gltf_image_path`]), whole.
+    pub(crate) fn is_image_variant(&self) -> bool {
+        self.key_values.keys().eq([&IpfsKey::Variant])
     }
 
     pub fn hash<'a>(&'a self, context: &'a IpfsContext) -> Option<String> {
@@ -1462,6 +1491,47 @@ mod tests {
             file("scene", "ok.glb").url_target(&context, base).unwrap(),
             "https://peer/contents/bafyok"
         );
+    }
+
+    #[test]
+    fn a_file_resolves_to_its_own_url_only_as_the_unlisted_url() {
+        let base = "https://peer/contents/";
+        let url = "https://unlisted.example/probe.png";
+        let mut context = crate::IpfsContext::default();
+        context.entities.insert(
+            "scene".to_owned(),
+            crate::IpfsEntity {
+                collection: crate::ContentMap::new_single(url.to_owned(), "bafyok".to_owned()),
+                metadata: None,
+            },
+        );
+        for require_content_map in [false, true] {
+            context.require_content_map = require_content_map;
+            for (owner, file) in [
+                ("scene", url),
+                ("scene", "https://unlisted.example/other.png"),
+                ("scene", "models/foo.glb"),
+                ("unregistered", url),
+                ("unregistered", "models/foo.glb"),
+            ] {
+                let item = IpfsType::new_content_file(owner.to_owned(), file.to_owned());
+                let unlisted = item.unlisted_url(&context);
+                match item.url_target(&context, base) {
+                    Ok(target) if !target.starts_with(base) => {
+                        assert_eq!(unlisted, Some(target.as_str()), "{owner} {file}")
+                    }
+                    _ => assert_eq!(unlisted, None, "{owner} {file}"),
+                }
+            }
+        }
+        context.require_content_map = false;
+        let unlisted = |owner: &str, file: &str| {
+            IpfsType::new_content_file(owner.to_owned(), file.to_owned())
+                .unlisted_url(&context)
+                .map(str::to_owned)
+        };
+        assert_eq!(unlisted("scene", url), None);
+        assert_eq!(unlisted("unregistered", url).as_deref(), Some(url));
     }
 
     #[test]

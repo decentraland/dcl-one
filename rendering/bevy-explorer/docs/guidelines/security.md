@@ -205,8 +205,8 @@ server it reads only the files the calling scene's own content map names
 ([`IpfsIo::scene_file`](../../source/crates/ipfs/src/lib.rs)). It refuses a name that parses as a
 URL, a name the map lacks, and a file whose asset path reads back under another scene, which a
 separator in a served scene id can cause. A refusal reaches the scene as a rejected promise.
-On desktop and on the web, asset loads may still fetch a URL named in place of a missing content
-file, for example a remote LOD mesh; the authoritative server and offline captures refuse it. The
+On desktop and on the web, an asset load fetches a URL named in place of a missing content file
+only for an image, as described below; the authoritative server and offline captures refuse it. The
 files a map names are downloaded from the scene's content server by the general content client,
 which follows redirects and does not apply the Fetch address checks.
 
@@ -220,6 +220,35 @@ prefix. For those prefixes, the translator controls access to the underlying IPv
 The native scene HTTP client ignores automatic proxy settings so the engine checks
 the addresses it dials. Native scene Fetch fails where an HTTP proxy is required
 for outbound connections. This policy is separate from the backend URL guard.
+
+An asset load fetches a URL that an entity names in place of a file it deploys only for an
+image: a texture source, or an image that a glTF at the entity's root references by URI
+([`IpfsIo::read`](../../source/crates/ipfs/src/lib.rs)). A glTF in a folder resolves a URI under
+its own folder, so it cannot name a URL. A model, a sound, a font or any other
+file named that way is not found, including an image listed for preloading. Video and audio
+streams do not go through `IpfsIo::read`, so this rule does not cover them. The URL must be
+`http` or `https` and must not name this machine or its network. Loopback and LAN addresses are
+allowed in preview (the launch flag, `IpfsIo::is_preview`) and for the entity of a scene whose
+own Fetch reaches them, the bundled bridge or an operator-selected system scene, outside the
+authoritative server (`IpfsIo::add_local_network_collection`, called where
+`allow_private_network` holds); link-local addresses never are. An entity file names its own
+id, so the allowance holds only while every registration of the id is a system scene's:
+`load_scene_json` does not load an ordinary scene under an allowed id, and an id that
+`IpfsIo::add_collection` registers, before or after, has no allowance for the rest of the
+session. On desktop the scene HTTP client (`common::scene_http::build_scene_client`,
+the constructor scene Fetch uses) fetches the image under the same allowance,
+so the addresses a hostname resolves to and each redirect are checked as well, and automatic
+proxy settings are ignored. Downloads in flight and remembered failures are kept per client, so
+a read never joins another client's download or takes its remembered failure. The disk cache
+is the exception: it is keyed by URL alone and read before a client is used, so an image that
+the local network client fetched, for a system scene or in preview, through a hostname that
+resolves to a LAN address is served from the cache to any scene that names the same URL. On the web the browser resolves names and follows redirects, so the
+check covers only what the URL itself says. A URL under the asset variants base, such as a
+remote LOD mesh, is the engine's own and uses the general content client. That exemption is by
+prefix alone, so it also applies to a URL a scene writes under that base. The authoritative
+server and offline captures fetch no URL named in place of a content file. The rule for when a
+file name is fetched as a URL has one definition, `IpfsType::unlisted_url`, which both the URL
+resolution and this check use.
 
 On the web, the service worker adds a `Content-Security-Policy` to the
 sandbox script's response that allows `eval` and wasm while blocking script, module, worker and

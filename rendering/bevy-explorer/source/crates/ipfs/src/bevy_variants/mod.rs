@@ -765,6 +765,19 @@ impl BevyVariants {
         }
     }
 
+    /// Whether `url` is under the settled base: the asset pipeline's own files, such as the LODs
+    /// the client names there. Compared in serialised form, as the base is kept.
+    pub(crate) fn serves(&self, url: &str) -> bool {
+        let Some(base) = self.base() else {
+            return false;
+        };
+        url::Url::parse(url).is_ok_and(|url| {
+            url.as_str()
+                .strip_prefix(base.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
     /// The scene whose far LOD `remote` is ([`IpfsIo::bevy_far_lod`]'s url), if it is one.
     fn far_lod_scene<'a>(&self, remote: &'a str) -> Option<&'a str> {
         let base = self.base()?;
@@ -1401,6 +1414,7 @@ impl IpfsIo {
                     url.clone(),
                     Some(scene.to_owned()),
                     VARIANT_FETCH,
+                    crate::download::DownloadClient::General,
                 );
                 if let Some(task) = task {
                     IoTaskPool::get().spawn_compat(task).detach();

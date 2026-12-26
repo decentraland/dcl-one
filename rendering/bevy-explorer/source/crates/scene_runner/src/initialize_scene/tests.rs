@@ -1183,6 +1183,105 @@ fn a_scene_whose_definition_download_failed_definitively_is_not_loaded_again() {
     );
 }
 
+/// An app that loads the scenes [`load_scene`] asks for up to their entity file. The file of the
+/// hash `name` gives the scene the id `id`.
+fn entity_load_app(entities: &[(&str, &str)]) -> App {
+    use bevy::asset::io::{
+        memory::{Dir, MemoryAssetReader},
+        AssetSourceBuilder, AssetSourceId,
+    };
+    use ipfs::{EntityDefinitionLoader, IpfsIo, IpfsResource};
+
+    let dir = Dir::default();
+    for (name, id) in entities {
+        dir.insert_asset_text(
+            &std::path::PathBuf::from(format!("$ipfs/$entity/{name}.entity_definition")),
+            &format!(r#"{{"id":"{id}","pointers":["0,0"],"content":[],"metadata":{{}}}}"#),
+        );
+    }
+
+    let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::default()
+            .with_reader(move || Box::new(MemoryAssetReader { root: dir.clone() })),
+    );
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<EntityDefinition>()
+        .init_asset_loader::<EntityDefinitionLoader>()
+        .add_event::<LoadSceneEvent>()
+        .insert_resource(IpfsResource {
+            inner: std::sync::Arc::new(IpfsIo::new(
+                false,
+                Box::new(MemoryAssetReader {
+                    root: Dir::default(),
+                }),
+                None,
+                Default::default(),
+                1,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
+        })
+        .add_systems(Update, (load_scene_entity, load_scene_json).chain());
+    app
+}
+
+/// Load the scene whose entity file is the hash `name`, until the file is taken or refused;
+/// returns whether it was taken.
+fn load_scene(app: &mut App, name: &str, super_user: bool) -> bool {
+    let scene = app.world_mut().spawn_empty().id();
+    app.world_mut().send_event(LoadSceneEvent {
+        entity: Some(scene),
+        location: SceneIpfsLocation::Hash(name.to_owned()),
+        super_user,
+    });
+    let state = |app: &App| match app.world().get::<SceneLoading>(scene) {
+        Some(SceneLoading::MainCrdt { .. }) => Some(true),
+        Some(SceneLoading::Failed) => Some(false),
+        _ => None,
+    };
+    run_until(app, |app| state(app).is_some());
+    state(app) == Some(true)
+}
+
+fn local_network_urls_allowed(app: &App, id: &str) -> bool {
+    app.world()
+        .resource::<ipfs::IpfsResource>()
+        .local_network_urls_allowed(id)
+}
+
+#[test]
+fn a_system_scene_may_name_local_network_urls_and_an_ordinary_scene_may_not() {
+    let mut app = entity_load_app(&[("system", "system-id"), ("ordinary", "ordinary-id")]);
+
+    assert!(load_scene(&mut app, "system", true));
+    assert!(load_scene(&mut app, "ordinary", false));
+
+    assert!(local_network_urls_allowed(&app, "system-id"));
+    assert!(!local_network_urls_allowed(&app, "ordinary-id"));
+}
+
+#[test]
+fn an_ordinary_scene_whose_entity_file_names_a_system_scene_id_is_not_loaded() {
+    let mut app = entity_load_app(&[("system", "system-id"), ("ordinary", "system-id")]);
+
+    assert!(load_scene(&mut app, "system", true));
+    assert!(!load_scene(&mut app, "ordinary", false));
+    // the system scene keeps its files and its allowance, and loads again
+    assert!(local_network_urls_allowed(&app, "system-id"));
+    assert!(load_scene(&mut app, "system", true));
+    assert!(local_network_urls_allowed(&app, "system-id"));
+}
+
+#[test]
+fn a_system_scene_under_an_id_an_ordinary_scene_used_names_no_local_network_urls() {
+    let mut app = entity_load_app(&[("system", "shared-id"), ("ordinary", "shared-id")]);
+
+    assert!(load_scene(&mut app, "ordinary", false));
+    assert!(load_scene(&mut app, "system", true));
+    assert!(!local_network_urls_allowed(&app, "shared-id"));
+}
+
 /// an L of three parcels and one parcel apart from it: two connected regions
 const SPLIT_SCENE: [IVec2; 4] = [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::splat(5)];
 
