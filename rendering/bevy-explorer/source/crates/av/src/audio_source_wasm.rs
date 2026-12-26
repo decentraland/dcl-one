@@ -9,7 +9,9 @@ use scene_runner::{ContainingScene, SceneEntity};
 use crate::{
     audio_buffer_changes::{buffer_changes, BufferChange},
     audio_host_wasm::{send, AudioCommand, InstanceId},
-    audio_source::{advance_clip_clock, clip_clock, replaces_play, Playing, RetryEmitter},
+    audio_source::{
+        advance_clip_clock, clip_clock, replaces_play, EmitterPlayback, Playing, RetryEmitter,
+    },
 };
 
 pub struct AudioSourcePluginImpl;
@@ -142,7 +144,7 @@ impl AudioGraph {
 
 fn manage_audio_sources(
     mut commands: Commands,
-    query: Query<
+    mut query: Query<
         (
             Entity,
             Ref<AudioEmitter>,
@@ -150,6 +152,7 @@ fn manage_audio_sources(
             Option<&SceneEntity>,
             Option<&RenderLayers>,
             Option<&RetryEmitter>,
+            Option<&mut EmitterPlayback>,
         ),
         Or<(
             Changed<AudioEmitter>,
@@ -177,7 +180,9 @@ fn manage_audio_sources(
 
     let mut prev_instances = std::mem::take(&mut audio.graphs);
 
-    for (ent, emitter, maybe_gt, maybe_scene_ent, maybe_layers, maybe_retry) in query.iter() {
+    for (ent, emitter, maybe_gt, maybe_scene_ent, maybe_layers, maybe_retry, maybe_playback) in
+        query.iter_mut()
+    {
         commands.entity(ent).try_remove::<RetryEmitter>();
 
         if !emitter.playing {
@@ -186,6 +191,7 @@ fn manage_audio_sources(
             }
 
             commands.entity(ent).try_remove::<Playing>();
+            EmitterPlayback::forget(&mut commands, ent, maybe_playback);
             continue;
         }
 
@@ -216,6 +222,7 @@ fn manage_audio_sources(
         let keeps_play = !emitter.is_changed() || emitter.continues;
         if existing.is_none() && keeps_play && maybe_retry.is_none() {
             commands.entity(ent).try_remove::<Playing>();
+            EmitterPlayback::forget(&mut commands, ent, maybe_playback);
             continue;
         }
 
@@ -240,6 +247,7 @@ fn manage_audio_sources(
             None => {
                 if audio.buffers.get(&emitter.handle.id()) == Some(&0.0) {
                     commands.entity(ent).try_remove::<Playing>();
+                    EmitterPlayback::forget(&mut commands, ent, maybe_playback);
                     continue;
                 }
                 // the play starts once the page has the clip's buffer; until then it is queued
@@ -255,6 +263,7 @@ fn manage_audio_sources(
                         .entity(ent)
                         .try_insert(RetryEmitter)
                         .try_remove::<Playing>();
+                    EmitterPlayback::forget(&mut commands, ent, maybe_playback);
                     continue;
                 };
                 commands.entity(ent).try_insert(Playing);
@@ -282,10 +291,21 @@ fn manage_audio_sources(
             left: gains.left,
             right: gains.right,
         });
+
+        if maybe_scene_ent.is_some() {
+            // the play's own clock, which also decides its end
+            EmitterPlayback {
+                position: instance.elapsed_time.min(instance.duration),
+                gain: volume,
+            }
+            .record(&mut commands, ent, maybe_playback);
+        }
     }
 
-    for (_, (_, instance)) in prev_instances.drain() {
+    for (ent, (_, instance)) in prev_instances.drain() {
         instance.stop();
+        // the emitter is gone, or its entity: so is what was known of its play
+        commands.entity(ent).try_remove::<EmitterPlayback>();
     }
 }
 

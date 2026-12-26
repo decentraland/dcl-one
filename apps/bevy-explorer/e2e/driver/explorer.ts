@@ -232,7 +232,8 @@ export interface MediaPlayerRow {
 
 /** A `/media_state` clip row: a scene `AudioSource`, what the scene asks (`requested`), whether its
  *  play has started (`playing`), where its clip's load is and the last `AudioEvent` state the scene
- *  was sent (`MS_READY`, ...). */
+ *  was sent (`MS_READY`, ...). Of a started play it also carries what the scene's components do
+ *  not: where the play is and how loud the engine plays it. */
 export interface MediaClipRow {
   entity: string
   scene: string | null
@@ -242,6 +243,12 @@ export interface MediaClipRow {
   loop: boolean
   loadState: 'Loading' | 'Loaded' | 'Failed' | null
   lastEvent: string | null
+  /** Seconds into the clip, within the pass it is in when it loops; null with no started play. */
+  timeSeconds: number | null
+  /** The gain the engine sends for the play, before panning: the clip's volume, the scene volume
+   *  setting and a spatial clip's distance falloff; 0 while the player is outside the clip's scene.
+   *  Null with no started play. */
+  appliedVolume: number | null
 }
 
 /** `/media_state`: the loaded media players and scene audio clips. */

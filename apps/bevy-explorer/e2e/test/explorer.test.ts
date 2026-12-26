@@ -670,13 +670,19 @@ describe('Explorer', () => {
       media_state: JSON.stringify({
         backend: 'HTML media',
         players: [],
-        clipCount: 1,
-        clips: [{ entity: '512', scene: 'audio', clip: 'assets/audio/tone_440_3s.mp3', requested: false, playing: false, loop: false, loadState: 'Loaded', lastEvent: 'MS_READY' }]
+        clipCount: 2,
+        clips: [
+          { entity: '512', scene: 'audio', clip: 'assets/audio/tone_440_3s.mp3', requested: false, playing: false, loop: false, loadState: 'Loaded', lastEvent: 'MS_READY', timeSeconds: null, appliedVolume: null },
+          { entity: '513', scene: 'audio', clip: 'assets/audio/tone_440_looped.mp3', requested: true, playing: true, loop: true, loadState: 'Loaded', lastEvent: 'MS_PLAYING', timeSeconds: 1.235, appliedVolume: 0.4267 }
+        ]
       })
     })
-    const [clip] = (await new Explorer(fake).mediaState()).clips
+    const [clip, sounding] = (await new Explorer(fake).mediaState()).clips
     assert.equal(clip!.clip, 'assets/audio/tone_440_3s.mp3')
     assert.deepEqual([clip!.requested, clip!.playing, clip!.loadState, clip!.lastEvent], [false, false, 'Loaded', 'MS_READY'])
+    // what the engine plays is read only of a started play
+    assert.deepEqual([clip!.timeSeconds, clip!.appliedVolume], [null, null])
+    assert.deepEqual([sounding!.playing, sounding!.timeSeconds, sounding!.appliedVolume], [true, 1.235, 0.4267])
   })
 
   test('mediaState exposes selected live video frames without an audio volume field', async () => {

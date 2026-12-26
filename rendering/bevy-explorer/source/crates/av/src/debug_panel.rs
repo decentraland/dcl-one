@@ -1,5 +1,7 @@
 use super::*;
-use crate::audio_source::{clip_load, AudioSource, LastPropagatedAudioState, Playing};
+use crate::audio_source::{
+    clip_load, AudioSource, EmitterPlayback, LastPropagatedAudioState, Playing,
+};
 use bevy::asset::LoadState;
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
@@ -88,6 +90,7 @@ fn media_state(
         Option<&common::structs::AudioEmitter>,
         Has<Playing>,
         Option<&LastPropagatedAudioState>,
+        Option<&EmitterPlayback>,
     )>,
     asset_server: Res<AssetServer>,
     scenes: Query<&RendererSceneContext>,
@@ -147,16 +150,19 @@ fn media_state(
         add_sink(&mut item, audio_sinks.get(_ent).ok(), &images);
         rows.push(item);
     }
-    // AudioSource clips: what the scene asked, where the clip is and the last state it was told
+    // AudioSource clips: what the scene asked, where the clip is, the last state it was told and,
+    // of a play that has started, what its backend is playing
     let clip_rows = clips
         .iter()
-        .map(|(source, entity, emitter, playing, last)| {
+        .map(|(source, entity, emitter, playing, last, playback)| {
             let load_state =
                 emitter.map(|emitter| load_state_name(clip_load(&asset_server, Some(emitter))));
+            let (time, gain) = playback_fields(playback);
             json!({"entity":entity.id.to_string(), "scene":scenes.get(entity.root).ok().map(|ctx| &ctx.title),
                    "clip":source_label(&source.0.audio_clip_url), "requested":source.0.playing(),
                    "playing":playing, "loop":source.0.r#loop(), "loadState":load_state,
-                   "lastEvent":last.map(|last| last.0.as_str_name())})
+                   "lastEvent":last.map(|last| last.0.as_str_name()),
+                   "timeSeconds":time, "appliedVolume":gain})
         })
         .collect::<Vec<_>>();
     let backend = if cfg!(feature = "html") {
@@ -168,6 +174,16 @@ fn media_state(
     };
     cmd.reply_ok(json!({"backend":backend, "scene":scene, "video":video.iter().len(), "audio":audio.iter().len(), "clipCount":clip_rows.len(), "parcelVideo":parcel_video, "parcelAudio":parcel_audio, "parcelExternal":parcel_external, "players":rows, "clips":clip_rows,
         "unavailable":{"scene":"No loaded scene at the player's parcel."}}).to_string());
+}
+
+/// What `/media_state` says of a clip's play beyond what its scene's components carry: the
+/// seconds into the clip, to the millisecond, and the gain the engine sends for it, to the
+/// ten-thousandth. Both are `None` for a clip with no started play.
+fn playback_fields(playback: Option<&EmitterPlayback>) -> (Option<f64>, Option<f64>) {
+    (
+        playback.map(|playback| (playback.position * 1000.0).round() / 1000.0),
+        playback.map(|playback| console::reply::round_fine(playback.gain)),
+    )
 }
 
 /// How `/media_state` names where a clip is: the asset server's state for it, with a clip the
@@ -230,6 +246,30 @@ fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &A
             .map(|delay| delay.as_secs_f64()));
         row["retryGaveUp"] = json!(retry.map(|r| r.gave_up));
         row["lastError"] = json!(retry.and_then(|r| r.last_error));
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn a_clip_row_reads_its_play_only_while_one_has_started() {
+        assert_eq!(playback_fields(None), (None, None));
+        let playback = EmitterPlayback {
+            position: 1.234_567,
+            gain: 0.333_333,
+        };
+        assert_eq!(
+            playback_fields(Some(&playback)),
+            (Some(1.235), Some(0.3333))
+        );
+        // a play at its start, of a clip the player does not hear, is still a play
+        let silent = EmitterPlayback {
+            position: 0.0,
+            gain: 0.0,
+        };
+        assert_eq!(playback_fields(Some(&silent)), (Some(0.0), Some(0.0)));
     }
 }
 
