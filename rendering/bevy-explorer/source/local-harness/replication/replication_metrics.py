@@ -982,8 +982,7 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
             return 'turn'
         return 'straight'
 
-    back_kinds = dict.fromkeys(('straight', 'stop', 'turn', 'edge'), 0)
-    back_n, back_cur, back_max, run_s = 0, 0.0, 0.0, 0.0
+    back_n, back_stop_n, back_turn_n, back_cur, back_max, run_s = 0, 0, 0, 0.0, 0.0, 0.0
     # on a straight A only has to move, as in Δv's: at RUNNING a steady ride at about that speed is all or nothing
     back_straight_n, straight_cur, straight_from, back_straight_max, straight_s = 0, 0.0, None, 0.0, 0.0
     ex_n = mov_n = 0
@@ -1019,7 +1018,8 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
         if along < -0.001:
             if back_cur == 0.0:
                 back_n += 1
-                back_kinds[kd] += 1
+                back_stop_n += kd == 'stop'
+                back_turn_n += kd == 'turn'
             back_cur -= along
             back_max = max(back_max, back_cur)
         else:
@@ -1077,7 +1077,7 @@ def window_raw(A, B, t0, t1, settle=0.0, is_part=False):
         **{f'dvs_{p}': dv_parts[p] for p in PARTS},
         'steady_s': steady_s, 'hitch_s': hitch_s, 'back_n': back_n, 'run_s': run_s, 'back_max': back_max,
         'back_straight_n': back_straight_n, 'straight_s': straight_s, 'back_straight_max': back_straight_max,
-        'back_stop_n': back_kinds['stop'], 'back_turn_n': back_kinds['turn'], 'overs': overs, 'stops_cut': cut,
+        'back_stop_n': back_stop_n, 'back_turn_n': back_turn_n, 'overs': overs, 'stops_cut': cut,
         'holes': holes, 'a_run_s': a_run_s, 'ex_n': ex_n, 'mov_n': mov_n,
         'corr_n': corr_n if b_s else 0, 'b_s': b_s, 'corr_max': corr_max,
         'hold_corr_n': corr_n if b_s and holds else 0,  # what a window without a hold corrects counts in no hold

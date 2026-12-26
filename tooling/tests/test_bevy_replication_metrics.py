@@ -192,6 +192,16 @@ class ReplicationMetricsTest(unittest.TestCase):
                 self.assertAlmostEqual(m['back_straight_max_cm'], 100 * size, delta=0.05)
                 self.assertEqual(m['back_straight_pm'] > 0, counted, m)
 
+    def test_separate_straight_back_steps_do_not_add_up_to_1_cm(self):
+        # two steps back of 6 mm a second apart in A's jog east, B drawn forwards between them
+        dd = 1 / FPS + 0.006 / 4.0
+        frames = [(k, t, a, b and {**b, 'pos': player(t - 0.2 - dd * ((t >= 2.8) + (t >= 3.8)))})
+                  for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0), wobble=0.0)]
+        write_recording(self.dir / 'custom__run.jsonl', frames)
+        (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+        self.assertAlmostEqual(m['back_straight_max_cm'], 0.6, delta=0.05)
+        self.assertEqual(m['back_straight_pm'], 0.0)
+
     def test_a_steady_ride_has_its_straight_back_steps_on_either_side_of_the_running_speed(self):
         # A jogs onto a platform and rides it straight on at about 1 m/s, where a player stands a little nearer its
         # middle in one run than in another; B draws A 0.2 s late and steps back 2 cm once in the ride
@@ -208,8 +218,8 @@ class ReplicationMetricsTest(unittest.TestCase):
             (_, m), = rm.measure(rm.from_recording(path))
             return m
 
-        slow, fast = ride(0.96), ride(1.04)
-        for m in (slow, fast):
+        slowest, slow, fast = ride(0.6), ride(0.96), ride(1.04)
+        for m in (slowest, slow, fast):
             self.assertAlmostEqual(m['back_straight_max_cm'], 2.0, delta=0.1)
             self.assertAlmostEqual(m['back_straight_pm'], 60 / 9.2, delta=0.4)  # one in the ride less 0.4 s each way
         self.assertAlmostEqual(slow['back_straight_pm'], fast['back_straight_pm'], delta=0.1)
