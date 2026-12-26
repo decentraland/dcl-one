@@ -297,10 +297,10 @@ describe("bids are MANA only", () => {
     const hash = `0x${"e".repeat(64)}`;
     restore = fakeChain({ contracts: { [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n } }, pending: new Set([hash]) });
     const order: string[] = [];
-    const ask = (before?: () => Promise<void>) => ensureManaAllowance({ provider: wallet, review: reviewAttempt(), chainId: CHAIN.POLYGON, spender: MARKET, amount: 5n, wait: noWait, before, onShort: () => order.push("short") });
+    const ask = (before?: () => Promise<void>) => ensureManaAllowance({ provider: wallet, review: reviewAttempt(), chainId: CHAIN.POLYGON, spender: MARKET, amount: 5n, wait: noWait, before, onShort: () => order.push("short"), onStep: (step) => order.push(step) });
     await expect(ask()).rejects.toBeInstanceOf(TxPendingError);
     await expect(ask(async () => void order.push("before"))).rejects.toBeInstanceOf(TxPendingError);
-    expect(order).toEqual(["short", "before"]);
+    expect(order).toEqual(["short", "approve", "before"]);
     expect(relayed).toHaveLength(1);
   });
 

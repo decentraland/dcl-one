@@ -41,8 +41,9 @@ export async function refuseEndedOrder(order: { chainId: ChainId; marketplace: s
     ),
   ]);
   if (!slot) return;
-  const [id, seller, , price, expiresAt] = slot;
-  if (BigInt(id) === 0n || price !== order.price || (now !== null && expiresAt <= now) || (owner !== null && !sameAddress(owner, seller))) throw new ListingEndedError();
+  // A slot with no order reads as zeros, its price too.
+  const [, seller, , price, expiresAt] = slot;
+  if (price !== order.price || (now !== null && expiresAt <= now) || (owner !== null && !sameAddress(owner, seller))) throw new ListingEndedError();
 }
 
 /** The same for a signed listing: cancelled, run out, or its seller no longer holds the token. Its price is the one signed. */

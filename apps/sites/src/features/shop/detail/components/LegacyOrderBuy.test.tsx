@@ -357,6 +357,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(within(dialog).getAllByRole("button")).toEqual([within(dialog).getByRole("button", { name: /Authorize/ })]);
     expect(within(dialog).getByRole("button", { name: /Authorize/ })).toHaveAttribute("aria-disabled", "true");
     expect(authorize).toHaveFocus();
+    expect(dialog).toHaveTextContent(/MANA balance:/);
     const ASKS = "Authorize 1 MANA in your wallet, then wait for Polygon to confirm it. The purchase comes next.";
     const says = within(authorize).getByRole("status");
     expect(says).toHaveTextContent(ASKS);
