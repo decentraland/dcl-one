@@ -253,6 +253,28 @@ fn a_failed_read_at_connect_does_not_clear_the_blocks_or_the_requests() {
         assert!(client.handler.received_requests.is_empty(), "{read}");
         assert!(client.handler.sent_requests.is_empty(), "{read}");
     }
+
+    // One list fails, and the other has the requester now: only the list that was read has them.
+    for (failed, empty) in [(SENT, RECEIVED), (RECEIVED, SENT)] {
+        answers.lock().unwrap().extend(all_answers());
+        answers.lock().unwrap().insert(empty, field(1, &[]));
+        client.connect_once(&runtime, &wallet);
+        answers.lock().unwrap().extend(all_answers());
+        let failure = internal_server_error.clone();
+        answers.lock().unwrap().insert(failed, failure);
+        client.connect_once(&runtime, &wallet);
+        let received = client.handler.received_requests.contains_key(&requester);
+        let sent = client.handler.sent_requests.contains_key(&requester);
+        assert_eq!((received, sent), (failed == SENT, failed == RECEIVED));
+    }
+
+    // The next handler of the account starts with them.
+    client.connect_once(&runtime, &wallet);
+    let mut next = Client::new();
+    next.handler.carry(client.handler.into_carried());
+    assert!(next.handler.has_snapshot);
+    assert!(next.handler.sent_requests.contains_key(&requester));
+    assert!(next.handler.blocked.contains(&address(BLOCKED)));
 }
 
 #[test]

@@ -143,6 +143,15 @@ type CommunityConnectivityCallback =
 /// Callback invoked with every voice chat event (see [`VoiceEvent`]).
 type VoiceCallback = Box<dyn Fn(VoiceEvent) + Send + Sync + 'static>;
 
+/// What a handler leaves to the next one of the same account.
+pub struct Carried {
+    sent_requests: HashMap<Address, FriendshipRequestResponse>,
+    received_requests: HashMap<Address, FriendshipRequestResponse>,
+    blocked: HashSet<Address>,
+    blocked_by: HashSet<Address>,
+    has_snapshot: bool,
+}
+
 pub struct SocialClientHandler {
     sender: UnboundedSender<UpsertFriendshipRequest>,
     query_sender: UnboundedSender<SocialQuery>,
@@ -220,16 +229,23 @@ impl SocialClientHandler {
         })
     }
 
-    /// Takes over the previous handler's block sets and whether it had a snapshot.
-    pub fn carry_blocks(
-        &mut self,
-        blocked: HashSet<Address>,
-        blocked_by: HashSet<Address>,
-        has_snapshot: bool,
-    ) {
-        self.blocked = blocked;
-        self.blocked_by = blocked_by;
-        self.has_snapshot = has_snapshot;
+    /// Ends this handler and gives what the next one of the same account starts with.
+    pub fn into_carried(self) -> Carried {
+        Carried {
+            sent_requests: self.sent_requests,
+            received_requests: self.received_requests,
+            blocked: self.blocked,
+            blocked_by: self.blocked_by,
+            has_snapshot: self.has_snapshot,
+        }
+    }
+
+    pub fn carry(&mut self, carried: Carried) {
+        self.sent_requests = carried.sent_requests;
+        self.received_requests = carried.received_requests;
+        self.blocked = carried.blocked;
+        self.blocked_by = carried.blocked_by;
+        self.has_snapshot = carried.has_snapshot;
     }
 
     pub fn live(&self) -> bool {
@@ -462,6 +478,15 @@ impl SocialClientHandler {
                     blocked_by,
                     dm_privacy,
                 } => {
+                    // a list that was read wins over the one that is kept
+                    if let (Some(read), None) = (&received_requests, &sent_requests) {
+                        self.sent_requests
+                            .retain(|address, _| !read.contains_key(address));
+                    }
+                    if let (None, Some(read)) = (&received_requests, &sent_requests) {
+                        self.received_requests
+                            .retain(|address, _| !read.contains_key(address));
+                    }
                     if let Some(received_requests) = received_requests {
                         self.received_requests = received_requests;
                     }
