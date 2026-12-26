@@ -25,8 +25,9 @@ describe('profile collectible layouts', () => {
     expect(declarations('.grid', desktop)['grid-template-columns']).toBe(
       'repeat(auto-fill, minmax(220px, 1fr))'
     )
-    expect(declarations('[data-creations] .grid', desktop)['grid-template-columns']).toContain(
-      'minmax(max(220px, calc((100% - 5 * var(--dcl-space-16)) / 6)), 1fr)'
+    const tracks = declarations('[data-creations] .grid', desktop)['grid-template-columns']
+    expect(tracks?.replace(/\s/g, '')).toBe(
+      'repeat(auto-fill,minmax(max(220px,calc((100%-5*var(--dcl-space-16))/6)),1fr))'
     )
   })
 
