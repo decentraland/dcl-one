@@ -194,11 +194,11 @@ pub(crate) fn screen_height(prototype: usize, scale: f32, distance: f32) -> f32 
 
 /// Distance in metres at which a scale-1 prototype covers this fraction of the view.
 pub(crate) fn switch_distance(prototype: usize, height: f32) -> f32 {
-    lod::projected_size(
-        PROTOTYPES[prototype].lod.size,
-        PLAYER_CAMERA_FOV,
-        DEFAULT_LOD_BIAS,
-    ) / height
+    let size = PROTOTYPES[prototype].lod.size;
+    lod::switch_distance(
+        lod::projected_size(size, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS),
+        height,
+    )
 }
 
 /// The impostor scale nearest to `scale`.
@@ -532,10 +532,11 @@ pub(crate) fn update_lods(
             let distance = reference.distance(position);
             let (mesh, far) = switches[instance.prototype];
             let (drop_model, start_impostor) = spawn_bounds(instance.prototype, scale);
-            let nearest = [mesh * scale, far * scale, drop_model, start_impostor]
-                .into_iter()
-                .map(|bound| (distance - bound).abs())
-                .fold(f32::INFINITY, f32::min);
+            let nearest = lod::nearest_boundary(
+                distance,
+                [mesh * scale, far * scale, drop_model, start_impostor],
+                None,
+            );
             slack = slack.min(nearest.max(distance * LOD_TOLERANCE));
             let height = screen_height(instance.prototype, scale, distance);
             let lod = lod_at(instance.prototype, scale, distance, height, enabled.0);

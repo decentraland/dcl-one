@@ -691,6 +691,32 @@ mod tests {
     }
 
     #[test]
+    fn removing_part_of_an_active_level_settles_the_surviving_members() {
+        let (mut app, root, [fine, removed, coarse]) = editable_group();
+        let group = LodGroup::new(1., [Lod::new(0.5, [fine, removed]), Lod::new(0., [coarse])]);
+        app.world_mut()
+            .entity_mut(root)
+            .insert((group, LodState::Showing(0)));
+        app.update();
+        app.update();
+        assert_ne!(app.world().get::<MeshTag>(fine).unwrap().0 & FADE, 0);
+        app.world_mut().despawn(removed);
+        app.world_mut().get_mut::<LodGroup>(root).unwrap().levels[0]
+            .renderers
+            .pop();
+        app.update();
+        let world = app.world();
+        assert_eq!(world.get::<LodState>(root), Some(&LodState::Showing(1)));
+        assert_eq!(world.get::<Visibility>(fine), Some(&Visibility::Hidden));
+        assert_eq!(
+            world.get::<Visibility>(coarse),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(world.get::<MeshTag>(coarse).unwrap().0, 0);
+        assert!(world.get::<FadeSlot>(root).unwrap().inline());
+    }
+
+    #[test]
     fn editing_an_unrelated_level_preserves_a_seeded_fade() {
         let (mut app, root, [a, b, c]) = editable_group();
         let group = LodGroup::new(
