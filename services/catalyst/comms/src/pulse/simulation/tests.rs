@@ -16,6 +16,7 @@ use crate::pulse::snapshot::{EmoteState, PeerSnapshotPublisher};
 
 mod resync_metrics;
 mod scene_listener;
+mod shared_bytes;
 mod staleness_metrics;
 
 fn v3(x: f32, z: f32) -> Vector3 {
@@ -860,7 +861,7 @@ fn an_emote_stop_that_left_the_ring_is_still_delivered() {
     let mut stops = Vec::new();
     for t in 5..8 {
         for m in tick(&mut sim, &mut w, t) {
-            if let Some(server_message::Message::EmoteStopped(e)) = m.message.message
+            if let Some(server_message::Message::EmoteStopped(e)) = &m.message.message
                 && m.target == 0
                 && e.subject_id == 1
             {
