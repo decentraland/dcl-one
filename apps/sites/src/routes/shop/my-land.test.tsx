@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { landTokenId } from "@shop/land/contracts";
+import { isMyLand } from "@shop/land/my-land";
 import { DAY, estateResult, parcelResult, rentalListing, saleOrder } from "@/features/shop/land/fixtures";
 import { FIXTURE_NOW } from "@/features/shop/market/fixtures";
 import { fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
@@ -127,5 +128,35 @@ describe("My items › LAND", () => {
     down = false;
     fireEvent.click(retry);
     expect(await screen.findByTestId("rented-land")).toBeInTheDocument();
+  });
+
+  it("keeps the LAND it shows when the next page can't be read, and asks for that page again", async () => {
+    let down = true;
+    const all = nfts(Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 })));
+    const flaky: FakeRoute = { ...all, reply: (request) => (down && request.url.searchParams.get("skip") === "48" ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) };
+    mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [flaky, importable] });
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("We couldn't load more of your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
+    expect(screen.getAllByTestId("land-card")).toHaveLength(48);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(60));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(screen.getAllByTestId("land-card")[48]!).getAllByRole("link")[0]).toHaveFocus();
+  });
+
+  it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {
+    let down = false;
+    const failing = (route: FakeRoute): FakeRoute => ({ ...route, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : route.reply(request)) });
+    const m = mountShop({ path: `/shop/my-items?section=land&tab=${tab}`, who: "web3", routes: [failing(nfts([parcelResult()])), failing(rentals([rented])), running, importable] });
+    await screen.findByTestId(testId);
+    down = true;
+    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
+    expect(m.client.getQueryCache().findAll({ predicate: isMyLand }).map((q) => q.state.status)).toEqual(["error"]);
+    expect(screen.getByTestId(testId)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

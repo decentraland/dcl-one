@@ -6,6 +6,8 @@
 
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 
+import type { NftResult } from "@catalyst-api/market/NftResult";
+import { isMyLand, myLandKey } from "@shop/land/my-land";
 import type { ListingPrice, MyAsset } from "@shop/market/lib/api";
 
 export type ManageTarget = { address?: string; contractAddress: string; tokenId?: string };
@@ -14,6 +16,7 @@ export type ManageTarget = { address?: string; contractAddress: string; tokenId?
 export type ManagePatch = { kind: "listed"; price: ListingPrice; tradeId?: string } | { kind: "removed" } | { kind: "gone" };
 
 type MyAssetsPage = { items: MyAsset[]; total: number };
+type MyLandPage = { results: NftResult[]; total: number };
 type SecondarySaleMap = Record<string, { price: ListingPrice; tradeId: string }>;
 
 function applyToAsset(asset: MyAsset, patch: ManagePatch): MyAsset {
@@ -27,9 +30,28 @@ function applyToAsset(asset: MyAsset, patch: ManagePatch): MyAsset {
   return { ...asset, isOnSale: false, listing: undefined };
 }
 
-const same = (a: MyAsset, contractAddress: string, tokenId: string) => a.contractAddress.toLowerCase() === contractAddress.toLowerCase() && a.tokenId === tokenId;
+const same = (a: { contractAddress: string; tokenId: string }, contractAddress: string, tokenId: string) => a.contractAddress.toLowerCase() === contractAddress.toLowerCase() && a.tokenId === tokenId;
 
-/** Upstream `patchManageCaches`, over the owned-token, my-assets and secondary-sale-state query keys. */
+/** The same over My items › LAND, whose rows are the node's own: a new listing is read from it, as it holds it by then. */
+function patchMyLand(qc: QueryClient, { address, contractAddress, tokenId }: ManageTarget & { tokenId: string }, patch: ManagePatch): void {
+  const lists = address ? { queryKey: myLandKey(address, "owned") } : { predicate: isMyLand };
+  if (patch.kind === "listed") return void qc.invalidateQueries(lists);
+  void qc.cancelQueries(lists);
+  qc.setQueriesData<InfiniteData<MyLandPage>>(lists, (prev) => {
+    // The LAND it rents is no list of pages.
+    if (!prev?.pages) return prev;
+    return {
+      ...prev,
+      pages: prev.pages.map((page) => {
+        if (patch.kind === "removed") return { ...page, results: page.results.map((r) => (same(r.nft, contractAddress, tokenId) ? { ...r, order: null } : r)) };
+        const results = page.results.filter((r) => !same(r.nft, contractAddress, tokenId));
+        return { ...page, results, total: Math.max(0, page.total - (page.results.length - results.length)) };
+      }),
+    };
+  });
+}
+
+/** Upstream `patchManageCaches`, over the owned-token, my-assets, My items' LAND and secondary-sale-state query keys. */
 export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: ManagePatch): void {
   const { address, contractAddress, tokenId } = target;
   if (!contractAddress || !tokenId) return;
@@ -58,6 +80,8 @@ export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: 
       }),
     };
   });
+
+  patchMyLand(qc, { address, contractAddress, tokenId }, patch);
 
   qc.setQueriesData<SecondarySaleMap>({ queryKey: ["secondary-sale-state"] }, (prev) => {
     if (!prev) return prev;

@@ -7,6 +7,7 @@ import { ChromeLink, ShopInventorySkeleton, ShopLandTabs, ShopNoOwnedLand, ShopO
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { txHref } from "@dcl/one-ui/apps/shop/land/evm";
 import { fetchOwnedLandPage } from "@shop/land/api";
+import { myLandKey } from "@shop/land/my-land";
 import { fetchRentedLand, type RentedLand } from "@shop/land/rented";
 import { shopPath } from "@shop/route-pages";
 import { nodeMapImage } from "@web-core/thumbnail";
@@ -14,7 +15,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { manaText, shortDateText } from "../../../land/format";
 import LandCard from "../../../land/LandCard";
 import { CREATOR_HUB_HREF, SDK_DOCS_HREF } from "../../../land/links";
-import { formatDate, LoadFailure } from "../../components/kit";
+import { formatDate, LoadFailure, nextPageFailed } from "../../components/kit";
 
 const PAGE_SIZE = 48;
 
@@ -33,7 +34,7 @@ function useLandLink(search: string) {
 function OwnedLand({ address }: { address: string }) {
   const browse = useLandLink("");
   const query = useInfiniteQuery({
-    queryKey: ["my-land", address],
+    queryKey: myLandKey(address, "owned"),
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => fetchOwnedLandPage(address, { first: PAGE_SIZE, skip: pageParam }, { client: shopClient(), signal }),
     getNextPageParam: (last, pages) => {
@@ -42,11 +43,16 @@ function OwnedLand({ address }: { address: string }) {
     },
   });
   if (query.isPending) return <ShopInventorySkeleton label="Loading your LAND…" />;
-  if (query.isError) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
+  if (!query.data) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
   const land = query.data.pages.flatMap((page) => page.results);
   if (land.length === 0) return <ShopNoOwnedLand browse={browse} />;
   return (
-    <ShopOwnedLands hasMore={query.hasNextPage} loadingMore={query.isFetchingNextPage} onLoadMore={() => void query.fetchNextPage()}>
+    <ShopOwnedLands
+      hasMore={query.hasNextPage}
+      loadingMore={query.isFetchingNextPage}
+      onLoadMore={() => void query.fetchNextPage()}
+      failure={nextPageFailed(query) ? <LoadFailure error={query.error} what="More of your LAND" onRetry={() => void query.fetchNextPage()} /> : null}
+    >
       {land.map((result, position) => (
         <LandCard key={result.nft.id} result={result} position={position} owned />
       ))}
@@ -70,14 +76,14 @@ const card = (land: RentedLand, tenant: string): ShopRentedLand => ({
 function Rented({ address }: { address: string }) {
   const browse = useLandLink("?onlyOnRent=true");
   const query = useQuery({
-    queryKey: ["my-rented-land", address],
+    queryKey: myLandKey(address, "rented"),
     queryFn: ({ signal }) => fetchRentedLand(address, { client: shopClient(), signal, sleep: defaultSleep }),
   });
   const cards = useMemo(() => {
     const shown = (rows: RentedLand[]) => rows.map((land) => card(land, address));
     return query.data && { active: shown(query.data.active), ended: shown(query.data.ended) };
   }, [query.data, address]);
-  if (query.isError) return <LoadFailure error={query.error} what="The LAND you rented" onRetry={() => void query.refetch()} />;
+  if (query.isError && !cards) return <LoadFailure error={query.error} what="The LAND you rented" onRetry={() => void query.refetch()} />;
   if (!cards) return <ShopInventorySkeleton label="Loading the LAND you rented…" />;
   return <ShopRentedLands active={cards.active} ended={cards.ended} steps={STEPS} browse={browse} linkComponent={ChromeLink} />;
 }

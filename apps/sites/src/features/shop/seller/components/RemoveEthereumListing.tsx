@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { isMyLand } from "@shop/land/my-land";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
 import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
@@ -70,6 +71,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
     markListingCancelled(qc, removedId);
     if (only) patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
     for (const queryKey of [["token", token.contractAddress, token.tokenId], ["my-assets", account], ["owned-token", token.contractAddress, token.tokenId], ["secondary-sale-state"]]) void qc.invalidateQueries({ queryKey });
+    void qc.invalidateQueries({ predicate: isMyLand });
     // Once, as it ends: `only` is what the list said then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [removedId]);

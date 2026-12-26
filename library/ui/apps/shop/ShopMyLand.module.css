@@ -36,12 +36,6 @@
     gap: var(--dcl-space-16);
   }
 
-  .more {
-    display: flex;
-    justify-content: center;
-    margin-top: var(--dcl-space-16);
-  }
-
   .title {
     composes: text68656164696e672f32 from '../../foundations/typography/text-styles.module.css';
     flex: 1;

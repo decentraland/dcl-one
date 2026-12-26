@@ -159,6 +159,9 @@ const SOURCE_TEXT: Record<string, string> = {
 };
 
 /** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
+/** A list whose next page failed, and isn't being asked for again: it keeps what it shows, with the failure after it. */
+export const nextPageFailed = (query: { isFetchNextPageError: boolean; isFetchingNextPage: boolean }) => query.isFetchNextPageError && !query.isFetchingNextPage;
+
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
   // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
