@@ -139,7 +139,9 @@ impl PlacesComponent {
     /// Candidate keys are selected before joining deployments and validating
     /// parcels. UUID probes use the identity primary key; favorites use the
     /// signed viewer's membership keys. Named place lookups use the world
-    /// key before applying the scene and parent visibility checks.
+    /// key before applying the scene and parent visibility checks. The same
+    /// keys restrict the catalogue leg: the list reads `scene_catalogue`
+    /// twice, so PostgreSQL stores every row of it first.
     pub(super) fn scene_list_source(
         &self,
         f: &super::PlaceListFilters,
@@ -177,12 +179,16 @@ impl PlacesComponent {
                     .collect(),
             ));
             predicates.push(format!("p.identity = ANY(${}::uuid[])", binds.len()));
+            // Every requested id, in the spelling the page filter compares.
+            binds.push(Bind::TextArray(f.ids.clone()));
+            catalogue.push_str(&format!(" AND id = ANY(${})", binds.len()));
         }
         if f.viewer_favorites_only {
             binds.push(Bind::Text(
                 f.viewer.clone().unwrap_or_default().to_lowercase(),
             ));
             predicates.push(format!("p.identity = ANY(ARRAY(SELECT CASE WHEN pg_input_is_valid(uf.entity_id, 'uuid') THEN uf.entity_id::uuid END FROM explore.user_favorites uf WHERE uf.\"user\" = ${}))", binds.len()));
+            catalogue.push_str(&format!(" AND id = ANY(ARRAY(SELECT uf.entity_id FROM explore.user_favorites uf WHERE uf.\"user\" = ${}))", binds.len()));
         }
         let rows = typed_scene_rows(&format!(
             "{} AND {}",
@@ -1231,6 +1237,134 @@ mod tests {
             .unwrap();
         admin.close().await;
     }
+
+    /// The rows of the stored catalogue a page of `filters` reads.
+    async fn stored_rows(
+        pool: &PgPool,
+        places: &super::super::PlacesComponent,
+        filters: &super::super::PlaceListFilters,
+    ) -> f64 {
+        fn stored(node: &Value) -> Option<f64> {
+            if node["Subplan Name"] == "CTE scene_catalogue" {
+                return node["Actual Rows"].as_f64();
+            }
+            node["Plans"].as_array()?.iter().find_map(stored)
+        }
+        let (filters, scenes) = places
+            .normalized_scene_filters(filters)
+            .await
+            .unwrap()
+            .unwrap();
+        let source = places.scene_list_source(&filters, &scenes);
+        let (sql, binds, live) = super::super::list_sql_from(&filters, true, source);
+        assert!(live.is_empty());
+        let explain = format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(explain));
+        for bind in &binds {
+            query = super::super::query::bind_param(query, bind);
+        }
+        if let Some(viewer) = &filters.viewer {
+            query = query.bind(viewer);
+        }
+        let row = query
+            .bind(filters.limit)
+            .bind(filters.offset)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let plan: Value = sqlx::Row::get(&row, 0);
+        stored(&plan[0]["Plan"]).unwrap_or_else(|| panic!("no stored catalogue: {plan}"))
+    }
+
+    #[tokio::test]
+    async fn a_list_of_favorites_or_ids_stores_only_the_rows_it_names() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let world = "favorites.dcl.eth";
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+            .bind(world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let scene = deploy(&pool, world, "scene", &["0,0"]).await;
+        sqlx::query("INSERT INTO explore.place_world_local (id, world_name, world, base_position, raw) VALUES ($1, $1, true, '0,0', '{}')")
+            .bind(world).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO explore.place (id, base_position, raw) SELECT 'place-' || i, i || ',0', '{\"sdk\": \"7\"}' FROM generate_series(1, 40) i")
+            .execute(&pool).await.unwrap();
+        let viewer = "0x0000000000000000000000000000000000000001";
+        sqlx::query("INSERT INTO explore.user_favorites (\"user\", entity_id) SELECT $1, unnest($2::text[])")
+            .bind(viewer)
+            .bind(["place-1", "place-2", world, &scene, "gone"])
+            .execute(&pool)
+            .await
+            .unwrap();
+        let places =
+            super::super::PlacesComponent::new(pool.clone(), "https://content.example", None);
+        let list = |favorites: bool, ids: &[&str]| super::super::PlaceListFilters {
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+            viewer: Some(viewer.into()),
+            viewer_favorites_only: favorites,
+            destinations_mode: true,
+            limit: 10,
+            ..Default::default()
+        };
+        let uppercase = scene.to_uppercase();
+        for (label, filters, mut expected) in [
+            (
+                "favorites",
+                list(true, &[]),
+                vec!["place-1", "place-2", world, &scene],
+            ),
+            (
+                "ids",
+                list(false, &["place-3", &uppercase, "unknown"]),
+                vec!["place-3", &scene],
+            ),
+            (
+                "ids among the favorites",
+                list(true, &["place-1", "place-3", &scene]),
+                vec!["place-1", &scene],
+            ),
+            (
+                "SDK 7 favorites",
+                super::super::PlaceListFilters {
+                    sdk: Some("7".into()),
+                    ..list(true, &[])
+                },
+                vec!["place-1", "place-2"],
+            ),
+            (
+                "favorites of a named world",
+                super::super::PlaceListFilters {
+                    names: vec![world.into()],
+                    destinations_mode: false,
+                    places_table: true,
+                    ..list(true, &[])
+                },
+                vec![&scene],
+            ),
+        ] {
+            let (rows, total) = places.list_page(&filters).await.unwrap();
+            let mut served: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+            served.sort_unstable();
+            expected.sort_unstable();
+            let count = i64::try_from(expected.len()).unwrap();
+            assert_eq!(served, expected, "{label}");
+            assert_eq!(total, count, "{label}");
+            // A page past the end takes its total from the count alone.
+            let past = super::super::PlaceListFilters {
+                offset: 10,
+                ..filters.clone()
+            };
+            let (rows, total) = places.list_page(&past).await.unwrap();
+            assert!(rows.is_empty(), "{label}");
+            assert_eq!(total, count, "{label}");
+            let stored = stored_rows(&pool, &places, &filters).await;
+            assert!(stored <= 4.0, "{label}: {stored} rows stored");
+        }
+    }
+
     #[tokio::test]
     #[ignore = "disposable 10,000-scene EXPLAIN measurement; run explicitly with --ignored --nocapture"]
     async fn scene_candidate_query_profile() {
