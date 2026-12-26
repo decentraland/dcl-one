@@ -14,6 +14,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount } from "../../market/components/kit";
 import { useMarketplace, useMarketplaceAccess, useMyStoreAccess, useShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { fetchOpenOrderById } from "@shop/market/lib/api";
 import { AccountCell } from "../../components/AccountName";
 import CreatorSales from "../components/CreatorSales";
@@ -291,19 +292,17 @@ function OrderFromLink({ address }: { address: string }) {
   const [state, setState] = useState<"looking" | "gone" | "failed" | null>(orderId ? "looking" : null);
   useEffect(() => {
     if (!orderId || access !== "on") return;
-    let live = true;
+    const left = new AbortController();
     setState("looking");
-    fetchOpenOrderById(shopClient(), address, orderId).then(
+    fetchOpenOrderById(shopClient(), address, orderId, { signal: left.signal, sleep: defaultSleep }).then(
       (order) => {
-        if (!live) return;
+        if (left.signal.aborted) return;
         if (order?.tokenId) navigate(shopPath("tokenCancel", { contractAddress: order.contractAddress.toLowerCase(), tokenId: order.tokenId }), { replace: true });
         else setState("gone");
       },
-      () => live && setState("failed"),
+      () => !left.signal.aborted && setState("failed"),
     );
-    return () => {
-      live = false;
-    };
+    return () => left.abort();
   }, [address, orderId, navigate, access]);
   if (!state) return null;
   return (

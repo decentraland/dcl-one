@@ -570,6 +570,10 @@ describe("fetchWornCollectibles", () => {
       expect(cards.map((card) => card.name)).toEqual(["First", "Mask", "Second"]);
     });
 
+    it("should name each card's item URN, which a v1 contract and number do not give", () => {
+      expect(cards.map((card) => card.urn)).toEqual([matic(CONTRACT, "0"), ETH_URN, matic(OTHER, "7")]);
+    });
+
     it("should make one catalogue read per network", () => {
       expect(catalogPaths().map((url) => url.pathname)).toEqual([ITEMS, ITEMS]);
     });
@@ -611,6 +615,19 @@ describe("fetchWornCollectibles", () => {
 
     it("should ask for the URNs as worn", () => {
       expect(new URL(vi.mocked(getJSON).mock.calls[0]![0], "http://node").searchParams.getAll("urn")).toEqual([hat, ETH_URN]);
+    });
+  });
+
+  describe("when the catalogue spells an item's URN its own way", () => {
+    beforeEach(() => {
+      vi.mocked(getJSON).mockResolvedValueOnce({
+        data: [mask({ urn: "urn:decentraland:mainnet:collections-v1:Halloween_2019:funny_skull_mask" })],
+        total: 1,
+      });
+    });
+
+    it("should name the card's item URN as the profile does", async () => {
+      expect((await fetchWornCollectibles([ETH_URN]))[0]?.urn).toBe(ETH_URN);
     });
   });
 

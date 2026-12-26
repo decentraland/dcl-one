@@ -304,7 +304,7 @@ impl ContractsComponent {
         let addr = address.to_lowercase();
         let addresses = self
             .cache
-            .get_or_fetch((), || self.fetch_whitelist())
+            .get_or_fetch_shared((), || self.fetch_whitelist())
             .await?;
         if addresses.is_empty() {
             // An empty list is never trusted past this call.

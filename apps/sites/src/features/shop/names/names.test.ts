@@ -524,6 +524,27 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
       expect(wallet.sent[1]!.args).toEqual(wallet.sent[0]!.args);
     });
 
+    it("asks for no new approval when the wallet was on another chain only for its nonce count", async () => {
+      const { wallet, state } = chain(0n);
+      const first = await register(wallet).catch((e: unknown) => e);
+      expect(first).toMatchObject({ step: "approve" });
+      const ask = wallet.request.bind(wallet);
+      let away = 0;
+      wallet.request = async (req) => {
+        if (req.method !== "eth_getTransactionCount") return ask(req);
+        away += 1;
+        wallet.emit("chainChanged", "0x89");
+        state.mined = 1n;
+        const count = await ask(req);
+        state.mined = 0n;
+        wallet.emit("chainChanged", "0x1");
+        return count;
+      };
+      await expect(register(wallet)).rejects.toMatchObject({ step: "approve", txHash: (first as { txHash: string }).txHash });
+      expect(away).toBe(1);
+      expect(wallet.sent).toHaveLength(1);
+    });
+
     it("sends a new registration after one it cancelled, also once the page was reloaded", async () => {
       const { wallet, cancel } = chain(NAME_PRICE_WEI);
       expect(await register(wallet)).toMatchObject({ status: "unconfirmed" });

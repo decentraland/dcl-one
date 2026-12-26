@@ -99,6 +99,8 @@ mod upstream;
 
 use catalogue::*;
 pub use config::{DEFAULT_BLOB_CONCURRENCY, DEFAULT_CONCURRENCY, DEFAULT_INTERVAL, MirrorSettings};
+#[cfg(test)]
+pub(crate) use reconcile::name_holder;
 use reconcile::*;
 use upstream::*;
 

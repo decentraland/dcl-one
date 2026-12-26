@@ -76,6 +76,7 @@ impl ItemsComponent {
             .fetch_optional(&mut *conn)
             .await?
             .ok_or_else(|| ApiError::not_found("Collection not found"))?;
+        drop(conn);
         mark_missing_bytes(&self.blobs, &mut snapshot).await?;
         prepare(snapshot, signer, &self.network)
     }
@@ -122,30 +123,27 @@ pub(super) async fn mark_missing_bytes(
     blobs: &crate::storage::Storage,
     snapshot: &mut Value,
 ) -> Result<(), ApiError> {
-    let mut held = std::collections::HashMap::new();
+    let hashes: Vec<String> = snapshot["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(content_hashes)
+        .collect::<std::collections::BTreeSet<&str>>()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let stored = blobs.published_multiple(&hashes).await?;
     for item in snapshot["items"].as_array_mut().into_iter().flatten() {
-        let hashes: Vec<String> = item["contents"]
-            .as_object()
-            .into_iter()
-            .flat_map(|contents| contents.values())
-            .filter_map(|hash| hash.as_str().map(str::to_string))
-            .collect();
-        for hash in hashes {
-            let stored = match held.get(&hash) {
-                Some(stored) => *stored,
-                None => {
-                    let stored = blobs.published(&hash).await?;
-                    held.insert(hash, stored);
-                    stored
-                }
-            };
-            if !stored {
-                item["missing_content"] = Value::Bool(true);
-                break;
-            }
+        if content_hashes(item).any(|hash| !stored[hash]) {
+            item["missing_content"] = Value::Bool(true);
         }
     }
     Ok(())
+}
+
+fn content_hashes(item: &Value) -> impl Iterator<Item = &str> {
+    let contents = item["contents"].as_object().into_iter();
+    contents.flat_map(|contents| contents.values().filter_map(Value::as_str))
 }
 
 fn already_published() -> ApiError {

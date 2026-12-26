@@ -1010,7 +1010,12 @@ fn tag() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-async fn seed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str, metadata: Value) {
+pub(super) async fn seed_profile(
+    pool: &sqlx::PgPool,
+    address: &str,
+    entity_id: &str,
+    metadata: Value,
+) {
     sqlx::query(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
              entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
@@ -1030,7 +1035,7 @@ async fn seed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str, metad
         .unwrap();
 }
 
-async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
+pub(super) async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
     sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
         .bind(address)
         .execute(pool)
@@ -1339,6 +1344,86 @@ async fn compact_profiles_agree_with_the_full_answer() {
             "pointer": address, "name": "tester", "hasClaimedName": claimed, "thumbnailUrl": face
         }])
     );
+}
+
+/// A profile that lists 10,094 muted addresses, read alone and with few or many others. A read of
+/// so many that its share is smaller leaves it out, and the next read of it alone has it.
+#[tokio::test]
+async fn a_profile_with_a_long_muted_list_is_served() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let address = format!("0x{}00000004", &t[..32]);
+    let entity_id = format!("bafymuted{t}");
+    let muted: Vec<String> = (0..10_094).map(|i| format!("0x{i:040x}")).collect();
+    let avatar = json!({ "name": "tester", "avatar": {}, "muted": muted });
+    seed_profile(
+        &state.pool,
+        &address,
+        &entity_id,
+        json!({ "avatars": [avatar] }),
+    )
+    .await;
+    for (asked, served) in [
+        (1000, false),
+        (1, true),
+        (50, true),
+        (51, true),
+        (280, true),
+    ] {
+        let others = (1..asked).map(|i| format!("0x{i:040x}"));
+        let ids: Vec<String> = std::iter::once(address.clone()).chain(others).collect();
+        let (status, body) = post_json(
+            router(state.clone()),
+            "/lambdas/profiles",
+            json!({ "ids": ids }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body.as_array().unwrap().len(),
+            usize::from(served),
+            "{asked}"
+        );
+        if served {
+            assert_eq!(body[0]["avatars"][0]["muted"], json!(muted), "{asked}");
+        }
+        let route = format!("/lambdas/profiles/{address}");
+        let (status, body) = get_json(router(state.clone()), &route).await;
+        assert_eq!(status, StatusCode::OK, "after {asked}");
+        assert_eq!(body["avatars"][0]["muted"], json!(muted), "after {asked}");
+    }
+    unseed_profile(&state.pool, &address, &entity_id).await;
+}
+
+/// A stored profile past what one is read with answers as a profile this node does not hold.
+#[tokio::test]
+async fn a_profile_past_the_read_size_is_absent() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let avatars = vec![json!({ "name": "tester", "avatar": {} }); 21];
+    for (n, metadata) in [
+        json!({ "avatars": avatars }),
+        json!({ "avatars": avatars[..1], "text": "x".repeat(4 * 1024 * 1024) }),
+        json!({ "avatars": avatars[..1], "items": vec![0; 270_000] }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = format!("0x{}{n:08x}", &t[..32]);
+        let entity_id = format!("bafylarge{n}{t}");
+        seed_profile(&state.pool, &address, &entity_id, metadata).await;
+        let ids = json!({ "ids": [address] });
+        let (status, body) = post_json(router(state.clone()), "/lambdas/profiles", ids).await;
+        assert_eq!((status, body), (StatusCode::OK, json!([])));
+        let route = format!("/lambdas/profiles/{address}");
+        let (status, _) = get_json(router(state.clone()), &route).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        unseed_profile(&state.pool, &address, &entity_id).await;
+    }
 }
 
 /// Above 50 ids the batch read serves the same compact answer, once per

@@ -472,6 +472,9 @@ impl Relayer {
                 SendError::Refused(m) => {
                     ApiError::RelayerUnavailable(format!("relayer request refused: {m}"))
                 }
+                SendError::Unresolved(m) => {
+                    ApiError::RelayerUnavailable(format!("relayer could not be reached: {m}"))
+                }
                 SendError::Http(ref h) if h.is_connect() => {
                     ApiError::RelayerUnavailable(format!("relayer could not be reached: {e}"))
                 }

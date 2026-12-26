@@ -95,14 +95,44 @@ ledger. Credits sort before debits within a wallet, so a batch boundary never
 leaves a partial wallet negative; a wallet whose final balance is negative
 upstream fails the CHECK and stops the run.
 
-`cutover_guard` refuses all PENDING and EXPIRED intents, Stripe orders
-processing, crediting or initiated in the last 24 hours, unresolved disputes,
-and dispute/refund facts not yet reconciled upstream. Intent age is not a
-release condition: upstream also requires the active squid deployment's head
-past expiry and no indexed consumption. The migration cannot establish that
-proof, so even old EXPIRED rows block cutover. This is deliberately conservative:
-accounts with historical EXPIRED rows need a separately reviewed release-proof
-mechanism before migrating; do not delete rows or relabel them to bypass it.
+`cutover_guard` checks the entire set on every run, including a resume.
+It always refuses PENDING intents, Stripe orders in processing or crediting,
+orders initiated within the last 24 hours, unresolved disputes and
+unreconciled dispute or refund facts. By default any EXPIRED intent also
+stops the import. Never delete or relabel historical intents.
+
+### Verify expired USD intents
+
+Freeze all upstream writers and payment callbacks, finish reconciliation and
+take a fresh snapshot. Keep the promoted Credits index running. Configure
+`CREDITS_SERVER_DATABASE_URL` for that immutable snapshot,
+`CREDITS_LIVE_DATABASE_URL` for read-only access to the corresponding live
+source and `CREDITS_RPC_URL` for a trusted HTTPS RPC on its chain.
+The live role needs SELECT on the guard tables, `public.squids`, the active
+processor's `status` and `squid_credits.credit_consumption`.
+Verify the source, index deployment and RPC belong together and are complete.
+The tool trusts their data and cannot detect an omitted chain event or freeze
+writers. Reject a lagging replica or an unverified deployment.
+
+Pass `--verify-credit-expiries 137` for Polygon or `--verify-credit-expiries 80002`
+for Amoy. Each invocation checks the RPC chain ID, the promoted processor's block
+hash and finality, and the block hash again. The block must be strictly past
+each expiry. It must be at most 30 minutes old on Polygon to allow for processor
+finality, or five minutes old on Amoy. These limits apply again at extraction.
+
+The live query checks the deployment, table owner, processor progress, intent
+lines, consumptions and payment guard in one database snapshot. A consumed salt
+holds every expired line sharing it. A MANA allocation or a confirmed settlement
+in the same wallet and transaction also blocks release. Conflicting lines for a
+salt, missing settlement evidence, unknown states or unavailable evidence fail
+the run. Reconcile those upstream before repeating the check.
+
+The guard compares an ordered digest of all live intent rows with the source
+copy in the same statement that checks the snapshot's liabilities. Only verified
+EXPIRED rows can leave the blocking set. No release record is stored or reused.
+Keep the snapshot unchanged until the final wallet and ledger comparison.
+A successful expiry check covers the reservation decision only. The operator
+must still verify the snapshot, payment reconciliation and final balances.
 
 Legacy order-only reversal evidence also blocks cutover until a complete Stripe
 dispute listing has been retained upstream. This includes old mixed reversal

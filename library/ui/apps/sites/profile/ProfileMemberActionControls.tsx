@@ -53,7 +53,7 @@ export function ProfileMemberActionControls({
   onDismissNotice
 }: ProfileMemberActionProps) {
   const viewport = useMediaQuery('(max-width: 767px)') ? 'mobile' : 'desktop'
-  const { friends: copy, tryAgain: tryAgainLabel } = useProfileCopy()
+  const { friends: copy, tryAgain: tryAgainLabel, placeDetail } = useProfileCopy()
   const blocked = state === 'blocked'
   const busy = pendingAction !== undefined || blockingPending
   const tryAgain = (
@@ -172,7 +172,14 @@ export function ProfileMemberActionControls({
       {/* The status region stays mounted, so a screen reader hears each result. An alert is announced when it appears, and stays until it is closed. */}
       <Toast onClose={onDismissNotice}>{notice?.kind === 'status' ? notice.text : null}</Toast>
       {notice?.kind === 'error' ? (
-        <Toast role="alert" variant="error" duration={0} closeButton onClose={onDismissNotice}>
+        <Toast
+          role="alert"
+          variant="error"
+          duration={0}
+          closeButton
+          closeLabel={placeDetail.close}
+          onClose={onDismissNotice}
+        >
           {notice.text}
         </Toast>
       ) : null}

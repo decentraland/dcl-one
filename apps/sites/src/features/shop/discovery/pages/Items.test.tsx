@@ -118,6 +118,66 @@ describe("the collectibles grid", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/shop/events?page=2");
   });
 
+  it("filters by network from Advanced filters, and its chip clears it", async () => {
+    const client = catalogClient();
+    items("/shop/items", { client });
+    await screen.findAllByTestId("card");
+    const section = screen.getByRole("button", { name: "Advanced filters" });
+    expect(section).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(section);
+    const pick = (name: string) => fireEvent.click(within(screen.getByRole("radiogroup", { name: "Network" })).getByRole("radio", { name }));
+    pick("Ethereum");
+    await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/items"));
+    expect(lastUrl(client).searchParams.get("network")).toBe("ETHEREUM");
+    expect(screen.getByTestId("where")).toHaveTextContent("/shop/items?network=ethereum");
+    pick("Polygon");
+    await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+    expect(lastUrl(client).searchParams.get("network")).toBe("MATIC");
+    fireEvent.click(screen.getByRole("button", { name: "Remove Polygon filter" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).not.toContain("network"));
+    expect(within(screen.getByRole("radiogroup", { name: "Network" })).getByRole("radio", { name: "All Networks" })).toBeChecked();
+  });
+
+  it("goes back to On Sale when Clear all removes Ethereum", async () => {
+    const client = catalogClient();
+    items("/shop/items?network=ethereum", { client });
+    await screen.findAllByTestId("card");
+    expect(lastUrl(client).pathname).toContain("/v3/catalog/items");
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+    expect(lastUrl(client).searchParams.get("network")).toBeNull();
+    expect(screen.getByTestId("where").textContent).not.toMatch(/network|status/);
+  });
+
+  it("keeps All, picked by hand on Ethereum, when the network changes, until Clear all", async () => {
+    const client = catalogClient();
+    items("/shop/items?network=ethereum", { client });
+    await screen.findAllByTestId("card");
+    const pick = (group: string, name: string) => fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name }));
+    fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+    pick("Status", "Not for Sale");
+    await waitFor(() => expect(lastUrl(client).searchParams.get("isOnSale")).toBe("false"));
+    pick("Status", "All");
+    pick("Network", "Polygon");
+    await waitFor(() => expect(lastUrl(client).searchParams.get("network")).toBe("MATIC"));
+    expect(lastUrl(client).pathname).toContain("/v3/catalog/items");
+    expect(lastUrl(client).searchParams.get("isOnSale")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+    expect(screen.getByTestId("where").textContent).not.toMatch(/network|status/);
+  });
+
+  it("explains an empty On Sale grid on Ethereum and shows every item from it", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": { data: [], total: 0 } });
+    items("/shop/items?network=ethereum&status=on_sale", { client });
+    const empty = await screen.findByTestId("browse-empty");
+    expect(empty).toHaveTextContent("On Sale doesn't include items resold by their owners on Ethereum.");
+    fireEvent.click(within(empty).getByRole("button", { name: "Show all items" }));
+    expect(await screen.findAllByTestId("card")).not.toHaveLength(0);
+    expect(lastUrl(client).pathname).toContain("/v3/catalog/items");
+    expect(lastUrl(client).searchParams.get("network")).toBe("ETHEREUM");
+  });
+
   it("loading: skeleton cards and a count shimmer, never zero", () => {
     items("/shop/items", { scenario: "loading" });
     expect(screen.getAllByTestId("skeleton-card").length).toBe(15);

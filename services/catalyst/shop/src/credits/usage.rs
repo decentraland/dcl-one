@@ -60,7 +60,7 @@ use super::store::Credits;
 pub use crate::chain_index::rpc::{Rpc, RpcLog};
 use crate::chain_index::rpc::{RpcError, hex_to_i64};
 use crate::http::Outbound;
-use crate::jobs::JobContext;
+use crate::jobs::{JobContext, PeriodicCfg};
 
 pub const JOB_NAME: &str = "credits-usage-index";
 /// The source a refusal names, and the variable that attaches the job.
@@ -89,6 +89,8 @@ pub const START_BLOCK_AMOY: u64 = 20_612_932;
 
 /// How old a published fold may be before the authorize lane closes again.
 pub const READY_WINDOW: ChronoDuration = ChronoDuration::minutes(10);
+/// The longest wait after a failed pass: the lane reopens this soon after an RPC outage.
+const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(60);
 /// Publish only when the finalized head moved at most this far during the
 /// pass (about five minutes of Polygon blocks).
 pub const HEAD_LAG_BLOCKS: u64 = 150;
@@ -152,6 +154,13 @@ impl Default for Settings {
             stop_block: None,
         }
     }
+}
+
+/// The job's schedule: a pass every `interval`, or after a failure within [`MAX_ERROR_BACKOFF`].
+pub(super) fn job_cfg(interval: Duration) -> PeriodicCfg {
+    PeriodicCfg::every(interval)
+        .with_jitter(Duration::from_secs(5))
+        .with_error_backoff(MAX_ERROR_BACKOFF.max(interval))
 }
 
 impl Settings {

@@ -91,7 +91,7 @@ describe('when a profile tab is loading', () => {
     )
     expect(screen.getByRole('status').textContent).toBe('\u00a0Loading communities')
     const grid = container.querySelector('ul[aria-hidden="true"]') as HTMLElement
-    expect(grid.querySelectorAll('[aria-busy="true"]')).toHaveLength(5)
+    expect(grid.querySelectorAll('[aria-busy="true"]')).toHaveLength(6)
   })
 
   it('draws no community skeleton once the read failed', () => {

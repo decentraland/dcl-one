@@ -1,6 +1,6 @@
 # ADR: Pulse stamps a player's state with the sender's time
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-18
 
 ## Context

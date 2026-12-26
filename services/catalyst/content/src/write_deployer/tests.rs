@@ -709,6 +709,51 @@ async fn a_pointer_one_process_deployed_is_limited_in_another() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A client's retry reaches another process while its first copy, which holds
+/// the pointers, is about to be stored: it answers what that copy stores.
+#[tokio::test]
+async fn a_copy_refused_by_another_process_answers_what_that_process_stores() {
+    let Some(pool) = test_pool(6).await else {
+        return;
+    };
+    let (storage, tmp) = temp_storage("other-copy").await;
+    let process = || {
+        let mut deployer = WriteDeployer::with_partial_validation_for_tests(
+            pool.clone(),
+            storage.clone(),
+            Some(Arc::new(NoEip1654)),
+        );
+        deployer.rate_limiter.store_deadline = Duration::from_secs(30);
+        deployer
+    };
+    let (first, second) = (process(), process());
+    let pointers = Scope::new().pointers(&["9,11"]);
+    let (bytes, id, chain) = signed_scene(&pointers, chrono::Utc::now().timestamp_millis()).await;
+    let held = first
+        .rate_limiter
+        .reserve(&pool, "scene", &pointers, false)
+        .await
+        .unwrap();
+    // The first copy's write, past the hold it already has.
+    let writer = process();
+    writer
+        .rate_limiter
+        .shared
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let write = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        writer
+            .deploy_entity(vec![bytes.clone()], &id, chain.clone(), "LOCAL")
+            .await
+            .unwrap()
+    };
+    let retry = second.deploy_entity(vec![bytes.clone()], &id, chain.clone(), "LOCAL");
+    let (stored, answered) = tokio::join!(write, retry);
+    assert_eq!(answered.expect("the retry answers the stored copy"), stored);
+    drop(held);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A released reservation frees its pointers for the other processes, and the unchanged
 /// profile window is shared apart from the type's.
 #[tokio::test]

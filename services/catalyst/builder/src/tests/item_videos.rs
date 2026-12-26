@@ -3126,21 +3126,25 @@ async fn a_node_past_its_file_bound_refuses_uploads_without_counting_every_recor
     let Some(node) = writable_node(|state| state.limits.node_files = 50_000).await else {
         return;
     };
-    sqlx::query(
-        "WITH w AS (SELECT n, '0x' || lpad(to_hex(n), 40, '0') AS a, gen_random_uuid() AS c, \
-           gen_random_uuid() AS i FROM generate_series(1, 20) n), \
-         cs AS (INSERT INTO builder.collections (id, name, eth_address) SELECT c, 'held ' || n, a FROM w RETURNING id), \
-         its AS (INSERT INTO builder.items (id, collection_id, eth_address, name, type) \
-           SELECT i, c, a, 'held', 'wearable' FROM w JOIN cs ON cs.id = w.c RETURNING id), \
-         ic AS (INSERT INTO builder.item_contents (item_id, file, hash, named_by) \
-           SELECT w.i, 'f' || f || '.bin', 'bafkreiheld' || lpad(f::text, 48, '0'), w.a \
-           FROM w JOIN its ON its.id = w.i, generate_series(1, 5000) f RETURNING 1) \
-         INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) \
-         SELECT 'bafkreiheld' || lpad(f::text, 48, '0'), 8, w.a FROM w, generate_series(1, 5000) f",
-    )
-    .execute(&node.pool)
-    .await
-    .unwrap();
+    // A statement for each creator: one for all of them can outlast the statement timeout.
+    for n in 1..=20 {
+        sqlx::query(
+            "WITH w AS (SELECT n, '0x' || lpad(to_hex(n), 40, '0') AS a, gen_random_uuid() AS c, \
+               gen_random_uuid() AS i FROM (SELECT $1::int AS n) creator), \
+             cs AS (INSERT INTO builder.collections (id, name, eth_address) SELECT c, 'held ' || n, a FROM w RETURNING id), \
+             its AS (INSERT INTO builder.items (id, collection_id, eth_address, name, type) \
+               SELECT i, c, a, 'held', 'wearable' FROM w JOIN cs ON cs.id = w.c RETURNING id), \
+             ic AS (INSERT INTO builder.item_contents (item_id, file, hash, named_by) \
+               SELECT w.i, 'f' || f || '.bin', 'bafkreiheld' || lpad(f::text, 48, '0'), w.a \
+               FROM w JOIN its ON its.id = w.i, generate_series(1, 5000) f RETURNING 1) \
+             INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) \
+             SELECT 'bafkreiheld' || lpad(f::text, 48, '0'), 8, w.a FROM w, generate_series(1, 5000) f",
+        )
+        .bind(n)
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    }
     sqlx::query("ANALYZE").execute(&node.pool).await.unwrap();
     let started = std::time::Instant::now();
     let (first, body, _) = tiny_files(&node, DAY_KEYS[0], "198.51.100.89", 1, "full a").await;

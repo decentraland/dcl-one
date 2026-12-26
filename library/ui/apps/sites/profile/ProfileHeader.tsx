@@ -65,7 +65,7 @@ export function ProfileHeader({
           <div className={styles.addressRow}>
             <GeneralWallet size={18} aria-hidden="true" />
             <span className={styles.address}>{addressLabel}</span>
-            <CopyAddress address={address} />
+            <CopyAddress address={address} labels={copy.addressLabels} />
           </div>
         </div>
       </div>

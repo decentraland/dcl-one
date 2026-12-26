@@ -1,6 +1,7 @@
 //! The DAO name deny list: the `banned-names` list the explorer-api mirror
 //! keeps in `explore_api.lists` (plus its local overlay), read through
-//! `explore::api::lists::values` and memoized for the old checker's hour,
+//! `explore::api::lists::values`, memoized for the old checker's hour and read
+//! again on every replica once it changed ([`NameDenyList::watch`]),
 //! plus the operator's `BLOCKED_WORLD_NAMES` (upstream
 //! `name-deny-list-checker.ts`). List entries are lowercased and ONLY
 //! lowercased, not suffix-stripped: a name is compared as
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
+use crate::explore::api::lists;
 use crate::shared::cache::TtlMap;
 
 const NAME_DENYLIST_TTL: Duration = Duration::from_secs(60 * 60);
@@ -146,8 +148,7 @@ impl NameDenyList {
             if let Some(cached) = self.fresh() {
                 return cached;
             }
-            return self
-                .read(crate::explore::api::lists::values(&mut *conn, BANNED_NAMES_LIST).await);
+            return self.read(lists::values(&mut *conn, BANNED_NAMES_LIST).await);
         }
     }
 
@@ -159,7 +160,41 @@ impl NameDenyList {
         if let Some(cached) = self.fresh() {
             return cached;
         }
-        self.read(crate::explore::api::lists::values(&mut *conn, BANNED_NAMES_LIST).await)
+        self.read(lists::values(&mut *conn, BANNED_NAMES_LIST).await)
+    }
+
+    /// Every serve follows the stored list, so replicas do not disagree about
+    /// a name for the memo's hour. A failed read keeps the list held.
+    pub fn watch(self: &Arc<Self>, jobs: &crate::jobs::Jobs, pool: &PgPool) {
+        let (names, reads) = (self.clone(), pool.clone());
+        jobs.watch_cache(
+            pool,
+            "worlds-banned-names",
+            lists::BANNED_NAMES_DIGEST,
+            crate::jobs::shared_cache::RECOVERY,
+            move |seen: Option<String>| {
+                let (names, pool) = (names.clone(), reads.clone());
+                async move {
+                    let held = names
+                        .cache
+                        .get_fresh(&())
+                        .map(|held| lists::digest(&held.raw));
+                    if seen.is_none() || seen != held {
+                        names.reload(&pool).await?;
+                    }
+                    Ok(())
+                }
+            },
+        );
+    }
+
+    async fn reload(&self, pool: &PgPool) -> sqlx::Result<()> {
+        let mut conn = pool.acquire().await?;
+        let _reading = self.reading.lock().await;
+        self.read(Ok::<_, sqlx::Error>(
+            lists::values(&mut *conn, BANNED_NAMES_LIST).await?,
+        ));
+        Ok(())
     }
 
     /// The memoized list, or a failed read's fallback shortly after it failed.
@@ -429,6 +464,73 @@ mod tests {
 #[cfg(test)]
 mod session_refresh_tests {
     use super::*;
+
+    /// Two replicas hold the list; a name banned, then allowed again, reaches
+    /// both without waiting for the memo's hour.
+    #[tokio::test]
+    async fn a_change_to_the_stored_list_reaches_every_replica() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let replicas = [
+            Arc::new(NameDenyList::new("")),
+            Arc::new(NameDenyList::new("")),
+        ];
+        let jobs = crate::jobs::Jobs::new();
+        for names in &replicas {
+            assert!(names.check_name_deny_list(&pool, "example.dcl.eth").await);
+            names.watch(&jobs, &pool);
+        }
+        for banned in [true, false] {
+            lists::set_local(&pool, BANNED_NAMES_LIST, "Example", banned)
+                .await
+                .unwrap();
+            for names in &replicas {
+                let follows = async {
+                    while names.check_name_deny_list(&pool, "example.dcl.eth").await == banned {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(11), follows)
+                    .await
+                    .unwrap_or_else(|_| panic!("a replica kept the old list: banned={banned}"));
+            }
+        }
+        jobs.shutdown(Duration::from_secs(2)).await;
+    }
+
+    /// The probe's digest is the held list's, so an unchanged list is not read
+    /// again. A mirrored name an operator hid is in neither.
+    #[tokio::test]
+    async fn the_probe_digests_the_list_as_it_is_read() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let stored = || async {
+            let row: (String,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT {}",
+                lists::BANNED_NAMES_DIGEST
+            )))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let read = lists::values(&pool, BANNED_NAMES_LIST).await.unwrap();
+            assert_eq!(row.0, lists::digest(&read), "{read:?}");
+            read
+        };
+        assert!(stored().await.is_empty());
+        let names = ["b", "B", "a-é", "hidden"].map(String::from);
+        lists::replace(&pool, BANNED_NAMES_LIST, &names)
+            .await
+            .unwrap();
+        lists::set_local(&pool, BANNED_NAMES_LIST, "hidden", false)
+            .await
+            .unwrap();
+        lists::set_local(&pool, BANNED_NAMES_LIST, "added", true)
+            .await
+            .unwrap();
+        assert_eq!(stored().await, ["B", "a-é", "added", "b"]);
+    }
 
     #[tokio::test]
     async fn a_refresh_waiting_for_the_pool_does_not_hold_the_reading_mutex() {

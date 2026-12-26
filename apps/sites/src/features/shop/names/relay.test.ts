@@ -78,6 +78,14 @@ describe("relayedUseCreditsSubmitter", () => {
     const wallet = inAppWallet();
     const unknown = relayedUseCreditsSubmitter(wallet, { reader: chain, fetchImpl: createFakeRelay().fetchImpl });
     await expect(unknown({ review: reviewAttempt(), chainId: CHAIN.POLYGON, manager: "0x000000000000000000000000000000000000c0de", buyer: "0x0000000000000000000000000000000000000b0b", args: ARGS })).rejects.toThrow(/Credits manager/);
+    const limited = relayedUseCreditsSubmitter(wallet, {
+      reader: chain,
+      relayerUrl: "https://limited.test/transactions-api/v1",
+      fetchImpl: createFakeRelay({ mode: "refuse", refuseStatus: 429, refuseEvidence: false, refuseBody: { code: "rate_limited", retryAt: 1700000000 } }).fetchImpl,
+    });
+    await expect(limited({ review: reviewAttempt(), chainId: CHAIN.POLYGON, manager: manager.address, buyer: "0x0000000000000000000000000000000000000b0b", args: ARGS })).rejects.toMatchObject({
+      name: "RelayerUnreachableError", refusal: { error: "rate_limited", retryAt: 1700000000 },
+    });
     const down = relayedUseCreditsSubmitter(wallet, { reader: chain, relayerUrl: "https://node.test/transactions-api/v1", fetchImpl: createFakeRelay({ mode: "down" }).fetchImpl });
     await expect(down({ review: reviewAttempt(), chainId: CHAIN.POLYGON, manager: manager.address, buyer: "0x0000000000000000000000000000000000000b0b", args: ARGS })).rejects.toMatchObject({ name: "RelayerUnreachableError" });
   });

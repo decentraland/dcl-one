@@ -57,8 +57,8 @@ const STORE_MINT_PAGE = 1000;
 
 /**
  * An item's listings that `keep` takes, newest first, read in pages of the node's largest size until `enough` says so, a
- * page comes short, or the first answer's total is reached (fixed then, so a growing feed is not chased). The node can't
- * filter by network, so rows of the other network's item at a shared address may come first, however many. A full page
+ * page comes short, or the first answer's total is reached (fixed then, so a growing feed is not chased). These
+ * reads name no network, so rows of the other network's item at a shared address may come first, however many. A full page
  * with no total to bound the search is a failed read, never "none"; a failed read rejects.
  */
 async function itemListings(

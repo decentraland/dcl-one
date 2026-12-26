@@ -172,7 +172,7 @@ describe("the Ethereum capability of an email account", () => {
       setThirdwebSession({ token: "token-for-the-test-1234", address: ACCOUNT });
       flags(true, false);
       const held = confirmed();
-      holdWallet(held);
+      holdWallet(held, ethereumWalletNow(ACCOUNT));
       expect(walletHeld(held, ACCOUNT)).toBe(true);
       setThirdwebSession({ token: "token-for-the-test-5678", address: ACCOUNT });
       expect(walletHeld(held, ACCOUNT)).toBe(false);
@@ -182,7 +182,7 @@ describe("the Ethereum capability of an email account", () => {
       magicSignIn();
       flags(true, true);
       const held = confirmed();
-      holdWallet(held);
+      holdWallet(held, ethereumWalletNow(ACCOUNT));
       expect(walletHeld(held, ACCOUNT)).toBe(true);
       markMagicSession();
       expect(walletHeld(held, ACCOUNT)).toBe(false);
@@ -202,7 +202,7 @@ describe("the Ethereum capability of an email account", () => {
       magicSignIn();
       flags(true, true);
       const held = confirmed();
-      holdWallet(held);
+      holdWallet(held, ethereumWalletNow(ACCOUNT));
       flags(true, false);
       expect(walletHeld(held, ACCOUNT)).toBe(false);
     });
@@ -212,7 +212,7 @@ describe("the Ethereum capability of an email account", () => {
       setThirdwebSession({ token: "token-for-the-test-1234", address: ACCOUNT });
       flags(true, false);
       const held = confirmed();
-      holdWallet(held);
+      holdWallet(held, ethereumWalletNow(ACCOUNT));
       expect(walletHeld(held, OTHER)).toBe(false);
     });
 
@@ -220,7 +220,7 @@ describe("the Ethereum capability of an email account", () => {
       flags(true, true);
       expect(walletHeld(confirmed(), ACCOUNT)).toBe(false);
       const none = confirmed();
-      holdWallet(none);
+      holdWallet(none, ethereumWalletNow(ACCOUNT));
       magicSignIn();
       expect(walletHeld(none, ACCOUNT)).toBe(false);
     });

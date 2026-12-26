@@ -9,7 +9,9 @@
 //! answers the unavailable envelope (`nft-index`), as the other ownership
 //! lambdas do.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::Json;
@@ -19,7 +21,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 
 use crate::content::queries::{active_entity_docs_by_pointers, retain_non_denylisted};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 use crate::shared::query_params::{
     JsPagination, MAX_PAGE_SIZE as SHARED_MAX_PAGE_SIZE, parse_pagination_js, parse_query_string,
     qs_get_array, qs_get_string,
@@ -36,15 +38,13 @@ use super::{MarketplaceState, SharedState, bad_request};
 
 const EXPLORER_CACHE_TTL: Duration = Duration::from_secs(30);
 const EXPLORER_CACHE_MAX_ENTRIES: usize = 50_000;
+/// The heap the backpacks may hold (`DATABASE.md`, "Response memo bounds").
+const EXPLORER_CACHE_BYTES: usize = 256 << 20;
 
-/// `(address, sort, direction, collection types, category, filters)`.
-/// `(address, sort, direction, collection types, category, filters,
-/// publications)`: the publications of the nft index the on-chain leg was
-/// read under (none without that leg), so a page of another publication is
-/// never served.
+/// `(address, collection types, category, filters, publications)`: the
+/// publications of the nft index the on-chain leg was read under (none without
+/// that leg), so a page of another publication is never served.
 pub type ExplorerKey = (
-    String,
-    String,
     String,
     String,
     &'static str,
@@ -52,8 +52,58 @@ pub type ExplorerKey = (
     super::owned_items::Publications,
 );
 
-pub fn explorer_cache() -> TtlMap<ExplorerKey, Value> {
+/// Every order [`validate_sort`] accepts.
+const ORDERS: [(&str, &str); 6] = [
+    ("rarity", "ASC"),
+    ("rarity", "DESC"),
+    ("name", "ASC"),
+    ("name", "DESC"),
+    ("date", "ASC"),
+    ("date", "DESC"),
+];
+
+/// One query's whole backpack. A page of it, in any order, trimmed or not, is
+/// rendered for each answer.
+pub struct BackpackItems {
+    items: Vec<Arc<OwnedItem>>,
+    /// The positions of `items` in each of [`ORDERS`], sorted when first asked.
+    orders: [OnceLock<Vec<u32>>; ORDERS.len()],
+}
+
+pub type Backpack = Arc<BackpackItems>;
+
+impl BackpackItems {
+    fn new(items: Vec<Arc<OwnedItem>>) -> Self {
+        Self {
+            items,
+            orders: Default::default(),
+        }
+    }
+
+    fn in_order(&self, sort: &str, direction: &str) -> impl ExactSizeIterator<Item = &OwnedItem> {
+        let order = ORDERS.iter().position(|order| *order == (sort, direction));
+        let positions = self.orders[order.unwrap_or_default()]
+            .get_or_init(|| sorted_positions(&self.items, sort, direction));
+        positions.iter().map(|&at| &*self.items[at as usize])
+    }
+}
+
+pub fn explorer_cache() -> TtlMap<ExplorerKey, Backpack> {
     TtlMap::bounded(EXPLORER_CACHE_TTL, EXPLORER_CACHE_MAX_ENTRIES)
+        .max_bytes(EXPLORER_CACHE_BYTES, backpack_bytes)
+}
+
+/// The heap one entry holds, with every order sorted. A base wearable is the
+/// copy every entry shares, so it weighs the pointer to it.
+fn backpack_bytes((address, types, _, filters, _): &ExplorerKey, backpack: &Backpack) -> usize {
+    let key = [address, types, filters];
+    let items = &backpack.items;
+    let own = items.iter().filter(|item| !item.is_base);
+    2 * key.map(String::capacity).iter().sum::<usize>()
+        + size_of::<BackpackItems>()
+        + items.capacity() * size_of::<Arc<OwnedItem>>()
+        + items.len() * ORDERS.len() * size_of::<u32>()
+        + own.map(|item| item.bytes()).sum::<usize>()
 }
 
 const MAX_PAGE_SIZE: i64 = SHARED_MAX_PAGE_SIZE as i64;
@@ -161,22 +211,52 @@ impl ExplorerQuery {
     }
 }
 
-struct OwnedItem {
-    urn: String,
+#[derive(Debug)]
+pub struct OwnedItem {
+    pub(super) urn: String,
     individual_data: Vec<Value>,
     rarity: String,
     item_type: Option<String>,
     amount: i64,
-    name: String,
-    category: String,
+    pub(super) name: String,
+    pub(super) category: String,
     min_transferred_at: f64,
     max_transferred_at: f64,
-    entity: Value,
+    pub(super) entity: Value,
     is_base: bool,
     is_third_party: bool,
 }
 
 impl OwnedItem {
+    /// A base wearable, which every account has.
+    pub(super) fn base(urn: String, name: String, category: String, entity: Value) -> Self {
+        Self {
+            individual_data: vec![json!({ "id": urn })],
+            urn,
+            rarity: String::new(),
+            item_type: None,
+            amount: 1,
+            name,
+            category,
+            min_transferred_at: 0.0,
+            max_transferred_at: 0.0,
+            entity,
+            is_base: true,
+            is_third_party: false,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        let texts = [&self.urn, &self.rarity, &self.name, &self.category];
+        let copies = self.individual_data.capacity() * size_of::<Value>();
+        size_of::<Self>()
+            + texts.map(String::capacity).iter().sum::<usize>()
+            + self.item_type.as_ref().map_or(0, String::capacity)
+            + copies
+            + self.individual_data.iter().map(json_bytes).sum::<usize>()
+            + json_bytes(&self.entity)
+    }
+
     /// lamb2's `hasDate`: both transfer times present and non-zero
     /// (decentraland/lamb2:src/logic/sorting.ts:58-60).
     fn has_date(&self) -> bool {
@@ -370,60 +450,55 @@ fn extract_name_category(entity: &Value, category: &str) -> (String, String) {
     (name, cat)
 }
 
-fn sort_items(items: &mut [OwnedItem], sort: &str, direction: &str) {
+fn sorted_positions(items: &[Arc<OwnedItem>], sort: &str, direction: &str) -> Vec<u32> {
+    let mut positions: Vec<u32> = (0..).take(items.len()).collect();
+    let item = |at: &u32| &*items[*at as usize];
+    positions.sort_by(|a, b| compare_items(item(a), item(b), sort, direction));
+    positions
+}
+
+fn compare_items(a: &OwnedItem, b: &OwnedItem, sort: &str, direction: &str) -> Ordering {
     let by_urn = |a: &OwnedItem, b: &OwnedItem| locale_cmp(&a.urn, &b.urn);
     match (sort, direction) {
         ("rarity", dir) => {
-            items.sort_by(|a, b| {
-                // lamb2's `rarestOptional`: any non-empty rarity is rated, an
-                // unknown one ranking below `common`
-                // (decentraland/lamb2:src/logic/sorting.ts:38-52).
-                let cmp = match (!a.rarity.is_empty(), !b.rarity.is_empty()) {
-                    (true, true) => rarity_rank(&b.rarity)
-                        .cmp(&rarity_rank(&a.rarity))
-                        .then_with(|| by_urn(a, b)),
-                    (false, false) => by_urn(a, b),
-                    (true, false) => std::cmp::Ordering::Less,
-                    (false, true) => std::cmp::Ordering::Greater,
-                };
-                if dir == "ASC" { cmp.reverse() } else { cmp }
-            });
+            // lamb2's `rarestOptional`: any non-empty rarity is rated, an
+            // unknown one ranking below `common`
+            // (decentraland/lamb2:src/logic/sorting.ts:38-52).
+            let cmp = match (!a.rarity.is_empty(), !b.rarity.is_empty()) {
+                (true, true) => rarity_rank(&b.rarity)
+                    .cmp(&rarity_rank(&a.rarity))
+                    .then_with(|| by_urn(a, b)),
+                (false, false) => by_urn(a, b),
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+            };
+            if dir == "ASC" { cmp.reverse() } else { cmp }
         }
         ("name", dir) => {
-            items.sort_by(|a, b| {
-                let cmp = locale_cmp(&a.name, &b.name).then_with(|| by_urn(a, b));
-                if dir == "DESC" { cmp.reverse() } else { cmp }
-            });
+            let cmp = locale_cmp(&a.name, &b.name).then_with(|| by_urn(a, b));
+            if dir == "DESC" { cmp.reverse() } else { cmp }
         }
-        ("date", dir) => {
-            items.sort_by(|a, b| {
-                use std::cmp::Ordering;
-                if dir == "DESC" {
-                    match (a.has_date(), b.has_date()) {
-                        (true, true) => b
-                            .max_transferred_at
-                            .partial_cmp(&a.max_transferred_at)
-                            .unwrap_or(Ordering::Equal)
-                            .then_with(|| by_urn(a, b)),
-                        (false, false) => by_urn(a, b),
-                        (true, false) => Ordering::Less,
-                        (false, true) => Ordering::Greater,
-                    }
-                } else {
-                    match (a.has_date(), b.has_date()) {
-                        (true, true) => a
-                            .min_transferred_at
-                            .partial_cmp(&b.min_transferred_at)
-                            .unwrap_or(Ordering::Equal)
-                            .then_with(|| by_urn(b, a)),
-                        (false, false) => by_urn(a, b),
-                        (true, false) => Ordering::Greater,
-                        (false, true) => Ordering::Less,
-                    }
-                }
-            });
-        }
-        _ => {}
+        ("date", "DESC") => match (a.has_date(), b.has_date()) {
+            (true, true) => b
+                .max_transferred_at
+                .partial_cmp(&a.max_transferred_at)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| by_urn(a, b)),
+            (false, false) => by_urn(a, b),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+        },
+        ("date", _) => match (a.has_date(), b.has_date()) {
+            (true, true) => a
+                .min_transferred_at
+                .partial_cmp(&b.min_transferred_at)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| by_urn(b, a)),
+            (false, false) => by_urn(a, b),
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+        },
+        _ => Ordering::Equal,
     }
 }
 
@@ -576,25 +651,9 @@ fn item_to_trimmed_value(item: &OwnedItem, category: &str, include_amount: bool)
     Value::Object(obj)
 }
 
-async fn fetch_base_items(state: &MarketplaceState) -> Vec<OwnedItem> {
-    cached_base_wearables(state)
-        .await
-        .iter()
-        .map(|bw| OwnedItem {
-            individual_data: vec![json!({ "id": bw.urn })],
-            urn: bw.urn.clone(),
-            rarity: String::new(),
-            item_type: None,
-            amount: 1,
-            name: bw.name.clone(),
-            category: bw.category.clone(),
-            min_transferred_at: 0.0,
-            max_transferred_at: 0.0,
-            entity: bw.entity.clone(),
-            is_base: true,
-            is_third_party: false,
-        })
-        .collect()
+async fn fetch_base_items(state: &MarketplaceState) -> Vec<Arc<OwnedItem>> {
+    let base = cached_base_wearables(state).await;
+    base.iter().map(|wearable| wearable.item.clone()).collect()
 }
 
 fn third_party_item(e: TpwElement) -> OwnedItem {
@@ -717,49 +776,51 @@ async fn explorer_items(
     ct_sorted.sort();
     let mut cats_sorted = q.categories.clone();
     cats_sorted.sort();
-    let filter_key = format!(
-        "name={}|cats={}|rarity={}|trimmed={}|amount={}|smart={}|network={}|tp={}",
-        q.name.as_deref().unwrap_or(""),
-        cats_sorted.join(","),
-        q.rarity.as_deref().unwrap_or(""),
-        q.trimmed,
-        q.include_amount,
+    // As JSON, so that each way of filtering has its own entry: an empty category matches nothing,
+    // and one with a comma is not two.
+    let providers = q.providers.as_ref().map(|providers| {
+        let mut names: Vec<_> = providers.iter().collect();
+        names.sort_unstable();
+        names
+    });
+    let filter_key = json!([
+        q.name,
+        cats_sorted,
+        q.rarity,
         q.is_smart_wearable,
-        q.network.unwrap_or(""),
-        q.providers.as_ref().map_or_else(String::new, |providers| {
-            let mut names: Vec<_> = providers.iter().collect();
-            names.sort_unstable();
-            json!(names).to_string()
-        }),
-    );
+        q.network,
+        providers
+    ])
+    .to_string();
     let cache_key: ExplorerKey = (
         addr_lc.clone(),
-        q.sort.clone(),
-        q.direction.clone(),
         ct_sorted.join(","),
         category,
         filter_key,
         publications,
     );
-    let pagination = q.pagination;
+    let (pagination, trimmed, include_amount) = (q.pagination, q.trimmed, q.include_amount);
+    let (sort, direction) = (q.sort.clone(), q.direction.clone());
     let valid: Vec<&'static str> = valid_collection_types.to_vec();
-    let result = state
-        .explorer_cache
-        .get_or_fetch_shared(cache_key, || {
-            compute_explorer_items(state, &addr_lc, copies.as_deref(), q, category, &valid)
-        })
-        .await;
-    match result {
-        Ok(v) => {
-            let total = v.get("totalAmount").cloned().unwrap_or_else(|| json!(0));
-            let page: Vec<Value> = v
-                .get("elements")
-                .and_then(|e| e.as_array())
-                .map(|all| {
-                    let (start, end) = pagination.slice_range(all.len());
-                    all[start..end].to_vec()
+    let compute =
+        || compute_explorer_items(state, &addr_lc, copies.as_deref(), q, category, &valid);
+    let backpack = state.explorer_cache.get_or_fetch_shared(cache_key, compute);
+    match backpack.await {
+        Ok(backpack) => {
+            let items = backpack.in_order(&sort, &direction);
+            let total = crate::market::casts::len_i64(items.len());
+            let (start, end) = pagination.slice_range(items.len());
+            let page: Vec<Value> = items
+                .skip(start)
+                .take(end - start)
+                .map(|item| {
+                    if trimmed {
+                        item_to_trimmed_value(item, category, include_amount)
+                    } else {
+                        item_to_value(item, category == "wearable")
+                    }
                 })
-                .unwrap_or_default();
+                .collect();
             Json(json!({ "elements": page, "totalAmount": total, "pageNum": pagination.page_num, "pageSize": pagination.page_size })).into_response()
         }
         Err(e) => {
@@ -776,7 +837,7 @@ async fn compute_explorer_items(
     q: ExplorerQuery,
     category: &'static str,
     valid_collection_types: &[&'static str],
-) -> Result<Value, FetchFailure> {
+) -> Result<Backpack, FetchFailure> {
     let item_types = if category == "wearable" {
         q.item_types()
     } else {
@@ -824,23 +885,15 @@ async fn compute_explorer_items(
         }
     };
     let (mut items, owned, third_party) = tokio::join!(base_leg, owned_leg, third_party_leg);
-    items.extend(owned.map_err(FetchFailure::Fetch)?);
-    items.extend(third_party?);
+    items.extend(
+        owned
+            .map_err(FetchFailure::Fetch)?
+            .into_iter()
+            .map(Arc::new),
+    );
+    items.extend(third_party?.into_iter().map(Arc::new));
     items.retain(|it| passes_filters(it, &q));
-    sort_items(&mut items, &q.sort, &q.direction);
-    let total = crate::market::casts::len_i64(items.len());
-    let include_item_type = category == "wearable";
-    let elements: Vec<Value> = items
-        .iter()
-        .map(|it| {
-            if q.trimmed {
-                item_to_trimmed_value(it, category, q.include_amount)
-            } else {
-                item_to_value(it, include_item_type)
-            }
-        })
-        .collect();
-    Ok(json!({ "elements": elements, "totalAmount": total }))
+    Ok(Arc::new(BackpackItems::new(items)))
 }
 
 /// `GET /lambdas/explorer/{address}/wearables`, `/explorer/{address}/wearables`.
@@ -891,8 +944,11 @@ mod tests {
         }
     }
 
-    fn urns(items: &[OwnedItem]) -> Vec<&str> {
-        items.iter().map(|i| i.urn.as_str()).collect()
+    /// The URNs in one order, sorted twice from one entry: kept the second time.
+    fn urns<'a>(backpack: &'a BackpackItems, sort: &str, direction: &str) -> Vec<&'a str> {
+        let read = || backpack.in_order(sort, direction).map(|i| i.urn.as_str());
+        assert!(read().eq(read()));
+        read().collect()
     }
 
     #[test]
@@ -929,42 +985,48 @@ mod tests {
 
     #[test]
     fn sort_rarity_rarest_optional_has_before_hasnot() {
-        let mut items = vec![
+        let items = [
             owned("urn:base_b", "B", "", false, 0.0),
             owned("urn:onchain_a", "A", "common", true, 0.0),
             owned("urn:onchain_c", "C", "legendary", true, 0.0),
             owned("urn:base_a", "A", "", false, 0.0),
-        ];
-        sort_items(&mut items, "rarity", "DESC");
+        ]
+        .map(Arc::new);
+        let items = BackpackItems::new(items.to_vec());
         assert_eq!(
-            urns(&items),
+            urns(&items, "rarity", "DESC"),
             vec!["urn:onchain_c", "urn:onchain_a", "urn:base_a", "urn:base_b"]
         );
     }
 
     #[test]
     fn sort_rarity_asc_reverses() {
-        let mut items = vec![
+        let items = [
             owned("urn:onchain_a", "A", "common", true, 0.0),
             owned("urn:base_a", "A", "", false, 0.0),
             owned("urn:onchain_c", "C", "legendary", true, 0.0),
-        ];
-        sort_items(&mut items, "rarity", "ASC");
+        ]
+        .map(Arc::new);
+        let items = BackpackItems::new(items.to_vec());
         assert_eq!(
-            urns(&items),
+            urns(&items, "rarity", "ASC"),
             vec!["urn:base_a", "urn:onchain_a", "urn:onchain_c"]
         );
     }
 
     #[test]
     fn sort_date_newest_optional() {
-        let mut items = vec![
+        let items = [
             owned("urn:base", "Base", "", false, 0.0),
             owned("urn:old", "Old", "common", true, 5.0),
             owned("urn:new", "New", "common", true, 9.0),
-        ];
-        sort_items(&mut items, "date", "DESC");
-        assert_eq!(urns(&items), vec!["urn:new", "urn:old", "urn:base"]);
+        ]
+        .map(Arc::new);
+        let items = BackpackItems::new(items.to_vec());
+        assert_eq!(
+            urns(&items, "date", "DESC"),
+            vec!["urn:new", "urn:old", "urn:base"]
+        );
     }
 
     #[test]

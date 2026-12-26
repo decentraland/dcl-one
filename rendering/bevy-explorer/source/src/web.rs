@@ -29,7 +29,7 @@ use once_cell::sync::OnceCell;
 use perf_output::{layer::PerfLogLayer, stream::Stream};
 use scene_runner::{update_scene::pointer_lock::ExitFullscreenRequest, vec3_to_parcel};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Mutex,
 };
 use system_bridge::{SystemApi, SystemBridge};
@@ -48,13 +48,13 @@ static CONSOLE_BRIDGE_SENDER: OnceCell<tokio::sync::mpsc::UnboundedSender<System
 /// The options the page launched with; the url sync echoes them back with the live values
 /// (realm, position, …) swapped in.
 static LAUNCH_OPTIONS: OnceCell<EngineRunOptions> = OnceCell::new();
-static VIEWPORT_ACTIVE: AtomicBool = AtomicBool::new(true);
+static VIEWPORT_FPS_CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// The `perfStream` page param and whether `perfCsv` was set, before `engine_run`.
 static PERF_STREAM: OnceCell<(String, bool)> = OnceCell::new();
 
 #[wasm_bindgen]
-pub fn engine_set_viewport_active(active: bool) {
-    VIEWPORT_ACTIVE.store(active, Ordering::Relaxed);
+pub fn engine_set_viewport_fps_cap(fps: Option<usize>) {
+    VIEWPORT_FPS_CAP.store(fps.unwrap_or(usize::MAX).max(1), Ordering::Relaxed);
 }
 
 static PAGE_HAS_FOCUS: AtomicBool = AtomicBool::new(true);
@@ -162,6 +162,9 @@ extern "C" {
     /// watchdog surfaces the crash overlay. Defined in engine/boot.js before the engine runs.
     #[wasm_bindgen(js_name = "__engineHeartbeat")]
     fn engine_heartbeat();
+
+    #[wasm_bindgen(js_name = "__bevySetRunInBackground")]
+    fn set_run_in_background(enabled: bool);
 
     /// Mirror "something claims the keyboard" to the page (boot.js stores it on
     /// window.__engineTextFocus): an engine text field, press-a-key capture, or the HUD's
@@ -278,6 +281,12 @@ fn write_clipboard(text: String) -> copypwasmta::wasm_clipboard::ClipboardFuture
             .map(|_| ())
             .map_err(|e| format!("{e:?}"))
     })
+}
+
+#[wasm_bindgen(module = "/deploy/web/engine/render_frames.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = installRenderFrames)]
+    fn install_render_frames();
 }
 
 // gpu_cache.js: the device-level cache and async pipeline creation, run on the render worker
@@ -495,12 +504,17 @@ thread_local! {
 /// Page side: spawns the render worker on `canvas` ahead of `engine_start`, so its setup
 /// (`engine_render_setup`: the gpu cache's precache) runs while the user is still choosing
 /// where to go; `__gpuCacheReady` reports when it is done. `engine_start` attaches the rest.
+/// Returns the worker, which posts `{ __bevy_ready, error }` if it fails to start.
 #[wasm_bindgen]
-pub fn engine_prepare_render(canvas: HtmlCanvasElement, glue_url: String) -> Result<(), JsValue> {
+pub fn engine_prepare_render(
+    canvas: HtmlCanvasElement,
+    glue_url: String,
+) -> Result<web_sys::Worker, JsValue> {
     let render =
         bevy::web_worker::start_render(canvas, &web_worker_config(glue_url, JsValue::NULL, 0))?;
+    let worker = render.worker.clone();
     RENDER_WORKER.with(|slot| *slot.borrow_mut() = Some(render));
-    Ok(())
+    Ok(worker)
 }
 
 /// Page side: starts the engine on `canvas`. `options` is the `engine_run` options object,
@@ -573,6 +587,7 @@ pub fn engine_spawn_worker(
 #[wasm_bindgen]
 pub async fn engine_render_setup(_canvas: OffscreenCanvas) -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
+    install_render_frames();
     wasm_bindgen_futures::JsFuture::from(init_gpu_cache(&assets::gpu_cache_hash())).await?;
     gpu_cache_ready();
     Ok(())
@@ -660,7 +675,8 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     // The systems that call the page hooks take `JsThread` so the multi-threaded
     // executor keeps them on this thread, off the compute workers (see `JsThread`).
     app.insert_non_send_resource(());
-    app.add_systems(Update, update_winit_fps)
+    // Publish session overrides after console commands. A hidden tab may never get another frame.
+    app.add_systems(PostUpdate, update_winit_fps)
         .add_systems(Update, update_url_params)
         .add_systems(Update, update_text_focus)
         // in the frame of the Cancel (the sets are chained, `Input` first): the HUD hears of it
@@ -853,9 +869,9 @@ pub(crate) fn page_has_focus() -> bool {
     PAGE_HAS_FOCUS.load(Ordering::Relaxed)
 }
 
-/// The value `engine_set_viewport_active` last stored.
+/// Background frames still count as an inactive viewport for performance sampling.
 pub(crate) fn viewport_active() -> bool {
-    VIEWPORT_ACTIVE.load(Ordering::Relaxed)
+    VIEWPORT_FPS_CAP.load(Ordering::Relaxed) == usize::MAX
 }
 
 /// Takes the HUD cost windows the page stored since the last take, summed; `None` when none
@@ -876,13 +892,15 @@ pub fn update_winit_fps(
     config: Res<AppConfig>,
     mut winit: ResMut<WinitSettings>,
     mut last_target: Local<Option<usize>>,
+    mut background: Local<bool>,
+    _js: JsThread,
 ) {
+    if config.is_changed() && *background != config.graphics.run_in_background {
+        *background = config.graphics.run_in_background;
+        set_run_in_background(*background);
+    }
     let fps_target = config.graphics.fps_target;
-    let target = if VIEWPORT_ACTIVE.load(Ordering::Relaxed) {
-        fps_target.max(1)
-    } else {
-        fps_target.clamp(1, 5)
-    };
+    let target = fps_target.clamp(1, VIEWPORT_FPS_CAP.load(Ordering::Relaxed));
     if *last_target != Some(target) {
         *last_target = Some(target);
         let delay_micros = 1_000_000.0 / target as f32;

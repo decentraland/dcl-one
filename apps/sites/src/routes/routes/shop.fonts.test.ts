@@ -29,12 +29,16 @@ describe("the Shop's Inter", () => {
       src: rule.match(/src:\s*url\(['"]?([^'")]+)['"]?\)/)?.[1],
       weight: rule.match(/font-weight:\s*([^;]+);/)?.[1],
     }));
-    expect(faces.length).toBe(21);
+    const files = new Set(faces.map(({ src }) => src));
+    expect(files.size).toBe(7);
     for (const { family, src } of faces) {
       expect(family).toBe("Inter");
       expect(src).toMatch(/^\/fonts\//);
       expect(existsSync(`${fonts}${src!.slice("/fonts/".length)}`)).toBe(true);
     }
-    expect(new Set(faces.map(({ weight }) => weight))).toEqual(new Set(["400", "600", "700"]));
+    for (const file of files) {
+      const weights = faces.filter(({ src }) => src === file).map(({ weight }) => weight);
+      expect(weights.sort()).toEqual(["400", "500", "600", "700"]);
+    }
   });
 });

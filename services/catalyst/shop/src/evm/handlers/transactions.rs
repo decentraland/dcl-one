@@ -477,7 +477,7 @@ async fn claim_request(
     )
     .await
     // Another post's claim may stand: the request's fate is unknown to this one.
-    .map_err(|e| Failure::MaybeSent(ApiError::Database(e)))?;
+    .map_err(|e| Failure::MaybeSent(ApiError::from(e)))?;
     match claimed {
         Claim::Taken { kept_until, .. } => Ok(Claimed::Taken(RequestClaim {
             request_id,
