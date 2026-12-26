@@ -65,6 +65,18 @@ pub(crate) fn require_card(state: &SharedState) -> Result<(), ApiError> {
     }
 }
 
+/// Runs the reservation of a card purchase and its call to Stripe in a task of its own and waits for it: a client that
+/// goes away meanwhile cannot leave the reservation without the id of its payment.
+pub(crate) async fn finish_in_task<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(work).await.unwrap_or_else(|e| {
+        Err(ApiError::Internal(format!(
+            "a card purchase did not finish: {e}"
+        )))
+    })
+}
+
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn random_32_hex() -> String {

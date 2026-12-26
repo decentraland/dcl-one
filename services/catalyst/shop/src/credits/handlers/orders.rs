@@ -134,7 +134,7 @@ pub async fn create_checkout(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
 
-    let Some(stripe) = state.stripe.as_ref() else {
+    let Some(stripe) = state.stripe.clone() else {
         return Err(ApiError::service_unavailable(
             "card purchases are unavailable (payments provider not configured)",
         ));
@@ -154,14 +154,8 @@ pub async fn create_checkout(
         .await?
         .ok_or_else(|| ApiError::bad_request("unknown or inactive packId"))?;
     let quantity = parse_pack_quantity(body.quantity.as_ref(), MAX_PACK_QUANTITY)?;
-    let order = pack
-        .order(quantity)
-        .ok_or_else(|| ApiError::bad_request("the order total is out of range"))?
-        .from_source(source);
-
     tracing::debug!(source = source.unwrap_or("unknown"), sku = %pack.sku, quantity, "credits checkout requested");
 
-    let order_id = format!("ord_{}", random_32_hex());
     let idempotency_key = checkout_idempotency_key(
         signer.as_str(),
         &pack,
@@ -169,74 +163,81 @@ pub async fn create_checkout(
         returns_to_builder.then_some("builder"),
         auth_ts,
     );
-
-    let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
-    // Fixed here and saved with the purchase: a replay of this signed request sends the same form.
-    let expires_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        + super::super::stripe::CHECKOUT_SESSION_TTL_SECS;
-    let provider_params = super::super::stripe::StripeClient::checkout_body(
-        &order,
-        signer.as_str(),
-        &order_id,
-        &success_url,
-        &cancel_url,
-        expires_at,
-    );
     let profile_first = if state.settings.new_account_card_age_days == 0 {
         None
     } else {
         state.card_profiles.first_profile_at(signer.as_str()).await
     };
-    let reservation = state
-        .credits
-        .reserve_card(
-            signer.as_str(),
-            &order,
-            super::super::card_admission::CardRequest {
-                key: &idempotency_key,
-                order_id: Some(&order_id),
-                provider_params: Some(&provider_params),
-            },
-            &state.settings,
-            profile_first,
-        )
-        .await?;
-    let order_id = reservation
-        .order_id
-        .ok_or_else(|| ApiError::Internal("checkout reservation has no order id".into()))?;
-    let provider_params = reservation
-        .provider_params
-        .as_deref()
-        .ok_or_else(|| ApiError::conflict("This payment has no saved request; contact support"))?;
-    state
-        .credits
-        .begin_card_provider_attempt(reservation.id)
-        .await?;
-    let session = stripe
-        .reserved_checkout(provider_params, &idempotency_key)
-        .await;
-    let session = match session {
-        Ok(session) => session,
-        Err(error) => {
-            state
-                .credits
-                .retire_card_failure(reservation.id, &error)
-                .await?;
-            return Err(error);
-        }
-    };
-    state
-        .credits
-        .attach_card_provider(reservation.id, &session.id, true)
-        .await?;
+    super::finish_in_task(async move {
+        let order = pack
+            .order(quantity)
+            .ok_or_else(|| ApiError::bad_request("the order total is out of range"))?
+            .from_source(source);
 
-    Ok(Json(CheckoutSessionOut {
-        order_id,
-        url: session.url,
-    }))
+        let order_id = format!("ord_{}", random_32_hex());
+        let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
+        // Fixed here and saved with the purchase: a replay of this signed request sends the same form.
+        let expires_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            + super::super::stripe::CHECKOUT_SESSION_TTL_SECS;
+        let provider_params = super::super::stripe::StripeClient::checkout_body(
+            &order,
+            signer.as_str(),
+            &order_id,
+            &success_url,
+            &cancel_url,
+            expires_at,
+        );
+        let reservation = state
+            .credits
+            .reserve_card(
+                signer.as_str(),
+                &order,
+                super::super::card_admission::CardRequest {
+                    key: &idempotency_key,
+                    order_id: Some(&order_id),
+                    provider_params: Some(&provider_params),
+                },
+                &state.settings,
+                profile_first,
+            )
+            .await?;
+        let order_id = reservation
+            .order_id
+            .ok_or_else(|| ApiError::Internal("checkout reservation has no order id".into()))?;
+        let provider_params = reservation.provider_params.as_deref().ok_or_else(|| {
+            ApiError::conflict("This payment has no saved request; contact support")
+        })?;
+        state
+            .credits
+            .begin_card_provider_attempt(reservation.id)
+            .await?;
+        let session = stripe
+            .reserved_checkout(provider_params, &idempotency_key)
+            .await;
+        let session = match session {
+            Ok(session) => session,
+            Err(error) => {
+                state
+                    .credits
+                    .retire_card_failure(reservation.id, &error)
+                    .await?;
+                return Err(error);
+            }
+        };
+        state
+            .credits
+            .attach_card_provider(reservation.id, &session.id, true)
+            .await?;
+
+        Ok(Json(CheckoutSessionOut {
+            order_id,
+            url: session.url,
+        }))
+    })
+    .await
 }
 
 fn wire_status(db_status: &str) -> &'static str {

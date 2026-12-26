@@ -8491,7 +8491,19 @@ through their primary keys, and its enrollment date from `credits.wallets`.
 It inserts the reservation with a unique nullable `card_request_key` and a
 `card_checkout` discriminator. The unique index answers retries, which retain
 one order id and consume spending once. Provider identifiers attach to that
-same row after Stripe returns. No network call holds a database connection.
+same row after Stripe returns. The reservation, the call and the attachment run
+in a task of their own, which a client that disconnects does not stop. No
+network call holds a database connection.
+
+A Checkout Session event that matches no row by its session id looks the order up
+by the `orderId` in the session's metadata (`purchases_order_id_uidx`) and locks
+it. It attaches the session only to a `pending` or `abandoned` card order that
+holds no session and no PaymentIntent, and only when the event's wallet, amount
+and currency are the order's and no other row holds the session; otherwise it
+changes nothing and logs an error. The event then runs its own update again, in
+the same transaction, so repeats and out-of-order deliveries meet the same status
+guards as for any order. The lookup adds no statement to an event whose session
+is known, unless its update moves nothing.
 
 A disputed purchase or a disputed reversal blocks card admission until a win
 for the same PaymentIntent is recorded; a known reversal identity requires its
