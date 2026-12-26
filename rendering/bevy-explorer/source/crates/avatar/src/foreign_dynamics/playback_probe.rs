@@ -99,7 +99,7 @@ impl RemoteTimeline {
         };
         evaluate(points, t, shaping.edge, shaping.reach).map(|pose| {
             if pose.extrapolating {
-                pose.position + self.blocked
+                pose.position + self.blocked.off
             } else {
                 pose.position
             }

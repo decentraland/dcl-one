@@ -7,8 +7,8 @@
 //! - no frame jump: no frame moves the avatar further than it may move in that frame by more than
 //!   [`FRAME_JUMP_M`];
 //! - a bounded catch-up: the avatar never crosses the ground faster than [`catch_up_bound`]: the
-//!   source's top speed and a correction closing on top of it as fast as the playback lets one
-//!   close, 1.7 times the speed together, or 5 m/s for a source that stands;
+//!   source's top speed and a correction closing on top of it, 1.3 times the speed together, as
+//!   the playback caps a steady run, or 5 m/s for a source that stands;
 //! - no hang in the air: the avatar stays off the ground at a stretch no longer than the source
 //!   ever does, but for [`HANG_S`].
 //!
@@ -25,6 +25,7 @@ use super::{
     source::{Scenario, START},
     Net,
 };
+use crate::remote_timeline::curve::Shaping;
 
 /// The most a frame may move the avatar past what it may move in a frame, metres.
 const FRAME_JUMP_M: f32 = 0.25;
@@ -34,16 +35,10 @@ const HANG_S: f64 = 0.5;
 /// Above the ground by more than this, the avatar is off it, metres: past the ground clamp's
 /// pelvis drop.
 const OFF_THE_GROUND_M: f32 = 0.15;
-/// The share of the sender's speed a correction closes at, the speed below which the sender
-/// stands, and how fast a correction closes for a sender that stands, m/s: the playback's
-/// `CLOSING_SHARE`, `REST_SPEED` and `CLOSING_FLOOR`.
-const CLOSING_SHARE: f32 = 0.7;
-const REST_SPEED: f32 = 0.05;
-const CLOSING_FLOOR: f32 = 5.0;
 /// How far past [`catch_up_bound`] a frame may read, as a share of it. The playback closes a
-/// correction at that bound exactly, and a frame's step is read from `f32` positions some 650 m
-/// from the origin, a unit in the last place 6e-5 m, up to 0.2 % of a step at 144 frames a
-/// second, and against a speed read from the source's own `f32` positions.
+/// correction on a steady run at that bound exactly, and a frame's step is read from `f32`
+/// positions some 650 m from the origin, a unit in the last place 6e-5 m, up to 0.2 % of a step at
+/// 144 frames a second, and against a speed read from the source's own `f32` positions.
 const CATCH_UP_ROUNDING: f64 = 0.005;
 /// How far a listed measure may move from its recorded value, as a share of it, before the cell
 /// fails as worse.
@@ -85,14 +80,11 @@ fn source_speeds(recording: &Recording) -> (f32, f32) {
         })
 }
 
-/// The fastest the avatar may move for a source whose top speed is `speed`: 1.7 times that
-/// speed, path and a closing correction together, or the closing speed for a source that stands.
+/// The fastest the avatar may move for a source whose top speed is `speed`: the playback's own cap
+/// on the drawn speed as shipped, path and a closing correction together.
 fn catch_up_bound(speed: f32) -> f32 {
-    if speed < REST_SPEED {
-        CLOSING_FLOOR
-    } else {
-        (1.0 + CLOSING_SHARE) * speed
-    }
+    let shipped = Shaping::default();
+    shipped.share_of(speed, shipped.catch_up) as f32
 }
 
 /// The longest stretch of `samples` (time, position) off the ground, seconds.
@@ -224,26 +216,27 @@ macro_rules! bad_network_cells {
     };
 }
 
-// Each cell but `jump_n9` lists no miss, so each is held to the bounds. A start after a gap (jog, zigzag and
-// jump under N7, N8 and N10) runs the travel the gap hid no faster than 1.7 times the sender's
-// speed by its packets, the gap's chord over its length at least, and starts no earlier than the
-// gap began (`buffer::start_secs`). Path and correction together are drawn no faster than the
-// same bound (`curve::drawn_cap`): a correction closing on top of a start, a dilated playhead, and
-// a pair whose receive stamps N7's queue packed into milliseconds leave the rest behind. An
-// avatar placed by a late teleport that the playhead then jumps past (N8, N10) runs to the path
-// instead of snapping there (`curve::crosses_teleport`). An avatar in the air through an outage
-// (`jump_n9`) stays where its run-on ends until states come again.
+// A start after a gap (jog, zigzag and jump under N7, N8 and N10) runs the travel the gap hid no
+// faster than 1.7 times the sender's speed by its packets, the gap's chord over its length at
+// least, and starts no earlier than the gap began (`buffer::start_secs`). Path and correction
+// together are drawn no faster across the ground than 1.3 times the path's speed there
+// (`curve::PathSpeeds`). The cells that list `CatchUp` have a queue on the sender's hop that packs
+// states close. The model's server stamps a state with its arrival, so the chords read faster than
+// the sender went. The Pulse server stamps a state with the sender's time, which takes up to 250 ms
+// of the queue back out. An avatar placed by a late teleport that the playhead then jumps past (N8,
+// N10) runs to the path instead of snapping there (`curve::crosses_teleport`). An avatar in the air
+// through an outage (`jump_n9`) stays where its run-on ends until states come again.
 bad_network_cells! {
-    jog_n7: Scenario::jog_start_stop(false), Net::N7 => [];
+    jog_n7: Scenario::jog_start_stop(false), Net::N7 => [CatchUp(1.47)];
     jog_n8: Scenario::jog_start_stop(false), Net::N8 => [];
     jog_n9: Scenario::jog_start_stop(false), Net::N9 => [];
-    jog_n10: Scenario::jog_start_stop(false), Net::N10 => [];
+    jog_n10: Scenario::jog_start_stop(false), Net::N10 => [CatchUp(1.31)];
     jog_weak_sender: Scenario::jog_start_stop(false), Net::WEAK_SENDER => [];
 
     zigzag_n8: Scenario::zigzag(), Net::N8 => [];
     zigzag_n10: Scenario::zigzag(), Net::N10 => [];
 
-    jump_n7: Scenario::jump_running(false), Net::N7 => [];
+    jump_n7: Scenario::jump_running(false), Net::N7 => [CatchUp(1.19)];
     jump_n8: Scenario::jump_running(false), Net::N8 => [];
     jump_n9: Scenario::jump_running(false), Net::N9 => [Hang(2.77)];
     jump_n10: Scenario::jump_running(false), Net::N10 => [];
@@ -296,8 +289,8 @@ mod tests {
         );
         let d = degradation(&follows);
         assert!(verdict(&d, &[]).is_empty(), "{d:?}");
-        // as fast as the source, 1/1.7 of the bound
-        assert!(d.frame_jump_m == 0.0 && d.catch_up < 0.6, "{d:?}");
+        // as fast as the source, 1/1.3 of the bound
+        assert!(d.frame_jump_m == 0.0 && d.catch_up < 0.8, "{d:?}");
 
         let mut snapped = source();
         for s in &mut snapped[60..] {
@@ -306,7 +299,7 @@ mod tests {
         let d = degradation(&recording(snapped));
         assert!(d.frame_jump_m > FRAME_JUMP_M, "{d:?}");
 
-        // 8 m/s across the ground against a bound of 1.7 × 2
+        // 8 m/s across the ground against a bound of 1.3 × 2
         let fast: Vec<Sample> = (0..=60)
             .map(|i| {
                 let t = f64::from(i) / 60.0;
@@ -331,9 +324,9 @@ mod tests {
         );
         let met = degradation(&follows);
         assert_eq!(verdict(&met, &[(Known::Hang, 1.0)]).len(), 1);
-        // 1.7 times a sender's speed, fast or slow; 5 m/s for one that stands
-        assert!((catch_up_bound(10.0) - 17.0).abs() < 1e-4);
-        assert!((catch_up_bound(2.0) - 3.4).abs() < 1e-4);
+        // 1.3 times a sender's speed, fast or slow; 5 m/s for one that stands
+        assert!((catch_up_bound(10.0) - 13.0).abs() < 1e-4);
+        assert!((catch_up_bound(2.0) - 2.6).abs() < 1e-4);
         assert!((catch_up_bound(0.0) - 5.0).abs() < 1e-4);
     }
 }
