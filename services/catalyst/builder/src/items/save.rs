@@ -21,6 +21,7 @@
 
 use std::collections::BTreeSet;
 
+use futures::TryStreamExt as _;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -325,6 +326,12 @@ pub(crate) async fn forget_unnamed(
     Ok(())
 }
 
+fn stored_mappings(text: &str) -> Result<JsJson, ApiError> {
+    let mut mappings = document(text)?;
+    hash::order_mappings(&mut mappings);
+    Ok(mappings)
+}
+
 /// A stored linked item as its content hash reads it.
 #[derive(sqlx::FromRow)]
 struct StoredLinked {
@@ -347,7 +354,7 @@ impl StoredLinked {
             return Ok(None);
         };
         let mut data = document(&self.data)?;
-        let mut mappings = self.mappings.as_deref().map(document).transpose()?;
+        let mappings = self.mappings.as_deref().map(stored_mappings).transpose()?;
         let mut contents: Vec<(String, String)> = self
             .files
             .iter()
@@ -355,9 +362,6 @@ impl StoredLinked {
             .zip(self.hashes.iter().cloned())
             .collect();
         sanitize(&mut contents, &mut data);
-        if let Some(mappings) = &mut mappings {
-            hash::order_mappings(mappings);
-        }
         let hashed = Hashed {
             name: &self.name,
             description: self.description.as_deref(),
@@ -373,54 +377,45 @@ impl StoredLinked {
     }
 }
 
-/// How many items [`rehash_linked`] reads and writes at once.
-const REHASHED_AT_ONCE: usize = 500;
-
-/// Stores the content hash of the linked `items` as they are stored, moving
-/// them first when `moved` names their collection's previous and new URN.
-/// Answers the items it changed, with their hash. The caller holds their
-/// collection's row.
-pub(crate) async fn rehash_linked(
+/// Moves the linked items of `collection` from its `previous` URN to its
+/// `next` one, with the content hash each has there. Their documents are read
+/// one at a time. The caller holds the collection's row.
+pub(crate) async fn move_linked(
     conn: &mut sqlx::PgConnection,
-    items: &[Uuid],
-    moved: Option<(&str, &str)>,
-) -> Result<Vec<(Uuid, Option<String>)>, ApiError> {
-    let (previous, next) = moved.unwrap_or_default();
-    let mut changed = Vec::new();
-    for items in items.chunks(REHASHED_AT_ONCE) {
-        let stored: Vec<StoredLinked> = sqlx::query_as(
-            "SELECT i.id, $3 || substr(i.urn_suffix, length($2) + 1) AS urn, i.name, i.description, \
-               i.data::text AS data, i.metrics::text AS metrics, i.mappings::text AS mappings, f.files, f.hashes \
-             FROM builder.items i CROSS JOIN LATERAL ( \
-               SELECT COALESCE(array_agg(c.file ORDER BY c.position, c.file), '{}') AS files, \
-                 COALESCE(array_agg(c.hash ORDER BY c.position, c.file), '{}') AS hashes \
-               FROM builder.item_contents c WHERE c.item_id = i.id) f \
-             WHERE i.id = ANY($1) AND i.urn_suffix IS NOT NULL",
-        )
-        .bind(items)
-        .bind(previous)
-        .bind(next)
-        .fetch_all(&mut *conn)
-        .await?;
-        let hashes = stored
-            .iter()
-            .map(StoredLinked::hash)
-            .collect::<Result<Vec<_>, _>>()?;
-        let written: Vec<(Uuid, Option<String>)> = sqlx::query_as(
-            "UPDATE builder.items i SET urn_suffix = t.urn, local_content_hash = COALESCE(t.hash, i.local_content_hash) \
-             FROM unnest($1::uuid[], $2::text[], $3::text[]) AS t(id, urn, hash) \
-             WHERE i.id = t.id AND (i.urn_suffix, i.local_content_hash) \
-               IS DISTINCT FROM (t.urn, COALESCE(t.hash, i.local_content_hash)) \
-             RETURNING i.id, i.local_content_hash",
-        )
-        .bind(stored.iter().map(|i| i.id).collect::<Vec<_>>())
-        .bind(stored.iter().map(|i| i.urn.as_str()).collect::<Vec<_>>())
-        .bind(&hashes)
-        .fetch_all(&mut *conn)
-        .await?;
-        changed.extend(written);
+    collection: Uuid,
+    previous: &str,
+    next: &str,
+) -> Result<(), ApiError> {
+    let (mut ids, mut urns, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut stored = sqlx::query_as::<_, StoredLinked>(
+        "SELECT i.id, $3 || substr(i.urn_suffix, length($2) + 1) AS urn, i.name, i.description, \
+           i.data::text AS data, i.metrics::text AS metrics, i.mappings::text AS mappings, f.files, f.hashes \
+         FROM builder.items i CROSS JOIN LATERAL ( \
+           SELECT COALESCE(array_agg(c.file ORDER BY c.position, c.file), '{}') AS files, \
+             COALESCE(array_agg(c.hash ORDER BY c.position, c.file), '{}') AS hashes \
+           FROM builder.item_contents c WHERE c.item_id = i.id) f \
+         WHERE i.collection_id = $1 AND lower(left(i.urn_suffix, length($2) + 1)) = lower($2 || ':')",
+    )
+    .bind(collection)
+    .bind(previous)
+    .bind(next)
+    .fetch(&mut *conn);
+    while let Some(item) = stored.try_next().await? {
+        hashes.push(item.hash()?);
+        ids.push(item.id);
+        urns.push(item.urn);
     }
-    Ok(changed)
+    drop(stored);
+    sqlx::query(
+        "UPDATE builder.items i SET urn_suffix = t.urn, local_content_hash = COALESCE(t.hash, i.local_content_hash) \
+         FROM unnest($1::uuid[], $2::text[], $3::text[]) AS t(id, urn, hash) WHERE i.id = t.id",
+    )
+    .bind(&ids)
+    .bind(&urns)
+    .bind(&hashes)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 fn refused_input() -> ApiError {
@@ -467,6 +462,18 @@ impl ItemsComponent {
             .await?;
         }
         let plan = access::confirm_item_save(&mut tx, &view, save, intent).await?;
+        // A save that leaves the mappings out keeps the stored ones.
+        let kept: Option<String> = match (&plan, &input.mappings) {
+            (SavePlan::ThirdParty { .. }, None) => {
+                sqlx::query_scalar("SELECT mappings::text FROM builder.items WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .flatten()
+            }
+            _ => None,
+        };
+        let kept = kept.as_deref().map(stored_mappings).transpose()?;
         let (owner, urn, keep_video, local_hash) = {
             let hashed = Hashed {
                 name: &name,
@@ -476,7 +483,10 @@ impl ItemsComponent {
                 data: &input.data,
                 metrics: &input.metrics,
                 contents: &input.contents,
-                mappings: input.mappings.as_ref().and_then(Option::as_ref),
+                mappings: input
+                    .mappings
+                    .as_ref()
+                    .map_or(kept.as_ref(), Option::as_ref),
             };
             match &plan {
                 SavePlan::Standard {

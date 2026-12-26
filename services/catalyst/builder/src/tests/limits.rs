@@ -1537,7 +1537,6 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "limits::DAY",
         "limits::MIB",
         "limits::UPLOAD_SOURCE_V6_BITS",
-        "items::save::REHASHED_AT_ONCE",
         "items::video::SLICE_BYTES",
         "handlers::storage::SNIFF_BYTES",
         "collections::listing::UNPAGINATED_LIMIT",

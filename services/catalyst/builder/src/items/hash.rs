@@ -218,9 +218,14 @@ pub(crate) fn order_mappings(mappings: &mut JsJson) {
     }
 }
 
-/// The keccak-256 of a third-party item's metadata, files and mappings.
+/// The keccak-256 of a third-party item's metadata, files and mappings. The
+/// web app deploys an item without a description with an empty one.
 pub(crate) fn third_party(item: &Hashed, urn: &str) -> String {
-    let mut metadata = head(item, urn, None);
+    let described = Hashed {
+        description: Some(item.description.unwrap_or_default()),
+        ..*item
+    };
+    let mut metadata = head(&described, urn, None);
     metadata.push(("data".to_string(), wearable_data(item.data)));
     metadata.push(("image".to_string(), string("image.png")));
     metadata.push(("thumbnail".to_string(), string("thumbnail.png")));

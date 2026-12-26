@@ -500,15 +500,7 @@ impl ItemsComponent {
         if let (Some((_, Some(old))), Some(new)) = (&stored, save.urn.as_deref())
             && old != new
         {
-            let moved: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM builder.items \
-                 WHERE collection_id = $1 AND lower(left(urn_suffix, length($2) + 1)) = lower($2 || ':')",
-            )
-            .bind(id)
-            .bind(old)
-            .fetch_all(&mut *tx)
-            .await?;
-            crate::items::save::rehash_linked(&mut tx, &moved, Some((old, new))).await?;
+            crate::items::save::move_linked(&mut tx, id, old, new).await?;
         }
         if let Some((provider, _)) = provider {
             let next = save

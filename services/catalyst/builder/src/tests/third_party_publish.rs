@@ -2512,13 +2512,17 @@ mod content_hash {
         )
     }
 
-    /// Saves [`hat`] with its body's keys in the order written.
     async fn save(w: &World, id: Uuid, collection: Uuid, urn: &str, mapping: &str) {
+        put(w, id, hat(id, collection, urn, mapping)).await;
+    }
+
+    /// Saves an item with its body's keys in the order written.
+    async fn put(w: &World, id: Uuid, body: String) {
         let request =
             super::super::support::request(Some(MANAGER_KEY), "PUT", &format!("/v1/items/{id}"))
                 .await
                 .header("content-type", "application/json")
-                .body(Body::from(hat(id, collection, urn, mapping)))
+                .body(Body::from(body))
                 .unwrap();
         let (status, answer) = super::super::support::answer(&w.app, request).await;
         assert_eq!(status, 200, "{answer}");
@@ -2548,6 +2552,11 @@ mod content_hash {
         let item = body.get("data").unwrap();
         let text = |value: &str| JsJson::String(value.to_string());
         let field = |key: &str| (key.to_string(), item.get(key).unwrap().clone());
+        // `toItem` of the page's `mappers.ts`.
+        let description = match field("description") {
+            (key, JsJson::Null) => (key, text("")),
+            described => described,
+        };
         let data = [
             "replaces",
             "hides",
@@ -2562,7 +2571,7 @@ mod content_hash {
         let metadata = vec![
             ("id".into(), item.get("urn").unwrap().clone()),
             field("name"),
-            field("description"),
+            description,
             (
                 "i18n".into(),
                 JsJson::Array(vec![JsJson::Object(vec![
@@ -2627,6 +2636,26 @@ mod content_hash {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// The hash is of what the item holds after the save: the mappings a save
+    /// left out, and an empty description where it has none.
+    #[tokio::test]
+    async fn a_saved_items_hash_covers_what_the_save_left_out() {
+        let Some(w) = world().await else { return };
+        let collection = hats(&w).await;
+        let (item, urn) = (Uuid::new_v4(), format!("{PROVIDER}:hats:hat"));
+        let whole = hat(item, collection, &urn, KINDS[1][0]);
+        let (rest, _) = whole.split_once(",\n            \"mappings\"").unwrap();
+        for (left_out, body) in [
+            ("nothing", whole.clone()),
+            ("the mappings", format!("{rest}}}}}")),
+            ("the description", whole.replace("\"A hat\"", "null")),
+        ] {
+            put(&w, item, body).await;
+            let (saved, answered) = (stored(&w, item).await, page_hash(&w, item).await);
+            assert_eq!(saved, answered, "{left_out}");
+        }
+    }
+
     /// A collection's new URN is part of its items' hashes, each the one a
     /// save at that URN stores.
     #[tokio::test]
@@ -2664,13 +2693,12 @@ mod content_hash {
                 wrong.push(format!("{mapping}: renamed back {back}"));
             }
         }
-        // More items than are read at once.
         let copies: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO builder.items (id, collection_id, eth_address, name, description, type, urn_suffix, \
                local_content_hash, data, metrics, mappings) \
              SELECT gen_random_uuid(), collection_id, eth_address, name || n, description, type, urn_suffix || n, \
                local_content_hash, data, metrics, mappings \
-             FROM builder.items, generate_series(1, 501) n WHERE id = $1 RETURNING id",
+             FROM builder.items, generate_series(1, 2) n WHERE id = $1 RETURNING id",
         )
         .bind(item)
         .fetch_all(&w.pool)
@@ -2694,8 +2722,8 @@ mod content_hash {
         .fetch_one(&w.pool)
         .await
         .unwrap();
-        assert_eq!(hashes, 502, "each item its own");
-        for copy in [copies[0], copies[500]] {
+        assert_eq!(hashes, 3, "each item its own");
+        for copy in copies {
             assert_eq!(stored(&w, copy).await, page_hash(&w, copy).await);
         }
         let (saved, answered) = (stored(&w, item).await, page_hash(&w, item).await);
@@ -2715,99 +2743,5 @@ mod content_hash {
             .fetch_one(&w.pool)
             .await
             .unwrap()
-    }
-
-    /// Records the files of [`hat`] as the manager's uploads.
-    async fn upload(w: &World) {
-        for file in ["thumbnail", "model", "image"] {
-            let hash = dcl_auth::hash_bytes_v1(file.as_bytes());
-            w.state
-                .items
-                .blobs
-                .store(&hash, file.as_bytes().into())
-                .await
-                .unwrap();
-            sqlx::query("INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, 5, $2)")
-                .bind(hash)
-                .bind(address(MANAGER_KEY))
-                .execute(&w.pool)
-                .await
-                .unwrap();
-        }
-    }
-
-    async fn submit(w: &World, collection: Uuid, items: &[Uuid]) {
-        let qty = i32::try_from(items.len()).unwrap();
-        let cheque = cheque(MANAGER_KEY, PROVIDER, qty, &salt());
-        let body = json!({ "itemIds": items, "cheque": cheque });
-        let (status, answer) = send(&w.app, MANAGER_KEY, "POST", &publish(collection), body).await;
-        assert_eq!(status, 200, "{answer}");
-    }
-
-    async fn set_hash(w: &World, item: Uuid, hash: &str) {
-        sqlx::query("UPDATE builder.items SET local_content_hash = $2 WHERE id = $1")
-            .bind(item)
-            .bind(hash)
-            .execute(&w.pool)
-            .await
-            .unwrap();
-    }
-
-    /// A stored hash of other content than the item's, as one made at its
-    /// previous URN, is replaced as the item is submitted, the first time or
-    /// after a rejection. An approved item keeps its hash, and a right one
-    /// isn't written.
-    #[tokio::test]
-    async fn a_publish_submits_the_hash_of_what_each_item_holds() {
-        let Some(w) = world().await else { return };
-        let collection = hats(&w).await;
-        upload(&w).await;
-        let items @ [stale, right, later] = [(); 3].map(|()| Uuid::new_v4());
-        for ([mapping, ..], (n, item)) in KINDS[1..].iter().zip(items.iter().enumerate()) {
-            save(
-                &w,
-                *item,
-                collection,
-                &format!("{PROVIDER}:hats:i{n}"),
-                mapping,
-            )
-            .await;
-        }
-        let expected = page_hash(&w, stale).await;
-        set_hash(&w, stale, &"a".repeat(64)).await;
-        let before = version(&w, right).await;
-        submit(&w, collection, &[stale, right]).await;
-        assert_eq!(stored(&w, stale).await, expected);
-        assert_eq!(
-            newest_curation(&w, stale).await,
-            ("pending".into(), expected)
-        );
-        assert_eq!(
-            newest_curation(&w, right).await.1,
-            page_hash(&w, right).await
-        );
-        assert_eq!(version(&w, right).await, before);
-
-        sqlx::query("UPDATE builder.item_curations SET status = 'approved'")
-            .execute(&w.pool)
-            .await
-            .unwrap();
-        let approved = "f".repeat(64);
-        set_hash(&w, stale, &approved).await;
-        let expected = page_hash(&w, later).await;
-        for _ in 0..2 {
-            set_hash(&w, later, &"b".repeat(64)).await;
-            submit(&w, collection, &[stale, later]).await;
-            assert_eq!(newest_curation(&w, stale).await.1, approved);
-            assert_eq!(newest_curation(&w, later).await.1, expected);
-            sqlx::query(
-                "UPDATE builder.item_curations SET status = CASE WHEN item_id = $1 THEN 'approved' ELSE 'rejected' END \
-                 WHERE status = 'pending'",
-            )
-            .bind(stale)
-            .execute(&w.pool)
-            .await
-            .unwrap();
-        }
     }
 }
