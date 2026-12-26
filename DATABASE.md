@@ -2742,6 +2742,11 @@ not expire or need renewal updates, avoiding contention with selected transactio
 Separate exact-stamp, single-use mint and final-delivery permissions have an original
 two-second deadline including pool acquisition; neither can be renewed from a stale
 source after cutover. Already issued credentials retain their existing validity.
+Each legacy `/ws` socket also reads the row every two seconds, by primary key, without a
+lock, in the statement that reads its wallet's realm row. That one read is the whole
+poll while the assignment and the generation are the delivered ones. The wallet safety
+transaction and its share lock follow only when one of them changed, when the socket
+needs its assignment, or when the last complete check is 25 to 35 seconds old.
 
 One bounded immutable source-specific view discovers unchanged native targets after
 restart or dropped hints. At most 49,146 targets use a canonical JSON array below

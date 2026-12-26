@@ -210,7 +210,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for AcceptedIo<S> {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use futures::{SinkExt, StreamExt};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -639,7 +639,7 @@ mod tests {
         }
     }
 
-    async fn scripted_upgrade() -> (
+    pub(in super::super) async fn scripted_upgrade() -> (
         axum::extract::ws::WebSocket,
         tokio::io::DuplexStream,
         Signal,
