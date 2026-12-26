@@ -179,8 +179,9 @@ the data and its operations.
    A changed body of a hash-named function (`content.deploy_entity_<hash>`,
    `content.unpublish_scene_<hash>`, `social.world_authorization_started_<hash>`,
    `social.world_secret_refund_<hash>`, the `explore.*_<hash>` functions the
-   generated columns call) is a new function; `migrate` creates it and
-   leaves the old one for binaries still calling it. `catalyst schema status`
+   generated columns and the Places feed's indexes call) is a new function;
+   `migrate` creates it and leaves the old one for binaries still calling it.
+   `catalyst schema status`
    lists the old ones as superseded after migrate (run before `migrate`, that
    includes the one the running binary still calls), never one a column
    default, a generated column or an index still calls (`pg_depend`; dropping
@@ -6298,6 +6299,48 @@ verify `pg_index.indisvalid` for each and compare
 `pg_get_indexdef(indexrelid)` with the schema. A failed concurrent build
 leaves an invalid index of that name, which migrate leaves as it is: drop it
 and rebuild it before running migrate.
+
+## Places feed workload
+
+`GET /api/destinations` without a lookup filter lists every place and World
+that passes the content check (`places/content_quality.rs`), sorted, with the
+total. A page of 24 or 48 rows therefore decides on every row. The Explorer
+sends one at login (`only_sdk7=true`, 48 rows).
+
+- `explore.feed_content_ok_<hash>(title, raw, world)` is the part of the check
+  that reads the row alone: the picture, the title and the creator. It is
+  immutable, and the constants of `content_quality.rs` render it. The
+  highlight and the road parcels (`explore.road_positions`) stay in the
+  statement.
+- `place_feed_idx` on `explore.place` and `place_world_local_feed_idx` on
+  `explore.place_world_local` are partial: enabled, in the directory, and
+  highlighted or passing the function. A page reads no document to decide on
+  a row. PostgreSQL uses them only while the statement repeats their
+  condition as fixed text; a test compares the two.
+- Their key is the answer of the SDK 7 filter, so one index serves the feed
+  with and without it. `place_sdk7_idx` holds the same answer for every
+  place. It serves the filter on the other lists, and it is not partial
+  because the planner uses an expression's statistics only from a
+  non-partial index. A list that names its rows (a creator, an owner,
+  favorites, ids or parcels) binds the SDK instead: with those statistics
+  PostgreSQL joins whole tables for a few rows.
+- No index of the three holds text. Nothing bounds the length of `id`,
+  `world_name` and `base_position` together (at most each has an index of its
+  own, whose entry holds about 2.7 KB), so an entry with the three could
+  refuse a row that is valid without it. A page reads them from the row, not
+  its document.
+- Lists that name Worlds or parcels skip the check, and lookups never had it.
+
+A write of a place runs the function once, about 0.01 ms, and adds one
+boolean entry to each index of its table.
+
+The three indexes are in `schema_migrate::CONCURRENT_INDEXES`, so `catalyst
+schema migrate` builds them beside the readers and the writers once its
+transaction commits. A binary refuses to start without the function and only
+warns without an index: the lists then answer the same rows from a scan. A
+changed check is a function of a new name; `migrate` then drops the two feed
+indexes and builds them again under their names, and until the build ends, or
+while an older binary runs, the feed is a scan.
 
 ## Place catalogue mirror starts and derived-row reads
 

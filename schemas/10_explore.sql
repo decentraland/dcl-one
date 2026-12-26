@@ -122,6 +122,35 @@ CREATE TABLE explore.place (
     CONSTRAINT place_origin_known CHECK (origin IN ('upstream', 'local'))
 );
 
+-- Whether a place has what the destinations feed asks of it: a picture, a
+-- title and a creator of its own (places/content_quality.rs renders it). Not
+-- a SQL body: that computed the title for each check that reads it.
+CREATE FUNCTION explore.feed_content_ok_3f8df6081529(title text, raw jsonb, world boolean) RETURNS boolean
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE COST 300 AS $$
+DECLARE
+    image text := raw->>'image';
+    contact text := TRIM(COALESCE(raw->>'contact_name', ''));
+    shown text;
+BEGIN
+    IF TRIM(COALESCE(image, '')) = '' OR image LIKE ANY (ARRAY['%/map.png%', '%bafkreidj26s7aenyxfthfdibnqonzqm5ptc4iamml744gmcyuokewkr76y%', '%bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku%', '%QmdfTbBqBPQ7VNxZEYEj14VmRuZBkqFbiwReogJgS1zR1n%']) THEN
+        RETURN false;
+    END IF;
+    IF TRIM(COALESCE(raw->>'owner', '')) = ''
+       AND (world IS NOT TRUE OR TRIM(COALESCE(raw->>'creator_address', '')) = '')
+       AND (contact = '' OR LOWER(contact) = 'sdk') THEN
+        RETURN false;
+    END IF;
+    -- A title without markup needs no more than its whitespace collapsed.
+    IF strpos(title, '<') = 0 AND strpos(title, '\') = 0 THEN
+        shown := REGEXP_REPLACE(title, '\s+', ' ', 'g');
+    ELSE
+        shown := REGEXP_REPLACE((CASE WHEN strpos(title, '<') = 0 AND strpos(title, '\') = 0 THEN title ELSE (SELECT CASE WHEN p = title OR p ~ '[[:alnum:]]' THEN p WHEN title ~ '[[:alnum:]]' AND REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g') ~* '<(?!/?(?:a|action|align|allcaps|alpha|b|br|class|color|cr|cspace|font|font-weight|gradient|i|indent|line-height|line-indent|link|lowercase|margin|margin-left|margin-right|mark|material|mspace|nbsp|nobr|noparse|page|pos|rotate|s|scale|shy|size|smallcaps|space|sprite|strikethrough|style|sub|sup|table|td|th|tr|u|uppercase|voffset|width|zwj|zwsp)[ =/>])/?[a-z][^<>]*>' THEN REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '[<>]', ' ', 'g'), '\\', '', 'g') ELSE '' END FROM (SELECT CASE WHEN REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g') ~ '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>' THEN REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '[<>\\]', '', 'g') ELSE REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g') END AS p) plain) END), '\s+', ' ', 'g');
+    END IF;
+    RETURN TRIM(COALESCE(shown, '')) <> ''
+       AND shown !~ '(^|[^A-Za-z0-9])[Tt][Ee][Ss][Tt]([^A-Za-z0-9]|$)|(^|[A-Za-z0-9])Test([A-Z]|[^A-Za-z0-9]|$)'
+       AND LOWER(TRIM(REGEXP_REPLACE(shown, '\s*[0-9]+\s*$', ''))) <> ALL (ARRAY['untitled', 'interactive-text', 'interactive text', 'scene', 'new scene', 'sdk7 scene template', 'empty scene', 'empty']);
+END $$;
+
 CREATE INDEX place_world_name_col_idx ON explore.place (lower(world_name));
 CREATE INDEX place_fetched_at_idx ON explore.place (fetched_at);
 -- The rows derived from this node's scenes (places/derive.rs): the derive's
@@ -157,6 +186,23 @@ CREATE INDEX place_like_score_world_only_idx ON explore.place
 CREATE INDEX place_like_score_world_updated_idx ON explore.place
     (like_score_num DESC NULLS LAST, COALESCE(updated_at_ts, deployed_at) DESC, id)
     WHERE disabled IS FALSE AND world IS TRUE;
+-- The destinations feed (`GET /api/destinations` naming no place): the rows it
+-- lists, so a page reads no document to decide on one. The condition is the
+-- feed's own (query.rs build_where_from), which PostgreSQL must find repeated
+-- in the statement. The key is the SDK 7 filter's answer, for the feed the
+-- Explorer opens with. It holds no text: a row whose id, name and base were
+-- too long for an index entry together could not be written. Built
+-- concurrently, as place_sdk7_idx (schema_migrate::CONCURRENT_INDEXES).
+CREATE INDEX place_feed_idx ON explore.place
+    (((raw->>'sdk' = '7' OR raw->>'sdk' LIKE '7.%')))
+    WHERE disabled IS FALSE
+      AND (world IS FALSE OR COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true) IS TRUE)
+      AND (highlighted IS TRUE OR explore.feed_content_ok_3f8df6081529(title, raw, world));
+-- The SDK 7 filter of the other lists. Not partial: its statistics tell the
+-- planner how many places are SDK 7 (see place_source_fetched_idx), for the
+-- feed too.
+CREATE INDEX place_sdk7_idx ON explore.place
+    (((raw->>'sdk' = '7' OR raw->>'sdk' LIKE '7.%')));
 -- `textsearch @@ to_tsquery(...)` of a searched list (query.rs build_where_from).
 CREATE INDEX place_textsearch_gin ON explore.place USING gin (textsearch);
 -- `LOWER(COALESCE(raw->>'owner', creator_address)) = $1` of an owner-filtered
@@ -237,6 +283,12 @@ CREATE INDEX place_world_local_like_score_idx ON explore.place_world_local
     (like_score_num DESC NULLS LAST, COALESCE(updated_at_ts, deployed_at) DESC, id)
     WHERE disabled IS FALSE;
 CREATE INDEX place_world_local_textsearch_gin ON explore.place_world_local USING gin (textsearch);
+-- place_feed_idx for the local leg.
+CREATE INDEX place_world_local_feed_idx ON explore.place_world_local
+    (((raw->>'sdk' = '7' OR raw->>'sdk' LIKE '7.%')))
+    WHERE disabled IS FALSE
+      AND (world IS FALSE OR COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true) IS TRUE)
+      AND (highlighted IS TRUE OR explore.feed_content_ok_3f8df6081529(title, raw, world));
 
 -- Public owner-filtered world lists probe both catalogue legs through place_indexed.
 CREATE INDEX place_world_owner_idx ON explore.place
