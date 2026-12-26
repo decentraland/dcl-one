@@ -70,8 +70,10 @@ pub struct Bottleneck {
 }
 
 /// What the wire adds to each send's payload, bytes: the IPv4 and UDP headers (28) and a QUIC
-/// short header, datagram frame and authentication tag (about 32).
-pub const WIRE_OVERHEAD_BYTES: usize = 60;
+/// short header, datagram frame and authentication tag (26). The size of a sender's
+/// input counts the header its client puts ahead of it; the reliable messages on the other links,
+/// none of which has a bottleneck in the shared cases, are weighed without theirs.
+pub const WIRE_OVERHEAD_BYTES: usize = 54;
 
 /// Rare long delays on top of the jitter, as a congested or wireless hop adds them: this share of
 /// sends takes an extra delay drawn from an exponential distribution of this mean, cut at the
