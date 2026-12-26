@@ -1204,7 +1204,7 @@ fn write_remote_poses(
         // collider in its way stops there.
         actual.translation = pose.position.with_y(pose.position.y.max(0.0));
         // The path's own velocity, without the correction offset's motion: the gait follows the
-        // movement played, not the corrections.
+        // movement played, not the corrections. A large correction turns it with the body.
         dynamic_state.velocity = pose.velocity;
         apply_locomotion(&mut dynamic_state, &locomotion);
         gait.0 = locomotion.movement_blend;
@@ -3366,6 +3366,56 @@ mod tests {
         ] {
             assert_eq!(RemoteGait(blend).move_kind(), gait, "{blend:?}");
         }
+    }
+
+    /// A sender runs east at 10 m/s and stops as a 2 s outage starts; its standing states then
+    /// come all at once. Its avatar ran on past the stop and slides back to it, facing east
+    /// throughout, though the running states leave the buffer before it is there. The stop decodes
+    /// at the last running state, or a rounding of its position short of it.
+    #[test]
+    fn a_stop_in_an_outage_does_not_turn_the_avatar_round() {
+        for short in [0.0, 0.03, 0.06] {
+            for fps in [60, 240] {
+                stop_in_an_outage(short, Duration::from_secs(1) / fps);
+            }
+        }
+    }
+
+    fn stop_in_an_outage(short: f32, step: Duration) {
+        let (mut app, avatar) = app_with_avatar(step);
+        let s0 = SERVER_AHEAD + 0.5;
+        let east = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        let states = (0..60)
+            .map(|k| {
+                let s = s0 + 0.1 * k as f64;
+                let speed = if k <= 20 { 10.0 } else { 0.0 };
+                let x = if k <= 20 { k as f32 } else { 20.0 - short };
+                let mut ev = event(avatar, s, x, speed);
+                ev.rotation = DclQuat::from_bevy_quat(east);
+                let received = if (21..=40).contains(&k) {
+                    s0 + 4.0 - SERVER_AHEAD + 0.020
+                } else {
+                    s - SERVER_AHEAD + 0.020 + jitter(k)
+                };
+                pulse(&app, ev, PulseSampleKind::Delta, 0, received)
+            })
+            .collect();
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        let mut furthest = 0.0f32;
+        while t_play(&app, avatar) < s0 + 5.0 {
+            frame(&mut app, &mut feed);
+            furthest = furthest.max(rendered_x(&app, avatar));
+            let forward = app.world().get::<Transform>(avatar).unwrap().forward();
+            assert!(
+                forward.x > 0.999,
+                "{short} m short, {step:?} a frame: facing {forward:?} at {:.3} s",
+                t_play(&app, avatar) - s0
+            );
+        }
+        let stopped = rendered_x(&app, avatar);
+        assert!((stopped + short - 20.0).abs() < 0.05, "{stopped}");
+        assert!(furthest > stopped + 1.1, "ran on to {furthest}");
     }
 
     #[test]
