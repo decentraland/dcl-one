@@ -130,3 +130,44 @@ describe('Component operation tests', () => {
     expect(buf.remainingBytes()).toBe(0)
   })
 })
+
+describe('when a record declares a length below its own header', () => {
+  // length < CRDT_MESSAGE_HEADER_LENGTH (8): the record cannot hold its own header. The reader
+  // advances by the declared length, so a zero-length record would leave the offset unchanged
+  // and the surrounding read loop would never terminate.
+  const malformed = (declaredLength: number) =>
+    new ReadWriteByteBuffer(
+      // declared length, an unknown type, then padding so the buffer outlives one record
+      new Uint8Array([declaredLength, 0, 0, 0, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      0
+    )
+
+  it('and the length is zero, should reject it rather than loop', () => {
+    const buf = malformed(0)
+    expect(CrdtMessageProtocol.validate(buf)).toBe(false)
+    expect(CrdtMessageProtocol.getHeader(buf)).toBe(null)
+    expect(CrdtMessageProtocol.consumeMessage(buf)).toBe(false)
+    expect(readMessage(buf)).toBe(null)
+  })
+
+  it('and the length is non-zero but below the header, should reject it', () => {
+    for (const declaredLength of [1, 4, 7]) {
+      const buf = malformed(declaredLength)
+      expect(CrdtMessageProtocol.validate(buf)).toBe(false)
+      expect(CrdtMessageProtocol.getHeader(buf)).toBe(null)
+    }
+  })
+
+  it('and a reader consumes a chunk ending in such a record, should terminate', () => {
+    const buf = malformed(0)
+    let iterations = 0
+    while (CrdtMessageProtocol.getHeader(buf)) {
+      const before = buf.currentReadOffset()
+      CrdtMessageProtocol.consumeMessage(buf)
+      // a non-advancing read would never terminate the loop
+      expect(buf.currentReadOffset()).toBeGreaterThan(before)
+      if (++iterations > 1000) throw new Error('reader did not terminate on a malformed record')
+    }
+    expect(iterations).toBe(0)
+  })
+})
