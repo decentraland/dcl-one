@@ -691,6 +691,7 @@
   .faqsCta { width: 100%; }
 }
 @media (max-width: 767px) {
+  .hero { padding-block: var(--dcl-space-8); }
   .ctaDesktop { display: none; }
   .ctaMobile { display: inline-flex; }
   .desktopOnly { display: none; }
