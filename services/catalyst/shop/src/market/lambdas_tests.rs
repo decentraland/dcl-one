@@ -3508,6 +3508,17 @@ async fn a_backpack_entry_answers_every_page_and_form_of_its_query() {
     }
     assert_eq!(state.explorer_cache.len(), 1);
 
+    // Each filter has its own entry, also one that is empty or holds a comma.
+    for (query, total) in [
+        ("category=", 0),
+        ("category=eyes&category=hat", 2),
+        ("category=eyes,hat", 0),
+        ("", 3),
+    ] {
+        let body = backpack(OWNER, query).await;
+        assert_eq!(body["totalAmount"], json!(total), "{query}");
+    }
+
     let only_base =
         json!({ "elements": [female, eyes], "totalAmount": 2, "pageNum": 1, "pageSize": 100 });
     for address in [

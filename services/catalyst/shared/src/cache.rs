@@ -125,6 +125,15 @@ const WAIT_RECHECK: Duration = Duration::from_millis(250);
 /// The most heap a store frees on its own thread (about 0.2 ms).
 const FREED_HERE: usize = 1 << 20;
 
+/// Drops `dropped`, which holds `bytes`: many are not freed on a request's thread.
+fn free<T: Send + 'static>(bytes: usize, dropped: T) {
+    if bytes > FREED_HERE
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+        runtime.spawn_blocking(move || drop(dropped));
+    }
+}
+
 /// A map's bound in bytes ([`TtlMap::max_bytes`]).
 struct ByteBound<K, V> {
     max: usize,
@@ -338,13 +347,21 @@ where
     }
 
     pub fn clear(&self) {
+        let Some(bound) = &self.max_bytes else {
+            self.map.clear();
+            return;
+        };
         // Held over both, so an entry stored meanwhile is counted after.
-        let mut held = self.max_bytes.as_ref().map(|bound| bound.held.lock());
-        self.map.clear();
-        if let Some(held) = &mut held {
-            held.bytes = 0;
-            held.stored.clear();
-        }
+        let mut held = bound.held.lock();
+        let mut values = Vec::with_capacity(self.map.len());
+        self.map.retain(|_, slot| {
+            values.push(slot.cached.take());
+            false
+        });
+        let bytes = std::mem::take(&mut held.bytes);
+        let stored = std::mem::take(&mut held.stored);
+        drop(held);
+        free(bytes, (values, stored));
     }
 
     /// Drops `key`'s entry, as an eviction would (an expiry keeps the value for
@@ -465,12 +482,8 @@ where
             dropped.push((value, key, oldest));
         }
         drop(held);
-        // After a quiet time that can be the whole map: not on a request's thread.
-        if freed > FREED_HERE
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            runtime.spawn_blocking(move || drop((old, dropped)));
-        }
+        // After a quiet time that can be the whole map.
+        free(freed, (old, dropped));
     }
 
     /// Makes room for `incoming` new keys in a bounded map: once full, expired
@@ -1909,7 +1922,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_that_frees_much_frees_it_on_another_thread() {
+    async fn much_is_freed_on_another_thread() {
         struct Freed(std::sync::mpsc::Sender<std::thread::ThreadId>);
         impl Drop for Freed {
             fn drop(&mut self) {
@@ -1930,6 +1943,14 @@ mod tests {
             map.insert(1, (bytes - structs, Arc::new(Freed(freed))));
             let other = Arc::new(Freed(std::sync::mpsc::channel().0));
             map.insert(2, (2 * FREED_HERE - structs, other));
+            let on = on.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(on != std::thread::current().id(), elsewhere, "{bytes}");
+
+            let (freed, on) = std::sync::mpsc::channel();
+            map.clear();
+            map.insert(1, (bytes - structs, Arc::new(Freed(freed))));
+            map.clear();
+            assert_eq!((map.len(), map.bytes()), (0, 0));
             let on = on.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(on != std::thread::current().id(), elsewhere, "{bytes}");
         }

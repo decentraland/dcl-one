@@ -776,19 +776,22 @@ async fn explorer_items(
     ct_sorted.sort();
     let mut cats_sorted = q.categories.clone();
     cats_sorted.sort();
-    let filter_key = format!(
-        "name={}|cats={}|rarity={}|smart={}|network={}|tp={}",
-        q.name.as_deref().unwrap_or(""),
-        cats_sorted.join(","),
-        q.rarity.as_deref().unwrap_or(""),
+    // As JSON, so that each way of filtering has its own entry: an empty category matches nothing,
+    // and one with a comma is not two.
+    let providers = q.providers.as_ref().map(|providers| {
+        let mut names: Vec<_> = providers.iter().collect();
+        names.sort_unstable();
+        names
+    });
+    let filter_key = json!([
+        q.name,
+        cats_sorted,
+        q.rarity,
         q.is_smart_wearable,
-        q.network.unwrap_or(""),
-        q.providers.as_ref().map_or_else(String::new, |providers| {
-            let mut names: Vec<_> = providers.iter().collect();
-            names.sort_unstable();
-            json!(names).to_string()
-        }),
-    );
+        q.network,
+        providers
+    ])
+    .to_string();
     let cache_key: ExplorerKey = (
         addr_lc.clone(),
         ct_sorted.join(","),

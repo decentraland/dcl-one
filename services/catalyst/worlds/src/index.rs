@@ -46,7 +46,10 @@ impl Default for IndexState {
         Self {
             whole: TtlMap::bounded(INDEX_MEMO_TTL, 1),
             pages: TtlMap::bounded(INDEX_MEMO_TTL, INDEX_MEMO_PAGES)
-                .max_bytes(INDEX_MEMO_BYTES, |_, page: &Arc<IndexPage>| page.body.len())
+                // A body's buffer grew by doubling, so it can hold twice its length.
+                .max_bytes(INDEX_MEMO_BYTES, |_, page: &Arc<IndexPage>| {
+                    2 * page.body.len()
+                })
                 .keep_expired(),
             revision: LazyRevision::default(),
         }
