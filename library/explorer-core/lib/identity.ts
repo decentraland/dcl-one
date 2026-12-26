@@ -77,3 +77,8 @@ export function splitName(label: string): { base: string; tag: string } {
   const i = label.indexOf('#')
   return i >= 0 ? { base: label.slice(0, i), tag: label.slice(i) } : { base: label, tag: '' }
 }
+
+/** A player's name without its tag, or their short address while no name is known. */
+export function nameOrAddress(profile: { name: string } | undefined, address: string): string {
+  return splitName(profile?.name ?? '').base || shortAddr(address)
+}

@@ -9,7 +9,7 @@ import goIcon from '../../assets/lobby/jump-in-rounded.png'
 import locationIcon from '../../assets/lobby/location-icn.png'
 import warningIcon from '../../assets/map/panel/warning.png'
 import { MaskIcon, Skeleton as SharedSkeleton, Spinner } from '@dcl/one-ui'
-import { shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
+import { nameOrAddress, userColor } from '@explorer-core/lib/identity'
 import { isDestination } from '@explorer-core/features/lobby/goto'
 import type { EventData } from '@explorer-core/engine/protocol'
 import { eventAttendees, startsInText } from '@explorer-core/features/lobby/lobbyEvents'
@@ -200,7 +200,7 @@ function useNamedFriend(friend: Friend): Friend {
   if (!nameless) return friend
   return {
     ...friend,
-    name: splitName(profile?.name ?? '').base || shortAddr(friend.address),
+    name: nameOrAddress(profile, friend.address),
     claimed: profile?.hasClaimedName,
     nameColor: friend.nameColor ?? profile?.nameColor,
     picture: friend.picture ?? profile?.picture

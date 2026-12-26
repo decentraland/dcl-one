@@ -117,8 +117,10 @@ export function registerFriends(ctx: Ctx): void {
   let blockedByStale = true
   let blocksRetryWait = 0
   let blocksRetryAt = 0
-  // Read both on the next poll, even while a retry waits.
+  let blocksChanges = 0
+  // Read both on the next poll, even while a retry waits or a read is out.
   const blocksChanged = (): void => {
+    blocksChanges++
     blockedStale = true
     blockedByStale = true
     blocksRetryAt = 0
@@ -169,6 +171,7 @@ export function registerFriends(ctx: Ctx): void {
       ])
       if (accountChanged()) return
       const readBlocks = elapsed >= blocksRetryAt
+      const seenChanges = blocksChanges
       let blocksFailed = false
       // The blocked list is a network call to the social service (the rest is the engine's
       // in-memory copy), so it's fetched only when it can have changed, not on every poll.
@@ -199,7 +202,7 @@ export function registerFriends(ctx: Ctx): void {
       }
       if (blocksFailed) {
         blocksRetryWait = Math.min(Math.max(blocksRetryWait * 2, BLOCKS_RETRY_S), BLOCKS_RETRY_MAX_S)
-        blocksRetryAt = elapsed + blocksRetryWait
+        if (blocksChanges === seenChanges) blocksRetryAt = elapsed + blocksRetryWait
       } else if (readBlocks) blocksRetryWait = 0
       push(true, online, received, sent, blocked, blockedUsers, blockedBy, false)
     } catch (e) {

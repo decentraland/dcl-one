@@ -175,6 +175,22 @@ describe('bridge friends: a blocked list that cannot be read', () => {
     signIn('0xother')
     expect(await pollUntil(210)).toEqual([206, 207, 209])
   })
+
+  it('reads a block made while a read that then fails is out on the next poll', async () => {
+    const { sent, poll } = start()
+    social.getBlockedUsers.mockRejectedValue(new Error('social down'))
+    for (let i = 0; i < 3; i++) await poll()
+    let fail = (_e: Error): void => {}
+    social.getBlockedUsers.mockImplementationOnce(async () => await new Promise((_resolve, reject) => (fail = reject)))
+    await poll()
+    relays.get('blockUpdates')?.()
+    fail(new Error('social down'))
+    await flush()
+
+    social.getBlockedUsers.mockResolvedValue([{ address: '0xnew', name: 'New', hasClaimedName: false }])
+    await poll()
+    expect(lastFriends(sent)?.blocked).toEqual(['0xnew'])
+  })
 })
 
 describe('bridge friends: blocked-by', () => {
