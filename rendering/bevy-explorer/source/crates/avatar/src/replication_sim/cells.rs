@@ -54,7 +54,7 @@ use super::{
     Arrival, Net, Receiver, RemotePose,
 };
 
-/// What a cell must meet: under clean conditions ([`Net::clean`]) or poor ones.
+/// What a cell must meet: under clean conditions ([`clean`]) or poor ones.
 #[derive(Clone, Copy)]
 struct Bar {
     /// The network's level, N0 to N10 ([`level`]), which the perception bars that hold only up to
