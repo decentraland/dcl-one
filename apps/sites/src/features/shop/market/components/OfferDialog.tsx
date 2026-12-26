@@ -56,6 +56,9 @@ function sendingLead({ phase, approves }: Sending, asks: boolean, chain: string)
 /** What the form says of it, which has no Authorize to press again. */
 const stillConfirming = (chainId: number): string => `Your MANA authorization is still confirming on ${chainLabel(chainId)}.`;
 
+/** What its own step says of it. `cause`: the approval still out. */
+const checkAgain = (chainId: number, cause: unknown): Error => new Error(`${stillConfirming(chainId)} Press Authorize again in a moment to check it.`, { cause });
+
 /** The steps of an offer sent in one press, and where it is in them. */
 function sendingSteps({ phase, approves }: Sending, contract: { name: string; href?: string }, chain: string): ShopSendOfferSendStep[] {
   const steps = [...(approves ? (["approving"] as const) : []), "signing" as const, "publishing" as const];
@@ -231,11 +234,12 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const asks = session.kind === "web3";
   const busy = write.busy || permit.busy;
   // An approval that went out and may still be confirming keeps its step while a read it needs fails: Authorize reads it again.
-  const confirming = permit.state.kind === "failed" && isTxPending((permit.state.error as { cause?: unknown } | null)?.cause);
+  const out = permit.state.kind === "failed" ? (permit.state.error as { cause?: unknown } | null)?.cause : null;
+  const confirming = isTxPending(out);
   const unread = [balance, terms, allowance].filter((read) => read.isError);
   // Which of its two steps a wallet's offer is at. One under way keeps its own; otherwise what is authorized says it, and
   // the form comes back when that can't be told any more.
-  const at = !completing ? null : permit.busy ? "authorize" : completing.authorized || write.busy ? "sign" : !ready ? (confirming && unread.length > 0 ? "authorize" : null) : approves !== null ? "authorize" : "sign";
+  const at = !completing ? null : permit.busy ? "authorize" : completing.authorized || write.busy ? "sign" : !ready ? (confirming && !short && unread.length > 0 ? "authorize" : null) : approves !== null ? "authorize" : "sign";
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
@@ -264,8 +268,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     const all = shown ? offerTotal(shown, amount) : null;
     const warned = completing ? completing.warned : beyond !== null;
     const mana = approves === null ? null : formatMana(approves, { group: true });
-    // Once it was authorized something did go out, so it is the offer that wasn't sent.
-    const unsent = authorized ? "The offer wasn't sent." : "Nothing was sent.";
+    // Once an authorization went out something was sent, so it is the offer that wasn't.
+    const went = authorized !== null || confirming;
+    const unsent = went ? "The offer wasn't sent." : "Nothing was sent.";
     // What has to be changed or read again in the form.
     const inForm = (error: Error) => {
       setCompleting(null);
@@ -279,14 +284,17 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     const sent = run("Sending your offer…", "Offer sent.", async (_progress, review) => {
       // The balance on screen may be half a minute old, and the dialog may have been open past the expiry.
       const held = await qc.fetchQuery({ ...balanceRead, staleTime: 0 }).catch(() => {
+        // This press didn't get to look at the approval sent before, so it is as it was.
+        if (part === "authorize" && confirming) throw checkAgain(chainId, out);
         throw new Error(`We couldn't check your MANA balance. ${unsent}`);
       });
       if (held < amount) throw inForm(new Error(`You don't have enough MANA for this offer. ${unsent}`));
       // The warning that the open offers add up to more than the balance comes before the offer, never after it.
-      if (all !== null && !warned && held < all) throw inForm(new Error(`Your MANA balance changed, so ${authorized ? "the offer wasn't sent" : "nothing was sent"}. Check the amounts and send the offer again.`));
+      if (all !== null && !warned && held < all) throw inForm(new Error(`Your MANA balance changed, so ${went ? "the offer wasn't sent" : "nothing was sent"}. Check the amounts and send the offer again.`));
       if (!(expiresAtMs > now())) throw inForm(new Error(`The expiration date has already passed. ${unsent}`));
       const fingerprint = await estate.fingerprint().catch((e: unknown) => {
-        const said = authorized && e instanceof EstateCheckError ? new Error(`${e.why} ${unsent}`, { cause: e }) : (e as Error);
+        if (part === "authorize" && confirming && e instanceof EstateCheckError && e.later) throw checkAgain(chainId, out);
+        const said = went && e instanceof EstateCheckError ? new Error(`${e.why} ${unsent}`, { cause: e }) : (e as Error);
         throw e instanceof EstateCheckError && !e.later ? inForm(said) : said;
       });
       if (!review.live()) throw new ReviewEndedError(`This offer changed before it was signed. ${unsent}`);
@@ -316,7 +324,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         if (!(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: relayed ? termsRead.queryKey : allowanceRead.queryKey });
         const stays = authorized?.mana ?? (phases.includes("approving") && phases.at(-1) === "signing" ? mana : null);
         if (declined(e) && stays !== null) throw new Error(`You declined the offer in your wallet, so it wasn't sent. Your authorization for ${stays} MANA stays.`, { cause: e });
-        if (part === "authorize" && isTxPending(e)) throw new Error(`${stillConfirming(chainId)} Press Authorize again in a moment to check it.`, { cause: e });
+        if (part === "authorize" && isTxPending(e)) throw checkAgain(chainId, e);
         if (authorized && e instanceof AuthorizationUnreadError) throw new Error("We couldn't read your MANA authorization, so the offer wasn't sent. Try again in a moment.", { cause: e });
         // An approval may have gone out before, so it isn't said that nothing was sent.
         if (inApp && e instanceof WalletAccountChangedError) throw new Error("Your sign-in changed before the offer was sent, so it wasn't. Try again.", { cause: e });
@@ -352,6 +360,12 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       });
   };
 
+  /** Reads again what couldn't be read of an authorization still confirming; with everything read, Authorize goes on. */
+  const reread = () => {
+    if (dayPassed()) return askAnotherDate();
+    unread.forEach((read) => void read.refetch());
+  };
+
   /** A change in the form is another offer: its steps start with Send offer, never by themselves once a read recovers. */
   const editing = () => setCompleting(null);
 
@@ -376,7 +390,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         }
       : undefined;
 
-  const rereading = at === "authorize" && !busy && !ready && unread.some((read) => read.isFetching);
+  // Offline they wait for a connection, and so does the step.
+  const rereading = at === "authorize" && !busy && !ready && unread.some((read) => read.fetchStatus !== "idle");
   // An authorization's failure ends with its step: Sign offer comes once the MANA is authorized, whatever its wait said.
   const failure = permit.state.kind === "failed" && at !== "sign" ? permit.state : write.state.kind === "failed" ? write.state : null;
   const step: ShopSendOfferStep =
@@ -411,7 +426,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 settingsHref: shopPath("settings"),
                 busy: busy ? sendingLead(sendingNow, asks, chainLabel(chainId)) : rereading ? "Checking your MANA authorization…" : undefined,
                 status: failure && !busy && !rereading ? <Alert tone="error">{writeFailureText(failure.error)}</Alert> : null,
-                onNext: () => (at === "authorize" && !ready ? unread.forEach((read) => void read.refetch()) : send(at)),
+                onNext: () => (at === "authorize" && !ready ? reread() : send(at)),
                 ...(at === "sign"
                   ? { at, amount: formatMana(amount ?? (0n as ManaWei), { group: true }) }
                   : { at, approval: { ...(permit.busy || !approval ? asked : approval)!, contract: { ...contract, name: "Decentraland Marketplace" } }, networkFee: !relayed }),

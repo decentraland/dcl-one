@@ -37,7 +37,8 @@ function OwnedLand({ address }: { address: string }) {
   const query = useInfiniteQuery({
     queryKey,
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => fetchOwnedLandPage(address, { first: PAGE_SIZE, skip: pageParam }, { client: shopClient(), signal }),
+    // It takes no `signal`: a query that does drops the next page asked for offline when another tab is opened.
+    queryFn: ({ pageParam }) => fetchOwnedLandPage(address, { first: PAGE_SIZE, skip: pageParam }, { client: shopClient() }),
     getNextPageParam: (last, pages) => {
       const loaded = pages.reduce((n, page) => n + page.results.length, 0);
       return loaded < last.total && last.results.length > 0 ? loaded : undefined;

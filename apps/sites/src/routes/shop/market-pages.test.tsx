@@ -1917,6 +1917,105 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(signedKinds(m)).toEqual(["MetaTransaction"]);
       });
 
+      const CONFIRMING = "Your MANA authorization is still confirming on Polygon. Press Authorize again in a moment to check it.";
+      /** An offer whose authorization went out and was still confirming when its wait ran out. */
+      const confirming = async (opts: Parameters<typeof mount>[0] = {}) => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+        const m = await start({ pending: () => true, allowance: 0n, ...opts });
+        press("Authorize");
+        await waitFor(() => expect(relayed).toHaveLength(1));
+        await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+        await within(complete()).findByText(CONFIRMING);
+        return m;
+      };
+      const failTerms = (state: { down: boolean }) => {
+        const answer = others(100);
+        return { ...answer, reply: (request: Parameters<typeof answer.reply>[0]) => (state.down ? { status: 503, body: { ok: false } } : answer.reply(request)) };
+      };
+
+      /** What the offer covers read again, without an answer, as the dialog then shows it. */
+      const unreadTerms = async (m: Awaited<ReturnType<typeof confirming>>, state: { down: boolean }) => {
+        state.down = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.status)).toEqual(["error"]);
+        expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
+      };
+
+      it("stays on its step when the press that checks it can't read the balance, and never says that nothing was sent", async () => {
+        let down = false;
+        const m = await confirming({
+          balance: () => {
+            if (down) throw new Error("no answer");
+            return 1000n * WHOLE;
+          },
+        });
+        down = true;
+        press("Authorize");
+        await waitFor(() => expect(m.client.getQueryCache().findAll({ queryKey: ["mana-balance"] }).map((q) => q.state.status)).toContain("error"));
+        expect(await within(complete()).findByText(CONFIRMING)).toBeInTheDocument();
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
+        expect(screen.queryByText(/Nothing was sent/)).toBeNull();
+        expect(screen.queryByLabelText("Offer amount")).toBeNull();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it.each([
+        ["this offer", 50n, "You don't have enough MANA for this offer. The offer wasn't sent."],
+        ["all of them", 100n, "Your MANA balance changed, so the offer wasn't sent. Check the amounts and send the offer again."],
+      ])("says that the offer wasn't sent, not that nothing was, when the press that checks it finds too little MANA for %s", async (_, left, says) => {
+        let held = 1000n;
+        await confirming({ balance: () => held * WHOLE });
+        held = left;
+        press("Authorize");
+        expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
+        expect(screen.getByText(says)).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("goes back to the form when the balance is known to be short, whatever other read failed", async () => {
+        const state = { down: false };
+        let held = 1000n;
+        const m = await confirming({ balance: () => held * WHOLE, bids: failTerms(state) });
+        await unreadTerms(m, state);
+        held = 50n;
+        await act(() => m.client.refetchQueries({ queryKey: ["mana-balance"] }));
+        expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
+        expect(screen.getByText("You don't have enough MANA.")).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("asks for another date, and reads nothing, when the day chosen came before the press that reads it again", async () => {
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        await unreadTerms(m, state);
+        const reads = () => m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.errorUpdateCount);
+        const before = reads();
+        vi.setSystemTime(FIXTURE_NOW + 30 * 86_400_000);
+        press("Authorize");
+        expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(reads()).toEqual(before);
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("shows that it waits when it is read again offline, and goes on with the connection", async () => {
+        onTestFinished(() => onlineManager.setOnline(true));
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        await unreadTerms(m, state);
+        state.down = false;
+        onlineManager.setOnline(false);
+        press("Authorize");
+        expect(await within(complete()).findByText("Checking your MANA authorization…")).toBeInTheDocument();
+        expect(within(complete()).queryByText(CONFIRMING)).toBeNull();
+        act(() => onlineManager.setOnline(true));
+        await waitFor(() => expect(within(complete()).queryByText("Checking your MANA authorization…")).toBeNull());
+        expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
+        expect(relayed).toHaveLength(1);
+      });
+
       it("points to no Authorize in the form when the balance fell short while it confirms", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
         let held = 1000n;

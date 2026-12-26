@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A wallet's offer on an Estate, on its page: signed for the parcels on screen, with the fingerprint the registry asks for.
 import "@/features/shop/test-setup";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetShopQueries } from "@shop/discovery/queryCache";
@@ -9,6 +9,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
+import { resetUnconfirmedApprovalsForTests } from "@/features/shop/market/lib/mana";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { BOOK } from "@shop/payment/fixtures";
 import { mountShop } from "./market-test-harness";
@@ -24,6 +25,7 @@ let posted: { received: { extra: string }[] }[];
 
 beforeEach(() => {
   resetShopQueries();
+  resetUnconfirmedApprovalsForTests();
   posted = [];
   made = 0;
   vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true } as never);
@@ -34,7 +36,10 @@ beforeEach(() => {
     },
   });
 });
-afterEach(() => restore());
+afterEach(() => {
+  restore();
+  vi.useRealTimers();
+});
 
 let made = 0;
 const bids: FakeRoute = { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: made, page: 0, pages: 0, limit: 1000 } } }) };
@@ -93,6 +98,38 @@ describe("a wallet's offer on an Estate", () => {
     expect(wallet.signed).toEqual([]);
     expect(wallet.sent).toEqual([]);
     expect(posted).toEqual([]);
+  });
+
+  it("should keep an authorization still confirming on its step when its parcels can't be read, and say that the offer wasn't sent once they changed", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    restore();
+    restore = fakeChain({
+      pending: new Set([`0x${"1".padStart(64, "0")}`]),
+      contracts: {
+        [latestOffChainMarketplace(1).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+        [manaToken(1).address]: { abi: ERC20_ABI, answer: (fn) => (fn === "allowance" ? 0n : 10n ** 30n) },
+      },
+    });
+    const { wallet, send } = await open(estate);
+    await waitFor(() => expect(send()).toBeEnabled());
+    fireEvent.click(send());
+    const authorize = () => fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+    authorize();
+    await waitFor(() => expect(wallet.sent).toHaveLength(1));
+    await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+    const says = "Your MANA authorization is still confirming on Ethereum. Press Authorize again in a moment to check it.";
+    await screen.findByText(says);
+    const reads = vi.mocked(readEstateAsShown).mock.calls.length;
+    vi.mocked(readEstateAsShown).mockRejectedValue(new Error("down"));
+    authorize();
+    await waitFor(() => expect(readEstateAsShown).toHaveBeenCalledTimes(reads + 1));
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText(/We couldn't read this Estate's parcels/)).toBeNull();
+    vi.mocked(readEstateAsShown).mockResolvedValue({ fingerprint: FINGERPRINT, asShown: false } as never);
+    authorize();
+    expect(await screen.findByText("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. The offer wasn't sent.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Offer amount")).toHaveValue("2.5");
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([1, 0]);
   });
 
   it("should take no offer on one with no parcels", async () => {

@@ -254,6 +254,22 @@ describe("My items › LAND", () => {
     expect(screen.queryByRole("button", { name: "Loading…" })).toBeNull();
   });
 
+  it("keeps the next LAND asked for offline on its way when the other tab is opened meanwhile, and asks for it once", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const m = await bought({ down: false });
+    onlineManager.setOnline(false);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("button", { name: "Loading…" });
+    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
+    await waitFor(() => expect(screen.queryByTestId("land-card")).toBeNull());
+    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(links().length).toBeGreaterThan(48));
+    expect(m.skips().filter((skip) => skip === "48")).toEqual(["48"]);
+  });
+
   it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {
     let down = false;
     const failing = (route: FakeRoute): FakeRoute => ({ ...route, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : route.reply(request)) });
