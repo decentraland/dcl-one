@@ -36,7 +36,8 @@ of the stall before, as the live relay places them; the models draw those points
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
 script's `hold` step. The rig, the self replica's recorder and the live runner record a case with a
 `hold` for the file's `after_hold_ms` past the end of its script, the player standing, so each sees
-the catch-up whole. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
+the catch-up whole. `late_replies_pct` is the share of its scene's replies that the sender's client takes in
+a frame late, none when absent; the rig alone sets it (below). `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
 observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
 recorder's own; a live run plays `s62` for it). `model_gap` says what the rig and the self replica
 cannot model of a case; one that still runs is read with that limit, which the recorder writes into
@@ -59,8 +60,8 @@ way, so a sender that runs past it never comes closer than that: `until_closer_m
 `layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
 `n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own scenarios of the movements
-below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump`, `teleport-run`,
-`ledge` and the scenery from `platform-lift` down, and the tests of the spec run (below) play `clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`,
+below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump` and
+`teleport-run`, the scenery from `ledge` down under `n0` and `n1`, and the tests of the spec run (below) play `clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`,
 `n3`. Of every other `ci` case, CI checks only that it maps to the link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
 `local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
@@ -137,22 +138,49 @@ that reference adds it.
 | `glide` | On a jog, a jump, an air jump, the glider open for 1.8 s and closed in the air | CI, live |
 | `turn-into-jump` | A jog that turns 90° as it jumps and 90° again near the landing | CI |
 | `teleport-run` | A jog, moved at once to 20 m east of where it began, and 2 s later to where it began, with the key held | CI, live |
-| `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | live |
-| `platform-ride` | A step onto a platform that carries the player 20 m at 2 m/s, stops 1 s and carries it back, and a step off | CI (the rig's own `platform_ride`), self replica, live |
-| `platform-walk` | A walk with, against and across a platform moving at 2 m/s, and a step off at its far end | CI (the rig's own `platform_walk`, across only), self replica, live |
-| `platform-lift` | A step onto a lift, 6 m up and down at 1.5 m/s, and a step off | self replica, live |
-| `platform-rotate` | A step onto a platform that turns at 30° a second, one turn 2 m off its centre, and a step off | self replica, live |
-| `stairs` | Six 0.3 m steps up and down, at a walk and at a jog | self replica, live |
-| `slopes` | A jog up a 10° slope, down a 20° one, and up and down a 30° one | self replica, live |
-| `bumps` | A jog there and back and a walk over ridges 0.27 and 0.47 m high in turn, 2 m apart | self replica, live |
-| `wall` | A jog straight into a wall, held there, then into it at an angle and along it | self replica, live |
+| `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | CI, live |
+| `platform-ride` | A step onto a platform that carries the player 20 m at 2 m/s, stops 1 s and carries it back, and a step off | CI, self replica, live |
+| `platform-walk` | A walk with, against and across a platform moving at 2 m/s, and a step off at its far end | CI, self replica, live |
+| `platform-ride-slow-sender`, `platform-walk-slow-sender` | The two above from a sender on a slowed machine, with 23 % of its scene's replies a frame late | CI |
+| `platform-lift` | A step onto a lift, 6 m up and down at 1.5 m/s, and a step off | CI, self replica, live |
+| `platform-rotate` | A step onto a platform that turns at 30° a second, one turn 2 m off its centre, and a step off | CI, self replica, live |
+| `stairs` | Six 0.3 m steps up and down, at a walk and at a jog | CI, self replica, live |
+| `slopes` | A jog up a 10° slope, down a 20° one, and up and down a 30° one | CI, self replica, live |
+| `bumps` | A jog there and back and a walk over ridges 0.27 and 0.47 m high in turn, 2 m apart | CI, self replica, live |
+| `wall` | A jog straight into a wall, held there, then into it at an angle and along it | CI, self replica, live |
 
 The cases from `ledge` down meet scenery of the Locomotion Track, the scene of the `local` reference, so they
 play only there. Its platforms start each round trip at a multiple of their period (22 s across, 11 s for the
 lift) of the wall clock, and wait at the start for 1 and 2 s: the scripts step on in that wait. The turning
-one never stops: at a multiple of its 12 s it has a side to the player, and the script steps on then. The rig
-has no colliders: it plays the two level platforms with scenarios of its own, and the others name that in
-`model_gap`. A rig cell whose network or scenario is missing here fails.
+one never stops: at a multiple of its 12 s it has a side to the player, and the script steps on then.
+
+The rig plays them on the scene's colliders. `track-geometry.json` holds every box of the scene and the path
+of each platform, written from the scene's own source, so no number of it is typed twice:
+
+```sh
+(cd movement-scene && pnpm install)
+node local-harness/replication/track-geometry.mjs <sdk7-test-scenes>/scenes/20,40-locomotion-track          # write
+node local-harness/replication/track-geometry.mjs <sdk7-test-scenes>/scenes/20,40-locomotion-track --check  # compare
+```
+
+The source moves by the client's own step of the local player (`player_step` in `crates/user_input`: the
+carry of a platform, the way out of a collider, the sweep, the ground), and the observer's run-ons through
+the same colliders by the client's own sweep. What asks for the player's velocity in a client is the movement
+scene, which runs in a scene runtime; the rig stands in for its ground half
+(`crates/avatar/src/replication_sim/walker.rs`) with its constants, which a test compares. So a run of the
+rig differs from a live one where the scene misses a frame: a live player's climb or landing can then run a
+frame long. A platform moves every frame, but a client reads its velocity once a tick of its scene, and the
+reply to a tick can come a frame late: the client then sends about twice the platform's velocity, and about
+half of it on the next frame. The rig's source reads it the same way
+(`crates/avatar/src/replication_sim/scene_ticks.rs`), with the share of late replies the case gives as
+`late_replies_pct`. The platforms' cases give none: in five live sessions of `platform-ride` and `platform-lift`,
+on a machine in its balanced power mode, 0 to 0.2 % of the replies were late (0 at the median), read from the
+velocities the server received. The cases named `-slow-sender` give 23 %, as fitted to the speeds the observer
+drew in one live session of `platform-ride` with the machine in its power saving mode. No run compared the two
+modes on one build, so the mode is the likely cause and not a proven one. The rig's
+clock reads zero where every platform starts its round trip. CI does not run `--check`: run it when the scene
+changes. The rig's own `platform_ride` and `platform_walk` cells still play its scenarios on flat ground.
+A rig cell whose network or scenario is missing here fails.
 
 A play of a case against the reference `production` adds its `path_ms` to the sender's uplink, the
 observer's downlink, the observer's uplink that its resync requests take, and both LiveKit hops:
@@ -268,7 +296,8 @@ more.
 The spec run plays the cases of `cases.json` as the live tools play them: each hop's network of
 the case, its key script (`s62`, `j4p`) expanded step by step as the live drivers press the keys,
 its length and its tier, at 60 observer frames a second. The keys move the source at the movement
-scene's walk, jog and sprint with the camera facing north, `Space` jumps, jumps again in the air and
+scene's walk, jog and sprint with the camera facing north (along `look_at` for a case with a `start`),
+`Space` jumps, jumps again in the air and
 opens the glider, and a `move_to` moves the source at one velocity. On the ground each axis moves on
 its own, as in the movement scene (`horizontal.ts`): a held one speeds up at 20 m/s², 25 once keys
 have been held a while, and keeps its speed when its key flips sign; a released one stops at once.
@@ -289,7 +318,7 @@ jog starts and is still growing it back when the hold comes.
 A case the rig cannot play is printed with the reason
 (`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
 model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport
-(`teleport-run`), or a start at a place of its own (`ledge` and the other cases of scenery). A
+(`teleport-run`). A
 case's `model_gap` is printed beside its runs. Each run is written as `<case>__60fps_s<seed>.jsonl`:
 
 ```sh
@@ -303,7 +332,7 @@ https://github.com/decentraland/dcl-one/pull/5196).
 `REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how many
 seeds each runs. Unset, that is 20, and 60 for `n3`, the least to compare with recorded sessions: over
 ten, the spread between seeds alone can put a case outside the agreement. `REPLICATION_SIM_SCRIPT=s62`
-plays that script in every case in place of its own, for a network of the rig's own scenarios (`n3`,
+plays that script in every case but those of the scenery in place of its own, for a network of the rig's own scenarios (`n3`,
 `j30-both`) that live sessions ran with `s62`, as those sessions ran it: under the hosts, LiveKit as
 they leave it and the observer's resync requests up unimpaired. `REPLICATION_SIM_REFERENCE=production`
 adds the path to the deployed server, to compare with its sessions. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
@@ -333,11 +362,11 @@ frames slide against the server's 50 ms ticks and a run meets many phases betwee
 each frame of its client's clock for the whole of that frame, its first from standing too, with the keys held
 as the frame begins, as the movement scene steps it; the clock's frames meet the keys at other moments in
 each run, so the runs end their legs at different points of the 6.3 cm position grid, as far on average as
-on the exact frames. The movement scene's clip goes out a frame ahead of the velocity it belongs to as the
-player slows: a walk's stop sends its last velocity from the place it rests at, then its rest a pace of 0.1 s
-later. A start sends two inputs a frame apart, and its jog 300 ms after its walk; a jog's stop sends
-the walk it falls to 33 ms after the player stands. The cells' own scenarios do
-none of this.
+on the exact frames. The platforms move as the engine's tween moves the scene's, so one that waits between
+its legs stands exactly still. The movement scene's clip goes out a frame ahead of the velocity it belongs to
+as the player slows: a walk's stop sends its last velocity from the place it rests at, then its rest a pace of
+0.1 s later. A start sends two inputs a frame apart, and its jog 300 ms after its walk; a jog's stop sends
+the walk it falls to 33 ms after the player stands. The cells' own scenarios do none of this.
 
 ### The self replica
 

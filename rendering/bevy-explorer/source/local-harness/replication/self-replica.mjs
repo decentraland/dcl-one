@@ -74,6 +74,7 @@ const unplayed = (steps) => stepsOf(steps).some((s) => s.until_farther_m != null
 /** Why the self replica cannot run a case as the profile of its name; undefined when it can. */
 export function unrun(c) {
   if (c.real_realm) return "its network and server are a deployed realm's, and the ghost's are modelled"
+  if (c.late_replies_pct) return "its late scene replies are the sender's machine's, and the recorder cannot set them"
   if (SPEC.scripts[c.script] && unplayed(SPEC.scripts[c.script])) return unplayed(SPEC.scripts[c.script])
 }
 

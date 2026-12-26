@@ -174,10 +174,13 @@ pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment,
     let live = changes.hosts == Some(true) || changes.reference.is_some();
     let reference = changes.reference.as_deref().unwrap_or("local");
     let reference = crate::link_cases::reference(&reference.to_ascii_lowercase())?;
-    let net = match (
-        crate::link_cases::find(&name),
-        profiles().find(|(known, _)| *known == name),
-    ) {
+    let case = crate::link_cases::find(&name);
+    if case.is_some_and(|case| case.late_replies_pct > 0.0) {
+        return Err(format!(
+            "case `{name}`: its late scene replies are the sender's machine's, which this client cannot set"
+        ));
+    }
+    let net = match (case, profiles().find(|(known, _)| *known == name)) {
         (Some(case), _) if live => case.net_live(reference)?,
         (None, _) if changes.reference.is_some() => {
             return Err(format!(
@@ -527,6 +530,9 @@ mod tests {
     #[test]
     fn values_out_of_range_are_refused() {
         let refused = |changes: Changes| impairment("clean", &changes).unwrap_err();
+        assert!(impairment("platform-ride-slow-sender", &Changes::default())
+            .unwrap_err()
+            .contains("late scene replies"));
         assert!(refused(Changes {
             loss: Some(1.0),
             ..Default::default()

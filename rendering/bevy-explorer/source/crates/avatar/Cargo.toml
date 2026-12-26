@@ -83,3 +83,8 @@ naga_oil = { workspace = true }
 tokio = { workspace = true }
 # decodes the half-float readback of the GPU shader tests
 half = { workspace = true }
+# the engine's movement step of the local player, which moves the replication rig's sender over the
+# scenery; user_input depends on this crate, which a dev-dependency may close a cycle with
+user_input = { workspace = true }
+# the engine's tween, which moves the replication rig's platforms as it moves a scene's
+tween = { workspace = true }

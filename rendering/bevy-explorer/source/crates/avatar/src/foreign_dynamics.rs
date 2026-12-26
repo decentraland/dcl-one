@@ -157,13 +157,17 @@ impl Plugin for PlayerMovementPlugin {
         add_playback_systems(app);
         // The scenes' colliders are only in the Explorer. Without them a run-on past the newest
         // state goes through whatever is in its way.
-        app.add_systems(
-            Update,
-            slide_remote_run_ons
-                .after(advance_remote_playheads)
-                .before(sample_remote_poses),
-        );
+        add_run_on_sweep(app);
     }
+}
+
+pub(crate) fn add_run_on_sweep(app: &mut App) {
+    app.add_systems(
+        Update,
+        slide_remote_run_ons
+            .after(advance_remote_playheads)
+            .before(sample_remote_poses),
+    );
 }
 
 pub(crate) fn add_playback_systems(app: &mut App) {
@@ -1682,12 +1686,7 @@ mod tests {
     /// its avatar.
     fn app_among(boxes: &[(Vec3, Vec3)]) -> (App, Entity) {
         let (mut app, avatar) = app_with_avatar(FRAME);
-        app.add_systems(
-            Update,
-            slide_remote_run_ons
-                .after(advance_remote_playheads)
-                .before(sample_remote_poses),
-        );
+        add_run_on_sweep(&mut app);
         let mut colliders = SceneColliderData::default();
         for (index, (centre, half_extents)) in boxes.iter().enumerate() {
             colliders.set_wall(

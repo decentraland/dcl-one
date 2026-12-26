@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use alloy_core::primitives::Address;
-use bevy::{platform::time::Instant, prelude::*, time::TimeUpdateStrategy};
+use bevy::{diagnostic::FrameCount, platform::time::Instant, prelude::*, time::TimeUpdateStrategy};
 use common::{
     sets::SceneSets,
     structs::{EmoteLifecycleEvent, ForeignAvatar, PlayerAddress, PrimaryUser},
@@ -23,12 +23,15 @@ use comms::{
 use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
 
 use super::{
+    scenery::{self, Placed},
     source::{Scenario, LANDING_TAIL, START},
     Arrival, Clip, DrawnPair, Receiver, RemotePose,
 };
 use crate::{
     animate::{animate, ActiveEmote},
-    foreign_dynamics::{add_flat_ground, add_playback_systems, RemotePlayback, RemoteTimeline},
+    foreign_dynamics::{
+        add_flat_ground, add_playback_systems, add_run_on_sweep, RemotePlayback, RemoteTimeline,
+    },
     remote_timeline::curve::{fitted, shared_draw, stepped_left, EdgeMode, Fitted, SharedDraw},
 };
 
@@ -110,6 +113,16 @@ fn end_landing(
     }
 }
 
+/// The scenery in the observer's client.
+#[derive(Resource)]
+struct Track(Placed);
+
+/// The observer's client moves the platforms by the same clock as the source's.
+fn move_platforms(world: &mut World) {
+    let now = world.resource::<Time>().elapsed_secs_f64();
+    world.resource_scope(|world, track: Mut<Track>| track.0.move_platforms(world, now));
+}
+
 pub struct CurrentReceiver {
     app: App,
     avatar: Entity,
@@ -120,6 +133,10 @@ pub struct CurrentReceiver {
 impl CurrentReceiver {
     /// The receive path for the player of wallet `sender`.
     pub fn new(sender: Address) -> Self {
+        Self::on(sender, false)
+    }
+
+    fn on(sender: Address, scenery: bool) -> Self {
         let clock = Instant::now();
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -140,8 +157,17 @@ impl CurrentReceiver {
                 (animate, end_landing).chain().in_set(SceneSets::PostLoop),
             );
         add_playback_systems(&mut app);
-        // the ground the source stands on, where the Explorer finds its scenes' colliders
-        add_flat_ground(&mut app, START.y);
+        if scenery {
+            // the scenery's colliders, through which the Explorer's own sweep moves the run-ons
+            app.init_resource::<FrameCount>();
+            let placed = scenery::place(app.world_mut(), 0.0);
+            app.insert_resource(Track(placed))
+                .add_systems(PreUpdate, move_platforms);
+            add_run_on_sweep(&mut app);
+        } else {
+            // the ground the source stands on, where the Explorer finds its scenes' colliders
+            add_flat_ground(&mut app, START.y);
+        }
         app.world_mut()
             .resource_mut::<Time<Virtual>>()
             .set_max_delta(Duration::from_secs(10));
@@ -173,11 +199,12 @@ impl CurrentReceiver {
         }
     }
 
-    /// The receive path for the player of wallet `sender` in `scenario`: on a Pulse server that
+    /// The receive path for the player of wallet `sender` in `scenario`: with the scenery the
+    /// player is on, when it is on one ([`Scenario::on_scenery`]), and on a Pulse server that
     /// carries the scene-driven animation, when the scenario's does
-    /// ([`Scenario::clips_over_pulse`]), it takes the clips its Pulse states bring.
+    /// ([`Scenario::clips_over_pulse`]), taking the clips its Pulse states bring.
     pub fn of(sender: Address, scenario: &Scenario) -> Self {
-        let mut receiver = Self::new(sender);
+        let mut receiver = Self::on(sender, scenario.has_scenery());
         if scenario.clips_over_pulse {
             receiver
                 .app
@@ -330,7 +357,8 @@ mod tests {
                 "avatar::foreign_dynamics::foreign_movement",
                 "avatar::foreign_dynamics::remote_playback::remote_playback_command",
                 "avatar::animate::emote_console_command",
-                // moves a run-on through the scenes' colliders; the rig's flat ground stands in
+                // moves a run-on through the scenes' colliders: the rig runs it on the scenery, and
+                // its flat ground stands in elsewhere
                 "avatar::foreign_dynamics::slide_remote_run_ons",
                 // the clip player and the downloads it waits on, which the crossfade stands in for
                 "avatar::animate::file_emote_downloads",

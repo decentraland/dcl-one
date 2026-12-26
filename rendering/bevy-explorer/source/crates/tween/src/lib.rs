@@ -260,7 +260,7 @@ impl Tween {
             }
         }
 
-        transform.translation = start + (end - start) * ease_value;
+        transform.translation = moved_to(start, end, ease_value);
     }
 
     fn apply_rotation(start: Quat, end: Quat, ease_value: f32, transform: &mut Transform) {
@@ -270,6 +270,12 @@ impl Tween {
     fn apply_scale(start: Vec3, end: Vec3, ease_value: f32, transform: &mut Transform) {
         transform.scale = start + ((end - start) * ease_value);
     }
+}
+
+/// Where a move from `start` to `end` stands at `ease_value` of its way: exactly at `start` all
+/// through a move that ends where it starts, as a scene's platform waiting between its legs does.
+pub fn moved_to(start: Vec3, end: Vec3, ease_value: f32) -> Vec3 {
+    start + (end - start) * ease_value
 }
 
 struct TweenApplyUpdate {

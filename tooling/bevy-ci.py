@@ -52,9 +52,10 @@ SCENE_RUNTIME_INPUTS = tuple(path for path in _artifact.SCENE_RUNTIME
 # server is held to the same bytes (crates/avatar/src/self_replica/server.rs).
 MODEL_CONFORMANCE = 'services/catalyst/comms/src/pulse/server/tests/model_conformance.json'
 # The movement scene's sources whose constants the avatar crate's tests hold the replication rig to
-# (crates/avatar/src/replication_sim/source.rs).
+# (crates/avatar/src/replication_sim/source.rs and walker.rs).
 RIG_SCENE_READS = tuple('rendering/bevy-explorer/source/movement-scene/src/' + name
-                        for name in ('animation-parameters.ts', 'character-animator.ts', 'constants.ts', 'settings.ts', 'start-blend.ts'))
+                        for name in ('animation-parameters.ts', 'character-animator.ts', 'constants.ts', 'settings.ts',
+                                     'start-blend.ts', 'vertical.ts'))
 INPUTS = ('rendering/bevy-explorer/source', PATCHES + '/bevy', 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu', 'library/dcl-satellite-tiles', 'tooling/dev-regressions*', 'library/protocol/proto', 'apps/bevy-explorer',
           SCENE_RUNTIME, *SCENE_RUNTIME_INPUTS,
           _artifact.COMMERCE_WIRE, _artifact.TRUSTED_REALM_CASES, MODEL_CONFORMANCE, 'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,

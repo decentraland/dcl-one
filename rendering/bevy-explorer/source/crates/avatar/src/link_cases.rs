@@ -134,13 +134,13 @@ pub(crate) enum Layer {
 }
 
 /// Where a client stands before the script, and the point it faces: world metres, `z` north.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stand {
     #[serde(rename = "at")]
-    pub _at: [f64; 3],
+    pub _at: [f32; 3],
     #[serde(rename = "look_at")]
-    pub _look_at: [f64; 3],
+    pub _look_at: [f32; 3],
 }
 
 // the description, tier, distance, realm and gap are the layers' and the tests' to read, so outside
@@ -164,6 +164,12 @@ pub(crate) struct Case {
     /// A sender that renders only between these frame rates and sends only on those frames.
     pub sender_fps: Option<[f64; 2]>,
     pub hold: Option<Hold>,
+    /// The share of the ticks of the scene the sender stands in whose reply its client takes in a
+    /// frame late, percent: a sender on a slowed machine. Absent, none, as in the live sessions of
+    /// the platforms' cases. Only the rig can set it, and only on the scenery: a real client answers
+    /// its scene as its machine lets it.
+    #[serde(default)]
+    pub late_replies_pct: f64,
     /// Absent, the sender starts where its layer places it.
     #[serde(rename = "start")]
     pub _start: Option<Stand>,
@@ -871,13 +877,13 @@ mod tests {
     }
 
     /// what the sender meets in a case of the environment is there: each stands both clients on the
-    /// scene of the `local` reference, the observer in its tier and as far off as the case says, runs
-    /// with a real client, and says what the rig lacks of it
+    /// scene of the `local` reference, the observer in its tier and as far off as the case says, and
+    /// runs with a real client and in the rig, which has the scene's colliders
     #[test]
     fn the_environment_cases_run_on_the_local_scene_with_a_real_client() {
         use crate::self_replica::server::Tier as ServedTier;
         // the Locomotion Track, 10 by 8 parcels of 16 m
-        let on_track = |[x, y, z]: [f64; 3]| {
+        let on_track = |[x, y, z]: [f32; 3]| {
             (320.0..480.0).contains(&x) && (640.0..768.0).contains(&z) && (0.0..=10.0).contains(&y)
         };
         assert_eq!(spec().references["local"]._position, [20, 40]);
@@ -893,10 +899,10 @@ mod tests {
         ] {
             let case = find(name).unwrap_or_else(|| panic!("no case `{name}`"));
             assert_eq!(case.script, name);
-            for layer in [Layer::SelfReplica, Layer::Live] {
+            for layer in [Layer::Ci, Layer::SelfReplica, Layer::Live] {
                 assert!(case._layers.contains(&layer), "{name}: {layer:?}");
             }
-            assert!(case._model_gap.is_some(), "{name}");
+            assert_eq!(case._model_gap, None, "{name}");
             assert_eq!(case._tier, Tier::Near, "{name}");
             let sender = case._start.as_ref().unwrap();
             let observer = case._observer.as_ref().unwrap();
@@ -906,12 +912,46 @@ mod tests {
             }
             let [x, _, z] = sender._at;
             let away = (x - observer._at[0]).hypot(z - observer._at[2]);
-            let says = case._distance_m.unwrap();
+            let says = case._distance_m.unwrap() as f32;
             assert!((away - says).abs() < 0.1, "{name}: {away} m, not {says}");
             assert_eq!(
-                ServedTier::at_distance(away as f32),
+                ServedTier::at_distance(away),
                 Some(ServedTier::Near),
                 "{name}: {away} m"
+            );
+        }
+    }
+
+    /// late replies are the rig's alone to play and only a platform shows them: such a case differs
+    /// from the one of its script in nothing else
+    #[test]
+    fn a_slow_sender_differs_from_its_twin_in_the_late_replies_alone() {
+        let slow: Vec<&Case> = spec()
+            .cases
+            .iter()
+            .filter(|case| case.late_replies_pct != 0.0)
+            .collect();
+        let names: Vec<&str> = slow.iter().map(|case| case.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["platform-ride-slow-sender", "platform-walk-slow-sender"]
+        );
+        for case in slow {
+            let twin = find(&case.script).unwrap();
+            assert!((0.0..100.0).contains(&case.late_replies_pct));
+            assert_eq!(case.name, format!("{}-slow-sender", twin.name));
+            assert_eq!(case._layers, [Layer::Ci], "{}", case.name);
+            let place = |case: &Case| {
+                let stands = [case._start.unwrap(), case._observer.unwrap()];
+                (stands.map(|s| (s._at, s._look_at)), case._tier)
+            };
+            assert_eq!(place(case), place(twin), "{}", case.name);
+            assert_eq!(
+                case.net().unwrap(),
+                Net {
+                    name: &case.name,
+                    ..twin.net().unwrap()
+                }
             );
         }
     }
