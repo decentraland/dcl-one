@@ -12928,6 +12928,27 @@ builder (`market::items::build_items_query`).
     statement starts `WITH unified_trade_cursors` and selects
     `DISTINCT ON (lower(u.network)`.
   - **Measurements:** [Items grid winners (2026-12-07)](METRICS.md#items-grid-winners-2026-12-07).
+- **The grouped open orders of `/v2/catalog`:** the open item orders and
+  resales, grouped by item, decide the price, the listing count and mostly
+  the rank of every row. A page that names no contract, item or URN reads
+  them first, in a statement of their own (`catalog::reads_offers_first`,
+  `catalog.offers`), on the page's snapshot, clock and trades floor. The page
+  and its total then join them from bound arrays, and are unnamed when there
+  are more than ten groups: a cached plan takes a bound array for ten rows. In
+  one statement the planner expects about three groups, and can compare every
+  group with every item. On made-up data, 5,877 groups and 11,889 items then
+  took two to three times as long.
+  - The bound groups join on the contract and the item, and only compare the
+    network and the chain (`catalog::BOUND_ORDERS_JOIN`). Those two hold one
+    or two values, which the planner can't see in an array: as keys, it can
+    merge on the chain alone.
+  - Nested loops stay on: the legacy book, read in the page's statement,
+    looks up the owner of each order's token.
+  - No order is read when no item passes the request's item filters
+    (`catalog.items`).
+  - A page that names contracts, items or URNs reads its orders in its own
+    statement: with a contract or a URN only theirs, with an item number
+    alone all of them.
 - **The winners from the stored item offers:** while `ITEM_OFFER_READS`
   serves, the winners come from `shop.item_offer`, on the read's snapshot,
   when the grouped reads' gate (`item_offer::gate`) passes on it
@@ -14979,6 +15000,15 @@ builds it from its own indexes.
   under the same floor. A PNG answer takes one grid
   for its validators, cache key and body, and for an estate's
   dissolved-estate redirect.
+- **Image cache:** each process keeps rendered map images in memory, at most
+  256 of them and 128 MiB. An image without prices or rental listings (both
+  minimaps, and a map, parcel or estate image without `on-sale` and
+  `listed-for-rent`) depends on the land alone: its cache key and ETag carry
+  the land version (`/v2/tiles/info`'s `landVersion`), its ETag also the
+  renderer's version, and it stays until the land changes or the cache needs
+  its room, the one read least lately first. The other images carry the grid's
+  stamp in their ETag and go after two minutes or with the next revision. A
+  render stores its image even when the request that started it has left.
 - **Rules:** atlas-server's `buildTile`, `addSpecialTiles`,
   `getEstateFlags` and `applyTrades`, with its roads and plazas vendored
   (`special_tiles.json`). The rules and the known differences are in the

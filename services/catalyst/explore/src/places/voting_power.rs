@@ -2,7 +2,8 @@
 //! and stored as the vote's `user_activity` (upstream places
 //! `Snapshot/utils.ts:72-105`, `fetchScore`): the `get_vp` JSON-RPC call
 //! against the score API with upstream's strategies, a 10 s timeout, and 0
-//! for a non-address, a transport failure or a body without `result.vp`.
+//! for a non-address. A failed request or a body without `result.vp`, which
+//! upstream stores as 0, scores nothing: the vote waits for its next request.
 //! Only votes with `user_activity >= 100` weigh in `like_rate` and
 //! `like_score` (`shared/entityInteractions.ts:20`).
 //!
@@ -87,27 +88,22 @@ pub fn score_request(address: &str) -> Value {
     })
 }
 
-/// JavaScript's `(x || 0) | 0`: a missing, null or NaN `vp` is 0, anything
-/// else truncated toward zero and wrapped to a signed 32-bit integer
-/// (`Snapshot/utils.ts:100`).
+/// JavaScript's `(x || 0) | 0`: NaN is 0, anything else truncated toward zero
+/// and wrapped to a signed 32-bit integer (`Snapshot/utils.ts:100`).
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "the value is wrapped into [0, 2^32) first, so u32 holds it"
 )]
-pub fn to_int32(vp: Option<f64>) -> i32 {
-    let v = vp.filter(|v| v.is_finite()).unwrap_or(0.0).trunc();
+pub fn to_int32(vp: f64) -> i32 {
+    let v = if vp.is_finite() { vp.trunc() } else { 0.0 };
     let wrapped = (v % 4_294_967_296.0 + 4_294_967_296.0) % 4_294_967_296.0;
     (wrapped as u32).cast_signed()
 }
 
-/// `body?.result?.vp` as the stored score.
-pub fn score_from_response(body: &Value) -> i32 {
-    to_int32(
-        body.get("result")
-            .and_then(|r| r.get("vp"))
-            .and_then(Value::as_f64),
-    )
+/// `body?.result?.vp` as the stored score; `None` for a body that names none.
+pub fn score_from_response(body: &Value) -> Option<i32> {
+    body.get("result")?.get("vp")?.as_f64().map(to_int32)
 }
 
 /// The score API client: `None` as the endpoint asks nothing and scores
@@ -156,21 +152,19 @@ impl Client {
             .as_ref()
     }
 
-    /// `fetchScore(address)`: the signer's voting power, 0 when it cannot be
-    /// had (`Snapshot/utils.ts:72-105`).
-    pub async fn fetch_score(&self, address: &str) -> f64 {
+    /// `fetchScore(address)`: the signer's voting power
+    /// (`Snapshot/utils.ts:72-105`), `None` when the score API does not say.
+    pub async fn fetch_score(&self, address: &str) -> Option<f64> {
         // validator.js `isEthereumAddress` (`/^(0x)[0-9a-f]{40}$/i`) also
         // takes a `0X` prefix, which no signer address the callers pass is
         // spelled with.
         if !is_eth_address(address) {
-            return 0.0;
+            return Some(0.0);
         }
         let Some(endpoint) = self.endpoint.as_deref() else {
-            return 0.0;
+            return Some(0.0);
         };
-        let Some(http) = self.http() else {
-            return 0.0;
-        };
+        let http = self.http()?;
         let request = score_request(address);
         let sent = http
             .post(endpoint)
@@ -183,22 +177,24 @@ impl Client {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(error = %e, "Error loading user score");
-                return 0.0;
+                return None;
             }
         };
-        // `res.json()` regardless of the status; a body that is not JSON is
-        // the catch branch (0).
+        let status = response.status();
+        // `res.json()` regardless of the status.
         match crate::http::read_body_capped(response, 1 << 20).await {
-            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(body) => f64::from(score_from_response(&body)),
-                Err(e) => {
-                    tracing::warn!(error = %e, "Error loading user score");
-                    0.0
+            Ok(bytes) => {
+                let score = serde_json::from_slice(&bytes)
+                    .ok()
+                    .and_then(|body| score_from_response(&body));
+                if score.is_none() {
+                    tracing::warn!(%status, "Error loading user score: the answer has no voting power");
                 }
-            },
+                score.map(f64::from)
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "Error loading user score");
-                0.0
+                None
             }
         }
     }
@@ -228,18 +224,28 @@ mod tests {
 
     #[test]
     fn vp_is_truncated_like_javascripts_bitwise_or() {
-        assert_eq!(to_int32(Some(123.9)), 123);
-        assert_eq!(to_int32(Some(-0.5)), 0);
-        assert_eq!(to_int32(None), 0);
-        assert_eq!(to_int32(Some(f64::NAN)), 0);
-        assert_eq!(to_int32(Some(4_294_967_296.0 + 7.0)), 7);
-        assert_eq!(to_int32(Some(2_147_483_648.0)), i32::MIN);
+        assert_eq!(to_int32(123.9), 123);
+        assert_eq!(to_int32(-0.5), 0);
+        assert_eq!(to_int32(f64::NAN), 0);
+        assert_eq!(to_int32(4_294_967_296.0 + 7.0), 7);
+        assert_eq!(to_int32(2_147_483_648.0), i32::MIN);
         assert_eq!(
             score_from_response(&json!({ "jsonrpc": "2.0", "result": { "vp": 250.75 } })),
-            250
+            Some(250)
         );
-        assert_eq!(score_from_response(&json!({ "error": "nope" })), 0);
-        assert_eq!(score_from_response(&json!({ "result": { "vp": null } })), 0);
+    }
+
+    #[test]
+    fn only_an_answer_with_a_voting_power_is_a_score() {
+        for (body, score) in [
+            (json!({ "result": { "vp": 0 } }), Some(0)),
+            (json!({ "result": { "vp": null } }), None),
+            (json!({ "result": null, "error": { "code": 429 } }), None),
+            (json!({ "error": "nope" }), None),
+            (json!("nope"), None),
+        ] {
+            assert_eq!(score_from_response(&body), score, "{body}");
+        }
     }
 
     #[tokio::test]
@@ -249,24 +255,24 @@ mod tests {
             client
                 .fetch_score("0x00000000000000000000000000000000000000aa")
                 .await,
-            0.0
+            Some(0.0)
         );
         let client =
             Client::new(Some("http://127.0.0.1:9/".into())).with_http(Outbound::for_tests());
-        assert_eq!(client.fetch_score("not-an-address").await, 0.0);
+        assert_eq!(client.fetch_score("not-an-address").await, Some(0.0));
         assert_eq!(client.endpoint(), Some("http://127.0.0.1:9/"));
         assert_eq!(Client::new(Some("  ".into())).endpoint(), None);
     }
 
     #[tokio::test]
-    async fn a_refused_connection_scores_zero() {
+    async fn a_refused_connection_scores_nothing() {
         let client =
             Client::new(Some("http://127.0.0.1:9/".into())).with_http(Outbound::for_tests());
         assert_eq!(
             client
                 .fetch_score("0x00000000000000000000000000000000000000aa")
                 .await,
-            0.0
+            None
         );
     }
 }

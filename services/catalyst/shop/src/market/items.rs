@@ -638,15 +638,7 @@ impl ItemWinners {
     /// hashes it; a CTE over the trades is estimated at one row and would be
     /// rescanned for each item.
     fn cte_sql(&self, b: &mut Builder) -> String {
-        let arrays = self
-            .0
-            .iter()
-            .zip(ITEM_TRADE_COLUMNS)
-            .map(|(values, (_, ty))| format!("{}::{ty}[]", b.bind_opt_strings(values)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let names = ITEM_TRADE_COLUMNS.map(|(name, _)| name).join(", ");
-        format!("item_trades AS (SELECT * FROM unnest({arrays}) AS winners({names}))")
+        b.bind_rows("item_trades", ITEM_TRADE_COLUMNS, &self.0)
     }
 
     /// Whether a winner matches the row of `key` (`shop.items`' network,
@@ -946,16 +938,7 @@ async fn winners_of(
     sql: String,
     args: sqlx::postgres::PgArguments,
 ) -> Result<ItemWinners, sqlx::Error> {
-    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-        .fetch_all(conn)
-        .await?;
-    let mut columns: [Vec<Option<String>>; ITEM_TRADE_COLUMNS.len()] =
-        std::array::from_fn(|_| Vec::with_capacity(rows.len()));
-    for row in &rows {
-        for (i, column) in columns.iter_mut().enumerate() {
-            column.push(row.try_get(i)?);
-        }
-    }
+    let columns = super::catalog::text_columns(conn, (sql, args)).await?;
     Ok(ItemWinners(columns))
 }
 
@@ -3233,7 +3216,8 @@ mod tests {
                         let scans: Vec<_> = nodes
                             .iter()
                             .filter(|(node, _)| {
-                                node["Node Type"] == "Function Scan" && node["Alias"] == "winners"
+                                node["Node Type"] == "Function Scan"
+                                    && node["Alias"] == "item_trades"
                             })
                             .collect();
                         let what = format!("{mode} plan, count {count_only}: {query}");

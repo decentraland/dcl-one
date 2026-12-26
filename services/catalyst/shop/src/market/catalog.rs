@@ -742,11 +742,47 @@ impl Builder {
         self.args.add(v).expect("add timestamp arg");
         self.placeholder()
     }
+    /// `name`, a CTE over [`text_columns`]' rows: `columns` names and types
+    /// them. The planner takes a bound array's length for its rows, in a plan
+    /// made for its value, where it takes an aggregate of trades for a few.
+    pub(super) fn bind_rows<const N: usize>(
+        &mut self,
+        name: &str,
+        columns: [(&str, &str); N],
+        rows: &[Vec<Option<String>>; N],
+    ) -> String {
+        let arrays = rows
+            .iter()
+            .zip(columns)
+            .map(|(values, (_, ty))| format!("{}::{ty}[]", self.bind_opt_strings(values)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let names = columns.map(|(column, _)| column).join(", ");
+        format!("{name} AS (SELECT * FROM unnest({arrays}) AS {name}({names}))")
+    }
     fn placeholder(&mut self) -> String {
         let p = format!("${}", self.next_index);
         self.next_index += 1;
         p
     }
+}
+
+/// The rows of a statement whose `N` columns are text, one array per column,
+/// to bind to the statements after it ([`Builder::bind_rows`]).
+pub(super) async fn text_columns<const N: usize>(
+    conn: &mut sqlx::PgConnection,
+    (sql, args): (String, PgArguments),
+) -> Result<[Vec<Option<String>>; N], sqlx::Error> {
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+        .fetch_all(conn)
+        .await?;
+    let mut columns = std::array::from_fn(|_| Vec::with_capacity(rows.len()));
+    for row in &rows {
+        for (i, column) in columns.iter_mut().enumerate() {
+            column.push(row.try_get(i)?);
+        }
+    }
+    Ok(columns)
 }
 
 /// The chains this node's trade readers serve, installed once by the binary.
@@ -1955,6 +1991,98 @@ fn build_offchain_orders_cte(b: &mut Builder, f: &CatalogFilters, books: Option<
     b.push(" GROUP BY lower(u.network), u.chain_id, u.contract_address_sent, 4 )");
 }
 
+/// The columns of `offchain_orders` that a page reads, with their types.
+const GROUPED_OFFER_COLUMNS: [(&str, &str); 18] = [
+    ("network", "text"),
+    ("chain_id", "int4"),
+    ("contract_address_sent", "text"),
+    ("item_id", "numeric"),
+    ("nfts_listings_count", "int8"),
+    ("items_listings_count", "int8"),
+    ("min_order_amount_received", "numeric"),
+    ("max_order_amount_received", "numeric"),
+    ("min_order_asset_type", "int4"),
+    ("max_order_asset_type", "int4"),
+    ("min_order_mana", "numeric"),
+    ("max_order_mana", "numeric"),
+    ("max_created_at", "timestamp"),
+    ("open_item_trade_id", "text"),
+    ("open_item_trade_price", "numeric"),
+    ("open_item_trade_asset_type", "int4"),
+    ("open_item_trade_mana", "numeric"),
+    ("item_first_listed_at", "timestamp"),
+];
+
+/// `offchain_orders`' rows, read by [`build_grouped_offers_query`].
+type GroupedOffers = [Vec<Option<String>>; GROUPED_OFFER_COLUMNS.len()];
+
+/// Pushes `unified_trades` and `offchain_orders`, the open off-chain orders
+/// grouped by item.
+fn push_grouped_offers(
+    b: &mut Builder,
+    f: &CatalogFilters,
+    (now, since): (chrono::NaiveDateTime, Option<chrono::NaiveDateTime>),
+    scope: Option<&CatalogScope>,
+    ranked: bool,
+) {
+    let now_p = b.bind_time(now);
+    let since_p = b.bind_opt_time(since);
+    let trades = if ranked {
+        ranked_sale_trades(b, f, &now_p, &since_p)
+    } else {
+        let contracts_p = bind_listing_contracts(b, f);
+        unified_trades_cte_of(&now_p, &since_p, contracts_p.as_deref())
+    };
+    b.push(&trades);
+    build_offchain_orders_cte(b, f, scope);
+}
+
+/// Whether a V2 page and its total take the grouped orders from a statement
+/// read before them. In the page's own statement the planner expects a few
+/// groups where every open trade gives thousands, and can then compare each
+/// with every item. A request that names contracts, items or URNs stays in
+/// one statement; with a contract or a URN it groups only their trades.
+fn reads_offers_first(f: &CatalogFilters) -> bool {
+    let names_item = f.item_id.as_deref().is_some_and(|id| !id.is_empty());
+    f.urns.is_empty() && !names_item && listing_contracts(f).is_empty()
+}
+
+/// The grouped orders [`reads_offers_first`] asks for, as
+/// [`GROUPED_OFFER_COLUMNS`].
+fn build_grouped_offers_query(
+    f: &CatalogFilters,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+    scope: Option<&CatalogScope>,
+) -> (String, PgArguments) {
+    let mut b = Builder::new();
+    b.push("WITH ");
+    let ranked = scope.is_some_and(|scope| ranks_v2_sales(f, scope));
+    push_grouped_offers(&mut b, f, (now, since), scope, ranked);
+    let columns = GROUPED_OFFER_COLUMNS
+        .map(|(name, _)| format!("offchain_orders.{name}::text"))
+        .join(", ");
+    b.push(&format!(" SELECT {columns} FROM offchain_orders"));
+    (b.sql, b.args)
+}
+
+/// Whether any item passes the request's item filters. When none does, the
+/// page is empty, and nothing has to read the orders.
+async fn any_item_passes(
+    conn: &mut sqlx::PgConnection,
+    f: &CatalogFilters,
+    scope: Option<&CatalogScope>,
+) -> Result<bool, sqlx::Error> {
+    let mut b = Builder::new();
+    b.push("SELECT EXISTS (SELECT 1");
+    catalog_item_joins(&mut b, "");
+    build_item_where(&mut b, f, scope);
+    b.push(")");
+    sqlx::query_scalar_with(sqlx::AssertSqlSafe(b.sql), b.args)
+        .fetch_one(conn)
+        .await
+}
+
 struct CatalogScope {
     catalogue: Catalogue,
     nets: Vec<ChainNet>,
@@ -2431,7 +2559,7 @@ fn build_catalog_projection_probe(
          legacy_orders.listings_count AS listing_count, legacy_orders.min_price AS listing_min,
          legacy_orders.max_price AS listing_max, legacy_orders.latest AS listing_latest",
     );
-    catalog_item_joins(&mut b, false);
+    catalog_item_joins(&mut b, "");
     b.push(CATALOG_LEGACY_JOIN);
     build_where(&mut b, f, false, &listings, Some(scope));
     b.push(
@@ -2878,6 +3006,19 @@ fn build_where(
     b.push(&format!(" WHERE {} ", parts.join(" AND ")));
 }
 
+/// [`build_where`] without the filters that ask about an item's sales.
+fn build_item_where(b: &mut Builder, f: &CatalogFilters, books: Option<&CatalogScope>) {
+    let items = CatalogFilters {
+        is_on_sale: None,
+        min_price: None,
+        max_price: None,
+        only_listing: false,
+        only_minting: false,
+        ..f.clone()
+    };
+    build_where(b, &items, false, &ListingValues::new(false, false), books);
+}
+
 pub fn escape_like(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
@@ -3014,11 +3155,20 @@ pub fn build_catalog_query(
     build_catalog_page_query(f, is_v2, now, since, count, None, None)
 }
 
-fn catalog_item_joins(b: &mut Builder, is_v2: bool) {
+/// `offchain_orders` read in the same statement: a request's network also
+/// limits the trades it groups.
+const ORDERS_JOIN: &str = " LEFT JOIN offchain_orders ON offchain_orders.network = items.network AND offchain_orders.chain_id = items.chain_id AND offchain_orders.contract_address_sent = items.contract_address AND offchain_orders.item_id = items.item_id ";
+
+/// `offchain_orders` bound as arrays. The network and the chain hold one or
+/// two values, which the planner can't see there: `=` would let it merge on
+/// them alone.
+const BOUND_ORDERS_JOIN: &str = " LEFT JOIN offchain_orders ON offchain_orders.contract_address_sent = items.contract_address AND offchain_orders.item_id = items.item_id AND offchain_orders.network IS NOT DISTINCT FROM items.network AND offchain_orders.chain_id IS NOT DISTINCT FROM items.chain_id ";
+
+/// The items with their collection and `orders_join`, which is empty for a
+/// statement without `offchain_orders`.
+fn catalog_item_joins(b: &mut Builder, orders_join: &str) {
     b.push(" FROM shop.items items LEFT JOIN shop.collections c ON c.network = items.network AND c.contract_address = items.contract_address AND c.chain_id = items.chain_id ");
-    if is_v2 {
-        b.push(" LEFT JOIN offchain_orders ON offchain_orders.network = items.network AND offchain_orders.chain_id = items.chain_id AND offchain_orders.contract_address_sent = items.contract_address AND offchain_orders.item_id = items.item_id ");
-    }
+    b.push(orders_join);
 }
 
 const CATALOG_LEGACY_JOIN: &str = " LEFT JOIN legacy_orders
@@ -3057,7 +3207,7 @@ fn build_catalog_price_prefix(f: &CatalogFilters, scope: &CatalogScope, now_ms: 
                 (price_bound.exhaustive OR COALESCE({min_price} < price_bound.frontier, false)) AS covered,
                 {min_price} AS min_price_num"
     ));
-    catalog_item_joins(&mut b, false);
+    catalog_item_joins(&mut b, "");
     b.push(CATALOG_LEGACY_JOIN);
     b.push(" CROSS JOIN price_bound ");
     let listings = ListingValues::new(true, false);
@@ -3082,7 +3232,7 @@ fn build_catalog_listing_rank(
                    items.first_listed_at, items.sold_at,
                    {STORE_OFFER_SQL} AS sale_without_legacy, {mint_price} AS mint_price"
     ));
-    catalog_item_joins(&mut b, false);
+    catalog_item_joins(&mut b, "");
     let metadata = CatalogFilters {
         is_on_sale: None,
         ..f.clone()
@@ -3309,7 +3459,13 @@ fn ranked_sale_trades(b: &mut Builder, f: &CatalogFilters, now: &str, since: &st
 /// V2 needs the off-chain mint timestamp even for a store offer. Share the
 /// off-chain aggregate with the final page. For these two sorts a legacy
 /// resale can only add membership, so one live order per item suffices.
-fn build_v2_sale_candidates(b: &mut Builder, f: &CatalogFilters, scope: &CatalogScope, now: &str) {
+fn build_v2_sale_candidates(
+    b: &mut Builder,
+    f: &CatalogFilters,
+    scope: &CatalogScope,
+    now: &str,
+    orders_join: &str,
+) {
     b.push(&format!(
         "catalog_candidates AS MATERIALIZED (
          WITH listing_rank_items AS MATERIALIZED (
@@ -3318,7 +3474,7 @@ fn build_v2_sale_candidates(b: &mut Builder, f: &CatalogFilters, scope: &Catalog
                     ({} OR COALESCE(offchain_orders.nfts_listings_count, 0) > 0) AS sale_without_legacy",
         mint_offer_sql(true)
     ));
-    catalog_item_joins(b, true);
+    catalog_item_joins(b, orders_join);
     let metadata = CatalogFilters {
         is_on_sale: None,
         ..f.clone()
@@ -3353,6 +3509,29 @@ fn catalog_limit(b: &mut Builder, f: &CatalogFilters) {
     }
 }
 
+/// Whether a V2 page ranks what is on sale before it reads the page's rows
+/// ([`build_v2_sale_candidates`]).
+fn ranks_v2_sales(f: &CatalogFilters, scope: &CatalogScope) -> bool {
+    scope.reads_book
+        && scope.nets.contains(&ChainNet::Matic)
+        && f.is_on_sale == Some(true)
+        && f.can_rank_listings()
+        && f.urns.is_empty()
+        && matches!(
+            f.sort_by,
+            Some(CatalogSortBy::Newest | CatalogSortBy::RecentlySold)
+        )
+}
+
+/// What a page's statement takes from the statement read before it.
+#[derive(Clone, Copy)]
+enum ReadBefore<'a> {
+    /// The items of a V1 page ([`rank_catalog_page`]).
+    Ranked(&'a RankedCatalogPage),
+    /// The grouped orders of a V2 page ([`build_grouped_offers_query`]).
+    Offers(&'a GroupedOffers),
+}
+
 fn build_catalog_page_query(
     f: &CatalogFilters,
     is_v2: bool,
@@ -3360,22 +3539,20 @@ fn build_catalog_page_query(
     since: Option<chrono::NaiveDateTime>,
     count: bool,
     scope: Option<&CatalogScope>,
-    ranked: Option<&RankedCatalogPage>,
+    before: Option<ReadBefore<'_>>,
 ) -> (String, PgArguments) {
     let mut b = Builder::new();
-    let sale_rank = scope.filter(|s| {
-        is_v2
-            && !count
-            && s.reads_book
-            && s.nets.contains(&ChainNet::Matic)
-            && f.is_on_sale == Some(true)
-            && f.can_rank_listings()
-            && f.urns.is_empty()
-            && matches!(
-                f.sort_by,
-                Some(CatalogSortBy::Newest | CatalogSortBy::RecentlySold)
-            )
-    });
+    let (ranked, offers) = match before {
+        Some(ReadBefore::Ranked(ranked)) => (Some(ranked), None),
+        Some(ReadBefore::Offers(offers)) => (None, Some(offers)),
+        None => (None, None),
+    };
+    let orders_join = match offers {
+        _ if !is_v2 => "",
+        Some(_) => BOUND_ORDERS_JOIN,
+        None => ORDERS_JOIN,
+    };
+    let sale_rank = scope.filter(|s| is_v2 && !count && ranks_v2_sales(f, s));
     let page_first = ranked.is_some()
         || sale_rank.is_some()
         || !count
@@ -3387,23 +3564,19 @@ fn build_catalog_page_query(
         b.push("WITH ");
     }
     if is_v2 {
-        let now_p = b.bind_time(now);
-        let since_p = b.bind_opt_time(since);
-        let trades = if sale_rank.is_some() {
-            ranked_sale_trades(&mut b, f, &now_p, &since_p)
+        if let Some(offers) = offers {
+            let offers = b.bind_rows("offchain_orders", GROUPED_OFFER_COLUMNS, offers);
+            b.push(&offers);
         } else {
-            let contracts_p = bind_listing_contracts(&mut b, f);
-            unified_trades_cte_of(&now_p, &since_p, contracts_p.as_deref())
-        };
-        b.push(&trades);
-        build_offchain_orders_cte(&mut b, f, scope);
+            push_grouped_offers(&mut b, f, (now, since), scope, sale_rank.is_some());
+        }
         b.push(if books.is_some() { ", " } else { " " });
     }
     if let Some(ranked) = ranked {
         ranked.bind_candidates(&mut b);
     } else if let Some(scope) = sale_rank {
         let now = b.bind_i64(now.and_utc().timestamp_millis());
-        build_v2_sale_candidates(&mut b, f, scope, &now);
+        build_v2_sale_candidates(&mut b, f, scope, &now, orders_join);
     } else if page_first {
         let listings = ListingValues::new(false, is_v2);
         b.push(
@@ -3411,7 +3584,7 @@ fn build_catalog_page_query(
             SELECT items.network, items.chain_id, items.contract_address, items.item_id,
                    COUNT(*) OVER()::int8 AS total",
         );
-        catalog_item_joins(&mut b, is_v2);
+        catalog_item_joins(&mut b, orders_join);
         build_where(&mut b, f, is_v2, &listings, scope);
         build_order_by(&mut b, f, is_v2, &listings);
         catalog_limit(&mut b, f);
@@ -3478,7 +3651,7 @@ fn build_catalog_page_query(
             " COUNT(*) OVER()::int8 AS total "
         });
     }
-    catalog_item_joins(&mut b, is_v2);
+    catalog_item_joins(&mut b, orders_join);
     if books.is_some() {
         b.push(CATALOG_LEGACY_JOIN);
     }
@@ -3779,20 +3952,43 @@ async fn fetch_page_answering(
     {
         return Ok((Vec::new(), page.total));
     }
-    let (sql, args) = build_catalog_page_query(f, is_v2, now, since, false, books, ranked.as_ref());
+    let offers: Option<GroupedOffers> = if is_v2 && reads_offers_first(f) {
+        let passes = any_item_passes(&mut read.tx, f, books);
+        if !crate::db::read_scope::named("catalog.items", passes)
+            .await
+            .map_err(page_error)?
+        {
+            return Ok((Vec::new(), 0));
+        }
+        let statement = build_grouped_offers_query(f, now, since, books);
+        let offers =
+            crate::db::read_scope::named("catalog.offers", text_columns(&mut read.tx, statement));
+        Some(offers.await.map_err(page_error)?)
+    } else {
+        None
+    };
+    // A cached plan takes a bound array for ten rows, so more are planned for.
+    let cached = offers.as_ref().is_none_or(|offers| offers[0].len() <= 10);
+    let offers = offers.as_ref().map(ReadBefore::Offers);
+    let before = ranked.as_ref().map(ReadBefore::Ranked).or(offers);
+    let (sql, args) = build_catalog_page_query(f, is_v2, now, since, false, books, before);
     let rows = crate::db::read_scope::named(
         "catalog.page",
-        sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_all(&mut *read.tx),
+        sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .persistent(cached)
+            .fetch_all(&mut *read.tx),
     )
     .await
     .map_err(page_error)?;
     let total: i64 = match rows.first() {
         Some(r) => r.get("total"),
         None if clamp_skip(f.skip) > 0 => {
-            let (sql, args) = build_catalog_page_query(f, is_v2, now, since, true, books, None);
+            let (sql, args) = build_catalog_page_query(f, is_v2, now, since, true, books, offers);
             crate::db::read_scope::named(
                 "catalog.total",
-                sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_one(&mut *read.tx),
+                sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                    .persistent(cached)
+                    .fetch_one(&mut *read.tx),
             )
             .await
             .map_err(super::readers::index_read_error)?
@@ -3860,25 +4056,11 @@ async fn catalog_scope(
     {
         let mut b = Builder::new();
         b.push("SELECT DISTINCT items.network");
-        catalog_item_joins(&mut b, false);
+        catalog_item_joins(&mut b, "");
         // Readiness is scoped to items that survive the request's metadata
         // filters. Sale state may decide which of those items make the page.
-        let candidates = CatalogFilters {
-            is_on_sale: None,
-            min_price: None,
-            max_price: None,
-            only_listing: false,
-            only_minting: false,
-            ..f.clone()
-        };
         let scope = CatalogScope::new(catalogue, nets.clone());
-        build_where(
-            &mut b,
-            &candidates,
-            false,
-            &ListingValues::new(false, false),
-            Some(&scope),
-        );
+        build_item_where(&mut b, f, Some(&scope));
         let contracts = listing_contracts(f);
         if !contracts.is_empty() {
             let contracts = b.bind_strings(&contracts);
@@ -5157,7 +5339,131 @@ mod tests {
             );
         }
         check_ranked_resales(&state, &v2, contract).await;
+        check_offers_read_first(&state, &v2, contract).await;
         db.drop().await;
+    }
+
+    /// A broad V2 page takes its grouped orders from the statement before
+    /// it, with the rows, order and total of one statement that does both.
+    async fn check_offers_read_first(
+        state: &MarketplaceState,
+        scope: &CatalogScope,
+        contract: &str,
+    ) {
+        let mut read = catalogue::begin_unchecked(state).await;
+        let now = read.now.naive_utc();
+        let since = super::super::trades::mirrored_since(&state.settings, now);
+        // The pages and totals this connection has run that read the trades.
+        let reads_trades = "SELECT COUNT(*) FROM pg_prepared_statements \
+                            WHERE statement LIKE '%shop.trades%AS total%'";
+        let before: i64 = sqlx::query_scalar(reads_trades)
+            .fetch_one(&mut *read.tx)
+            .await
+            .unwrap();
+        for query in [
+            "",
+            "first=1&skip=1",
+            "skip=100",
+            "sortBy=newest",
+            "sortBy=cheapest",
+            "sortBy=most_expensive&first=2",
+            "sortBy=recently_listed",
+            "isOnSale=true",
+            "isOnSale=true&sortBy=newest",
+            "isOnSale=true&sortBy=recently_sold&skip=100",
+            "isOnSale=true&sortBy=newest&wearableCategory=hat",
+            "isOnSale=false",
+            "onlyListing=true",
+            "onlyMinting=true",
+            "minPrice=0&maxPrice=1000&sortBy=cheapest",
+            "network=ETHEREUM&sortBy=recently_listed",
+            "search=no-such-name",
+        ] {
+            let query: Vec<_> = url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect();
+            let f = parse_catalog_filters(&query).unwrap();
+            assert!(reads_offers_first(&f), "{query:?}");
+            let offers = build_grouped_offers_query(&f, now, since, Some(scope));
+            let offers: GroupedOffers = text_columns(&mut read.tx, offers).await.unwrap();
+            // No mint order is open, and no item has the searched name.
+            assert_eq!(offers[0].is_empty(), f.only_minting, "{query:?}");
+            let passes = any_item_passes(&mut read.tx, &f, Some(scope)).await;
+            assert_eq!(passes.unwrap(), f.search.is_none(), "{query:?}");
+            let statement = |count: bool, before: Option<ReadBefore<'_>>| {
+                build_catalog_page_query(&f, true, now, since, count, Some(scope), before)
+            };
+            for count in [false, true] {
+                let (sql, _) = statement(count, Some(ReadBefore::Offers(&offers)));
+                assert!(!sql.contains("shop.trades"), "{sql}");
+            }
+            let (sql, args) = statement(false, None);
+            assert!(sql.contains(ORDERS_JOIN), "{sql}");
+            let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                .persistent(false)
+                .fetch_all(&mut *read.tx)
+                .await
+                .unwrap();
+            let (sql, args) = statement(true, None);
+            let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(sql), args)
+                .persistent(false)
+                .fetch_one(&mut *read.tx)
+                .await
+                .unwrap();
+            let expected: Vec<_> = rows.iter().map(row_to_item).collect();
+            let page = fetch_page(state, &mut read, &f, true, Some(scope))
+                .await
+                .unwrap();
+            assert_eq!(page, (expected, total), "{query:?}");
+        }
+        let after: i64 = sqlx::query_scalar(reads_trades)
+            .fetch_one(&mut *read.tx)
+            .await
+            .unwrap();
+        assert_eq!(after, before);
+        let urn = format!("urn:decentraland:matic:collections-v2:{contract}:1");
+        for (name, value) in [
+            ("contractAddress", contract),
+            ("id", &format!("{contract}-1")),
+            ("urn", &urn),
+            ("itemId", "1"),
+        ] {
+            let f = parse_catalog_filters(&pairs(&[(name, value), ("isOnSale", "true")])).unwrap();
+            assert!(!reads_offers_first(&f), "{name}");
+        }
+        // The planner knows how many bound orders a page joins, also when the
+        // request fixes their network.
+        let many: GroupedOffers = std::array::from_fn(|column| {
+            let value = |n: i32| {
+                matches!(
+                    GROUPED_OFFER_COLUMNS[column].0,
+                    "contract_address_sent" | "item_id"
+                )
+                .then(|| n.to_string())
+            };
+            (0..3_000).map(value).collect()
+        });
+        let (sql, args) = build_catalog_page_query(
+            &parse_catalog_filters(&pairs(&[("network", "MATIC")])).unwrap(),
+            true,
+            now,
+            since,
+            false,
+            Some(scope),
+            Some(ReadBefore::Offers(&many)),
+        );
+        let plan: Vec<String> =
+            sqlx::query_scalar_with(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")), args)
+                .persistent(false)
+                .fetch_all(&mut *read.tx)
+                .await
+                .unwrap();
+        assert!(
+            plan.iter().any(|line| line.contains("Function Scan on")
+                && line.contains("offchain_orders")
+                && line.contains("rows=3000 ")),
+            "{plan:#?}"
+        );
     }
 
     // Add a resale of item 1 on each network. The Ethereum token has a
