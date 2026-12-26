@@ -409,8 +409,7 @@
       "scenes": "Scenes",
       "templates": "Templates",
       "collections": "Collections",
-      "analytics": "Analytics",
-      "manage": "Manage",
+      "places": "Places",
       "earn": "Earn",
       "learn": "Learn",
       "more": "More"
@@ -441,7 +440,12 @@
         "contact_support": "Contact Support",
         "discord": "Discord"
       }
-    }
+    },
+    "sections": "Sections",
+    "settings": "Settings",
+    "hide_sidebar": "Hide Sidebar",
+    "show_sidebar": "Show Sidebar",
+    "title": "Creator Hub"
   },
   "modal": {
     "cancel": "Cancel",
@@ -618,9 +622,9 @@
             "invalid_identity": "Failed to validate your identity.",
             "max_file_size_exceeded": "One or more assets exceed the allowed limit ({maxFileSizeInMb}MB).\nOptimize or remove large files and try again.",
             "max_scene_size_exceeded": "Your scene exceeds the maximum allowed size.\nReduce the number or size of assets and try again.",
-            "deploy_state_lost": "Lost track of the deployment, which may still finish.\nCheck the scene in the Manage section before publishing again.",
-            "deploy_request_timeout": "The deployment did not finish within 60 minutes and may still be running.\nCheck the scene in the Manage section before publishing again.",
-            "registry_unreachable": "Your scene was uploaded, but the asset bundle service is not responding, so its processing can't be confirmed.\nCheck your internet connection, then check the scene in the Manage section.",
+            "deploy_state_lost": "Lost track of the deployment, which may still finish.\nCheck the scene in Places before publishing again.",
+            "deploy_request_timeout": "The deployment did not finish within 60 minutes and may still be running.\nCheck the scene in Places before publishing again.",
+            "registry_unreachable": "Your scene was uploaded, but the asset bundle service is not responding, so its processing can't be confirmed.\nCheck your internet connection, then check the scene in Places.",
             "unknown": "Something went wrong.\nPlease, try again.",
             "invalid_creator_wallet": "Creator must be a valid Ethereum wallet address."
           },
@@ -1154,56 +1158,20 @@
     }
   },
   "manage": {
-    "header": {
-      "title": "Manage"
-    },
-    "load_more": "Load more",
     "search": "Search",
     "sort_by": "Sort by",
     "sort": {
       "latest": "Last Updated",
       "name": "Name"
     },
-    "filters": {
-      "all": "All",
-      "published": "Published",
-      "unpublished": "Not Published"
-    },
     "sign_in": {
-      "title": "Hi there!",
-      "description": "Sign In to start managing your Worlds and LANDs.",
       "action": "Sign In"
     },
     "empty_list": {
       "search": {
         "title": "No results found",
         "description": "Try a different keyword."
-      },
-      "published": {
-        "title": "No published places to display",
-        "description": "Publish one of your Scenes or become a collaborator to see more results."
-      },
-      "unpublished": {
-        "title": "No places to display",
-        "description": "Mint a NAME or become a collaborator to see more results."
-      },
-      "worlds": {
-        "title": "No Worlds to manage yet",
-        "description": "Mint a new Decentraland <name>NAME</name> or claim an <ens>ENS Domain</ens> to create your World and start publishing your scenes.",
-        "info": "Decentraland Worlds are your own personal 3D space to hang out, host events, and build—all you need is a Decentraland NAME.",
-        "info_label": "What is a World?"
-      },
-      "lands": {
-        "title": "No LANDs to manage yet",
-        "description": "Rent or buy LAND to publish your scenes.",
-        "info": "LAND is a non-fungible token that includes a record of its coordinates, its owner, and a reference to a content description file or parcel manifest that describes and encodes the content the owner wishes to serve on their LAND.",
-        "info_label": "What is LAND?"
       }
-    },
-    "actions": {
-      "view_scenes": "View Scenes",
-      "mint_name": "Mint New NAME",
-      "rent_or_buy_land": "Rent or Buy LAND"
     },
     "worlds_storage": {
       "used": "Space Used",
@@ -1226,7 +1194,6 @@
         "transfer": "Transfer"
       },
       "no_scene": {
-        "title": "No Scene Published",
         "view_scenes": "View Scenes"
       },
       "land": {
@@ -1238,11 +1205,6 @@
     },
     "unpublish_world_confirmation": {
       "title": "Unpublish <b>{worldName}</b>?"
-    },
-    "view": "View",
-    "tabs": {
-      "worlds": "Worlds",
-      "lands": "LANDs"
     },
     "read_more": "Read More →",
     "errors": {
@@ -1312,7 +1274,7 @@
     "back": "Back"
   },
   "land_detail": {
-    "title": "Manage - {name}",
+    "title": "{name}",
     "role": "Role",
     "owner": "Owner",
     "tabs": {
@@ -1322,7 +1284,7 @@
       "managers": "Managers"
     },
     "not_found": "This LAND is no longer in your list.",
-    "back_to_manage": "Back to Manage",
+    "back_to_manage": "Back to Places",
     "save": "Save",
     "details": {
       "name": "Land Name",
@@ -1541,48 +1503,15 @@
     "cursor_not_selected": "Parcel {x},{y}, not selected"
   },
   "analytics": {
-    "header": {
-      "title": "Analytics"
-    },
-    "sign_in": {
-      "title": "Sign in to see your Places analytics"
-    },
-    "empty_list": {
-      "title": "No Places to analyse yet",
-      "description": "Publish a scene to start tracking its performance. Once it's live, you'll find key insights and metrics about your Place here.",
-      "search": {
-        "title": "No Places found",
-        "description": "No Place matches your search. Try a different name."
-      }
-    },
-    "error": {
-      "title": "We couldn't load your Places"
-    },
-    "actions": {
-      "export": "Export Analytics",
-      "export_unavailable": "Exporting will be available once analytics data is live"
-    },
     "detail": {
-      "title": "Analytics - {name}",
       "tabs": {
         "overview": "Overview",
         "retention": "Retention",
         "visits": "Visits",
         "engagement": "Engagement"
       },
-      "place": {
-        "access": "Access",
-        "private": "Private",
-        "public": "Public",
-        "published_in": "Published in",
-        "last_published_by": "Last published by",
-        "last_update": "Last Update",
-        "genesis_city": "Genesis City"
-      },
       "actions": {
         "create_event": "Create Event",
-        "edit_scene": "Edit Scene",
-        "edit_scene_unavailable": "Opening the scene from here is not available yet",
         "copy_url": "Copy URL",
         "jump_in": "Jump In"
       },
@@ -1658,17 +1587,6 @@
         "title": "Engagement",
         "description": "Understand how users engage with your place.",
         "minutes": "min",
-        "vs_last_week": "{value} vs. last week",
-        "daily": {
-          "title": "Average Daily Playtime",
-          "description": "Average time each user spends in your place on a single visit.",
-          "chart_title": "Average Daily Playtime each week"
-        },
-        "weekly": {
-          "title": "Average Weekly Playtime",
-          "description": "Average time each user spends in your place per week.",
-          "chart_title": "Average Weekly Playtime per User"
-        },
         "social": {
           "title": "Social Interactions",
           "description": "Share of each week’s visitors who chatted or emoted at least once.",
@@ -1687,8 +1605,7 @@
             "tooltip": "Friend requests accepted between visitors in your place."
           },
           "engaged": {
-            "label": "Socially Engaged Visitors",
-            "tooltip": "Share of each week’s visitors who chatted or emoted at least once."
+            "label": "Socially Engaged Visitors"
           }
         },
         "playtime": {
@@ -1708,17 +1625,10 @@
       "charts": {
         "no_data": "No data for this period yet"
       },
-      "error": {
-        "title": "We couldn't load this Place's analytics"
-      },
       "window": {
         "title": "Window",
         "last_30_days": "Last 30 Days",
         "last_60_days": "Last 60 Days"
-      },
-      "not_found": {
-        "title": "Scene not found",
-        "description": "This scene is not among the ones published by your account."
       }
     },
     "metrics": {
@@ -1741,10 +1651,6 @@
       "concurrent_users": {
         "label": "Concurrent Users",
         "tooltip": "Average number of users in your place at the same time."
-      },
-      "revenue": {
-        "label": "Revenue",
-        "tooltip": "MANA earned in your place."
       },
       "day_3_retention": {
         "label": "Day 3 Retention",
@@ -1779,32 +1685,7 @@
         "tooltip": "The highest number of users in your place at the same time."
       }
     },
-    "list": {
-      "places": "{count} {count, plural, one {Place} other {Places}}",
-      "search": "Search",
-      "minutes": "{value} min",
-      "pinned": "Pinned to Watchlist",
-      "sort": {
-        "title": "Sort by",
-        "name_asc": "Name A-Z",
-        "name_desc": "Name Z-A",
-        "most_visits": "Most Visits"
-      },
-      "columns": {
-        "place": "Place",
-        "total_visits": "Total Visits",
-        "new_users": "New Users",
-        "day_7_retention": "D7 Retention",
-        "revenue": "Revenue",
-        "median_playtime": "Median Playtime",
-        "concurrent_users": "Concurrent Users"
-      },
-      "actions": {
-        "pin_to_watchlist": "Pin to Watchlist",
-        "unpin_from_watchlist": "Unpin from Watchlist"
-      },
-      "genesis_city": "Genesis City ({coords})"
-    },
+    "list": {},
     "no_data_yet": "No data yet",
     "no_data_yet_description": "This scene has no numbers in the latest export. If it was published recently, check back after the next one.",
     "exported_at": "Data as of {date}"
@@ -1915,11 +1796,11 @@
     "joined": {
       "sections": "Creator Fund sections",
       "tabs": {
-        "my_places": "My Places",
         "leaderboard": "Leaderboard",
         "payouts": "Payouts",
         "home": "Home",
-        "payouts_pending": "PAYOUTS, setup not finished"
+        "payouts_pending": "PAYOUTS, setup not finished",
+        "my_places": "My Places"
       },
       "title_prefix": "Earn",
       "title": "Creator Fund",
@@ -2132,5 +2013,229 @@
     "go_home": "Go to Home",
     "close": "Close",
     "reload": "Reload"
+  },
+  "places": {
+    "title": "Places",
+    "description": "Every scene you own or help run, with how it's doing and what needs you.",
+    "sign_in": "Sign in to see your places",
+    "error": "Your places could not be loaded",
+    "empty": {
+      "title": "No places yet",
+      "description": "Publish a scene to a World or to your LAND and it shows up here."
+    },
+    "actions": {
+      "publish": "Publish a scene",
+      "retry": "Try again"
+    },
+    "totals": {
+      "visitors": "Visitors, last full week",
+      "live": "People in your places now",
+      "people": "{count, plural, one {# person} other {# people}}",
+      "visitors_tip": "Distinct visitors in the last full week (Monday to Sunday, UTC) of the daily export. Distinct visitors cannot be added up day by day, so this is not a rolling 7 days.",
+      "live_tip": "People in your scenes right now."
+    },
+    "filters": {
+      "worlds": "Worlds",
+      "genesis": "Genesis City",
+      "pinned": "Pinned",
+      "label": "Filter by"
+    },
+    "search": "Search places",
+    "sort": {
+      "label": "Sort by",
+      "visitors": "Most visitors",
+      "name": "Name"
+    },
+    "columns": {
+      "place": "Place",
+      "role": "Your role",
+      "visitors": "Visitors, last full week",
+      "now": "Now",
+      "actions": "Actions"
+    },
+    "list": {
+      "pin": "Pin {name}",
+      "unpin": "Unpin {name}",
+      "no_match": "No place matches this filter.",
+      "open": "Open",
+      "empty_world": "World · nothing published",
+      "empty_land": "Genesis City · nothing published",
+      "publish": "Publish a scene",
+      "open_world": "Open World page",
+      "open_land": "Open LAND page",
+      "holdings_loading": "Looking for Worlds and LAND with nothing published…",
+      "holdings_failed": "Some Worlds and LAND could not be listed.",
+      "reread_failed": "Your places could not be read again, so this list may be out of date.",
+      "admins_failed": "The places you are an admin of could not be listed."
+    },
+    "where": {
+      "genesis": "Genesis City {coords} · {parcels, plural, one {# parcel} other {# parcels}}"
+    },
+    "multiplayer_server": "Multiplayer Server",
+    "role": {
+      "owner": "Owner",
+      "land_manager": "LAND manager",
+      "lessor": "Lessor",
+      "tenant": "Tenant",
+      "streamer": "Streamer",
+      "collaborator": "Collaborator",
+      "admin": "Admin"
+    },
+    "trend": {
+      "flat": "No change",
+      "up": "Up {value}% from the week before",
+      "down": "Down {value}% from the week before"
+    },
+    "freshness": {
+      "with_export": "Visitors come from the daily export, as of {date}. \"Now\" is live.",
+      "live_only": "\"Now\" is live.",
+      "with_week": "Visitors are for {week}, from the daily export as of {date}. \"Now\" is live.",
+      "week": "{from} to {to} (UTC)"
+    },
+    "results": "{count, plural, one {# place} other {# places}}"
+  },
+  "place": {
+    "refused": "You can see this place, but you can't manage this here: {reason}",
+    "unavailable": "This isn't available on this network.",
+    "failed": "Something went wrong: {reason}",
+    "retry": "Try again",
+    "save": "Save",
+    "cancel": "Cancel",
+    "not_found": {
+      "title": "Place not found",
+      "description": "It may have been unpublished, or it belongs to another account."
+    },
+    "menu": {
+      "label": "Place sections",
+      "performance": "Performance",
+      "overview": "Overview",
+      "analytics": "Analytics",
+      "moderation": "Moderation",
+      "admins": "Admins",
+      "bans": "Bans",
+      "live": "Live",
+      "streaming": "Streaming and screens",
+      "multiplayer": "Multiplayer Server",
+      "logs": "Server logs",
+      "storage": "Storage"
+    },
+    "overview": {
+      "title": "Overview",
+      "scene": "Scene",
+      "where": "Where",
+      "parcels": "Parcels",
+      "published": "Last published",
+      "server": "Multiplayer Server",
+      "server_on": "Runs one",
+      "server_off": "None",
+      "on_demand": "Stream key and server status are read when you open their sections."
+    },
+    "analytics": {
+      "title": "Analytics",
+      "description": "From the daily analytics export."
+    },
+    "admins": {
+      "title": "Admins",
+      "description": "Admins can ban people, run the stream and use the Admin Tools in-world. They stay through new publishes of this scene.",
+      "empty": "No admins yet.",
+      "add": "Add admin",
+      "remove": "Remove {name} as admin",
+      "permanent": "Owner or LAND manager",
+      "added_by": "Added by {address}"
+    },
+    "bans": {
+      "title": "Bans",
+      "description": "A ban removes the person from this scene at once and keeps them out. Owners and admins can't be banned.",
+      "empty": "Nobody is banned.",
+      "add": "Ban",
+      "remove": "Lift the ban on {name}"
+    },
+    "live": {
+      "title": "Streaming and screens",
+      "description": "Stream into this scene and set what its screens play.",
+      "stream_key": "Stream key",
+      "no_key": "This scene has no stream key.",
+      "create_key": "Create a stream key",
+      "key_active": "Active until {date}",
+      "key_expired": "This stream key has expired. Renew it to stream again; renewing gives a new key.",
+      "server": "Server address",
+      "key": "Stream key",
+      "show": "Show",
+      "hide": "Hide",
+      "copy": "Copy {label}",
+      "copy_short": "Copy",
+      "new_key": "Make a new key",
+      "revoke": "Stop and revoke",
+      "screens": "Screens",
+      "no_screens": "This scene's Admin Tools have no video screens.",
+      "screen_url": "Video URL of screen {entity}",
+      "presenters": "Presenters",
+      "no_presenters": "No presenters.",
+      "presenters_need_key": "Create a stream key above first; presenters share the scene's stream.",
+      "add_presenter": "Add presenter",
+      "remove_presenter": "Remove {name} as presenter",
+      "in_world": "Announcements and smart item triggers run inside the scene. Use the Admin Tools in-world for those.",
+      "copied": "{label} copied",
+      "renew_key": "Renew key",
+      "screen_url_named": "Video URL of {name}",
+      "screen_url_placeholder": "Nothing set yet",
+      "screens_unread": "The published scene's screens could not be read, so only the screens set in-world are listed."
+    },
+    "logs": {
+      "title": "Server logs",
+      "description": "From scene insights. Shows the deployed scene's server; your local Multiplayer Server stays in the editor's console.",
+      "status": "Status",
+      "following": "Following live",
+      "last_line": "Last line {time}",
+      "no_lines": "No lines yet",
+      "errors_today": "Errors today",
+      "level": "Level",
+      "levels": {
+        "all": "All levels",
+        "error": "Errors",
+        "warn": "Warnings",
+        "info": "Info",
+        "debug": "Debug"
+      },
+      "search": "Search logs",
+      "live": "Live",
+      "stop_live": "Stop live",
+      "empty": "No log lines match.",
+      "older": "Show older lines",
+      "tail_failed": "The server ended the live log: it gave no reason.",
+      "older_failed": "Older lines could not be loaded: {reason}",
+      "truncated": "(cut)",
+      "status_tip": "Whether the page is following the server's log, or when its last line was written.",
+      "errors_today_tip": "Error lines the scene wrote since midnight, counted on the server."
+    },
+    "storage": {
+      "title": "Storage",
+      "description": "What this scene's Multiplayer Server saved.",
+      "usage": "{used} of {max} saved scene data, shared by the world's scenes",
+      "tabs": {
+        "scene": "Scene values",
+        "players": "Player values",
+        "env": "Environment"
+      },
+      "export": "Export as JSON",
+      "no_values": "No values saved.",
+      "delete": "Delete",
+      "delete_value": "Delete {key}",
+      "players": "Players",
+      "no_players": "No player has saved values.",
+      "pick_player": "Pick a player to see their values.",
+      "env_hidden": "Only the server reads these. Values can be replaced or deleted, never shown.",
+      "env_key": "Name",
+      "env_value": "Value",
+      "env_set": "Set",
+      "env_set_value": "Value set",
+      "replace": "Replace",
+      "no_env": "No environment values."
+    },
+    "unpublish": {
+      "action": "Unpublish scene",
+      "confirm_title": "Unpublish {name}?",
+      "description": "Unpublish this scene. Its admins and bans end with it."
+    }
   }
 }

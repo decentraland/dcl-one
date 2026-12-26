@@ -409,8 +409,7 @@
       "scenes": "Escenas",
       "templates": "Plantillas",
       "collections": "Colecciones",
-      "analytics": "Analíticas",
-      "manage": "Gestionar",
+      "places": "Lugares",
       "earn": "Ganar",
       "learn": "Aprender",
       "more": "Más"
@@ -441,7 +440,12 @@
         "contact_support": "Contactar Soporte",
         "discord": "Discord"
       }
-    }
+    },
+    "sections": "Secciones",
+    "settings": "Configuración",
+    "hide_sidebar": "Ocultar barra lateral",
+    "show_sidebar": "Mostrar barra lateral",
+    "title": "Creator Hub"
   },
   "modal": {
     "cancel": "Cancelar",
@@ -618,9 +622,9 @@
             "invalid_identity": "No se pudo validar su identidad.",
             "max_file_size_exceeded": "Uno o más activos exceden el límite permitido ({maxFileSizeInMb}MB).\nOptimiza o elimina archivos grandes y vuelve a intentarlo.",
             "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReducí la cantidad o el tamaño de los assets e intentá de nuevo.",
-            "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
-            "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
-            "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en la sección Gestionar.",
+            "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en Lugares antes de volver a publicar.",
+            "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en Lugares antes de volver a publicar.",
+            "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en Lugares.",
             "unknown": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_creator_wallet": "El creador debe ser una dirección de billetera Ethereum válida."
           },
@@ -1154,56 +1158,20 @@
     }
   },
   "manage": {
-    "header": {
-      "title": "Gestionar"
-    },
-    "load_more": "Cargar más",
     "search": "Buscar",
     "sort_by": "Ordenar por",
     "sort": {
       "latest": "Última actualización",
       "name": "Nombre"
     },
-    "filters": {
-      "all": "Todos",
-      "published": "Publicado",
-      "unpublished": "No publicado"
-    },
     "sign_in": {
-      "title": "¡Hola!",
-      "description": "Inicia sesión para empezar a gestionar tus Mundos y LANDs.",
       "action": "Iniciar sesión"
     },
     "empty_list": {
       "search": {
         "title": "No se encontraron resultados",
         "description": "Intenta con una palabra clave diferente."
-      },
-      "published": {
-        "title": "No hay lugares publicados para mostrar",
-        "description": "Publica una de tus Escenas o conviértete en colaborador para ver más resultados."
-      },
-      "unpublished": {
-        "title": "No hay lugares para mostrar",
-        "description": "Consigue un NAME o conviértete en colaborador para ver más resultados."
-      },
-      "worlds": {
-        "title": "Aún no tienes Mundos para gestionar",
-        "description": "Consigue un nuevo <name>NAME</name> de Decentraland o reclama un <ens>dominio ENS</ens> para crear tu Mundo y empezar a publicar tus escenas.",
-        "info": "Los Mundos de Decentraland son tu propio espacio 3D personal para pasar el rato, organizar eventos y construir: solo necesitas un NAME de Decentraland.",
-        "info_label": "¿Qué es un Mundo?"
-      },
-      "lands": {
-        "title": "Aún no tienes LANDs para gestionar",
-        "description": "Alquila o compra LAND para publicar tus escenas.",
-        "info": "LAND es un token no fungible que incluye un registro de sus coordenadas, su propietario y una referencia a un archivo de descripción de contenido o manifiesto de parcela que describe y codifica el contenido que el propietario desea mostrar en su LAND.",
-        "info_label": "¿Qué es LAND?"
       }
-    },
-    "actions": {
-      "view_scenes": "Ver Escenas",
-      "mint_name": "Conseguir nuevo NAME",
-      "rent_or_buy_land": "Alquilar o comprar LAND"
     },
     "worlds_storage": {
       "used": "Espacio usado",
@@ -1226,7 +1194,6 @@
         "transfer": "Transferir"
       },
       "no_scene": {
-        "title": "No hay escena publicada",
         "view_scenes": "Ver escenas"
       },
       "land": {
@@ -1238,11 +1205,6 @@
     },
     "unpublish_world_confirmation": {
       "title": "¿Despublicar <b>{worldName}</b>?"
-    },
-    "view": "Ver",
-    "tabs": {
-      "worlds": "Mundos",
-      "lands": "LANDs"
     },
     "read_more": "Leer más →",
     "errors": {
@@ -1312,7 +1274,7 @@
     "back": "Volver"
   },
   "land_detail": {
-    "title": "Gestionar - {name}",
+    "title": "{name}",
     "role": "Rol",
     "owner": "Propietario",
     "tabs": {
@@ -1322,7 +1284,7 @@
       "managers": "Gestores"
     },
     "not_found": "Esta LAND ya no está en tu lista.",
-    "back_to_manage": "Volver a Gestionar",
+    "back_to_manage": "Volver a Lugares",
     "save": "Guardar",
     "details": {
       "name": "Nombre de la LAND",
@@ -1541,45 +1503,15 @@
     "cursor_not_selected": "Parcela {x},{y}, no seleccionada"
   },
   "analytics": {
-    "header": {
-      "title": "Analíticas"
-    },
-    "empty_list": {
-      "title": "Aún no hay Places para analizar",
-      "description": "Publica una escena para empezar a medir su rendimiento. Cuando esté en vivo, vas a encontrar acá las métricas y datos clave de tu Place.",
-      "search": {
-        "title": "No se encontraron Places",
-        "description": "Ningún Place coincide con tu búsqueda. Probá con otro nombre."
-      }
-    },
-    "error": {
-      "title": "No pudimos cargar tus Places"
-    },
-    "actions": {
-      "export": "Exportar Analíticas",
-      "export_unavailable": "Vas a poder exportar cuando los datos de analíticas estén disponibles"
-    },
     "detail": {
-      "title": "Analíticas - {name}",
       "tabs": {
         "overview": "Resumen",
         "retention": "Retención",
         "visits": "Visitas",
         "engagement": "Interacción"
       },
-      "place": {
-        "access": "Acceso",
-        "private": "Privado",
-        "public": "Público",
-        "published_in": "Publicado en",
-        "last_published_by": "Última publicación por",
-        "last_update": "Última Actualización",
-        "genesis_city": "Genesis City"
-      },
       "actions": {
         "create_event": "Crear Evento",
-        "edit_scene": "Editar Escena",
-        "edit_scene_unavailable": "Todavía no se puede abrir la escena desde acá",
         "copy_url": "Copiar URL",
         "jump_in": "Entrar"
       },
@@ -1655,17 +1587,6 @@
         "title": "Interacción",
         "description": "Entendé cómo interactúan los usuarios con tu place.",
         "minutes": "min",
-        "vs_last_week": "{value} vs. la semana pasada",
-        "daily": {
-          "title": "Tiempo de Juego Diario Promedio",
-          "description": "Tiempo promedio que cada usuario pasa en tu place en una sola visita.",
-          "chart_title": "Tiempo de Juego Diario Promedio por semana"
-        },
-        "weekly": {
-          "title": "Tiempo de Juego Semanal Promedio",
-          "description": "Tiempo promedio que cada usuario pasa en tu place por semana.",
-          "chart_title": "Tiempo de Juego Semanal Promedio por Usuario"
-        },
         "social": {
           "title": "Interacciones Sociales",
           "description": "Porcentaje de los visitantes de cada semana que chatearon o usaron emotes al menos una vez.",
@@ -1684,8 +1605,7 @@
             "tooltip": "Solicitudes de amistad aceptadas entre visitantes de tu place."
           },
           "engaged": {
-            "label": "Visitantes Socialmente Activos",
-            "tooltip": "Porcentaje de los visitantes de cada semana que chatearon o usaron emotes al menos una vez."
+            "label": "Visitantes Socialmente Activos"
           }
         },
         "playtime": {
@@ -1705,17 +1625,10 @@
       "charts": {
         "no_data": "Todavía no hay datos para este período"
       },
-      "error": {
-        "title": "No pudimos cargar las analíticas de este Place"
-      },
       "window": {
         "title": "Período",
         "last_30_days": "Últimos 30 Días",
         "last_60_days": "Últimos 60 Días"
-      },
-      "not_found": {
-        "title": "Escena no encontrada",
-        "description": "Esta escena no está entre las publicadas por tu cuenta."
       }
     },
     "metrics": {
@@ -1738,10 +1651,6 @@
       "concurrent_users": {
         "label": "Usuarios Simultáneos",
         "tooltip": "Número promedio de usuarios en tu place al mismo tiempo."
-      },
-      "revenue": {
-        "label": "Ingresos",
-        "tooltip": "MANA ganado en tu place."
       },
       "day_3_retention": {
         "label": "Retención Día 3",
@@ -1776,35 +1685,7 @@
         "tooltip": "La mayor cantidad de usuarios en tu place al mismo tiempo."
       }
     },
-    "list": {
-      "places": "{count} {count, plural, one {Place} other {Places}}",
-      "search": "Buscar",
-      "minutes": "{value} min",
-      "pinned": "Fijado a la Watchlist",
-      "sort": {
-        "title": "Ordenar por",
-        "name_asc": "Nombre A-Z",
-        "name_desc": "Nombre Z-A",
-        "most_visits": "Más Visitas"
-      },
-      "columns": {
-        "place": "Place",
-        "total_visits": "Visitas Totales",
-        "new_users": "Usuarios Nuevos",
-        "day_7_retention": "Retención D7",
-        "revenue": "Ingresos",
-        "median_playtime": "Mediana de Tiempo de Juego",
-        "concurrent_users": "Usuarios Simultáneos"
-      },
-      "actions": {
-        "pin_to_watchlist": "Fijar a la Watchlist",
-        "unpin_from_watchlist": "Quitar de la Watchlist"
-      },
-      "genesis_city": "Genesis City ({coords})"
-    },
-    "sign_in": {
-      "title": "Inicia sesión para ver las analíticas de tus Places"
-    },
+    "list": {},
     "no_data_yet": "Aún no hay datos",
     "no_data_yet_description": "Esta escena no tiene datos en la última exportación. Si se publicó hace poco, vuelve a revisar después de la próxima.",
     "exported_at": "Datos al {date}"
@@ -1915,11 +1796,11 @@
     "joined": {
       "sections": "Secciones del Creator Fund",
       "tabs": {
-        "my_places": "Mis lugares",
         "leaderboard": "Clasificación",
         "payouts": "Pagos",
         "home": "Inicio",
-        "payouts_pending": "PAGOS, configuración sin terminar"
+        "payouts_pending": "PAGOS, configuración sin terminar",
+        "my_places": "Mis lugares"
       },
       "title_prefix": "Ganar",
       "title": "Creator Fund",
@@ -2132,5 +2013,229 @@
     "go_home": "Ir al Inicio",
     "close": "Cerrar",
     "reload": "Recargar"
+  },
+  "places": {
+    "title": "Lugares",
+    "description": "Cada escena que tienes o ayudas a gestionar, cómo le va y qué necesita de ti.",
+    "sign_in": "Inicia sesión para ver tus lugares",
+    "error": "No se pudieron cargar tus lugares",
+    "empty": {
+      "title": "Aún no tienes lugares",
+      "description": "Publica una escena en un World o en tu LAND y aparecerá aquí."
+    },
+    "actions": {
+      "publish": "Publicar una escena",
+      "retry": "Reintentar"
+    },
+    "totals": {
+      "visitors": "Visitantes, última semana completa",
+      "live": "Personas en tus lugares ahora",
+      "people": "{count, plural, one {# persona} other {# personas}}",
+      "visitors_tip": "Visitantes distintos en la última semana completa (de lunes a domingo, UTC) de la exportación diaria. Los visitantes distintos no se pueden sumar día a día, así que no son los últimos 7 días.",
+      "live_tip": "Personas en tus escenas ahora mismo."
+    },
+    "filters": {
+      "worlds": "Worlds",
+      "genesis": "Genesis City",
+      "pinned": "Fijados",
+      "label": "Filtrar por"
+    },
+    "search": "Buscar lugares",
+    "sort": {
+      "label": "Ordenar por",
+      "visitors": "Más visitantes",
+      "name": "Nombre"
+    },
+    "columns": {
+      "place": "Lugar",
+      "role": "Tu rol",
+      "visitors": "Visitantes, última semana completa",
+      "now": "Ahora",
+      "actions": "Acciones"
+    },
+    "list": {
+      "pin": "Fijar {name}",
+      "unpin": "Dejar de fijar {name}",
+      "no_match": "Ningún lugar coincide con este filtro.",
+      "open": "Abrir",
+      "empty_world": "World · nada publicado",
+      "empty_land": "Genesis City · nada publicado",
+      "publish": "Publicar una escena",
+      "open_world": "Abrir página del World",
+      "open_land": "Abrir página del LAND",
+      "holdings_loading": "Buscando Worlds y LAND sin nada publicado…",
+      "holdings_failed": "No se pudieron listar algunos Worlds y LAND.",
+      "reread_failed": "No se pudieron volver a leer tus lugares, así que esta lista puede estar desactualizada.",
+      "admins_failed": "No se pudieron listar los lugares de los que eres admin."
+    },
+    "where": {
+      "genesis": "Genesis City {coords} · {parcels, plural, one {# parcela} other {# parcelas}}"
+    },
+    "multiplayer_server": "Servidor multijugador",
+    "role": {
+      "owner": "Dueño",
+      "land_manager": "Administrador de LAND",
+      "lessor": "Arrendador",
+      "tenant": "Inquilino",
+      "streamer": "Streamer",
+      "collaborator": "Colaborador",
+      "admin": "Admin"
+    },
+    "trend": {
+      "flat": "Sin cambios",
+      "up": "{value}% más que la semana anterior",
+      "down": "{value}% menos que la semana anterior"
+    },
+    "freshness": {
+      "with_export": "Los visitantes vienen de la exportación diaria, al {date}. \"Ahora\" es en vivo.",
+      "live_only": "\"Ahora\" es en vivo.",
+      "with_week": "Los visitantes son de {week}, de la exportación diaria al {date}. \"Ahora\" es en vivo.",
+      "week": "{from} a {to} (UTC)"
+    },
+    "results": "{count, plural, one {# lugar} other {# lugares}}"
+  },
+  "place": {
+    "refused": "Puedes ver este lugar, pero no gestionar esto aquí: {reason}",
+    "unavailable": "No está disponible en esta red.",
+    "failed": "Algo salió mal: {reason}",
+    "retry": "Reintentar",
+    "save": "Guardar",
+    "cancel": "Cancelar",
+    "not_found": {
+      "title": "Lugar no encontrado",
+      "description": "Puede que se haya despublicado o que pertenezca a otra cuenta."
+    },
+    "menu": {
+      "label": "Secciones del lugar",
+      "performance": "Rendimiento",
+      "overview": "Resumen",
+      "analytics": "Analíticas",
+      "moderation": "Moderación",
+      "admins": "Administradores",
+      "bans": "Bloqueos",
+      "live": "En vivo",
+      "streaming": "Transmisión y pantallas",
+      "multiplayer": "Servidor multijugador",
+      "logs": "Registros del servidor",
+      "storage": "Almacenamiento"
+    },
+    "overview": {
+      "title": "Resumen",
+      "scene": "Escena",
+      "where": "Dónde",
+      "parcels": "Parcelas",
+      "published": "Última publicación",
+      "server": "Servidor multijugador",
+      "server_on": "Tiene uno",
+      "server_off": "Ninguno",
+      "on_demand": "La clave de transmisión y el estado del servidor se leen al abrir sus secciones."
+    },
+    "analytics": {
+      "title": "Analíticas",
+      "description": "De la exportación diaria de analíticas."
+    },
+    "admins": {
+      "title": "Administradores",
+      "description": "Los administradores pueden bloquear personas, manejar la transmisión y usar las Admin Tools dentro del mundo. Se mantienen en nuevas publicaciones de esta escena.",
+      "empty": "Aún no hay administradores.",
+      "add": "Agregar administrador",
+      "remove": "Quitar a {name} como administrador",
+      "permanent": "Dueño o administrador de LAND",
+      "added_by": "Agregado por {address}"
+    },
+    "bans": {
+      "title": "Bloqueos",
+      "description": "Un bloqueo saca a la persona de esta escena al instante y la mantiene afuera. No se puede bloquear a dueños ni administradores.",
+      "empty": "No hay nadie bloqueado.",
+      "add": "Bloquear",
+      "remove": "Quitar el bloqueo a {name}"
+    },
+    "live": {
+      "title": "Transmisión y pantallas",
+      "description": "Transmite en esta escena y elige qué reproducen sus pantallas.",
+      "stream_key": "Clave de transmisión",
+      "no_key": "Esta escena no tiene clave de transmisión.",
+      "create_key": "Crear una clave de transmisión",
+      "key_active": "Activa hasta el {date}",
+      "key_expired": "Esta clave de transmisión venció. Renuévala para volver a transmitir; al renovarla obtienes una clave nueva.",
+      "server": "Dirección del servidor",
+      "key": "Clave de transmisión",
+      "show": "Mostrar",
+      "hide": "Ocultar",
+      "copy": "Copiar {label}",
+      "copy_short": "Copiar",
+      "new_key": "Crear una clave nueva",
+      "revoke": "Detener y revocar",
+      "screens": "Pantallas",
+      "no_screens": "Las Admin Tools de esta escena no tienen pantallas de video.",
+      "screen_url": "URL del video de la pantalla {entity}",
+      "presenters": "Presentadores",
+      "no_presenters": "No hay presentadores.",
+      "presenters_need_key": "Primero crea una clave de transmisión arriba; los presentadores usan la transmisión de la escena.",
+      "add_presenter": "Agregar presentador",
+      "remove_presenter": "Quitar a {name} como presentador",
+      "in_world": "Los anuncios y los disparadores de smart items funcionan dentro de la escena. Para eso usa las Admin Tools dentro del mundo.",
+      "copied": "{label} copiado",
+      "renew_key": "Renovar clave",
+      "screen_url_named": "URL de video de {name}",
+      "screen_url_placeholder": "Sin configurar",
+      "screens_unread": "No se pudieron leer las pantallas de la escena publicada, así que solo se muestran las configuradas en el mundo."
+    },
+    "logs": {
+      "title": "Registros del servidor",
+      "description": "De scene insights. Muestra el servidor de la escena desplegada; tu servidor multijugador local sigue en la consola del editor.",
+      "status": "Estado",
+      "following": "Siguiendo en vivo",
+      "last_line": "Última línea {time}",
+      "no_lines": "Aún no hay líneas",
+      "errors_today": "Errores de hoy",
+      "level": "Nivel",
+      "levels": {
+        "all": "Todos los niveles",
+        "error": "Errores",
+        "warn": "Advertencias",
+        "info": "Info",
+        "debug": "Depuración"
+      },
+      "search": "Buscar en los registros",
+      "live": "En vivo",
+      "stop_live": "Detener en vivo",
+      "empty": "Ninguna línea coincide.",
+      "older": "Ver líneas anteriores",
+      "tail_failed": "El servidor cerró el registro en vivo sin dar un motivo.",
+      "older_failed": "No se pudieron cargar las líneas anteriores: {reason}",
+      "truncated": "(cortada)",
+      "status_tip": "Si la página sigue el registro del servidor, o cuándo se escribió su última línea.",
+      "errors_today_tip": "Líneas de error que la escena escribió desde la medianoche, contadas en el servidor."
+    },
+    "storage": {
+      "title": "Almacenamiento",
+      "description": "Lo que guardó el servidor multijugador de esta escena.",
+      "usage": "{used} de {max} de datos guardados, compartidos por las escenas del world",
+      "tabs": {
+        "scene": "Valores de la escena",
+        "players": "Valores de jugadores",
+        "env": "Entorno"
+      },
+      "export": "Exportar como JSON",
+      "no_values": "No hay valores guardados.",
+      "delete": "Eliminar",
+      "delete_value": "Eliminar {key}",
+      "players": "Jugadores",
+      "no_players": "Ningún jugador tiene valores guardados.",
+      "pick_player": "Elige un jugador para ver sus valores.",
+      "env_hidden": "Solo el servidor los lee. Los valores se pueden reemplazar o eliminar, nunca mostrar.",
+      "env_key": "Nombre",
+      "env_value": "Valor",
+      "env_set": "Guardar",
+      "env_set_value": "Valor guardado",
+      "replace": "Reemplazar",
+      "no_env": "No hay valores de entorno."
+    },
+    "unpublish": {
+      "action": "Despublicar escena",
+      "confirm_title": "¿Despublicar {name}?",
+      "description": "Despublica esta escena. Sus administradores y bloqueos terminan con ella."
+    }
   }
 }

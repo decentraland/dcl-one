@@ -6,21 +6,18 @@ import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 import { AddIcon, FileDownloadOutlinedIcon } from '/@/atoms/icons-material';
 
 import arrowDown from '/assets/images/arrow-down.svg';
-import { useMatchMedia } from '/@/hooks/useMatchMedia';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 import { t } from '/@/modules/store/translation/utils';
 import { CreateProject } from '../Modals/CreateProject';
 
-import { ICON_ONLY_QUERY } from './breakpoints';
 import type { CreateProjectValue, NewProjectPayload } from './types';
 import styles from './component.module.css';
 
-export function CreateButton() {
+export function CreateButton({ iconOnly = false }: { iconOnly?: boolean }) {
   const { createProject, getAvailableProject, importProject } = useWorkspace();
   const anchorRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [newProject, setNewProject] = useState<NewProjectPayload | undefined>();
-  const iconOnly = useMatchMedia(ICON_ONLY_QUERY);
 
   const handleToggleMenu = useCallback(() => setOpen(current => !current), []);
   const handleCloseMenu = useCallback(() => setOpen(false), []);
@@ -54,12 +51,13 @@ export function CreateButton() {
     <>
       <div
         className={styles.row}
+        data-icon-only={iconOnly ? 'true' : undefined}
         ref={anchorRef}
       >
         <Tooltip
           {...LIGHT_REGULAR_TOOLTIP}
           label={t('navbar.create.label')}
-          side="bottom"
+          side="right"
           portal
           disabled={!iconOnly}
         >

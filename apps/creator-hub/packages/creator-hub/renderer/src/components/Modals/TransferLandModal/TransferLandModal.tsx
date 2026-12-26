@@ -9,7 +9,7 @@ import { buildTransferLand } from '/@/lib/landTransactions';
 import type { AppState } from '/@/modules/store';
 import { t } from '/@/modules/store/translation/utils';
 
-import { RecipientField, type Recipient } from '../../ManagePage/RecipientField';
+import { RecipientField, type Recipient } from '../../Holdings/RecipientField';
 import { DefaultModal } from '../DefaultModal';
 import { TxState, txCorner } from '../TxState';
 import { useTxResultSnackbar } from '../TxState/useTxResultSnackbar';

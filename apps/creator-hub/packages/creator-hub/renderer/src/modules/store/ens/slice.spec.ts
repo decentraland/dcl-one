@@ -16,7 +16,7 @@ import { createTestStore } from '../../../../tests/utils/testStore';
 import { accountChanged } from '../account';
 import { actions as managementActions, fetchManagedProjectsFiltered } from '../management';
 import { ens as ensContract, dclRegistrar } from './contracts';
-import { actions, fetchDCLNames, fetchENSList, slice } from './slice';
+import { actions, fetchContributableNames, fetchDCLNames, fetchENSList, slice } from './slice';
 import { resolveContent } from './resolveContent';
 import type * as ResolveContent from './resolveContent';
 import { ENS_RECORD_TIMEOUT_MS } from './ccipRead';
@@ -365,6 +365,32 @@ describe('fetchENSList', () => {
         userPermissions: [USER_PERMISSIONS.DEPLOYMENT],
         size: '20',
       });
+    });
+  });
+});
+
+describe('fetchContributableNames', () => {
+  let store: ReturnType<typeof createTestStore>;
+
+  beforeEach(() => {
+    store = createTestStore();
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ data: [] }) });
+    fetchContributableDomainsMock.mockRejectedValue(new Error('contribute down'));
+  });
+
+  describe('when the permissions read fails and the caller asks for strict', () => {
+    it('should reject with that failure, so the caller can say what it could not list', async () => {
+      await expect(
+        store.dispatch(fetchContributableNames({ address: OWNER, strict: true })).unwrap(),
+      ).rejects.toThrow('contribute down');
+    });
+  });
+
+  describe('when the permissions read fails and the caller does not ask for strict', () => {
+    it('should answer no NAMEs, as the World pages expect', async () => {
+      await expect(
+        store.dispatch(fetchContributableNames({ address: OWNER })).unwrap(),
+      ).resolves.toEqual({ names: [], streamOnly: [] });
     });
   });
 });

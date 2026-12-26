@@ -13,11 +13,23 @@ type Props = {
   select?: ReactNode;
   scope?: ReactNode;
   note?: ReactNode;
-  onRemove: () => void;
+  /** Without it the row has no remove button. */
+  onRemove?: () => void;
+  /** Replaces the remove button's accessible name. */
+  removeLabel?: string;
+  removeDisabled?: boolean;
 };
 
 /** One account with access to the LAND, with optional selection, scope and note slots. */
-export function AccessRow({ address, select, scope, note, onRemove }: Props) {
+export function AccessRow({
+  address,
+  select,
+  scope,
+  note,
+  onRemove,
+  removeLabel,
+  removeDisabled,
+}: Props) {
   const displayName = useDisplayName();
   return (
     <Row>
@@ -29,13 +41,19 @@ export function AccessRow({ address, select, scope, note, onRemove }: Props) {
       </span>
       {scope && <span className="Scope">{scope}</span>}
       {note && <span className="Note">{note}</span>}
-      <IconButton
-        className="Trash"
-        aria-label={t('land_detail.collaborators.remove_label', { name: displayName(address) })}
-        onClick={onRemove}
-      >
-        <DeleteIcon />
-      </IconButton>
+      {onRemove && (
+        <IconButton
+          className="Trash"
+          aria-label={
+            removeLabel ??
+            t('land_detail.collaborators.remove_label', { name: displayName(address) })
+          }
+          disabled={removeDisabled}
+          onClick={onRemove}
+        >
+          <DeleteIcon />
+        </IconButton>
+      )}
     </Row>
   );
 }

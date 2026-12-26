@@ -170,7 +170,7 @@ The maximum file size you can upload to your World depends on whether you're usi
 
 The space can be distributed across multiple Worlds as you wish. If you exceed your allocated storage space, you'll have a 48-hour grace period to address the situation before your Worlds become inaccessible.
 
-You can check your used and remaining storage budget in the **Manage** section of the Creator Hub, or in the **Worlds** tab of the [Builder](https://decentraland.org/builder/worlds).
+You can check your used and remaining storage budget in the **Places** section of the Creator Hub, or in the **Worlds** tab of the [Builder](https://decentraland.org/builder/worlds).
 
 See [Worlds size limits](/docs/creator/sdk7/projects/kinds-of-project/#size-limits) for detailed information.
 
@@ -181,9 +181,9 @@ See [Worlds size limits](/docs/creator/sdk7/projects/kinds-of-project/#size-limi
 
 A World has its own metadata (name, description, and thumbnail), separate from the metadata of each scene published to it.
 
-If your World contains a single scene, the World's metadata is updated to match the scene's metadata every time you publish. Any changes made in the World's **Settings** in the **Manage** tab will be overwritten on the next publish. To make the changes stick, edit the scene's settings instead (the pencil icon in the Scene Editor).
+If your World contains a single scene, the World's metadata is updated to match the scene's metadata every time you publish. Any changes made in the World's **Settings** (on its page in **Places**) will be overwritten on the next publish. To make the changes stick, edit the scene's settings instead (the pencil icon in the Scene Editor).
 
-If your World contains multiple scenes, the World's metadata is independent from the scenes, and the **Manage** tab is the only place to edit it.
+If your World contains multiple scenes, the World's metadata is independent from the scenes, and the World's **Settings** (on its page in **Places**) are the only place to edit it.
 
 See [World metadata vs scene metadata](/docs/creator/scene-editor/publish/publish-scene/#world-metadata-vs-scene-metadata) for details.
 

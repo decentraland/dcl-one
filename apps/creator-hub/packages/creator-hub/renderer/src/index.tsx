@@ -2,7 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider as StoreProvider } from 'react-redux';
 
-import { MemoryRouter as Router, Routes, Route } from 'react-router';
+import { MemoryRouter as Router, Navigate, Routes, Route } from 'react-router';
 import { init as reactInit } from '@sentry/react';
 import {
   init as SentryInit,
@@ -25,9 +25,9 @@ import { HomePage } from '/@/components/HomePage';
 import { ScenesPage } from '/@/components/ScenesPage';
 import { EditorPage } from '/@/components/EditorPage';
 import { CollectionsPage } from '/@/components/CollectionsPage';
-import { AnalyticsPage } from '/@/components/AnalyticsPage';
-import { AnalyticsDetailPage } from '/@/components/AnalyticsDetailPage';
-import { ManagePage } from '/@/components/ManagePage';
+import { PlacesPage } from '/@/components/PlacesPage';
+import { PlacePage } from '/@/components/PlacePage';
+import { RedirectParams } from '/@/components/RedirectParams';
 import { LandDetailPage } from '/@/components/LandDetailPage';
 import { WorldDetailPage } from '/@/components/WorldDetailPage';
 import { EarnPage } from '/@/components/EarnPage';
@@ -148,24 +148,61 @@ if (isAiChatWindow || isConsoleWindow) {
                         element={<CollectionsPage />}
                       />
                       <Route
-                        path="/analytics"
-                        element={<AnalyticsPage />}
+                        path="/places"
+                        element={<PlacesPage />}
                       />
                       <Route
-                        path="/analytics/:placeId"
-                        element={<AnalyticsDetailPage />}
+                        path="/places/world/:name/:tab?"
+                        element={<WorldDetailPage />}
                       />
                       <Route
-                        path="/manage"
-                        element={<ManagePage />}
-                      />
-                      <Route
-                        path="/manage/land/:id/:tab?"
+                        path="/places/land/:id/:tab?"
                         element={<LandDetailPage />}
                       />
                       <Route
+                        path="/places/:placeId/:section?"
+                        element={<PlacePage />}
+                      />
+                      {/* The pages Places replaced, for links and saved routes that still name them. */}
+                      <Route
+                        path="/manage"
+                        element={
+                          <Navigate
+                            to="/places"
+                            replace
+                          />
+                        }
+                      />
+                      <Route
+                        path="/analytics"
+                        element={
+                          <Navigate
+                            to="/places"
+                            replace
+                          />
+                        }
+                      />
+                      <Route
+                        path="/analytics/:placeId"
+                        element={
+                          <RedirectParams to={({ placeId }) => `/places/${placeId}/analytics`} />
+                        }
+                      />
+                      <Route
                         path="/manage/world/:name/:tab?"
-                        element={<WorldDetailPage />}
+                        element={
+                          <RedirectParams
+                            to={({ name, tab }) => `/places/world/${name}${tab ? `/${tab}` : ''}`}
+                          />
+                        }
+                      />
+                      <Route
+                        path="/manage/land/:id/:tab?"
+                        element={
+                          <RedirectParams
+                            to={({ id, tab }) => `/places/land/${id}${tab ? `/${tab}` : ''}`}
+                          />
+                        }
                       />
                       <Route
                         path="/earn"

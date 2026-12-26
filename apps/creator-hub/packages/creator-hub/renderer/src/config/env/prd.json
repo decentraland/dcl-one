@@ -32,5 +32,8 @@
   "WORLDS_STORAGE_SERVICE_URL": "https://decentraland.org/storage",
   "METRICS_API_URL": "https://creators-data.decentraland.zone/v2",
   "CREATOR_FUND_API_URL": "https://creators-data.decentraland.zone",
-  "AI_SHARING_API_URL": ""
+  "AI_SHARING_API_URL": "",
+  "COMMS_GATEKEEPER_URL": "",
+  "SCENE_INSIGHTS_URL": "",
+  "PLACES_API_URL": "https://places.decentraland.org/api"
 }

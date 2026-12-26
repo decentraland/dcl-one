@@ -191,6 +191,12 @@ Stream keys are generated per scene and are valid for 4 days (96 hours). A singl
 > [!CAUTION]
 > **❗Warning**: Treat stream keys as secrets. Reset the key between presenters if needed.
 
+You can also get, reset or revoke the stream key without entering the scene. In the Creator Hub, open **Places**, open the scene, and select **Streaming and screens** under **Live**. A key that has expired shows **Renew key**, which gives the scene a new key; while a key is active, **Make a new key** replaces it. The same page lists the scene's DCL Cast presenters and every video screen of its Admin Tools, by the name you gave it, with what it shows. You can set a screen's video there even if no one has set it in-world yet; the list comes from the published scene, so publish again after you add a screen.
+
+If a World gives you streaming permission but not deployment permission, its scenes are listed in **Places** with the **Streamer** role. Their place pages have **Streaming and screens**, but not the Multiplayer Server sections.
+
+**Live** appears only when the Creator Hub's settings for the network you use name the server that runs moderation and streaming.
+
 
 ## Streaming from URL (advanced)
 

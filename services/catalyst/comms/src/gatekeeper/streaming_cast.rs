@@ -88,7 +88,7 @@ use uuid::Uuid;
 
 use super::super::admission::scene::{self, PlaceLookup};
 use super::super::auth::{
-    SCENE_SIGNER, SignedFetch, device_identifier, verify_signed_fetch, verify_viewer_signed_fetch,
+    SignedFetch, device_identifier, verify_scene_management_fetch, verify_viewer_signed_fetch,
 };
 use super::super::errors::{ApiError, forbidden, service_unavailable, unauthorized};
 use super::super::livekit::{AccessToken, VideoGrants};
@@ -1305,7 +1305,7 @@ async fn scene_signed(
     path: SignedPath,
     missing_scene: &str,
 ) -> Result<SignedFetch, ApiError> {
-    let sf = verify_signed_fetch(headers, method, &path, &[SCENE_SIGNER], state.eip1654()).await?;
+    let sf = verify_scene_management_fetch(headers, method, &path, state.eip1654()).await?;
     require_scene_metadata(&sf, missing_scene)?;
     Ok(sf)
 }
@@ -2300,11 +2300,10 @@ pub async fn list_presenters(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Json<Presenters>, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "get",
         &SignedPath::at(&uri, PRESENTERS_PATH),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;
@@ -2344,14 +2343,8 @@ pub async fn promote_presenter(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     // The signature first (upstream's route middleware), then the identity.
-    let sf = verify_signed_fetch(
-        &headers,
-        "put",
-        &presenter_path(&uri),
-        &[SCENE_SIGNER],
-        state.eip1654(),
-    )
-    .await?;
+    let sf = verify_scene_management_fetch(&headers, "put", &presenter_path(&uri), state.eip1654())
+        .await?;
     checked_identity(&identity)?;
     let (room, by) = presenter_room(&state, &sf).await?;
     add_presenter(&state, &room, &identity, &by).await?;
@@ -2367,14 +2360,9 @@ pub async fn demote_presenter(
     Path(identity): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let sf = verify_signed_fetch(
-        &headers,
-        "delete",
-        &presenter_path(&uri),
-        &[SCENE_SIGNER],
-        state.eip1654(),
-    )
-    .await?;
+    let sf =
+        verify_scene_management_fetch(&headers, "delete", &presenter_path(&uri), state.eip1654())
+            .await?;
     checked_identity(&identity)?;
     let (room, by) = presenter_room(&state, &sf).await?;
     room_metadata::edit(&state, &room, &identity, false, Some(&by))

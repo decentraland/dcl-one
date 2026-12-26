@@ -11,7 +11,7 @@ import communities, { getCommunityThumbnailUrl, type CommunityMinimal } from '/@
 import { t } from '/@/modules/store/translation/utils';
 
 import Button from '/@/atoms/Button';
-import { RecipientField, type Recipient } from '../../../ManagePage/RecipientField';
+import { RecipientField, type Recipient } from '../../../Holdings/RecipientField';
 import { FormTextInput } from '../../../TextInput';
 import { parseCsv, type CsvResult } from './csv';
 

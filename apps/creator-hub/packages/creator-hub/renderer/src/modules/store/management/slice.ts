@@ -571,7 +571,8 @@ export const unpublishLandScene = createAsyncThunk(
     if (!address) throw new Error('No connected account found');
 
     await clearLandScene(scene, getState().land.data, address);
-    await dispatch(fetchLandProjects()).unwrap();
+    // The scene is down once that deploy is accepted; a failed reread doesn't undo it.
+    await dispatch(fetchLandProjects());
   },
 );
 

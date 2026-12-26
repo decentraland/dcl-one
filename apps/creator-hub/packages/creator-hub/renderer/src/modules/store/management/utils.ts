@@ -115,9 +115,17 @@ export async function toManagedProject(
   world: WorldData,
   address: string,
 ): Promise<ManagedProject> {
-  const hasEverBeenDeployed = Boolean(world.owner);
   const sceneList = world.deployedScenes ? await fetchWorldSceneList(worldsApi, world.name) : [];
+  return worldProject(worldsApi, world, address, sceneList);
+}
 
+function worldProject(
+  worldsApi: Worlds,
+  world: WorldData,
+  address: string,
+  sceneList: WorldScene[] | null,
+): ManagedProject {
+  const hasEverBeenDeployed = Boolean(world.owner);
   return {
     id: world.name,
     displayName: world.name,
@@ -192,21 +200,20 @@ export async function resolveWorldProject(
   };
 }
 
+/** A World the wallet can publish to, with every scene deployed in it. */
+export type DeployedWorld = { project: ManagedProject; scenes: WorldScene[] };
+
 /**
- * Every world the wallet has deployed to, whoever is asking and whatever the
- * Manage page is currently showing.
- *
- * The Manage page's own list is narrowed by its search box, sort and page, so
- * anything that needs the whole set has to ask for it separately.
+ * Every World the wallet can publish to that has a scene, with those scenes.
  *
  * Throws rather than answering short: a world whose scenes could not be listed
  * contributes none, which reads downstream as a creator who owns fewer than
  * they do.
  */
-export async function fetchAllDeployedWorlds(
+export async function fetchDeployedWorlds(
   worldsApi: Worlds,
   address: string,
-): Promise<ManagedProject[]> {
+): Promise<DeployedWorld[]> {
   const worlds = await readAllPages(async offset => {
     const response = await worldsApi.fetchWorlds({
       has_deployed_scenes: true,
@@ -219,18 +226,22 @@ export async function fetchAllDeployedWorlds(
 
   if (!worlds) throw new Error('Failed to fetch worlds');
 
-  const projects = await Promise.all(
-    worlds.map(world => toManagedProject(worldsApi, world, address)),
+  const listed = await Promise.all(
+    worlds.map(async world => ({
+      world,
+      scenes: world.deployedScenes ? await fetchWorldSceneList(worldsApi, world.name) : [],
+    })),
   );
 
-  const unreadable = projects
-    .filter(project => project.scenes === undefined)
-    .map(project => project.id);
+  const unreadable = listed.filter(({ scenes }) => scenes === null).map(({ world }) => world.name);
   if (unreadable.length > 0) {
     throw new Error(`Failed to list the scenes deployed in ${unreadable.join(', ')}`);
   }
 
-  return projects;
+  return listed.map(({ world, scenes }) => ({
+    project: worldProject(worldsApi, world, address, scenes),
+    scenes: scenes ?? [],
+  }));
 }
 
 export const getThumbnailUrlFromDeployment = (

@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router';
+import { scenePlaceHref } from '/@/lib/places';
 
 import type { Land } from '/@/lib/land';
 import { getLandName } from '/@/modules/store/management/utils';
@@ -6,7 +7,7 @@ import { t } from '/@/modules/store/translation/utils';
 import type { ManagedProject } from '/shared/types/manage';
 
 import { LayersIcon, LayoutOutlineIcon } from '../../Icons';
-import { EmptyState } from '../../ManagePage/EmptyState';
+import { EmptyState } from '../../Holdings/EmptyState';
 import type { RowMode } from './SceneRow';
 import { ScenesView } from './ScenesView';
 import { Meta } from './ScenesTab.styled';
@@ -26,6 +27,7 @@ export function ScenesTab({ land, project, mode }: Props) {
       mode={mode}
       placeName={getLandName(project)}
       source="land"
+      placeHref={scene => scenePlaceHref(scene.base)}
       unpublishScene={unpublishScene}
       stats={
         <>

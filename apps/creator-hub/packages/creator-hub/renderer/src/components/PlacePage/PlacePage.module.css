@@ -1,0 +1,114 @@
+.header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.headerMain {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.thumbnail {
+  flex: none;
+  width: 128px;
+  height: 80px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--palette-neutral-onyx);
+}
+
+.titleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.subline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 4px;
+}
+
+.holdingLink {
+  margin-left: auto;
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.holdingLink:hover {
+  text-decoration: underline;
+}
+
+.holdingLink:focus-visible {
+  border-radius: var(--r-control);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.layout {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+/* The place's sections are a tab bar under its header: the app's own sections are the sidebar. */
+.menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 40px;
+  border-bottom: 1px solid var(--palette-whiteTransparent-soft);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.groupLabel {
+  color: var(--dcl-silver);
+  font-size: var(--type-overline-size);
+  font-weight: var(--type-overline-weight);
+  letter-spacing: var(--type-overline-letter-spacing);
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.groupLinks {
+  display: flex;
+  gap: 24px;
+}
+
+.tab.tab {
+  padding: 10px 4px 12px;
+  white-space: nowrap;
+}
+
+.tab.tab[aria-current="page"]::after {
+  top: auto;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  width: auto;
+  height: 2px;
+}
+
+.body {
+  min-width: 0;
+}

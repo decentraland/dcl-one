@@ -21,7 +21,7 @@ import type { ENS } from '/@/modules/store/ens/types';
 import { fetchLandList } from '/@/modules/store/land';
 import { fetchAllManagedProjectsData, fetchLandProjects } from '/@/modules/store/management';
 import { toLandProject } from '/@/modules/store/management/utils';
-import { fetchAnalytics } from '/@/modules/store/placeAnalytics';
+import { fetchPlaces } from '/@/modules/store/places';
 
 import { createTestStore } from '../../../tests/utils/testStore';
 import { AuthProvider } from './component';
@@ -118,23 +118,28 @@ function seedWalletState(store: ReturnType<typeof createTestStore>, address: str
   );
   store.dispatch(fetchENSList.pending('seed', { address }));
   store.dispatch(fetchENSList.fulfilled([{ subdomain: 'a.dcl.eth' } as ENS], 'seed', { address }));
-  store.dispatch(fetchAnalytics.pending('seed'));
+  store.dispatch(fetchPlaces.pending('seed'));
   store.dispatch(
-    fetchAnalytics.fulfilled(
-      {
-        exportedAt: '2026-11-01T00:00:00.000Z',
-        places: [
-          {
-            placeId: land.id,
-            name: 'Land Name',
-            thumbnail: '',
-            location: { x: 96, y: 15 },
-            publishedIn: 'Genesis City',
-            lastUpdatedAt: null,
-          },
-        ],
-        metricsByPlaceId: {},
-      },
+    fetchPlaces.fulfilled(
+      [
+        {
+          key: 'land:96,15',
+          placeId: null,
+          kind: 'land',
+          name: 'Land Name',
+          world: null,
+          base: { x: 96, y: 15 },
+          parcels: ['96,15'],
+          landId: land.id,
+          role: 'owner',
+          entityId: 'bafkreiexample',
+          description: '',
+          thumbnail: '',
+          publishedAt: null,
+          publishedBy: null,
+          multiplayer: false,
+        },
+      ],
       'seed',
     ),
   );
@@ -211,12 +216,12 @@ describe('AuthProvider', () => {
       await vi.waitFor(() => expect(fetches).toHaveLength(2));
     });
 
-    it("should drop A's LANDs, NAMEs, Manage lists and analytics", () => {
+    it("should drop A's LANDs, NAMEs, Manage lists and places", () => {
       const state = store.getState();
       expect(state.land.data).toEqual([]);
       expect(state.management.lands.projects).toEqual([]);
       expect(state.ens.data).toEqual({});
-      expect(state.placeAnalytics.places).toEqual([]);
+      expect(state.places.places).toEqual([]);
     });
 
     it("should drop A's Creator Fund enrollment while B's loads", () => {
@@ -307,7 +312,7 @@ describe('AuthProvider', () => {
       expect(state.land.data).toEqual([]);
       expect(state.management.lands.projects).toEqual([]);
       expect(state.ens.data).toEqual({});
-      expect(state.placeAnalytics.places).toEqual([]);
+      expect(state.places.places).toEqual([]);
       expect(state.analytics.userId).toBeNull();
     });
 

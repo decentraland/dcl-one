@@ -41,7 +41,7 @@ vi.mock('../Button', async importOriginal => ({
   ),
 }));
 
-vi.mock('../Navbar', () => ({ Navbar: () => null, NavbarItem: { MANAGE: 'manage' } }));
+vi.mock('../Navbar', () => ({ Navbar: () => null, NavbarItem: { PLACES: 'places' } }));
 vi.mock('/@/hooks/useAuth', () => ({ useAuth: vi.fn() }));
 vi.mock('../AvatarWithInfo', () => ({
   AvatarWithInfo: ({ value }: { value: string }) => <span>{value}</span>,
@@ -147,12 +147,12 @@ function renderPage(path: string) {
         <TestProviders>
           <Routes>
             <Route
-              path="/manage/world/:name/:tab?"
+              path="/places/world/:name/:tab?"
               element={<WorldDetailPage />}
             />
           </Routes>
-          <Link to="/manage/world/plaza.dcl.eth/details">Go to plaza</Link>
-          <Link to="/manage/world/deep.dcl.eth/details">Go to deep</Link>
+          <Link to="/places/world/plaza.dcl.eth/details">Go to plaza</Link>
+          <Link to="/places/world/deep.dcl.eth/details">Go to deep</Link>
         </TestProviders>
       </MemoryRouter>
     </Provider>,
@@ -184,11 +184,9 @@ describe('WorldDetailPage', () => {
 
   describe('when the owner opens a World', () => {
     it('should title it by its World Name, with the four tabs in order and Details open', async () => {
-      renderPage('/manage/world/plaza.dcl.eth/details');
+      renderPage('/places/world/plaza.dcl.eth/details');
 
-      expect(
-        screen.getByRole('heading', { level: 1, name: 'Manage - Fixture Plaza' }),
-      ).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: 'Fixture Plaza' })).toBeTruthy();
       expect(tabs()).toEqual(['Details', 'Scenes', 'Settings', 'Collaborators']);
       expect(selectedTab()).toBe('Details');
       expect(
@@ -198,35 +196,33 @@ describe('WorldDetailPage', () => {
     });
 
     it('should name the owner as the account itself, with no role', () => {
-      renderPage('/manage/world/plaza.dcl.eth/details');
+      renderPage('/places/world/plaza.dcl.eth/details');
 
       expect(terms()).toEqual(['Owner']);
       expect(screen.getByText('Fixture Owner (You)')).toBeTruthy();
     });
 
     it('should open on Details when the URL names no tab', () => {
-      renderPage('/manage/world/plaza.dcl.eth');
+      renderPage('/places/world/plaza.dcl.eth');
 
       expect(selectedTab()).toBe('Details');
     });
 
     it('should fall back to the domain when the World has no name', () => {
-      renderPage('/manage/world/bare.dcl.eth/details');
+      renderPage('/places/world/bare.dcl.eth/details');
 
-      expect(screen.getByRole('heading', { level: 1, name: 'Manage - bare.dcl.eth' })).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: 'bare.dcl.eth' })).toBeTruthy();
     });
 
     it('should stay mounted when a list refresh removes this World from page zero', async () => {
-      const store = renderPage('/manage/world/plaza.dcl.eth/details');
+      const store = renderPage('/places/world/plaza.dcl.eth/details');
       const input = await screen.findByRole('textbox', { name: 'World Name' });
       act(() => {
         store.dispatch(fetchWorlds.pending('r2', { address: '' }));
         store.dispatch(fetchWorlds.fulfilled({ worlds: [], total: 1 }, 'r2', { address: '' }));
       });
 
-      expect(
-        screen.getByRole('heading', { level: 1, name: 'Manage - Fixture Plaza' }),
-      ).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: 'Fixture Plaza' })).toBeTruthy();
       expect(screen.getByRole('textbox', { name: 'World Name' })).toBe(input);
     });
   });
@@ -237,7 +233,7 @@ describe('WorldDetailPage', () => {
     });
 
     it('should show only Scenes, even when the URL asks for Details', async () => {
-      renderPage('/manage/world/team.dcl.eth/details');
+      renderPage('/places/world/team.dcl.eth/details');
 
       await screen.findByRole('tablist');
       expect(tabs()).toEqual(['Scenes']);
@@ -245,7 +241,7 @@ describe('WorldDetailPage', () => {
     });
 
     it('should show the role and the owner, as on a LAND', async () => {
-      renderPage('/manage/world/team.dcl.eth/scenes');
+      renderPage('/places/world/team.dcl.eth/scenes');
 
       await screen.findByRole('tablist');
       expect(terms()).toEqual(['Role', 'Owner']);
@@ -260,7 +256,7 @@ describe('WorldDetailPage', () => {
     });
 
     it('should show Details, Scenes and Settings, opening the Details the URL asks for', async () => {
-      renderPage('/manage/world/team.dcl.eth/details');
+      renderPage('/places/world/team.dcl.eth/details');
 
       await screen.findByRole('tablist');
       expect(tabs()).toEqual(['Details', 'Scenes', 'Settings']);
@@ -271,7 +267,7 @@ describe('WorldDetailPage', () => {
     });
 
     it('should keep the role and the owner in the header', async () => {
-      renderPage('/manage/world/team.dcl.eth/settings');
+      renderPage('/places/world/team.dcl.eth/settings');
 
       await screen.findByRole('tablist');
       expect(selectedTab()).toBe('Settings');
@@ -282,7 +278,7 @@ describe('WorldDetailPage', () => {
   describe("when reading a collaborator's permissions fails", () => {
     it('should fall back to Scenes only', async () => {
       getPermissions.mockResolvedValue(null);
-      renderPage('/manage/world/team.dcl.eth/details');
+      renderPage('/places/world/team.dcl.eth/details');
 
       await screen.findByRole('tablist');
       expect(tabs()).toEqual(['Scenes']);
@@ -291,22 +287,20 @@ describe('WorldDetailPage', () => {
 
   describe('when the account can only stream to the World', () => {
     it('should show the not-found state', () => {
-      renderPage('/manage/world/stream.dcl.eth/details');
+      renderPage('/places/world/stream.dcl.eth/details');
 
       expect(
         screen.getByRole('heading', { name: 'This World is no longer in your list.' }),
       ).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Back to Manage' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Back to Places' })).toBeTruthy();
     });
   });
 
   describe('when the account holds the World but the loaded Manage lists miss it', () => {
     it('should resolve it by name instead of showing not-found', async () => {
-      renderPage('/manage/world/deep.dcl.eth/details');
+      renderPage('/places/world/deep.dcl.eth/details');
 
-      expect(
-        await screen.findByRole('heading', { level: 1, name: 'Manage - Deep World' }),
-      ).toBeTruthy();
+      expect(await screen.findByRole('heading', { level: 1, name: 'Deep World' })).toBeTruthy();
       expect(tabs()).toEqual(['Details', 'Scenes', 'Settings', 'Collaborators']);
     });
 
@@ -318,7 +312,7 @@ describe('WorldDetailPage', () => {
       getContentSrcUrl.mockImplementationOnce(() => {
         throw new Error('Unavailable');
       });
-      renderPage('/manage/world/deep.dcl.eth/details');
+      renderPage('/places/world/deep.dcl.eth/details');
 
       expect(
         await screen.findByRole('heading', { name: 'This World is no longer in your list.' }),
@@ -333,22 +327,20 @@ describe('WorldDetailPage', () => {
         title: 'Deep World',
         thumbnailHash: 'QmThumbnail',
       } as never);
-      renderPage('/manage/world/deep.dcl.eth/details');
+      renderPage('/places/world/deep.dcl.eth/details');
       await screen.findByRole('heading', { name: 'This World is no longer in your list.' });
 
       fireEvent.click(screen.getByRole('link', { name: 'Go to plaza' }));
-      await screen.findByRole('heading', { level: 1, name: 'Manage - Fixture Plaza' });
+      await screen.findByRole('heading', { level: 1, name: 'Fixture Plaza' });
       fireEvent.click(screen.getByRole('link', { name: 'Go to deep' }));
 
-      expect(
-        await screen.findByRole('heading', { level: 1, name: 'Manage - Deep World' }),
-      ).toBeTruthy();
+      expect(await screen.findByRole('heading', { level: 1, name: 'Deep World' })).toBeTruthy();
     });
   });
 
   describe('when the World is not in the list', () => {
     it('should show the not-found state', () => {
-      renderPage('/manage/world/unknown.dcl.eth/details');
+      renderPage('/places/world/unknown.dcl.eth/details');
 
       expect(
         screen.getByRole('heading', { name: 'This World is no longer in your list.' }),

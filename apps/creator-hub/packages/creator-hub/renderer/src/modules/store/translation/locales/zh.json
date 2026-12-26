@@ -409,8 +409,7 @@
       "scenes": "场景",
       "templates": "模板",
       "collections": "收藏",
-      "analytics": "数据分析",
-      "manage": "管理",
+      "places": "地点",
       "earn": "赚取",
       "learn": "学习",
       "more": "更多"
@@ -441,7 +440,12 @@
         "contact_support": "联系支持",
         "discord": "Discord"
       }
-    }
+    },
+    "sections": "版块",
+    "settings": "设置",
+    "hide_sidebar": "隐藏侧边栏",
+    "show_sidebar": "显示侧边栏",
+    "title": "Creator Hub"
   },
   "modal": {
     "cancel": "取消",
@@ -618,9 +622,9 @@
             "invalid_identity": "身份验证失败。",
             "max_file_size_exceeded": "一个或多个资产超过了允许的限制（{maxFileSizeInMb}MB）。\n优化或移除大文件并重试。",
             "max_scene_size_exceeded": "您的场景超过了允许的最大大小。\n请减少资产的数量或大小，然后重试。",
-            "deploy_state_lost": "已无法跟踪此次发布，它可能仍会完成。\n再次发布前，请在“管理”部分查看该场景。",
-            "deploy_request_timeout": "发布未在 60 分钟内完成，可能仍在进行中。\n再次发布前，请在“管理”部分查看该场景。",
-            "registry_unreachable": "您的场景已上传，但资源包服务没有响应，因此无法确认其处理状态。\n请检查您的网络连接，然后在“管理”部分查看该场景。",
+            "deploy_state_lost": "已无法跟踪此次发布，它可能仍会完成。\n再次发布前，请在“地点”中查看该场景。",
+            "deploy_request_timeout": "发布未在 60 分钟内完成，可能仍在进行中。\n再次发布前，请在“地点”中查看该场景。",
+            "registry_unreachable": "您的场景已上传，但资源包服务没有响应，因此无法确认其处理状态。\n请检查您的网络连接，然后在“地点”中查看该场景。",
             "unknown": "出了问题。\n请重试。",
             "invalid_creator_wallet": "创建者必须是有效的以太坊钱包地址。"
           },
@@ -1154,56 +1158,20 @@
     }
   },
   "manage": {
-    "header": {
-      "title": "管理"
-    },
-    "load_more": "加载更多",
     "search": "搜索",
     "sort_by": "排序方式",
     "sort": {
       "latest": "最近更新",
       "name": "名称"
     },
-    "filters": {
-      "all": "全部",
-      "published": "已发布",
-      "unpublished": "未发布"
-    },
     "sign_in": {
-      "title": "你好！",
-      "description": "登录以开始管理您的世界和 LAND。",
       "action": "登录"
     },
     "empty_list": {
       "search": {
         "title": "未找到结果",
         "description": "尝试使用不同的关键词。"
-      },
-      "published": {
-        "title": "没有已发布的地点可显示",
-        "description": "发布您的一个场景或成为协作者以查看更多结果。"
-      },
-      "unpublished": {
-        "title": "没有地点可显示",
-        "description": "铸造一个NAME或成为协作者以查看更多结果。"
-      },
-      "worlds": {
-        "title": "还没有可管理的世界",
-        "description": "铸造一个新的 Decentraland <name>NAME</name> 或认领一个 <ens>ENS 域名</ens>，以创建您的世界并开始发布场景。",
-        "info": "Decentraland 世界是您专属的个人 3D 空间，可以聚会、举办活动和建造——您只需要一个 Decentraland NAME。",
-        "info_label": "什么是世界？"
-      },
-      "lands": {
-        "title": "还没有可管理的 LAND",
-        "description": "租用或购买 LAND 来发布您的场景。",
-        "info": "LAND 是一种非同质化代币，包含其坐标、所有者的记录，以及对内容描述文件或地块清单的引用，该文件描述并编码所有者希望在其 LAND 上提供的内容。",
-        "info_label": "什么是 LAND？"
       }
-    },
-    "actions": {
-      "view_scenes": "查看场景",
-      "mint_name": "铸造新NAME",
-      "rent_or_buy_land": "租用或购买 LAND"
     },
     "worlds_storage": {
       "used": "已使用空间",
@@ -1226,7 +1194,6 @@
         "transfer": "转让"
       },
       "no_scene": {
-        "title": "未发布场景",
         "view_scenes": "查看场景"
       },
       "land": {
@@ -1238,11 +1205,6 @@
     },
     "unpublish_world_confirmation": {
       "title": "取消发布 <b>{worldName}</b>？"
-    },
-    "view": "查看",
-    "tabs": {
-      "worlds": "世界",
-      "lands": "LANDs"
     },
     "read_more": "了解更多 →",
     "errors": {
@@ -1312,7 +1274,7 @@
     "back": "返回"
   },
   "land_detail": {
-    "title": "管理 - {name}",
+    "title": "{name}",
     "role": "角色",
     "owner": "所有者",
     "tabs": {
@@ -1322,7 +1284,7 @@
       "managers": "管理者"
     },
     "not_found": "此 LAND 已不在你的列表中。",
-    "back_to_manage": "返回管理",
+    "back_to_manage": "返回地点",
     "save": "保存",
     "details": {
       "name": "LAND 名称",
@@ -1541,45 +1503,15 @@
     "cursor_not_selected": "地块 {x},{y}，未选择"
   },
   "analytics": {
-    "header": {
-      "title": "数据分析"
-    },
-    "empty_list": {
-      "title": "暂无可分析的 Place",
-      "description": "发布一个场景即可开始追踪其表现。上线后，你可以在这里查看该 Place 的关键指标和数据洞察。",
-      "search": {
-        "title": "未找到 Place",
-        "description": "没有符合搜索条件的 Place。请尝试其他名称。"
-      }
-    },
-    "error": {
-      "title": "无法加载你的 Place"
-    },
-    "actions": {
-      "export": "导出分析数据",
-      "export_unavailable": "分析数据上线后即可导出"
-    },
     "detail": {
-      "title": "数据分析 - {name}",
       "tabs": {
         "overview": "概览",
         "retention": "留存",
         "visits": "访问",
         "engagement": "互动"
       },
-      "place": {
-        "access": "访问权限",
-        "private": "私密",
-        "public": "公开",
-        "published_in": "发布于",
-        "last_published_by": "最后发布者",
-        "last_update": "最后更新",
-        "genesis_city": "创世城"
-      },
       "actions": {
         "create_event": "创建活动",
-        "edit_scene": "编辑场景",
-        "edit_scene_unavailable": "暂时无法从此处打开场景",
         "copy_url": "复制链接",
         "jump_in": "进入"
       },
@@ -1655,17 +1587,6 @@
         "title": "互动",
         "description": "了解用户如何与你的 Place 互动。",
         "minutes": "分钟",
-        "vs_last_week": "{value}（对比上周）",
-        "daily": {
-          "title": "平均每日游玩时长",
-          "description": "每位用户单次访问在你的 Place 中停留的平均时间。",
-          "chart_title": "每周的平均每日游玩时长"
-        },
-        "weekly": {
-          "title": "平均每周游玩时长",
-          "description": "每位用户每周在你的 Place 中停留的平均时间。",
-          "chart_title": "每位用户的平均每周游玩时长"
-        },
         "social": {
           "title": "社交互动",
           "description": "每周访客中至少聊天或使用过一次表情的用户占比。",
@@ -1684,8 +1605,7 @@
             "tooltip": "访客之间在你的 Place 中接受的好友请求。"
           },
           "engaged": {
-            "label": "社交互动访客",
-            "tooltip": "每周访客中至少聊天或使用过一次表情的用户占比。"
+            "label": "社交互动访客"
           }
         },
         "playtime": {
@@ -1705,17 +1625,10 @@
       "charts": {
         "no_data": "此期间暂无数据"
       },
-      "error": {
-        "title": "无法加载该 Place 的分析数据"
-      },
       "window": {
         "title": "时间范围",
         "last_30_days": "最近 30 天",
         "last_60_days": "最近 60 天"
-      },
-      "not_found": {
-        "title": "未找到场景",
-        "description": "该场景不在你的账户已发布的场景中。"
       }
     },
     "metrics": {
@@ -1738,10 +1651,6 @@
       "concurrent_users": {
         "label": "同时在线用户",
         "tooltip": "同一时间在你的 Place 中的平均用户数。"
-      },
-      "revenue": {
-        "label": "收入",
-        "tooltip": "在你的 Place 中获得的 MANA。"
       },
       "day_3_retention": {
         "label": "3 日留存",
@@ -1776,35 +1685,7 @@
         "tooltip": "同一时间在你的 Place 中的最高用户数。"
       }
     },
-    "list": {
-      "places": "{count} 个 Place",
-      "search": "搜索",
-      "minutes": "{value} 分钟",
-      "pinned": "已固定到关注列表",
-      "sort": {
-        "title": "排序方式",
-        "name_asc": "名称 A-Z",
-        "name_desc": "名称 Z-A",
-        "most_visits": "访问量最高"
-      },
-      "columns": {
-        "place": "Place",
-        "total_visits": "总访问量",
-        "new_users": "新用户",
-        "day_7_retention": "7 日留存",
-        "revenue": "收入",
-        "median_playtime": "游玩时长中位数",
-        "concurrent_users": "同时在线用户"
-      },
-      "actions": {
-        "pin_to_watchlist": "固定到关注列表",
-        "unpin_from_watchlist": "从关注列表移除"
-      },
-      "genesis_city": "创世城 ({coords})"
-    },
-    "sign_in": {
-      "title": "登录以查看你的 Place 数据分析"
-    },
+    "list": {},
     "no_data_yet": "暂无数据",
     "no_data_yet_description": "该场景在最新导出的数据中没有数值。如果是最近发布的，请在下次导出后再查看。",
     "exported_at": "截至 {date} 的数据"
@@ -1915,11 +1796,11 @@
     "joined": {
       "sections": "Creator Fund 版块",
       "tabs": {
-        "my_places": "我的地点",
         "leaderboard": "排行榜",
         "payouts": "付款",
         "home": "首页",
-        "payouts_pending": "付款，设置未完成"
+        "payouts_pending": "付款，设置未完成",
+        "my_places": "我的地点"
       },
       "title_prefix": "赚取",
       "title": "Creator Fund",
@@ -2132,5 +2013,229 @@
     "go_home": "返回主页",
     "close": "关闭",
     "reload": "重新加载"
+  },
+  "places": {
+    "title": "地点",
+    "description": "你拥有或协助运营的每个场景，它们的表现，以及需要你处理的事项。",
+    "sign_in": "登录以查看你的地点",
+    "error": "无法加载你的地点",
+    "empty": {
+      "title": "还没有地点",
+      "description": "将场景发布到 World 或你的 LAND 后，它会显示在这里。"
+    },
+    "actions": {
+      "publish": "发布场景",
+      "retry": "重试"
+    },
+    "totals": {
+      "visitors": "访客（上一个完整周）",
+      "live": "当前在你地点中的人数",
+      "people": "{count, plural, other {# 人}}",
+      "visitors_tip": "每日导出中上一个完整周（周一至周日，UTC）的独立访客。独立访客无法按天相加，所以这不是滚动的 7 天。",
+      "live_tip": "此刻在你的场景中的人数。"
+    },
+    "filters": {
+      "worlds": "Worlds",
+      "genesis": "Genesis City",
+      "pinned": "已置顶",
+      "label": "筛选"
+    },
+    "search": "搜索地点",
+    "sort": {
+      "label": "排序方式",
+      "visitors": "访客最多",
+      "name": "名称"
+    },
+    "columns": {
+      "place": "地点",
+      "role": "你的角色",
+      "visitors": "访客（上一个完整周）",
+      "now": "当前",
+      "actions": "操作"
+    },
+    "list": {
+      "pin": "置顶 {name}",
+      "unpin": "取消置顶 {name}",
+      "no_match": "没有符合此筛选条件的地点。",
+      "open": "打开",
+      "empty_world": "World · 尚未发布",
+      "empty_land": "Genesis City · 尚未发布",
+      "publish": "发布场景",
+      "open_world": "打开 World 页面",
+      "open_land": "打开 LAND 页面",
+      "holdings_loading": "正在查找尚未发布内容的 World 和 LAND…",
+      "holdings_failed": "部分 World 和 LAND 无法列出。",
+      "reread_failed": "无法重新读取你的地点，此列表可能已过时。",
+      "admins_failed": "无法列出你担任管理员的地点。"
+    },
+    "where": {
+      "genesis": "Genesis City {coords} · {parcels, plural, other {# 个地块}}"
+    },
+    "multiplayer_server": "多人服务器",
+    "role": {
+      "owner": "所有者",
+      "land_manager": "LAND 管理员",
+      "lessor": "出租方",
+      "tenant": "承租方",
+      "streamer": "主播",
+      "collaborator": "协作者",
+      "admin": "管理员"
+    },
+    "trend": {
+      "flat": "无变化",
+      "up": "比前一周增加 {value}%",
+      "down": "比前一周减少 {value}%"
+    },
+    "freshness": {
+      "with_export": "访客数据来自每日导出，截至 {date}。“当前”为实时数据。",
+      "live_only": "“当前”为实时数据。",
+      "with_week": "访客数据为 {week}，来自截至 {date} 的每日导出。“当前”为实时数据。",
+      "week": "{from} 至 {to}（UTC）"
+    },
+    "results": "{count} 个地点"
+  },
+  "place": {
+    "refused": "你可以查看此地点，但无法在这里管理此项：{reason}",
+    "unavailable": "此网络上不可用。",
+    "failed": "出了点问题：{reason}",
+    "retry": "重试",
+    "save": "保存",
+    "cancel": "取消",
+    "not_found": {
+      "title": "未找到地点",
+      "description": "它可能已被取消发布，或属于其他账户。"
+    },
+    "menu": {
+      "label": "地点分区",
+      "performance": "表现",
+      "overview": "概览",
+      "analytics": "分析",
+      "moderation": "管理",
+      "admins": "管理员",
+      "bans": "封禁",
+      "live": "直播",
+      "streaming": "直播与屏幕",
+      "multiplayer": "多人服务器",
+      "logs": "服务器日志",
+      "storage": "存储"
+    },
+    "overview": {
+      "title": "概览",
+      "scene": "场景",
+      "where": "位置",
+      "parcels": "地块",
+      "published": "最近发布",
+      "server": "多人服务器",
+      "server_on": "已启用",
+      "server_off": "无",
+      "on_demand": "直播密钥和服务器状态会在你打开相应分区时读取。"
+    },
+    "analytics": {
+      "title": "分析",
+      "description": "来自每日分析导出。"
+    },
+    "admins": {
+      "title": "管理员",
+      "description": "管理员可以封禁他人、管理直播并在世界中使用 Admin Tools。此场景重新发布后他们仍保留权限。",
+      "empty": "还没有管理员。",
+      "add": "添加管理员",
+      "remove": "移除管理员 {name}",
+      "permanent": "所有者或 LAND 管理员",
+      "added_by": "由 {address} 添加"
+    },
+    "bans": {
+      "title": "封禁",
+      "description": "封禁会立即将此人移出此场景并阻止其再次进入。所有者和管理员无法被封禁。",
+      "empty": "没有人被封禁。",
+      "add": "封禁",
+      "remove": "解除对 {name} 的封禁"
+    },
+    "live": {
+      "title": "直播与屏幕",
+      "description": "向此场景直播，并设置其屏幕播放的内容。",
+      "stream_key": "直播密钥",
+      "no_key": "此场景没有直播密钥。",
+      "create_key": "创建直播密钥",
+      "key_active": "有效期至 {date}",
+      "key_expired": "此推流密钥已过期。续期后即可再次推流；续期会生成新密钥。",
+      "server": "服务器地址",
+      "key": "直播密钥",
+      "show": "显示",
+      "hide": "隐藏",
+      "copy": "复制{label}",
+      "copy_short": "复制",
+      "new_key": "生成新密钥",
+      "revoke": "停止并撤销",
+      "screens": "屏幕",
+      "no_screens": "此场景的 Admin Tools 中没有视频屏幕。",
+      "screen_url": "屏幕 {entity} 的视频 URL",
+      "presenters": "演示者",
+      "no_presenters": "没有演示者。",
+      "presenters_need_key": "请先在上方创建推流密钥；演示者共用场景的推流。",
+      "add_presenter": "添加演示者",
+      "remove_presenter": "移除演示者 {name}",
+      "in_world": "公告和智能物品触发器在场景内运行。请在世界中使用 Admin Tools 进行操作。",
+      "copied": "已复制{label}",
+      "renew_key": "续期密钥",
+      "screen_url_named": "{name} 的视频 URL",
+      "screen_url_placeholder": "尚未设置",
+      "screens_unread": "无法读取已发布场景的屏幕，因此只列出在世界中设置过的屏幕。"
+    },
+    "logs": {
+      "title": "服务器日志",
+      "description": "来自 scene insights。显示已部署场景的服务器；本地多人服务器的日志仍在编辑器控制台中。",
+      "status": "状态",
+      "following": "正在实时跟踪",
+      "last_line": "最后一行 {time}",
+      "no_lines": "暂无日志",
+      "errors_today": "今日错误",
+      "level": "级别",
+      "levels": {
+        "all": "所有级别",
+        "error": "错误",
+        "warn": "警告",
+        "info": "信息",
+        "debug": "调试"
+      },
+      "search": "搜索日志",
+      "live": "实时",
+      "stop_live": "停止实时",
+      "empty": "没有匹配的日志。",
+      "older": "显示更早的日志",
+      "tail_failed": "服务器结束了实时日志，未给出原因。",
+      "older_failed": "无法加载更早的日志：{reason}",
+      "truncated": "（已截断）",
+      "status_tip": "页面是否在跟随服务器日志，或最后一行的写入时间。",
+      "errors_today_tip": "场景自午夜以来写入的错误行，由服务器统计。"
+    },
+    "storage": {
+      "title": "存储",
+      "description": "此场景的多人服务器保存的数据。",
+      "usage": "已保存场景数据 {used}，共 {max}，由该 world 的场景共享",
+      "tabs": {
+        "scene": "场景值",
+        "players": "玩家值",
+        "env": "环境变量"
+      },
+      "export": "导出为 JSON",
+      "no_values": "没有保存的值。",
+      "delete": "删除",
+      "delete_value": "删除 {key}",
+      "players": "玩家",
+      "no_players": "没有玩家保存过值。",
+      "pick_player": "选择一名玩家以查看其值。",
+      "env_hidden": "只有服务器能读取这些值。值可以替换或删除，但永远不会显示。",
+      "env_key": "名称",
+      "env_value": "值",
+      "env_set": "设置",
+      "env_set_value": "已设置值",
+      "replace": "替换",
+      "no_env": "没有环境变量。"
+    },
+    "unpublish": {
+      "action": "取消发布场景",
+      "confirm_title": "取消发布 {name}？",
+      "description": "取消发布此场景。其管理员和封禁也会随之结束。"
+    }
   }
 }

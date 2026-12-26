@@ -10,16 +10,17 @@ import { AvatarWithInfo } from '../AvatarWithInfo';
 import Button from '/@/atoms/Button';
 import { Container } from '../Container';
 import { useDisplayName } from '../LandDetailPage/access/useDisplayName';
-import { EmptyState } from '../ManagePage/EmptyState';
-import { RoleTag, type RoleTagVariant } from '../ManagePage/RoleTag';
+import { EmptyState } from '../Holdings/EmptyState';
+import { RoleTag, type RoleTagVariant } from '../Holdings/RoleTag';
 import { DefaultModal } from '../Modals/DefaultModal';
 import { Navbar, NavbarItem } from '../Navbar';
 import { Title } from '../Title';
 import { DraftContext, type Draft } from './draft';
+import tabStyles from '../DetailTabs/DetailTabs.module.css';
 import styles from './DetailShell.module.css';
 
 const PANEL_ID = 'detail-panel';
-const MANAGE = '/manage';
+const PLACES = '/places';
 
 export type HeaderPeople =
   | { kind: 'self'; owner: string }
@@ -35,11 +36,11 @@ type Props = {
   children: ReactNode;
 };
 
-/** The Manage detail page frame: navbar, container and content column. */
+/** A detail page's frame: navbar, container and content column. */
 export function DetailPage({ children }: { children: ReactNode }) {
   return (
     <main className={styles.page}>
-      <Navbar active={NavbarItem.MANAGE} />
+      <Navbar active={NavbarItem.PLACES} />
       <Container>
         <div className={styles.content}>{children}</div>
       </Container>
@@ -47,7 +48,7 @@ export function DetailPage({ children }: { children: ReactNode }) {
   );
 }
 
-/** The detail page's not-found state, with the way back to Manage. */
+/** The detail page's not-found state, with the way back to Places. */
 export function DetailMissing({ message, description }: { message: string; description?: string }) {
   const navigate = useNavigate();
   return (
@@ -57,7 +58,7 @@ export function DetailMissing({ message, description }: { message: string; descr
       action={{
         label: t('land_detail.back_to_manage'),
         variant: 'secondary',
-        onClick: () => navigate(MANAGE),
+        onClick: () => navigate(PLACES),
       }}
     />
   );
@@ -166,7 +167,7 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
           <Title
             id={titleId}
             value={title}
-            onBack={() => leave(MANAGE, false)}
+            onBack={() => leave(PLACES, false)}
           />
           {people && <PeopleRow people={people} />}
         </div>
@@ -192,7 +193,7 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
         </div>
       </div>
       <Tabs
-        className={styles.tabBar}
+        className={tabStyles.bar}
         value={activeTab}
         aria-labelledby={titleId}
         onChange={next => leave(`${basePath}/${next}`, true)}
@@ -200,7 +201,7 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
         {tabs.map(tab => (
           <Tab
             key={tab.value}
-            className={styles.tab}
+            className={tabStyles.tab}
             value={tab.value}
             label={tab.label}
             aria-controls={PANEL_ID}

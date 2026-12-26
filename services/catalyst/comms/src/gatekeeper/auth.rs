@@ -45,6 +45,15 @@ use super::errors::ApiError;
 pub const DEFAULT_EXPIRATION_SECS: i64 = SIGNED_FETCH_WINDOW_SECS;
 
 pub const SCENE_SIGNER: &str = "decentraland-kernel-scene";
+/// A creator tool, such as the Creator Hub, signing a scene-management
+/// request as itself rather than as a running scene. The request carries the
+/// same scene metadata as a scene's and is decided by the same rules; every
+/// signed-fetch verification refuses a guest session signing as one
+/// ([`refuse_guest_creator_tool`]).
+pub const CREATOR_TOOL_SIGNER: &str = "dcl:creator-tool";
+/// The signers a scene-management route accepts: the scene itself, or a
+/// creator tool acting for the wallet that signs.
+pub const SCENE_MANAGEMENT_SIGNERS: &[&str] = &[SCENE_SIGNER, CREATOR_TOOL_SIGNER];
 pub const SERVER_SIGNER: &str = "dcl:authoritative-server";
 pub const EXPLORER_SIGNER: &str = "dcl:explorer";
 
@@ -264,7 +273,7 @@ async fn verify_with_keys(
         }
     };
     let is_guest = chain_is_guest(&chain);
-    Ok(SignedFetch {
+    refuse_guest_creator_tool(SignedFetch {
         signer,
         metadata,
         is_guest,
@@ -293,6 +302,33 @@ pub async fn verify_signed_fetch(
         validator,
     )
     .await
+}
+
+/// The signed fetch of a scene-management route: signed by the scene or a
+/// creator tool ([`SCENE_MANAGEMENT_SIGNERS`]).
+pub async fn verify_scene_management_fetch(
+    headers: &HeaderMap,
+    method: &str,
+    path: &SignedPath,
+    validator: Option<&dyn Eip1654Validator>,
+) -> Result<SignedFetch, SignedFetchError> {
+    verify_signed_fetch(headers, method, path, SCENE_MANAGEMENT_SIGNERS, validator).await
+}
+
+/// A chain with no ephemeral link (a guest session) signing as a creator
+/// tool is refused with 401, whichever route verifies it. Any key holder can
+/// add an ephemeral link, so this keeps out only the plain guest sessions;
+/// authority is still decided on the signing wallet. Every other signer
+/// passes unchanged.
+fn refuse_guest_creator_tool(sf: SignedFetch) -> Result<SignedFetch, SignedFetchError> {
+    if sf.is_guest && own_string(&sf.metadata, "signer") == Some(CREATOR_TOOL_SIGNER) {
+        tracing::warn!(reason = "guest_creator_tool", "signed-fetch rejected");
+        return Err(SignedFetchError::new(
+            401,
+            "A guest identity cannot sign as a creator tool",
+        ));
+    }
+    Ok(sf)
 }
 
 /// A wallet's own signed fetch (player reports, island refresh): any
@@ -635,6 +671,81 @@ mod tests {
             assert_eq!(sf.metadata["sceneId"], serde_json::json!("bafkreiAbC123"));
             assert!(sf.is_guest);
         }
+    }
+
+    /// A scene-management route takes the scene or a signed-in creator tool;
+    /// a guest creator tool is 401, a guest scene request passes as before,
+    /// and any other signer is still 400.
+    #[tokio::test]
+    async fn scene_management_takes_the_scene_and_a_signed_in_creator_tool() {
+        let verify = |headers: HeaderMap| async move {
+            verify_scene_management_fetch(&headers, "post", &SignedPath::local(PATH), None)
+                .await
+                .map(|sf| (sf.signer.as_str().to_owned(), sf.is_guest))
+                .map_err(failure)
+        };
+        let scene = serde_json::json!({"signer": SCENE_SIGNER, "sceneId": "bafkreiAbC123"});
+        let tool = serde_json::json!({"signer": CREATOR_TOOL_SIGNER, "sceneId": "bafkreiAbC123"});
+        for metadata in [&scene, &tool] {
+            let headers = signed_delegated(KEY, "post", PATH, &metadata.to_string()).await;
+            assert_eq!(
+                verify(headers).await,
+                Ok((address_of(KEY), false)),
+                "{metadata}"
+            );
+        }
+        let guest_scene = signed(KEY, "post", PATH, &scene.to_string()).await;
+        assert_eq!(verify(guest_scene).await, Ok((address_of(KEY), true)));
+        let guest_tool = signed(KEY, "post", PATH, &tool.to_string()).await;
+        assert_eq!(
+            verify(guest_tool).await,
+            Err((
+                401,
+                "A guest identity cannot sign as a creator tool".to_string()
+            ))
+        );
+        for metadata in [
+            serde_json::json!({"signer": SERVER_SIGNER}),
+            serde_json::json!({"signer": EXPLORER_SIGNER}),
+            serde_json::json!({"signer": "DCL:Creator-Tool"}),
+            serde_json::json!({"Signer": CREATOR_TOOL_SIGNER}),
+        ] {
+            let headers = signed_delegated(KEY, "post", PATH, &metadata.to_string()).await;
+            assert_eq!(
+                verify(headers).await,
+                Err((400, "Invalid metadata content".to_string())),
+                "{metadata}"
+            );
+        }
+    }
+
+    /// The refusal holds for a route that lists the creator tool among its
+    /// signers itself, without the scene-management helper.
+    #[tokio::test]
+    async fn a_route_listing_the_creator_tool_still_refuses_a_guest() {
+        let tool = serde_json::json!({"signer": CREATOR_TOOL_SIGNER, "sceneId": "bafkreiAbC123"});
+        let verify = |headers: HeaderMap| async move {
+            verify_signed_fetch(
+                &headers,
+                "get",
+                &SignedPath::local("/scene-admin"),
+                &[SCENE_SIGNER, CREATOR_TOOL_SIGNER, SERVER_SIGNER],
+                None,
+            )
+            .await
+            .map(|sf| sf.is_guest)
+            .map_err(failure)
+        };
+        let guest = signed(KEY, "get", "/scene-admin", &tool.to_string()).await;
+        assert_eq!(
+            verify(guest).await,
+            Err((
+                401,
+                "A guest identity cannot sign as a creator tool".to_string()
+            ))
+        );
+        let delegated = signed_delegated(KEY, "get", "/scene-admin", &tool.to_string()).await;
+        assert_eq!(verify(delegated).await, Ok(false));
     }
 
     #[tokio::test]

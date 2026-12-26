@@ -12,8 +12,8 @@ import { t } from '/@/modules/store/translation/utils';
 import { DetailMissing, DetailPage, DetailShell } from '../DetailShell';
 import { Dropdown } from '../Dropdown';
 import { Loader } from '../Loader';
-import { getLandMenuOptions } from '../ManagePage/LandProjectsList/landMenu';
-import { getRoleTag } from '../ManagePage/RoleTag';
+import { getLandMenuOptions } from '../Holdings/LandMenu/landMenu';
+import { getRoleTag } from '../Holdings/RoleTag';
 import { TransferLandModal } from '../Modals/TransferLandModal';
 import { CollaboratorsTab } from './CollaboratorsTab';
 import { DetailsTab } from './DetailsTab';
@@ -43,7 +43,7 @@ export function LandDetailPage() {
   if (!isSignedIn && !isSigningIn)
     return (
       <Navigate
-        to="/manage"
+        to="/places"
         replace
       />
     );
@@ -74,7 +74,7 @@ export function LandDetailPage() {
     return (
       <DetailShell
         title={t('land_detail.title', { name })}
-        basePath={`/manage/land/${encodeURIComponent(id)}`}
+        basePath={`/places/land/${encodeURIComponent(id)}`}
         people={
           permissions.roleRow
             ? { kind: 'other', role: getRoleTag(land.role), owner: land.owner }

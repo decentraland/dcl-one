@@ -24,7 +24,8 @@ const REQUESTS_BATCH_SIZE = 25;
 const limit = createLimit(REQUESTS_BATCH_SIZE);
 
 // actions
-const fetchContributableDomains = async (address: string) => {
+/** The NAMEs the wallet holds permissions on. A failed read is none, unless `strict` asks it to throw. */
+const fetchContributableDomains = async (address: string, strict = false) => {
   try {
     return await new Worlds().fetchContributableDomains(address);
   } catch (error) {
@@ -34,6 +35,7 @@ const fetchContributableDomains = async (address: string) => {
         event: 'fetch-contributable-names',
       },
     });
+    if (strict) throw error;
     return [];
   }
 };
@@ -198,9 +200,19 @@ export const fetchENS = createAsyncThunk(
 
 export type ContributableNames = { names: ENS[]; streamOnly: string[] };
 
+/**
+ * The NAMEs the wallet may deploy to and the Worlds it may only stream to. `strict` rejects when the
+ * permissions read fails, for a caller that reports what it could not list.
+ */
 export const fetchContributableNames = createAsyncThunk(
   'ens/fetchContributableNames',
-  async ({ address }: { address: string }): Promise<ContributableNames> => {
+  async ({
+    address,
+    strict,
+  }: {
+    address: string;
+    strict?: boolean;
+  }): Promise<ContributableNames> => {
     const dclNamesApi = new DCLNames();
     const ensApi = new ENSApi();
     const bannedNames = await fetchBannedNames();
@@ -208,7 +220,7 @@ export const fetchContributableNames = createAsyncThunk(
 
     const isAllowed = (name: string) =>
       name.split('.').every(nameSegment => !bannedNamesSet.has(nameSegment));
-    const domains = await fetchContributableDomains(address);
+    const domains = await fetchContributableDomains(address, strict);
     const names = domains.filter(isDeployable).filter(({ name }) => isAllowed(name));
     const streamOnly = getStreamOnlyWorldNames(domains).filter(isAllowed);
 
