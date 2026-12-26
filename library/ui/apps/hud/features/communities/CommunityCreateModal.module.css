@@ -322,6 +322,7 @@
    its ends, and the actions. The scrollbar sits 8px in from the panel's right edge and the policy line 21px
    above its bottom, outside the column's flow. */
 .form {
+  composes: modalGlow from '../../../../foundations/modal-glow.module.css';
   position: relative;
   display: flex;
   flex-direction: column;
@@ -334,10 +335,7 @@
   border-radius: var(--dcl-radius-xl);
   overflow: hidden;
   color: var(--dcl-text-primary);
-  background:
-    radial-gradient(62% 45% at 92% -12%, color-mix(in srgb, var(--dcl-rarities-mythic) 30%, transparent), transparent),
-    radial-gradient(85% 30% at 50% 112%, color-mix(in srgb, var(--dcl-rarities-mythic) 42%, transparent), transparent),
-    var(--dcl-brand-purple-dark);
+  background: var(--dcl-gradient-modal-glow), var(--dcl-brand-purple-dark);
 }
 .formTitle {
   width: 600px;

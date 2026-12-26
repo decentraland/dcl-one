@@ -27,10 +27,6 @@
   border: 0;
   border-radius: var(--dcl-radius-xl);
   box-shadow: none;
-  background:
-    radial-gradient(62% 45% at 92% -12%, var(--shop-modal-glow-top) 0%, transparent 100%),
-    radial-gradient(85% 30% at 50% 112%, var(--shop-modal-glow-bottom) 0%, transparent 100%),
-    var(--dcl-brand-purple-dark);
   color: var(--dcl-text-primary);
   font-family: var(--font-family);
   text-align: center;

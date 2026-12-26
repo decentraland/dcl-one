@@ -320,9 +320,10 @@ describe('the ModalCard surface', () => {
   const card = /\n {2}\.card \{([^}]*)\}/.exec(sheet)?.[1] ?? ''
 
   it("should be the Explorer modal's glow on Brand/Purple Dark for every look, with 24px corners", () => {
-    expect(card).toMatch(/radial-gradient\(\s*62% 45% at 92% -12%/)
-    expect(card).toMatch(/radial-gradient\(\s*85% 30% at 50% 112%/)
-    expect(card).toContain('var(--dcl-bg-surface-brand)')
+    expect(card).toContain("composes: modalGlow from '../../foundations/modal-glow.module.css'")
+    expect(card).toContain(
+      'background: var(--dcl-gradient-modal-glow), var(--dcl-bg-surface-brand)'
+    )
     expect(card).toContain('border-radius: var(--dcl-radius-xl)')
     expect(card).not.toContain('linear-gradient')
   })

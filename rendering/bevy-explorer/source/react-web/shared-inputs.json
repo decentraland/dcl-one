@@ -13603,6 +13603,10 @@
           "kind": "directory"
         },
         {
+          "name": "modal-glow.module.css",
+          "kind": "regular"
+        },
+        {
           "name": "source.json",
           "kind": "regular"
         },
@@ -17799,7 +17803,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatLinkPrompts.module.css",
-      "sha256": "4206086137ecbb09188d5fcb12ae6891fdbcd2e1ad1b8629ac3300d6092a56fa"
+      "sha256": "50e11201c015e74b04da13bb65b8ff6316518b7eee7e3e42e58ad9de12365b2f"
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
@@ -17859,7 +17863,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
-      "sha256": "bec430e654a329f1c16b437df1f09a930a0508e640d9e5f74af3f8003b31267b"
+      "sha256": "f05c16bcef1fef6b7fbd44f8dcd7f9fddb6be13cf4b87c9a0496c45336bc8d99"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
@@ -19191,7 +19195,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "6ca780d0fd83ee2012eafb61d150f36269a3bcefa86fa71c6994c0d75282f523"
+      "sha256": "e20e50c1a09dddb923c4e749a11f2a52e3beeac523955d8e72b5dfea42403624"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -20931,7 +20935,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.module.css",
-      "sha256": "4f03a506eb085c4f9d30c3fea17a4635dde9e9f4f594f75cda66eb2c0b3accd7"
+      "sha256": "e0d84659df5e7aff14c43ae461b2eb3f74c1003e904b4adf6855ba7389681e17"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
@@ -22831,7 +22835,7 @@
     },
     {
       "path": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
-      "sha256": "feac7090b01f2fcf2c5d56a91650c6ec1dec1d6bf6e9bc5d71d912f61c84bd86"
+      "sha256": "b44c305d0bf432b11a3b2eddcbf24d8aaf6060d4c8570ad5483b2d736b373fd4"
     },
     {
       "path": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
@@ -22995,7 +22999,7 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "f1abfe5e257018599139088853e202b8be667114337e126a0369f00c237501b2"
+      "sha256": "10a3b3b890a0ef3c7be8b368133711caabce232792cf2670e9a75eb27708748f"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
@@ -23007,7 +23011,7 @@
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
-      "sha256": "695d7ed19551dc3ebcd6cc334b6c8373a8a2a9a1f4a78011d5db7f478a78b11b"
+      "sha256": "80dc7c8d813ba4acb48507095ba515ed0d05657e5454c20e4b11ca6cffe1f20d"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.tsx",
@@ -23187,7 +23191,7 @@
     },
     {
       "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
-      "sha256": "d52d6dc02605da52a6d7f9a34d59fc7d498b5b16ef0edb8a49daf4324c3198e5"
+      "sha256": "554e9b0f3909d40880525cf104cdb260039d5fde37d280dcda47f1864e1b4eca"
     },
     {
       "path": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
@@ -23648,6 +23652,10 @@
     {
       "path": "library/ui/foundations/layout/layout.ts",
       "sha256": "ebca854793408db20a8f839e1e5d10fb1c12b34afade17f64ad044bf576ecf9d"
+    },
+    {
+      "path": "library/ui/foundations/modal-glow.module.css",
+      "sha256": "e7f1291a18206118766306aa33df3530e55bb6a1453eb11b8f3934c3acd27201"
     },
     {
       "path": "library/ui/foundations/spacing/spacing.css",
@@ -35035,6 +35043,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
       "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "native:runtime"
@@ -77815,6 +77838,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ui/ShopModal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ui/ShopModal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ui/ShopModal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/apps/shop/ui/ShopModal.tsx",
       "to": "library/ui/apps/shop/ui/ShopModal.module.css",
       "kind": "native:runtime"
@@ -90625,6 +90663,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/EventDetailPanel/EventDetailPanel.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/components/EventDetailPanel/EventDetailPanel.tsx",
       "to": "library/ui/apps/hud/assets/events/default-image-place.webp",
       "kind": "native:runtime"
@@ -91481,6 +91534,21 @@
     },
     {
       "from": "library/ui/components/Modal/Modal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
     },
@@ -91613,6 +91681,21 @@
       "from": "library/ui/components/Modal/Modal.tsx",
       "to": "library/ui/hooks/useMediaQuery.ts",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/components/ModalCard/ModalCard.tsx",
@@ -92738,6 +92821,21 @@
       "from": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.module.css",
+      "to": "library/ui/foundations/modal-glow.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/components/PlaceDetailPanel/PlaceDetailPanel.tsx",
