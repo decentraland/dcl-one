@@ -156,8 +156,16 @@ describe("the browser wallet of the signed-in account", () => {
       expect(state.asked).toEqual([]);
     });
 
-    it("is asked nothing for a transaction when it doesn't say its network", async () => {
-      const { state, wallet, say } = slow(new Error("disconnected"));
+    it("reads the network as the check before it does: one said without 0x is that network", async () => {
+      const { state, wallet, say } = slow("89");
+      const asked = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 }));
+      say();
+      await expect(asked).resolves.toBe(HASH);
+      expect(state.asked).toEqual([SENDS_ON("0x89")]);
+    });
+
+    it.each([["it fails", new Error("disconnected")], ["it says nothing", ""], ["it says null", null], ["it says zero", "0x0"]])("is asked nothing for a transaction when it doesn't say its network: %s", async (_what, chain) => {
+      const { state, wallet, say } = slow(chain);
       const refused = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 })).catch((e: unknown) => e);
       say();
       expect(await refused).toMatchObject({ name: "WalletUnreadError" });

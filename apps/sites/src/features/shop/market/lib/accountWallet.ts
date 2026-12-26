@@ -4,7 +4,7 @@
 // account the wallet is asked nothing, and the site follows it (`wallet-account-switch.ts`): the page opens again as that
 // account, or asks it to sign in. An email account's in-app signer names its own account and needs none of this.
 
-import { askedFor, refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { askedFor, readChainId, refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { ReviewEndedError } from "@shop/model/review";
 import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -41,11 +41,10 @@ async function currentAccount(wallet: Eip1193Provider): Promise<string> {
 const handedOut = new WeakMap<Eip1193Provider, { account: string; guarded: Eip1193Provider }>();
 
 async function currentChain(wallet: Eip1193Provider): Promise<number> {
-  // A wallet can throw at the call itself, before it returns a promise: that is a failed read too.
-  const ask = async () => wallet.request({ method: "eth_chainId" });
-  const chain = Number(await bounded(ask(), READ_TIMEOUT_MS).catch(() => NaN));
-  if (!Number.isSafeInteger(chain)) throw new WalletUnreadError();
-  return chain;
+  // Read as `requireChain` reads it. A wallet that throws at the call itself is a failed read too.
+  return bounded(readChainId(wallet), READ_TIMEOUT_MS).catch(() => {
+    throw new WalletUnreadError();
+  });
 }
 
 /**
