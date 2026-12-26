@@ -5,6 +5,7 @@
 
 import { MANA_BALANCE_QUERY_KEY } from "../../credits/mana-balance-query";
 import { CREDITS_BALANCE_QUERY_KEY } from "../../credits/balance-query";
+import { isMyLand } from "../../land/my-land";
 
 export const SHOP_QUERY_KEYS = {
   balance: CREDITS_BALANCE_QUERY_KEY,
@@ -14,7 +15,7 @@ export const SHOP_QUERY_KEYS = {
   activity: "shop-activity",
 } as const;
 
-type ShopQueryInvalidator = { invalidateQueries(options: { queryKey: readonly unknown[] }): unknown };
+type ShopQueryInvalidator = { invalidateQueries(options: { queryKey: readonly unknown[] } | { predicate: typeof isMyLand }): unknown };
 
 export function invalidateAfterPurchase(qc: ShopQueryInvalidator, item?: { contractAddress: string; tokenId?: string; itemId?: string | null }): void {
   const scoped = (key: string, ...parts: (string | null | undefined)[]) => void qc.invalidateQueries({ queryKey: item ? [key, ...parts] : [key] });
@@ -30,6 +31,7 @@ export function invalidateAfterPurchase(qc: ShopQueryInvalidator, item?: { contr
   void qc.invalidateQueries({ queryKey: ["overview-listings"] });
   void qc.invalidateQueries({ queryKey: ["upsell-listings"] });
   void qc.invalidateQueries({ queryKey: ["my-assets"] });
+  void qc.invalidateQueries({ predicate: isMyLand });
   void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.purchases] });
   void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.activity] });
   void qc.invalidateQueries({ queryKey: ["owned-item-count"] });

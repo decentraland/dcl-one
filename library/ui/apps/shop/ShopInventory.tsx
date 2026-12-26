@@ -1,4 +1,4 @@
-import { useState, type MouseEventHandler, type ReactNode } from 'react'
+import { useState, type ComponentProps, type MouseEventHandler, type ReactNode } from 'react'
 import { Button } from '../../components/Button/Button'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
 import { SearchBar } from '../../components/SearchBar/SearchBar'
@@ -10,6 +10,7 @@ import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
 import { ShopStatusFilter } from './ShopCatalogueFilters'
 import { ShopFilterSection, ShopRarityFilter } from './ShopCategoryFilter'
 import { ShopSkeletonCards } from './ShopLoading'
+import { ShopPagedGrid } from './ShopPagedGrid'
 import styles from './ShopMyItemsView.module.css'
 
 /** The owned grid while it loads: the catalogue's skeleton cards in the same grid, announced by `label`. */
@@ -30,9 +31,7 @@ export function ShopInventoryGrid({
   itemsHref,
   openItems,
   children,
-  hasMore,
-  loadingMore,
-  onLoadMore
+  ...paged
 }: {
   empty: boolean
   emptyArt: string
@@ -41,11 +40,7 @@ export function ShopInventoryGrid({
   onClear: () => void
   itemsHref: string
   openItems: MouseEventHandler<HTMLAnchorElement>
-  children: ReactNode
-  hasMore: boolean
-  loadingMore: boolean
-  onLoadMore: () => void
-}) {
+} & Omit<ComponentProps<typeof ShopPagedGrid>, 'className' | 'skeletons'>) {
   if (empty) {
     let title = 'Nothing here... yet!'
     let subtitle = 'Explore the Shop and find something awesome to make it yours.'
@@ -82,19 +77,9 @@ export function ShopInventoryGrid({
     )
   }
   return (
-    <>
-      <div className={styles.grid} data-testid="grid" aria-busy={loadingMore || undefined}>
-        {children}
-        {loadingMore ? <ShopSkeletonCards count={5} /> : null}
-      </div>
-      {hasMore && (
-        <div className={styles.more}>
-          <Button size="md" variant="secondary" disabled={loadingMore} onClick={onLoadMore}>
-            {loadingMore ? 'Loading…' : 'Load more'}
-          </Button>
-        </div>
-      )}
-    </>
+    <ShopPagedGrid {...paged} className={styles.grid} skeletons={5}>
+      {children}
+    </ShopPagedGrid>
   )
 }
 

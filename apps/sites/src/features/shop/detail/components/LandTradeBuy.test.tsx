@@ -14,6 +14,7 @@ import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
+import { myLandKey } from "@shop/land/my-land";
 import { latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
@@ -61,6 +62,7 @@ const SALE = `0x${"d".repeat(64)}`;
 const stale = {
   balance: [SHOP_QUERY_KEYS.manaBalance, buyer, 137],
   owned: ["owned-token", contract, LAND.tokenId, buyer],
+  myLand: [...myLandKey(buyer, "owned")],
 };
 const untouched = {
   otherParcel: ["owned-token", contract, "78", buyer],
@@ -96,14 +98,17 @@ async function buy(land?: typeof LAND, listed = trade) {
 /** The page's invalidations since Buy's dialog opened over those queries. */
 let invalidations: MockInstance<QueryClient["invalidateQueries"]> | null = null;
 /**
- * Whether the page was told to read each key again: an invalidation whose key is a prefix of it. Asked, not read off the
+ * Whether the page was told to read each key again: an invalidation whose key is a prefix of it, or that picks it. Asked, not read off the
  * cache: the dialog's own MANA balance reads the balance query, and reads it again at once, so it is never left invalidated.
  */
 const invalidated = (keys: Record<string, unknown[]>) =>
   Object.fromEntries(
     Object.entries(keys).map(([name, key]) => [
       name,
-      invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i])),
+      invalidations!.mock.calls.some(([filters]) => {
+        const { queryKey = [], predicate = () => true } = (filters ?? {}) as { queryKey?: readonly unknown[]; predicate?: (query: { queryKey: unknown[] }) => boolean };
+        return queryKey.every((part, i) => part === key[i]) && predicate({ queryKey: key });
+      }),
     ]),
   );
 const all = (keys: Record<string, unknown[]>, value: boolean) => Object.fromEntries(Object.keys(keys).map((name) => [name, value]));

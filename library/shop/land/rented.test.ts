@@ -188,6 +188,10 @@ describe("the LAND an account rents", () => {
     const { active } = await fetchRentedLand(TENANT, { client, now: NOW });
     expect(active).toHaveLength(130);
     expect(at("/v1/rentals-listings").map((u) => u.searchParams.get("offset"))).toEqual(["0", "100"]);
+    // Past what it reads, the oldest are the ones left out.
+    expect(at("/v1/rentals-listings").map((u) => u.searchParams.get("sortDirection"))).toEqual(["desc", "desc"]);
     expect(at("/v1/nfts").map((u) => u.searchParams.getAll("id").length)).toEqual([40, 40, 40, 10]);
+    // Only LAND is asked for: another index that is behind can't fail it or leave a LAND out.
+    expect(at("/v1/nfts").every((u) => u.searchParams.get("isLand") === "true")).toBe(true);
   });
 });

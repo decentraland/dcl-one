@@ -103,7 +103,7 @@ export async function fetchRentedLand(
 ): Promise<{ active: RentedLand[]; ended: RentedLand[] }> {
   const { rows: listings } = await readPages(
     async ({ first, skip }) => {
-      const page = await fetchRentalListings({ tenant: tenant.toLowerCase(), status: ["executed", "claimed"], history: true, limit: first, offset: skip }, { client, signal });
+      const page = await fetchRentalListings({ tenant: tenant.toLowerCase(), status: ["executed", "claimed"], history: true, sortDirection: "desc", limit: first, offset: skip }, { client, signal });
       return { data: page.results, total: page.total };
     },
     MAX_RENTALS,
@@ -116,7 +116,7 @@ export async function fetchRentedLand(
   const chunks = Array.from({ length: Math.ceil(ids.length / IDS_PER_READ) }, (_, i) => ids.slice(i * IDS_PER_READ, (i + 1) * IDS_PER_READ));
   const [running, ...pages] = await Promise.all([
     runningRentals(tenant, rentals[0]!.chainId, { client, signal }),
-    ...chunks.map((id) => client.market.nfts<NftsResponseBody>({ id, first: IDS_PER_READ }, { signal })),
+    ...chunks.map((id) => client.market.nfts<NftsResponseBody>({ id, isLand: true, first: IDS_PER_READ }, { signal })),
   ]);
   const land = new Map(pages.flatMap((page) => page.data).map((result) => [keyOf(result.nft), result]));
   const searchText = new Map(listings.map((l) => [keyOf(l), l.category === "parcel" ? `Parcel ${l.searchText}` : l.searchText || "Estate"]));
