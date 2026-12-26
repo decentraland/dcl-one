@@ -40,7 +40,8 @@ const webDefaults = (): Setting[] => [
   setting('Live Scene Ring', 1),
   setting('Near LOD Ring', 3),
   setting('Far LOD Ring', 20),
-  setting('Imposter Ring', 150)
+  setting('Imposter Ring', 150),
+  { ...setting('Landscape Distance', 1000), minValue: 500, maxValue: 7000 }
 ]
 const nativeDefaults = (): Setting[] => [
   ...webDefaults().filter((s) => s.name !== 'Anti-aliasing'),
@@ -102,8 +103,15 @@ describe('graphics presets', () => {
       'Anti-aliasing': 0,
       'Shadow settings': 0,
       'Light Count': 0,
-      'Lens Flare': 0
+      'Lens Flare': 0,
+      'Landscape Distance': 500
     })
+  })
+
+  it('sets the Landscape Distance: 500 m on Low, the default on Medium, 7000 m on High', () => {
+    expect(target(webDefaults(), 0, 'Landscape Distance')).toBe(500)
+    expect(target(webDefaults(), 1, 'Landscape Distance')).toBe(1000)
+    expect(target(nativeDefaults(), 2, 'Landscape Distance')).toBe(7000)
   })
 
   it('presets include the scene loading rings, and skip what the engine does not publish', () => {
@@ -123,5 +131,6 @@ describe('graphics presets', () => {
   it('reads as Custom once a preset setting differs', () => {
     const medium = withValue(webDefaults(), 'Jiggle Bones', 1)
     expect(currentPreset(withValue(medium, 'Shadow Distance', 80))).toBe(3)
+    expect(currentPreset(withValue(medium, 'Landscape Distance', 2000))).toBe(3)
   })
 })
