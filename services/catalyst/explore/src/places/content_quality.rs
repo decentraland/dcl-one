@@ -562,8 +562,8 @@ mod tests {
         .unwrap();
     }
 
-    /// Every branch of the gate through `list_page`, first from the indexes,
-    /// then on a database whose migration has not built them yet.
+    /// Every branch of the gate through `list_page`, in its order, first from
+    /// the indexes, then on a database whose migration has not built them yet.
     #[tokio::test]
     async fn the_feed_lists_the_same_places_with_and_without_its_indexes() {
         use serde_json::json;
@@ -588,7 +588,9 @@ mod tests {
             raw["world_name"] = json!(name);
             raw
         };
-        for (id, title, raw) in [
+        // Each row scores above the ones before it.
+        let mut score = std::collections::HashMap::new();
+        for (id, title, mut raw) in [
             ("plain", "Amber Hollow", doc(json!({}))),
             ("sdk6", "Cobalt Spire", doc(json!({"sdk": "6.1"}))),
             ("sdk7", "Silver Terrace", doc(json!({"sdk": "7.2.0"}))),
@@ -642,16 +644,19 @@ mod tests {
                 world("world.dcl.eth", json!({"sdk": "7"})),
             ),
         ] {
+            score.insert(id, score.len() + 1);
+            raw["like_score"] = json!(score[id]);
             insert_place(&pool, id, title, raw).await;
         }
         for (name, title) in [("local.dcl.eth", "Meadow"), ("bare.dcl.eth", "New Scene 4")] {
+            score.insert(name, score.len() + 1);
             sqlx::query(
                 "INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw) \
                  VALUES ($1, $1, true, '0,0', $2, $3)",
             )
             .bind(name)
             .bind(title)
-            .bind(doc(json!({"sdk": "7.1"})))
+            .bind(doc(json!({"sdk": "7.1", "like_score": score[name]})))
             .execute(&pool)
             .await
             .unwrap();
@@ -734,9 +739,14 @@ mod tests {
             }
             for (filters, expected) in &lists {
                 let (rows, total) = places.list_page(filters).await.unwrap();
-                let mut ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-                ids.sort_unstable();
-                assert_eq!(&ids, expected, "indexes built: {built}, {filters:?}");
+                let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+                let mut expected = expected.clone();
+                // Highlighted places come before any score.
+                expected.sort_by_key(|id| (id.ends_with("-star"), score[id]));
+                if filters.order_desc {
+                    expected.reverse();
+                }
+                assert_eq!(ids, expected, "indexes built: {built}, {filters:?}");
                 assert_eq!(usize::try_from(total).unwrap(), expected.len());
                 assert_eq!(places.count_list(filters).await.unwrap(), total);
             }

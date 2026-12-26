@@ -6340,7 +6340,9 @@ transaction commits. A binary refuses to start without the function and only
 warns without an index: the lists then answer the same rows from a scan. A
 changed check is a function of a new name; `migrate` then drops the two feed
 indexes and builds them again under their names, and until the build ends, or
-while an older binary runs, the feed is a scan.
+while an older binary runs, the feed is a scan. A `migrate` that stops between
+the two leaves the old index, valid and under the same name, so `schema
+status` does not report it: run `migrate` again itself.
 
 ## Place catalogue mirror starts and derived-row reads
 
