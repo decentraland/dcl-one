@@ -121,14 +121,20 @@ impl Drop for Sampler {
     }
 }
 
-static ENGINE: Lazy<Engine> = Lazy::new(|| {
+/// What the engine that runs scenes and the one that precompiles for it (`precompile`) share: a
+/// module loads only into an engine of the same settings.
+fn engine_config() -> Config {
     let mut config = Config::new();
     config.epoch_interruption(true);
     // an interpreter recurses as deeply as the script it runs; scene threads have 8 MiB
     config.max_wasm_stack(MAX_GUEST_STACK_BYTES);
     // unused, but checked against the line above
     config.async_stack_size(MAX_GUEST_STACK_BYTES);
-    let engine = Engine::new(&config).expect("wasm engine");
+    config
+}
+
+static ENGINE: Lazy<Engine> = Lazy::new(|| {
+    let engine = Engine::new(&engine_config()).expect("wasm engine");
     let ticker = engine.clone();
     std::thread::Builder::new()
         .name("wasm scene epoch".to_owned())
@@ -226,6 +232,101 @@ runtime_assets! {
     SceneRewrite => "scene_rewrite.wasm",
 }
 
+/// The files of the scene runtime that are modules, which `write_precompiled_runtime` compiles.
+const MODULES: [RuntimeAsset; 2] = [RuntimeAsset::Guest, RuntimeAsset::SceneRewrite];
+
+/// The CPU features a precompiled module may use, whatever the machine that compiles it has: a
+/// host without one of them refuses the module. Below x86-64-v3 rounding a number is a call out
+/// of the guest; ARM64 has all the guest gains from without naming any.
+const PRECOMPILED_FEATURES: &[&str] = if cfg!(target_arch = "x86_64") {
+    &["x86-64-v3"]
+} else {
+    &[]
+};
+
+/// Where the precompiled form of `wasm` is: beside the executable and nowhere else, since it is
+/// native code. Its name says what it was compiled from, so one left by another build is not
+/// found.
+fn precompiled_path(asset: RuntimeAsset, wasm: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    wasm.hash(&mut hasher);
+    let name = format!("{}.{:016x}.cwasm", asset.name(), hasher.finish());
+    Ok(std::env::current_exe()?.with_file_name(name))
+}
+
+fn open_precompiled(asset: RuntimeAsset) -> Option<std::fs::File> {
+    let wasm = runtime(asset)?.1.ok()?;
+    std::fs::File::open(precompiled_path(asset, &wasm).ok()?).ok()
+}
+
+/// The precompiled modules there are, opened before the host restricts filesystem access.
+static OPENED_PRECOMPILED: once_cell::sync::OnceCell<[Option<std::fs::File>; MODULES.len()]> =
+    once_cell::sync::OnceCell::new();
+
+fn opened_precompiled(asset: RuntimeAsset) -> Option<std::fs::File> {
+    let Some(opened) = OPENED_PRECOMPILED.get() else {
+        return open_precompiled(asset);
+    };
+    let at = MODULES
+        .iter()
+        .position(|module| module.name() == asset.name())?;
+    opened[at].as_ref()?.try_clone().ok()
+}
+
+/// A module of the scene runtime: `precompiled` where this host can run it, or `wasm` compiled
+/// now.
+fn runtime_module(
+    asset: RuntimeAsset,
+    precompiled: Option<std::fs::File>,
+    wasm: &[u8],
+) -> wasmtime::Result<Module> {
+    if let Some(file) = precompiled {
+        // SAFETY: only `write_precompiled_runtime` makes a file of this name, and whoever can
+        // write beside the executable can replace the executable.
+        match unsafe { Module::deserialize_open_file(&ENGINE, file) } {
+            Ok(module) => {
+                info!("{} was precompiled", asset.name());
+                return Ok(module);
+            }
+            Err(e) => warn!(
+                "{} is compiled now, its precompiled form cannot be used: {e:?}",
+                asset.name()
+            ),
+        }
+    }
+    Module::new(&ENGINE, wasm)
+}
+
+/// Compile `wasm` for this architecture with `PRECOMPILED_FEATURES` and no other: naming a
+/// target is what keeps the compiler from using the features of the CPU it runs on.
+fn precompile(wasm: &[u8]) -> wasmtime::Result<Vec<u8>> {
+    let mut config = engine_config();
+    config.target(&target_lexicon::Triple::host().to_string())?;
+    for feature in PRECOMPILED_FEATURES {
+        // SAFETY: a host checks that it has each feature before it runs the module.
+        unsafe { config.cranelift_flag_enable(feature) };
+    }
+    Engine::new(&config)?.precompile_module(wasm)
+}
+
+/// Compile the modules of the scene runtime and leave them beside this executable, where its
+/// next runs load them instead of compiling. An error if this host cannot load what it wrote.
+pub fn write_precompiled_runtime() -> anyhow::Result<Vec<std::path::PathBuf>> {
+    let mut written = Vec::new();
+    for asset in MODULES {
+        let (from, wasm) =
+            runtime(asset).ok_or_else(|| anyhow::anyhow!("there is no {}", asset.name()))?;
+        let wasm = wasm.map_err(|error| anyhow::anyhow!("{from}: {error}"))?;
+        let path = precompiled_path(asset, &wasm)?;
+        std::fs::write(&path, precompile(&wasm)?)?;
+        // SAFETY: written just above.
+        unsafe { Module::deserialize_file(&ENGINE, &path) }?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
 /// What a file of the scene runtime holds, with a name for where it is from.
 type RuntimeFile = (String, std::io::Result<std::borrow::Cow<'static, [u8]>>);
 
@@ -243,8 +344,9 @@ fn read_runtime(asset: RuntimeAsset) -> Option<RuntimeFile> {
 static PREPARED_RUNTIME: once_cell::sync::OnceCell<Vec<Option<RuntimeFile>>> =
     once_cell::sync::OnceCell::new();
 
-/// Reads the declared runtime assets before the host restricts filesystem access. Runtime
-/// initialization stays under the sandbox. Packaged hosts already carry the same assets.
+/// Reads the declared runtime assets, and opens their precompiled forms, before the host
+/// restricts filesystem access. Runtime initialization stays under the sandbox. Packaged hosts
+/// already carry the same assets, and only open the precompiled forms.
 pub fn prepare_runtime_files() {
     #[cfg(not(feature = "embed-scene-runtime"))]
     PREPARED_RUNTIME.get_or_init(|| {
@@ -254,6 +356,7 @@ pub fn prepare_runtime_files() {
             .map(read_runtime)
             .collect()
     });
+    OPENED_PRECOMPILED.get_or_init(|| MODULES.map(open_precompiled));
 }
 
 #[cfg(not(feature = "embed-scene-runtime"))]
@@ -287,9 +390,10 @@ pub(crate) fn interpreter() -> Option<Module> {
             error!("no interpreter guest (assets/scene-runtime/js_guest.wasm): build it with `just scene-runtime`");
             return None;
         };
-        let module = wasm
-            .map_err(wasmtime::Error::from)
-            .and_then(|wasm| Module::new(&ENGINE, wasm));
+        let module = wasm.map_err(wasmtime::Error::from).and_then(|wasm| {
+            let asset = RuntimeAsset::Guest;
+            runtime_module(asset, opened_precompiled(asset), &wasm)
+        });
         match module {
             Ok(module) => {
                 info!("javascript scenes run in the interpreter guest {from}");
@@ -335,7 +439,9 @@ fn rewriter() -> Option<&'static SceneRewrite> {
             read.map_err(|error| format!("{from}: {error}"))
         };
         let opened = (|| {
-            let module = Module::new(&ENGINE, read(&module_from, module)?)
+            let asset = RuntimeAsset::SceneRewrite;
+            let wasm = read(&module_from, module)?;
+            let module = runtime_module(asset, opened_precompiled(asset), &wasm)
                 .map_err(|error| format!("{module_from}: {error:?}"))?;
             Ok::<_, String>(SceneRewrite {
                 module,
@@ -2084,6 +2190,77 @@ mod tests {
         }
         assert!(interpreter().is_some());
         assert!(rewriter().is_some());
+    }
+
+    // A precompiled module asks a host for the features it was compiled with and for none of
+    // those the compiling machine happens to have, so any host with the named ones runs it.
+    #[test]
+    fn a_precompiled_module_asks_only_for_the_named_features() {
+        let precompiled = precompile(ROUNDS).unwrap();
+        // SAFETY: made just above.
+        let module = unsafe { Module::deserialize(&ENGINE, &precompiled) }.unwrap();
+        assert_eq!(rounded(&module, 2.5), 2.0);
+
+        let mut config = engine_config();
+        // SAFETY: the engine runs nothing.
+        unsafe {
+            config.detect_host_feature(|feature| {
+                let v3 = [
+                    "cmpxchg16b",
+                    "sse3",
+                    "ssse3",
+                    "sse4.1",
+                    "sse4.2",
+                    "popcnt",
+                    "avx",
+                    "avx2",
+                    "fma",
+                    "bmi1",
+                    "bmi2",
+                    "lzcnt",
+                ];
+                Some(cfg!(target_arch = "x86_64") && v3.contains(&feature))
+            });
+        }
+        config
+            .target(&target_lexicon::Triple::host().to_string())
+            .unwrap();
+        let plain = wasmtime::Engine::new(&config).unwrap();
+        // SAFETY: made just above.
+        unsafe { Module::deserialize(&plain, &precompiled) }.unwrap();
+    }
+
+    // One left by another build has another name, and one this host cannot run is not the end of
+    // the scene: its wasm is compiled.
+    #[test]
+    fn a_precompiled_module_that_cannot_be_used_is_compiled_again() {
+        let asset = RuntimeAsset::Guest;
+        let path = precompiled_path(asset, ROUNDS).unwrap();
+        assert_eq!(path.parent(), std::env::current_exe().unwrap().parent());
+        assert_ne!(path, precompiled_path(asset, b"another build").unwrap());
+
+        for written in [precompile(ROUNDS).unwrap(), b"not a module".to_vec()] {
+            std::fs::write(&path, written).unwrap();
+            let file = std::fs::File::open(&path).unwrap();
+            let module = runtime_module(asset, Some(file), ROUNDS).unwrap();
+            assert_eq!(rounded(&module, 2.5), 2.0);
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    const ROUNDS: &[u8] = br#"(module (func (export "f") (param f64) (result f64)
+        local.get 0 f64.floor))"#;
+
+    fn rounded(module: &Module, number: f64) -> f64 {
+        let mut store = Store::new(&ENGINE, ());
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = Linker::new(&ENGINE)
+            .instantiate(&mut store, module)
+            .unwrap();
+        let f = instance
+            .get_typed_func::<f64, f64>(&mut store, "f")
+            .unwrap();
+        f.call(&mut store, number).unwrap()
     }
 
     // Whatever the rewrite says a codec writes, it says in a shape the guest's core writes a

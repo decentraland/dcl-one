@@ -341,7 +341,9 @@ which checks apply, which evidence is missing, and why any check is out of scope
 - **What the guest is built from.** Review the QuickJS patches and the pinned `rquickjs-sys`
   crate and checksum when they change
   ([the build script](../../scene-runtime/build_js_guest.sh)), and that a packaged sidecar
-  carries the runtime it was built with (`embed-scene-runtime`).
+  carries the runtime it was built with (`embed-scene-runtime`). A precompiled module is native
+  code that the host loads unchecked: check that it is looked for only beside the executable,
+  and that no scene, nor the user the host runs as, can write there.
 
 ### Web scene workers
 

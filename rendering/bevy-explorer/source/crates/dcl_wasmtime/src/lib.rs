@@ -5,7 +5,7 @@ mod fetch;
 mod local_storage;
 mod stats;
 mod wasm_guest;
-pub use wasm_guest::prepare_runtime_files;
+pub use wasm_guest::{prepare_runtime_files, write_precompiled_runtime};
 mod websocket;
 
 use std::{

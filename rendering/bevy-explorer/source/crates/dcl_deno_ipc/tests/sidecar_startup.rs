@@ -4,7 +4,8 @@ use interprocess::local_socket::{
 };
 use std::{
     collections::BTreeMap,
-    process::{Command, ExitStatus},
+    path::Path,
+    process::{Command, ExitStatus, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
@@ -67,6 +68,13 @@ async fn read_frame(stream: &mut Stream) -> Option<SceneToEngine> {
 /// Starts the scene host with `args` after its socket and returns its first frame, if it sent one
 /// before closing, and how it exited once the connection closed.
 fn first_frame(args: &[&str]) -> (Option<SceneToEngine>, ExitStatus) {
+    let host = env!("CARGO_BIN_EXE_dcl_deno_ipc").as_ref();
+    let (frame, output) = first_frame_of(host, args);
+    (frame, output.status)
+}
+
+/// As `first_frame`, of the scene host at `path`, with what it printed.
+fn first_frame_of(path: &Path, args: &[&str]) -> (Option<SceneToEngine>, Output) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -75,9 +83,10 @@ fn first_frame(args: &[&str]) -> (Option<SceneToEngine>, ExitStatus) {
         let endpoint = socket_name();
         let name = endpoint.as_str().to_fs_name::<GenericFilePath>().unwrap();
         let listener = ListenerOptions::new().name(name).create_tokio().unwrap();
-        let mut host = tokio::process::Command::new(env!("CARGO_BIN_EXE_dcl_deno_ipc"))
+        let host = tokio::process::Command::new(path)
             .arg(&endpoint)
             .args(args)
+            .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .expect("failed to start the scene host");
@@ -89,11 +98,11 @@ fn first_frame(args: &[&str]) -> (Option<SceneToEngine>, ExitStatus) {
             .await
             .expect("the scene host neither reported nor closed");
         drop(stream);
-        let status = tokio::time::timeout(TIMEOUT, host.wait())
+        let output = tokio::time::timeout(TIMEOUT, host.wait_with_output())
             .await
             .expect("the scene host did not exit once the engine closed")
             .unwrap();
-        (frame, status)
+        (frame, output)
     })
 }
 
@@ -150,6 +159,41 @@ fn the_scene_host_reports_its_sandbox_before_any_scene() {
         "{sandbox:?}"
     );
     assert!(sandbox.seccomp && sandbox.no_new_privs, "{sandbox:?}");
+}
+
+// As in the headless image: the modules are compiled once beside the executable, and a confined
+// host loads them.
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(
+    not(feature = "embed-scene-runtime"),
+    ignore = "requires an embedded scene runtime"
+)]
+fn a_sandboxed_scene_host_loads_its_precompiled_interpreter() {
+    if !linux_required_sandbox_fixture_enabled() {
+        return;
+    }
+    let directory = std::env::temp_dir().join(format!("dcl_precompiled_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let host = directory.join("dcl_deno_ipc");
+    std::fs::copy(env!("CARGO_BIN_EXE_dcl_deno_ipc"), &host).unwrap();
+    let args = ["--sandbox", "require", dcl_deno_ipc::PREWARM_ARGUMENT];
+    let precompiled = "js_guest.wasm was precompiled";
+
+    let (_, compiled) = first_frame_of(&host, &args);
+    let made = Command::new(&host)
+        .arg("--precompile-runtime")
+        .output()
+        .unwrap();
+    let (frame, loaded) = first_frame_of(&host, &args);
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    assert!(!String::from_utf8_lossy(&compiled.stdout).contains(precompiled));
+    assert!(made.status.success(), "{made:?}");
+    let sandbox = reported_sandbox(frame);
+    assert!(sandbox.satisfies(dcl_deno_ipc::SandboxMode::Require));
+    let printed = String::from_utf8_lossy(&loaded.stdout);
+    assert!(printed.contains(precompiled), "{printed}");
 }
 
 #[cfg(not(target_os = "linux"))]
