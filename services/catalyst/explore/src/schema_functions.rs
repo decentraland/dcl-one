@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 
 use sha2::Digest;
 
+use crate::places::content_quality::feed_content_ok_tail;
 use crate::places::query::RAW_TIMESTAMP_IS_CASTABLE_RE;
 
 pub struct Function {
@@ -128,12 +129,20 @@ pub static EVENT_LIVE_UNTIL: LazyLock<Function> = LazyLock::new(|| {
     function("event_live_until", lines.join("\n"))
 });
 
+/// Whether a place has what the destinations feed asks of it: a picture, a
+/// title and a creator of its own (`places::content_quality`). The feed's
+/// indexes call it in their condition; a changed check is a new function, and
+/// `schema migrate` builds those indexes again.
+pub static FEED_CONTENT_OK: LazyLock<Function> =
+    LazyLock::new(|| function("feed_content_ok", feed_content_ok_tail()));
+
 /// The statements as `schemas/10_explore.sql` carries them.
-pub fn functions_sql() -> [&'static str; 3] {
+pub fn functions_sql() -> [&'static str; 4] {
     [
         &UTC_TIMESTAMP.sql,
         &RECURRENCE_DATES.sql,
         &EVENT_LIVE_UNTIL.sql,
+        &FEED_CONTENT_OK.sql,
     ]
 }
 
@@ -169,7 +178,12 @@ mod tests {
 
     /// `file` calls the functions by their hash-named names only.
     fn calls_hashed_names_only(file: &str, text: &str) {
-        for prefix in ["utc_timestamp", "recurrence_dates", "event_live_until"] {
+        for prefix in [
+            "utc_timestamp",
+            "recurrence_dates",
+            "event_live_until",
+            "feed_content_ok",
+        ] {
             assert!(
                 !text.contains(&format!("explore.{prefix}(")),
                 "{file} calls {prefix} by its hash-named name"

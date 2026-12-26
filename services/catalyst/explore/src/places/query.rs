@@ -54,6 +54,22 @@ pub(super) const USER_DISLIKE_SQL: &str =
 
 pub(super) const SHOW_IN_PLACES_CLAUSE: &str = "(world IS FALSE OR COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true) IS TRUE)";
 
+/// The SDK filter for `7`, the major the Explorer asks for, around the
+/// expression its indexes store (`schemas/10_explore.sql`). The values are
+/// fixed text: PostgreSQL never matches a bound one to an index expression.
+pub(super) const SDK7_CLAUSE: &str = "(raw->>'sdk' = '7' OR raw->>'sdk' LIKE '7.%') IS TRUE";
+
+/// The request names the rows it lists, so they are few and come from an index
+/// of their own. The statistics of `place_sdk7_idx` would have PostgreSQL join
+/// whole tables for them, so these lists filter by the SDK with bound values.
+fn names_its_rows(f: &PlaceListFilters) -> bool {
+    f.creator_address.is_some()
+        || f.owner_filtered
+        || f.viewer_favorites_only
+        || !f.ids.is_empty()
+        || !f.positions.is_empty()
+}
+
 pub(crate) const EXCLUDE_FROM_RANKING_SQL: &str =
     "COALESCE(NULLIF(raw->'exclude_from_ranking', 'null'::jsonb) = 'true'::jsonb, false)";
 
@@ -451,23 +467,27 @@ pub(super) fn build_where_from(
         binds.push(Bind::Text(addr.to_lowercase()));
         idx += 1;
     }
-    if let Some(sdk) = &f.sdk {
-        let null_clause = if sdk == "6" {
-            " OR raw->>'sdk' IS NULL"
-        } else {
-            ""
-        };
-        // `places-repository/component.ts:103-105`: the major is a LIKE
-        // prefix as given.
-        clauses.push(format!(
-            "(raw->>'sdk' = ${0} OR raw->>'sdk' LIKE ${1}{2})",
-            idx,
-            idx + 1,
-            null_clause
-        ));
-        binds.push(Bind::Text(sdk.clone()));
-        binds.push(Bind::Text(format!("{sdk}.%")));
-        idx += 2;
+    match f.sdk.as_deref() {
+        Some("7") if !names_its_rows(f) => clauses.push(SDK7_CLAUSE.to_string()),
+        Some(sdk) => {
+            let null_clause = if sdk == "6" {
+                " OR raw->>'sdk' IS NULL"
+            } else {
+                ""
+            };
+            // `places-repository/component.ts:103-105`: the major is a LIKE
+            // prefix as given.
+            clauses.push(format!(
+                "(raw->>'sdk' = ${0} OR raw->>'sdk' LIKE ${1}{2})",
+                idx,
+                idx + 1,
+                null_clause
+            ));
+            binds.push(Bind::Text(sdk.to_string()));
+            binds.push(Bind::Text(format!("{sdk}.%")));
+            idx += 2;
+        }
+        None => {}
     }
     // `Place/model.ts:171,323-328`: `rank > 0`, which is a match of the
     // prefix tsquery against `textsearch`; one bind, the query string.
@@ -476,12 +496,8 @@ pub(super) fn build_where_from(
             "textsearch @@ to_tsquery('english', NULLIF(${idx}, ''))"
         ));
         binds.push(Bind::Text(tsquery(s)));
-        idx += 1;
     }
-    if let Some((clause, gate_binds)) = build_content_quality_condition(f, road_positions, idx) {
-        clauses.push(clause);
-        binds.extend(gate_binds);
-    }
+    clauses.extend(build_content_quality_condition(f, road_positions));
     (clauses.join(" AND "), binds)
 }
 
@@ -719,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn content_gate_binds_follow_the_search_binds() {
+    fn the_content_gate_follows_the_search_and_binds_nothing() {
         let f = PlaceListFilters {
             search: Some("garden".to_string()),
             destinations_mode: true,
@@ -728,18 +744,9 @@ mod tests {
             ..Default::default()
         };
         let (clause, binds) = build_where(&f, true);
-        assert_eq!(binds.len(), 6, "search takes $1, the gate $2..$6: {clause}");
-        assert!(clause.contains("LIKE ANY ($2::text[])"), "{clause}");
-        assert!(
-            clause.contains("plain) END), '\\s+', ' ', 'g') !~ $3"),
-            "{clause}"
-        );
-        assert!(clause.contains("<> ALL ($5::text[])"), "{clause}");
-        assert!(clause.contains("<> $6)"), "{clause}");
-        assert!(
-            clause.contains("FROM explore.road_positions rp"),
-            "{clause}"
-        );
+        assert_eq!(binds.len(), 1, "the search alone binds: {clause}");
+        let gate = build_content_quality_condition(&f, true).unwrap();
+        assert!(clause.ends_with(&format!(" AND {gate}")), "{clause}");
     }
 
     #[test]
@@ -1234,10 +1241,29 @@ mod tests {
             sdk: Some("7".to_string()),
             ..Default::default()
         };
-        let (where_clause, _) = build_where(&f, false);
-        assert!(where_clause.contains("raw->>'sdk' ="));
-        assert!(where_clause.contains("raw->>'sdk' LIKE"));
-        assert!(!where_clause.contains("raw->>'sdk' IS NULL"));
+        let (where_clause, binds) = build_where(&f, false);
+        assert!(where_clause.ends_with(SDK7_CLAUSE), "{where_clause}");
+        assert!(binds.is_empty(), "{binds:?}");
+        let named: [fn(&mut PlaceListFilters); 5] = [
+            |f| f.creator_address = Some("0xaa".to_string()),
+            |f| f.owner_filtered = true,
+            |f| f.viewer_favorites_only = true,
+            |f| f.ids = vec!["a".to_string()],
+            |f| f.positions = vec!["1,1".to_string()],
+        ];
+        for name in named {
+            let mut few = f.clone();
+            name(&mut few);
+            let (where_clause, binds) = build_where(&few, false);
+            assert!(
+                where_clause.contains("raw->>'sdk' LIKE $"),
+                "{where_clause}"
+            );
+            assert!(
+                matches!(&binds[binds.len() - 1], Bind::Text(major) if major == "7.%"),
+                "{binds:?}"
+            );
+        }
         let f6 = PlaceListFilters {
             sdk: Some("6".to_string()),
             ..Default::default()

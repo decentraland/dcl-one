@@ -3112,6 +3112,9 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "explore.place_source_fetched_idx",
     "explore.place_visit_base_idx",
     "explore.place_local_upstream_idx",
+    "explore.place_feed_idx",
+    "explore.place_sdk7_idx",
+    "explore.place_world_local_feed_idx",
     "social.livekit_webhook_events_recovery_idx",
     "social.livekit_webhook_events_room_sid_idx",
     "social.profile_images_blob_cid_idx",
@@ -5788,6 +5791,66 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
             assert!(built.contains(&Object::Index(name.into())), "{built:?}");
             assert_eq!(valid_index(pool, name).await, Some(true));
         }
+        let again = migrate().await.unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        db.drop().await;
+    }
+
+    /// A database that holds places gets the function of the feed's content
+    /// check with the transaction and its indexes after it, as a fresh one
+    /// has them, and the next run keeps them.
+    #[tokio::test]
+    async fn the_places_feed_indexes_are_added_to_a_database_with_places_once() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("places-feed", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let names = [
+            "explore.place_feed_idx",
+            "explore.place_sdk7_idx",
+            "explore.place_world_local_feed_idx",
+        ];
+        let definitions = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT pg_get_indexdef(to_regclass(name)) FROM unnest($1::text[]) name
+                 UNION ALL
+                 SELECT pg_get_functiondef(oid) FROM pg_proc
+                 WHERE pronamespace = 'explore'::regnamespace AND proname LIKE 'feed_content_ok_%'
+                 ORDER BY 1",
+            )
+            .bind(&names[..])
+            .fetch_all(pool)
+            .await
+            .unwrap()
+        };
+        let fresh = definitions().await;
+        assert_eq!(fresh.len(), names.len() + 1, "{fresh:?}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO explore.place (id, base_position, title, raw)
+             VALUES ('a', '1,1', 'Harbour', '{{\"image\": \"a\", \"owner\": \"b\", \"sdk\": \"7\"}}');
+             DROP INDEX {};
+             DO $$ BEGIN EXECUTE (SELECT 'DROP FUNCTION ' || oid::regprocedure FROM pg_proc
+                                  WHERE pronamespace = 'explore'::regnamespace AND proname LIKE 'feed_content_ok_%'); END $$;",
+            names.join(", ")
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let migrate = || {
+            migrate_in_one(
+                pool,
+                crate::SCHEMA_SQL,
+                crate::MIGRATIONS_SQL,
+                None,
+                CONCURRENT_INDEXES,
+            )
+        };
+        let built = migrate().await.unwrap().built_concurrently;
+        assert_eq!(built, names.map(|name| Object::Index(name.into())));
+        assert_eq!(definitions().await, fresh);
         let again = migrate().await.unwrap();
         assert!(again.is_empty(), "{again:?}");
         db.drop().await;
