@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::SyncState;
+use super::queries::{DeploymentQueryOptions, get_deployments};
 use crate::testing::conformance::diff::compare_json;
 use crate::testing::conformance::fixture::{
     Fixture, RecordedRequest, VOLATILE_HEADERS, apply_volatile_paths, media_type,
@@ -2130,6 +2131,58 @@ async fn history_reads_over_seeded_rows() {
     assert!(body.as_array().unwrap().len() <= 1);
 
     unseed(&pool, tag).await;
+}
+
+/// A page past the first lists the same rows and files as the whole list does
+/// there, and reads the files of its own rows only.
+#[tokio::test]
+async fn a_later_history_page_reads_only_its_own_files() {
+    async fn file_lists_read(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT seq_scan + idx_scan FROM pg_stat_user_tables
+             WHERE relid = 'content.content_files'::regclass",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+    // One connection, so the counts are this test's own.
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(1).await);
+    for n in 1..=9 {
+        // Two rows share each time, so the id decides their order.
+        let (pointer, time) = (format!("{n},7100"), 1_600_000_000_000 + i64::from(n / 2));
+        seed_deployment(&pool, "later-page", n, "scene", &pointer, time).await;
+    }
+    for field in ["local_timestamp", "entity_timestamp"] {
+        for order in ["ASC", "DESC"] {
+            let page = async |offset, limit| {
+                let options = DeploymentQueryOptions {
+                    fields: ["content", "auditInfo"].map(String::from).to_vec(),
+                    sorting_field: Some(field.into()),
+                    sorting_order: Some(order.into()),
+                    offset: Some(offset),
+                    limit: Some(limit),
+                    ..Default::default()
+                };
+                let read = get_deployments(&pool, &options).await.unwrap();
+                let rows = json!(read.deployments).as_array().unwrap().clone();
+                (rows, read.pagination.more_data)
+            };
+            let (all, _) = page(0, 9).await;
+            assert_eq!(all.len(), 9);
+            for (offset, limit, own, read) in [(5, 3, 5..8, 4), (5, 4, 5..9, 4), (9, 3, 9..9, 0)] {
+                let case = format!("{field} {order}, {limit} rows from {offset}");
+                let before = file_lists_read(&pool).await;
+                let (rows, more) = page(offset, limit).await;
+                assert_eq!(file_lists_read(&pool).await - before, read, "{case}");
+                assert_eq!((more, &rows[..]), (own.end < 9, &all[own]), "{case}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
