@@ -81,7 +81,6 @@ chain_index = [
   "shop.third_party_registry_event",
 ]
 comms = [
-  "content.active_pointers",
   "content.deployments",
   "explore.place",
   "explore.place_indexed",
