@@ -17256,24 +17256,28 @@ async fn item_prices_are_compared_in_mana_and_name_their_currency() {
     let contract = contract_of(&tag(), 1);
     served_items_market(pool, &contract, &["1", "2", "3", "4", "5"]).await;
     let ether = |amount: u64| format!("{amount}000000000000000000");
+    let order_of =
+        async |contract: &str, creator: &str, item: &str, asset_type: i32, amount: u64| {
+            insert_trade(
+                pool,
+                "public_item_order",
+                creator,
+                Asset {
+                    asset_type: 4,
+                    contract: contract.to_owned(),
+                    value: item.into(),
+                },
+                Asset {
+                    asset_type,
+                    contract: listings::mana_token(137).unwrap().into(),
+                    value: ether(amount),
+                },
+            )
+            .await
+            .0
+        };
     let order = async |item: &str, asset_type: i32, amount: u64| {
-        insert_trade(
-            pool,
-            "public_item_order",
-            CREATOR,
-            Asset {
-                asset_type: 4,
-                contract: contract.clone(),
-                value: item.into(),
-            },
-            Asset {
-                asset_type,
-                contract: listings::mana_token(137).unwrap().into(),
-                value: ether(amount),
-            },
-        )
-        .await
-        .0
+        order_of(&contract, CREATOR, item, asset_type, amount).await
     };
     // At 0.02 USD per MANA: 2,000, 100 and, of the two orders of item 4, 500 and
     // 300 MANA. `/v1/items` shows the one with the highest id: 300.
@@ -17315,12 +17319,109 @@ async fn item_prices_are_compared_in_mana_and_name_their_currency() {
         ("minPrice=350&sortBy=cheapest", vec!["3", "1"]),
         ("minPrice=2000", vec!["1"]),
         ("minPrice=2001", vec![]),
+        ("isOnSale=true&sortBy=name", vec!["1", "2", "3", "4"]),
+        ("isOnSale=false", vec!["5"]),
+        ("sortBy=recently_listed", vec!["4", "2", "1", "3", "5"]),
     ] {
         let uri = format!("/v1/items?contractAddress={contract}&{query}");
         let (status, body) = get(app(), &uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
         assert_eq!(ids(&body), page, "{uri}: {body}");
     }
+    // Another creator's contract, with more items than are read one by one: a
+    // read that names contracts, URNs or creators takes the orders of only the
+    // contracts it reaches, at once.
+    let other = contract_of(&tag(), 2);
+    let other_creator = "0xdddddddddddddddddddddddddddddddddddddddd";
+    for item in 6..=16 {
+        seed_item_row(pool, &other, &item.to_string(), other_creator).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved = true WHERE contract_address = $1",
+    )
+    .bind(&other)
+    .execute(pool)
+    .await
+    .unwrap();
+    order_of(&other, other_creator, "6", 1, 200).await;
+    order_of(&other, other_creator, "7", 2, 1).await;
+    let urn = |contract: &str, item: &str| {
+        format!("urn:decentraland:matic:collections-v2:{contract}:{item}")
+    };
+    let both = format!("contractAddress={contract}&contractAddress={other}");
+    let upper = other.to_uppercase().replace("0X", "0x");
+    let (second, seventh) = (urn(&contract, "2"), urn(&other, "7"));
+    for (query, page, orders) in [
+        (
+            "isOnSale=true&sortBy=cheapest".to_owned(),
+            vec!["7", "2", "6", "4", "3", "1"],
+            Some(5),
+        ),
+        (
+            format!("{both}&isOnSale=true&sortBy=cheapest"),
+            vec!["7", "2", "6", "4", "3", "1"],
+            Some(5),
+        ),
+        (
+            format!("{both}&sortBy=recently_listed&first=5"),
+            vec!["7", "6", "4", "2", "1"],
+            Some(5),
+        ),
+        (
+            format!("contractAddress={upper}&sortBy=cheapest&first=2"),
+            vec!["7", "6"],
+            Some(2),
+        ),
+        (
+            format!("creator={other_creator}&minPrice=100"),
+            vec!["6"],
+            Some(2),
+        ),
+        (
+            format!("creator={CREATOR}&maxPrice=350&sortBy=cheapest"),
+            vec!["2", "4"],
+            None,
+        ),
+        (
+            format!("urn={second}&urn={seventh}&sortBy=cheapest"),
+            vec!["7", "2"],
+            None,
+        ),
+        (
+            "urn=urn:decentraland:matic:none&isOnSale=true".to_owned(),
+            vec![],
+            None,
+        ),
+    ] {
+        let uri = format!("/v1/items?{query}");
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(ids(&body), page, "{uri}: {body}");
+        let price = |id: &str| match id {
+            "1" => ether(40),
+            "2" => ether(100),
+            "3" => ether(400),
+            "4" => ether(300),
+            "6" => ether(200),
+            _ => ether(1),
+        };
+        for row in body["data"].as_array().unwrap() {
+            let id = row["itemId"].as_str().unwrap();
+            assert_eq!(row["price"], price(id).as_str(), "{uri}: {row}");
+        }
+        let pairs: Vec<_> = url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        let f = super::items::parse_filters(&pairs).unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let now = chrono::Utc::now().naive_utc();
+        let read = super::items::read_newest_offers(&mut conn, &f, now, None)
+            .await
+            .unwrap();
+        assert_eq!(read.map(|read| read.len()), orders, "{uri}");
+    }
+    let (_, body) = get(app(), "/v1/items?isOnSale=false&first=100").await;
+    assert_eq!(body["total"], 10, "{body}");
     for (query, page) in [
         ("sortBy=cheapest", vec!["2", "4", "3", "1"]),
         ("sortBy=most_expensive", vec!["1", "3", "4", "2"]),

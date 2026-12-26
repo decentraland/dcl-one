@@ -715,31 +715,44 @@ fn build_item_winners_query(
     since: Option<chrono::NaiveDateTime>,
     keys: Option<&[super::trending_sales::ItemKey]>,
 ) -> (String, sqlx::postgres::PgArguments) {
-    build_ordered_offers_query(now, since, keys, |b| {
+    let of = keys.map_or(OffersOf::All, OffersOf::Keys);
+    build_ordered_offers_query(now, since, of, |b| {
         catalog_offer_order(&b.bind_string(rate.to_owned()))
     })
 }
 
-/// The first open item order of every item key, in `order`.
+/// The items whose open orders a statement reads.
+#[derive(Clone, Copy)]
+enum OffersOf<'a> {
+    All,
+    Contracts(&'a [String]),
+    Keys(&'a [super::trending_sales::ItemKey]),
+}
+
+/// The first open item order of every item key `of` names, in `order`.
 fn build_ordered_offers_query(
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
-    keys: Option<&[super::trending_sales::ItemKey]>,
+    of: OffersOf<'_>,
     order: impl FnOnce(&mut Builder) -> String,
 ) -> (String, sqlx::postgres::PgArguments) {
     let mut b = Builder::new();
     let now_p = b.bind_time(now);
     let since_p = b.bind_opt_time(since);
     let order = order(&mut b);
-    let trades = match keys {
-        None => super::catalog::unified_trades_cte_for_listing(
+    let contracts_p = match of {
+        OffersOf::Contracts(contracts) => Some(b.bind_strings(contracts)),
+        OffersOf::All | OffersOf::Keys(_) => None,
+    };
+    let trades = match of {
+        OffersOf::All | OffersOf::Contracts(_) => super::catalog::unified_trades_cte_for_listing(
             &now_p,
             &since_p,
-            None,
+            contracts_p.as_deref(),
             Some(super::shop::ShopListingType::Primary),
             None,
         ),
-        Some(keys) => {
+        OffersOf::Keys(keys) => {
             let bound = bind_keys(&mut b, keys);
             winners_trades_for_keys(&mut b, &now_p, &since_p, keys, &bound)
         }
@@ -958,16 +971,56 @@ pub(crate) async fn read_item_winners(
     winners_of(conn, sql, args).await
 }
 
-/// The order each `/v1` row shows, its item's newest, read once for a read
-/// that asks by price.
-async fn read_newest_offers(
+/// A `/v1` read that names what it asks for and reaches at most this many
+/// items reads each one's orders by itself: planning the read of them all at
+/// once takes longer.
+const FEW_ITEMS: i64 = 8;
+
+/// The contracts and the number of the items `f` can match, when it names
+/// contracts, URNs or creators.
+async fn contracts_reached(
     conn: &mut sqlx::PgConnection,
+    f: &ItemFilters,
+) -> Result<Option<(Vec<String>, i64)>, sqlx::Error> {
+    let lower = |values: &[String]| values.iter().map(|v| v.to_lowercase()).collect();
+    let (column, values): (_, Vec<String>) = if !f.contract_addresses.is_empty() {
+        ("contract_address", lower(&f.contract_addresses))
+    } else if !f.urns.is_empty() {
+        ("urn", expand_urn_network_forms(&f.urns))
+    } else if !f.creator.is_empty() {
+        ("creator", lower(&f.creator))
+    } else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT contract_address, count(*) FROM shop.items WHERE {column} = ANY($1::text[]) GROUP BY 1"
+    );
+    let reached: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(values)
+        .fetch_all(conn)
+        .await?;
+    let items = reached.iter().map(|(_, items)| items).sum();
+    let contracts = reached.into_iter().map(|(contract, _)| contract).collect();
+    Ok(Some((contracts, items)))
+}
+
+/// The order each `/v1` row shows, its item's newest, read once
+/// ([`reads_winners`]): of the contracts `f` can reach ([`contracts_reached`]),
+/// or `None` when it reaches [`FEW_ITEMS`].
+pub(crate) async fn read_newest_offers(
+    conn: &mut sqlx::PgConnection,
+    f: &ItemFilters,
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
-) -> Result<ItemWinners, sqlx::Error> {
-    let (sql, args) =
-        build_ordered_offers_query(now, since, None, |_| NEWEST_OFFER_ORDER.to_owned());
-    winners_of(conn, sql, args).await
+) -> Result<Option<ItemWinners>, sqlx::Error> {
+    let reached = contracts_reached(&mut *conn, f).await?;
+    let of = match &reached {
+        Some((_, items)) if *items <= FEW_ITEMS => return Ok(None),
+        Some((contracts, _)) => OffersOf::Contracts(contracts),
+        None => OffersOf::All,
+    };
+    let (sql, args) = build_ordered_offers_query(now, since, of, |_| NEWEST_OFFER_ORDER.to_owned());
+    winners_of(conn, sql, args).await.map(Some)
 }
 
 /// Where an items statement takes each item's open item order from.
@@ -1047,8 +1100,9 @@ fn reads_trade(f: &ItemFilters, catalog: Option<&CatalogItemsParams>) -> bool {
 /// [`ItemOffers::Winners`] reads them all once. The other pages stop at their
 /// LIMIT on an index after one lateral per row, and keep it. So does a
 /// key-fixed filter, which reaches at most [`key_fixed_rows`] items. A `/v1`
-/// read that asks by price takes them once too ([`read_newest_offers`]),
-/// except of one contract, whose items are fewer than the open orders.
+/// read whose members or order depend on the orders, or that names
+/// contracts, takes them once too ([`read_newest_offers`]), unless it reaches
+/// few items: each lateral reads every order of its item's contract.
 pub(crate) fn reads_winners(
     f: &ItemFilters,
     rate: Option<&str>,
@@ -1056,10 +1110,15 @@ pub(crate) fn reads_winners(
     count_only: bool,
 ) -> bool {
     let Some(catalog) = catalog.filter(|_| rate.is_some()) else {
-        return f.mana_rate.is_some()
+        let decides_order = matches!(
+            f.sort_by,
+            Some(ItemSortBy::Cheapest | ItemSortBy::RecentlyListed)
+        );
+        return catalog.is_none()
             && f.ids.is_empty()
-            && f.contract_addresses.len() != 1
-            && (reads_trade(f, None) || (!count_only && asks_by_price(f)));
+            && key_fixed_rows(f).is_none()
+            && (reads_trade(f, None)
+                || (!count_only && (decides_order || !f.contract_addresses.is_empty())));
     };
     let decides_order = || {
         matches!(
@@ -1656,7 +1715,7 @@ pub(crate) async fn items_rows(
             (Some(winners), stored)
         }
         None => (
-            Some(read_newest_offers(&mut *conn, now, since).await?),
+            read_newest_offers(&mut *conn, page, now, since).await?,
             false,
         ),
     };
