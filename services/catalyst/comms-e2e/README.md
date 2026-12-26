@@ -281,7 +281,7 @@ they use and the shape of each answer:
 | Command | Answer |
 |---|---|
 | `/world_state` | JSON: `inWorld`, `address`, `realmName`, `position` (`[x, y, z]`), `outOfWorld`, `arrivals` |
-| `/pulse_state` | JSON: `state` (`authenticated`, `connecting`, `waiting`, `terminal disconnect`, …), `resyncs`, traffic per second, and `uplink`: `stalled`, `held` (teleport, emote, input), `unacknowledgedReliable`, `probes` |
+| `/pulse_state` | JSON: `state` (`authenticated`, `connecting`, `waiting`, `terminal disconnect`, …), `resyncs`, traffic per second, `peers` (the number held), `connection` (the decoder's counters), `peer` (the one `/pulse_lookup` selected), and `uplink`: `stalled`, `held` (teleport, emote, input), `unacknowledgedReliable`, `probes` |
 | `/connectivity_state` | JSON: `rooms`, each with a `scope` (`realm`, `scene`, `private_chat`, `pulse`) and a `state` (`connected`, `connecting`, `not_connected`, `identity_conflict`, …) |
 | `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players`, and `withoutSceneSlot`, the players no scene sees because every scene slot is taken |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |

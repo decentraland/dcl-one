@@ -30,10 +30,12 @@ use bevy::platform::time::Instant;
 use common::sync::MutexExt;
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
+mod events;
 pub mod grant;
 pub(crate) mod movement_pacing;
 pub use movement_pacing::{REGULAR_SPACING_SECONDS, REST_SPEED};
 pub mod pacing;
+mod peers;
 pub mod plugin;
 pub mod reconnect;
 pub mod transport;
@@ -492,6 +494,10 @@ struct ResyncRetry {
     delay: Duration,
     /// Failed admissions keep their place; a successful enqueue moves to the back.
     admission_order: u64,
+    /// When the first request went, on the decoder's clock.
+    requested_at: Instant,
+    /// Requests made, the first included.
+    attempts: u32,
 }
 
 impl Subject {
@@ -941,6 +947,10 @@ pub struct PulseDecoder {
     /// add to it (a multiple of 2^32) to keep the emitted timestamps monotonic across rollovers.
     newest_tick: Option<u32>,
     tick_epoch_ms: u64,
+    /// The newest raw tick of the current connection: what a held state's tick age is measured
+    /// against. Cleared by [`Self::reset`], unlike `newest_tick`: the next connection's server may
+    /// be behind this one.
+    connection_newest_tick: Option<u32>,
     /// The scene and content hash of each scene file the server has named by id
     /// (`SceneContentKey`). An id names one file for the whole connection.
     scene_content: HashMap<u32, (String, String)>,
@@ -952,6 +962,8 @@ pub struct PulseDecoder {
     /// Bumped by [`Self::reset`], which every new connection follows; the session keeps this
     /// decoder across them all, so a server change is a new connection too.
     clock_epoch: u32,
+    /// Counters per wallet, kept across connections, and the connection's own.
+    ledger: peers::PeerLedger,
 }
 
 impl PulseDecoder {
@@ -967,10 +979,12 @@ impl PulseDecoder {
             next_resync_order: 0,
             newest_tick: None,
             tick_epoch_ms: 0,
+            connection_newest_tick: None,
             scene_content: HashMap::new(),
             scene_content_told: VecDeque::new(),
             scene_content_kept: Vec::new(),
             clock_epoch: 0,
+            ledger: peers::PeerLedger::default(),
         }
     }
 
@@ -989,7 +1003,7 @@ impl PulseDecoder {
 
     /// [`Self::handle_at`] for a message the transport read at `received_at`, which only the
     /// receipts of its states carry, off the reliable stream or as a datagram: only a delta that
-    /// came reliably answers a probe.
+    /// came reliably answers a probe. What it emits is counted against the wallets it is about.
     pub fn handle_received(
         &mut self,
         msg: pulse::ServerMessage,
@@ -1000,13 +1014,14 @@ impl PulseDecoder {
         self.resync_now = now;
         self.received_at = received_at;
         self.received_reliable = reliable;
+        self.ledger.connection.messages_received += 1;
         use pulse::server_message::Message;
 
         let Some(message) = msg.message else {
             return Vec::new();
         };
 
-        match message {
+        let events = match message {
             Message::Handshake(h) => vec![PulseEvent::Connected {
                 success: h.success,
                 error: h.error,
@@ -1051,7 +1066,9 @@ impl PulseDecoder {
             | Message::ApplicationPeerLeft(_)
             | Message::ApplicationData(_)
             | Message::ApplicationSendFailed(_) => Vec::new(),
-        }
+        };
+        self.tally(&events);
+        events
     }
 
     fn on_joined(&mut self, joined: pulse::PlayerJoined) -> Vec<PulseEvent> {
@@ -1084,6 +1101,7 @@ impl PulseDecoder {
             }
             _ => None,
         };
+        self.ledger.hold(address, self.resync_now);
 
         let baseline = SubjectState::from_player_state(&state);
         let animation = state.scene_animation.as_ref().map(clip_of);
@@ -1170,23 +1188,18 @@ impl PulseDecoder {
     }
 
     /// A leave for an id not held, such as a subject a newer join of its wallet replaced, is
-    /// ignored.
+    /// ignored. The wallet's counters are kept as a departed wallet's.
     fn on_left(&mut self, subject_id: u32) -> Vec<PulseEvent> {
         self.pending_resync.remove(&subject_id);
         let Some(leaver) = self.subjects.remove(&subject_id) else {
             return Vec::new();
         };
         self.wallets.remove(&leaver.wallet);
+        self.ledger
+            .leave(leaver.wallet, subject_id, self.resync_now);
         vec![PulseEvent::Left {
             address: leaver.wallet,
         }]
-    }
-
-    /// The emote playing on `wallet`'s avatar, by urn, as its subject's emote track holds it:
-    /// `None` when the wallet is not held, `Some(None)` when it plays none. For the debug panel.
-    fn emote_of(&self, wallet: Address) -> Option<Option<&str>> {
-        let subject = self.subjects.get(self.wallets.get(&wallet)?)?;
-        Some(subject.emote.active.as_ref().map(|(urn, _)| urn.as_str()))
     }
 
     /// Replace a known subject's baseline from a server-supplied full state, if it is newer than the
@@ -1207,17 +1220,27 @@ impl PulseDecoder {
             return Vec::new();
         };
         let Some(subject) = self.subjects.get_mut(&subject_id) else {
+            self.ledger.connection.unknown_subject_states += 1;
             return Vec::new();
         };
 
-        // A silent subject's server answers a probe with its current state, at the sequence held.
-        subject.probed_at = None;
+        // Any state ends the silence a probe asked about. The server's answer to one is a plain
+        // full state: newer than the one held if that was not its latest, else at the same sequence.
+        let probed_at = subject
+            .probed_at
+            .take()
+            .filter(|_| matches!(kind, FullKind::Refresh));
         let previous_seq = subject.last_seq;
         let newer = match kind {
             FullKind::Refresh | FullKind::Teleport(_) => sequence > subject.last_seq,
             FullKind::Emote => sequence >= subject.last_seq,
         };
         if !newer {
+            // Nothing newer to apply: it answers the probe, and is neither a full state applied
+            // nor a resync's answer.
+            if let Some(sent_at) = probed_at {
+                self.probe_answered(subject_id, previous_seq, sent_at);
+            }
             return Vec::new();
         }
 
@@ -1240,8 +1263,12 @@ impl PulseDecoder {
         let replayed = subject.replay_pending_delta();
         let tick = subject.last_tick;
         let seq = subject.last_seq;
-        if subject.last_seq > previous_seq {
-            self.pending_resync.remove(&subject_id);
+        if seq > previous_seq {
+            if let Some(retry) = self.pending_resync.remove(&subject_id) {
+                self.resync_answered(subject_id, seq, retry.requested_at, true);
+            } else if let Some(sent_at) = probed_at {
+                self.probe_answered(subject_id, seq, sent_at);
+            }
         }
         let movement = self.movement_for(subject_id);
         // A teleport stays one when a held delta lands on it: the discontinuity matters more
@@ -1322,6 +1349,7 @@ impl PulseDecoder {
             // arrived after that (the two channels keep no order between them), and the server
             // answers nothing for a subject out of our view. A resync is no use either way, so the
             // delta is dropped.
+            self.ledger.connection.unknown_subject_states += 1;
             return Vec::new();
         };
 
@@ -1339,6 +1367,8 @@ impl PulseDecoder {
         // arrives; request a resync too, since the gap may be genuine packet loss.
         if delta.baseline_seq > subject.last_seq {
             let subject_id = delta.subject_id;
+            self.ledger
+                .count_gap(subject.wallet, subject.last_seq, &delta);
             subject.latest_pending_seq = subject.latest_pending_seq.max(delta.new_seq);
             if subject.pending_delta.as_ref().is_none_or(|held| {
                 delta.baseline_seq < held.baseline_seq
@@ -1363,12 +1393,13 @@ impl PulseDecoder {
         // datagrams, so one late for this subject alone, arriving after the probe went, stays
         // regular.
         let now = self.resync_now;
-        let probed = subject
+        let reliable = self.received_reliable;
+        let probe = subject
             .probed_at
             .take()
-            .is_some_and(|at| now.saturating_duration_since(at) <= PROBE_REPLY_WINDOW)
-            && self.received_reliable;
-        let answers_resync = self.pending_resync.remove(&delta.subject_id).is_some() || probed;
+            .filter(|at| reliable && now.saturating_duration_since(*at) <= PROBE_REPLY_WINDOW);
+        let resync = self.pending_resync.remove(&delta.subject_id);
+        let answers_resync = resync.is_some() || probe.is_some();
         subject.apply_delta(&delta);
         subject.heard_at = self.received_at;
         let sample_kind = if subject.replay_pending_delta() {
@@ -1382,6 +1413,11 @@ impl PulseDecoder {
         let seq = subject.last_seq;
         let address = subject.wallet;
         let realm = subject.realm.clone();
+        if let Some(retry) = resync {
+            self.resync_answered(delta.subject_id, seq, retry.requested_at, false);
+        } else if let Some(sent_at) = probe {
+            self.probe_answered(delta.subject_id, seq, sent_at);
+        }
         let (mut events, rider) = self.take_animation_news(delta.subject_id, true);
         let mut movement = self.movement_for(delta.subject_id);
         movement.scene_driven_animation = rider;
@@ -1397,11 +1433,24 @@ impl PulseDecoder {
         events
     }
 
-    /// Only an admitted request yields its place to subjects whose outbound queue was full.
+    /// The driver took a request for `subject_id`. Only an admitted request yields its place to
+    /// subjects whose outbound queue was full, and only one is logged: a driver that takes none
+    /// does not look like a server that answers none.
     pub fn resync_sent(&mut self, subject_id: u32) {
-        if let Some(retry) = self.pending_resync.get_mut(&subject_id) {
-            retry.admission_order = self.next_resync_order;
-            self.next_resync_order += 1;
+        let Some(retry) = self.pending_resync.get_mut(&subject_id) else {
+            return;
+        };
+        retry.admission_order = self.next_resync_order;
+        self.next_resync_order += 1;
+        let attempt = retry.attempts;
+        if let Some(subject) = self.subjects.get(&subject_id) {
+            events::log_detail(Some(subject.wallet), || {
+                events::EventKind::ResyncRequested {
+                    subject_id,
+                    known_seq: subject.last_seq,
+                    attempt,
+                }
+            });
         }
     }
 
@@ -1421,6 +1470,7 @@ impl PulseDecoder {
 
     /// Retry unanswered or unqueued requests on the connection's monotonic clock. A late poll
     /// makes one attempt per subject and schedules from `now`, without catching up missed ticks.
+    /// Each retry counts against its subject's wallet.
     pub fn retry_resyncs(&mut self, now: Instant) -> Vec<PulseEvent> {
         let mut due = Vec::new();
         let subjects = &self.subjects;
@@ -1436,6 +1486,7 @@ impl PulseDecoder {
             if now >= retry.retry_at {
                 retry.delay = (retry.delay * 2).min(RESYNC_RETRY_MAX);
                 retry.retry_at = now + retry.delay;
+                retry.attempts = retry.attempts.saturating_add(1);
                 due.push((
                     retry.admission_order,
                     pulse::ResyncRequest {
@@ -1447,9 +1498,12 @@ impl PulseDecoder {
             true
         });
         due.sort_unstable_by_key(|(order, _)| *order);
-        due.into_iter()
+        let events: Vec<PulseEvent> = due
+            .into_iter()
             .map(|(_, request)| PulseEvent::Resync(request))
-            .collect()
+            .collect();
+        self.tally(&events);
+        events
     }
 
     /// A `Resync` for `subject_id`, unless one is already waiting on its answer.
@@ -1467,6 +1521,8 @@ impl PulseDecoder {
             retry_at: self.resync_now + RESYNC_RETRY_INITIAL,
             delay: RESYNC_RETRY_INITIAL,
             admission_order: self.next_resync_order,
+            requested_at: self.resync_now,
+            attempts: 1,
         });
         self.next_resync_order += 1;
         vec![PulseEvent::Resync(pulse::ResyncRequest {
@@ -1523,6 +1579,8 @@ impl PulseDecoder {
         if let Some(subject) = self.subjects.get_mut(&subject_id) {
             subject.probed_at = Some(now);
             subject.last_probe = Some((now, subject.last_seq));
+            self.ledger
+                .count_probe(subject.wallet, subject_id, subject.last_seq);
         }
     }
 
@@ -1565,7 +1623,8 @@ impl PulseDecoder {
     /// promise that a `PlayerLeft` would have arrived for anyone who left while the link was down.
     /// Nor is any resync still waiting on its answer: that request went to the connection that is
     /// gone, and the new one has to be able to ask again. A new clock epoch starts: the next
-    /// connection's server need not be this one, nor its ticks comparable.
+    /// connection's server need not be this one, nor its ticks comparable. The wallets keep their
+    /// counters as departed ones, and the connection's counters start again.
     pub fn reset(&mut self) -> Vec<Address> {
         self.subjects.clear();
         self.pending_resync.clear();
@@ -1573,8 +1632,14 @@ impl PulseDecoder {
         self.scene_content_told.clear();
         self.scene_content_kept.clear();
         self.clock_epoch = self.clock_epoch.wrapping_add(1);
+        self.connection_newest_tick = None;
         let mut wallets: Vec<Address> = self.wallets.drain().map(|(wallet, _)| wallet).collect();
         wallets.sort_unstable();
+        let now = Instant::now();
+        for wallet in &wallets {
+            self.ledger.depart(*wallet, now);
+        }
+        self.ledger.connection = peers::ConnectionCounters::default();
         wallets
     }
 
@@ -1799,8 +1864,15 @@ impl PulseDecoder {
     }
 
     /// A server tick (absolute milliseconds) as seconds, unwrapped across the `u32` rollover. `f64`
-    /// throughout — see [`PulseEvent::Movement`]'s `timestamp`.
+    /// throughout — see [`PulseEvent::Movement`]'s `timestamp`. The newest of the connection is
+    /// kept for tick ages.
     fn tick_secs(&mut self, server_tick: u32) -> f64 {
+        if self
+            .connection_newest_tick
+            .is_none_or(|newest| server_tick.wrapping_sub(newest) as i32 > 0)
+        {
+            self.connection_newest_tick = Some(server_tick);
+        }
         let Some(newest) = self.newest_tick else {
             self.newest_tick = Some(server_tick);
             return server_tick as f64 / 1000.0;
@@ -2124,5 +2196,7 @@ pub(crate) fn warn_out_of_grid(kind: OutOfGrid, world: Vec3) {
     }
 }
 
+#[cfg(test)]
+mod cost_tests;
 #[cfg(test)]
 mod test;

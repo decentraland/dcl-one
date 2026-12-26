@@ -320,6 +320,165 @@ require preview mode. To add a section, follow the [plugin recipe](recipes.md#a-
 
 ![Entity Requests in the Windows development build, with separate minimum, mean and maximum values for scene and avatar batches](runtime-debug-panel.png)
 
+### Multiplayer diagnostics
+
+The commands and log lines below show what the connection to Pulse, the movement server, and the
+peers it brings go through, in every build.
+
+- `/pulse_peers` replies with `{clockEpoch, connection, peers}`. `connection` holds the counters
+  of the current connection (see [Counters](#counters)). `peers` lists every peer held, then
+  every peer that left within the last 10 minutes (at most 1 024 of them are kept), each group
+  ordered by wallet.
+  An entry has `wallet` (lowercase `0x` hex), `present`, `counters`, and, for a peer still held:
+  `subjectId`, `realm`, `parcel` (`[x, z]`), `profileVersion`, `sequence`, `tickAgeMs`,
+  `heardAgoMs`, `pendingResync` (`{waitedMs, attempts}`), `probeOutMs` and `emote`. A departed
+  peer has those fields null. `tickAgeMs` is how far the server tick of the state held lags the
+  newest tick seen on the connection. `heardAgoMs` is the time since the message that brought that
+  state arrived, not since the peer was last confirmed: a peer standing still can read high right
+  after it answered a probe. `counters` holds the peer's counters (see [Counters](#counters)).
+  A peer that rejoins within the keeping time resumes its counters.
+- `/pulse_lookup <wallet>` selects one peer, as the *Pulse* section's selector does, and
+  `/pulse_state` then replies with its entry in `peer`: null while none is selected or the
+  selected one is not known, with the reason in `unavailable`.
+- `/pulse_state` also replies with `peers` (the number held), `connection` (the counters above)
+  and, in `uplink`, `inputBudgetOverruns` and `discreteBudgetOverruns`: how often the client sent
+  faster than the server's per-peer limits allow. They are the client's estimate, made as it
+  queues each message; the server charges a message when it arrives, so messages that bunch up on
+  the way can go over a limit that is kept here. So zero does not rule out an overrun on the
+  server: the client paces what it sends to half these rates, and the counters rise only when that
+  pacing fails. A scene listener's updates, which the server charges to the discrete budget too,
+  are not counted.
+
+#### Counters
+
+Except for `messagesReceived` and `undecodable`, these count what the decoder made of the
+messages, not the messages. comms-e2e's `PulseView` counts messages, so do not compare the two,
+even where a name is the same.
+
+The connection's counters, in `connection`, start again with every connection:
+
+| Counter | Counts |
+| --- | --- |
+| `messagesReceived` | every server message the decoder was handed |
+| `unknownSubjectStates` | states, full or delta, for a subject not held; no other message |
+| `undecodable` | frames that did not decode as a server message |
+| `sequenceGaps` | deltas whose baseline was ahead of the sequence held |
+
+A peer's counters, in `counters`, follow its wallet across subject ids and connections:
+
+| Counter | Counts |
+| --- | --- |
+| `joins` | joins announced, a newer session's included; not a teleport into another realm |
+| `leaves` | times the wallet stopped being held: its leave, or its id handed to another wallet; not the end of the connection, so a peer still there after a reconnect shows two joins and no leave |
+| `teleports` | teleports, into another realm or within one |
+| `emoteStarts` | emotes started |
+| `emoteStops` | emotes stopped |
+| `fullStatesApplied` | full states that replaced the held state, emote events' included; not stale ones |
+| `deltasApplied` | regular deltas applied; not resync replies, replays, duplicates or deltas held behind a gap |
+| `resyncReplies` | deltas that answered a resync or a probe |
+| `replays` | held deltas that landed once their baseline came; the state that let one land counts here alone, not under `deltasApplied`, `resyncReplies` or `fullStatesApplied` (a teleport stays under `teleports`) |
+| `sequenceGaps` | deltas whose baseline was ahead of the sequence held |
+| `resyncsRequested` | resync requests the decoder asked for, retries included; `resyncs` in `/pulse_state` counts what was handed to the driver in the last minute, probes too |
+| `probesSent` | probes sent to ask a silent peer for a newer state |
+| `profileAnnouncements` | profile versions announced |
+
+#### Events
+
+What happens is logged as one line of JSON per event under the target `comms::pulse::events`:
+`{"kind": …}` with that kind's fields, then `wallet` (lowercase `0x` hex) where the event is about
+one peer.
+
+- The connection's own events are logged at `info` or `warn`, so they are wherever the client's log
+  goes: the terminal and the desktop client's session log, the browser's console, and the debug
+  panel's **Copy all logs**.
+- What the peers and the uplink go through is detail, logged at `debug`. `/log_filter` switches it
+  on. It replaces the whole filter, so add `comms::pulse::events=debug` to the one it replies with,
+  as in `/log_filter info,comms::pulse::events=debug`; `/log_filter startup` switches it off again.
+  While it is off, no detail event is built.
+- `/scene_logs --all-scenes --client --since N` reads both from the client's log rings, which every
+  other line of the client shares: the last 1000 warnings and errors, the last 1000 `info` lines
+  and the last 2000 below `info`. A reply carries the newest lines of all three, so with detail on
+  add `--severity info` to read the connection's events: detail would crowd them out, and a
+  `--since` read over the reply's size limit leaves out its oldest lines. **Copy all logs** takes
+  the newest 1000 lines of the scenes and the client together, from `info` up: no detail, and no
+  event older than those. The desktop client's session log has every line.
+
+Events carry no connection strings, tokens or handshake bytes. Text the event did not word itself
+(`realm`, `urn`, `error`, `reason`, `host`) is cut to 256 characters, then ends in `…`. A character
+that would break or reorder its line becomes a space, `"` becomes `'` and `\` becomes `/`, a `:` or
+`=` at its end is left out, and the value of a credential becomes `REDACTED`. The `realm` and
+`emote` of a `/pulse_peers` entry are treated the same.
+
+The connection's events:
+
+| Kind | Level | Fields |
+| --- | --- | --- |
+| `pulseSessionCreated` | `info` | `host`, `port`, `transport` (`enet` or `webtransport`) |
+| `pulseStateChanged` | `info` | `from`, `to` |
+| `pulseDisconnected` | `warn` | `code`, `reason` (`None` is an end without a reason code, such as a transport timeout), `accepted` (whether the handshake had been) |
+| `pulseDriverFailed` | `warn` | `error` |
+| `pulseHandshakeSent` | `info` | `bytes`, `role` (`player` or `listener`), `area` (what a listener asked to hear) |
+| `pulseHandshakeAnswered` | `info`, or `warn` when refused | `success`, `error`, `features` |
+| `pulseHandshakeTimedOut` | `warn` | none |
+| `pulseHandshakeNotBuilt` | `warn` | `error` |
+| `pulseReconnectScheduled` | `info` | `waitSecs` |
+| `pulseStopped` | `warn` | `until`: a `realm change` for a player, a `restart` for a scene listener |
+| `pulseSessionTakenOver` | `warn` | none: another device of the wallet took the session over |
+| `pulseGrantRefused` | `info` | none: a scene listener waits for a new grant, unless `pulseStopped` follows |
+| `pulseConnectionToggled` | `info` | `enabled` |
+| `pulseRealmAnnounced` | `info` | `realm`, `by` (`handshake` or `teleport`): logged when the message goes to the driver |
+| `pulseServerBudgetOverrun` | `warn` | `budget` (`input` or `discrete`), `overruns` (this connection's so far): at most once a second for each budget, and as the connection ends |
+| `pulsePeersHeldForRenewal` | `info` | `count` |
+| `undecodableMessage` | `warn` | `error` |
+
+Detail, with the peer's `wallet` where one is known. While `/self_replica` runs, its simulated
+server's peer is logged here too, under the player's own wallet, and its `resyncAnswered` lines come
+with no `resyncRequested`:
+
+| Kind | Fields |
+| --- | --- |
+| `peerJoined` | `subjectId`, `realm`, `parcel`, `profileVersion` |
+| `peerLeft` | `subjectId`: the end of the connection logs none, so a peer still there after a reconnect shows two joins |
+| `peerTeleported` | `subjectId`, `realm` |
+| `sequenceGap` | `subjectId`, `heldSeq`, `baselineSeq`, `newSeq` |
+| `resyncRequested` | `subjectId`, `knownSeq`, `attempt`: logged once the driver took the request; `attempt` counts those it did not take too |
+| `resyncAnswered` | `subjectId`, `sequence`, `waitedMs`, `full`: the state held moved on, with the server's answer or with a late datagram that came before it, so `waitedMs` can be shorter than the server took; when a gap remains, a new `resyncRequested` follows at `attempt` 1, and `pendingResync` starts over |
+| `probeSent` | `subjectId`, `knownSeq`: a peer gone silent was asked for; when a state from the regular stream comes first, no `probeAnswered` follows, so a probe without one does not show a silent server |
+| `probeAnswered` | `subjectId`, `sequence`, `waitedMs` |
+| `emoteStarted` | `subjectId`, `urn` |
+| `emoteStopped` | `subjectId`, `completed` |
+| `profileVersionAnnounced` | `subjectId`, `version` |
+| `pulseTeleportOwed` | `realm`: the player stands outside the parcel grid, so the teleport to where they stand waits for their return; a realm the server was not told of yet is still announced at once, from the grid's nearest edge |
+| `uplinkStalled` | `unacknowledged`, `roundTripMs`: with no `uplinkResumed` after it, the stall lasted until the connection ended |
+| `uplinkResumed` | `stalledMs` |
+| `uplinkHeld` | `teleport`, `emote`, `input` |
+| `uplinkInputHeld` | `holds`, `heldMs`: logged once no input is held any more, and as the connection ends; how many were since the last such event, and for how long in all, as the driver measured |
+
+The web build produces no `uplinkStalled`, `uplinkResumed` or `uplinkInputHeld`: WebTransport
+exposes no acknowledgements, so its uplink report measures no stall and counts no input holds.
+
+#### Cost
+
+What detail costs is measured by
+`a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame` in
+`crates/comms/src/pulse/cost_tests.rs`. It is ignored by default, because it times wall-clock work.
+Run it in release on an otherwise idle machine:
+
+```
+cargo test --release -p comms --lib pulse::cost_tests -- --ignored --nocapture
+```
+
+It feeds the Pulse decoder 100 peers for 60 simulated seconds at 60 frames a second: deltas
+at 20 Hz from each peer (about 34 messages a frame) and a skipped sequence every 5 s per peer,
+answered by a full state a few frames later. Each frame decodes and retries resyncs, and once a
+simulated second it lists the peers, as a panel refresh would. Only that work is timed. The lines
+go to the log rings alone: what the desktop client's session log and the browser's console add to
+each line is not in it.
+
+The test prints the median and the mean time a frame takes with detail off and on, and fails when
+detail adds 0.1 ms or more to the mean, which takes in every line logged. It runs natively, so it
+says nothing of the web build.
+
 ## Test commands
 
 > **Implementation and acceptance:** the web driver, HUD automation helper and native
@@ -732,7 +891,8 @@ State, in every build:
   scene wrote after the cursor are gone and `dropped` does not count them. `count` keeps the
   newest lines (20, or all with `--since`). `--client` adds the engine's own warnings and errors
   from a ring of the last 1000 (and with `--all-scenes`, its info lines from a separate ring of
-  the last 1000). Every returned line (scene or client) is cut at 4096 bytes, scrubbed of
+  the last 1000, and those below info that the log filter lets through from a third, of the last
+  2000). Every returned line (scene or client) is cut at 4096 bytes, scrubbed of
   credentials on read, and has control/line-separator/bidi characters escaped; scene labels are
   truncated to 64 bytes with brackets and control characters escaped. On the web a client line
   logged while its ring is being read or written is
@@ -745,7 +905,8 @@ State, in every build:
   `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
   `error` (what it writes with `console.error` or throws, and what the engine reports about it),
   so `--severity error` reads every failure of the scene; the client's lines are `warn` or
-  `error`. So `trace`, `debug` and `info` show the same lines. With `--client`, a failure the
+  `error`. So `trace`, `debug` and `info` show the same lines, except with `--all-scenes
+  --client`, which adds the client's lower levels. With `--client`, a failure the
   engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
   the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug

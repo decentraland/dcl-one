@@ -412,8 +412,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client] [--all-scenes]`
   reads the scene's (or every loaded scene's with `--all-scenes`) log lines after a header
   `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as `--since` to get only newer
-  lines, `--client` adds the engine's warnings and errors (plus info with `--all-scenes`) as
-  `[client:<target>]` (`docs/guidelines/running.md`).
+  lines, `--client` adds the engine's warnings and errors (plus, with `--all-scenes`, its info
+  and whatever below it the log filter lets through) as `[client:<target>]`
+  (`docs/guidelines/running.md`).
 - Scenes: `/teleport x y [realm] --wait [--timeout-seconds S]` and `/reload --current --wait`
   answer once the parcel's scene runs, shows its content (past tick 5, nothing blocking it) and a
   frame with it was presented (`settled`, `sceneState`, `ticksWaited`, `renderedFrames`,

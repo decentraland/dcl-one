@@ -37,7 +37,7 @@ use super::framing::{
 };
 use super::transport::{
     FrameKind, PulseDisconnect, PulseDriverChannels, PulseFrame, PulseInbound, PulseReliability,
-    PulseStatus, PulseTransportConfig, UplinkReport, UplinkSnapshot,
+    PulseStatus, PulseTransportConfig, ServerBudgetMirror, UplinkReport, UplinkSnapshot,
 };
 
 /// How often the outbound pump wakes to re-check the stop flag when no frames are flowing, so a
@@ -321,9 +321,12 @@ async fn pump_outbound(
 
         writers.flush_input(&mut waiting);
         if let Ok(mut report) = uplink.lock() {
+            let (input_budget_overruns, discrete_budget_overruns) = writers.budget.overruns();
             *report = Some(UplinkSnapshot {
                 unacknowledged_reliable: writers.queued_reliable() as usize,
                 held_input: waiting.is_some(),
+                input_budget_overruns,
+                discrete_budget_overruns,
                 ..UplinkSnapshot::default()
             });
         }
@@ -342,6 +345,9 @@ struct Writers {
     /// The stream writer's `desiredSize` with nothing queued, read before the first write: the
     /// queue's length is how far below it the size is.
     stream_empty: f64,
+    /// The servers' rate limits, to measure what the writer sends against them.
+    budget: ServerBudgetMirror,
+    started: Instant,
 }
 
 impl Writers {
@@ -363,6 +369,8 @@ impl Writers {
             sequenced: 0,
             unsequenced: 0,
             stream_empty: stream_empty.unwrap_or(1.0),
+            budget: ServerBudgetMirror::new(),
+            started: Instant::now(),
         }
     }
 
@@ -383,6 +391,8 @@ impl Writers {
 
     /// Writes `frame` to the writer its reliability names, without waiting for it.
     fn write(&mut self, frame: &PulseFrame) {
+        self.budget
+            .on_queued(frame.kind, self.started.elapsed().as_secs_f64());
         let (channel, seq) = match frame.reliability {
             PulseReliability::Reliable => {
                 send(&self.stream, &frame_stream(&frame.bytes), &IGNORE_FAILURE);
@@ -572,7 +582,6 @@ fn teardown_graceful(stop: &AtomicBool, transport: &WebTransport) {
 }
 
 fn fail(status: &mpsc::Sender<PulseStatus>, message: String) {
-    warn!("pulse: {message}");
     let _ = status.try_send(PulseStatus::Failed(message));
 }
 

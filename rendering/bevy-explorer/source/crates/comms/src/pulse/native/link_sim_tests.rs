@@ -13,14 +13,17 @@ use std::net::SocketAddrV4;
 use std::rc::Rc;
 
 use super::*;
-use crate::pulse::movement_pacing::{Change, MovementPacer};
+use crate::pulse::{
+    movement_pacing::{Change, MovementPacer},
+    pacing,
+};
 
 const CLIENT: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 1));
 const SERVER: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 2), 2));
 
-/// The servers' input bucket (`DEFAULT_INPUT_BURST`, `DEFAULT_INPUT_MAX_HZ`).
-const SERVER_INPUT_BURST: u32 = 16;
-const SERVER_INPUT_REFILL_MS: u64 = 1000 / 20;
+/// The servers' input bucket.
+const SERVER_INPUT_BURST: u32 = pacing::SERVER_INPUT_BURST as u32;
+const SERVER_INPUT_REFILL_MS: u64 = 1000 / pacing::SERVER_INPUT_RATE_PER_SECOND as u64;
 
 /// The path between the two hosts.
 #[derive(Clone, Copy)]

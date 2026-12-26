@@ -1,4 +1,5 @@
 use super::*;
+use crate::pulse::pacing;
 
 /// The most sends in any window of one second: the burst plus a second of refill.
 const MOVEMENT_MAX_SENDS_PER_SECOND: u32 = (MOVEMENT_BURST + MOVEMENT_REFILL_PER_SECOND) as u32;
@@ -170,14 +171,12 @@ fn regular_movement_keeps_its_hundred_millisecond_spacing() {
     assert_eq!(sends.len(), 100);
 }
 
-/// The server's input limits, as `DEFAULT_INPUT_MAX_HZ` and `DEFAULT_INPUT_BURST` in
-/// `services/catalyst/comms/src/pulse/hardening.rs` (lines 694-696) set them. The server crate is not
-/// a dependency here: when those change, change these.
-const SERVER_INPUT_MAX_HZ: u32 = 20;
-const SERVER_INPUT_BURST: u32 = 16;
+/// The server's input limits, in its own whole units.
+const SERVER_INPUT_MAX_HZ: u32 = pacing::SERVER_INPUT_RATE_PER_SECOND as u32;
+const SERVER_INPUT_BURST: u32 = pacing::SERVER_INPUT_BURST as u32;
 
 /// The server's input bucket: refilled in whole steps of 1000 / `SERVER_INPUT_MAX_HZ` ms
-/// (`GameplayRateLimiter` in the same file).
+/// (`GameplayRateLimiter` in `services/catalyst/comms/src/pulse/hardening.rs`).
 struct ServerInputBucket {
     tokens: u32,
     refilled_at_ms: u32,

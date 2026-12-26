@@ -21,11 +21,21 @@ use common::{token_bucket::TokenBucket, util::dcl_assert};
 
 use super::transport::{FrameKind, PulseFrame};
 
-/// How many events a second the pacer lets out: half of the servers' 20
-/// (Pulse `src/DCLPulse/appsettings.json:44-47`).
-pub const PACED_EVENTS_PER_SECOND: f64 = 10.0;
-/// How many it lets out at once after a quiet spell: half of the servers' burst of 16.
-pub const PACED_EVENTS_BURST: f64 = 8.0;
+/// How many teleports and emotes a second the servers allow a peer, and how many at once after a
+/// quiet spell (`services/catalyst/comms/src/pulse/hardening.rs`: `DEFAULT_DISCRETE_RATE_PER_SEC`,
+/// `DEFAULT_DISCRETE_BURST`; Pulse `src/DCLPulse/appsettings.json:44-47`).
+pub(crate) const SERVER_DISCRETE_RATE_PER_SECOND: f64 = 20.0;
+pub(crate) const SERVER_DISCRETE_BURST: f64 = 16.0;
+/// How many inputs a second the servers allow a peer, and the burst (`DEFAULT_INPUT_MAX_HZ`,
+/// `DEFAULT_INPUT_BURST` in the same file). The server crate is not a dependency here: when its
+/// limits change, change these.
+pub(crate) const SERVER_INPUT_RATE_PER_SECOND: f64 = 20.0;
+pub(crate) const SERVER_INPUT_BURST: f64 = 16.0;
+
+/// How many events a second the pacer lets out: half of the servers' discrete rate.
+pub const PACED_EVENTS_PER_SECOND: f64 = SERVER_DISCRETE_RATE_PER_SECOND / 2.0;
+/// How many it lets out at once after a quiet spell: half of the servers' discrete burst.
+pub const PACED_EVENTS_BURST: f64 = SERVER_DISCRETE_BURST / 2.0;
 
 /// A bucket that lets teleports and emotes out at [`PACED_EVENTS_PER_SECOND`], holding the latest of
 /// each kind while it is empty. The default is a full bucket with nothing waiting, which is what a
