@@ -6,6 +6,19 @@ export function emoteOnly(ctx: CheckContext): true | string {
   return ctx.itemType === "emote" ? true : "emote-only check — this item is a wearable";
 }
 
+/** The clips a social emote's start animation names: one `{ animation }` for each armature. */
+export function startClips(startAnimation: unknown): string[] {
+  if (!startAnimation || typeof startAnimation !== "object") return [];
+  return Object.values(startAnimation).flatMap((clip: unknown) =>
+    clip && typeof clip === "object" && "animation" in clip && typeof clip.animation === "string" ? [clip.animation] : []
+  );
+}
+
+/** The clips one outcome of a social emote names, held by armature under `clips`. */
+export function outcomeClips(outcome: unknown): string[] {
+  return outcome && typeof outcome === "object" && "clips" in outcome ? startClips(outcome.clips) : [];
+}
+
 export interface ChannelKeys {
   sampler: AnimationSampler;
   count: number;

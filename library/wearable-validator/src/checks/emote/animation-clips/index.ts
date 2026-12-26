@@ -1,17 +1,28 @@
-/** E-02 Animation clips — one avatar clip plus an optional prop clip of equal length, so the runtime knows exactly what to play. */
-import { clipDuration, emoteOnly, round3 } from "../../../logic/animation.js";
-import { finding, type CheckDefinition, type CheckMeta, type Finding } from "../../../types.js";
+/**
+ * E-02 Animation clips — one avatar clip plus an optional prop clip of equal length, or for a social emote the clips its
+ * metadata names, so the runtime knows exactly what to play.
+ */
+import { clipDuration, emoteOnly, outcomeClips, round3, startClips } from "../../../logic/animation.js";
+import { listSome } from "../../../logic/format.js";
+import { finding, type CheckContext, type CheckDefinition, type CheckMeta, type Finding } from "../../../types.js";
 import { EMOTES } from "../../docs.js";
 
 const meta: CheckMeta = { name: "animation-clips", group: "emote", rule: "E-02", docs: `${EMOTES}#number-of-animations` };
 
+/** Every clip a social emote's start animation and outcomes name; null for any other emote, which names none. */
+function socialClips({ emoteData }: CheckContext["item"]): Set<string> | null {
+  if (!emoteData?.startAnimation || !emoteData.outcomes) return null;
+  const names = new Set([...startClips(emoteData.startAnimation), ...emoteData.outcomes.flatMap(outcomeClips)]);
+  return names.size > 0 ? names : null;
+}
+
 export const animationClips: CheckDefinition = {
   ...meta,
   title: "Animation clips",
-  describe: "one avatar clip plus an optional prop clip; _Avatar/_Prop suffixes and equal lengths when both exist",
-  explanation: "An emote has one avatar animation — plus one prop animation of the same length if it uses a prop — named with the _Avatar/_Prop convention.",
-  fix: "Keep exactly one avatar action (plus one prop action of the same length if the emote has a prop) and name them Name_Avatar / Name_Prop.",
-  details: "Counts the clips: more than the allowed set fails; a two-clip emote must be the _Avatar/_Prop pair with matching lengths (within one frame).",
+  describe: "one avatar clip plus an optional prop clip; _Avatar/_Prop suffixes and equal lengths when both exist; a social emote has the clips its metadata names",
+  explanation: "An emote has one avatar animation — plus one prop animation of the same length if it uses a prop — named with the _Avatar/_Prop convention. A social emote has the animations its start and outcomes use.",
+  fix: "Keep exactly one avatar action (plus one prop action of the same length if the emote has a prop) and name them Name_Avatar / Name_Prop. In a social emote, keep only the clips its start animation and outcomes use.",
+  details: "Counts the clips: more than the allowed set fails; a two-clip emote must be the _Avatar/_Prop pair with matching lengths (within one frame). In a social emote, a clip that neither the start animation nor an outcome names fails.",
   appliesTo: emoteOnly,
   measure: (ctx) => {
     const names = ctx.models.flatMap((m) => m.doc.getRoot().listAnimations().map((a) => a.getName() || "(unnamed)"));
@@ -20,6 +31,7 @@ export const animationClips: CheckDefinition = {
   run: (ctx) => {
     const findings: Finding[] = [];
     const { maxClipsWithProps, propClipLengthToleranceSeconds } = ctx.manifest.emote;
+    const social = socialClips(ctx.item);
     for (const model of ctx.models) {
       const anims = model.doc.getRoot().listAnimations();
       const names = anims.map((a) => a.getName());
@@ -30,6 +42,20 @@ export const animationClips: CheckDefinition = {
             measured: 0
           })
         );
+        continue;
+      }
+      if (social) {
+        const unused = names.filter((name) => !social.has(name));
+        if (unused.length > 0) {
+          findings.push(
+            finding(
+              meta,
+              "error",
+              `Neither the start animation nor an outcome uses ${listSome(unused.map((name) => `"${name}"`))}. Remove the extra clips, or use them in the start animation or an outcome.`,
+              { where: model.mainFile, data: { clips: unused } }
+            )
+          );
+        }
         continue;
       }
       if (anims.length > maxClipsWithProps) {
