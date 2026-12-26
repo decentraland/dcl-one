@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { GeneralCheck, GeneralInfoButton, GeneralWarningError } from '../../foundations/icons/general'
 import { Alert } from './Alert'
 
 describe('Alert', () => {
@@ -22,17 +23,18 @@ describe('Alert', () => {
   })
 
   describe('when it is an error, an info or a success', () => {
-    it('should show an icon of its own for each, hidden from assistive technology', () => {
-      const icons = (['error', 'info', 'success'] as const).map((tone) => {
-        const { container, unmount } = render(<Alert tone={tone}>Your purchase</Alert>)
-        const icon = container.querySelector('[data-tone] > svg')
-        expect(icon).toHaveAttribute('aria-hidden', 'true')
-        expect(icon).toHaveAttribute('width', '20')
-        const drawing = icon?.innerHTML
-        unmount()
-        return drawing
-      })
-      expect(new Set(icons).size).toBe(3)
+    it.each([
+      ['error', GeneralWarningError],
+      ['info', GeneralInfoButton],
+      ['success', GeneralCheck]
+    ] as const)('should show the icon of its tone, hidden from assistive technology: %s', (tone, Icon) => {
+      const { container } = render(<Alert tone={tone}>Your purchase</Alert>)
+      const shown = container.querySelector('[data-tone] > svg')
+      const own = render(<Icon />).container.querySelector('svg')
+      expect(shown).toHaveAttribute('aria-hidden', 'true')
+      expect(shown).toHaveAttribute('width', '20')
+      expect(own?.innerHTML).toBeTruthy()
+      expect(shown?.innerHTML).toBe(own?.innerHTML)
     })
   })
 
