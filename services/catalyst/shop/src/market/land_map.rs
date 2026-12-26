@@ -45,6 +45,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::{PgConnection, Row};
 
 use super::chain_walk::{self, ChainNet, INDEXER_NFT};
+use super::moderation::{self, Position, shown};
 use super::{MarketplaceState, Source};
 use crate::rentals::signature::rentals_contract;
 use crate::types::{ManaUsdRate, ManaWei};
@@ -188,7 +189,8 @@ const ORDER_COLUMNS: &str = "o.contract_address, o.token_id::text AS token_id, o
 /// Every order of the registries `$1`.
 fn orders_sql() -> String {
     format!(
-        "SELECT {ORDER_COLUMNS} FROM shop.nft_order o WHERE {}",
+        "SELECT {ORDER_COLUMNS} FROM {} o WHERE {}",
+        shown(Position::NftOrder),
         orders_filter("o", "= ANY($1)")
     )
 }
@@ -208,8 +210,9 @@ fn orders_sql() -> String {
 fn orders_since_sql() -> String {
     format!(
         "SELECT {ORDER_COLUMNS} FROM unnest($1::text[]) a(addr) \
-         JOIN shop.nft_order o ON {} AND o.updated_block BETWEEN $2::bigint AND $4::bigint \
+         JOIN {} o ON {} AND o.updated_block BETWEEN $2::bigint AND $4::bigint \
            AND (o.updated_block, o.updated_log) > ($2::bigint, $3::int)",
+        shown(Position::NftOrder),
         orders_filter("o", "= a.addr")
     )
 }
@@ -256,10 +259,11 @@ fn rentals_sql(contracts_p: &str, now_p: &str, chain_p: &str, venue_p: &str) -> 
         "SELECT r.id, r.contract_address, r.token_id::text AS token_id, r.expiration, r.updated_at, \
            (SELECT jsonb_agg(jsonb_build_array(p.min_days, p.max_days, p.price_per_day::text) ORDER BY p.min_days, p.max_days) \
               FROM signatures.rental_periods p WHERE p.rental_id = r.id) AS periods \
-         FROM signatures.rentals r \
+         FROM {rentals} r \
          WHERE r.status = 'open' AND r.contract_address = ANY({contracts_p}) AND r.expiration >= {now_p} \
            AND r.chain_id = {chain_p} AND lower(r.rental_contract_address) = {venue_p} \
-           AND EXISTS (SELECT 1 FROM signatures.rental_periods p WHERE p.rental_id = r.id)"
+           AND EXISTS (SELECT 1 FROM signatures.rental_periods p WHERE p.rental_id = r.id)",
+        rentals = shown(Position::Rental)
     )
 }
 
@@ -429,7 +433,8 @@ fn marks_sql(offers: bool) -> String {
     let (cte, trades) = trade_marks_sql(offers);
     let pegged = if offers {
         format!(
-            "SELECT 1 FROM shop.land_listing l WHERE l.kind = 'v3' AND l.map_mana AND l.map_usd AND {}",
+            "SELECT 1 FROM {} l WHERE l.kind = 'v3' AND l.map_mana AND l.map_usd AND {}",
+            shown(Position::LandListing),
             super::land_listing::served_v3_sql("$1", "$4")
         )
     } else {
@@ -503,7 +508,29 @@ fn trade_marks_sql(offers: bool) -> (String, String) {
 /// its inputs changes rather than on a timer. A build supplies the price
 /// mark captured while pricing its trades, even when the quote was missing.
 /// Only an independent poll samples the current rate.
+///
+/// The marks hold the revision of the flags on assets (`moderation`) in the
+/// snapshot, so a flag set or cleared moves them.
 pub async fn land_market_marks(
+    state: &MarketplaceState,
+    conn: &mut PgConnection,
+    chain_id: i64,
+    land: &str,
+    estate: &str,
+    now: DateTime<Utc>,
+    snapshot_price: Option<&str>,
+) -> Result<LandMarketMarks, LandMarketError> {
+    let view = moderation::view_on(conn).await?;
+    let flags = view.revision();
+    let read = marks_on(state, conn, chain_id, land, estate, now, snapshot_price);
+    let mut marks = moderation::with_view(view, read).await?;
+    if let Some(flags) = flags.filter(|revision| *revision > 0) {
+        marks.marks.push_str(&format!("|flags={flags}"));
+    }
+    Ok(marks)
+}
+
+async fn marks_on(
     state: &MarketplaceState,
     conn: &mut PgConnection,
     chain_id: i64,
@@ -575,16 +602,18 @@ pub async fn land_market(
     now: DateTime<Utc>,
 ) -> Result<LandMarket, LandMarketError> {
     check_ready(state, conn, chain_id, now).await?;
-    read(state, conn, chain_id, land, estate, now).await
+    let view = moderation::view_on(conn).await?;
+    moderation::with_view(view, read(state, conn, chain_id, land, estate, now)).await
 }
 
 /// What a read covered of the nft index's LAND and Estate orders and names:
 /// the Ethereum cursor's rewrite counts (`reorg_rewinds`, `rebuilds`) and
 /// the newest position of each, one maximum over both registries, `None`
-/// when there is no row.
+/// when there is no row, and the revision of the flags on assets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LandMarketGeneration {
     pub rewrites: (i32, i32),
+    pub flags: i64,
     pub orders: Option<(i64, i32)>,
     pub data: Option<(i64, i32)>,
 }
@@ -593,7 +622,8 @@ pub struct LandMarketGeneration {
 #[derive(Debug, Clone)]
 pub struct LandMarketDelta {
     /// `rows` is every row, as [`land_market`] reads them: no generation was
-    /// held, or the nft index rewrote rows in place since it.
+    /// held, or the nft index rewrote rows in place or a flag changed since
+    /// it.
     pub complete: bool,
     /// Otherwise, the orders and names written past the held generation,
     /// each the current row of its token, and every trade and rental.
@@ -627,8 +657,9 @@ fn generation_sql() -> String {
 /// held ones by token, give what [`land_market`] reads now. They are read
 /// by range of the position indexes, a few pages plus the rows. Trades and
 /// rentals are read whole: they carry no such position. With no `held`, or
-/// with the counts moved, every row is read (`complete`). The marks' one
-/// edge holds here too: an Estate name a refold writes at an older position
+/// with the counts or the flags' revision moved, every row is read
+/// (`complete`): a flag hides or shows an order whose row does not change.
+/// The marks' one edge holds here too: an Estate name a refold writes at an older position
 /// after a crash between the fold and its record is not read until the
 /// estate repair's end raises `rebuilds`; the first read whose snapshot sees
 /// that commit is whole.
@@ -645,6 +676,26 @@ pub async fn land_market_since(
     held: Option<&LandMarketGeneration>,
 ) -> Result<LandMarketDelta, LandMarketError> {
     check_ready(state, conn, chain_id, now).await?;
+    let view = moderation::view_on(conn).await?;
+    let flags = view.revision().unwrap_or_default();
+    let read = read_since(state, conn, chain_id, land, estate, now, held, flags);
+    moderation::with_view(view, read).await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the read's own, with what its snapshot said of the flags"
+)]
+async fn read_since(
+    state: &MarketplaceState,
+    conn: &mut PgConnection,
+    chain_id: i64,
+    land: &str,
+    estate: &str,
+    now: DateTime<Utc>,
+    held: Option<&LandMarketGeneration>,
+    flags: i64,
+) -> Result<LandMarketDelta, LandMarketError> {
     let contracts = vec![land.to_ascii_lowercase(), estate.to_ascii_lowercase()];
     let row = sqlx::query(sqlx::AssertSqlSafe(generation_sql()))
         .bind(&contracts)
@@ -662,10 +713,12 @@ pub async fn land_market_since(
             row.get::<Option<i32>, _>("reorg_rewinds").unwrap_or(-1),
             row.get::<Option<i32>, _>("rebuilds").unwrap_or(-1),
         ),
+        flags,
         orders: position("order_block", "order_log"),
         data: position("data_block", "data_log"),
     };
-    let Some(held) = held.filter(|h| h.rewrites == generation.rewrites) else {
+    let kept = |h: &&LandMarketGeneration| h.rewrites == generation.rewrites && h.flags == flags;
+    let Some(held) = held.filter(kept) else {
         return Ok(LandMarketDelta {
             complete: true,
             rows: read(state, conn, chain_id, land, estate, now).await?,

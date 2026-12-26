@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use super::SharedState;
 use super::activity_transfers::{Transfer, transfers_of_address};
 use super::bids::{Bid, BidFilters, list_bids};
+use super::moderation;
 use super::orders::{BookRoute, Order, OrderFilters, list_orders_for};
 use super::readers::READER_MAX_FIRST;
 use super::sales::Sale;
@@ -144,6 +145,9 @@ fn leg_rows<T>(leg: (Vec<T>, Option<String>), unavailable: &mut BTreeSet<String>
     leg.0
 }
 
+/// The signer's own open listings and bids are read whatever flag their asset
+/// has (`moderation`), so they can take them down; the bids of others on their
+/// tokens are not.
 pub async fn user_activity(
     state: &super::MarketplaceState,
     address: &str,
@@ -158,7 +162,7 @@ pub async fn user_activity(
     let lower = address.to_lowercase();
     let (sales, bids_bidder, bids_seller, orders_owner, orders_buyer, trades, transfers) = tokio::join!(
         super::sale_reads::activity_sales(state, &lower, INTERNAL_FETCH_CAP),
-        pages("bids", |skip| {
+        moderation::own(pages("bids", |skip| {
             let f = BidFilters {
                 bidder: Some(lower.clone()),
                 limit: READER_MAX_FIRST,
@@ -166,7 +170,7 @@ pub async fn user_activity(
                 ..Default::default()
             };
             async move { list_bids(state, &f).await }
-        }),
+        })),
         pages("bids", |skip| {
             let f = BidFilters {
                 seller: Some(lower.clone()),
@@ -176,7 +180,7 @@ pub async fn user_activity(
             };
             async move { list_bids(state, &f).await }
         }),
-        pages("orders", |skip| {
+        moderation::own(pages("orders", |skip| {
             let f = OrderFilters {
                 owner: Some(lower.clone()),
                 first: Some(READER_MAX_FIRST),
@@ -184,7 +188,7 @@ pub async fn user_activity(
                 ..Default::default()
             };
             async move { list_orders_for(state, &f, BookRoute::Activity).await }
-        }),
+        })),
         pages("orders", |skip| {
             let f = OrderFilters {
                 buyer: Some(lower.clone()),

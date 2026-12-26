@@ -11,6 +11,7 @@
 #[cfg(test)]
 use sqlx::PgPool;
 
+use super::moderation::{Position, shown};
 use crate::rentals::db::{STATUS_VALUES, row_to_listing};
 use crate::rentals::types::RentalListing;
 
@@ -135,10 +136,15 @@ const LISTING: &str = "SELECT r.id, r.contract_address, r.token_id::text AS toke
      (SELECT jsonb_agg(jsonb_build_array(p.min_days::text, p.max_days::text, p.price_per_day::text) ORDER BY p.min_days) \
         FROM signatures.rental_periods p WHERE p.rental_id = r.id) AS periods";
 
-const SOURCES: &str = "FROM signatures.rentals r \
+fn sources() -> String {
+    format!(
+        "FROM {} r \
      JOIN signatures.rental_listings l ON l.id = r.id \
      JOIN signatures.rental_assets a ON a.contract_address = r.contract_address AND a.token_id = r.token_id \
-     WHERE EXISTS (SELECT 1 FROM signatures.rental_periods p WHERE p.rental_id = r.id) ";
+     WHERE EXISTS (SELECT 1 FROM signatures.rental_periods p WHERE p.rental_id = r.id) ",
+        shown(Position::Rental)
+    )
+}
 
 /// `rentalStatus`, or `open` without one; a value outside the enum matches
 /// nothing (the old text comparison), never a 500.
@@ -165,7 +171,8 @@ pub async fn listings_of_nfts<'e>(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "{LISTING} {SOURCES} AND r.chain_id=$3 AND a.nft_id = ANY($1) AND signatures.offer_status(r.status,r.expiration) = ANY($2::signatures.rental_status[]) ORDER BY r.created_at, r.id"
+        "{LISTING} {} AND r.chain_id=$3 AND a.nft_id = ANY($1) AND signatures.offer_status(r.status,r.expiration) = ANY($2::signatures.rental_status[]) ORDER BY r.created_at, r.id",
+        sources()
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(nft_ids)
@@ -192,12 +199,13 @@ pub(super) async fn account_open_listings(
         "{LISTING} FROM (SELECT DISTINCT unnest($1::text[]) AS id) k
          CROSS JOIN LATERAL (SELECT a.* FROM signatures.rental_assets a
              WHERE a.nft_id=k.id LIMIT 1) a
-         CROSS JOIN LATERAL (SELECT r.* FROM signatures.rentals r
+         CROSS JOIN LATERAL (SELECT r.* FROM {rentals} r
              WHERE r.contract_address=a.contract_address AND r.token_id=a.token_id
                AND r.status='open' AND r.expiration >= timezone('UTC',statement_timestamp()) AND r.chain_id=$2 LIMIT 1) r
          JOIN signatures.rental_listings l ON l.id=r.id
          WHERE EXISTS (SELECT FROM signatures.rental_periods p WHERE p.rental_id=r.id)
-         ORDER BY r.created_at,r.id"
+         ORDER BY r.created_at,r.id",
+        rentals = shown(Position::Rental)
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(nft_ids)
@@ -231,11 +239,12 @@ pub async fn newest_listings<'e>(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "{LISTING} {SOURCES} AND r.chain_id=$3 AND signatures.offer_status(r.status,r.expiration) = ANY($1::signatures.rental_status[]) \
+        "{LISTING} {sources} AND r.chain_id=$3 AND signatures.offer_status(r.status,r.expiration) = ANY($1::signatures.rental_status[]) \
          AND ($4::text IS NULL OR (l.tenant=$4 AND (r.status <> 'executed' OR a.nft_id = ANY($5)))) \
          AND (cardinality($6::bigint[]) = 0 OR EXISTS (SELECT 1 FROM signatures.rental_periods p \
               JOIN unnest($6::bigint[]) d ON d BETWEEN p.min_days AND p.max_days WHERE p.rental_id = r.id)) \
-         ORDER BY r.created_at DESC, r.id LIMIT $2"
+         ORDER BY r.created_at DESC, r.id LIMIT $2",
+        sources = sources()
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(statuses)

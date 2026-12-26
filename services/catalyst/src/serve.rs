@@ -1537,6 +1537,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &jobs,
     );
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
+    shop::market::moderation::follow(&jobs, &market.pool);
     explore
         .live
         .set_population(Arc::new(adapters::CommsPopulation::new(

@@ -41,6 +41,7 @@ use sqlx::{PgConnection, Postgres, Row, Transaction};
 
 use super::chain_walk::{self, ChainNet, Cursor, INDEXER_NFT, INDEXER_SALES};
 use super::graph;
+use super::moderation::{self, Asset, Position, shown};
 use super::owned_items;
 use super::readers::{
     self, GraphPage, Ttl, index_read_error as read_error, index_source_error, seconds_to_ms,
@@ -294,7 +295,14 @@ fn trades_bids_scope(extra: &str) -> String {
                 super::trade_events::unverifiable_sql("t")
             ),
         );
-    format!("SELECT * FROM ({sql}) b WHERE TRUE{extra}")
+    let shown = Asset::token_or_item(
+        "lower(b.network)",
+        "b.contract_address",
+        &super::catalog::uint_or_null("b.token_id"),
+        &super::catalog::uint_or_null("b.item_id"),
+    )
+    .and_shown_unless("b.status <> 'open'");
+    format!("SELECT * FROM ({sql}) b WHERE TRUE{shown}{extra}")
 }
 
 /// The mirror's bids of `f` at `now`, on `conn`.
@@ -595,6 +603,16 @@ async fn graph_leg(
                 .filter(|bid| readers::unexpired_at(bid.expires_at, now_ms)),
         );
     }
+    total -= moderation::retain_shown(&state.pool, &mut rows, |bid: &Bid| {
+        (bid.status == "open").then_some(())?;
+        Some((
+            bid.network.db_name(),
+            bid.contract_address.to_lowercase(),
+            bid.token_id.clone()?,
+        ))
+    })
+    .await
+    .map_err(read_error)?;
     Ok((rows, total))
 }
 
@@ -1159,8 +1177,9 @@ async fn book_rows(
     let seller_now = book.seller_now(bounds, &stored_seller_stands);
     // A bid can lack a seller if the fold stored none, a rewind requires a
     // recheck, or its creation lies beyond the shared branch.
+    let bids = shown(Position::Bid);
     let unknown = format!(
-        "SELECT (SELECT {} FROM shop.nft_bid b WHERE {scope} AND {} \
+        "SELECT (SELECT {} FROM {bids} b WHERE {scope} AND {} \
            AND (b.seller IS NULL OR NOT {stored_seller_stands}) AND {seller_now} IS NULL LIMIT 1) AS waits_on",
         book.waits_on(),
         book.catalogued(true),
@@ -1191,7 +1210,7 @@ async fn book_rows(
         "SELECT b.contract_address || '-' || b.token_id::text || '-' || b.bidder AS id, b.bidder, b.price, \
                 b.created_at, b.updated_at, b.status, {seller_now} AS seller, b.contract_address, b.expires_at, \
                 b.token_id::text AS token_id, b.bid_id, b.updated_block, {fingerprint} AS fingerprint \
-         FROM shop.nft_bid b WHERE {scope} AND {}",
+         FROM {bids} b WHERE {scope} AND {}",
         book.catalogued(false)
     );
     let rows = bind_all(

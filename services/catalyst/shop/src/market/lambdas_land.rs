@@ -29,6 +29,7 @@ use crate::shared::query_params::{
 
 use super::chain_walk::{ChainNet, INDEXER_NFT, cursor, fresh_fold_on};
 use super::graph::{self, OwnedLand};
+use super::moderation::{Position, shown};
 use super::nft_reads::land_snapshot;
 use super::{SharedState, Source, bad_request, unavailable};
 
@@ -82,21 +83,26 @@ async fn nft_index_ready_on(conn: &mut PgConnection, chain_id: i64) -> Result<bo
 /// order while it is neither sold nor cancelled, also once it expired or
 /// its seller sold the LAND elsewhere (the subgraph's `transferred` status;
 /// captured 2026-11-04).
-const USER_LANDS_SQL: &str = "\
+fn user_lands_sql() -> String {
+    format!(
+        "\
 SELECT ld.name, tr.token_address AS contract_address, tr.token_id::text AS token_id, \
        CASE WHEN tr.token_address = $4 THEN 'parcel' ELSE 'estate' END AS category, \
        tr.x, tr.y, ld.description, (ld.token_id IS NOT NULL) AS has_data, o.price::text AS price, \
        count(*) OVER () AS total \
 FROM land_authz.token_right tr \
 LEFT JOIN shop.land_data ld ON ld.token_address = tr.token_address AND ld.token_id = tr.token_id \
-LEFT JOIN shop.nft_order o ON o.network = 'ethereum' AND o.contract_address = tr.token_address AND o.token_id = tr.token_id \
+LEFT JOIN {orders} o ON o.network = 'ethereum' AND o.contract_address = tr.token_address AND o.token_id = tr.token_id \
       AND o.status = 'open' \
 LEFT JOIN LATERAL (SELECT e.block_number, e.log_index FROM land_authz.authz_event e \
                    WHERE e.token_address = tr.token_address AND e.token_id = tr.token_id AND e.kind = 'transfer' \
                    ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1) moved ON true \
 WHERE tr.token_address IN ($4, $5) AND tr.owner = $1 \
 ORDER BY moved.block_number DESC NULLS LAST, moved.log_index DESC NULLS LAST, tr.token_address, tr.token_id \
-LIMIT $2 OFFSET $3";
+LIMIT $2 OFFSET $3",
+        orders = shown(Position::NftOrder)
+    )
+}
 
 const USER_LANDS_COUNT_SQL: &str = "SELECT count(*) FROM land_authz.token_right tr WHERE tr.token_address IN ($2, $3) AND tr.owner = $1";
 
@@ -260,7 +266,7 @@ pub async fn user_lands(
             }
         },
     };
-    let rows = match sqlx::query(USER_LANDS_SQL)
+    let rows = match sqlx::query(sqlx::AssertSqlSafe(user_lands_sql()))
         .bind(&owner)
         .bind(limit)
         .bind(offset)

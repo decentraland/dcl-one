@@ -33,6 +33,7 @@ use sqlx::{PgConnection, Postgres, Row, Transaction};
 use super::catalog::{ITEM_ID_SHIFT, unified_trades_cte, unified_trades_cte_of};
 use super::chain_walk::ChainNet;
 use super::graph;
+use super::moderation::{self, Position, shown};
 use super::owned_items::{self, Rule};
 use super::readers::{self, GraphPage, Ttl, index_read_error as read_error, seconds_to_ms};
 use super::wire::{
@@ -958,7 +959,8 @@ fn book_from(
     } else {
         String::new()
     };
-    let mut source = "shop.legacy_order".to_string();
+    let orders = shown(Position::LegacyOrder);
+    let mut source = orders.clone();
     let mut sql = format!(
         "LEFT JOIN shop.nft n ON n.network = o.network AND n.contract_address = o.contract_address AND n.token_id = o.token_id \
          {BOOK_NFT_FOLD_JOIN} {land_joins} WHERE {listed}",
@@ -1078,9 +1080,9 @@ fn book_from(
             // 2^216. The legs give no order, so a token ID sort reads both.
             None => {
                 source = format!(
-                    "(SELECT * FROM shop.legacy_order WHERE network = 'matic' AND contract_address = {contract} AND {} AND {} \
+                    "(SELECT * FROM {orders} WHERE network = 'matic' AND contract_address = {contract} AND {} AND {} \
                       UNION ALL \
-                      SELECT * FROM shop.legacy_order WHERE network = 'ethereum' AND contract_address = {contract} AND {eth_contract})",
+                      SELECT * FROM {orders} WHERE network = 'ethereum' AND contract_address = {contract} AND {eth_contract})",
                     matic_range("token_id"),
                     collection_on("matic")
                 );
@@ -1418,7 +1420,21 @@ pub async fn legacy_leg(
                 }),
         );
     }
+    total -= moderation::retain_shown(&state.pool, &mut rows, open_position)
+        .await
+        .map_err(read_error)?;
     Ok((rows, total))
+}
+
+/// The token an open order sells.
+fn open_position(row: &Keyed) -> Option<(&'static str, String, String)> {
+    let order = &row.order;
+    (order.status == "open").then_some(())?;
+    Some((
+        order.network.db_name(),
+        order.contract_address.to_lowercase(),
+        order.token_id.clone()?,
+    ))
 }
 
 /// Rows one batched open-orders request asks a subgraph for across its
@@ -1736,7 +1752,10 @@ pub async fn open_orders_by_items(
             now.timestamp_millis(),
         )
         .await?;
-        for (contract, rows) in legacy {
+        for (contract, mut rows) in legacy {
+            moderation::retain_shown(&state.pool, &mut rows, open_position)
+                .await
+                .map_err(read_error)?;
             per.entry(contract).or_default().extend(rows);
         }
         per
