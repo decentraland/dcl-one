@@ -25,6 +25,11 @@ use super::{
 /// The movement scene's hash, as the animation packet names it.
 const SCENE_HASH: &str = "movement";
 
+/// How far off the angle it turned to a live client's facing comes out of its quaternion,
+/// radians. A player facing due north so sends a hair under the full turn, not the zero the
+/// encoding leaves out, and every input of a live client carries its `rotation_y`.
+const FACING_ERROR: f32 = 1e-5;
+
 /// What one sent frame puts on each transport.
 pub struct Sent {
     /// The scene files the Pulse input names that its connection had not registered: they go
@@ -104,7 +109,7 @@ impl Sender {
         let player = PlayerFrame {
             time: frame.t,
             translation: frame.pos,
-            rotation: Quat::from_rotation_y(frame.yaw),
+            rotation: Quat::from_rotation_y(frame.yaw + FACING_ERROR),
             dynamics: &dynamics,
             scene_anim: scene_anim.as_ref(),
             local_clip: None,
@@ -162,6 +167,25 @@ mod tests {
         assert!(carried.len() >= 10, "{carried:?}");
         for velocity in carried {
             assert!((velocity - Vec3::X * 2.0).length() < 0.1, "{velocity}");
+        }
+    }
+
+    /// a player facing due north sends its facing, as a live client's inputs all do
+    #[test]
+    fn a_player_facing_north_sends_its_facing() {
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), false);
+        let scenario = Scenario::walk();
+        assert!(scenario.frames.iter().all(|frame| frame.yaw == 0.0));
+        let states: Vec<_> = scenario
+            .frames
+            .iter()
+            .filter_map(|frame| sender.frame(frame)?.state)
+            .collect();
+        assert!(states.len() > 10);
+        for state in states {
+            assert_ne!(state.rotation_y, 0, "{state:?}");
+            let facing = state.rotation_y_dequantized();
+            assert!((facing - 360.0).abs() < 0.1, "{facing}");
         }
     }
 

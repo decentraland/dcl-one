@@ -294,7 +294,7 @@ struct Locomotion {
 
 impl Locomotion {
     /// The clip the scene plays this frame of `dt` seconds, its speed and the cross-fade into it,
-    /// for the gait the keys ask and the player's horizontal speed.
+    /// for the gait the keys ask and the horizontal speed the player came into the frame at.
     fn step(&mut self, gait: Gait, speed: f32, dt: f32) -> (Clip, f32, f32) {
         let target = match gait {
             Gait::Idle => 0.0,
@@ -992,9 +992,10 @@ impl Body {
             Air::Ground | Air::Fall => ClipMotion::None,
         };
         let landing = self.landed_at.is_some_and(|at| t - at < LANDING_TAIL);
-        // a key script's player under the scene: its locomotion runs every frame, in the air too
+        // a key script's player under the scene: its locomotion runs every frame, in the air too,
+        // on the speed the frames up to this one gave the player
         let locomotion = (input.keyed && input.scene)
-            .then(|| self.locomotion.step(input.gait, self.vel.xz().length(), dt));
+            .then(|| self.locomotion.step(input.gait, across.length(), dt));
         let mut scene_speed = 1.0;
         let (clip, transition) = match air {
             Air::DoubleJump => (Clip::DoubleJump, 0.1),
@@ -1229,9 +1230,12 @@ impl Scenario {
     /// motion a frame after the scene asked for it with the clip. A walk that stops then sends its
     /// Idle clip on its last moving frame, at the velocity it had, and rests with the next send of
     /// the pace. Out of standing the scene still names Idle on that frame, but over the start's own
-    /// blend, so a start sends twice, a frame apart; the clips that follow end with that blend. The
-    /// clip of a fall, which the scene leaves only as the player lands, and the one-shots it plays
-    /// off the locomotion stay on their frames.
+    /// blend, so a start sends twice, a frame apart; the clips that follow end with that blend. A
+    /// clip the blend comes to while the player moves on at its speed or faster goes with its own
+    /// frame, so a live client's jog follows its walk after 300 ms; the walk and the rest the blend
+    /// falls through once a jogger stands go a frame ahead. The clip of a fall, which the
+    /// scene leaves only as the player lands, and the one-shots it plays off the locomotion stay on
+    /// their frames.
     fn clip_ahead(frames: &[SourceFrame], frame: &mut SourceFrame, i: usize) {
         let last = frames.len() - 1;
         let next = &frames[(i + 1).min(last)];
@@ -1242,7 +1246,11 @@ impl Scenario {
             return;
         }
         let sets_out = idle(frame) && !idle(next);
-        if !sets_out {
+        let climbs = !idle(frame)
+            && !idle(next)
+            && next.vel.length() >= frame.vel.length()
+            && next.vel.length() > 0.0;
+        if !sets_out && !climbs {
             frame.clip = next.clip;
             frame.scene_clip = next.scene_clip;
             frame.scene_speed = next.scene_speed;
