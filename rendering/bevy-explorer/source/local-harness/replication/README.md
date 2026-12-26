@@ -150,6 +150,27 @@ build. A live pair dir holds the two clients' recordings, `a.jsonl` by the one t
 `b.jsonl` by the one that watches, and may hold a `meta.json` whose marks split the run by case. The
 script's docstring lists the fields it reads.
 
+A window of 50 s or more is measured in two parts: its first 25 s, the start, and the rest, the steady
+part that every metric without a `start_` prefix reads. A case starts on a new Pulse session of the
+sender, which registers each scene file, a clip or a step's sound, as it first plays it. A registration
+that arrives after the input that names it makes the server send the player's last position again under
+a later time, and the observer draws a stop and a dash. By 25 s of `s62` the files of its jog and its run
+are registered, and from there on a case jumps as often on a new session as on an older one. The 25 s
+count from the window's start: 26 s into a recording on its own, 25 s after the mark of a live run's case
+that follows another. The
+`start_` metrics tell how a remote player looks in its first seconds. An observer that stays connected across a
+case with a longer delay still draws the player with that delay as the next case opens, and its delay glides to the
+case's own for seconds: a run whose observer opens the case with the player in the other band gives no start,
+also with `--new-session`, but for a run of the rig, whose observer connects anew. A delay left over within one
+band still counts as the case's own start.
+The `start_` metrics are compared only over runs known to have played the case on a new session: a live run whose
+`meta.json` records a new flow of the sender for the case (the live runner's `cases[].flows`), a run of the rig,
+or any run with `--new-session`, and decide with five of those on each side. A start whose reference has fewer
+than five reads `too little live data` (with `live_runs`, how many it has) instead of a pass or a failure; the case
+and its window stay as they are. With fewer on the layer's side alone they decide nothing either.
+A shorter window, as a pause's, is measured whole. Where
+a case is measured in two parts, a run too short for that is left out and named, as one that stopped early.
+
 The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall clocks disagree, is no
 measurement: the lag and every
 metric read at it are then left empty. One fresh frame inside a stall leaves it one hole when either side of
@@ -215,7 +236,7 @@ catches look alike there, and only more runs tell them apart.
 | Stop overshoot | median of runs | max(4 cm, 50 %); only reported on `n3` and `mobile-4g-both`, where it is bimodal |
 | Runs overshooting > 20 cm | share | 50 points, also where the reference has none: one run of five moves the share by 20 |
 | Back steps per min | pooled | max(5, 50 %) |
-| Straight back steps per min | pooled | max(1, 50 %) |
+| Straight back steps per min, while the player keeps 0.5 m/s or more, a slow ride on a platform included | pooled | max(1, 50 %) |
 | Longest back step | median of runs | only reported |
 | Corrections > 0.25 m per min | pooled | max(2.5, 30 %); 50 % on `n3` |
 | Tier changes per min | pooled | max(4, 35 %) |
@@ -231,15 +252,33 @@ catches look alike there, and only more runs tell them apart.
 | Share of time undrawn | pooled | 0.2 points |
 | Pulse resyncs per run | median of runs | max(2, 30 %) |
 | Disconnect share (binary outcomes) | share | exactly equal |
+| On the start, the first 25 s of a window of 50 s or more: | | |
+| Jumps per min | pooled | max(16, 55 %) |
+| Δv P99 steady | pooled | max(1.5 m/s, 45 %); only reported on `home-wifi-both` |
+| Position P95 | pooled | max(2.3 cm, 3 s √(1/m + 1/n)) over the runs on a new session, on every case |
+| Lag | median of runs | 17 ms, as above; only reported on `bloat-up` |
+| Back steps per min | pooled | max(7, 50 %) |
+| Largest stop overshoot | median of runs | max(4 cm, 50 %); only reported on `bloat-up` and `mobile-4g-both` |
+| Holes of 0.3 s or more per min | pooled | max(3.5, 80 %); only reported on `bloat-up` |
+| Corrections past 0.25 m per min | pooled | max(4, 70 %) |
+| Band changes per min | pooled | max(5, 35 %) |
+| Share of time undrawn | pooled | 0.2 points |
+| With fewer than five headed runs on a new session | | `too little live data`, never a pass or a failure |
+
+The steady part of `s62` is 31 s, so on `n3`, `dl-burst` and `mobile-4g-both`, where a few loss episodes
+decide them, the jumps and Δv P99 need ten runs on each side. Even then two pools of ten headed runs differ in
+jumps by up to 36 to 52 % (95th percentile, bootstrap), past the tolerance of 20 %: read one failure there
+beside the other metrics, or record more runs.
 
 Percentages are of the reference's value. A comparison counts only with at least five runs on each
 side that have a value of the metric (ten for the longest hole, whose median of five runs one lossy run
-moves); with fewer, `agree` reports how it would stand without deciding. A layer with enough runs, more of
+moves, and for the jumps and Δv P99 on `n3`, `dl-burst` and `mobile-4g-both`); with fewer, `agree` reports how it would stand without deciding. A layer with enough runs, more of
 whose repeats or holds lack a value than of the reference's, does not agree. Resyncs and disconnects
 come from the session, not the recordings, so the caller adds them to a cell (`cell(raws, extra)`).
 
 The reference is a JSON file with one cell per case: its values, the spread of the runs' own, the
-number of runs and the builds it was recorded on. Write it from the headed runs, then test a layer's
+number of runs, the builds it was recorded on, the length of the start (`warmup_s`) and of the shortest
+window that has one (`start_window_s`); a file with others is refused. Write it from the headed runs, then test a layer's
 runs of the same cases against it:
 
 ```sh
@@ -249,10 +288,13 @@ uv run local-harness/replication/replication_metrics.py <layer's run>... --refer
 
 A run's case is its mark's label up to `#`, or without marks the file name up to `__`; the rest of the
 name, but a trailing `_s<seed>`, must be the same in each recording of a case, so a self replica's
-scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. The check prints
+scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. Where a case's
+repeats in one input are all shorter than 30 s, a pause's, and others follow the first (`#0`), only the time undrawn
+of that first one counts: an observer connected since the case before still draws it at the delay that case left. The check prints
 a line per case and metric and exits 1 when a metric disagrees or more of the layer's repeats or holds lack it, and 3
-when a case is not in the reference, is played otherwise than there or has too few runs to decide any
-metric, when one reference run holding most of the spread leaves position undecided, when the reference
+when a case is not in the reference, is played otherwise than there, has a metric that would fail but too
+few runs to decide it, or has too few runs to decide any
+metric, when one reference run holding most of the spread leaves position after the start undecided, when the reference
 lacks a value the layer has or neither side has a lag, when an input gave no window to measure or stopped
 early (under 80 % of the reference runs' length, 40 % on a pause), or when a case of the reference has no input
 (`--subset` allows that). An input it cannot read exits 2, and so does a reference in
@@ -395,9 +437,10 @@ and perception metric on recordings with known errors, and holds the table of a 
 matrix to the same bytes, so the other options cannot move the self replica's numbers.
 `tooling/tests/test_bevy_replication_metrics.py` measures a live trace, a live pair and a recording of
 one trajectory alike, reads the lag of a link held for 2 s, writes and checks a reference file, fits a known delay to the millisecond, puts a known disturbance in the right part
-of Δv, and checks each threshold of `AGREE` at its edge.
+of Δv and a disturbed start in the `start_` metrics alone, and checks each threshold of `AGREE` at its edge.
 
-A live comparison of two builds decides only with at least five alternating boots per arm. The
+A live comparison of two builds decides only with at least five alternating boots per arm, ten for the jumps
+and Δv P99 on `n3`, `dl-burst` and `mobile-4g-both`. The
 arms differ when their pooled cells differ by more than the reference's run-to-run spread, as the
 `AGREE` table in "The self replica" sets it for Δv P99 steady, position P95 and the lag. A smaller
 difference is noise; Δv P50 and P95, which single episodes move less, stand beside it.

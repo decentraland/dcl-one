@@ -19,7 +19,9 @@ crates/avatar/src/self_replica/record.rs), as self-replica.mjs writes them. Each
 numbers; the table gives, per profile, the median of each over the scenarios. The reference numbers are
 replication_metrics.py's, which reads live traces and these recordings alike, so every layer is measured
 one way: Lag, Position P95 at the lag, Δv P50, P95 and P99 steady, Jumps > 0.4 m/s per min and Holes
-≥ 0.3 s per min (its docstring defines them; its own rows also split Δv by the sender's motion).
+≥ 0.3 s per min (its docstring defines them; its own rows also split Δv by the sender's motion). Of a recording
+with a window of 50 s or more they cover the part after its first 25 s; the playhead, event and perception numbers
+cover all of it.
 `--playhead` gives instead the table's own numbers, E P95 and Extrap (below), which read the ghost at the
 playhead only a self replica's or a live recording carries.
 A median that not every scenario has a value for says how many do: `300 (1/3)`.
