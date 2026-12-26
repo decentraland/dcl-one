@@ -599,9 +599,7 @@ async fn camera_upload_waits_for_matching_bytes_in_the_read_view() {
     blocked().await;
 
     std::fs::write(&original, &image).unwrap();
-    let response = upload_once(&writer.url, &wallet, &image).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let receipt = response.json().await.unwrap();
+    let receipt = upload(&writer.url, &wallet, &image).await;
     check_photo(&db, &writer, &receipt, &image).await;
     writer.child.kill().await.unwrap();
     check_photo(&db, &reader, &receipt, &image).await;
@@ -618,8 +616,7 @@ async fn camera_upload_waits_for_matching_bytes_in_the_read_view() {
     let report = gc(&reader.url, "").await;
     assert_eq!(report["failed"], 0);
     check_photo(&db, &reader, &receipt, &image).await;
-    let accepted = upload_once(&reader.url, &wallet, &image).await;
-    assert_eq!(accepted.status(), StatusCode::OK);
+    upload(&reader.url, &wallet, &image).await;
     reader.child.kill().await.unwrap();
     db.drop().await;
 }

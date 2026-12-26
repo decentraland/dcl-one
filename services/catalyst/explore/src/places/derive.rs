@@ -5061,6 +5061,14 @@ mod tests {
                 error.as_database_error().unwrap().code().as_deref(),
                 Some("55P03")
             );
+            // The error can arrive before the refused transaction lets go of the mark.
+            sqlx::query(
+                "SELECT 1 FROM explore.world_place_updates WHERE world_name = $1 FOR UPDATE",
+            )
+            .bind(new)
+            .execute(pool)
+            .await
+            .unwrap();
         };
         expect_timeout().await;
         upsert.rollback().await.unwrap();
