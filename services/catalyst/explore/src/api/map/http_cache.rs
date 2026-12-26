@@ -44,7 +44,8 @@ pub fn not_modified(
         .get(header::IF_MODIFIED_SINCE)
         .and_then(|v| v.to_str().ok())
         .and_then(parse_http_date)?;
-    if last_modified_ms <= ims {
+    // An HTTP date has whole seconds, as `Last-Modified` was sent.
+    if last_modified_ms.div_euclid(1000) <= ims.div_euclid(1000) {
         let mut resp = Response::new(axum::body::Body::empty());
         *resp.status_mut() = StatusCode::NOT_MODIFIED;
         apply(&mut resp, last_modified_ms, max_age, swr);
@@ -91,6 +92,10 @@ pub fn not_modified_etag(
         *resp.status_mut() = StatusCode::NOT_MODIFIED;
         apply_etag(&mut resp, last_modified_ms, etag, max_age, swr);
         return Some(resp);
+    }
+    // A request that names a tag is decided by the tag alone (RFC 9110 13.1.3).
+    if req_headers.contains_key(header::IF_NONE_MATCH) {
+        return None;
     }
     not_modified(req_headers, last_modified_ms, max_age, swr)
 }
@@ -151,5 +156,36 @@ mod tests {
         );
         assert!(not_modified_etag(&h, 5_000, &etag, 1, 2).is_some());
         assert!(not_modified_etag(&h, 7_000, &etag, 1, 2).is_none());
+    }
+
+    #[test]
+    fn the_last_modified_date_sent_back_answers_304() {
+        let since = |ms| {
+            let date = HeaderValue::from_str(&format_http_date(ms)).unwrap();
+            HeaderMap::from_iter([(header::IF_MODIFIED_SINCE, date)])
+        };
+        let stamp = 1_790_279_207_123;
+        for (sent, answered) in [(stamp, true), (stamp + 1_000, true), (stamp - 1_000, false)] {
+            let known = since(sent);
+            assert_eq!(not_modified(&known, stamp, 1, 2).is_some(), answered);
+            assert_eq!(
+                not_modified_etag(&known, stamp, "W/\"a\"", 1, 2).is_some(),
+                answered
+            );
+        }
+    }
+
+    #[test]
+    fn a_tag_that_differs_wins_over_a_date_that_matches() {
+        let stamp = 1_790_279_207_123;
+        let known = HeaderMap::from_iter([
+            (header::IF_NONE_MATCH, HeaderValue::from_static("W/\"old\"")),
+            (
+                header::IF_MODIFIED_SINCE,
+                HeaderValue::from_str(&format_http_date(stamp + 1_000)).unwrap(),
+            ),
+        ]);
+        assert!(not_modified_etag(&known, stamp, "W/\"new\"", 1, 2).is_none());
+        assert!(not_modified_etag(&known, stamp, "W/\"old\"", 1, 2).is_some());
     }
 }
