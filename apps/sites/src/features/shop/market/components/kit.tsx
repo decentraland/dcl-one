@@ -167,25 +167,29 @@ type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "is
  * beside the query, so that both are of the same render.
  */
 export function useNextPage(list: string, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
-  const [step, setStep] = useState<"none" | "asked" | "reread" | "failed">("none");
+  const [step, setStep] = useState<"none" | "asked" | "reread" | "next" | "failed">("none");
   // What was asked of another list ends with it.
   const [shown, setShown] = useState(list);
   if (shown !== list) {
     setShown(list);
     setStep("none");
   }
+  // Once the list is read again by itself, that failure is over: another one is not of a page asked for.
+  if (step === "failed" && !isRefetchError) setStep("none");
   // Decided once drawn, not in the press: a read that has just begun may not be on the page yet. One paused offline hasn't ended.
   useEffect(() => {
-    if ((step !== "asked" && step !== "reread") || fetchStatus !== "idle") return;
-    if (!isRefetchError) {
-      setStep("none");
+    if (step === "none" || step === "failed" || fetchStatus !== "idle") return;
+    // The page asked for has ended. By this render its request had begun, or waited for a connection.
+    if (step === "next") setStep("none");
+    else if (!isRefetchError) {
+      setStep("next");
       void fetchNextPage();
     } else if (step === "asked") {
       setStep("reread");
       void refetch();
     } else setStep("failed");
   }, [step, fetchStatus, isRefetchError, fetchNextPage, refetch]);
-  const loading = step === "asked" || step === "reread" || isFetchingNextPage;
+  const loading = step === "asked" || step === "reread" || (step === "next" && fetchStatus !== "idle") || isFetchingNextPage;
   return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load: () => setStep("asked") };
 }
 

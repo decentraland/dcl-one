@@ -1599,7 +1599,8 @@ describe("the cart page", () => {
     expect(leaving()).toBe(true);
     await act(async () => release());
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
-    expect(leaving()).toBe(false);
+    // It ends in an effect, which runs just after the page is drawn.
+    await waitFor(() => expect(leaving()).toBe(false));
   });
 
   it("process death: a reloaded cart finds its pending group, watches it, and a late receipt completes it", async () => {

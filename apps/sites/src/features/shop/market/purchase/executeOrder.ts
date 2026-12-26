@@ -111,6 +111,7 @@ export async function buyTradeWithMana(opts: {
       trade: opts.trade,
       wait: opts.wait,
       buyer,
+      tellsUnread: approval !== null,
       onSubmitted: (hash) => {
         opts.onPhase?.("pending");
         opts.onSubmitted?.(hash);
@@ -154,7 +155,7 @@ export async function executeLegacyOrder(opts: {
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
-  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review };
+  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null };
   let hash: string;
   try {
     hash = await sendCall(

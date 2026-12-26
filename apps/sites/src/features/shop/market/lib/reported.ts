@@ -3,6 +3,7 @@
 import { bounded } from "@web-core/bounded";
 import { getDocumentShopClient } from "@shop/api/document-client";
 import { ERROR_COPY } from "@shop/checkout/lib/errors";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { soldTokens } from "@shop/market/lib/soldTokens";
 
 /** How long the node has to answer: past it, the sale goes on. */
@@ -20,6 +21,9 @@ export class ReportedTokenError extends Error {
     this.approvalSent = approvalSent;
   }
 }
+
+/** Whether a report stopped the write, also right after an earlier MANA allowance was cleared for it: trying again can't succeed. */
+export const endedByReport = (e: unknown): boolean => e instanceof ReportedTokenError || (e instanceof AllowanceClearedError && e.cause instanceof ReportedTokenError);
 
 type Token = { chainId: number; contractAddress: string; tokenId: string };
 

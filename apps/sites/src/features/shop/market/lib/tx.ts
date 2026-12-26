@@ -12,10 +12,10 @@ import { RefusedBeforeWallet, wasRefusedBeforeWallet } from "@dcl/one-ui/apps/sh
 import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
-import { askingFor, isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
+import { askingFor, isUserRejection, requireChain, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
-import { ReportedTokenError, sellsReported } from "./reported";
+import { endedByReport, ReportedTokenError, sellsReported } from "./reported";
 import { rpc } from "./rpc";
 
 export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
@@ -114,6 +114,11 @@ class NoWalletAccountError extends Error {
 /** Whether what stopped a write is that the wallet didn't answer the reads made right before it is asked: it was asked for nothing. */
 export const walletSilent = (e: unknown): boolean => e instanceof WalletUnreadError || e instanceof NoWalletAccountError || e instanceof ReadTimeoutError;
 
+/** A read of the wallet failed: one that disconnected, or answered nothing usable, didn't say either. What it did say stays: another network, or that its owner declined. */
+const unread = (e: unknown): never => {
+  throw e instanceof WrongNetworkError || e instanceof RefusedBeforeWallet || walletSilent(e) || declined(e) ? e : new WalletUnreadError();
+};
+
 export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
@@ -170,7 +175,7 @@ export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailur
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };
-  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(e instanceof ReportedTokenError ? { final: true } : {}) };
+  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) ? { final: true } : {}) };
 }
 
 export async function walletAccount(provider: Eip1193Provider): Promise<string> {
@@ -191,6 +196,8 @@ export type WriteCall = {
   account?: string;
   /** Bound on the wallet's network and account reads before the prompt: a late answer ends the call unprompted. */
   readTimeoutMs?: number;
+  /** A failure of those two reads is a WalletUnreadError, for a caller that has more to say of what the wallet wasn't asked. Otherwise it is the wallet's own. */
+  tellsUnread?: boolean;
   /**
    * The buyer's confirmation this call is for (`@shop/model/review`): read after the network and account reads, right
    * before the wallet is asked. Ended, nothing is asked of it (`ReviewEndedError`).
@@ -200,7 +207,10 @@ export type WriteCall = {
 
 /** Sends one contract call from the wallet. Throws WrongNetworkError without prompting on another chain. */
 export async function sendCall(provider: Eip1193Provider, call: WriteCall): Promise<string> {
-  const read = <T>(r: Promise<T>) => (call.readTimeoutMs !== undefined ? bounded(r, call.readTimeoutMs) : r);
+  const read = <T>(r: Promise<T>) => {
+    const answer = call.readTimeoutMs !== undefined ? bounded(r, call.readTimeoutMs) : r;
+    return call.tellsUnread ? answer.catch(unread) : answer;
+  };
   const data = encodeFunctionData({ abi: call.abi, functionName: call.functionName, args: call.args } as never);
   // Asked before the wallet's network and account are read: it can move while the node answers.
   if (await sellsReported({ chainId: call.chainId, to: call.to, data })) throw new ReportedTokenError();

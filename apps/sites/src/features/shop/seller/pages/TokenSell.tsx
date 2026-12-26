@@ -550,10 +550,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
-      // Taken down in this attempt: My items stops showing its price, and is read again for a listing that may be up. Then, or
+      // It is down: My items stops showing its price, and is read again for a listing that may be up. When an earlier attempt
+      // took it down, that one did so, and what is on sale by now may be what it published. Then, or
       // when the network rejected it (most often a listing already sold or removed), the pages read the token again.
       if (down) {
-        patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
+        if (!removed) patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
         void qc.invalidateQueries({ queryKey: ["my-assets", account] });
         void qc.invalidateQueries({ predicate: isMyLand });
         void qc.invalidateQueries({ queryKey: ["owned-token", token.contractAddress, token.tokenId] });

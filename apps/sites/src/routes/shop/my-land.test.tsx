@@ -215,6 +215,14 @@ describe("My items › LAND", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
     expect(links()).toHaveLength(48);
+    // A later read of the list that fails is of nothing asked for here.
+    state.down = true;
+    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
+    // The page is drawn again a moment after the read ends.
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    expect(m.client.getQueryCache().findAll({ predicate: isMyLand }).map((q) => q.state.status)).toEqual(["error"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
 
   it("waits for a read that is paused while offline before asking for the next LAND", async () => {
@@ -229,6 +237,21 @@ describe("My items › LAND", () => {
     await waitFor(() => expect(links()).toHaveLength(61));
     expect(links()[0]).toBe(BOUGHT);
     expect(m.skips()).toEqual(["0", "0", "48"]);
+  });
+
+  it("keeps the next LAND on its way while it is paused offline, and asks for it once", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const m = await bought({ down: false });
+    onlineManager.setOnline(false);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(m.client.isFetching()).toBe(0));
+    expect(m.client.getQueryCache().findAll({ predicate: isMyLand }).map((q) => q.state.fetchStatus)).toEqual(["paused"]);
+    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(links().length).toBeGreaterThan(48));
+    expect(m.skips()).toEqual(["0", "48"]);
+    expect(screen.queryByRole("button", { name: "Loading…" })).toBeNull();
   });
 
   it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {
