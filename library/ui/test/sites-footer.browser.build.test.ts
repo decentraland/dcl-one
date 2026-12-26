@@ -5,13 +5,14 @@ const browser = productionBrowser('test/consumer/sites-footer.tsx')
 
 afterEach(async () => {
   await browser.session.send('Emulation.clearDeviceMetricsOverride')
+  expect(browser.session.runtimeErrors).toEqual([])
 })
 
 describe('when the Sites footer switches between accordion and columns', () => {
   it.each([
     [990, 16, true],
     [991, 32, false]
-  ] as const)('aligns the wordmark with the content at %i px', async (width, left, accordion) => {
+  ] as const)('aligns the logo and switches links at %i px', async (width, left, accordion) => {
     await browser.session.send('Emulation.setDeviceMetricsOverride', {
       width,
       height: 900,
@@ -25,12 +26,15 @@ describe('when the Sites footer switches between accordion and columns', () => {
       const logo = document.querySelector('footer img')
       await logo.decode()
       const box = logo.getBoundingClientRect()
+      const desktopDownload = Array.from(document.querySelectorAll('footer a[href="/download"]'))
+        .find(link => !link.closest('[role="region"]'))
       return {
+        desktopLink: desktopDownload.checkVisibility(),
         left: box.left - logo.closest('footer').getBoundingClientRect().left,
         fits: box.width * logo.naturalHeight === box.height * logo.naturalWidth,
         accordion: document.querySelector('footer button[aria-expanded][aria-controls]').checkVisibility()
       }
     })()`)
-    expect(measured).toEqual({ left, fits: true, accordion })
+    expect(measured).toEqual({ left, fits: true, accordion, desktopLink: !accordion })
   })
 })
