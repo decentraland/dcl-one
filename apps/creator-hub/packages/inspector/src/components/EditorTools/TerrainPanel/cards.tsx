@@ -633,7 +633,9 @@ export const WaterCard: React.FC<CardProps> = ({ state, perform, more }) => {
       </div>
       <CardBody more={more}>
         {/* What a spot would do shows at the pointer, so the panel stays still. */}
-        <p className={styles.status}>Click inside a hollow to fill it</p>
+        <p className={styles.status}>
+          Click a hollow to fill it, or open ground to flood up to the scene’s edge
+        </p>
       </CardBody>
     </>
   );

@@ -18,6 +18,7 @@ import { NO_MASK, strokeMask } from '../masks';
 import { applyStamp, isPresetStamp, presetStamp } from '../stamps';
 import type { GreyImage } from '../generate';
 import { eraseCopies } from '../scatter';
+import { floodRegion, vertexAt } from '../water';
 import { SETTINGS_PATH, encodeSettings } from '../codec';
 import {
   MAX_SUBSTEPS,
@@ -367,10 +368,21 @@ export function installStroke(shared: Shared): void {
 
   const addWaterAt = (point: { x: number; z: number }) => {
     if (!shared.field) return;
-    const level = shared.waterAt(point)?.level ?? null;
-    if (level === null) {
+    const water = shared.waterAt(point);
+    if (!water) {
       shared.setState({
-        hint: 'Water would run off the scene from here. Dig a hollow, or raise the ground around it, then click inside it.',
+        hint: 'No room for water here: the ground is at the scene’s height limit.',
+      });
+      return;
+    }
+    const { open } = water;
+    const level = Math.round(water.level * 100) / 100;
+    // A second sheet at the same level would flicker against the first.
+    const field = shared.field;
+    const at = vertexAt(field, point.x, point.z);
+    if (shared.settings.water.some(w => w.level === level && floodRegion(field, w)[at] === 1)) {
+      shared.setState({
+        hint: 'This water is already here. Change its level or look in More settings.',
       });
       return;
     }
@@ -379,12 +391,12 @@ export function installStroke(shared: Shared): void {
       if (!shared.field || shared.root === null) return;
       const body: WaterBody = {
         id: freshId(
-          'pond',
+          open ? 'sea' : 'pond',
           shared.settings.water.map(w => w.id),
         ),
         x: point.x,
         z: point.z,
-        level: Math.round(level * 100) / 100,
+        level,
         style: shared.state.brush.waterStyle,
       };
       shared.settings = { ...shared.settings, water: [...shared.settings.water, body] };

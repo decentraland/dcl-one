@@ -326,11 +326,16 @@ export interface Shared {
   commit: (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => Promise<void>;
   /** The sculpt brush the modifier keys make of the chosen one: Ctrl smooths, Shift inverts. */
   sculptKind: () => SculptKind;
-  /** What water put at `point` would fill: its level, area and shoreline; null where it runs off. */
-  waterAt: (point: {
-    x: number;
-    z: number;
-  }) => { level: number; region: Uint8Array; lines: { x: number; z: number }[][] } | null;
+  /**
+   * What water put at `point` would fill: its level, area and outline, and whether it is open
+   * (no hollow holds it, so it spreads to the scene's edge). Null where no water fits.
+   */
+  waterAt: (point: { x: number; z: number }) => {
+    level: number;
+    open: boolean;
+    region: Uint8Array;
+    lines: { x: number; z: number }[][];
+  } | null;
   drawCursor: () => void;
   /** Where the brush last went down this stroke, which the next frame continues from. */
   lastApplied: { x: number; z: number } | null;
