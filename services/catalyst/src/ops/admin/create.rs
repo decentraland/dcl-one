@@ -227,7 +227,7 @@ pub async fn builder_item_status(
 }
 
 /// `POST /admin/api/builder/items-status` `{collection_id, status, itemIds,
-/// contentHashes?}` (`itemIds` an array, or `item_ids` a comma-separated
+/// contentHashes?}` (`itemIds` or `item_ids`, an array or a comma-separated
 /// string; `contentHashes` an object, or a JSON string of one from a console
 /// textarea).
 pub async fn builder_items_status(
@@ -243,13 +243,13 @@ pub async fn builder_items_status(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let item_ids: Vec<String> = match (body.get("itemIds"), str_field(&body, "item_ids")) {
-        (Some(Value::Array(ids)), _) => ids
+    let item_ids: Vec<String> = match body.get("itemIds").or_else(|| body.get("item_ids")) {
+        Some(Value::Array(ids)) => ids
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect(),
-        (_, Some(csv)) => csv
+        Some(Value::String(csv)) => csv
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())

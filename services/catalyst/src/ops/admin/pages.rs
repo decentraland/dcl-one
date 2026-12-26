@@ -582,7 +582,7 @@ fn social_cards(n: &mut usize) -> String {
                         Field(
                             "broadcastId",
                             "Broadcast id",
-                            Input::Text("optional idempotency key"),
+                            Input::Text("made when blank"),
                         ),
                     ],
                 )
