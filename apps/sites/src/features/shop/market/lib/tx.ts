@@ -15,6 +15,7 @@ import type { ChainId } from "@shop/model/chain";
 import { askingFor, isUserRejection, requireChain, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { endedByReport, ReportedTokenError, sellsReported } from "./reported";
 import { rpc } from "./rpc";
 
@@ -192,6 +193,8 @@ export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailur
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };
+  // It ended right after an earlier allowance was cleared for it: both are said.
+  if (e instanceof AllowanceClearedError && e.cause instanceof ListingEndedError) return { kind: "error", message: `${e.message} ${e.cause.message}`, final: true };
   return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) || e instanceof ListingEndedError ? { final: true } : {}) };
 }
 

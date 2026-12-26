@@ -189,7 +189,7 @@ export async function signedBySigner(trade: Trade): Promise<boolean> {
 }
 
 export async function readSignatureIndexes(
-  marketplace: ContractData,
+  marketplace: { chainId: ChainId; address: string },
   signer: string,
 ): Promise<{ contractSignatureIndex: number; signerSignatureIndex: number }> {
   const [contractIndex, signerIndex] = await Promise.all([

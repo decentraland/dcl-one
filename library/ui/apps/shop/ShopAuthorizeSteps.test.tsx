@@ -56,6 +56,11 @@ describe('when one press takes both steps', () => {
     expect(said).toHaveTextContent(/^Confirm the purchase in your wallet\.$/)
     expect(screen.getByRole('group', { name: 'Buy Parcel 12,-4' })).toHaveFocus()
   })
+
+  it('should wait for nothing while there is nothing to say', () => {
+    render(<ShopAuthorizeSteps {...buy({ busy: null })} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/^It stays authorized even if/)
+  })
 })
 
 describe('when the action stops after its permission was given', () => {

@@ -1365,8 +1365,11 @@ describe("a token reported as stolen", () => {
     const { fakeShop } = await import("../testing");
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: true } } }) }]).client);
     try {
-      await expect(buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade: { ...creation, id: "t", contract: MARKET }, token: shown, wait: noWait })).rejects.toBeInstanceOf(ReportedTokenError);
+      const phases: string[] = [];
+      await expect(buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade: { ...creation, id: "t", contract: MARKET }, token: shown, wait: noWait, onPhase: (phase) => phases.push(phase) })).rejects.toBeInstanceOf(ReportedTokenError);
       expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([0, 0, 0]);
+      // Nothing told the buyer to look at their wallet.
+      expect(phases).toEqual(["checking"]);
     } finally {
       setShopClient(null);
     }
@@ -1831,18 +1834,27 @@ describe("a MANA approval still confirming", () => {
       expect([relayed.length, wallet.sent.length]).toEqual([0, 0]);
     });
 
-    it.each<[string, boolean, Error]>([
-      ["the wallet disconnected and no approval was needed", true, Object.assign(new Error("Disconnected."), { code: 4900 })],
-      ["its owner declined", false, Object.assign(new Error("User rejected the request."), { code: 4001 })],
-    ])("keeps the wallet's own error of its network when %s", async (_, approved, answer) => {
-      if (approved) allowance = AMOUNT;
+    it("keeps the wallet's own error of its network when it disconnected and no approval was needed", async () => {
+      allowance = AMOUNT;
       const { provider, box } = switchable();
       const wallet = box.current!;
-      let relayedOnce = approved;
-      onRelay = () => void (relayedOnce = true);
-      const failing = { request: (args) => (args.method === "eth_chainId" && relayedOnce ? Promise.reject(answer) : provider.request(args)) } as Eip1193Provider;
-      await expect(buy(failing, wallet.address, quick)).rejects.toBe(answer);
-      expect([relayed.length, wallet.sent.length]).toEqual([approved ? 0 : 1, 0]);
+      const answer = Object.assign(new Error("Disconnected."), { code: 4900 });
+      const gone = { request: (args) => (args.method === "eth_chainId" ? Promise.reject(answer) : provider.request(args)) } as Eip1193Provider;
+      await expect(buy(gone, wallet.address, quick)).rejects.toBe(answer);
+      expect([relayed.length, wallet.sent.length]).toEqual([0, 0]);
+    });
+
+    it("says that its owner cancelled, and not that it stopped answering, when they decline to say its network", async () => {
+      const { provider, box } = switchable();
+      const wallet = box.current!;
+      let out = false;
+      onRelay = () => void (out = true);
+      const answer = Object.assign(new Error("User rejected the request."), { code: 4001 });
+      const declining = { request: (args) => (args.method === "eth_chainId" && out ? Promise.reject(answer) : provider.request(args)) } as Eip1193Provider;
+      const failed = await buy(declining, wallet.address, quick).catch((e: unknown) => e);
+      expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: "Your MANA authorization went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that authorization off in Settings." });
+      expect(failed).toMatchObject({ approvalSent: true, cause: answer });
+      expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
     });
   });
 

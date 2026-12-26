@@ -31,7 +31,7 @@ const ENDS = NOW + 3_600;
 const GONE = "This listing is no longer available, so nothing was bought. Refresh the page to see it as it is now.";
 const WENT = "Your MANA authorization went out, but this listing is no longer available, so nothing was bought. You can turn that authorization off in Settings.";
 
-type Listing = { seller?: string; id?: Hex; price?: bigint; owner?: unknown; cancelled?: unknown; order?: unknown };
+type Listing = { seller?: string; id?: Hex; price?: bigint; owner?: unknown; cancelled?: unknown; indexes?: Partial<Record<string, unknown>>; order?: unknown };
 type State = { allowance: bigint; time?: number; listing: Listing };
 
 let restore: (() => void) | null = null;
@@ -67,7 +67,7 @@ function listen() {
           return order ?? [id, seller, BOOK.land, price, BigInt(ENDS)];
         },
       },
-      [MARKET]: { abi: [...MARKETPLACE_ABI, ...parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"])], answer: (fn) => (fn === "cancelledSignatures" ? (chain.listing.cancelled ?? false) : 0n) },
+      [MARKET]: { abi: [...MARKETPLACE_ABI, ...parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"])], answer: (fn) => (fn === "cancelledSignatures" ? (chain.listing.cancelled ?? false) : (chain.listing.indexes?.[fn] ?? 0n)) },
     },
   });
 }
@@ -76,7 +76,7 @@ const quick = { ...noWait, readTimeoutMs: 20 };
 const buyOrder = (wallet: FakeWallet, onPhase?: (phase: string) => void) =>
   executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order: { ...TOKEN, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, onPhase });
 async function buyTrade(wallet: FakeWallet, onPhase?: (phase: string) => void) {
-  const creation = await createManaListing({ review: reviewAttempt(), provider: SELLER, nft: { ...TOKEN, chainId: CHAIN.ETHEREUM }, priceWei: PRICE, expiresAtMs: ENDS * 1000 });
+  const creation = await createManaListing({ review: reviewAttempt(), provider: SELLER, nft: { ...TOKEN, chainId: CHAIN.ETHEREUM }, priceWei: PRICE, expiresAtMs: ENDS * 1000 }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
   return buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade: { ...creation, id: "t", contract: MARKET }, token: TOKEN, wait: quick, onPhase });
 }
 
@@ -89,6 +89,8 @@ const ENDED: [string, "an order" | "a signed listing", (chain: State) => void][]
   ["ran out by the chain's clock", "an order", (now) => void (now.time = ENDS)],
   ["is for a token its seller no longer holds", "an order", ({ listing }) => void (listing.owner = NEXT)],
   ["was cancelled", "a signed listing", ({ listing }) => void (listing.cancelled = true)],
+  ["was cancelled with all its seller had signed", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: 1n })],
+  ["was cancelled with all that was signed for its contract", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: 1n })],
   ["ran out by the chain's clock", "a signed listing", (now) => void (now.time = ENDS)],
   ["is for a token its seller no longer holds", "a signed listing", ({ listing }) => void (listing.owner = NEXT)],
 ];
@@ -101,8 +103,11 @@ describe("a purchase whose listing is over", () => {
       chain = { allowance, time: NOW, listing: {} };
       end(chain);
       listen();
-      const failed = await buyerOf(kind)(wallet).catch((e: unknown) => e);
+      const phases: string[] = [];
+      const failed = await buyerOf(kind)(wallet, (phase) => phases.push(phase)).catch((e: unknown) => e);
       expect(failed).toMatchObject({ name: "ListingEndedError", approvalSent: false });
+      // Nothing told the buyer to look at their wallet.
+      expect(phases).toEqual(["checking"]);
       expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: GONE, final: true });
       expect(asked(wallet)).toEqual([]);
     }
@@ -112,9 +117,12 @@ describe("a purchase whose listing is over", () => {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
     chain.allowance = 0n;
     listen();
+    const phases: string[] = [];
     const failed = await buyerOf(kind)(wallet, (phase) => {
-      if (phase === "confirming") end(chain);
+      phases.push(phase);
+      if (phase === "approving") end(chain);
     }).catch((e: unknown) => e);
+    expect(phases).toEqual(["checking", "approving"]);
     expect(failed).toMatchObject({ name: "ListingEndedError", approvalSent: true });
     expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: WENT, final: true });
     expect(asked(wallet)).toEqual(["approve"]);
@@ -124,10 +132,19 @@ describe("a purchase whose listing is over", () => {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
     chain.allowance = 1n;
     listen();
+    const phases: string[] = [];
     const failed = await buyOrder(wallet, (phase) => {
-      if (phase === "approving") chain.listing.price = PRICE + 1n;
+      phases.push(phase);
+      if (phase === "clearing") chain.listing.price = PRICE + 1n;
     }).catch((e: unknown) => e);
+    expect(phases).toEqual(["checking", "clearing"]);
     expect(failed).toMatchObject({ name: "AllowanceClearedError", cause: { name: "ListingEndedError" } });
+    // Buying again can't succeed, so it isn't offered.
+    expect(purchaseFailure(failed, null)).toEqual({
+      kind: "error",
+      message: `Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent. ${GONE}`,
+      final: true,
+    });
     expect(asked(wallet)).toEqual(["approve"]);
   });
 });
@@ -153,6 +170,7 @@ describe("a purchase whose listing still stands", () => {
     ["the token's owner", "an order", ({ listing }) => void (listing.owner = STALL)],
     ["the time", "an order", (now) => void (now.time = undefined)],
     ["the cancellation", "a signed listing", ({ listing }) => void (listing.cancelled = STALL)],
+    ["whether all its seller had signed was cancelled", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: 1n, signerSignatureIndex: STALL })],
     ["the token's owner", "a signed listing", ({ listing }) => void (listing.owner = STALL)],
     ["the time", "a signed listing", (now) => void (now.time = undefined)],
   ])("goes on when nobody answers %s, as the contract has the last word: %s", async (_, kind, silence) => {

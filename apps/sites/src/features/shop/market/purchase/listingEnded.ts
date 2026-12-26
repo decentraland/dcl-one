@@ -9,7 +9,7 @@ import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { parseAbi } from "viem";
 import { readContract, rpc } from "../lib/rpc";
 import { tradeSignatureKeys } from "../lib/tradeSignatureKeys";
-import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
+import { onChainTrade, readSignatureIndexes, TRADE_ASSET, type Trade } from "../lib/trades";
 import { bounded, ListingEndedError } from "../lib/tx";
 
 /** How long the chain has to answer: past it, the purchase goes on. */
@@ -46,15 +46,19 @@ export async function refuseEndedOrder(order: { chainId: ChainId; marketplace: s
   if (price !== order.price || (now !== null && expiresAt <= now) || (owner !== null && !sameAddress(owner, seller))) throw new ListingEndedError();
 }
 
-/** The same for a signed listing: cancelled, run out, or its seller no longer holds the token. Its price is the one signed. */
+/** The same for a signed listing: cancelled, by itself or with every other one of its seller or its contract, run out, or its seller no longer holds the token. Its price is the one signed. */
 export async function refuseEndedTrade(trade: Trade, buyer: string, ms = ANSWER_MS): Promise<void> {
   const { chainId } = trade;
   const listed = onChainTrade(trade, buyer) as unknown as OnChainTrade;
   const token = trade.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721);
-  const [now, owner, ...cancelled] = await Promise.all([
+  const [now, owner, indexes, ...cancelled] = await Promise.all([
     said<bigint>(chainTime(chainId), ms),
     token ? said<string>(ownerOf(chainId, token), ms) : null,
+    said<{ contractSignatureIndex: number; signerSignatureIndex: number }>(readSignatureIndexes({ chainId, address: trade.contract }, trade.signer), ms),
     ...tradeSignatureKeys(listed, trade.contract, chainId).map((key) => said<boolean>(readContract({ chainId, address: trade.contract, abi: CANCELLED_ABI, functionName: "cancelledSignatures", args: [key] }), ms)),
   ]);
-  if (cancelled.includes(true) || (now !== null && listed.checks.expiration <= now) || (owner !== null && !sameAddress(owner, trade.signer))) throw new ListingEndedError();
+  const { contractSignatureIndex, signerSignatureIndex } = trade.checks;
+  // Either one moves on when all that was signed before is cancelled at once.
+  const passed = indexes !== null && (indexes.contractSignatureIndex !== contractSignatureIndex || indexes.signerSignatureIndex !== signerSignatureIndex);
+  if (cancelled.includes(true) || passed || (now !== null && listed.checks.expiration <= now) || (owner !== null && !sameAddress(owner, trade.signer))) throw new ListingEndedError();
 }

@@ -164,7 +164,7 @@ export async function ensureManaAllowance(opts: {
   onShort?: () => void;
   /** Right before each request, the clearing's and the approval's: a wait may have gone by since the last one. Throwing asks nothing more. */
   beforeAsk?: () => Promise<void>;
-  /** Right before each request, over `beforeAsk`: `clear` when an earlier allowance has to go to zero first, then `approve`. */
+  /** Right before each request, once `beforeAsk` let it through: `clear` when an earlier allowance has to go to zero first, then `approve`. */
   onStep?: (step: "clear" | "approve") => void;
   /** How long to wait behind an earlier decision on the same key; tests shorten it. */
   queueTimeoutMs?: number;
@@ -221,8 +221,8 @@ async function decideApproval(
   opts.onShort?.();
   const mana = manaToken(opts.chainId);
   if (isPolygon(opts.chainId)) {
-    opts.onStep?.("approve");
     await opts.beforeAsk?.();
+    opts.onStep?.("approve");
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
     const hash = await sendMetaTransaction({
@@ -237,18 +237,17 @@ async function decideApproval(
     });
     return settled(opts, key, { hash, allows: opts.amount, nonce }, release);
   }
-  const approve = async (amount: bigint) => {
+  const approve = async (step: "clear" | "approve", amount: bigint) => {
     await opts.beforeAsk?.();
+    opts.onStep?.(step);
     return sendCall(opts.provider, { chainId: opts.chainId, to: mana.address, abi: ERC20_ABI, functionName: "approve", args: [opts.spender, amount], account: owner, readTimeoutMs: ms, review: opts.review });
   };
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
-    opts.onStep?.("clear");
-    await settled(opts, key, { hash: await approve(0n), allows: 0n, clears }, release);
+    await settled(opts, key, { hash: await approve("clear", 0n), allows: 0n, clears }, release);
   }
-  opts.onStep?.("approve");
   try {
-    return await settled(opts, key, { hash: await approve(opts.amount), allows: opts.amount }, release);
+    return await settled(opts, key, { hash: await approve("approve", opts.amount), allows: opts.amount }, release);
   } catch (e) {
     // One still confirming says so with its own hash.
     if (!clears || isTxPending(e)) throw e;

@@ -112,9 +112,9 @@ export async function buyTradeWithMana(opts: {
     beforeAsk: async () => void (await Promise.all([refuseEnded(), token && refuseReported({ ...token, chainId: trade.chainId })])),
     onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
   });
-  opts.onPhase?.("confirming");
   try {
     await refuseEnded();
+    opts.onPhase?.("confirming");
     return await acceptTrade({
       provider: opts.provider,
       review: opts.review,
@@ -172,7 +172,6 @@ export async function executeLegacyOrder(opts: {
     beforeAsk: async () => void (await Promise.all([refuseEnded(), refuseReported({ chainId, contractAddress, tokenId })])),
     onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
   });
-  opts.onPhase?.("confirming");
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
@@ -180,6 +179,7 @@ export async function executeLegacyOrder(opts: {
   let hash: string;
   try {
     await refuseEnded();
+    opts.onPhase?.("confirming");
     hash = await sendCall(
       opts.provider,
       opts.fingerprint

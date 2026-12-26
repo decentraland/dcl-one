@@ -92,7 +92,7 @@ function says(permission: ShopPermission) {
 export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
   const { at, action, busy } = props
   const ref = useRef<HTMLDivElement>(null)
-  const waiting = busy !== undefined
+  const waiting = busy != null
   // Each step takes the focus from the button that brought it, and from its own while it is off.
   useEffect(() => ref.current?.focus(), [at, waiting])
   const steps = ['Authorize', action]
