@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   createRoot: vi.fn(),
   track: vi.fn(),
   roots: [] as { name: string; filename: string; topLevel: boolean }[],
+  uiFiles: [] as { filename: string; label: string; editable: boolean }[],
   filename: null as string | null,
   tree: null as UINode | null,
   emptyRoot: false,
@@ -24,6 +25,7 @@ vi.mock('../code/store', () => ({
   createRoot: mocks.createRoot,
   useCodeState: () => ({
     roots: mocks.roots,
+    uiFiles: mocks.uiFiles,
     filename: mocks.filename,
     emptyRoot: mocks.emptyRoot,
   }),
@@ -77,6 +79,7 @@ beforeEach(() => {
   mocks.filename = 'src/ui/MainUI.tsx';
   mocks.tree = root({ uiName: 'Sidebar', children: [] } as Partial<UINode>);
   mocks.emptyRoot = false;
+  mocks.uiFiles = [];
 });
 
 afterEach(() => {
@@ -125,6 +128,20 @@ describe('when searching', () => {
     renderRail('mainui');
 
     expect(guis()!.textContent).toBe('mainui');
+    expect(nodes()).toBeNull();
+  });
+
+  it('should keep the GUIs section when only a UI file outside the roots matches, by its path', () => {
+    mocks.uiFiles = [
+      {
+        filename: 'src/client/ui/Scoreboard.tsx',
+        label: 'client/ui/Scoreboard.tsx',
+        editable: true,
+      },
+    ];
+    renderRail('CLIENT/ui');
+
+    expect(guis()!.textContent).toBe('CLIENT/ui');
     expect(nodes()).toBeNull();
   });
 

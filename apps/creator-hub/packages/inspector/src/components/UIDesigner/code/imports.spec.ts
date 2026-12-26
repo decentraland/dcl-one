@@ -1,7 +1,7 @@
 import { parseSync } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 
-import { collectNamedImports, resolveModuleCandidates } from './imports';
+import { collectNamedImports, relativeImport, resolveModuleCandidates } from './imports';
 
 function program(source: string) {
   const r = parseSync('S.tsx', source);
@@ -72,5 +72,18 @@ describe('resolveModuleCandidates', () => {
   it('returns null for a bare/package specifier', () => {
     expect(resolveModuleCandidates(active, '@dcl/sdk/react-ecs')).toBeNull();
     expect(resolveModuleCandidates(active, 'react')).toBeNull();
+  });
+});
+
+describe('relativeImport', () => {
+  it.each([
+    ['src/ui/MainUI.tsx', 'src/ui/interaction.tsx', './interaction'],
+    ['src/ui.tsx', 'src/ui/interaction.tsx', './ui/interaction'],
+    ['src/client/ui/Hud.tsx', 'src/ui/interaction.tsx', '../../ui/interaction'],
+    ['src/ui/widgets/Card.tsx', 'src/ui/MainUI.tsx', '../MainUI'],
+    ['src/Hud.tsx', 'src/ui/platform.tsx', './ui/platform'],
+  ])('should reach %s -> %s as %s', (from, to, spec) => {
+    expect(relativeImport(from, to)).toBe(spec);
+    expect(resolveModuleCandidates(from, spec)).toContain(to);
   });
 });

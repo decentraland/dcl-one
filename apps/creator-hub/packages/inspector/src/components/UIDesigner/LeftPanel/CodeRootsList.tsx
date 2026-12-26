@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useDrag } from 'react-dnd';
-import { EditorNodeTypeGuiroot } from '@dcl/one-ui';
+import { EditorNodeTypeGuiroot, GeneralWarning } from '@dcl/one-ui';
 import { cx } from '../../../lib/utils/cx';
 import { Alert } from '../../ui';
 
@@ -11,6 +11,7 @@ import { MobileHudIcon } from '../shared/widget-icons';
 import { EyeIcon, EyeOffIcon, TrashIcon } from '../icons';
 import {
   type CodeRoot,
+  type UiFile,
   removeRoot,
   renameRoot,
   selectRootFile,
@@ -166,9 +167,49 @@ const RootRow: React.FC<{
   );
 };
 
-/** Code-mode roots list: files under src/ui/ backed by the code store; selecting a root loads its file as the active source the canvas edits. */
+/** A react-ecs file outside the managed roots: opened and edited in place, never wired, renamed or deleted from here. One the editor can't open is listed grayed out with the reason. */
+const UiFileRow: React.FC<{ file: UiFile; active: boolean; onSelect: () => void }> = ({
+  file,
+  active,
+  onSelect,
+}) => (
+  <div
+    className={cx('ui-designer-code-root-row', 'ui-designer-ui-file-row', {
+      'is-active': active,
+      'is-unsupported': !file.editable,
+    })}
+    role="button"
+    tabIndex={0}
+    aria-current={active}
+    aria-disabled={!file.editable}
+    onClick={file.editable ? onSelect : undefined}
+    onKeyDown={e => {
+      if (!file.editable || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      onSelect();
+    }}
+    title={file.editable ? file.filename : `${file.filename}: ${file.reason}`}
+  >
+    <EditorNodeTypeGuiroot
+      size={14}
+      aria-hidden
+    />
+    <span className="ui-designer-code-root-name">{file.label}</span>
+    {file.editable ? null : (
+      <span className="ui-designer-ui-file-warning">
+        <GeneralWarning
+          size={14}
+          aria-hidden
+        />
+        <span className="ui-designer-visually-hidden">{file.reason}</span>
+      </span>
+    )}
+  </div>
+);
+
+/** Code-mode GUIs list: the managed roots under src/ui/, then every other react-ecs file under src/. Selecting an entry loads its file as the active source the canvas edits. */
 export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) => {
-  const { roots, filename, parsed, error } = useCodeState();
+  const { roots, uiFiles, uiFilesTruncated, filename, parsed, error } = useCodeState();
   const dispatch = useAppDispatch();
   const mobileHudSelected = useAppSelector(getMobileHudSelected);
 
@@ -208,7 +249,7 @@ export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) =>
   }, [roots.length, mobileHudSelected, dispatch]);
 
   const handleSelect = useCallback(
-    (root: CodeRoot) => {
+    (root: { filename: string }) => {
       if (root.filename !== filename) void selectRootFile(root.filename);
       else dispatch(selectNode({ node: parsed?.root ? parsed.root.entity : null }));
     },
@@ -222,6 +263,7 @@ export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) =>
 
   const term = filter.trim().toLowerCase();
   const shown = term ? roots.filter(root => root.name.toLowerCase().includes(term)) : roots;
+  const shownFiles = term ? uiFiles.filter(f => f.label.toLowerCase().includes(term)) : uiFiles;
 
   return (
     <div className="ui-designer-roots-list">
@@ -247,6 +289,20 @@ export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) =>
             onRemove={e => handleRemove(e, root)}
           />
         ))}
+        {shownFiles.map(file => (
+          <UiFileRow
+            key={file.filename}
+            file={file}
+            active={!mobileHudSelected && file.filename === filename}
+            onSelect={() => handleSelect(file)}
+          />
+        ))}
+        {uiFilesTruncated ? (
+          <p className="ui-designer-ui-files-note">
+            This scene has more .tsx files than the 2D editor checks, so some UI files may be
+            missing from this list.
+          </p>
+        ) : null}
       </div>
     </div>
   );

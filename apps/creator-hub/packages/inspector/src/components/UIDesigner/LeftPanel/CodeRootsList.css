@@ -58,6 +58,27 @@
   color: var(--ui-designer-text-muted);
 }
 
+/* A react-ecs file the editor can't open: listed so the creator knows it was
+   seen, grayed out, with the reason on the warning glyph and the row title. */
+.ui-designer-ui-file-row.is-unsupported {
+  cursor: default;
+}
+
+.ui-designer-ui-file-row.is-unsupported,
+.ui-designer-ui-file-row.is-unsupported > svg {
+  color: var(--ui-designer-text-muted);
+}
+
+.ui-designer-ui-file-row.is-unsupported:hover {
+  background: none;
+}
+
+.ui-designer-ui-file-warning {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--warning);
+}
+
 .ui-designer-code-root-name {
   flex: 1;
   min-width: 0;
@@ -107,4 +128,22 @@
 
 .ui-designer-roots-error {
   padding: var(--uid-space-1) var(--uid-space-2);
+}
+
+/* Read by screen readers as part of the row; the icon and the tooltip carry it for everyone else. */
+.ui-designer-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ui-designer-ui-files-note {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--ui-designer-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
 }

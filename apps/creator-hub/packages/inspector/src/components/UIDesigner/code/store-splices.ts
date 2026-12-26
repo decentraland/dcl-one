@@ -15,6 +15,7 @@ import {
   applyEdits,
   type Edit,
   ensureNamedImport,
+  ensureReactEcsImport,
   insertChild,
   insertSibling,
   moveElement,
@@ -35,6 +36,7 @@ import {
   uiTransformPatchFields,
 } from './transform-patch';
 import { findComponentFn, UI_BUTTON } from './parse-adapter';
+import { importsFile, relativeImport } from './imports';
 import { uniqueName } from './root-naming';
 import {
   applySourceEdits,
@@ -46,6 +48,8 @@ import {
   regenerateAggregator,
   set,
   state,
+  TSX,
+  UI_DIR,
   writeToDisk,
 } from './store-core';
 import {
@@ -56,7 +60,7 @@ import {
   guardElementWrite,
 } from './store-nodes';
 import {
-  activeComponentName,
+  activeRootName,
   guardPlatformBranch,
   interactionAstFor,
   removePlatformVariantUnlocked,
@@ -251,7 +255,7 @@ export async function spliceAddChildUnlocked(
   const jsx = widgetJsx(type, preset, true, parentIsFree(parent), pos);
   const edits = [...insertChild(ast, state.source, jsx)];
   if (state.program) {
-    edits.push(...ensureNamedImport(state.program as any, type, '@dcl/sdk/react-ecs'));
+    edits.push(...ensureReactEcsImport(state.program as any, type));
   }
   await applySourceEdits(edits);
 }
@@ -276,7 +280,7 @@ export async function spliceAddWidgetUnlocked(
   } else {
     edits = [...insertSibling(ast, state.source, jsx, dropType)];
   }
-  edits.push(...ensureNamedImport(state.program as any, type, '@dcl/sdk/react-ecs'));
+  edits.push(...ensureReactEcsImport(state.program as any, type));
   await applySourceEdits(edits);
 }
 
@@ -292,7 +296,7 @@ export async function spliceSetRootChildUnlocked(
   const jsx = widgetJsx(type, preset, false, true);
   const edits = [
     ...setReturnJsx(fn as Parameters<typeof setReturnJsx>[0], state.source, jsx),
-    ...ensureNamedImport(state.program as any, type, '@dcl/sdk/react-ecs'),
+    ...ensureReactEcsImport(state.program as any, type),
   ];
   await applySourceEdits(edits);
 }
@@ -320,6 +324,29 @@ export async function buildReferenceGraph(): Promise<Map<string, string[]>> {
   return graph;
 }
 
+/** Whether root `name`, or a root it renders, imports the scene file `filename`: nesting it there would recurse. */
+export async function rendersFile(name: string, filename: string): Promise<boolean> {
+  const refs = await buildReferenceGraph();
+  const seen = new Set<string>();
+  const queue = [name];
+  while (queue.length) {
+    const current = queue.pop() as string;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    queue.push(...(refs.get(current) ?? []));
+    const root = state.roots.find(r => r.name === current);
+    if (!root) continue;
+    const source = await readFromDisk(root.filename);
+    try {
+      const result = await getCodeParser()?.parse(root.filename, source);
+      if (result && importsFile(result.program as any, root.filename, filename)) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
 export async function canNest(parentRootName: string, childName: string): Promise<boolean> {
   if (parentRootName === childName) return false;
   const refs = await buildReferenceGraph();
@@ -340,9 +367,13 @@ export async function spliceInsertComponentUnlocked(
   pos?: DropPoint,
 ): Promise<void> {
   const ast = astNodeFor(parentEntityId) as Parameters<typeof insertChild>[0] | undefined;
-  if (!ast || !state.program || !state.filename) return;
-  const activeName = activeComponentName();
-  if (activeName && !(await canNest(activeName, componentName))) {
+  const filename = state.filename;
+  if (!ast || !state.program || !filename) return;
+  const activeName = activeRootName();
+  const cycle = activeName
+    ? !(await canNest(activeName, componentName))
+    : await rendersFile(componentName, filename);
+  if (cycle) {
     console.warn('[code-mode] refused to nest', componentName, '(would create a cycle)');
     return;
   }
@@ -350,7 +381,11 @@ export async function spliceInsertComponentUnlocked(
   const childJsx = componentWrapperJsx(componentName, parentIsFree(parent), pos);
   const edits = [
     ...insertChild(ast, state.source, childJsx),
-    ...ensureNamedImport(state.program as any, componentName, `./${componentName}`),
+    ...ensureNamedImport(
+      state.program as any,
+      componentName,
+      relativeImport(filename, `${UI_DIR}/${componentName}${TSX}`),
+    ),
   ];
   await applySourceEdits(edits);
 }

@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   selectRootFile: vi.fn(),
   renameRoot: vi.fn(),
   roots: [] as { name: string; filename: string; topLevel: boolean }[],
+  uiFiles: [] as { filename: string; label: string; editable: boolean; reason?: string }[],
+  uiFilesTruncated: false,
   filename: null as string | null,
 }));
 
@@ -19,6 +21,8 @@ vi.mock('../code/store', () => ({
   toggleTopLevel: mocks.toggleTopLevel,
   useCodeState: () => ({
     roots: mocks.roots,
+    uiFiles: mocks.uiFiles,
+    uiFilesTruncated: mocks.uiFilesTruncated,
     filename: mocks.filename,
     parsed: null,
     error: null,
@@ -51,6 +55,9 @@ const rowFor = (name: string) =>
 beforeEach(() => {
   mocks.removeRoot.mockClear();
   mocks.toggleTopLevel.mockClear();
+  mocks.selectRootFile.mockClear();
+  mocks.uiFiles = [];
+  mocks.uiFilesTruncated = false;
   mocks.roots = [root('MainUI'), root('Hud'), root('Card', false)];
   mocks.filename = 'src/ui/MainUI.tsx';
 });
@@ -118,5 +125,77 @@ describe('when using a row action', () => {
     fireEvent.click(screen.getByLabelText('Delete Hud'));
 
     expect(mocks.selectRootFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('when the scene has react-ecs files outside the managed roots', () => {
+  const REASON = 'No component in it returns UI elements directly.';
+
+  beforeEach(() => {
+    mocks.uiFiles = [
+      { filename: 'src/client/ui/Hud.tsx', label: 'client/ui/Hud.tsx', editable: true },
+      { filename: 'src/ui.tsx', label: 'ui.tsx', editable: false, reason: REASON },
+    ];
+  });
+
+  it('should list them after the roots, by their path below src', () => {
+    render(<CodeRootsList />);
+
+    expect(rowNames()).toEqual(['MainUI', 'Hud', 'Card', 'client/ui/Hud.tsx', 'ui.tsx']);
+  });
+
+  it('should open one the editor can edit', () => {
+    render(<CodeRootsList />);
+    fireEvent.click(rowFor('client/ui/Hud.tsx'));
+
+    expect(mocks.selectRootFile).toHaveBeenCalledWith('src/client/ui/Hud.tsx');
+  });
+
+  it('should offer no rename, delete or top-level action on them', () => {
+    render(<CodeRootsList />);
+
+    expect(rowFor('client/ui/Hud.tsx').querySelector('button')).toBeNull();
+  });
+
+  it('should gray out one the editor cannot open, and say why', () => {
+    render(<CodeRootsList />);
+    const row = rowFor('ui.tsx');
+
+    expect(row.className).toContain('is-unsupported');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.getAttribute('title')).toBe(`src/ui.tsx: ${REASON}`);
+  });
+
+  it('should put the reason in the row text a screen reader announces', () => {
+    render(<CodeRootsList />);
+
+    expect(rowFor('ui.tsx').textContent).toBe(`ui.tsx${REASON}`);
+    expect(rowFor('ui.tsx').querySelector('[role="img"]')).toBeNull();
+  });
+
+  it('should say when the scene has more files than it checked', () => {
+    mocks.uiFilesTruncated = true;
+    render(<CodeRootsList />);
+
+    expect(screen.getByText(/some UI files may be\s+missing from this list/)).toBeTruthy();
+  });
+
+  it('should say nothing about missing files when it checked them all', () => {
+    render(<CodeRootsList />);
+
+    expect(screen.queryByText(/missing from this list/)).toBeNull();
+  });
+
+  it('should not open one the editor cannot open', () => {
+    render(<CodeRootsList />);
+    fireEvent.click(rowFor('ui.tsx'));
+
+    expect(mocks.selectRootFile).not.toHaveBeenCalled();
+  });
+
+  it('should filter them by path', () => {
+    render(<CodeRootsList filter="client" />);
+
+    expect(rowNames()).toEqual(['client/ui/Hud.tsx']);
   });
 });
