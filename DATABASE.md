@@ -17943,6 +17943,10 @@ An incremental fold reads its keys by index at any statistics age, so it leaves 
 
 Every statement in the fold's transaction is planned for its own bound (`plan_cache_mode = force_custom_plan`). A generic plan cannot see `since` and scans the log. See [LAND fold statistics](METRICS.md#land-fold-statistics-2026-12-07).
 
+### The LAND list's rights by operator
+
+`/lambdas/users/{address}/lands-access` lists the account-wide rights that name a wallet as operator, revoked ones included, with one probe of `land_authz.account_right_operator_idx (operator, kind)`. The index therefore holds every right, not only the approved ones. It is in `schema_migrate::CONCURRENT_INDEXES`, so an existing database gets this definition without a step. With 188,312 rights, 28,437 of them revoked, the statement reads 7 buffers; over an index of the approved rights alone it read 4,283, the whole table's primary key. A fold of 1,000 events writes 2 to 4% more WAL records.
+
 ### The LAND on-sale offers: the LAND page's recently listed, cheapest and newest reads
 
 The LAND page's on-sale reads verified every open LAND listing per request: its verdict, its signer's ownership, the token's legacy order. On the dev database, the 24-row recently listed page touched 96,072 buffers (legs off) and its price histogram 73,654. Ranking from the open trades does not bound it: `idx_trades_type_expires` ranges over every open NFT order to find LAND's. Instead, a job of its own keeps the offers that could be live, from what the trade-listing drain copies to it, and the reads take each token's winner from them.
