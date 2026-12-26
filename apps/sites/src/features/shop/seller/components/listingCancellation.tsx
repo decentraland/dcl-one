@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { parseAbi } from "viem";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { orderMarketplaces } from "@shop/market/lib/contracts";
@@ -9,7 +8,7 @@ import { DialogButton, DialogLinkButton } from "../../checkout/components/Checko
 import type { Block } from "../../market/components/tokenDialog";
 import { lookAtReceipt, useTxWatch } from "../../market/components/useTxWatch";
 import { readContract } from "../../market/lib/rpc";
-import { tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
+import { CANCELLED_SIGNATURES_ABI, tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
 import { onChainTrade } from "../../market/lib/trades";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS } from "../../market/lib/tx";
 import { verifyOwnTrade, orderGone, type ListingRef } from "../../market/purchase/ownListing";
@@ -62,8 +61,6 @@ export const inactiveListing = "This listing is no longer active. Check My items
 
 export class RemovalCheckFailed extends Error {}
 
-const cancelled = parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]);
-
 async function ended(token: Token, { listing, market }: Target) {
   if (listing.kind === "order") {
     if (!market) throw new RemovalCheckFailed();
@@ -73,7 +70,7 @@ async function ended(token: Token, { listing, market }: Target) {
   if (!trade) throw new RemovalCheckFailed();
   const keys = tradeSignatureKeys(onChainTrade(trade, token.owner) as unknown as OnChainTrade, trade.contract, token.chainId);
   const reads = await Promise.allSettled(keys.map((key) => readContract({
-    chainId: token.chainId as ChainId, address: trade.contract, abi: cancelled, functionName: "cancelledSignatures", args: [key],
+    chainId: token.chainId as ChainId, address: trade.contract, abi: CANCELLED_SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key],
   })));
   if (reads.some((read) => read.status === "fulfilled" && read.value === true)) return true;
   // Polling can wait for another read. A retry needs a definite negative for every key.

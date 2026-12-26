@@ -4,6 +4,7 @@ import { decodeFunctionData, parseAbi, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { landNetwork } from "@shop/land/contracts";
 import { ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
@@ -12,6 +13,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { setShopClient } from "@play/shop/api";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { resetUnconfirmedApprovalsForTests } from "../lib/mana";
+import { CANCELLED_SIGNATURES_ABI } from "../lib/tradeSignatureKeys";
 import { createManaListing } from "../lib/trades";
 import { purchaseFailure } from "../lib/tx";
 import { fakeChain, fakeShop, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
@@ -21,6 +23,9 @@ const LEGACY = LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address;
 const MARKET = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
 const MANA = manaToken(CHAIN.ETHEREUM).address;
 const TOKEN = { contractAddress: BOOK.land, tokenId: "42" };
+const ESTATE = { contractAddress: landNetwork(CHAIN.ETHEREUM).estate, tokenId: "7" };
+/** What stands for the Estate's parcels, as the buyer reviewed them and its seller signed for them. */
+const PARCELS: Hex = `0x${"5e".repeat(32)}`;
 const PRICE = manaFromWhole(3500);
 const SELLER = fakeWallet({ key: `0x${"7".repeat(64)}`, chainId: CHAIN.ETHEREUM });
 const NEXT = `0x${"9".repeat(40)}`;
@@ -32,7 +37,7 @@ const ENDS = NOW + 3_600;
 const GONE = "This listing is no longer available, so nothing was bought. Refresh the page to see it as it is now.";
 const WENT = "Your MANA authorization went out, but this listing is no longer available, so nothing was bought. You can turn that authorization off in Settings.";
 
-type Listing = { seller?: string; id?: Hex; price?: bigint; owner?: unknown; cancelled?: unknown; indexes?: Partial<Record<string, unknown>>; order?: unknown };
+type Listing = { seller?: string; id?: Hex; price?: bigint; owner?: unknown; cancelled?: unknown; indexes?: Partial<Record<string, unknown>>; order?: unknown; parcels?: unknown };
 type State = { allowance: bigint; time?: number; listing: Listing };
 
 let restore: (() => void) | null = null;
@@ -67,6 +72,10 @@ function listen() {
     contracts: {
       [MANA]: { abi: ERC20_ABI, answer: () => chain.allowance },
       [BOOK.land]: { abi: ERC721_ABI, answer: () => ("owner" in chain.listing ? chain.listing.owner : SELLER.address) },
+      [ESTATE.contractAddress]: {
+        abi: [...ERC721_ABI, ...parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"])],
+        answer: (fn, args) => (fn === "ownerOf" ? SELLER.address : (chain.listing.parcels ?? (String(args[0]) === ESTATE.tokenId && args[1] === PARCELS))),
+      },
       [LEGACY]: {
         abi: LEGACY_MARKETPLACE_ABI,
         answer: () => {
@@ -74,18 +83,18 @@ function listen() {
           return order ?? [id, seller, BOOK.land, price, BigInt(ENDS)];
         },
       },
-      [MARKET]: { abi: [...MARKETPLACE_ABI, ...parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"])], answer },
+      [MARKET]: { abi: [...MARKETPLACE_ABI, ...CANCELLED_SIGNATURES_ABI], answer },
     },
   });
 }
 
 const quick = { ...noWait, readTimeoutMs: 20 };
-const buyOrder = (wallet: FakeWallet, onPhase?: (phase: string) => void) =>
-  executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order: { ...TOKEN, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, onPhase });
-async function buyTrade(wallet: FakeWallet, onPhase?: (phase: string) => void, index: unknown = 0) {
-  const creation = await createManaListing({ review: reviewAttempt(), provider: SELLER, nft: { ...TOKEN, chainId: CHAIN.ETHEREUM }, priceWei: PRICE, expiresAtMs: ENDS * 1000 }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
+const buyOrder = (wallet: FakeWallet, onPhase?: (phase: string) => void, { token = TOKEN, fingerprint }: { token?: typeof TOKEN; fingerprint?: Hex } = {}) =>
+  executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, fingerprint, order: { ...token, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, onPhase });
+async function buyTrade(wallet: FakeWallet, onPhase?: (phase: string) => void, { token = TOKEN, fingerprint, index = 0 }: { token?: typeof TOKEN; fingerprint?: Hex; index?: unknown } = {}) {
+  const creation = await createManaListing({ review: reviewAttempt(), provider: SELLER, nft: { ...token, chainId: CHAIN.ETHEREUM }, fingerprint, priceWei: PRICE, expiresAtMs: ENDS * 1000 }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
   const checks = { ...creation.checks, contractSignatureIndex: index as number, signerSignatureIndex: index as number };
-  return buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade: { ...creation, checks, id: "t", contract: MARKET }, token: TOKEN, wait: quick, onPhase });
+  return buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade: { ...creation, checks, id: "t", contract: MARKET }, token, wait: quick, onPhase });
 }
 
 /** What the wallet was asked to send, by the name of each call. */
@@ -179,7 +188,7 @@ describe("a purchase whose listing still stands", () => {
   it("goes on when the server writes the signatures' indexes as text", async () => {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
     listen();
-    await buyTrade(wallet, undefined, "0");
+    await buyTrade(wallet, undefined, { index: "0" });
     expect(asked(wallet)).toEqual(["accept"]);
   });
 
@@ -258,6 +267,34 @@ describe("the wallet's turn in a purchase", () => {
     };
     await buyerOf(kind)(wallet, (phase) => phases.push(phase));
     expect(phases).toEqual(["checking", "confirming", "asked", "pending"]);
+  });
+});
+
+describe("an Estate", () => {
+  const estate = { token: ESTATE, fingerprint: PARCELS };
+
+  it.each(["an order", "a signed listing"] as const)("isn't bought once its parcels are others than the ones reviewed: %s", async (kind) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.allowance = 0n;
+    listen();
+    const failed = await buyerOf(kind)(wallet, (phase) => {
+      if (phase === "approving") chain.listing.parcels = false;
+    }, estate).catch((e: unknown) => e);
+    expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: WENT, final: true });
+    expect(asked(wallet)).toEqual(["approve"]);
+  });
+
+  it.each([
+    ["it holds the ones reviewed", undefined],
+    ["nobody answers what it holds, as the contract has the last word", STALL],
+  ])("is bought when %s", async (_, parcels) => {
+    for (const kind of ["an order", "a signed listing"] as const) {
+      const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+      chain.listing = { parcels };
+      listen();
+      await buyerOf(kind)(wallet, undefined, estate);
+      expect(asked(wallet)).toEqual([kind === "an order" ? "safeExecuteOrder" : "accept"]);
+    }
   });
 });
 
