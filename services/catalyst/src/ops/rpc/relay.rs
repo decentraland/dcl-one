@@ -5,16 +5,49 @@
 //! to a JSON-RPC 2.0 envelope echoing the caller's id.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use futures::StreamExt;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
+use super::clients::{Client, Share};
 use super::{RpcMemo, Shared, State, UPSTREAM_TIMEOUT};
 
 /// The most requests one batch may carry; a longer batch is refused whole
 /// with one `-32600` error and never reaches the upstream.
 pub const MAX_BATCH: usize = 100;
+
+/// The largest `POST` body, the gateway's own limit, and the largest message
+/// on a socket. The Shop reads an Estate 1,500 parcels at a time, in requests
+/// of about 673 KB.
+pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+
+/// The most request bytes held at once, over every caller and network
+/// (`State::hold`).
+pub(super) const MAX_HELD_BYTES: usize = 128 * 1024 * 1024;
+
+/// The most of them that wait for one upstream (`State::hold_for`), so that a
+/// slow one leaves room for the others.
+pub(super) const MAX_UPSTREAM_HELD_BYTES: usize = MAX_HELD_BYTES / 4;
+
+/// The most of them one client holds (`clients::Client`), a quarter of an
+/// upstream's. The Shop reads the largest Estate, of 9,559 parcels, in seven
+/// requests at once, 4.1 MiB in all; a small request on each socket an address
+/// may open is 4 MiB.
+pub(super) const MAX_CLIENT_HELD_BYTES: u32 = 8 * 1024 * 1024;
+
+/// What a smaller request counts for: it holds a connection and a task too.
+const MIN_HELD_BYTES: usize = 16 * 1024;
+
+/// The error while the relay holds all it may, in all, for one upstream or for
+/// one client: EIP-1474's "limit exceeded".
+const BUSY: (i64, &str) = (-32005, "The relay is busy; retry in a moment");
 
 /// The most bytes read from one upstream answer.
 const MAX_UPSTREAM_BODY: usize = 16 * 1024 * 1024;
@@ -30,6 +63,44 @@ pub(super) const FALLBACK_SLOTS: usize = 32;
 /// How long the per-element fallback of one batch may run; slots still
 /// unanswered then get a `-32603` error.
 const FALLBACK_BUDGET: Duration = UPSTREAM_TIMEOUT;
+
+/// What a request of `bytes` counts for.
+fn counted(bytes: u64) -> u32 {
+    let bytes = bytes.clamp(MIN_HELD_BYTES as u64, MAX_REQUEST_BYTES as u64);
+    u32::try_from(bytes).expect("a request's limit fits")
+}
+
+impl State {
+    /// Reserves a request's bytes, of its client's share and of
+    /// `MAX_HELD_BYTES`, until the guards are dropped; the status of the refusal
+    /// while the client, or the relay, holds all it may.
+    pub(super) fn hold(
+        &self,
+        client: Client,
+        bytes: u64,
+    ) -> Result<(Share, SemaphorePermit<'_>), StatusCode> {
+        let bytes = counted(bytes);
+        let share = self.client_bytes.take(client, bytes);
+        let share = share.ok_or(StatusCode::TOO_MANY_REQUESTS)?;
+        match self.held_bytes.try_acquire_many(bytes) {
+            Ok(room) => Ok((share, room)),
+            Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+        }
+    }
+
+    /// Reserves them of `upstream`'s `MAX_UPSTREAM_HELD_BYTES`, for a request
+    /// that is about to be sent there; `None` while it holds all it may.
+    pub(super) fn hold_for(&self, upstream: &str, bytes: u64) -> Option<OwnedSemaphorePermit> {
+        let room = self
+            .upstream_bytes
+            .lock()
+            .expect("upstream_bytes lock poisoned")
+            .entry(upstream.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_UPSTREAM_HELD_BYTES)))
+            .clone();
+        room.try_acquire_many_owned(counted(bytes)).ok()
+    }
+}
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({
@@ -59,37 +130,84 @@ fn normalize_response(id: Value, body: Value) -> Value {
     Value::Object(map)
 }
 
-fn id_of(req: &Value) -> Value {
-    req.get("id").cloned().unwrap_or(Value::Null)
+/// One JSON-RPC request, each member in the caller's own text. The relay reads
+/// and forwards these four members and no other.
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Request<'a> {
+    #[serde(borrow, deserialize_with = "written")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jsonrpc: Option<&'a RawValue>,
+    #[serde(borrow, deserialize_with = "written")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a RawValue>,
+    #[serde(borrow, deserialize_with = "written")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<&'a RawValue>,
+    #[serde(borrow, deserialize_with = "written")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<&'a RawValue>,
 }
 
-struct Forward {
+/// A member that is there, `null` included: a request with a null id is
+/// answered, one without an id may not be.
+fn written<'de, D: Deserializer<'de>>(member: D) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(member).map(Some)
+}
+
+impl<'a> Request<'a> {
+    /// Anything but an object that has each member once reads as a request
+    /// without a method.
+    fn read(text: &'a RawValue) -> Self {
+        let text = text.get();
+        let object = text.starts_with('{').then(|| serde_json::from_str(text));
+        object.and_then(Result::ok).unwrap_or_default()
+    }
+
+    /// The id to echo, null when there is none; `None` when it is not a
+    /// string, a number or null, which JSON-RPC does not allow.
+    fn id(&self) -> Option<Value> {
+        match self.id.map(RawValue::get) {
+            None => Some(Value::Null),
+            Some(id) if id.starts_with(['{', '[', 't', 'f']) => None,
+            Some(id) => serde_json::from_str(id).ok(),
+        }
+    }
+}
+
+struct Forward<'a> {
     id: Value,
-    req: Value,
+    req: Request<'a>,
     memo: Option<(String, Duration)>,
 }
 
-enum Plan {
+enum Plan<'a> {
     Ready(Value),
-    Forward(Forward),
+    Forward(Forward<'a>),
 }
 
-fn memo_key(req: &Value, network: &str, method: &str) -> Option<(String, Duration)> {
+fn memo_key(req: &Request, network: &str, method: &str) -> Option<(String, Duration)> {
     let ttl = RpcMemo::ttl_for(method)?;
-    let no_params = match req.get("params") {
-        None | Some(Value::Null) => true,
-        Some(Value::Array(params)) => params.is_empty(),
-        Some(_) => false,
-    };
+    let no_params = req.params.is_none_or(|params| {
+        params.get() == "null"
+            || serde_json::from_str::<Vec<IgnoredAny>>(params.get()).is_ok_and(|p| p.is_empty())
+    });
     no_params.then(|| (format!("{}:{method}", network.to_ascii_lowercase()), ttl))
 }
 
-fn plan(state: &State, network: &str, upstream: Option<&str>, req: Value) -> Plan {
-    let id = id_of(&req);
-    let Some(method) = req.get("method").and_then(|m| m.as_str()) else {
+fn plan<'a>(state: &State, network: &str, upstream: Option<&str>, req: Request<'a>) -> Plan<'a> {
+    let Some(id) = req.id() else {
+        return Plan::Ready(rpc_error(
+            Value::Null,
+            -32600,
+            "Invalid Request: an id is a string, a number or null",
+        ));
+    };
+    let method = req.method.map(RawValue::get);
+    let Some(method) = method.and_then(|m| serde_json::from_str::<String>(m).ok()) else {
         return Plan::Ready(rpc_error(id, -32600, "Invalid Request: missing method"));
     };
-    if !state.is_method_allowed(method) {
+    if !state.is_method_allowed(&method) {
         return Plan::Ready(rpc_error(
             id,
             -32601,
@@ -103,7 +221,7 @@ fn plan(state: &State, network: &str, upstream: Option<&str>, req: Value) -> Pla
             &format!("Unsupported network: {network}"),
         ));
     }
-    let memo = memo_key(&req, network, method);
+    let memo = memo_key(&req, network, &method);
     if let Some((key, _)) = &memo
         && let Some(body) = state.memo.get(key)
     {
@@ -140,7 +258,11 @@ impl std::fmt::Display for PostError {
 /// One upstream POST: through the guarded client, or the pooled client as
 /// is when the operator opted private upstreams in. Error texts never carry
 /// the URL (`SendError` strips it; `reqwest::Error::without_url`).
-async fn post_json(state: &State, upstream: &str, body: &Value) -> Result<Value, PostError> {
+async fn post_json(
+    state: &State,
+    upstream: &str,
+    body: &impl Serialize,
+) -> Result<Value, PostError> {
     let resp = if state.settings.allow_private_upstream {
         state
             .http
@@ -168,20 +290,24 @@ async fn post_json(state: &State, upstream: &str, body: &Value) -> Result<Value,
         .map_err(|_| PostError::InvalidJson("error decoding response body".into()))
 }
 
-pub async fn handle_single(state: &Shared, network: &str, req: Value) -> Value {
+async fn handle_single(state: &Shared, network: &str, bytes: u64, req: Request<'_>) -> Value {
     let upstream = state.upstream_for(network);
     match plan(state, network, upstream.as_deref(), req) {
         Plan::Ready(body) => body,
         Plan::Forward(item) => {
-            let body = forward(state, upstream.as_deref().unwrap_or(""), item.id, item.req).await;
+            let upstream = upstream.as_deref().unwrap_or("");
+            let Some(_held) = state.hold_for(upstream, bytes) else {
+                return rpc_error(item.id, BUSY.0, BUSY.1);
+            };
+            let body = forward(state, upstream, item.id, &item.req).await;
             remember(state, item.memo, &body);
             body
         }
     }
 }
 
-async fn forward(state: &State, upstream: &str, id: Value, req: Value) -> Value {
-    match post_json(state, upstream, &req).await {
+async fn forward(state: &State, upstream: &str, id: Value, req: &Request<'_>) -> Value {
+    match post_json(state, upstream, req).await {
         Ok(body) => normalize_response(id, body),
         Err(error) => rpc_error(id, -32603, &error.to_string()),
     }
@@ -194,24 +320,24 @@ async fn forward(state: &State, upstream: &str, id: Value, req: Value) -> Value 
 async fn forward_batch(
     state: &Shared,
     upstream: &str,
-    items: &[Forward],
+    items: &[Forward<'_>],
     budget: Duration,
 ) -> Vec<Value> {
     if items.len() == 1 {
-        return vec![forward(state, upstream, items[0].id.clone(), items[0].req.clone()).await];
+        return vec![forward(state, upstream, items[0].id.clone(), &items[0].req).await];
     }
-    let wire: Vec<Value> = items
+    let slots: Vec<Box<RawValue>> = (0..items.len())
+        .map(|i| to_raw_value(&i).expect("a number is JSON"))
+        .collect();
+    let wire: Vec<Request> = items
         .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            let mut req = item.req.clone();
-            if let Value::Object(map) = &mut req {
-                map.insert("id".into(), json!(i));
-            }
-            req
+        .zip(&slots)
+        .map(|(item, slot)| Request {
+            id: Some(slot),
+            ..item.req
         })
         .collect();
-    let body = match post_json(state, upstream, &Value::Array(wire)).await {
+    let body = match post_json(state, upstream, &wire).await {
         Ok(body) => Some(body),
         Err(error @ (PostError::Transport(_) | PostError::Unreadable(_))) => {
             let message = error.to_string();
@@ -251,7 +377,7 @@ async fn forward_batch(
             let item = &items[i];
             (
                 i,
-                forward(state, upstream, item.id.clone(), item.req.clone()).await,
+                forward(state, upstream, item.id.clone(), &item.req).await,
             )
         })
         .buffer_unordered(FALLBACK_CONCURRENCY);
@@ -269,23 +395,53 @@ async fn forward_batch(
         .collect()
 }
 
-pub async fn handle_payload(state: &Shared, network: &str, payload: Value) -> Value {
-    match payload {
-        Value::Array(items) => {
-            if items.is_empty() {
-                return rpc_error(Value::Null, -32600, "Invalid Request: empty batch");
-            }
-            if items.len() > MAX_BATCH {
-                return rpc_error(
-                    Value::Null,
-                    -32600,
-                    &format!("Invalid Request: a batch carries at most {MAX_BATCH} requests"),
-                );
-            }
+/// The requests of a batch, or the one answer to a batch that is empty or over
+/// `MAX_BATCH`. It is counted before a list of it is made.
+fn batch(payload: &RawValue) -> Result<Vec<Request<'_>>, Value> {
+    let text = payload.get();
+    let count = serde_json::from_str::<Vec<IgnoredAny>>(text).map_or(0, |items| items.len());
+    let refusal = match count {
+        0 => "Invalid Request: empty batch".to_string(),
+        1..=MAX_BATCH => {
+            let items: Vec<&RawValue> = serde_json::from_str(text).unwrap_or_default();
+            return Ok(items.into_iter().map(Request::read).collect());
+        }
+        _ => format!("Invalid Request: a batch carries at most {MAX_BATCH} requests"),
+    };
+    Err(rpc_error(Value::Null, -32600, &refusal))
+}
+
+/// The answer to a payload the relay has no room for: the error for each of
+/// its requests, under its own id, so that a caller on a socket can match it.
+pub fn busy(payload: &RawValue) -> Value {
+    let refuse = |req: Request| rpc_error(req.id().unwrap_or_default(), BUSY.0, BUSY.1);
+    if !payload.get().starts_with('[') {
+        return refuse(Request::read(payload));
+    }
+    match batch(payload) {
+        Ok(items) => Value::Array(items.into_iter().map(refuse).collect()),
+        Err(refusal) => refusal,
+    }
+}
+
+/// `bytes` is what the request took of `State::hold`: its upstream's share
+/// counts the same.
+pub async fn handle_payload(
+    state: &Shared,
+    network: &str,
+    payload: &RawValue,
+    bytes: u64,
+) -> Value {
+    match payload.get().as_bytes().first() {
+        Some(b'[') => {
+            let items = match batch(payload) {
+                Ok(items) => items,
+                Err(refusal) => return refusal,
+            };
             let upstream = state.upstream_for(network);
             let mut out: Vec<Option<Value>> = Vec::with_capacity(items.len());
             let mut slots: Vec<usize> = Vec::new();
-            let mut forwards: Vec<Forward> = Vec::new();
+            let mut forwards: Vec<Forward<'_>> = Vec::new();
             for (slot, item) in items.into_iter().enumerate() {
                 match plan(state, network, upstream.as_deref(), item) {
                     Plan::Ready(body) => out.push(Some(body)),
@@ -297,13 +453,14 @@ pub async fn handle_payload(state: &Shared, network: &str, payload: Value) -> Va
                 }
             }
             if !forwards.is_empty() {
-                let bodies = forward_batch(
-                    state,
-                    upstream.as_deref().unwrap_or(""),
-                    &forwards,
-                    FALLBACK_BUDGET,
-                )
-                .await;
+                let upstream = upstream.as_deref().unwrap_or("");
+                let bodies = match state.hold_for(upstream, bytes) {
+                    Some(_held) => forward_batch(state, upstream, &forwards, FALLBACK_BUDGET).await,
+                    None => forwards
+                        .iter()
+                        .map(|item| rpc_error(item.id.clone(), BUSY.0, BUSY.1))
+                        .collect(),
+                };
                 for ((slot, item), body) in slots.into_iter().zip(forwards).zip(bodies) {
                     remember(state, item.memo, &body);
                     out[slot] = Some(body);
@@ -311,9 +468,9 @@ pub async fn handle_payload(state: &Shared, network: &str, payload: Value) -> Va
             }
             Value::Array(out.into_iter().flatten().collect())
         }
-        single @ Value::Object(_) => handle_single(state, network, single).await,
-        other => rpc_error(
-            id_of(&other),
+        Some(b'{') => handle_single(state, network, bytes, Request::read(payload)).await,
+        _ => rpc_error(
+            Value::Null,
             -32600,
             "Invalid Request: expected object or array",
         ),
@@ -388,6 +545,61 @@ pub(super) mod tests {
             crate::http::Outbound::for_tests(),
             crate::ops::rpc::tests::lazy_pool(),
         )
+    }
+
+    async fn handle_payload(state: &Shared, network: &str, payload: Value) -> Value {
+        super::handle_payload(state, network, &to_raw_value(&payload).unwrap(), 0).await
+    }
+
+    async fn handle_single(state: &Shared, network: &str, req: Value) -> Value {
+        assert!(req.is_object());
+        handle_payload(state, network, req).await
+    }
+
+    /// Only what would be sent to that upstream is refused, under any name of the network.
+    #[tokio::test]
+    async fn an_upstream_with_a_full_share_leaves_the_rest_answering() {
+        let (full, upstream) = mock_upstream(true).await;
+        let (free, _other) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &full), ("matic", &full), ("mainnet", &free)]);
+        let kept = json!({ "result": "137" });
+        state
+            .memo
+            .put("polygon:net_version".into(), Duration::from_mins(1), &kept);
+        let held: Vec<_> = std::iter::from_fn(|| state.hold_for(&full, u64::MAX)).collect();
+        assert_eq!(held.len(), MAX_UPSTREAM_HELD_BYTES / MAX_REQUEST_BYTES);
+
+        let request = |id: &str, method: &str| json!({ "id": id, "method": method });
+        for (network, method, code) in [
+            ("polygon", "eth_gasPrice", json!(-32005)),
+            ("matic", "eth_gasPrice", json!(-32005)),
+            ("polygon", "eth_sendRawTransaction", json!(-32601)),
+            ("polygon", "net_version", Value::Null),
+            ("mainnet", "eth_gasPrice", Value::Null),
+        ] {
+            let out = handle_payload(&state, network, request("a", method)).await;
+            assert_eq!(
+                (&out["id"], &out["error"]["code"]),
+                (&json!("a"), &code),
+                "{network} {method}"
+            );
+        }
+        let batch = json!([request("a", "net_version"), request("b", "eth_gasPrice")]);
+        let out = handle_payload(&state, "polygon", batch).await;
+        assert_eq!(
+            (&out[0]["id"], &out[0]["result"]),
+            (&json!("a"), &json!("137"))
+        );
+        assert_eq!(
+            (&out[1]["id"], &out[1]["error"]["code"]),
+            (&json!("b"), &json!(-32005))
+        );
+        assert_eq!(upstream.posts.load(Ordering::SeqCst), 0);
+
+        drop(held);
+        let out = handle_payload(&state, "polygon", request("a", "eth_gasPrice")).await;
+        assert!(out.get("error").is_none(), "{out}");
+        assert_eq!(upstream.posts.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -561,6 +773,108 @@ pub(super) mod tests {
         );
     }
 
+    /// An upstream that keeps the text of each request.
+    async fn text_upstream() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keep = seen.clone();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |text: String| {
+                let batch = text.starts_with('[');
+                keep.lock().unwrap().push(text);
+                std::future::ready(if batch {
+                    r#"[{"id":0,"result":"0x0"},{"id":1,"result":"0x1"}]"#
+                } else {
+                    r#"{"id":null,"result":"0x2"}"#
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn a_request_reaches_the_upstream_in_the_callers_text() {
+        let (url, seen) = text_upstream().await;
+        let state = test_state(&[("polygon", &url)]);
+        let params =
+            r#"[ {"to":"0x1", "value":123456789012345678901234567890, "gas":1.0}, "latest" ]"#;
+        let relay = async |text: String| {
+            let payload = serde_json::from_str::<&RawValue>(&text).unwrap();
+            super::handle_payload(&state, "polygon", payload, 0).await
+        };
+        let single =
+            format!(r#"{{"jsonrpc":"2.0","id":null,"method":"eth_call","params":{params}}}"#);
+        assert_eq!(relay(single.clone()).await["result"], json!("0x2"));
+        let no_id = r#"{"method":"eth_gasPrice","params":null}"#;
+        assert_eq!(relay(no_id.into()).await["id"], json!(null));
+        let out = relay(format!(
+            r#"[{{"params":{params},"method":"eth_call","id":"a","extra":1}},{no_id}]"#
+        ))
+        .await;
+        assert_eq!(
+            (&out[0]["id"], &out[0]["result"]),
+            (&json!("a"), &json!("0x0"))
+        );
+        assert_eq!(
+            (&out[1]["id"], &out[1]["result"]),
+            (&json!(null), &json!("0x1"))
+        );
+        let batch = format!(
+            r#"[{{"id":0,"method":"eth_call","params":{params}}},{{"id":1,"method":"eth_gasPrice","params":null}}]"#
+        );
+        assert_eq!(*seen.lock().unwrap(), [single, no_id.into(), batch]);
+    }
+
+    #[tokio::test]
+    async fn what_is_not_a_request_is_answered_without_an_upstream_call() {
+        let (url, upstream) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &url)]);
+        let invalid = |id: Value| (id, json!(-32600));
+        for (text, expected) in [
+            ("7", vec![invalid(json!(null))]),
+            (
+                r#"{"id":4,"method":["net_version"]}"#,
+                vec![invalid(json!(4))],
+            ),
+            (
+                r#"{"id":[4],"method":"net_version"}"#,
+                vec![invalid(json!(null))],
+            ),
+            (
+                r#"{"id":true,"method":"net_version"}"#,
+                vec![invalid(json!(null))],
+            ),
+            (
+                r#"{"id":4,"method":"net_version","method":"net_version"}"#,
+                vec![invalid(json!(null))],
+            ),
+            (
+                r#"[1, ["2.0", 5, "net_version"], {"id":"x"}, {"id":6,"method":"eth_sign"}]"#,
+                vec![
+                    invalid(json!(null)),
+                    invalid(json!(null)),
+                    invalid(json!("x")),
+                    (json!(6), json!(-32601)),
+                ],
+            ),
+        ] {
+            let payload = serde_json::from_str::<&RawValue>(text).unwrap();
+            let out = match super::handle_payload(&state, "polygon", payload, 0).await {
+                Value::Array(items) => items,
+                single => vec![single],
+            };
+            let out: Vec<_> = out
+                .iter()
+                .map(|item| (item["id"].clone(), item["error"]["code"].clone()))
+                .collect();
+            assert_eq!(out, expected, "{text}");
+        }
+        assert_eq!(upstream.posts.load(Ordering::SeqCst), 0);
+    }
+
     fn balance_batch(len: usize) -> Value {
         Value::Array(
             (0..len)
@@ -605,10 +919,12 @@ pub(super) mod tests {
     async fn the_per_element_fallback_stops_at_its_budget() {
         let (url, upstream) = mock_upstream_with_reply(BatchReply::Hang).await;
         let state = test_state(&[("polygon", &url)]);
+        let request = json!({ "method": "eth_getBalance", "params": ["0x1", "latest"] });
+        let request = to_raw_value(&request).unwrap();
         let items: Vec<Forward> = (0..3)
             .map(|i| Forward {
                 id: json!(i),
-                req: json!({ "id": i, "method": "eth_getBalance", "params": ["0x1", "latest"] }),
+                req: Request::read(&request),
                 memo: None,
             })
             .collect();
@@ -791,6 +1107,19 @@ pub(super) mod tests {
                     }
                 })
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_params_list_uses_the_memo_however_it_is_written() {
+        let (url, upstream) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &url)]);
+        for (params, posts) in [("[]", 1), ("[ ]", 1), ("null", 1), ("[null]", 2), ("{}", 3)] {
+            let text = format!(r#"{{"id":1,"method":"net_version","params":{params}}}"#);
+            let payload = serde_json::from_str::<&RawValue>(&text).unwrap();
+            let out = super::handle_payload(&state, "polygon", payload, 0).await;
+            assert_eq!(out["result"], json!("137"));
+            assert_eq!(upstream.posts.load(Ordering::SeqCst), posts, "{params}");
         }
     }
 
