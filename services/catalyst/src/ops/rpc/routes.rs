@@ -7,7 +7,9 @@
 //! `Retry-After`, or a 429 while it holds all it may for that client; a payload
 //! on a socket gets a JSON-RPC error and the socket stays open. While it holds
 //! all it may for one upstream, a request for that one gets the JSON-RPC error
-//! over HTTP too.
+//! over HTTP too. A `POST` whose body does not arrive in time is a 408.
+
+use std::time::Duration;
 
 use axum::body::HttpBody;
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
@@ -18,6 +20,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
+use tokio::time::timeout;
 
 use super::clients::Client;
 use super::{Shared, relay};
@@ -29,6 +32,10 @@ pub const MAX_SOCKETS: usize = 2048;
 /// The most of them one client holds (`clients::Client`): many players can
 /// share an address.
 pub const MAX_SOCKETS_PER_ADDRESS: u32 = 256;
+
+/// How long a `POST` may take to send its body, which holds its bytes from the
+/// start. The gateway sends a request on once it has read all of it.
+const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -70,11 +77,13 @@ async fn http_rpc(
         Ok(held) => held,
         Err(refusal) => return busy(refusal),
     };
-    match Json::<Box<RawValue>>::from_request(request, &()).await {
-        Ok(Json(payload)) => {
+    let body = Json::<Box<RawValue>>::from_request(request, &());
+    match timeout(BODY_TIMEOUT, body).await {
+        Ok(Ok(Json(payload))) => {
             Json(relay::handle_payload(&state, &network, &payload, size).await).into_response()
         }
-        Err(refusal) => refusal.into_response(),
+        Ok(Err(refusal)) => refusal.into_response(),
+        Err(_) => (StatusCode::REQUEST_TIMEOUT, "The body took too long").into_response(),
     }
 }
 
@@ -381,10 +390,10 @@ mod tests {
                 }
             }
         }
-        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        timeout(Duration::from_secs(30), async {
             while asked.len() > waiting.load(Ordering::SeqCst) {
                 while asked.try_join_next().is_some() {}
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
@@ -499,9 +508,9 @@ mod tests {
                 });
             }
         }
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        timeout(Duration::from_secs(5), async {
             while state.hold_for(&url, 1).is_some() {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
@@ -525,7 +534,7 @@ mod tests {
         let held = || relay::MAX_HELD_BYTES - state.held_bytes.available_permits();
         for (bytes, counted) in [(200, 16 * 1024), (ESTATE_READ_BYTES, ESTATE_READ_BYTES)] {
             let waiting = tokio::spawn(app.clone().oneshot(post_of(call_of(bytes))));
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            timeout(Duration::from_secs(5), async {
                 while held() == 0 {
                     tokio::task::yield_now().await;
                 }
@@ -544,6 +553,22 @@ mod tests {
             (StatusCode::OK, &json!(-32603))
         );
         assert_eq!(held(), 0);
+    }
+
+    /// The clock is the test's: it moves on while the relay waits.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_does_not_arrive_gives_its_bytes_back() {
+        let state = test_state(&[("polygon", "http://127.0.0.1:1/")]);
+        let app = crate::ops::rpc::router(state.clone());
+        let sent = futures::stream::iter([Ok::<_, std::io::Error>("{")]);
+        let body = Body::from_stream(sent.chain(futures::stream::pending()));
+        let asked = app.oneshot(post_from("203.0.113.7", "polygon", body));
+        let limit = BODY_TIMEOUT + Duration::from_secs(1);
+        let answer = timeout(limit, asked).await;
+        let answer = answer.expect("the relay stops waiting").unwrap();
+        assert_eq!(answer.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(state.held_bytes.available_permits(), relay::MAX_HELD_BYTES);
+        assert!(state.client_bytes.is_empty());
     }
 
     #[tokio::test]
@@ -565,8 +590,7 @@ mod tests {
             "{refused}"
         );
         ws.close(None).await.unwrap();
-        let freed =
-            tokio::time::timeout(std::time::Duration::from_secs(5), state.sockets.acquire());
+        let freed = timeout(Duration::from_secs(5), state.sockets.acquire());
         drop(freed.await.unwrap());
         assert!(connect().await.is_ok());
     }
@@ -595,9 +619,9 @@ mod tests {
             open.push(connect(address).await.unwrap());
         }
         drop(last);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        timeout(Duration::from_secs(5), async {
             while connect("203.0.113.7").await.is_err() {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
