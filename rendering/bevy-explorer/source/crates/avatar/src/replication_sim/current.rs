@@ -191,7 +191,8 @@ impl Receiver for CurrentReceiver {
         }
         let world = self.app.world();
         let transform = world.get::<Transform>(self.avatar)?;
-        let anim = world.get::<ActiveEmote>(self.avatar).map(|emote| {
+        let emote = world.get::<ActiveEmote>(self.avatar);
+        let anim = emote.map(|emote| {
             (
                 Clip::of_urn(&emote.urn).unwrap_or(Clip::Other),
                 emote.transition_seconds(),
@@ -201,6 +202,7 @@ impl Receiver for CurrentReceiver {
             pos: transform.translation,
             yaw: transform.rotation.to_euler(EulerRot::YXZ).0,
             anim,
+            clip_speed: emote.map_or(0.0, ActiveEmote::speed),
             playback: world
                 .get::<RemoteTimeline>(self.avatar)
                 .map(RemoteTimeline::probe),
