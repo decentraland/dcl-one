@@ -36,6 +36,8 @@ base64 = { workspace = true }
 multihash-codetable = { workspace = true }
 
 wasmtime = { workspace = true }
+# names this host's target for the modules it precompiles
+target-lexicon = "0.13.5"
 # a scene's `Intl` in the interpreter guest, which carries no locale data
 intl_host = { workspace = true }
 

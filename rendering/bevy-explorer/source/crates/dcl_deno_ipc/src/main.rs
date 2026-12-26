@@ -159,6 +159,12 @@ fn main() -> Result<()> {
         }
         std::process::exit(sandbox_self_test(mode));
     }
+    if name_str == "--precompile-runtime" {
+        for path in dcl_wasmtime::write_precompiled_runtime()? {
+            println!("{}", path.display());
+        }
+        return Ok(());
+    }
     let (sandbox, asked_for_v8, prewarm) = parse_host_options(args)?;
 
     let name = name_str.to_fs_name::<GenericFilePath>()?;
