@@ -491,7 +491,7 @@ async fn going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets()
     rig.state.set_topology(topology);
     let updates = crate::rpc::pubsub::PubSub::new();
     rig.state.set_updates(updates.clone());
-    let mut heard = updates.subscribe(offline.address.as_str());
+    let mut heard = [&offline, &owner].map(|w| updates.subscribe(w.address.as_str()));
     let asked = rig.request(c, &asker, "request_to_join").await;
     rig.request(c, &offline, "request_to_join").await;
     let refused = rig.request(c, &banned, "request_to_join").await;
@@ -559,15 +559,26 @@ async fn going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets()
         );
     }
     assert!(notifications(&rig, &banned, c).await.is_empty());
-    let status = heard.try_recv().unwrap();
-    let crate::rpc::pubsub::SocialEvent::CommunityMemberStatus(status) = status.as_ref() else {
-        panic!("a member's status");
-    };
+    let mut heard = heard.each_mut().map(|events| {
+        let mut joined: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|event| match event.as_ref() {
+                crate::rpc::pubsub::SocialEvent::CommunityMemberStatus(status) => {
+                    status.member.as_ref().unwrap().address.clone()
+                }
+                _ => panic!("a member's status"),
+            })
+            .collect();
+        joined.sort();
+        joined
+    });
+    let mut both = [&asker, &offline].map(|w| w.address.to_string());
+    both.sort();
+    assert_eq!(std::mem::take(&mut heard[0]), both, "its own join too");
     assert_eq!(
-        status.member.as_ref().unwrap().address,
-        asker.address.as_str()
+        heard[1],
+        [asker.address.to_string()],
+        "an offline member shows in nobody else's roster"
     );
-    assert!(heard.try_recv().is_err(), "an offline member has no status");
 
     // public to public accepts nothing
     let late = wallet();
@@ -575,6 +586,33 @@ async fn going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets()
     let (status, _) = put(&rig, c, &owner, &[("privacy", b"public")]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(status_of(pending).await.as_deref(), Some("pending"));
+    rig.finish();
+}
+
+/// The notices of other communities never hold an edit.
+#[tokio::test]
+async fn a_change_to_public_answers_while_other_communities_tell_their_members() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, asker) = (wallet(), wallet());
+    let c = rig.community(&owner, true).await;
+    rig.request(c, &asker, "request_to_join").await;
+    let others = super::super::communities::OPENINGS
+        .acquire_many(8)
+        .await
+        .unwrap();
+    let (status, v) = tokio::time::timeout(
+        crate::shared::test_wait::HANG_GUARD,
+        put(&rig, c, &owner, &[("privacy", b"public")]),
+    )
+    .await
+    .expect("the edit answers");
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(rig.role_of(c, &asker).await.as_deref(), Some("member"));
+    assert!(notifications(&rig, &asker, c).await.is_empty());
+    drop(others);
+    assert_eq!(told(&rig, &asker, c).await.len(), 1);
     rig.finish();
 }
 

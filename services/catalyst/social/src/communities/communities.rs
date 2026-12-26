@@ -30,7 +30,7 @@ use super::thumbnail::{
 };
 use super::write_support::{
     ClientCommunityWriteAuthority, Refusal, acquire_membership, load_client_standing, map_db,
-    parse_community_id, parse_form,
+    parse_community_id, parse_form, refuse,
 };
 use super::{SharedState, queries, signed_path, validate};
 use crate::notifications::community::{Audience, CommunityEvent, notify};
@@ -927,22 +927,22 @@ pub async fn update_community(
     }
     // `open_community` stores this change, after every other one.
     let becomes_public = privacy == Some(false) && current.is_some_and(|c| c.1);
-    try_resp!(map_db(
-        sqlx::query(
+    let edited_at: Option<chrono::NaiveDateTime> = try_resp!(map_db(
+        sqlx::query_scalar(
             "UPDATE social.communities SET \
                 name = COALESCE($2, name), \
                 description = COALESCE($3, description), \
                 private = COALESCE($4, private), \
                 unlisted = COALESCE($5, unlisted), \
                 updated_at = timezone('UTC', now()) \
-              WHERE id = $1",
+              WHERE id = $1 RETURNING updated_at",
         )
         .bind(uuid)
         .bind(name.as_deref())
         .bind(description.as_deref())
         .bind(privacy.filter(|_| !becomes_public))
         .bind(visibility)
-        .execute(&state.pool)
+        .fetch_optional(&state.pool)
         .await
     ));
     // A rename broadcast starts after the first committed UPDATE, before the
@@ -1047,33 +1047,26 @@ pub async fn update_community(
         try_resp!(map_db(replaced));
     }
     if becomes_public {
-        let slot = OPENINGS.acquire().await.expect("the slots stay open");
         let (answer, opened) = tokio::sync::oneshot::channel();
         let (state, label) = (state.clone(), id.clone());
         // In a task, so a request that ends early leaves nobody untold.
         crate::shared::task::spawn(async move {
-            let _slot = slot;
-            let accepted = match open_community(&state.pool, uuid).await {
-                Ok(accepted) => accepted,
-                Err(error) => {
-                    let _ = answer.send(Err(error));
-                    return;
+            match open_community(&state.pool, uuid, edited_at).await {
+                Ok(accepted) => {
+                    let _ = answer.send(Ok(()));
+                    community_opened(&state, uuid, &label, &accepted).await;
                 }
-            };
-            let _ = answer.send(Ok(()));
-            if accepted.is_empty() {
-                return;
+                Err(refused) => {
+                    let _ = answer.send(Err(refused));
+                }
             }
-            let ids: Vec<_> = accepted.iter().map(|(request, _)| request).collect();
-            state.fire_analytics(
-                "ACCEPT_ALL_REQUESTS_TO_JOIN",
-                json!({"community_id":label,"requests_ids":ids}),
-            );
-            super::requests::requests_accepted(&state, uuid, &accepted).await;
         });
-        try_resp!(map_db(
-            opened.await.unwrap_or(Err(sqlx::Error::WorkerCrashed))
-        ));
+        match opened.await {
+            Ok(opened) => try_resp!(opened),
+            Err(_) => {
+                return super::http::database_error(sqlx::Error::WorkerCrashed).into_response();
+            }
+        }
     }
     let detail = match map_db(
         queries::get_by_id(
@@ -1109,25 +1102,47 @@ pub async fn update_community(
 }
 
 /// Communities whose new members are being told that the community is public.
-static OPENINGS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+pub(super) static OPENINGS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 /// Makes a private community public and accepts its pending requests to join,
 /// both or neither: a repeated edit finds a private community and does it all.
-/// A banned wallet's request stays, and so do the rejected and cancelled rows
-/// that federation decisions keep.
+/// A community edited again since `edited_at` keeps that later edit.
 async fn open_community(
     pool: &sqlx::PgPool,
     community: CommunityId,
+    edited_at: Option<chrono::NaiveDateTime>,
+) -> Result<Vec<(uuid::Uuid, Address)>, Refusal> {
+    let mut guard = map_db(acquire_membership(pool, community).await)?;
+    let mut tx = map_db(guard.begin().await)?;
+    super::requests::lock_open_community(&mut tx, community).await?;
+    let opened = map_db(
+        sqlx::query(
+            "UPDATE social.communities SET private = false, updated_at = timezone('UTC', now()) \
+              WHERE id = $1 AND updated_at = $2",
+        )
+        .bind(community)
+        .bind(edited_at)
+        .execute(&mut *tx)
+        .await,
+    )?;
+    if opened.rows_affected() == 0 {
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            "The community was edited at the same time and its privacy was not changed",
+        ));
+    }
+    let accepted = map_db(accept_requests_to_join(&mut tx, community).await)?;
+    map_db(tx.commit().await)?;
+    Ok(accepted)
+}
+
+/// Accepts the pending requests to join of a community that becomes public. A
+/// banned wallet's request stays, and so do the rejected and cancelled rows
+/// that federation decisions keep.
+pub(super) async fn accept_requests_to_join(
+    tx: &mut sqlx::PgConnection,
+    community: CommunityId,
 ) -> sqlx::Result<Vec<(uuid::Uuid, Address)>> {
-    let mut guard = acquire_membership(pool, community).await?;
-    let mut tx = guard.begin().await?;
-    sqlx::query(
-        "UPDATE social.communities SET private = false, updated_at = timezone('UTC', now()) \
-          WHERE id = $1",
-    )
-    .bind(community)
-    .execute(&mut *tx)
-    .await?;
     sqlx::query(
         "INSERT INTO social.community_members (community_id,member_address,role) \
          SELECT $1,r.member_address,'member' FROM social.community_requests r \
@@ -1139,17 +1154,35 @@ async fn open_community(
     .bind(community)
     .execute(&mut *tx)
     .await?;
-    let accepted = sqlx::query_as(
+    sqlx::query_as(
         "DELETE FROM social.community_requests r WHERE r.community_id=$1 AND r.type='request_to_join' \
             AND r.status='pending' AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
                 WHERE b.community_id=r.community_id AND b.banned_address=r.member_address AND b.active) \
          RETURNING r.id, r.member_address",
     )
     .bind(community)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(accepted)
+    .fetch_all(tx)
+    .await
+}
+
+/// What follows an accepted change to public, after its answer was sent.
+/// `label` is the community's id as the request wrote it.
+pub(super) async fn community_opened(
+    state: &super::State,
+    community: CommunityId,
+    label: &str,
+    accepted: &[(uuid::Uuid, Address)],
+) {
+    if accepted.is_empty() {
+        return;
+    }
+    let ids: Vec<_> = accepted.iter().map(|(request, _)| request).collect();
+    state.fire_analytics(
+        "ACCEPT_ALL_REQUESTS_TO_JOIN",
+        json!({"community_id":label,"requests_ids":ids}),
+    );
+    let _slot = OPENINGS.acquire().await.expect("the slots stay open");
+    super::requests::requests_accepted(state, community, accepted).await;
 }
 
 /// Upstream's `communityThumbnail.getThumbnail(id) || 'N/A'` (the renamed and

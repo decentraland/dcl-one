@@ -430,7 +430,7 @@ pub async fn envelopes(State(state): State<SharedState>, request: Request, next:
 }
 
 struct Ctx<'a> {
-    state: &'a CommunitiesState,
+    state: &'a SharedState,
     headers: &'a HeaderMap,
     method: &'a str,
     path: &'a SignedPath,
@@ -1572,6 +1572,102 @@ mod tests {
                 },
                 "native buffers before auth; gateway authenticates first: {body}"
             );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A signed change to public accepts the pending requests to join, as the
+    /// REST edit does; in a suspended community it changes nothing.
+    #[tokio::test]
+    async fn a_signed_change_to_public_accepts_the_requests_to_join() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("catalyst-fed-opens-{}", Uuid::new_v4()));
+        let storage =
+            std::sync::Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+        let state = std::sync::Arc::new(CommunitiesState::new(
+            pool.clone(),
+            storage,
+            super::super::Settings::for_tests(),
+            None,
+            &crate::http::Outbound::for_tests(),
+            CommunitiesState::explore_for_tests(&pool),
+        ));
+        let app = super::super::router(state);
+        for suspended in [false, true] {
+            let [owner, asker, banned, invited] =
+                std::array::from_fn(|_| PrivateKeySigner::random());
+            let id = CommunityId::new();
+            sqlx::query("INSERT INTO social.communities (id, name, description, owner_address, private, unlisted) VALUES ($1, 'Opens', 'd', $2, TRUE, FALSE)")
+                .bind(id).bind(address(&owner)).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO social.community_members (community_id, member_address, role) VALUES ($1, $2, 'owner')")
+                .bind(id).bind(address(&owner)).execute(&pool).await.unwrap();
+            for (w, kind) in [
+                (&asker, "request_to_join"),
+                (&banned, "request_to_join"),
+                (&invited, "invite"),
+            ] {
+                sqlx::query("INSERT INTO social.community_requests (id, community_id, member_address, type) VALUES ($1, $2, $3, $4)")
+                    .bind(Uuid::new_v4()).bind(id).bind(address(w)).bind(kind).execute(&pool).await.unwrap();
+            }
+            sqlx::query("INSERT INTO social.community_bans (community_id, banned_address, banned_by) VALUES ($1, $2, 'x')")
+                .bind(id).bind(address(&banned)).execute(&pool).await.unwrap();
+            if suspended {
+                sqlx::query("UPDATE social.communities SET suspended = TRUE, suspended_at = now(), suspended_by = 'op' WHERE id = $1")
+                    .bind(id).execute(&pool).await.unwrap();
+            }
+            let edit = env(
+                &owner,
+                CommunityUpdate {
+                    community_id: id.as_uuid().simple().to_string(),
+                    name: None,
+                    description: None,
+                    private: Some(false),
+                    unlisted: None,
+                },
+            );
+            let path = format!("/v1/communities/{id}");
+            let (status, body) = send(&app, &owner, "PUT", &path, &edit).await;
+            let expected = if suspended {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::OK
+            };
+            assert_eq!(status, expected, "{body}");
+            let stored: (bool, i64, i64) = sqlx::query_as(
+                "SELECT private, (SELECT count(*) FROM social.community_requests WHERE community_id = $1), \
+                   (SELECT count(*) FROM social.community_signed_actions WHERE community_uuid = $1) \
+                 FROM social.communities WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let expected = if suspended {
+                (true, 3, 0)
+            } else {
+                (false, 2, 1)
+            };
+            assert_eq!(stored, expected);
+            let role = role_of(&pool, id.as_uuid(), &asker).await;
+            assert_eq!(role.as_deref(), (!suspended).then_some("member"));
+            assert_eq!(role_of(&pool, id.as_uuid(), &banned).await, None);
+            assert_eq!(role_of(&pool, id.as_uuid(), &invited).await, None);
+            if !suspended {
+                let told = crate::shared::test_wait::until(async || {
+                    sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT 1 FROM social.notifications WHERE address = $1 \
+                           AND type = 'community_request_to_join_accepted')",
+                    )
+                    .bind(address(&asker))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+                })
+                .await;
+                assert!(told, "the new member is told");
+            }
         }
         let _ = std::fs::remove_dir_all(dir);
     }

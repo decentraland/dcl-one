@@ -6560,9 +6560,15 @@ on the existing pool, with no transaction around external delivery. Updating a
 community commits its fields before thumbnail and place changes. A change to
 public comes last, in one transaction with the acceptance of non-banned join
 requests: privacy, membership insertion and request deletion roll back together
-on failure, and a repeated update does them again. The accepted members'
-notifications and online statuses follow that commit in a task of its own, for
-at most 8 communities and 4 members of each at a time.
+on failure, and a repeated update does them again. That transaction takes the
+membership lock, locks the community row and writes only when `updated_at` is
+still the one the update's first statement stored: after a later edit it answers
+409, after a suspension or deletion 404, and accepts nobody. A signed update to
+public does the same in its one transaction. The accepted members' notifications
+and statuses follow in a task of its own, after the answer, for at most 8
+communities and 4 members of each at a time; a member who is not online is told
+alone, without a read of the roster. A new request reads the community's privacy
+and the ban again under the membership lock.
 The atomic join-and-remove-requests operation remains separate from these
 workflows. Trigger-injected regressions cover one affected member, like and
 request, plus place replacement; they do not measure concurrent cutover or

@@ -169,8 +169,28 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
         }
     }
     let signature_hash = signed.signature_hash();
-    let applied: sqlx::Result<()> = async {
-        let mut tx = ctx.state.pool.begin().await?;
+    // A change to public accepts the requests to join, as the REST update does.
+    let applied: sqlx::Result<Result<_, Response>> = async {
+        let mut guard = match m.private {
+            Some(false) => Some(super::super::write_support::acquire_membership(&ctx.state.pool, community).await?),
+            _ => None,
+        };
+        let mut tx = match guard.as_mut() {
+            Some(guard) => guard.begin().await?,
+            None => ctx.state.pool.begin().await?,
+        };
+        let mut opens = false;
+        if m.private == Some(false) {
+            if let Err(refused) =
+                super::super::requests::lock_open_community(&mut tx, community).await
+            {
+                return Ok(Err(*refused));
+            }
+            opens = sqlx::query_scalar("SELECT private FROM social.communities WHERE id = $1")
+                .bind(community)
+                .fetch_one(&mut *tx)
+                .await?;
+        }
         sqlx::query(
             "UPDATE social.communities SET name = COALESCE($2, name), description = COALESCE($3, description), \
                private = COALESCE($4, private), unlisted = COALESCE($5, unlisted), updated_at = timezone('UTC', now()) WHERE id = $1",
@@ -182,11 +202,28 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
         .bind(m.unlisted)
         .execute(&mut *tx)
         .await?;
+        let accepted = if opens {
+            super::super::communities::accept_requests_to_join(&mut tx, community).await?
+        } else {
+            Vec::new()
+        };
         record(&mut tx, &signature_hash, &m.community_id, community, &signer, signed.signed_at, &payload(m), &Entry { kind: "update", ..Default::default() }).await?;
-        tx.commit().await
+        tx.commit().await?;
+        Ok(Ok(accepted))
     }
     .await;
-    applied.map(|_| ok(signature_hash)).unwrap_or_else(db_err)
+    match applied {
+        Ok(Ok(accepted)) => {
+            let (state, label) = (ctx.state.clone(), id.to_owned());
+            crate::shared::task::spawn(async move {
+                super::super::communities::community_opened(&state, community, &label, &accepted)
+                    .await;
+            });
+            ok(signature_hash)
+        }
+        Ok(Err(refused)) => refused,
+        Err(e) => db_err(e),
+    }
 }
 
 pub(super) async fn delete(ctx: &Ctx<'_>, id: &str) -> Response {

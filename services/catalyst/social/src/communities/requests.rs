@@ -288,6 +288,17 @@ fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
 }
 
+fn public_takes_no_requests() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(super::http::error_body(
+            "Bad Request",
+            "Public communities do not accept requests to join",
+        )),
+    )
+        .into_response()
+}
+
 pub async fn create_request(
     State(state): State<SharedState>,
     caller: super::auth::Caller,
@@ -375,14 +386,7 @@ pub async fn create_request(
             .into_response();
     }
     if !private && kind == "request_to_join" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(super::http::error_body(
-                "Bad Request",
-                "Public communities do not accept requests to join",
-            )),
-        )
-            .into_response();
+        return public_takes_no_requests();
     }
 
     let banned: Option<bool> = try_resp!(map_db(
@@ -420,20 +424,29 @@ pub async fn create_request(
         .await
     ));
     // Retain the source's observed request identity across a concurrent
-    // cancellation, then recheck the ban under the mutation lock. Moving the
+    // cancellation, then recheck the community and the ban under the mutation
+    // lock: it may have become public and accepted its requests. Moving the
     // pending read after this wait would turn a cancelled opposite request
     // into a fresh invitation instead of refusing the stale acceptance.
     let mut guard = try_resp!(map_db(acquire_membership(&state.pool, community_id).await));
-    let banned: Option<bool> = try_resp!(map_db(
-        sqlx::query_scalar(
-            "SELECT active FROM social.community_bans WHERE community_id=$1 AND banned_address=$2"
+    let now: Option<(bool, bool)> = try_resp!(map_db(
+        sqlx::query_as(
+            "SELECT c.private, EXISTS (SELECT 1 FROM social.community_bans b \
+                 WHERE b.community_id = c.id AND b.banned_address = $2 AND b.active) \
+             FROM social.communities c WHERE c.id = $1 AND c.active AND NOT c.suspended"
         )
         .bind(community_id)
         .bind(&member_address)
         .fetch_optional(&mut *guard)
         .await
     ));
-    if banned.unwrap_or(false) {
+    let Some((private, banned)) = now else {
+        return err_json(StatusCode::NOT_FOUND, format!("Community not found: {id}"));
+    };
+    if !private && kind == "request_to_join" {
+        return public_takes_no_requests();
+    }
+    if banned {
         return err_json(
             StatusCode::UNAUTHORIZED,
             format!("The user {member_address} is banned from the community {id}"),
@@ -758,7 +771,8 @@ pub(super) async fn request_settled(
 const ACCEPTED_AT_A_TIME: usize = 4;
 
 /// What follows the requests accepted because their community became public:
-/// each member's notification, and the status of those online now.
+/// each member's notification and status. The others see a member's status only
+/// while the member is online, so an offline one is told alone.
 pub(super) async fn requests_accepted(
     state: &super::State,
     community: CommunityId,
@@ -771,6 +785,8 @@ pub(super) async fn requests_accepted(
             async move {
                 if online {
                     state.member_status_changed(community, member, true).await;
+                } else {
+                    state.member_told_of_join(community, member).await;
                 }
                 notify_request(
                     state,
