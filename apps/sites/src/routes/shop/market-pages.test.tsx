@@ -307,7 +307,7 @@ describe("My items", () => {
   it.each([
     ["as they start to be read again", 0],
     ["while they are read again", 30],
-  ])("drops the next page asked for %s once another list is shown", async (_, ms) => {
+  ])("keeps the next page asked for %s with its list: the one shown meanwhile asks for nothing, and it is asked for once its own is back", async (_, ms) => {
     let answer = () => {};
     let held: Promise<void> | null = null;
     const pages: FakeRoute = {
@@ -326,17 +326,29 @@ describe("My items", () => {
     expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
     expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
-    // Time enough for a page nobody asked for, here and, once it is read, in the list before.
+    // Time enough for a page nobody asked for here.
     await pause(100);
     answer();
     await pause(100);
+    expect(asked()).toEqual(["all 0", "all 0", "false 0"]);
     fireEvent.click(screen.getByRole("radio", { name: "All" }));
-    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
+    expect(await screen.findByText("Next page hat")).toBeInTheDocument();
     await pause(100);
-    expect(asked()).toEqual(["all 0", "all 0", "false 0", "all 0"]);
+    expect(asked()).toEqual(["all 0", "all 0", "false 0", "all 0", `all ${OWNED_WEARABLES.length}`]);
+    // Asked for once: shown again, the list asks for no other.
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    await pause(100);
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    await pause(100);
+    expect(asked().filter((page) => page.startsWith("all") && page !== "all 0")).toEqual([`all ${OWNED_WEARABLES.length}`, `all ${OWNED_WEARABLES.length}`]);
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
 
-  it("keeps the next page asked for offline on its way when another list is shown meanwhile, and asks for it once", async () => {
+  it.each([
+    ["offline", false, ["wearable 48"]],
+    ["while they are read again offline", true, ["wearable 0", "wearable 48"]],
+  ])("keeps the next page asked for %s on its way when another list is shown meanwhile, and asks for it once", async (_, reread, then) => {
     onTestFinished(() => onlineManager.setOnline(true));
     const pages: FakeRoute = {
       method: "GET",
@@ -355,7 +367,10 @@ describe("My items", () => {
     await screen.findByText("wearable 0");
     await show("Emotes", "emote 0");
     await show("Wearables", "wearable 0");
+    await act(() => new Promise((done) => setTimeout(done, 50)));
     onlineManager.setOnline(false);
+    if (reread) act(() => void m.client.invalidateQueries({ queryKey: ["my-assets"], predicate: (query) => query.queryKey[2] === "wearables" }));
+    const before = asked().filter((page) => page.startsWith("wearable")).length;
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
     // The other list asked for nothing, and can.
@@ -366,7 +381,7 @@ describe("My items", () => {
     act(() => onlineManager.setOnline(true));
     expect(await screen.findByText("wearable 48")).toBeInTheDocument();
     await act(() => new Promise((done) => setTimeout(done, 100)));
-    expect(asked().filter((page) => page.startsWith("wearable") && page !== "wearable 0")).toEqual(["wearable 48"]);
+    expect(asked().filter((page) => page.startsWith("wearable")).slice(before)).toEqual(then);
     expect(asked()).not.toContain("emote 48");
     expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(96);
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
