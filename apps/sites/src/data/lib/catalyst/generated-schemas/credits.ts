@@ -7,7 +7,6 @@ import type { BalanceOut } from "@catalyst-api/credits/BalanceOut";
 import type { CardAccess } from "@catalyst-api/credits/CardAccess";
 import type { CheckoutSessionOut } from "@catalyst-api/credits/CheckoutSessionOut";
 import type { ClaimCreditsResponse } from "@catalyst-api/credits/ClaimCreditsResponse";
-import type { CreditFlagReason } from "@catalyst-api/credits/CreditFlagReason";
 import type { CreditsData } from "@catalyst-api/credits/CreditsData";
 import type { CreditsOrderStatusOut } from "@catalyst-api/credits/CreditsOrderStatusOut";
 import type { CreditsProgramProgressResponse } from "@catalyst-api/credits/CreditsProgramProgressResponse";
@@ -81,12 +80,6 @@ export const ClaimCreditsResponseSchema = z.object({
   message: z.string(),
   credits_granted: z.number(),
   isBlockedForClaiming: z.boolean(),
-});
-
-export const CreditFlagReasonSchema = z.object({
-  message: z.string(),
-  ip: z.string().nullable(),
-  linkedAddresses: z.array(z.string()),
 });
 
 export const CreditsDataSchema = z.object({
@@ -291,7 +284,6 @@ export const UserCreditItemSchema = z.object({
 
 export const UserCreditsResponseSchema = z.object({
   message: z.string().optional(),
-  reason: CreditFlagReasonSchema.optional(),
   isBlockedForClaiming: z.boolean().optional(),
   credits: z.array(UserCreditItemSchema),
   totalCredits: z.number(),
@@ -310,7 +302,6 @@ export type _AssertBalanceOut = Assert<Mutual<BalanceOut, z.infer<typeof Balance
 export type _AssertCardAccess = Assert<Mutual<CardAccess, z.infer<typeof CardAccessSchema>>>;
 export type _AssertCheckoutSessionOut = Assert<Mutual<CheckoutSessionOut, z.infer<typeof CheckoutSessionOutSchema>>>;
 export type _AssertClaimCreditsResponse = Assert<Mutual<ClaimCreditsResponse, z.infer<typeof ClaimCreditsResponseSchema>>>;
-export type _AssertCreditFlagReason = Assert<Mutual<CreditFlagReason, z.infer<typeof CreditFlagReasonSchema>>>;
 export type _AssertCreditsData = Assert<Mutual<CreditsData, z.infer<typeof CreditsDataSchema>>>;
 export type _AssertCreditsOrderStatusOut = Assert<Mutual<CreditsOrderStatusOut, z.infer<typeof CreditsOrderStatusOutSchema>>>;
 export type _AssertCreditsProgramProgressResponse = Assert<Mutual<CreditsProgramProgressResponse, z.infer<typeof CreditsProgramProgressResponseSchema>>>;

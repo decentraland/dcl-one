@@ -271,19 +271,8 @@ pub struct ImagePage {
     pub next: Option<Option<Cursor>>,
 }
 
-/// An optional consumer that commits its receipt with a newly published photo.
-/// Arguments after the connection are the photo, event, normalized owner and event time.
-pub type PhotoReceipt = fn(
-    &mut sqlx::PgConnection,
-    Uuid,
-    i64,
-    String,
-    NaiveDateTime,
-) -> futures::future::BoxFuture<'_, Result<(), sqlx::Error>>;
-
 #[derive(Clone)]
 pub struct Database {
-    photo_receipt: Option<PhotoReceipt>,
     pool: PgPool,
     api_url: String,
     world_places: Cache<String, Vec<String>>,
@@ -311,25 +300,11 @@ impl Database {
     ) -> Self {
         Self {
             pool,
-            photo_receipt: None,
             api_url: api_url.into(),
             world_places: Cache::builder()
                 .max_capacity(places_cache_max_size)
                 .time_to_live(Duration::from_secs(places_cache_ttl_seconds))
                 .build(),
-        }
-    }
-
-    /// Install before starting either uploads or ranking repair.
-    pub fn attach_photo_receipt(&mut self, receipt: PhotoReceipt) {
-        self.photo_receipt = Some(receipt);
-    }
-
-    /// Trial publication has already recorded a terminal receipt. Other uploads
-    /// can prompt a pass after commit. Lost hints are covered by the scan.
-    pub(crate) fn wake_photo_goals(&self) {
-        if self.photo_receipt.is_none() {
-            crate::jobs::hint(&self.pool, crate::shared::notifications::wake::PHOTO_GOALS);
         }
     }
 
@@ -637,7 +612,7 @@ impl Database {
         })
     }
 
-    /// Blob I/O finishes before this transaction. The marker, local receipt,
+    /// Blob I/O finishes before this transaction. The marker,
     /// all attached communities' counters and the `photo-taken` event
     /// ([`crate::events`]) either commit together or remain due.
     pub async fn publish_ranking(&self, id: Uuid) -> Result<(), sqlx::Error> {
@@ -696,12 +671,8 @@ impl Database {
                 &metadata,
                 occurred_at.and_utc().timestamp(),
             );
-            let (event, created, address) =
-                crate::events::record(&mut *conn, crate::events::PHOTO_TAKEN, id, &owner, &payload)
-                    .await?;
-            if let Some(receipt) = self.photo_receipt {
-                receipt(conn, id, event, address, created.naive_utc()).await?;
-            }
+            crate::events::record(&mut *conn, crate::events::PHOTO_TAKEN, id, &owner, &payload)
+                .await?;
             return Ok(true);
         }
         Ok(false)

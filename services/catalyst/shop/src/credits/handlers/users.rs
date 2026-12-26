@@ -1,28 +1,60 @@
-//! Signed enrollment, seasonal MANA progress and the separate paid USD balance.
+//! Signed USD balances and compatibility responses for the inactive program.
 
 use axum::Json;
-use axum::extract::{OriginalUri, Path, Query, State};
+use axum::extract::{OriginalUri, Path, State};
 use axum::http::HeaderMap;
+use axum::http::StatusCode;
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use super::signer_from;
 use crate::credits::SharedState;
 use crate::credits::dto::{
-    CreditsProgramProgressResponse, CreditsTotals, SeasonsData, UsdCredits, UserCreditsResponse,
+    CreditsData, CreditsProgramProgressResponse, CreditsTotals, ProgressSeason, ProgressWeek,
+    SeasonsData, UsdCredits, UserCreditsResponse, UserData,
 };
 use crate::credits::errors::ApiError;
 use crate::credits::history::HeldOut;
 use crate::credits::store::Credits;
 use crate::types::UsdCents;
 
+type Refusal = (StatusCode, Json<Value>);
+
 pub async fn enroll(
     State(state): State<SharedState>,
     original: OriginalUri,
     headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let signer = signer_from(&state, &headers, "post", "/users", &original).await?;
-    crate::credits::goals::enroll(&state, signer.as_str()).await?;
-    Ok(Json(serde_json::json!({"ok":true})))
+) -> Result<Refusal, ApiError> {
+    signer_from(&state, &headers, "post", "/users", &original).await?;
+    Ok((
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error":"No active season found"})),
+    ))
+}
+
+pub async fn challenge(
+    State(state): State<SharedState>,
+    original: OriginalUri,
+    headers: HeaderMap,
+) -> Result<Refusal, ApiError> {
+    signer_from(&state, &headers, "get", "/captcha", &original).await?;
+    Ok(no_claim(StatusCode::FORBIDDEN))
+}
+
+pub async fn claim(
+    State(state): State<SharedState>,
+    original: OriginalUri,
+    headers: HeaderMap,
+) -> Result<Refusal, ApiError> {
+    signer_from(&state, &headers, "post", "/captcha", &original).await?;
+    Ok(no_claim(StatusCode::BAD_REQUEST))
+}
+
+fn no_claim(status: StatusCode) -> Refusal {
+    (
+        status,
+        Json(json!({"ok":false,"message":"No unclaimed credits found"})),
+    )
 }
 
 pub async fn progress(
@@ -39,18 +71,29 @@ pub async fn progress(
         return Err(ApiError::forbidden("walletId does not match signer"));
     }
 
-    Ok(Json(
-        crate::credits::goals::progress(&state, &wallet).await?,
-    ))
-}
-
-#[derive(serde::Deserialize)]
-pub struct CreditsQuery {
-    pub status: Option<String>,
+    let blocked = Credits::claim_blocked_on(&state.credits.pool, &wallet).await?;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    Ok(Json(CreditsProgramProgressResponse {
+        season: ProgressSeason {
+            time_left: 0,
+            start_date: now.clone(),
+            end_date: now,
+            season_state: "ENDED".into(),
+        },
+        current_week: ProgressWeek { time_left: 0 },
+        user: UserData {
+            has_started_program: false,
+        },
+        credits: CreditsData {
+            available: 0.0,
+            expires_in: 0,
+            is_blocked_for_claiming: blocked,
+        },
+        goals: Vec::new(),
+    }))
 }
 
 pub async fn user_credits(
-    Query(query): Query<CreditsQuery>,
     State(state): State<SharedState>,
     Path(wallet_id): Path<String>,
     original: OriginalUri,
@@ -63,9 +106,7 @@ pub async fn user_credits(
     if signer.as_str() != wallet {
         return Err(ApiError::forbidden("walletId does not match signer"));
     }
-    Ok(Json(
-        user_credits_body(&state, &wallet, query.status.as_deref()).await?,
-    ))
+    Ok(Json(user_credits_body(&state, &wallet).await?))
 }
 
 /// What `GET /users/{address}/credits` answers for `wallet` (lowercase), the
@@ -75,7 +116,6 @@ pub async fn user_credits(
 pub(crate) async fn user_credits_body(
     state: &SharedState,
     wallet: &str,
-    status: Option<&str>,
 ) -> Result<UserCreditsResponse, ApiError> {
     let mut tx = state.credits.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -85,21 +125,10 @@ pub(crate) async fn user_credits_body(
     let held = Credits::held_on(&mut *tx, wallet).await?;
     let mut response =
         user_credits_response(spendable.spendable_cents(), held, state.card_purchases());
-    let (credits, total, _) =
-        crate::credits::goals::user_credits_on(&mut tx, wallet, status).await?;
-    response.credits = credits;
-    response.total_credits = total;
-    response.totals.expiring = total;
-    let flag = crate::credits::goals::flag_reason(&mut tx, wallet).await?;
+    let blocked = Credits::claim_blocked_on(&mut *tx, wallet).await?;
     tx.commit().await?;
-    if let Some((at, reason)) = flag {
-        response.credits.clear();
-        response.total_credits = 0.0;
-        response.totals.expiring = 0.0;
-        response.message = Some(format!(
-            "User {wallet} was flagged for multi-accounting at {at} UTC"
-        ));
-        response.reason = Some(reason);
+    if blocked {
+        response.message = Some("Claiming is unavailable".into());
         response.is_blocked_for_claiming = Some(true);
     }
     Ok(response)
@@ -113,7 +142,6 @@ fn user_credits_response(
     let cents = UsdCents::new(spendable_cents);
     UserCreditsResponse {
         message: None,
-        reason: None,
         is_blocked_for_claiming: None,
         credits: Vec::new(),
         total_credits: 0.0,
@@ -159,8 +187,12 @@ pub async fn balance(
     }))
 }
 
-pub async fn seasons(State(state): State<SharedState>) -> Result<Json<SeasonsData>, ApiError> {
-    Ok(Json(crate::credits::goals::season_document(&state).await?))
+pub async fn seasons() -> Json<SeasonsData> {
+    Json(SeasonsData {
+        last_season: None,
+        current_season: None,
+        next_season: None,
+    })
 }
 
 pub async fn status(
@@ -181,7 +213,7 @@ pub async fn status(
         return Err(ApiError::forbidden("walletId does not match signer"));
     }
     Ok(Json(
-        crate::credits::goals::status(&state, signer.as_str()).await?,
+        json!({"ok":true,"data":{"status":"not_registered","optedOutAt":null}}),
     ))
 }
 
@@ -190,7 +222,7 @@ pub async fn unregister(
     Path(wallet): Path<String>,
     original: OriginalUri,
     headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Refusal, ApiError> {
     let signer = signer_from(
         &state,
         &headers,
@@ -202,12 +234,17 @@ pub async fn unregister(
     if !signer.as_str().eq_ignore_ascii_case(&wallet) {
         return Err(ApiError::forbidden("walletId does not match signer"));
     }
-    crate::credits::goals::opt_out(&state, signer.as_str()).await?;
-    Ok(Json(serde_json::json!({"ok":true})))
+    Ok((
+        StatusCode::NOT_FOUND,
+        Json(json!({"ok":false,"error":"User not found"})),
+    ))
 }
 
-pub async fn season(State(state): State<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(crate::credits::goals::season_status(&state).await?))
+pub async fn season() -> Refusal {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error":"No active season found"})),
+    )
 }
 
 #[cfg(test)]

@@ -216,11 +216,8 @@ shared = [
   "social.user_bans",
 ]
 shop = [
-  "camera_reel.photo_events",
   "content.active_pointers",
   "content.deployments",
-  "explore.event",
-  "explore.mirror_state",
   "land_authz.authz_event",
   "land_authz.estate_land",
   "land_authz.index_cursor",

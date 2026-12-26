@@ -429,7 +429,7 @@ fn metadata_json(address: &str, place_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries_at_the_cap() {
+async fn upload_rolls_back_the_photo_and_ranking_on_event_failure_then_retries_at_the_cap() {
     let mut settings = Settings::new(API_URL);
     settings.writes_enabled = true;
     settings.max_images_per_user = 1;
@@ -482,12 +482,7 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
         .bind(community)
     };
 
-    Arc::get_mut(&mut s.state)
-        .unwrap()
-        .db
-        .attach_photo_receipt(|_, _, _, _, _| {
-            Box::pin(async { Err(sqlx::Error::Protocol("receipt unavailable".into())) })
-        });
+    sqlx::query("ALTER TABLE camera_reel.photo_events ADD CONSTRAINT block_publication CHECK (false) NOT VALID").execute(s.db().pool()).await.unwrap();
     let headers = signed_headers(&signer, "post", &path, true).await;
     let (status, _, _) = send(s.app(), "POST", &path, headers, Some((body.clone(), &ct))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -496,10 +491,10 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
     assert!(events_of(&s, &owner).await.is_empty());
     assert_eq!(s.withheld(&hash).await.as_deref(), Some(WITHHELD_DELETED));
 
-    Arc::get_mut(&mut s.state)
-        .unwrap()
-        .db
-        .attach_photo_receipt(|_, _, _, _, _| Box::pin(async { Ok(()) }));
+    sqlx::query("ALTER TABLE camera_reel.photo_events DROP CONSTRAINT block_publication")
+        .execute(s.db().pool())
+        .await
+        .unwrap();
     let headers = signed_headers(&signer, "post", &path, true).await;
     let (status, _, resp) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
@@ -526,7 +521,7 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
 }
 
 #[tokio::test]
-async fn photo_receipt_uses_publication_time_after_upload_work() {
+async fn photo_event_uses_publication_time_after_upload_work() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
@@ -534,21 +529,7 @@ async fn photo_receipt_uses_publication_time_after_upload_work() {
     let bytes = bytes::Bytes::from_static(b"photo");
     let hash = s.hash(&hash_bytes_v1(&bytes));
     let photo = image(&owner, &hash, &hash, true, "");
-    let mut db = s.db().clone();
-    db.attach_photo_receipt(|conn, _, event, _, created| {
-        Box::pin(async move {
-            let published: bool = sqlx::query_scalar(
-                "SELECT created_at = $2 AND created_at > transaction_timestamp()
-             FROM camera_reel.photo_events WHERE id = $1",
-            )
-            .bind(event)
-            .bind(created.and_utc())
-            .fetch_one(conn)
-            .await?;
-            assert!(published, "Credits received the publication timestamp");
-            Ok(())
-        })
-    });
+    let db = s.db();
     let mut tx = db.pool().begin().await.unwrap();
     Database::insert_image_within_limit_on(&mut tx, &photo, 500, None, None)
         .await
@@ -863,7 +844,7 @@ async fn ranking_repair_discovers_a_legacy_upload_after_an_empty_first_pass() {
 }
 
 #[tokio::test]
-async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once() {
+async fn photo_event_failure_rolls_back_publication_and_repair_records_it_once() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
@@ -875,36 +856,21 @@ async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once
         false,
         "",
     );
-    let mut db = s.db().clone();
+    let db = s.db();
     db.insert_image_within_limit(&photo, 500)
         .await
         .unwrap()
         .unwrap();
-    db.attach_photo_receipt(|_, _, _, _, _| {
-        Box::pin(async { Err(sqlx::Error::Protocol("receipt unavailable".into())) })
-    });
+    sqlx::query("ALTER TABLE camera_reel.photo_events ADD CONSTRAINT block_publication CHECK (false) NOT VALID").execute(s.db().pool()).await.unwrap();
     assert!(db.publish_ranking(photo.id).await.is_err());
     assert!(events_of(&s, &owner).await.is_empty());
-    db.attach_photo_receipt(|conn, id, event, address, created| {
-        Box::pin(async move {
-            let found: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM camera_reel.photo_events WHERE id=$1 AND photo_id=$2
-             AND user_address=$3 AND created_at=$4 AND kind='photo-taken')",
-            )
-            .bind(event)
-            .bind(id)
-            .bind(address)
-            .bind(created.and_utc())
-            .fetch_one(conn)
-            .await?;
-            assert!(found);
-            Ok(())
-        })
-    });
+    sqlx::query("ALTER TABLE camera_reel.photo_events DROP CONSTRAINT block_publication")
+        .execute(s.db().pool())
+        .await
+        .unwrap();
     db.publish_ranking_before(photo.id, Some(Instant::now() + Duration::from_secs(3)))
         .await
         .unwrap();
-    db.attach_photo_receipt(|_, _, _, _, _| panic!("duplicate receipt"));
     db.publish_ranking(photo.id).await.unwrap();
     assert_eq!(events_of(&s, &owner).await.len(), 1);
     s.done().await;

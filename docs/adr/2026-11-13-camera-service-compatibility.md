@@ -36,13 +36,6 @@ transactions on one hash are serialized in the database, and their in-process
 denylist projections in the handlers; blob I/O runs outside both.
 
 Photo events and their consumers use the existing database and job registry.
-The Credits photo worker commits its receipt, progress, locally signed MANA
-grant and Social notification together. Receipts are the acknowledgement;
-a bounded scan round is only a scheduling aid and must revisit failed or
-late-committing events even while new events arrive. Seasonal MANA grants are
-separate from the paid USD wallet and its settlement path. Credits reads feature
-flags with its own configured audience rather than borrowing another domain's
-remote answer. No active season, signing key or financial balance is seeded.
 
 ## Consequences
 

@@ -79,12 +79,10 @@ to the `shop` area. A successful import alone does not settle it.
 
 ### Past seasons are not migrated
 
-The product owner decided not to migrate past seasons, goals, season-goal
-assignments or per-wallet progress. The node starts with no active season and
-no seeded financial balance: a season exists once it is added to
-`credits.seasons` and `credits.season_goals`, and `shop::credits::goals` runs it. The seasonal
-runtime stays: the photo, log-in, visit-location and visit-event-and-stay
-goals, claims, signed MANA grants and reminders.
+The import excludes seasons, goal assignments and per-wallet progress.
+The program routes serve the [inactive state](../../DATABASE.md#inactive-credits-program-workload).
+No seasonal goal issues a grant. The USD ledger and its settlement path
+remain independent.
 
 Money is kept apart from that history:
 
@@ -103,8 +101,7 @@ Money is kept apart from that history:
 - Apple activation requires a single issuer and a reconciled import.
 - Retiring the previous treasury or credits service waits for the proceeds
   reconciliation and for the last held proceeds to be imported.
-- `/shop-api/v1/credit-program/seasons` lists only seasons the node holds;
-  past seasons and their progress are not shown.
+- `/shop-api/v1/credit-program/seasons` returns three null season slots.
   `/shop-api/v2/credit-program/seasons` is still an unwritten route that
   answers `503`.
 - Changing any of these boundaries updates this record and the matching

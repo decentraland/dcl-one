@@ -720,14 +720,13 @@ The listing handlers retry a serialization conflict (SQLSTATE
 A fourth conflict fails the pass and activates the dispatcher backoff.
 Full client event batches use 18 seconds to pace writes to the primary.
 Handlers with a five-second error interval retry after five seconds,
-doubling to a minute. Private voice, builder, auth and room goals retry
+doubling to a minute. Private voice, builder and auth retry
 at their normal interval.
 Normal intervals apply after draining.
 
 | Handler | Input and cutoff | Maximum per pass |
 | --- | --- | --- |
 | `auth-api-identity-sweep` | Every 30 seconds, expired relay claims, identities, tombstones, requests and deletion attempts | 100 relay claims and 1,000 per other category |
-| `credits-room-goal-retention` | Every minute, room events older than 30 days | 1,000 rows |
 | `builder-validation-requests` | Every ten minutes, settled requests | 1,000 rows |
 | `client-events-purge` | Hourly, client events past the configured retention | 5,000 rows |
 | `profile-image-jobs-retention` | Hourly, closed and unclaimed profile image jobs | 5,000 per category |
@@ -5658,8 +5657,8 @@ names. The dispatcher checks each handler's lease, eligibility and deadline
 independently. Timers cover missed signals, older producers and future
 deadlines. An API-only replica does not start a dispatcher.
 
-Six handlers run on deadlines alone. Credits writers schedule
-`credits-reminders` and `credits-daily-summary` every five minutes. Social
+Five handlers run on deadlines alone. Credits writers schedule
+`credits-daily-summary` every five minutes. Social
 writers register `badges-presence-sweep` even when occupancy checks are
 disabled, so expiry and pruning continue. The badge processor registers
 `badges-recount` every five minutes when enabled. An enabled broadcast
@@ -5877,7 +5876,6 @@ a row can be claimed again while its first claim is still working.
   `events_started`, or 30 minutes after the notice when the metadata has no such time
   (both retried every 5 minutes at least), the end of the UTC day for
   `credits_reminder_usage_24_hours`,
-  the end of the UTC week for the reminders of the week's goals, and a day for
   `credits_reminder_usage` and `worlds_missing_resources`. An availability alert ends
   `skipped` when `shop.item_availability_watch.on_sale` is false at its send, which
   leaves its request pending for the watcher's next transition; a receipt has no end.
@@ -5938,7 +5936,7 @@ if another pass selected the same coupon before waiting for a lock.
 one writer of `social.notifications` and its `social.notification_deliveries`
 email row, for every producer: Social's own and Shop's sale, royalty, transfer,
 rental, on-chain bid (`bid_received`, `shop/src/market/bid_notices.rs`), tip,
-favorite-discount, credits and goal notices. Writes use the producer's executor,
+favorite-discount and credits notices. Writes use the producer's executor,
 so the notice commits with the producer's transaction. Ordinary batches use one
 statement and upsert by `id` (or by `(address, broadcast_key)` for keyed notices),
 refreshing metadata and occurrence time. Worlds' three quota kinds
@@ -5964,7 +5962,7 @@ transaction as the bidder notice and cursor. This adds at most one row per
 eligible log (200 per page) to each table. This notice gets a terminal
 `skipped` email decision even for a confirmed subscriber.
 
-For every new Shop notice, including keyed credit goals and reminders,
+For every new Shop notice,
 the shared writer reads `social.subscriptions.details` by wallet within
 the insert statement. Either `ignore_all_in_app = true` or
 `message_type.<type>.in_app = false` hides the notice. Missing or
@@ -6157,8 +6155,8 @@ identify which photo's claimed MIME to use.
 Both Camera upload routes [publish in the insert transaction](docs/adr/2026-12-17-camera-upload-publication.md).
 Each upload stores both blobs under the shared store lock, changes its own
 `ranking_published` from false to true, records the event and applies the
-contribution once per attached local community. The optional trial receipt and
-release of deletion withholding commit with those writes. Each finalisation SQL
+contribution once per attached local community. The
+release of deletion withholding commits with those writes. Each finalisation SQL
 statement after storage has a three-second timeout or the connection's shorter
 limit. Failure rolls back all SQL changes, including the owner's image slot.
 Unreferenced bytes are subject to normal store collection. Camera upload, review
@@ -6698,19 +6696,18 @@ writers and new membership inserts cannot silently inherit an older stamp.
 These live voice membership tables are excluded by the TS Comms import; none of
 its load steps reads or writes the new stamp or operational webhook tables.
 
-Required receiver delivery saves its canonical event bytes once. The receipt's
-`required_receivers` snapshots the initial badge/credit write switches;
-`accepted_receivers` records each owner's acceptance after rechecking the exact
-claim and handoff attempt. Both are fixed `smallint` masks in 0..3, with acceptance
-a subset of the admitted set. They add four scalar data bytes per receipt (before
-tuple alignment), no variable payload or additional effect slots. Duplicate
-intake cannot change the required set. A disabled required receiver remains
-pending without blocking another available receiver's checkpoint; complementary
-replicas can collectively complete delivery. A newly enabled receiver acquires no
-retrospective obligation. The saved no-fact disposition for a successfully
-unrecognized/refused room completes without fabricating acceptance. Failed room
-resolution remains pending. Actual facts complete only after every admitted owner
-accepts under its existing retention and idempotent progress rules. The delivery
+Required receiver delivery saves its canonical event bytes once. New admissions
+snapshot the badge write switch in `required_receivers`. A duplicate cannot
+change that set. A required badge sink that is unavailable leaves its bit
+pending. The delivery checkpoint rechecks the exact claim and handoff attempt.
+The two smallint masks accept values in 0..3, and `accepted_receivers` remains
+a subset of `required_receivers`. For an older admission with a pending Credits
+bit and no Credits sink, Comms records `commsRetiredCredits` (UTC epoch seconds)
+on the existing `room_handoff` effect and sets that bit in one transaction.
+This single bounded update fits the deferred payload reservation. It leaves
+the badge obligation unchanged. Completed bits are never delivered again.
+A no-fact disposition completes without marking any receiver as delivered.
+Failed room resolution stays pending. The delivery
 and checkpoint are separate transactions; a lost claim retries the same stable
 fact ID without acknowledging the old worker. These columns are part of the new
 webhook table's canonical creation, not an alteration of an existing deployed
@@ -7617,10 +7614,11 @@ transaction (the listener's actor is `pg:credits.wallet_flags`), the notified
 or admin unflag (`DELETE /credits/admin/flags/{address}`) and the credits
 operator's unblock
 (`admin_store.rs` `admin_set_blocked`), which deletes the wallet's flag in the
-transaction that clears its block. Readers are the credits claim (`EXISTS` by
-address, folded into the captcha claim and the balance reports as
-`is_blocked_for_claiming`; the spend and the reservation read the operator's
-block alone, so a flag never holds credits a wallet has), a studio's grant
+transaction that clears its block. Balance, stream and progress requests combine
+a flag lookup with the operator block by wallet. Only the boolean and a generic
+message are public to that wallet. The admin listing retains the evidence.
+Spending and reservation check the operator's
+block alone, so a flag never holds credits a wallet has. Other readers are a studio's grant
 (`studio_grants.rs`, `EXISTS` by address under the studio's lock, after the
 studio's own checks) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
@@ -7645,8 +7643,8 @@ INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
 and keep the flags raised while no listener is up: the next step if the
 database gains other roles.
 
-Invariants: a flag is a signal, not a verdict: it holds the credits claim and
-refuses a studio's grant to the wallet, nothing else, and the admin's unflag
+Invariants. A flag sets the wallet's claim block indicator and
+refuses a studio's grant to the wallet. The admin's unflag
 or the operator's unblock deletes it; nothing
 else does, and a flag never expires. A wallet has at most one flag (the
 primary key); flagging it again keeps `flagged_at` and takes the new source,
@@ -8439,13 +8437,15 @@ another post.
 
 `credits.notify_balance()` and `credits.notify_balance_of_sender()`
 (`schemas/60_ops.sql`) announce a wallet's address on the `credits_balance`
-channel after any change to what `GET /credits/users/{address}/credits`
-answers from:
+channel on these writes. The stream refreshes its USD snapshot and block
+indicator. A historical grant notification can wake the stream without
+changing its response.
+
 - a row of `credits.wallets` inserted or updated;
 - a row of `credits.authorizations` inserted or changing `status`;
 - a row of `credits.wallet_flags` inserted, updated (a re-flag is the
   admin's upsert) or deleted;
-- a row of `credits.goal_grants` inserted or updated (a claim);
+- a row of `credits.goal_grants` inserted or updated;
 - a row of `credits.usages` inserted, announced by its `sender`.
 
 The reader is the balance stream (`GET /credits/users/{address}/credits/stream`,
@@ -8458,8 +8458,7 @@ on a stall stays open until its `UNLISTEN *` cleanup ends, and closes then: a
 process holds at most two listener connections, and at that cap it waits
 while its streams rely on their own re-reads. Each
 stream re-reads its balance when its wallet is announced, and on its own
-about every minute: what only the clock changes, a credit or a pledge
-expiring, reaches it that way. A read that fails is retried with backoff,
+about every minute to observe time-dependent changes such as pledge expiry. A read that fails is retried with backoff,
 and announcements meanwhile wait for it. Each read is one REPEATABLE READ,
 READ ONLY snapshot, so the spendable balance and the hold agree.
 
@@ -8963,7 +8962,7 @@ gauge and `cap_near_limit` sum it like any settlement; the fold's own replay
 reads the recorded kind and moves nothing.
 
 The maintenance tick purges rows a day past `expires_at`, oldest first, in
-batches of the captcha purge's size, by `name_routes_expires_idx`, and only
+batches of up to 5,000, by `name_routes_expires_idx`, and only
 those whose expiry the CreditUsed index of their chain and manager has folded
 past (`expires_at < LEAST(now - 1 day, folded_block_time)`, the credits'
 expiry bound, `usage::fold_bound_sql`): an upper limit on the same index range
@@ -9735,49 +9734,10 @@ row per finalised upload, written in the transaction that sets
 statement that changes it. `payload` is the upstream body `{type: "camera",
 subType, key, timestamp, metadata}`. Writes follow the upload rate.
 
-Unless an upload recorded an inline trial receipt, a successful upload signals
-`photo_taken` on `catalyst_jobs` after commit. The `credits-photo-goals`
-handler in `notification-dispatch`
-batches signals and scans every five seconds to cover missed signals,
-older uploaders and repairs. It reads committed `photo-taken` rows lacking a
-receipt in `credits.photo_goal_receipts`. Receipt and effects commit together;
-the outbox holds no consumer state. This anti-join also sees transactions
-that commit after a higher event ID has already been processed. A sequence
-ID alone is not a safe consumer watermark. Each new pass revisits the last
-100 IDs for recent late commits. Older gaps use the periodic reconciliation.
-The community photo counts are
-applied directly in the upload's finalising transaction and do not read the
-outbox.
-
-With `CREDITS_TRIAL_MODE=true`, both upload finalisation and legacy ranking repair
-also commit a terminal Credits receipt on the same connection. Shop reads
-the season at the event's `created_at` and inserts one receipt for the
-normalised owner. For `photo-taken`, PostgreSQL sets this time at event
-insertion with `statement_timestamp()`, after the upload lock and storage waits.
-The payload timestamp still records the image's creation time. The outcome is `disabled` during a season and `no-season`
-otherwise. These two SQL statements run once per published photo. They
-never advance a goal or sign a grant. Failure rolls back the upload or keeps a legacy
-row pending for repair. A visibility change creates no receipt.
-
-Keep `CREDITS_TRIAL_PHOTO_SCAN_DISABLED=false` (the default) while upgrading.
-Every replica that can publish a photo must run the new trial writer,
-including replicas that only repair pending uploads. Drain older writers and
-their transactions, then verify that this query returns zero before enabling
-the switch and restarting the trial fleet.
-
-```sql
-SELECT count(*) FROM camera_reel.photo_events e
-WHERE e.kind = 'photo-taken' AND NOT EXISTS (
-    SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id = e.photo_id
-);
-```
-
-An empty snapshot cannot rule out a later commit by an old writer. Keep the
-scan in mixed fleets. At startup a backlog, read error or three-second timeout
-keeps the scan running until the next restart. Check the delivery handlers
-for the absence of `credits-photo-goals` after a clean cutover. Before rolling
-a writer back, restore the scan on a trial writer and verify registration.
-Outside trials the switch has no effect.
+The publishing transaction applies community counts directly. Uploads and
+ranking repairs record `photo-taken` at statement time after storage and lock
+waits. The payload retains the image creation time. The outbox holds no
+consumer state and publication requires no Credits receipt.
 
 Invariants: rows are never updated; the leased
 `camera-photo-events-retention` handler deletes rows older than 30 days, 1000 per
@@ -9787,104 +9747,22 @@ misses events. `user_address` is the photo's owner, lowercase. The bootstrap
 defines the table; an existing database gains it from the object pass, so no
 step exists.
 
-## Seasonal goal rewards workload
+## Inactive Credits program workload
 
-`shop::credits::goals` reads Camera photo facts and Social subscription facts
-using the existing database pool. `credits.seasons` and `credits.season_goals`
-hold season windows, MANA limits and assignments for `take-photo`, `log-in`,
-`visit-location` and `visit-event-and-stay`. These tables have no active
-monetary seed. `credits.program_opt_outs` records enrollment
-withdrawal separately from the paid wallet's identity.
+Season and enrollment status reads return a fixed inactive, unregistered state.
+Progress reads only the wallet block indicator. Balance reads and stream frames
+use the same snapshot for that indicator and the USD ledger view. They return
+an empty seasonal list and zero seasonal totals. Registration, opt-out and
+captcha requests retain their authentication checks and refuse without writes.
+Historical program tables and notification kinds remain available. No job
+issues seasonal grants, advances progress or schedules goal reminders.
 
-The worker writes one durable `credits.photo_goal_receipts` row per processed
-photo, including terminal ineligibility decisions. Eligible photos update
-`credits.goal_progress`, keyed by wallet, season, week and goal. Completion
-creates one `credits.goal_grants` row with immutable signature terms and one
-keyed Social notification with its delivery records. All four effects share
-one transaction. A failed signature or notification rolls back progress and
-the receipt so the event can be retried. No network call runs inside this
-transaction. Per-wallet advisory locks serialize progress and enrollment;
-claim serialization enforces the weekly and season limits.
-
-MANA amounts use integer wei in `numeric(78,0)` and exact integer arithmetic.
-The signed grant binds wallet, chain, manager, amount, expiry and salt.
-`credits.usages` supplies consumption by the same chain, manager and credit
-hash. Goal grants never credit or settle the paid USD ledger. Wallet-scoped
-reads use the progress and grant primary-key prefixes. The partial receipt
-index on `(address, season_id, week_id, ordinal)` for counted photos serves
-the ordered `photosTaken` lookup; the pending-photo query uses the unique
-receipt identity. `METRICS.md` records the synthetic access-path measurement.
-Production volume and latency remain unmeasured.
-
-The `credits-reminders` handler reads progress rows of the current week and grants
-for its weekly reminders by the progress and grant primary keys. Its usage
-reminders read claimed grants expiring within seven days or one day through
-the partial index on `credits.goal_grants (expires_at) WHERE claimed_at IS NOT
-NULL`, which the object pass creates on existing databases. Notifications are
-keyed per wallet, season and week, so a rerun inserts nothing.
-
-The worker runs through the existing leased job registry under the Ops write
-gate. Receipts survive photo deletion and event retention; changing visibility
-does not undo a reward. The Camera event retention window still bounds crash
-recovery: a worker more than 30 days behind cannot recover deleted facts.
-These new relations are created by the schema object pass on existing
-databases, without resetting wallet, photo or notification data.
-
-Credits reads the [shared publications](#shared-feature-flag-documents) for
-`dapps` and `explorer` when `CREDITS_FEATURE_FLAGS_URL` is configured. A failed
-publication, a failed database read or an age above two Credits refresh
-periods removes that policy independently. The trial restriction still
-disables goals. Otherwise the gate reads both apps' local overrides in one
-statement on its connection through `shared::feature_flags::local_overrides_of`.
-A disabled Credits program is terminal even when Explorer is unavailable.
-Enabling the Explorer check locally cannot supply a missing allowlist.
-Missing required policy leaves the photo retryable.
-
-`credits.captcha_attempts` holds a wallet's failure count and most recent
-failure time. Three failures block claims for 24 hours from the last failure;
-a successful solve clears the row. The existing `credits.captcha_challenges`
-table records `generated_at` for the minimum solve-time check and keeps a
-two-hour challenge lifetime. Both challenge and failure updates take the
-same wallet lock. The additive `0043_credits_captcha_generated_at` step
-preserves existing challenges and establishes their solve-time baseline.
-
-### Room-driven goals
-
-On an Ops-writing node, the verified LiveKit join and leave facts for an
-enrolled wallet go to `credits.goal_room_events` before webhook
-acknowledgement. The event ID deduplicates redelivery. Only a new fact
-schedules a `credits-room-event` hint after commit. The leased
-`credits-room-goals` handler in `notification-dispatch` reads up to 100
-pending facts and up to 100 due timers per pass. The five-second recovery
-pass also runs in quiet rooms and after missed hints. An indexed
-30-day retention sweep removes old room facts in bounded batches. Goal
-progress, fact acknowledgement, signed grants and completion notices
-commit together under the same wallet lock used by opt-out and claims.
-
-`credits.goal_login_days` deduplicates login by UTC date, wallet, season and
-week. Enrollment commits the date as pending with the signed enrollment.
-Processing it separately lets flags or signing recover without rejecting
-enrollment. A new login step and its grant and notice clear the pending date
-in one transaction. The room handler retries up to 100 pending dates per
-pass through the partial pending index. Reads include the counted dates
-from the same read-only snapshot as progress and balance. A join in the
-scheduled world completes that week's location goal.
-Room joins pin the approved Explore event occurrence against the canonical
-world or the parcel set of the verified scene deployment. A mirrored event
-must have been observed in a complete scan from the configured source that
-started at or after the join. A missing deployment or an uncovered mirror
-keeps event resolution pending while other goals can advance. A matching
-leave or a fresh, complete LiveKit roster for the exact participant session
-supplies the time within the pinned occurrence and assignment window. The
-handler unions overlapping intervals for each event and completes one step
-per distinct event with five minutes of confirmed time. It awards room goals
-while the corresponding season and week are still claimable.
-`credits.goal_event_visits` holds those intervals and the pending timers
-across restarts. The due index contains only visits awaiting a timer check.
-
-Step `0079_credits_seasonal_visit_goals` widens the existing season-goal
-constraint. The object pass creates the room facts, login days and visit tables.
-`METRICS.md` records the synthetic queue and timer read measurements.
+Before production cutover, verify that each serving database has no current or scheduled
+season and no unexpired seasonal grants, claimed or unclaimed. Drain older
+producers and repeat the check. A missing result or any live obligation holds
+the rollout. Check the original service separately before its retirement,
+since its seasonal grants are excluded from the import. Existing signatures
+remain spendable on chain until expiry.
 
 ## Camera reel import workload
 
