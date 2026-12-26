@@ -629,6 +629,16 @@ describe("approvals", () => {
     expect([posts.length, wallet.signed.length, asked]).toEqual([0, 0, 0]);
   });
 
+  it.each<[string, () => Promise<void>, abstract new (...args: never[]) => Error]>([
+    ["what rules the sale out, when something does", () => Promise.reject(new RangeError("reported")), RangeError],
+    ["that it wasn't told of it, when nothing does", () => Promise.resolve(), ApprovalNotShownError],
+  ])("tells an owner whose permission is missing %s", async (_what, beforeAsk, error) => {
+    const wallet = fakeWallet();
+    const posts = missing();
+    await expect(ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: wallet.address, shown: false, beforeAsk })).rejects.toBeInstanceOf(error);
+    expect([posts.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("says that the wallet is about to be asked only when one is missing", async () => {
     const wallet = fakeWallet();
     let approved = true;

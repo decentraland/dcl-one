@@ -501,7 +501,7 @@ export class ApprovalNotShownError extends Error {
  * owner read first: a wallet that switched accounts since signs or sends nothing for it, and nothing is kept under another
  * owner's key. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
  * `ApprovalNotShownError` instead of being asked for. `given`: this page saw it confirmed a moment ago, so it is read again for
- * a few seconds before it counts as missing. `beforeAsk`: the permission is missing and is about to be asked for;
+ * a few seconds before it counts as missing. `beforeAsk`: the permission is missing and is about to be asked for, or shown first;
  * the decision may have waited behind another one, so a caller reads again there what asking depends on, and throws to ask
  * for nothing; it is bounded like a read. `onAsk`: the wallet is about to be asked for it. Each read is bounded
  * (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent. While a permission this page
@@ -612,8 +612,9 @@ async function decidePermission(
     forget();
     return null;
   }
-  if (opts.shown === false) throw new ApprovalNotShownError();
+  // What rules the sale out is found before its owner is shown what to authorize for it, as before it is asked for.
   if (opts.beforeAsk) await bounded(opts.beforeAsk(), readTimeoutMs);
+  if (opts.shown === false) throw new ApprovalNotShownError();
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };
