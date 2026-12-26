@@ -249,6 +249,10 @@ across workers:
   keyframes use). `gltf` validates none of these, and upstream bevy panics on them. One warning per
   animation names the file, the number skipped and the first one's reason. Animating a
   pointed-to property (a material's emissive, say) is not supported.
+- A mesh that a scene draws with a skin whose joints it does not all hold loads without joint data
+  and keeps its nodes' places. Nodes share a mesh, so none that draws it is skinned, even one whose
+  own skin is whole. One warning names the file and the skin. glTF forbids such a skin, `gltf` does
+  not check it, and upstream bevy panics on it.
 - **Throwaway**: `KHR_mesh_quantization` (upstream #25954, backported without its coordinate
   conversion). A file that requires it loads: integer positions and texture coordinates are read
   as the floats they stand for, normals and tangents only from the signed normalized formats the
