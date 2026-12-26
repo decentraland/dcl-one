@@ -91,6 +91,17 @@ const BLOCKING_CONDITION: &str = r#"NOT EXISTS (
               ELSE f.address_requester END)
   )"#;
 
+/// `FROM … WHERE` of the friends of `$1`: active friendships without a block in either direction.
+/// The blocks are one set, since a generic plan of [`BLOCKING_CONDITION`] compares them all with
+/// each friend.
+const FRIENDS_FROM: &str = r#"FROM social.friendships f
+  WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1)
+    AND CASE WHEN f.address_requester = $1 THEN f.address_requested
+             ELSE f.address_requester END NOT IN (
+      SELECT blocked_address FROM social.blocks WHERE blocker_address = $1
+      UNION ALL
+      SELECT blocker_address FROM social.blocks WHERE blocked_address = $1)"#;
+
 /// The pair probe on the expressions of `friendships_unordered_pair_uidx`.
 const PAIR_COND: &str = "LEAST(address_requester, address_requested) = LEAST($1, $2) \
      AND GREATEST(address_requester, address_requested) = GREATEST($1, $2)";
@@ -340,9 +351,7 @@ impl Db {
             SELECT CASE WHEN f.address_requester = $1 THEN f.address_requested
                         ELSE f.address_requester END AS friend,
                    COUNT(*) OVER () AS total
-            FROM social.friendships f
-            WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1)
-              AND {BLOCKING_CONDITION}
+            {FRIENDS_FROM}
             ORDER BY f.created_at DESC, friend
             LIMIT $2 OFFSET $3
             "#
@@ -367,9 +376,7 @@ impl Db {
 
     pub async fn count_friends(&self, address: &str) -> Result<i64, DbError> {
         let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM social.friendships f \
-             WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1) \
-               AND {BLOCKING_CONDITION}"
+            "SELECT COUNT(*) {FRIENDS_FROM}"
         )))
         .bind(address.to_lowercase())
         .fetch_one(&self.pool)
@@ -1593,6 +1600,70 @@ impl Db {
     pub(crate) async fn expire_social_event_payloads(&self) -> Result<u64, DbError> {
         Ok(sqlx::query("DELETE FROM social.event_payloads WHERE id IN (SELECT id FROM social.event_payloads WHERE expires_at<=timezone('UTC',now()) ORDER BY expires_at,id LIMIT 64 FOR UPDATE SKIP LOCKED)")
             .execute(&self.pool).await?.rows_affected())
+    }
+}
+
+#[cfg(test)]
+mod friends_plan_tests {
+    use super::*;
+    use serde_json::Value;
+
+    /// The most rows a node of `plan` returns over all its loops.
+    fn most_rows(plan: &Value) -> f64 {
+        let own = plan["Actual Rows"].as_f64().unwrap() * plan["Actual Loops"].as_f64().unwrap();
+        let below = plan["Plans"].as_array().into_iter().flatten();
+        below.map(most_rows).fold(own, f64::max)
+    }
+
+    #[tokio::test]
+    async fn a_friends_list_reads_the_blocks_once_with_any_plan() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        // 300 friends, asked by either side. `me` blocks 100 wallets and another 100 block
+        // `me`; friends 1 to 4 are among them.
+        sqlx::raw_sql(
+            "INSERT INTO social.friendships
+                 (id, address_requester, address_requested, is_active, last_action, last_actor)
+             SELECT gen_random_uuid(), CASE WHEN n % 2 = 0 THEN 'me' ELSE 'friend' || n END,
+                    CASE WHEN n % 2 = 0 THEN 'friend' || n ELSE 'me' END, true, 'accept', 'me'
+             FROM generate_series(1, 300) n;
+             INSERT INTO social.blocks (blocker_address, blocked_address)
+             SELECT 'me', CASE WHEN n <= 2 THEN 'friend' ELSE 'other' END || n
+             FROM generate_series(1, 100) n
+             UNION ALL
+             SELECT CASE WHEN n <= 4 THEN 'friend' ELSE 'other' END || n, 'me'
+             FROM generate_series(3, 102) n;
+             ANALYZE social.friendships, social.blocks;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let db = Db::new(pool.clone());
+        let mut expected: Vec<String> = (5..=300).map(|n| format!("friend{n}")).collect();
+        expected.sort();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "PREPARE friends(text) AS SELECT COUNT(*) {FRIENDS_FROM}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET plan_cache_mode = {mode}")))
+                .execute(&pool)
+                .await
+                .unwrap();
+            let (mut friends, total) = db.get_friends("me", 500, 0).await.unwrap();
+            friends.sort();
+            assert_eq!((&friends, total), (&expected, 296), "{mode}");
+            assert_eq!(db.count_friends("me").await.unwrap(), 296, "{mode}");
+            let plan: Value =
+                sqlx::query_scalar("EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE friends('me')")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!(most_rows(&plan[0]["Plan"]) <= 300.0, "{mode}: {plan}");
+        }
     }
 }
 
