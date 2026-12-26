@@ -1,6 +1,6 @@
 //! The verified LiveKit webhook invalidates cached room occupancy. A
-//! [`RoomEventStore`] routes durable facts to the badge and credit receivers
-//! enabled at admission, including superseded sessions. After they accept,
+//! [`RoomEventStore`] routes durable facts to the badge receiver when
+//! enabled at admission, including superseded sessions. After acceptance,
 //! the [`RoomEventSink`] in `serve` observes non-superseded events for the
 //! Worlds access log. Neither path depends on a NATS subscription.
 
@@ -13,7 +13,7 @@ pub trait RoomEventSink: Send + Sync {
     fn observe_room_event(&self, event: &crate::protocol::bus::room_events::RoomEvent);
 }
 
-/// The fixed durable consumers selected by serve's independent write switches.
+/// Receiver identities persisted at admission. Older receipts can include Credits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomEventReceiver {
     Badges,

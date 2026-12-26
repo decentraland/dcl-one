@@ -1385,6 +1385,10 @@ async fn the_sink_stores_each_webhook_event_once_before_it_is_acknowledged() {
     t.badge("world", At::World(None), 0).await;
     t.window_around_now("world", -1, 1).await;
     let sink = super::EventSink::new(t.pool.clone(), Settings::default());
+    assert_eq!(
+        sink.receivers(),
+        crate::comms::gatekeeper::events::RoomEventReceivers::BADGES
+    );
     for event in [
         room_event(ALICE, "EV_a"),
         room_event(ALICE, "EV_a"),

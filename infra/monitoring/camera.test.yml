@@ -35,11 +35,11 @@ tests:
           - exp_labels: {cluster: one, job: catalyst-serve, instance: a, route: /api/images, team: operators, severity: warning}
             exp_annotations:
               summary: 'Elevated HTTP 500 rate on Camera upload /api/images'
-              description: 'Check upload finalization, ranking writes and Credits trial receipts on a before continuing the rollout.'
+              description: 'Check upload finalization, ranking writes and photo events on a before continuing the rollout.'
           - exp_labels: {cluster: one, job: catalyst-serve, instance: a, route: /api/images-json, team: operators, severity: warning}
             exp_annotations:
               summary: 'Elevated HTTP 500 rate on Camera upload /api/images-json'
-              description: 'Check upload finalization, ranking writes and Credits trial receipts on a before continuing the rollout.'
+              description: 'Check upload finalization, ranking writes and photo events on a before continuing the rollout.'
       - eval_time: 17m
         alertname: CatalystCameraUploadFailures
         exp_alerts: []

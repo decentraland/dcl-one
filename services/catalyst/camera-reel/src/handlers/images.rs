@@ -471,7 +471,6 @@ async fn finalize_upload(
         state.apply_verdict(&verdict).await;
     }
 
-    state.db.wake_photo_goals();
     let response = UploadResponse {
         image,
         user_data: UserDataResponse {

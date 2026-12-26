@@ -22,7 +22,7 @@ groups:
         labels: {team: operators, severity: warning}
         annotations:
           summary: 'Elevated HTTP 500 rate on Camera upload {{ $labels.route }}'
-          description: 'Check upload finalization, ranking writes and Credits trial receipts on {{ $labels.instance }} before continuing the rollout.'
+          description: 'Check upload finalization, ranking writes and photo events on {{ $labels.instance }} before continuing the rollout.'
       # Count 503s in the denominator so a fully blocked route still has a
       # series even if the instance has never returned a successful upload.
       - alert: CatalystCameraUploadsUnavailable

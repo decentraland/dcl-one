@@ -174,7 +174,7 @@ pub async fn create_checkout(
             .ok_or_else(|| ApiError::bad_request("the order total is out of range"))?
             .from_source(source);
 
-        let order_id = format!("ord_{}", random_32_hex());
+        let order_id = format!("ord_{}", random_32_hex()?);
         let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
         // Fixed here and saved with the purchase: a replay of this signed request sends the same form.
         let expires_at = std::time::SystemTime::now()
@@ -424,7 +424,7 @@ async fn resume(
 /// unauthenticated (a browser redirect), so nothing is taken on the
 /// client's word. For a pending order the session is expired at Stripe
 /// first, as `cancel` does: leaving the hosted page through its cancel link
-/// ends that checkout, whoever follows the link (the order id is 128-bit
+/// ends that checkout, whoever follows the link (the order id is 256-bit
 /// random). The session is then read back (also when the expire fails), and
 /// the order retired only when Stripe explicitly reports it expired and unpaid.
 /// A complete session may still be processing its payment. An order

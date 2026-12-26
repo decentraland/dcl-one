@@ -18,8 +18,6 @@ export type { AccountSection } from "./AccountSidebar";
 type AccountLayoutProps = {
   /** The open section; null on `/account` itself, which a phone shows as the section menu. */
   active: AccountSection | null;
-  /** Whether the Credits Settings section is offered. */
-  creditsSettings: boolean;
   /** Rendered once the browser holds a session, keyed by its account so a switch starts afresh. */
   children: (identity: AuthIdentity) => ReactNode;
 };
@@ -63,7 +61,7 @@ function useAccountEntry(): { linkState: AccountLinkState; close: () => void } {
  * Below it the settings are master-detail: `/account` is the menu on its own, and each section is its
  * own screen under a "‹ Section ✕" header that goes back to the menu.
  */
-export function AccountLayout({ active, creditsSettings, children }: AccountLayoutProps) {
+export function AccountLayout({ active, children }: AccountLayoutProps) {
   const account = useAccountIdentity();
   const { linkState, close } = useAccountEntry();
 
@@ -76,7 +74,6 @@ export function AccountLayout({ active, creditsSettings, children }: AccountLayo
               className={styles.sidebar}
               address={account.identity.signer}
               active={active}
-              creditsSettings={creditsSettings}
               linkState={linkState}
             />
             <div className={styles.content}>

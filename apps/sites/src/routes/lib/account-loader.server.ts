@@ -2,7 +2,6 @@ import { redirect, type RouterContextProvider } from "react-router";
 
 import { sidLoader } from "@/core/lib/telemetry/session";
 import { accountHostRedirect } from "@/data/lib/account/confirmation";
-import { creditsSettingsEnabled } from "@/data/lib/account/credits-settings-flag.server";
 import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { loginPath } from "@/features/auth/login/redirect";
 
@@ -11,8 +10,6 @@ export const ACCOUNT_HEADERS = { "Cache-Control": "private, no-store" } as const
 
 export type AccountLoaderData = {
   sid: string;
-  /** Whether the Credits Settings section is offered (`dapps-account-credits-settings`). */
-  creditsSettings: boolean;
 };
 
 /**
@@ -27,5 +24,5 @@ export async function accountLoader(request: Request, context: Readonly<RouterCo
     throw redirect(loginPath(`${url.pathname}${url.search}`));
   }
   const session = sidLoader(request, context);
-  return session.wrap({ sid: session.sid, creditsSettings: await creditsSettingsEnabled() } satisfies AccountLoaderData);
+  return session.wrap({ sid: session.sid } satisfies AccountLoaderData);
 }

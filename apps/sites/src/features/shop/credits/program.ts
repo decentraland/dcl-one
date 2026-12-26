@@ -1,44 +1,12 @@
-// from: marketplace@f3956826:webapp/src/modules/sagas.ts (the dapps CreditsClient: fetchCredits, fetchSeason,
-//       createSSEConnection); v2 ui3/src/marketplace/pages/MkCreditsHub.tsx (the program progress panel).
+// from: marketplace@f3956826:webapp/src/modules/sagas.ts (createSSEConnection).
 //       Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
-// The earned-credits program (seasons, weekly goals, progress) and the balance stream. The stream is a
-// signed GET that stays open (server-sent events), which an EventSource cannot sign; it is read with
-// fetch and a signer the host provides, reconnecting a few times before giving up (the caller then
-// falls back to polling).
+// The balance stream needs a signed GET. Use fetch with the host's signer because
+// EventSource cannot sign the request. The caller falls back to polling after bounded retries.
 
-import type { CreditsProgramProgressResponse } from "@catalyst-api/credits/CreditsProgramProgressResponse";
-import type { SeasonsData } from "@catalyst-api/credits/SeasonsData";
-import { type ShopClient } from "@shop/api/shop";
+import type { ShopClient } from "@shop/api/shop";
 import type { ShopSigner } from "@shop/api/signer";
 import { decodeUserCredits, type UserCreditsResponse } from "@shop/credits/credits";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-
-/** GET /shop-api/v1/credit-program/season: the current season (null when the program is off). */
-export async function fetchSeason(client: ShopClient = shopClient()): Promise<unknown | null> {
-  try {
-    return await client.credits.season<unknown>();
-  } catch {
-    return null;
-  }
-}
-
-/** GET /shop-api/v1/credit-program/seasons: last, current and next season. */
-export async function fetchSeasons(client: ShopClient = shopClient()): Promise<SeasonsData | null> {
-  try {
-    return await client.credits.seasons();
-  } catch {
-    return null;
-  }
-}
-
-/** GET /shop-api/v1/users/{address}/progress: the account's goals and earned credits (signed). */
-export async function fetchProgress(address: string, client: ShopClient = shopClient()): Promise<CreditsProgramProgressResponse | null> {
-  try {
-    return await client.credits.progress(address);
-  } catch {
-    return null;
-  }
-}
 
 export type StreamHandle = { close(): void };
 

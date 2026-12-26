@@ -1,7 +1,7 @@
 //! The `credits-fulfillment-maintenance` job: each tick expires stale credit
 //! authorizations (`credits.authorizations`, the expiry bound of
 //! `usage::expiry_bound_sql`), queues the alerts that expiry shows
-//! (`alerts::expiry_ctes`) and purges expired captcha challenges and NAME
+//! (`alerts::expiry_ctes`) and purges expired notification records and NAME
 //! routes (`credits.name_routes`), in one statement ([`TICK_SQL`]). A route is
 //! purged a day past its expiry and only once the CreditUsed index of its chain
 //! and manager has folded past that expiry (`usage::fold_bound_sql`, the
@@ -21,19 +21,14 @@ use crate::jobs::{Jobs, PeriodicCfg};
 /// The job's lease name.
 pub const JOB_NAME: &str = "credits-fulfillment-maintenance";
 
-/// Captcha challenges older than this past their expiry are purged by the
-/// tick (consumed and expired rows accumulate one per `GET /captcha`;
-/// nothing reads them after expiry).
-pub const CAPTCHA_PURGE_AFTER: chrono::Duration = chrono::Duration::days(1);
+/// Keep expired NAME routes for at least one day.
+pub const ROUTE_PURGE_AFTER: chrono::Duration = chrono::Duration::days(1);
 /// Rows one tick purges at most, so the sweep never holds a long lock.
-pub const CAPTCHA_PURGE_BATCH: i64 = 5_000;
+pub const PURGE_BATCH: i64 = 5_000;
 
-/// Expire stale authorizations, enqueue their alerts, and purge expired captchas.
+/// Expire stale authorizations, enqueue their alerts, and purge expired records.
 pub(crate) static TICK_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!("WITH {}, purged AS (
-        DELETE FROM credits.captcha_challenges WHERE ctid = ANY (ARRAY(
-            SELECT ctid FROM credits.captcha_challenges WHERE expires_at < $2 ORDER BY expires_at LIMIT $3)) RETURNING 1),
-        notices_purged AS (
+    format!("WITH {}, notices_purged AS (
         DELETE FROM credits.iap_notifications WHERE ctid = ANY (ARRAY(
             SELECT ctid FROM credits.iap_notifications WHERE signed_at < $5 ORDER BY signed_at LIMIT $3)) RETURNING 1),
         routes_purged AS (
@@ -44,7 +39,6 @@ pub(crate) static TICK_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
         SELECT count(*) FILTER (WHERE status='expired') AS expired,
                count(*) FILTER (WHERE status='released') AS released,
                (SELECT count(*) FROM submitted_unconsumed) + (SELECT count(*) FROM repeated_expiry) AS alerted,
-               (SELECT count(*) FROM purged) AS captcha_purged,
                (SELECT count(*) FROM routes_purged) AS routes_purged FROM expired",
         super::alerts::expiry_ctes("$1", "$4"),
         super::usage::fold_bound_sql("$1", "$4", "credits.name_routes.manager"))
@@ -71,8 +65,8 @@ pub async fn run_once(credits: &Credits) -> Result<(), ApiError> {
     let now = now();
     let row = sqlx::query(TICK_SQL.as_str())
         .bind(now)
-        .bind(now - CAPTCHA_PURGE_AFTER)
-        .bind(CAPTCHA_PURGE_BATCH)
+        .bind(now - ROUTE_PURGE_AFTER)
+        .bind(PURGE_BATCH)
         .bind(credits.usage_chain)
         .bind(now - chrono::Duration::seconds(super::apple::NOTIFICATION_RECORD_SECS))
         .fetch_one(&credits.pool)
@@ -80,7 +74,6 @@ pub async fn run_once(credits: &Credits) -> Result<(), ApiError> {
     let expired: i64 = row.get("expired");
     let released: i64 = row.get("released");
     let alerted: i64 = row.get("alerted");
-    let captcha_purged: i64 = row.get("captcha_purged");
     let routes_purged: i64 = row.get("routes_purged");
     metrics::pledges(Pledge::Expired, u64::try_from(expired).unwrap_or(0));
     metrics::pledges(Pledge::Released, u64::try_from(released).unwrap_or(0));
@@ -95,50 +88,8 @@ pub async fn run_once(credits: &Credits) -> Result<(), ApiError> {
         crate::jobs::notify(&credits.pool, super::alerts::WAKE).await;
         tracing::warn!(alerted, "the expiry sweep queued credits alerts");
     }
-    if captcha_purged > 0 {
-        tracing::info!(captcha_purged, "purged expired captcha challenges");
-    }
     if routes_purged > 0 {
         tracing::info!(routes_purged, "purged expired NAME routes");
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::store::{Credits, now};
-    use super::super::tests::{OwnDatabase, scratch_wallet};
-    use super::{CAPTCHA_PURGE_AFTER, run_once};
-
-    /// The tick purges captcha challenges more than [`CAPTCHA_PURGE_AFTER`]
-    /// past their expiry and keeps the rest, recently expired or still live.
-    #[tokio::test]
-    async fn the_tick_purges_challenges_a_day_past_their_expiry() {
-        let Some(db) = OwnDatabase::create("maintenance_captcha").await else {
-            return;
-        };
-        let address = scratch_wallet().address;
-        let challenge = async |expired_for: chrono::Duration| -> i64 {
-            sqlx::query_scalar(
-                "INSERT INTO credits.captcha_challenges (address, answer_x, expires_at) VALUES ($1, 1, $2) RETURNING id",
-            )
-            .bind(&address)
-            .bind(now() - expired_for)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap()
-        };
-        let _stale = challenge(CAPTCHA_PURGE_AFTER + chrono::Duration::hours(1)).await;
-        let recent = challenge(CAPTCHA_PURGE_AFTER - chrono::Duration::hours(1)).await;
-        let live = challenge(-chrono::Duration::minutes(5)).await;
-
-        run_once(&Credits::new(db.pool.clone())).await.unwrap();
-        let left: Vec<i64> =
-            sqlx::query_scalar("SELECT id FROM credits.captcha_challenges ORDER BY id")
-                .fetch_all(&db.pool)
-                .await
-                .unwrap();
-        assert_eq!(left, vec![recent, live]);
-        db.drop().await;
-    }
 }

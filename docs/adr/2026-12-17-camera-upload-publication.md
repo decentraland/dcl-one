@@ -1,13 +1,14 @@
 # Publish Camera photo contributions during upload
 
+**Superseded in part.** Camera publication no longer includes a seasonal Credits receipt.
+
 ## Decision
 
-Both upload routes commit the image, its community ranking contributions,
-the photo event and any trial receipt together after storing both blobs.
+Both upload routes commit the image, its community ranking contributions and
+the photo event together after storing both blobs.
 A successful upload can be deleted immediately without losing its contribution.
-Private photos count too. Credits uses the event insert time so that waiting
-for an upload slot or storing bytes across a season boundary cannot backdate
-the receipt. A publication failure rolls back the upload, freeing the image slot.
+Private photos count too.
+A publication failure rolls back the upload, freeing the image slot.
 An aborted transaction due to lock contention, a statement timeout, deadlock
 or serialization failure returns HTTP 503 with `Retry-After`. A lost response
 after commit is still ambiguous.
@@ -36,7 +37,7 @@ the pending index is empty, operators can set
 `CAMERA_REEL_LEGACY_RANKING_WRITERS=false` on every replica. A clean scan
 from the beginning then delays the next check by one hour. The owner keeps
 the lease. A later restore can still create pending photos, so permanently
-stopping repair would risk losing their events and Credits receipts.
+stopping repair would risk losing their events.
 A busy or incomplete pass keeps the ordinary cadence. Each process starts
 with a fresh schedule. Before data recovery or rollback, restart every
 contender with `CAMERA_REEL_LEGACY_RANKING_WRITERS=true`. A running owner
@@ -52,14 +53,10 @@ because it does not participate in the hash locks. Keep older replicas read-only
 while the new version handles writes.
 
 Enable the [Camera upload alert](../../infra/monitoring/README.md#camera-upload-failures)
-before admitting traffic. With the Credits trial enabled, a failed receipt
-write can now cause upload HTTP 500s. Check both upload routes on a canary.
-Pause the rollout on sustained failures and verify storage, ranking writes
-and receipt health before continuing. Watch the repair handler's last error
+before admitting traffic. Check both upload routes on a canary.
+Pause the rollout on sustained failures and verify storage and ranking writes
+before continuing. Watch the repair handler's last error
 and progress for remaining work.
 
 For rollback, drain the new writers first and restore a repair owner before
 accepting uploads, deletes or moderation on older writers.
-Keep the [Credits scan](../../DATABASE.md#camera-reel-photo-events-workload)
-enabled in mixed fleets. The existing schema and photo event format serve both
-versions.

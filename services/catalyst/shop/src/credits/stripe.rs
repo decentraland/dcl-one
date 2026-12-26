@@ -11,7 +11,6 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
 
-use super::captcha::form_encode;
 use super::errors::ApiError;
 use super::packs::PackOrder;
 use crate::http::Outbound;
@@ -85,6 +84,14 @@ pub const CHECKOUT_SESSION_TTL_SECS: u64 =
 // A pause of card purchases leaves no session payable for much more than half an hour (Stripe's
 // default is a day).
 const _: () = assert!(CHECKOUT_SESSION_TTL_SECS <= 35 * 60);
+
+fn form_encode(pairs: &[(&str, &str)]) -> String {
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        ser.append_pair(k, v);
+    }
+    ser.finish()
+}
 
 impl StripeClient {
     pub fn new(secret: String, base_url: String, client: Outbound) -> Self {
