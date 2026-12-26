@@ -95,8 +95,9 @@ export type ProfileCopy = {
   viewCommunity: (name: string) => string
   /** A community card's member count, "1.3K Members". */
   communityMembers: (count: number) => string
-  /** The badge of a community the member owns or moderates; a plain member's card has none. */
+  /** The word before the owner's name on a community card. */
   communityBy: string
+  /** The badge of a community the member owns or moderates; a plain member's card has none. */
   communityRole: Record<'owner' | 'moderator', string>
   placesEmptyTitle: string
   placesEmptyWithName: string
