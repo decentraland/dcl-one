@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   isServer: vi.fn(),
   createAdminToolkitUI: vi.fn(),
   removeUiRenderer: vi.fn(),
+  startLinkSync: vi.fn(),
+  setLinkSync: vi.fn(),
 }));
 
 vi.mock('@dcl/sdk/ecs', () => fakeSdkEcs());
@@ -25,8 +27,16 @@ vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui', async () => ({
   ...(await import('../src/admin-toolkit-ui/config')),
   createAdminToolkitUI: mocks.createAdminToolkitUI,
 }));
+vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/panel-api', () => ({
+  getSceneAdminsCache: () => [],
+  isPreview: () => false,
+}));
 vi.mock('../packs/smart_items/assets/admin_toolkit/AdminPanel', () => ({
   renderAdminPanel: vi.fn(),
+}));
+vi.mock('../packs/smart_items/assets/admin_toolkit/links', () => ({
+  startLinkSync: mocks.startLinkSync,
+  setLinkSync: mocks.setLinkSync,
 }));
 
 describe('AdminTools', () => {
@@ -62,6 +72,11 @@ describe('AdminTools', () => {
       expect(getAdminConfigOrNull(ecs.engine)?.adminPermissions).toBe('PUBLIC');
     });
 
+    it('should start the link buttons', () => {
+      expect(mocks.startLinkSync).toHaveBeenCalledTimes(1);
+      expect(mocks.setLinkSync).toHaveBeenCalledWith(mocks.startLinkSync.mock.results[0].value);
+    });
+
     describe('and its entity is removed', () => {
       beforeEach(async () => {
         ecs.engine.removeEntity(admin.entity);
@@ -76,6 +91,39 @@ describe('AdminTools', () => {
       it('should drop the injected config', () => {
         expect(getAdminConfigOrNull(ecs.engine)).toBeNull();
       });
+
+      it('should stop the link buttons', () => {
+        expect(mocks.setLinkSync).toHaveBeenLastCalledWith(null);
+      });
+    });
+  });
+
+  describe('when it starts with the link buttons turned off', () => {
+    beforeEach(async () => {
+      admin.linkButtonsControl = { isEnabled: false };
+      admin.start();
+      await flushRoleCheck();
+    });
+
+    it('should mount the admin panel without them', () => {
+      expect(mocks.createAdminToolkitUI).toHaveBeenCalledTimes(1);
+      expect(mocks.startLinkSync).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when mounting the panel fails', () => {
+    beforeEach(async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.startLinkSync.mockImplementationOnce(() => {
+        throw new Error('no comms');
+      });
+      admin.start();
+      await flushRoleCheck();
+    });
+
+    it('should not mount it a second time, and say why it failed', () => {
+      expect(mocks.createAdminToolkitUI).toHaveBeenCalledTimes(1);
+      expect(console.error).toHaveBeenCalledWith('Admin Tools could not start', expect.any(Error));
     });
   });
 
