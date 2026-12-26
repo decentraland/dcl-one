@@ -264,7 +264,8 @@ Older engines and engines running with the sandbox off can omit this event.
 ```
 
 **Engine arguments.** The scene pod starts the engine with `--orchestrated --require-pulse-grant`,
-`--scene-threads` (`MULTIPLAYER_SCENE_THREADS`, 2), `--realm` and the service overrides:
+`--scene-threads` (`MULTIPLAYER_SCENE_THREADS`, 2), `--compute-threads`
+(`MULTIPLAYER_COMPUTE_THREADS`, 1), `--realm` and the service overrides:
 
 - `--realm` is the node's Genesis City realm: `MULTIPLAYER_GENESIS_ABOUT_URL` without `/about`.
   Unset, that URL is the content URL's node (`<node>/content` → `<node>/about`). A URL that does
