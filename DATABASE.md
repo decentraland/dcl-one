@@ -12904,7 +12904,9 @@ builder (`market::items::build_items_query`).
     contracts. A request that names contracts, URNs or creators reads the
     orders of only the contracts those reach, and item by item when they
     reach at most 8 items (`FEW_ITEMS`), as one that names a contract and an
-    item ID does.
+    item ID does. An item read by itself finds its orders by its key
+    (`trade_assets_item_contract_item_idx`), however many trades its contract
+    has.
     `cheapest` sorts by the price shown, with unsold items last.
 - **The open item orders, read once:** some `/v3/catalog/items` pages need
   the open order of more items than they show. These are the price sorts,
