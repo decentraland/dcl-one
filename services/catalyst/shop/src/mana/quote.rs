@@ -12,10 +12,11 @@
 //! option on screen, unavailable, with a retry).
 //!
 //! The lines of a request share their chain reads ([`Reads`]): one a line
-//! repeats is sent once, and all of them end within [`CHAIN_READS`], after
-//! which the MANA facts are unknown and Credits are still quoted. An endpoint
-//! that has not named its chain by then leaves MANA without a quote and without
-//! a missing fact, which the UI shows as unavailable too.
+//! repeats is sent once, or again if the endpoint soon failed it, and all of
+//! them end within [`CHAIN_READS`], after which the MANA facts are unknown and
+//! Credits are still quoted. An endpoint that has not named its chain by then
+//! leaves MANA without a quote and without a missing fact, which the UI shows
+//! as unavailable too.
 
 use std::collections::HashMap;
 use std::sync::Arc;
