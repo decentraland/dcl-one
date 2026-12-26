@@ -57,8 +57,8 @@ export async function refuseEndedTrade(trade: Trade, buyer: string, ms = ANSWER_
     said<{ contractSignatureIndex: number; signerSignatureIndex: number }>(readSignatureIndexes({ chainId, address: trade.contract }, trade.signer), ms),
     ...tradeSignatureKeys(listed, trade.contract, chainId).map((key) => said<boolean>(readContract({ chainId, address: trade.contract, abi: CANCELLED_ABI, functionName: "cancelledSignatures", args: [key] }), ms)),
   ]);
-  const { contractSignatureIndex, signerSignatureIndex } = trade.checks;
+  const { contractSignatureIndex, signerSignatureIndex } = listed.checks;
   // Either one moves on when all that was signed before is cancelled at once.
-  const passed = indexes !== null && (indexes.contractSignatureIndex !== contractSignatureIndex || indexes.signerSignatureIndex !== signerSignatureIndex);
+  const passed = indexes !== null && (BigInt(indexes.contractSignatureIndex) !== contractSignatureIndex || BigInt(indexes.signerSignatureIndex) !== signerSignatureIndex);
   if (cancelled.includes(true) || passed || (now !== null && listed.checks.expiration <= now) || (owner !== null && !sameAddress(owner, trade.signer))) throw new ListingEndedError();
 }

@@ -75,9 +75,10 @@ function listen() {
 const quick = { ...noWait, readTimeoutMs: 20 };
 const buyOrder = (wallet: FakeWallet, onPhase?: (phase: string) => void) =>
   executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order: { ...TOKEN, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, onPhase });
-async function buyTrade(wallet: FakeWallet, onPhase?: (phase: string) => void) {
+async function buyTrade(wallet: FakeWallet, onPhase?: (phase: string) => void, index: unknown = 0) {
   const creation = await createManaListing({ review: reviewAttempt(), provider: SELLER, nft: { ...TOKEN, chainId: CHAIN.ETHEREUM }, priceWei: PRICE, expiresAtMs: ENDS * 1000 }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
-  return buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade: { ...creation, id: "t", contract: MARKET }, token: TOKEN, wait: quick, onPhase });
+  const checks = { ...creation.checks, contractSignatureIndex: index as number, signerSignatureIndex: index as number };
+  return buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade: { ...creation, checks, id: "t", contract: MARKET }, token: TOKEN, wait: quick, onPhase });
 }
 
 /** What the wallet was asked to send, by the name of each call. */
@@ -163,6 +164,13 @@ describe("a purchase whose listing still stands", () => {
     vi.restoreAllMocks();
     expect(phases).toEqual(["checking", "approving", "confirming", "pending"]);
     expect(asked(wallet)).toEqual(["approve", kind === "an order" ? "executeOrder" : "accept"]);
+  });
+
+  it("goes on when the server writes the signatures' indexes as text", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    listen();
+    await buyTrade(wallet, undefined, "0");
+    expect(asked(wallet)).toEqual(["accept"]);
   });
 
   it.each<[string, "an order" | "a signed listing", (chain: State) => void]>([
