@@ -2191,6 +2191,110 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     startup portable may carry them.
   - The clip of getting up after a hard landing is not played for a player without scene clips:
     the stun ends in the gait. Nor are the movement scene's fall, slide and hard landing sounds.
+- **Jump and landing dust and the air jump ring are the movement scene's.** The scene draws
+  them as lit meshes from its own movement model (`movement-scene/src/locomotion-vfx.ts`,
+  `movement-scene/src/lumps.ts`), so only the local player has them; unity-explorer draws them over
+  every visible avatar from each avatar's animation events. The scene cannot see when other players
+  jump or land. They play only while the engine uses the scene's `AvatarMovement`
+  (`AvatarMovementInfo.controlled`); while another scene's moves the avatar, the model's jumps and
+  steps are not the avatar's, so the footstep dust stops too.
+  The comparison is against unity-explorer at
+  [`646bc7d2ab`](https://github.com/decentraland/unity-explorer/tree/646bc7d2ab05028136dc762bee0a22120c8093a2)
+  (`dev`). The mesh in `movement-scene/assets/models/dust-lump.glb` is unity-explorer's
+  `Explorer/Assets/DCL/AvatarRendering/AvatarShape/Assets/Particles/ParicleDust.fbx` at that
+  commit, converted to glTF, under unity-explorer's Apache License 2.0. The numbers are those of
+  unity-explorer's two effects: 5 lumps for a jump, a landing and a step, 20 for the ring, each
+  living 0.1 to 0.3 s at a scale of up to 0.1 and a speed of 2 m/s times a curve, from the same
+  places in the same directions, opaque, fully smooth and not metallic. Half of a puff's lumps are
+  thrown down into the ground, as in unity-explorer. The engine's `ParticleSystem` is not used: it
+  draws unlit quads, and the lumps are lit meshes. Other differences:
+  - unity-explorer's lumps follow one curve for their size and another for their speed. A tween has
+    one easing for the move and the scale, and a phase of a sequence is one tween, so ours fly three
+    straight phases that meet the curves at their own keys (about 0.13, 0.5 and 1 of the life).
+    Between them the size is off by at most 0.14 of a lump's, as it grows, and the way flown by at
+    most 0.1 m, as a lump that lives 0.3 s comes to a stop. More phases would follow the curves
+    closer and cost a frame each.
+  - The engine does not play a tween sequence: the SDK starts each phase in the scene once the engine
+    reports the last one done. A lump stands still for a frame at each of its two changes of phase,
+    and a phase lasts whole frames, which would add about 3.5 frames to a life. The tweens are
+    shorter by that, so on even frames a lump shows for its 0.1 to 0.3 s to half a frame. The scene
+    counts on frames as long as the median of its last 7 ticks', each at most 0.1 s, so a long
+    frame on the throw does not change the flight; frames that change length during the flight
+    still do. A new frame rate counts from its 4th tick on: a burst thrown before that lives too long as the rate
+    drops and too short as it rises. A flight takes at least 5 frames: at 30 fps a life under 0.17 s
+    shows for 0.17 s.
+  - unity-explorer turns a lump from white to light blue over its life. A tween cannot change a
+    colour, and writing the material each tick for each lump would cost more than it shows, so ours
+    keep one colour: the gradient's at a third of the life, the mean age of the lump as it is drawn,
+    weighted by its area.
+  - unity-explorer fades the ring's lumps out by their alpha over the second half of their life, and
+    fades them within 1 m of the surfaces behind them (soft particles). Ours are opaque and shrink
+    away: the engine's scene materials have no fade by the depth behind them, and the ring lasts
+    0.3 s. The lumps live as long, but unity-explorer's are faint before they end, so in captures
+    our ring shows about 0.04 s longer.
+  - unity-explorer's dust widens a lump smaller than a pixel and fades it instead (`SubpixelAA`).
+    Ours just shrinks: a lump that small shows little either way.
+  - The engine's sun, sky and ambient light colour the lumps, with no correction toward
+    unity-explorer's colours, so they differ as the two clients' light does. The median colour of the
+    lumps in web captures, ours against unity-explorer's (sRGB):
+
+    | Time | Footstep dust | Air jump ring |
+    |---|---|---|
+    | 00:00 | (99, 97, 150), (114, 116, 167) | (98, 94, 143), (112, 114, 166) |
+    | 06:30 | (204, 170, 153), (184, 126, 119) | (210, 180, 160), (176, 124, 119) |
+    | 12:00 | (173, 177, 190), (143, 144, 172) | (152, 149, 169), (144, 143, 172) |
+    | 18:30 | (155, 94, 121), (161, 109, 139) | (159, 96, 122), (165, 111, 137) |
+
+    In the morning ours are lighter and yellower, at night darker, at noon the footstep dust is
+    lighter. A tint would match them at these hours only and part from the light on everything around
+    them.
+  - The jump's dust plays at the ground on the launch's tick, and the landing's on the
+    touchdown's; unity-explorer's play on the jump and landing clips' events, a little later, a
+    jump's by then in the air.
+  - The ring and its sound play on the press of an air jump, also for one the ground cancels while
+    the avatar holds its height, before the launch; unity-explorer counts the jump on the press
+    too and the ground resets it, so the event has happened. Rings can come as close as the air
+    jump's cooldown. A press whose own step reaches the ground is the exception: the landing
+    cancels it at once and it counts no jump (`vertical.ts`), so it plays neither the ring, the
+    sound nor the air jump clip. Its air jump stays unspent, so past a ledge a later press in that
+    fall air jumps instead of opening the glider.
+  - The dust and the ring play on the jumps, air jumps and landings the scene's sounds hear
+    (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
+    small to sound puffs nothing. The dust adds its own interval: jump puffs and landing puffs
+    each come at most once every 0.25 s (`DUST_INTERVAL`), as unity-explorer's do. The sounds have
+    none, so two landings closer than that give two sounds and one puff.
+  - The scene knows where the avatar was a frame before the one that shows a burst, so it starts the
+    burst where the avatar's speed takes it by then. An avatar that a wall stops in that frame leaves
+    the burst up to a frame's move ahead of it. The ring also moves with the avatar's vertical speed,
+    because the press's frame still rises or falls and the hover holds that height; the jump's and
+    the landing's dust stay at the ground.
+- **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
+  sound plays (see "The local player's footsteps"), behind the sounds' gates and interval, as
+  unity-explorer plays a step's sound and its particles together behind one interval. Each puff is
+  at the foot its step's mark names, as unity-explorer's step events name theirs, and is the jump's
+  and the landing's puff on every gait, as unity-explorer's is. Only the local player has it;
+  unity-explorer puffs at every visible avatar's steps. Other differences:
+  - unity-explorer plays the particles on the clip's event in the frame it happens. The scene reads
+    the engine's report of a frame and its lumps show two frames after that report, so it takes a
+    step when the clip reaches the mark by then, two ticks before the step's sound at a steady frame
+    rate; a puff heard on the sound's tick would show a run's stride behind the foot. It counts the
+    frames to come no longer than 0.1 s, so a long frame or a low frame rate takes a step no more
+    than 0.2 s before the clip reaches its mark. A step the sound hears matches the one the dust
+    took for that foot even when the clip changed in between, so it puffs once; one the dust did not
+    take, as a clip changes under it, puffs with its sound, unless the dust took a step of either
+    foot within half the gait's least time before it. The dust takes a step before the sounds
+    hear it, so a step the sounds then skip still puffs: rarely at a steady frame rate, more often
+    on uneven frames or with changes of gait.
+  - The puff starts at the height of the player's feet, where the clip has the foot on its mark and
+    the avatar's speed takes it by then, or at the sole of a foot that is down already;
+    unity-explorer's starts at the ground a cast finds under the animated foot. The foot's reported
+    pose is still in its swing, up to 0.15 m a frame ahead of where a run's foot lands and above the
+    ground, which would also hide less of each lump and make the puff look larger. So the
+    puff's place from the body differs: in captures a walk's shows 0.11 m ahead of the player against
+    0.23 m in unity-explorer, a run's 0.38 m behind against 0.25 m. On stairs and slopes the puff of a
+    foot still in its swing starts at the player's height, not at that of the step or the slope where
+    the foot lands: going up it starts below the surface, going down above it. On a 30 degree slope a
+    run's puff is up to about 0.2 m off.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
