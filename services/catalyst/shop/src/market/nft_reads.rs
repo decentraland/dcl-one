@@ -1121,6 +1121,11 @@ fn parse_nft_ids(ids: &[String]) -> (Vec<String>, Vec<String>) {
     (contracts, tokens)
 }
 
+/// The number of an `itemId` filter: plain, or behind its contract.
+fn item_number(id: &str) -> String {
+    id.rsplit_once('-').map_or(id, |(_, number)| number).into()
+}
+
 /// The WHERE of the candidate set, over the `c` alias.
 fn push_filters(b: &mut Builder, f: &NftFilters, wheres: &mut Vec<String>) {
     if let Some(o) = &f.owner {
@@ -1187,11 +1192,7 @@ fn push_filters(b: &mut Builder, f: &NftFilters, wheres: &mut Vec<String>) {
         }
     }
     if let Some(i) = &f.item_id {
-        let id = i
-            .rsplit_once('-')
-            .map(|(_, id)| id.to_string())
-            .unwrap_or_else(|| i.clone());
-        let p = b.bind_string(id);
+        let p = b.bind_string(item_number(i));
         wheres.push(format!("c.item_blockchain_id = {p}::numeric"));
     }
     if !f.creator.is_empty() {
@@ -1765,6 +1766,47 @@ fn reads_owner_first(f: &NftFilters, sources: Sources) -> bool {
         && (sources.collections || sources.names)
 }
 
+/// The end of a `shop.nft` leg of an owner's page ([`reads_owner_first`]):
+/// the owner equality inside the leg, behind `OFFSET 0`, keeps a plan from
+/// walking a whole network's tokens in the sort's order (`nft_mint_order_idx`)
+/// and filtering them by owner, which costs whatever the age of the owner's
+/// tokens is. It repeats the outer owner filter, so the leg keeps its rows.
+/// Never on the LAND leg: a lessor's page also reads the rights the venue
+/// holds for it there.
+///
+/// A filter by contract is repeated too, with its token or, on a leg of
+/// `items`, its item: the leg then reads the owner's tokens of that contract
+/// alone, by `nft_owner_items_idx` (whose predicate `transferred_block >= 0`
+/// is true of every row). They leave the leg in the page's order, so only the
+/// page's rows look their orders up.
+fn owner_fence(b: &mut Builder, f: &NftFilters, owner: &str, items: bool) -> String {
+    let p = b.bind_string(owner.to_ascii_lowercase());
+    let mut fence = format!(" AND n.owner = {p}");
+    if !f.contract_addresses.is_empty() {
+        let contracts: Vec<_> = f
+            .contract_addresses
+            .iter()
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let p = b.bind_strings(&contracts);
+        fence.push_str(&format!(
+            " AND n.transferred_block >= 0 AND n.contract_address = ANY({p})"
+        ));
+        if let Some(token) = &f.token_id {
+            let p = b.bind_string(token.clone());
+            fence.push_str(&format!(" AND n.token_id = {p}::numeric"));
+        }
+        if let Some(item) = f.item_id.as_ref().filter(|_| items) {
+            let p = b.bind_string(item_number(item));
+            fence.push_str(&format!(" AND i.item_id = {p}::numeric"));
+        }
+        // By the leg's own columns, which `c` names outside it.
+        fence.push(' ');
+        fence.push_str(&sort_sql(f.sort_by).replace("c.", ""));
+    }
+    fence + " OFFSET 0"
+}
+
 /// The tests' switch for [`reads_owner_first`]: off, an owner's page is
 /// built as before it read the owner's tokens first.
 #[cfg(test)]
@@ -1882,20 +1924,11 @@ fn candidate_legs_apart(
         )
     };
     let ethereum = part.reads(last_sale.on(ChainNet::Ethereum));
-    // An owner's page sorted by mint, name or latest sale reads the owner's tokens of
-    // each `shop.nft` leg first: the owner equality inside the leg, behind
-    // `OFFSET 0`, keeps a plan from walking a whole network's tokens in the
-    // sort's order (`nft_mint_order_idx`) and filtering them by owner, which
-    // costs whatever the age of the owner's tokens is. It repeats the outer
-    // owner filter, so the leg keeps its rows. Never on the LAND leg: a
-    // lessor's page also reads the rights the venue holds for it there.
-    let owner_first = match (&from, f.owner.as_ref()) {
-        (Candidates::OwnerTokens, Some(owner)) => {
-            let p = b.bind_string(owner.to_ascii_lowercase());
-            format!(" AND n.owner = {p} OFFSET 0")
-        }
+    let mut owner_first = |items| match (&from, &f.owner) {
+        (Candidates::OwnerTokens, Some(owner)) => owner_fence(b, f, owner, items),
         _ => String::new(),
     };
+    let (items_fence, names_fence) = (owner_first(true), owner_first(false));
     // Ids of several contracts filter as pairs, which a page's LAND leg joins
     // after reading every parcel and estate: the LAND tokens among them bound
     // it by key, and drop no row the outer filter keeps. Not on the other
@@ -1925,7 +1958,7 @@ fn candidate_legs_apart(
                 .map(|net| {
                     (
                         format!(
-                            "{}{owner_first}",
+                            "{}{items_fence}",
                             collection_source(net, catalogue, last_sale, part)
                         ),
                         false,
@@ -1937,7 +1970,7 @@ fn candidate_legs_apart(
     }
     if sources.names && ethereum {
         let names = (
-            format!("{}{owner_first}", names_source(catalogue, last_sale, part)),
+            format!("{}{names_fence}", names_source(catalogue, last_sale, part)),
             false,
             other_custody,
             Some(ChainNet::Ethereum),
@@ -5330,6 +5363,22 @@ mod tests {
             (&[("owner", owner), ("sortBy", "recently_sold")], false),
             (&[("owner", owner)], true),
             (&[("owner", owner), ("sortBy", "name")], true),
+            (
+                &[
+                    ("owner", owner),
+                    ("contractAddress", owner),
+                    ("tokenId", "7"),
+                ],
+                false,
+            ),
+            (
+                &[
+                    ("owner", owner),
+                    ("contractAddress", owner),
+                    ("itemId", "1"),
+                ],
+                true,
+            ),
         ];
         for &(q, lessor) in changed {
             let ([small, large, total], s) = owner_first_reads(q, lessor, true);
@@ -5468,7 +5517,9 @@ mod tests {
 
     /// An owner's page read owner-first answers row for row as before, on
     /// one snapshot: wearables, emotes, NAMEs and LAND, sorted by mint and
-    /// by name, every window and both owner sizes; the lessor's page, whose
+    /// by name, every window and both owner sizes; one contract, alone and with
+    /// a token or an item, at an address both networks have, whose Ethereum
+    /// tokens carry another item's number; the lessor's page, whose
     /// LAND leg also reads the parcels the rentals venue holds for it; an
     /// owner of parcels, an estate and wearables, the estate holding a
     /// parcel the owner doesn't hold itself. Through the route the page
@@ -5481,6 +5532,21 @@ mod tests {
         let pool = own.pool.clone();
         let (now, _) = seed_owner_reads(&pool).await;
         let a = OWNER_READS_OWNER;
+        let c = "0x00000000000000000000000000000000000000c1";
+        // An Ethereum collection at the Polygon one's address: item 1, whose
+        // tokens carry item 0's number.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('ethereum', '{c}', 1, 'Old', '{a}', '{a}', 'urn:decentraland:ethereum:collections-v1:old', true, true, false, 1, 1, 1, now()); \
+             INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, available, price, image, name, category, body_shapes, search_is_collection_approved, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('ethereum', '{c}', 1, 1, 'wearable_v1', 'urn:decentraland:ethereum:collections-v1:old:mask', '{a}', 'rare', 1, 9, 1, 5, 'i', 'Mask', 'mask', ARRAY['BaseMale'], true, 1, 1, 1, now()); \
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, wearable_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             SELECT 'ethereum', '{c}', g, CASE WHEN g < 5 THEN '{a}' ELSE '{b}' END, 0, 'mask', g, 101 + g, g, 0, 101 + g FROM generate_series(3, 6) g",
+            b = "0x00000000000000000000000000000000000000bb",
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
         // An estate of the owner's holding a parcel whose right is the
         // estate's, not the owner's; and an emote of the owner's.
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -5496,9 +5562,11 @@ mod tests {
         .await
         .unwrap();
         let owner = a.to_uppercase().replacen("0X", "0x", 1);
+        let contract = c.to_uppercase().replacen("0X", "0x", 1);
         let land = Some(LAND_MAINNET);
         let (mut compared, mut fenced, mut held_for_lessor, mut categories) =
             (0, 0, 0, std::collections::BTreeSet::new());
+        let mut of_contract = Vec::new();
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
@@ -5512,6 +5580,31 @@ mod tests {
             (vec![("category", "ens")], false),
             (vec![("isLand", "true")], false),
             (vec![("isLand", "true")], true),
+            (vec![("contractAddress", contract.as_str())], false),
+            (
+                vec![("contractAddress", contract.as_str()), ("tokenId", "4")],
+                false,
+            ),
+            (
+                vec![("contractAddress", contract.as_str()), ("tokenId", "5")],
+                false,
+            ),
+            (
+                vec![("contractAddress", contract.as_str()), ("itemId", "1")],
+                false,
+            ),
+            (
+                vec![("contractAddress", contract.as_str()), ("itemId", "0")],
+                true,
+            ),
+            (
+                vec![
+                    ("contractAddress", DCL_REGISTRAR),
+                    ("category", "ens"),
+                    ("tokenId", "1002"),
+                ],
+                false,
+            ),
         ] {
             for sort in [None, Some("newest"), Some("name"), Some("recently_sold")] {
                 let mut q = base.clone();
@@ -5565,6 +5658,11 @@ mod tests {
                         );
                         compared += 1;
                         fenced += usize::from(first_read);
+                        if (first, large, sort) == (50, false, None)
+                            && base.first().is_some_and(|(k, _)| *k == "contractAddress")
+                        {
+                            of_contract.push(rows.len());
+                        }
                         for row in &rows {
                             for (name, value) in row {
                                 if name == "held_for_lessor" && value.as_deref() == Some(&[1u8][..])
@@ -5585,6 +5683,9 @@ mod tests {
         // The fence ran on most reads, the lessor's pages carried the
         // venue's parcels, and the owner's pages every kind of token.
         assert!(fenced > compared / 2, "{fenced} of {compared}");
+        // The owner holds Polygon's tokens 2, 4, 6, 8, 10 and 12 of item 0 and
+        // 13 of item 1, and Ethereum's 3 and 4 of item 1.
+        assert_eq!(of_contract, [9, 2, 0, 3, 6, 1]);
         assert!(
             held_for_lessor > 0,
             "no lessor page held a parcel for the lessor"
@@ -5728,6 +5829,48 @@ mod tests {
             walked_without > 0,
             "no plan walks the mint order without the fence: the fixture no longer shows what it rules out"
         );
+        // An item or a token of a contract: of the owner's 600 tokens, the
+        // page reads the ones asked for.
+        for (key, id, rows) in [
+            ("itemId", "7", 10),
+            ("tokenId", "7", 1),
+            ("tokenId", "700", 1),
+        ] {
+            let f = parse_filters(&pairs(&[("owner", a), ("contractAddress", c), (key, id)]));
+            let f = f.unwrap();
+            let (page, args) = build_nfts_page(
+                &f,
+                sources_for(&f),
+                None,
+                1,
+                0,
+                1,
+                None,
+                false,
+                LastSale::default(),
+                None,
+            );
+            let plan: serde_json::Value = sqlx::query_scalar_with(
+                sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {page}")),
+                args,
+            )
+            .persistent(false)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            let mut nodes = Vec::new();
+            plan_nodes(&plan[0]["Plan"], &[], None, &mut nodes);
+            let count = |node: &serde_json::Value, key: &str| node[key].as_f64().unwrap_or(0.0);
+            let read: f64 = nodes
+                .iter()
+                .filter(|(node, _, _)| node["Relation Name"] == "nft")
+                .map(|(node, _, _)| {
+                    (count(node, "Actual Rows") + count(node, "Rows Removed by Filter"))
+                        * count(node, "Actual Loops")
+                })
+                .sum();
+            assert!(read <= f64::from(rows), "{key} {id}: {read} rows: {plan:#}");
+        }
         tx.rollback().await.unwrap();
         own.drop().await;
     }

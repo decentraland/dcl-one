@@ -17395,13 +17395,24 @@ takes about 6 ms.
 With it, the pages of owners of 400 to 144,000 tokens took
 11 to 700 ms warm, with identical rows; the totals are unchanged. Measured
 in [METRICS.md](METRICS.md#my-items-all-2026-12-07).
+
+A filter by contract is repeated inside the leg too, with its token or item,
+and with `transferred_block >= 0`, which is true of every row and is the
+predicate of `nft_owner_items_idx`: the leg then reads the owner's tokens of
+that contract, or the one token, instead of every token the owner holds. "Does
+this wallet hold this item?" (`owner`, `contractAddress`, `itemId`, `first=1`)
+is such a read. The item is the catalogue's, not the token's own number, which
+can be wrong on an Ethereum v1 token; the NAME leg has no item and repeats the
+contract alone. The leg is also sorted as the page is, so only the page's rows
+look their open order up, not every copy the owner holds.
 `an_owners_page_by_mint_name_or_latest_sale_reads_the_owners_tokens_first`
 checks which reads take it, that they are those `reads_owner_first` names
 (the route's unnamed statements), and that the LAND leg never does,
 `an_owners_tokens_first_page_reads_the_same_rows` compares both forms row for
 row (a lessor's page, parcels, an estate, wearables, emotes and NAMEs) and
 that the page is never prepared, and
-`an_owners_tokens_first_page_never_walks_the_mint_order` checks the plan.
+`an_owners_tokens_first_page_never_walks_the_mint_order` checks the plan and
+the number of tokens an item's or a token's page reads.
 
 The earlier seed (3.0M Polygon tokens, 3,500 legacy orders, no v3 listing)
 gave, before and after the per-source windows: newest wearables 1,605 ms to
