@@ -53,6 +53,12 @@ afterEach(() => {
 /** The chain as `chain` says it is at each read. */
 function listen() {
   restore?.();
+  const answer = (fn: string, args: readonly unknown[]) => {
+    if (fn === "cancelledSignatures") return chain.listing.cancelled ?? false;
+    // Another account's index says nothing of this listing.
+    if (fn === "signerSignatureIndex" && String(args[0]).toLowerCase() !== SELLER.address) return 9n;
+    return chain.listing.indexes?.[fn] ?? 0n;
+  };
   restore = fakeChain({
     get time() {
       return chain.time;
@@ -67,7 +73,7 @@ function listen() {
           return order ?? [id, seller, BOOK.land, price, BigInt(ENDS)];
         },
       },
-      [MARKET]: { abi: [...MARKETPLACE_ABI, ...parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"])], answer: (fn) => (fn === "cancelledSignatures" ? (chain.listing.cancelled ?? false) : (chain.listing.indexes?.[fn] ?? 0n)) },
+      [MARKET]: { abi: [...MARKETPLACE_ABI, ...parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"])], answer },
     },
   });
 }
@@ -92,6 +98,9 @@ const ENDED: [string, "an order" | "a signed listing", (chain: State) => void][]
   ["was cancelled", "a signed listing", ({ listing }) => void (listing.cancelled = true)],
   ["was cancelled with all its seller had signed", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: 1n })],
   ["was cancelled with all that was signed for its contract", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: 1n })],
+  // Either one proves it, whatever happens to the read of the other.
+  ["was cancelled with all its seller had signed, and nobody answers about its contract", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: 1n, contractSignatureIndex: STALL })],
+  ["was cancelled with all that was signed for its contract, and nobody answers about its seller", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: 1n, signerSignatureIndex: STALL })],
   ["ran out by the chain's clock", "a signed listing", (now) => void (now.time = ENDS)],
   ["is for a token its seller no longer holds", "a signed listing", ({ listing }) => void (listing.owner = NEXT)],
 ];
@@ -178,7 +187,8 @@ describe("a purchase whose listing still stands", () => {
     ["the token's owner", "an order", ({ listing }) => void (listing.owner = STALL)],
     ["the time", "an order", (now) => void (now.time = undefined)],
     ["the cancellation", "a signed listing", ({ listing }) => void (listing.cancelled = STALL)],
-    ["whether all its seller had signed was cancelled", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: 1n, signerSignatureIndex: STALL })],
+    ["whether all its seller had signed was cancelled", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: STALL })],
+    ["whether all that was signed for its contract was cancelled", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: STALL })],
     ["the token's owner", "a signed listing", ({ listing }) => void (listing.owner = STALL)],
     ["the time", "a signed listing", (now) => void (now.time = undefined)],
   ])("goes on when nobody answers %s, as the contract has the last word: %s", async (_, kind, silence) => {

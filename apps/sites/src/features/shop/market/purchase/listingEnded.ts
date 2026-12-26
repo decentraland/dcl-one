@@ -4,12 +4,12 @@
 
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
-import { ERC721_ABI, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { ERC721_ABI, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { parseAbi } from "viem";
 import { readContract, rpc } from "../lib/rpc";
 import { tradeSignatureKeys } from "../lib/tradeSignatureKeys";
-import { onChainTrade, readSignatureIndexes, TRADE_ASSET, type Trade } from "../lib/trades";
+import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
 import { bounded, ListingEndedError } from "../lib/tx";
 
 /** How long the chain has to answer: past it, the purchase goes on. */
@@ -51,14 +51,16 @@ export async function refuseEndedTrade(trade: Trade, buyer: string, ms = ANSWER_
   const { chainId } = trade;
   const listed = onChainTrade(trade, buyer) as unknown as OnChainTrade;
   const token = trade.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721);
-  const [now, owner, indexes, ...cancelled] = await Promise.all([
+  // Each on its own: one that proves the listing over does so whatever the others answer.
+  const [now, owner, contractIndex, signerIndex, ...cancelled] = await Promise.all([
     said<bigint>(chainTime(chainId), ms),
     token ? said<string>(ownerOf(chainId, token), ms) : null,
-    said<{ contractSignatureIndex: number; signerSignatureIndex: number }>(readSignatureIndexes({ chainId, address: trade.contract }, trade.signer), ms),
+    said<bigint>(readContract({ chainId, address: trade.contract, abi: MARKETPLACE_ABI, functionName: "contractSignatureIndex" }), ms),
+    said<bigint>(readContract({ chainId, address: trade.contract, abi: MARKETPLACE_ABI, functionName: "signerSignatureIndex", args: [trade.signer] }), ms),
     ...tradeSignatureKeys(listed, trade.contract, chainId).map((key) => said<boolean>(readContract({ chainId, address: trade.contract, abi: CANCELLED_ABI, functionName: "cancelledSignatures", args: [key] }), ms)),
   ]);
   const { contractSignatureIndex, signerSignatureIndex } = listed.checks;
   // Either one moves on when all that was signed before is cancelled at once.
-  const passed = indexes !== null && (BigInt(indexes.contractSignatureIndex) !== contractSignatureIndex || BigInt(indexes.signerSignatureIndex) !== signerSignatureIndex);
+  const passed = (contractIndex !== null && contractIndex !== contractSignatureIndex) || (signerIndex !== null && signerIndex !== signerSignatureIndex);
   if (cancelled.includes(true) || passed || (now !== null && listed.checks.expiration <= now) || (owner !== null && !sameAddress(owner, trade.signer))) throw new ListingEndedError();
 }
