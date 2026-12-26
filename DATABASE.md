@@ -12952,6 +12952,26 @@ builder (`market::items::build_items_query`).
     statement starts `WITH unified_trade_cursors` and selects
     `DISTINCT ON (lower(u.network)`.
   - **Measurements:** [Items grid winners (2026-12-07)](METRICS.md#items-grid-winners-2026-12-07).
+- **The grouped open orders of `/v2/catalog`:** the open item orders and
+  resales, grouped by item, decide the price, the listing count and mostly
+  the rank of every row. A page that names no contract, item or URN reads
+  them first, in a statement of their own (`catalog::reads_offers_first`,
+  `catalog.offers`), on the page's snapshot, clock and trades floor. The page
+  and its total then join them from bound arrays, and are unnamed when there
+  are more than ten groups: a cached plan takes a bound array for ten rows. In
+  one statement the planner expects about three groups, and can compare every
+  group with every item. On made-up data, 5,877 groups and 11,889 items then
+  took two to three times as long.
+  - The bound groups join on the contract and the item, and only compare the
+    network and the chain (`catalog::BOUND_ORDERS_JOIN`). Those two hold one
+    or two values, which the planner can't see in an array: as keys, it can
+    merge on the chain alone.
+  - Nested loops stay on: the legacy book, read in the page's statement,
+    looks up the owner of each order's token.
+  - No order is read when no item passes the request's item filters
+    (`catalog.items`).
+  - A page that names contracts, items or URNs groups only their orders, in
+    its own statement.
 - **The winners from the stored item offers:** while `ITEM_OFFER_READS`
   serves, the winners come from `shop.item_offer`, on the read's snapshot,
   when the grouped reads' gate (`item_offer::gate`) passes on it
