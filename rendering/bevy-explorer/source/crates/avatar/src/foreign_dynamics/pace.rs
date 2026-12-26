@@ -9,10 +9,6 @@ use bevy::prelude::*;
 use comms::pulse::REST_SPEED;
 
 use super::RemoteTimeline;
-use crate::remote_timeline::{
-    buffer::Point,
-    curve::{fitted, Fitted},
-};
 
 /// The most a clip is hurried. A catch-up is drawn below that, but a state sent as its sender sped
 /// up can read any share of the speed drawn.
@@ -41,41 +37,14 @@ impl RemotePace {
 }
 
 impl RemoteTimeline {
-    /// This frame's [`RemotePace`], by the speed sent for the moment being played.
+    /// This frame's [`RemotePace`]: the speed drawn over the frame, against the one sent for the
+    /// stretch of the path the frame played.
     pub(super) fn pace(&self) -> RemotePace {
         let grounded = self.locomotion.is_some_and(|state| state.grounded);
-        let (Some(pose), Some(step), true) = (self.pose, self.step, grounded) else {
-            return RemotePace::default();
-        };
-        let points = self.buffer.points();
-        let reached = points.partition_point(|point| point.s <= step.t_play);
-        let sent = points.get(reached.saturating_sub(1)).map_or(0.0, |last| {
-            sent_speed(last, points.get(reached), step.t_play)
-        });
-        RemotePace::of(pose.drawn_velocity.length(), sent)
-    }
-}
-
-/// The speed across the ground, m/s, that was sent for the time `t`, `last` being the state reached
-/// and `next` the one after it. It changes as the path between them is drawn, so a start or a stop
-/// without a loss is no catch-up.
-fn sent_speed(last: &Point, next: Option<&Point>, t: f64) -> f32 {
-    let across = |velocity: Vec3| velocity.with_y(0.0).length();
-    let Some(from) = last.velocity else {
-        return 0.0;
-    };
-    let Some((next, to)) = next
-        .filter(|next| !next.snap && last.s <= t)
-        .and_then(|next| Some((next, next.velocity?)))
-    else {
-        return across(from);
-    };
-    let share = ((t - last.s) / (next.s - last.s)) as f32;
-    match fitted(last, next) {
-        Fitted::Smooth => across(from.lerp(to, share)),
-        // Past a step down the clip of the faster state still plays, and slows with the avatar.
-        Fitted::Stepped { share: step } if share >= step => across(from).max(across(to)),
-        Fitted::Stepped { .. } | Fitted::Line => across(from),
+        match self.pose {
+            Some(pose) if grounded => RemotePace::of(pose.drawn_velocity.length(), pose.sent_speed),
+            _ => RemotePace::default(),
+        }
     }
 }
 
@@ -93,6 +62,7 @@ mod tests {
     };
     use dcl_component::{
         proto_components::kernel::comms::rfc4::movement::GlideState,
+        proto_components::pulse::PlayerStateDeltaTier0 as Wire,
         transform_and_parent::{DclQuat, DclTranslation},
     };
 
@@ -100,6 +70,7 @@ mod tests {
     use crate::{
         animate::{animate, ActiveEmote, ActiveEmoteSource},
         foreign_dynamics::{add_playback_systems, RemoteGait},
+        remote_timeline::{delay::PlayheadStep, Pose, Sample, SampleKind},
         replication_sim::Clip,
     };
 
@@ -455,13 +426,17 @@ mod tests {
     }
 
     /// Without a loss the gait is the one sent and the clip plays as sent, through a run and its
-    /// stop.
+    /// stop, on a state or halfway between two.
     #[test]
     fn without_a_loss_the_clip_plays_as_sent() {
-        for clips in [None, Some(SceneClips::Gait)] {
+        for (clips, stop) in [
+            (None, 3.0),
+            (Some(SceneClips::Gait), 3.0),
+            (Some(SceneClips::Gait), 3.0 + 0.5 * SPACING),
+        ] {
             let drawn = play(
                 Sender {
-                    stop: 3.0,
+                    stop,
                     clips,
                     lossless: true,
                     ..Default::default()
@@ -478,6 +453,90 @@ mod tests {
                 if clips.is_some() || d.t < 3.0 {
                     let own = clips.map_or(RUN_CLIP_SPEED / SPEED, |_| 1.0);
                     assert!((d.clip_speed * own - 1.0).abs() < 0.02, "{clips:?}: {d:?}");
+                }
+            }
+        }
+    }
+
+    /// The paces of an avatar at `fps`, its frames `phase` of a frame later, while its sender runs
+    /// east from `origin` metres into a parcel and stops halfway between two states, none lost.
+    /// `quantized`: the states are as Pulse sends them.
+    fn paces_through_a_stop(fps: f64, phase: f64, origin: f32, quantized: bool) -> Vec<f32> {
+        const STOP: f64 = 10.5 * SPACING;
+        let mut timeline = RemoteTimeline::new();
+        for k in 0..16 {
+            let at = k as f64 * SPACING;
+            let mut position = Vec3::X * (origin + SPEED * at.min(STOP) as f32);
+            let mut velocity = if at < STOP {
+                Vec3::X * SPEED
+            } else {
+                Vec3::ZERO
+            };
+            let mut half_step = Vec3::ZERO;
+            if quantized {
+                let sent = Wire {
+                    position_x: Some(Wire::position_x_quantized(position.x)),
+                    velocity_x: Some(Wire::velocity_x_quantized(velocity.x)),
+                    ..Default::default()
+                };
+                position.x = sent.position_x_dequantized().unwrap();
+                velocity.x = sent.velocity_x_dequantized().unwrap();
+                half_step.x = 0.5 * Wire::position_x_step();
+            }
+            timeline.buffer.insert(Sample {
+                server_secs: at,
+                received_secs: at,
+                kind: SampleKind::Delta,
+                clock_epoch: 0,
+                pose: Pose {
+                    position,
+                    velocity: Some(velocity),
+                    grounded: true,
+                    half_step,
+                    ..Default::default()
+                },
+            });
+        }
+        let dt = 1.0 / fps;
+        (0..)
+            .map(|frame| 0.5 + (f64::from(frame) + phase) * dt)
+            .take_while(|t_play| *t_play < 1.4)
+            .map(|t_play| {
+                timeline.step = Some(PlayheadStep {
+                    t_play,
+                    rate: 1.0,
+                    hard_reset: false,
+                });
+                timeline.sample(dt, dt, t_play, |_| true);
+                timeline.pace().0
+            })
+            .collect()
+    }
+
+    /// The pair a stop falls halfway into is drawn slowing evenly to rest. The speed drawn over a
+    /// frame is held against the one sent for the same stretch, not for the frame's slower end, so
+    /// the stop hurries no clip wherever the frames fall on it.
+    #[test]
+    fn a_stop_between_two_states_hurries_no_clip() {
+        // The chord of the stop is off by up to the half steps of its two states. The cubic spreads
+        // that over the pair, at most `6 · off / span` of speed against `SPEED` as it ends.
+        let off = Wire::position_x_step();
+        let rounding = 6.0 * off / (SPEED * SPACING as f32);
+        for fps in [30.0, 60.0, 144.0] {
+            for phase in (0..100).map(|k| (f64::from(k) + 0.5) / 100.0) {
+                for pace in paces_through_a_stop(fps, phase, 0.0, false) {
+                    assert!(
+                        (pace - 1.0).abs() < 0.02,
+                        "{fps} fps, phase {phase}: {pace}"
+                    );
+                }
+                for origin in (0..8).map(|k| k as f32 * off / 8.0) {
+                    for pace in paces_through_a_stop(fps, phase, origin, true) {
+                        assert!(
+                            pace < 1.0 + rounding,
+                            "{fps} fps, phase {phase}, from {origin} m: {pace}"
+                        );
+                    }
                 }
             }
         }
