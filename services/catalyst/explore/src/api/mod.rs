@@ -38,7 +38,6 @@ pub mod posters;
 mod projection_reload;
 pub mod realm_provider;
 pub mod registry;
-pub mod runtime_config;
 pub mod satellite;
 pub mod satellite_maps;
 #[cfg(test)]
@@ -702,8 +701,6 @@ pub struct State {
     pub world_manifest: world_manifest::WorldManifestState,
     pub posters: posters::PosterState,
     pub opensea: opensea::Runtime,
-    /// The operator's runtime key/value map (process state).
-    pub runtime_config: runtime_config::RuntimeConfigState,
     /// `GET /asset-bundle-registry/denylist`'s read of `content.denylist`.
     pub registry_denylist: registry::LocalDenylist,
     /// The ONE EIP-1654 validator, attached after construction (`attach_eip1654`).
@@ -784,7 +781,6 @@ impl State {
             world_manifest: world_manifest::WorldManifestState::default(),
             posters: posters::PosterState::default(),
             opensea: opensea::Runtime::default(),
-            runtime_config: runtime_config::RuntimeConfigState::default(),
             registry_denylist: Default::default(),
             eip1654: std::sync::OnceLock::new(),
             contract_checks: Default::default(),

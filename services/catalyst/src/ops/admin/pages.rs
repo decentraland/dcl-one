@@ -841,27 +841,6 @@ fn worlds_cards(n: &mut usize) -> String {
                 )
             },
             Form {
-                confirm: "Set this runtime config key?",
-                extras: &[
-                    Extra("Get", "/admin/api/explorer-api/config-get", "key", ""),
-                    Extra(
-                        "Delete",
-                        "/admin/api/explorer-api/config-delete",
-                        "key",
-                        "Delete this key?",
-                    ),
-                    Extra("List", "/admin/api/explorer-api/config-list", "", ""),
-                ],
-                ..form(
-                    "/admin/api/explorer-api/config-set",
-                    "Set config",
-                    &[
-                        Field("key", "Key", Input::Text("key")),
-                        Field("value", "Value", Input::Text("value")),
-                    ],
-                )
-            },
-            Form {
                 confirm: "Settle this report?",
                 extras: &[Extra(
                     "List reports",

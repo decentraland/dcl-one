@@ -106,7 +106,7 @@ fn assert_refused_in(status: StatusCode, body: &Value, switch: &str, key: &str) 
 async fn every_console_route_is_403_without_a_session_and_502_without_its_module() {
     let admin = PrivateKeySigner::random();
     let app = app(lazy_pool(), true, Domains::default(), &wallet(&admin)).await;
-    assert_eq!(CONSOLE_ROUTES.len(), 84);
+    assert_eq!(CONSOLE_ROUTES.len(), 80);
     for path in CONSOLE_ROUTES {
         let (status, _, body) = send(&app, "POST", path, &[], Some(json!({}))).await;
         assert_eq!(

@@ -457,7 +457,6 @@ async fn node_on_pool(mut settings: Settings, pool: PgPool) -> Node {
         world_manifest: world_manifest::WorldManifestState::default(),
         posters: posters::PosterState::default(),
         opensea: opensea::Runtime::default(),
-        runtime_config: runtime_config::RuntimeConfigState::default(),
         registry_denylist: Default::default(),
         eip1654: std::sync::OnceLock::new(),
         contract_checks: Default::default(),
