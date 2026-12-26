@@ -32,7 +32,7 @@ use crate::content::JsJson;
 use crate::http::{ApiError, Subject};
 
 use super::ItemsComponent;
-use super::body::{FullItemOut, Reached, document};
+use super::body::{FullItemOut, Reached, document, stored_mappings};
 use super::hash::{self, Hashed};
 use super::listing;
 use super::schema::{ItemInput, ItemType, sanitize};
@@ -326,12 +326,6 @@ pub(crate) async fn forget_unnamed(
     Ok(())
 }
 
-fn stored_mappings(text: &str) -> Result<JsJson, ApiError> {
-    let mut mappings = document(text)?;
-    hash::order_mappings(&mut mappings);
-    Ok(mappings)
-}
-
 /// A stored linked item as its content hash reads it.
 #[derive(sqlx::FromRow)]
 struct StoredLinked {
@@ -463,15 +457,17 @@ impl ItemsComponent {
         }
         let plan = access::confirm_item_save(&mut tx, &view, save, intent).await?;
         // A save that leaves the mappings out keeps the stored ones.
-        let kept: Option<String> = match (&plan, &input.mappings) {
-            (SavePlan::ThirdParty { .. }, None) => {
-                sqlx::query_scalar("SELECT mappings::text FROM builder.items WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .flatten()
-            }
-            _ => None,
+        let (kept, stored_hash): (Option<String>, Option<String>) = match &plan {
+            SavePlan::ThirdParty { .. } => sqlx::query_as(
+                "SELECT CASE WHEN $2 THEN mappings::text END, local_content_hash \
+                 FROM builder.items WHERE id = $1",
+            )
+            .bind(id)
+            .bind(input.mappings.is_none())
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_default(),
+            SavePlan::Standard { .. } => (None, None),
         };
         let kept = kept.as_deref().map(stored_mappings).transpose()?;
         let (owner, urn, keep_video, local_hash) = {
@@ -509,7 +505,11 @@ impl ItemsComponent {
                     save.signer().to_string(),
                     Some(urn.clone()),
                     false,
-                    Some(hash::third_party(&hashed, urn)),
+                    Some(hash::third_party_saved(
+                        &hashed,
+                        urn,
+                        stored_hash.as_deref(),
+                    )),
                 ),
             }
         };

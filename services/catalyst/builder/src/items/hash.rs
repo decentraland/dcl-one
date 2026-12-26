@@ -193,6 +193,14 @@ pub(crate) fn standard(
 /// Puts the keys of each token mapping in [`MAPPING_KEYS`]' order, the one an
 /// item's hash and its answered body share: the `jsonb` column keeps none.
 pub(crate) fn order_mappings(mappings: &mut JsJson) {
+    let place = |key: &str| MAPPING_KEYS.iter().position(|k| *k == key);
+    sort_mapping_keys(mappings, |a, b| {
+        let last = MAPPING_KEYS.len();
+        place(a).unwrap_or(last).cmp(&place(b).unwrap_or(last))
+    });
+}
+
+fn sort_mapping_keys(mappings: &mut JsJson, cmp: impl Fn(&str, &str) -> Ordering) {
     let JsJson::Object(networks) = mappings else {
         return;
     };
@@ -206,12 +214,7 @@ pub(crate) fn order_mappings(mappings: &mut JsJson) {
             };
             for mapping in list {
                 if let JsJson::Object(fields) = mapping {
-                    fields.sort_by_key(|(key, _)| {
-                        MAPPING_KEYS
-                            .iter()
-                            .position(|k| k == key)
-                            .unwrap_or(MAPPING_KEYS.len())
-                    });
+                    fields.sort_by(|(a, _), (b, _)| cmp(a, b));
                 }
             }
         }
@@ -243,6 +246,29 @@ pub(crate) fn third_party(item: &Hashed, urn: &str) -> String {
     hex::encode(alloy_primitives::keccak256(
         js_stringify(&JsJson::Object(metadata)).as_bytes(),
     ))
+}
+
+/// [`third_party`], or `stored` when it is the hash of the same content with
+/// its token mappings in `jsonb`'s key order (shorter keys first), which some
+/// approved items have: saving one unchanged leaves it as approved.
+pub(crate) fn third_party_saved(item: &Hashed, urn: &str, stored: Option<&str>) -> String {
+    let hash = third_party(item, urn);
+    let (Some(stored), Some(mappings)) = (stored, item.mappings) else {
+        return hash;
+    };
+    if stored == hash {
+        return hash;
+    }
+    let mut mappings = mappings.clone();
+    sort_mapping_keys(&mut mappings, |a, b| (a.len(), a).cmp(&(b.len(), b)));
+    let other = third_party(
+        &Hashed {
+            mappings: Some(&mappings),
+            ..*item
+        },
+        urn,
+    );
+    if other == stored { other } else { hash }
 }
 
 #[cfg(test)]

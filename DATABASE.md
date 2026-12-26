@@ -4487,7 +4487,9 @@ Tables and what they hold:
   item's content hash (`local_content_hash`) serializes them in that order.
   `mappings` is `jsonb`, which keeps no key order: a save hashes each token
   mapping with its keys as `type`, `id`, `ids`, `from`, `to`, the order the
-  web app and the deployed entities write, and a body answers them so.
+  web app and the deployed entities write, and a body answers them so. A
+  save keeps a stored hash made over the same content in `jsonb`'s key order,
+  so an item approved with one stays as approved.
   `urn_suffix` holds a third-party item's full URN and
   the URN the node recorded when it published a standard item.
   `is_published` is the node's record of its own publication; a

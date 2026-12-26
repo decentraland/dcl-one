@@ -245,10 +245,11 @@ pub(crate) fn document(text: &str) -> Result<JsJson, ApiError> {
     serde_json::from_str(text).map_err(|e| ApiError::internal(format!("item JSON: {e}")))
 }
 
-fn ordered_mappings(text: &str) -> Result<String, ApiError> {
+/// The stored token mappings as the item's hash and its body write them.
+pub(crate) fn stored_mappings(text: &str) -> Result<JsJson, ApiError> {
     let mut mappings = document(text)?;
     super::hash::order_mappings(&mut mappings);
-    Ok(js_stringify(&mappings))
+    Ok(mappings)
 }
 
 fn raw(text: String) -> Result<Box<RawValue>, ApiError> {
@@ -397,7 +398,11 @@ impl ItemRow {
         view: View,
     ) -> Result<FullItemOut, ApiError> {
         // Before the approved version takes its place, with the keys in its entity's own order.
-        self.mappings = self.mappings.as_deref().map(ordered_mappings).transpose()?;
+        self.mappings = self
+            .mappings
+            .as_deref()
+            .map(|text| stored_mappings(text).map(|mappings| js_stringify(&mappings)))
+            .transpose()?;
         let unsent_changes = self.shown_to(view)?;
         let approved_thumbnail = match unsent_changes {
             Some(UnsentChanges::Visible) => {

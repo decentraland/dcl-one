@@ -27,7 +27,9 @@ The builder answers items as `github.com/decentraland/builder-server` at
 - **Documents in order.** `builder.items.data` and `metrics` are `json`,
   written as `JSON.stringify` writes them, and `builder.item_contents` keeps
   each file's position. Bodies answer them as stored, and the content hashes
-  the node computes on a save match builder-server's byte for byte.
+  the node computes on a save match builder-server's byte for byte, except
+  that a third-party item without a description is hashed with an empty one,
+  as the web app deploys it.
   `builder.items.mappings` is `jsonb`, so a third-party item's hash and its
   body both write each token mapping's keys in one fixed order (`type`, `id`,
   `ids`, `from`, `to`), the web app's and the deployed entities'.

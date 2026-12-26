@@ -2536,9 +2536,19 @@ mod content_hash {
             .unwrap()
     }
 
-    /// The hash the page computes from the item's answered body: the
-    /// `buildLinkedItemBaseMetadata` of `catalystEntity.ts`, keys in its order.
     async fn page_hash(w: &World, item: Uuid) -> String {
+        hashed(page_metadata(w, item).await)
+    }
+
+    fn hashed(metadata: Vec<(String, JsJson)>) -> String {
+        hex::encode(alloy::primitives::keccak256(
+            js_stringify(&JsJson::Object(metadata)).as_bytes(),
+        ))
+    }
+
+    /// What the page hashes of the item's answered body: the
+    /// `buildLinkedItemBaseMetadata` of `catalystEntity.ts`, keys in its order.
+    async fn page_metadata(w: &World, item: Uuid) -> Vec<(String, JsJson)> {
         let request =
             super::super::support::request(Some(MANAGER_KEY), "GET", &format!("/v1/items/{item}"))
                 .await
@@ -2568,7 +2578,7 @@ mod content_hash {
         .into_iter()
         .filter_map(|key| Some((key.to_string(), item.get("data")?.get(key)?.clone())))
         .collect();
-        let metadata = vec![
+        vec![
             ("id".into(), item.get("urn").unwrap().clone()),
             field("name"),
             description,
@@ -2585,10 +2595,7 @@ mod content_hash {
             field("metrics"),
             ("content".into(), item.get("contents").unwrap().clone()),
             field("mappings"),
-        ];
-        hex::encode(alloy::primitives::keccak256(
-            js_stringify(&JsJson::Object(metadata)).as_bytes(),
-        ))
+        ]
     }
 
     /// The linked collection `hats` of [`PROVIDER`].
@@ -2653,6 +2660,39 @@ mod content_hash {
             put(&w, item, body).await;
             let (saved, answered) = (stored(&w, item).await, page_hash(&w, item).await);
             assert_eq!(saved, answered, "{left_out}");
+        }
+    }
+
+    /// An item approved with the hash of its mappings in `jsonb`'s key order
+    /// keeps it while its content stays the same.
+    #[tokio::test]
+    async fn an_unchanged_save_keeps_a_hash_made_in_the_other_key_order() {
+        let Some(w) = world().await else { return };
+        let collection = hats(&w).await;
+        let (item, urn) = (Uuid::new_v4(), format!("{PROVIDER}:hats:hat"));
+        for [mapping, reordered, expected, _] in KINDS {
+            save(&w, item, collection, &urn, mapping).await;
+            let mut metadata = page_metadata(&w, item).await;
+            let answered = js_stringify(&metadata.pop().unwrap().1);
+            assert!(answered.contains(mapping), "{answered}");
+            let other = serde_json::from_str(&answered.replace(mapping, reordered)).unwrap();
+            metadata.push(("mappings".into(), other));
+            let approved = hashed(metadata);
+            assert_eq!(approved == expected, mapping == reordered);
+            sqlx::query("UPDATE builder.items SET local_content_hash = $2 WHERE id = $1")
+                .bind(item)
+                .bind(&approved)
+                .execute(&w.pool)
+                .await
+                .unwrap();
+            let same = hat(item, collection, &urn, mapping);
+            let (rest, _) = same.split_once(",\n            \"mappings\"").unwrap();
+            for body in [same.clone(), format!("{rest}}}}}")] {
+                put(&w, item, body).await;
+                assert_eq!(stored(&w, item).await, approved, "{mapping}");
+            }
+            put(&w, item, same.replace("A hat", "Another hat")).await;
+            assert_eq!(stored(&w, item).await, page_hash(&w, item).await);
         }
     }
 
