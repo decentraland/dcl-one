@@ -634,22 +634,6 @@ pub(super) fn routes() -> axum::Router<SharedState> {
             post(super::explore::identity_revoke),
         )
         .route(
-            "/admin/api/explorer-api/config-list",
-            post(super::explore::config_list),
-        )
-        .route(
-            "/admin/api/explorer-api/config-get",
-            post(super::explore::config_get),
-        )
-        .route(
-            "/admin/api/explorer-api/config-set",
-            post(super::explore::config_set),
-        )
-        .route(
-            "/admin/api/explorer-api/config-delete",
-            post(super::explore::config_delete),
-        )
-        .route(
             "/admin/api/places/reports",
             post(super::explore::places_reports),
         )
@@ -757,10 +741,6 @@ pub const CONSOLE_ROUTES: &[&str] = &[
     "/admin/api/explorer-api/challenge-revoke",
     "/admin/api/explorer-api/identities-list",
     "/admin/api/explorer-api/identity-revoke",
-    "/admin/api/explorer-api/config-list",
-    "/admin/api/explorer-api/config-get",
-    "/admin/api/explorer-api/config-set",
-    "/admin/api/explorer-api/config-delete",
     "/admin/api/places/reports",
     "/admin/api/places/report-resolve",
     "/admin/api/places/place-disable",

@@ -970,17 +970,6 @@ fn id_field(body: &Value) -> Result<String, Response> {
         .ok_or_else(|| super::console::bad_segment("id"))
 }
 
-fn key_field(body: &Value) -> Result<String, Response> {
-    str_field(body, "key")
-        .filter(|k| {
-            !k.is_empty()
-                && k.len() <= 128
-                && k.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-        })
-        .ok_or_else(|| super::console::bad_segment("config-key"))
-}
-
 fn with_status((status, body): (StatusCode, Value)) -> Response {
     (status, Json(body)).into_response()
 }
@@ -1074,96 +1063,6 @@ pub async fn identity_revoke(
         Call::new(&session, DOMAIN, "explorer-api.identity.revoke")
             .target(id.clone())
             .detail(json!({ "id": id })),
-        answer,
-    )
-    .await
-}
-
-/// `POST /admin/api/explorer-api/config-list`.
-pub async fn config_list(session: AdminSession, State(state): State<SharedState>) -> Response {
-    let api = match api_for(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    let answer = Json(json!({ "config": api.runtime_config.snapshot() })).into_response();
-    finish(
-        &state,
-        Call::new(&session, DOMAIN, "explorer-api.config.list"),
-        answer,
-    )
-    .await
-}
-
-/// `POST /admin/api/explorer-api/config-get` `{key}`.
-pub async fn config_get(
-    session: AdminSession,
-    State(state): State<SharedState>,
-    Json(body): Json<Value>,
-) -> Response {
-    let (api, key) = match (api_for(&state), key_field(&body)) {
-        (Ok(a), Ok(k)) => (a, k),
-        (Err(resp), _) | (_, Err(resp)) => return resp,
-    };
-    let answer = match api.runtime_config.get(&key) {
-        Some(value) => Json(json!({ "key": key, "value": value })).into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "not_found", "key": key })),
-        )
-            .into_response(),
-    };
-    finish(
-        &state,
-        Call::new(&session, DOMAIN, "explorer-api.config.get")
-            .target(key.clone())
-            .detail(json!({ "key": key })),
-        answer,
-    )
-    .await
-}
-
-/// `POST /admin/api/explorer-api/config-set` `{key, value}`.
-pub async fn config_set(
-    session: AdminSession,
-    State(state): State<SharedState>,
-    Json(body): Json<Value>,
-) -> Response {
-    let (api, key) = match (api_for(&state), key_field(&body)) {
-        (Ok(a), Ok(k)) => (a, k),
-        (Err(resp), _) | (_, Err(resp)) => return resp,
-    };
-    let Some(value) = body.get("value").cloned() else {
-        return super::console::bad_segment("value");
-    };
-    api.runtime_config.set(key.clone(), value.clone());
-    let answer = Json(json!({ "ok": true, "key": key, "value": value })).into_response();
-    finish(
-        &state,
-        Call::new(&session, DOMAIN, "explorer-api.config.set")
-            .target(key.clone())
-            .detail(json!({ "value": value })),
-        answer,
-    )
-    .await
-}
-
-/// `POST /admin/api/explorer-api/config-delete` `{key}`.
-pub async fn config_delete(
-    session: AdminSession,
-    State(state): State<SharedState>,
-    Json(body): Json<Value>,
-) -> Response {
-    let (api, key) = match (api_for(&state), key_field(&body)) {
-        (Ok(a), Ok(k)) => (a, k),
-        (Err(resp), _) | (_, Err(resp)) => return resp,
-    };
-    let removed = api.runtime_config.remove(&key).is_some();
-    let answer = Json(json!({ "ok": true, "key": key, "removed": removed })).into_response();
-    finish(
-        &state,
-        Call::new(&session, DOMAIN, "explorer-api.config.delete")
-            .target(key.clone())
-            .detail(json!({ "key": key })),
         answer,
     )
     .await
