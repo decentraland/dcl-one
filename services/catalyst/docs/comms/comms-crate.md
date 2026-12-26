@@ -326,12 +326,26 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
   so a short visit between two observations resets the deadline. The room
   and bot belong to the local session.
 - Only a legacy registration with a configured control audience creates a
-  realm check timer. It checks immediately, then two seconds after each
-  attempt. Compare `dcl_connector_legacy_fenced_sockets` with the rate of
+  realm check timer. It polls immediately, then two seconds after each
+  attempt. A poll reads the assignment and the registered Pulse in one
+  statement. A complete check then asks Pulse and takes the wallet safety
+  lease. A poll skips it while the socket holds the delivered assignment of
+  the registered Pulse and its last complete check still counts. A pass counts
+  for 25 to 35 seconds, drawn each time, so sockets that connected together
+  check apart. A new assignment, a new registered Pulse and a socket that
+  needs its assignment get a complete check on the next poll. A change that
+  leaves both rows as they were is noticed by the next complete check, up to
+  about 35 seconds later: a lost change hint, a change in the wallet's
+  admission (a ban, its safety generation or token floor), or a Pulse that
+  stopped answering before a successor registered. After a lost hint or a new
+  safety generation, the sweep that announces every socket each 30 seconds can
+  replace the row sooner. Every delivery makes its own complete check. Bans
+  close sockets through `comms-connected-bans`.
+  Compare `dcl_connector_legacy_fenced_sockets` with the rate of
   `dcl_connector_legacy_assignment_attempts_total`. The rate of
   `dcl_connector_legacy_assignment_reads_total` counts successful reads
   including missing rows. A gap between those rates can include failures,
-  timeouts or in-flight queries. These series exclude stamp verification.
+  timeouts or in-flight queries. These series exclude complete checks.
 - Pulse fetches its optional full flags URL independently. The shared
   publisher uses a site audience and stores parsed JSON. Pulse depends on
   input order, duplicate detection and its process-local limiter defaults.
