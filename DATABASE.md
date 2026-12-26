@@ -6126,19 +6126,22 @@ Builder upload, a map region, an event poster, a World's thumbnail or live
 thumbnail alias, a file of a World scene (a replaced one until its eviction),
 or a community, profile, outfit or campaign picture names it. Private records,
 unfinished uploads, a peer's World listing and handoff pins do not keep it. A
-rejection withholds its hashes whatever names them. The storage collector
-unlinks a file that a deletion left served once nothing names it.
+rejection withholds its hashes whatever names them. A file that a deletion left
+served stays served until nothing names it and an operator runs the whole-store
+collector, which unlinks it (`services/catalyst/docs/metrics/content.md`).
 
 The delete asks what else names its one or two hashes in one statement of its
 own transaction (`gc::pictures_among_on`), after it removed the row and before
 it takes the hash locks, so a review of the same bytes does not wait for the
-read. The statement has one leg per column the collector knows as a picture's,
-each an `= ANY` probe, and one per table of World scenes, by its file hash index
-(see "Worlds, persistent storage and scene hosting"). It is meant for a photo's
-few hashes: the scene legs look up each hash alone. On a local PostgreSQL 18 with
-made-up rows (2,906 scenes with 229,768 files, 300 replaced ones, 100,000 profile
-pictures, 800,000 content files) it takes about 1 ms, also with four times the
-scenes and profile pictures.
+read. A picture that commits after that read does not keep its hash served, as
+one published after the delete does not. The statement has one leg per column
+the collector knows as a picture's, each an `= ANY` probe, and one per table of
+World scenes, by its file hash index (see "Worlds, persistent storage and scene
+hosting"). It is meant for a photo's few hashes: the scene legs look up each
+hash alone. On a local PostgreSQL 18 with made-up rows (2,906 scenes with
+229,768 files, 300 replaced ones, 100,000 profile pictures, 800,000 content
+files) it takes about 1 ms, also with four times the scenes and profile
+pictures.
 
 Keep `CAMERA_REEL_LEGACY_RANKING_WRITERS=true` (the default) throughout a
 mixed rollout. Modern uploads publish ranking in their final transaction.
