@@ -6,6 +6,7 @@ import { npm } from '#preload';
 
 import { createTestStore } from '../../../../tests/utils/testStore';
 import { actions as workspaceActions } from '.';
+import { describeSdkUpdate } from './utils';
 
 const PROJECT = { id: 'test-project', path: '/test/scene' } as Project;
 
@@ -51,6 +52,31 @@ describe('updatePackages', () => {
 
       expect(npm.install).toHaveBeenCalledWith('/test/scene', ['@dcl/js-runtime@7.1.0']);
     });
+  });
+});
+
+describe('describeSdkUpdate', () => {
+  it('should name the SDK once when both packages are updated', () => {
+    expect(
+      describeSdkUpdate({
+        '@dcl/sdk': { current: '7.0.0', latest: '7.1.0' },
+        '@dcl/js-runtime': { current: '7.0.0', latest: '7.1.0' },
+      }),
+    ).toBe('SDK 7.0.0 → 7.1.0');
+  });
+
+  it('should leave out an installed version that is not known', () => {
+    expect(describeSdkUpdate({ '@dcl/sdk': { current: '', latest: '7.1.0' } })).toBe('SDK 7.1.0');
+  });
+
+  it('should be empty when the new version is only a dist-tag', () => {
+    expect(describeSdkUpdate({ '@dcl/sdk': { current: '', latest: 'latest' } })).toBe('');
+  });
+
+  it('should be empty when the SDK stays on its build and only the runtime is updated', () => {
+    expect(
+      describeSdkUpdate(COMMIT_BUILD_SDK_WITH_OUTDATED_RUNTIME.dependencyAvailableUpdates),
+    ).toBe('');
   });
 });
 
