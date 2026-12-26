@@ -111,6 +111,7 @@ pub mod listings;
 pub mod lists;
 pub mod mana_transfers;
 pub mod mirrors;
+pub mod moderation;
 pub mod names;
 pub mod neighbours;
 pub mod nft_index;
