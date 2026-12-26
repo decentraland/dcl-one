@@ -111,6 +111,7 @@ export function registerFriends(ctx: Ctx): void {
   // refreshed alongside the blocked list, and retried on its own when only this call fails.
   let blockedBy: string[] = []
   let blockedByStale = true
+  let account: string | undefined
   ctx.push((dt) => {
     elapsed += dt
     acc += dt
@@ -124,6 +125,16 @@ export function registerFriends(ctx: Ctx): void {
 
   async function poll(): Promise<void> {
     try {
+      const me = getPlayer()
+      // a failed read keeps the blocks of the same account only
+      if (me != null && me.userId !== account) {
+        account = me.userId
+        blocked = []
+        blockedUsers = []
+        blockedBy = []
+        blockedStale = true
+        blockedByStale = true
+      }
       if (!(await social.getSocialInitialized())) {
         // Presence restarts with the connection: everyone reads offline until connectivity events
         // arrive, so forget the old statuses and restart the grace period when it comes back.
@@ -131,7 +142,6 @@ export function registerFriends(ctx: Ctx): void {
         availableSince = null
         blockedStale = true
         blockedByStale = true
-        const me = getPlayer()
         push(false, [], [], [], [], [], [], me != null && !me.isGuest)
         return
       }

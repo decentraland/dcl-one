@@ -789,7 +789,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `IUserBlockingCache`, `ApplicationBlocklistGuard` and `RoomMetadataCurrentScene` apart. A
   blocked pair is blocked in either direction, as there. The last block sets stand across a
   social reconnect until the next snapshot (unity-explorer also resets only on the next
-  `GetBlockingStatus`). The platform ban is read from the gatekeeper's public, unsigned
+  `GetBlockingStatus`). A connection that cannot read the sets ends and is tried again.
+  The platform ban is read from the gatekeeper's public, unsigned
   `GET /users/{address}/bans` (unity-explorer signs the same request, which the endpoint does
   not need), on sign-in, on a realm change, on `/ban_block_refresh`, when the HUD asks
   (`SystemApi::CheckPlatformBan`, answered with the status once a check started after the

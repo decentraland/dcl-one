@@ -9,7 +9,7 @@ import goIcon from '../../assets/lobby/jump-in-rounded.png'
 import locationIcon from '../../assets/lobby/location-icn.png'
 import warningIcon from '../../assets/map/panel/warning.png'
 import { MaskIcon, Skeleton as SharedSkeleton, Spinner } from '@dcl/one-ui'
-import { userColor } from '@explorer-core/lib/identity'
+import { shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
 import { isDestination } from '@explorer-core/features/lobby/goto'
 import type { EventData } from '@explorer-core/engine/protocol'
 import { eventAttendees, startsInText } from '@explorer-core/features/lobby/lobbyEvents'
@@ -20,6 +20,7 @@ import { placeCreator } from '@explorer-core/features/places/placesApi'
 import type { Community, Friend, GalleryPhoto } from '@explorer-core/engine/protocol'
 import { CommunityCard, FriendCard, GalleryCard, LandingCard, LiveEventCard, PlaceCard, UpcomingEventCard, type ConnectedFriend } from './LobbyCards'
 import { LobbyRail } from './LobbyRail'
+import { useProfile } from '../session/profileStore'
 import type { FriendLocation, LandingState } from './useLobbyData'
 import styles from './LobbyWidgets.module.css'
 
@@ -192,6 +193,40 @@ function UpcomingEvents({ ctx }: { ctx: LobbyWidgetContext }): React.JSX.Element
   )
 }
 
+/** The friend, named from their profile or by their short address when the social service sent no name. */
+function useNamedFriend(friend: Friend): Friend {
+  const nameless = friend.name.trim() === ''
+  const profile = useProfile(nameless ? friend.address : '')
+  if (!nameless) return friend
+  return {
+    ...friend,
+    name: splitName(profile?.name ?? '').base || shortAddr(friend.address),
+    claimed: profile?.hasClaimedName,
+    nameColor: friend.nameColor ?? profile?.nameColor
+  }
+}
+
+function OnlineFriend({ ctx, friend }: { ctx: LobbyWidgetContext; friend: Friend }): React.JSX.Element {
+  const f = useNamedFriend(friend)
+  const location = ctx.locations.get(f.address.toLowerCase())
+  const joinable = location != null && location.where.kind !== 'unknown'
+  return (
+    <FriendCard
+      name={f.name}
+      walletTag={f.claimed ? null : `#${f.address.slice(-4)}`}
+      verified={f.claimed === true}
+      color={userColor(f.address, f.name, f.claimed, f.nameColor)}
+      picture={f.picture ?? null}
+      presence={f.status === 'away' ? 'away' : f.status === 'online' ? 'online' : 'offline'}
+      location={location?.title ?? 'Locating…'}
+      joinable={joinable}
+      disabled={ctx.busy}
+      onOpen={() => ctx.openFriend(friend)}
+      onJoin={() => ctx.joinFriend(friend)}
+    />
+  )
+}
+
 function FriendsOnline({ ctx }: { ctx: LobbyWidgetContext }): React.JSX.Element {
   const n = ctx.online.length
   return (
@@ -199,26 +234,9 @@ function FriendsOnline({ ctx }: { ctx: LobbyWidgetContext }): React.JSX.Element 
       <Header title="Friends" variant="friends" count={n > 0 ? `${n} Online` : null} />
       {n > 0 ? (
         <LobbyRail perPage={4} label="Friends online" className={styles.friendsRail}>
-          {ctx.online.map((f) => {
-            const location = ctx.locations.get(f.address.toLowerCase())
-            const joinable = location != null && location.where.kind !== 'unknown'
-            return (
-              <FriendCard
-                key={f.address}
-                name={f.name}
-                walletTag={f.claimed ? null : `#${f.address.slice(-4)}`}
-                verified={f.claimed === true}
-                color={userColor(f.address, f.name, f.claimed, f.nameColor)}
-                picture={f.picture ?? null}
-                presence={f.status === 'away' ? 'away' : f.status === 'online' ? 'online' : 'offline'}
-                location={location?.title ?? 'Locating…'}
-                joinable={joinable}
-                disabled={ctx.busy}
-                onOpen={() => ctx.openFriend(f)}
-                onJoin={() => ctx.joinFriend(f)}
-              />
-            )
-          })}
+          {ctx.online.map((f) => (
+            <OnlineFriend key={f.address} ctx={ctx} friend={f} />
+          ))}
         </LobbyRail>
       ) : ctx.friendsLoading ? (
         <Skeleton bones={4} kind="friend" />

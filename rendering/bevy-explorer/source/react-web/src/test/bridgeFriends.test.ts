@@ -20,7 +20,8 @@ vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: { social } }))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({
   relay: (name: string, _open: unknown, onItem: () => void) => relays.set(name, onItem)
 }))
-vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ isGuest: false }) }))
+const player = vi.hoisted(() => ({ userId: '0xme', isGuest: false }))
+vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player }))
 const http = vi.hoisted(() => ({
   serviceBase: vi.fn(async (_name: string) => 'https://social.example'),
   signed: vi.fn(async (_url: string): Promise<unknown> => undefined)
@@ -62,6 +63,38 @@ const lastFriends = (sent: SceneToPage[]): Extract<SceneToPage, { kind: 'friends
 beforeEach(() => {
   vi.clearAllMocks()
   relays.clear()
+  player.userId = '0xme'
+})
+
+describe('bridge friends: a blocked list that cannot be read', () => {
+  const bob = { address: '0x1', name: 'Bob', profilePictureUrl: '', hasClaimedName: false }
+
+  it('keeps the list it has and asks again on the next poll', async () => {
+    social.getBlockedUsers.mockResolvedValueOnce([bob])
+    const { sent, poll } = start()
+    await poll()
+    social.getBlockedUsers.mockRejectedValueOnce(new Error('social down'))
+    relays.get('blockUpdates')?.()
+    await poll()
+    expect(lastFriends(sent)?.blocked).toEqual(['0x1'])
+    await poll()
+    expect(social.getBlockedUsers).toHaveBeenCalledTimes(3)
+    expect(lastFriends(sent)?.blocked).toEqual([])
+  })
+
+  it("does not keep another account's lists", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    social.getBlockedUsers.mockResolvedValueOnce([bob])
+    social.getBlockingStatus.mockResolvedValueOnce({ blockedUsers: ['0x1'], blockedByUsers: ['0x2'] })
+    const { sent, poll } = start()
+    await poll()
+    expect(lastFriends(sent)).toMatchObject({ blocked: ['0x1'], blockedBy: ['0x2'] })
+    player.userId = '0xother'
+    social.getBlockedUsers.mockRejectedValueOnce(new Error('social down'))
+    social.getBlockingStatus.mockRejectedValueOnce(new Error('social down'))
+    await poll()
+    expect(lastFriends(sent)).toMatchObject({ blocked: [], blockedUsers: [], blockedBy: [] })
+  })
 })
 
 describe('bridge friends: blocked-by', () => {

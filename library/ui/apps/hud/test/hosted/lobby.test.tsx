@@ -356,6 +356,24 @@ describe('lobby widgets', () => {
     expect(session.pickDestination).not.toHaveBeenCalled()
   })
 
+  it("names a friend who has no name from their profile, else by their short address", async () => {
+    resetProfileStore()
+    const named = '0x00000000000000000000000000000000000000f1'
+    const unknown = '0x00000000000000000000000000000000000000f2'
+    setProfileRequester((address) => {
+      if (address === named) receiveProfile(address, { address, name: 'Mojito', hasClaimedName: true, isGuest: false })
+    })
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [
+      { address: named, name: '', status: 'online' },
+      { address: unknown, name: '', status: 'online' }
+    ]
+    await renderSettled(lobby(session))
+    expect(screen.getByRole('button', { name: "Mojito's profile" })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: "0x0000…00f2's profile" })).toBeInTheDocument()
+  })
+
   it("shows a friend's location from a read slower than the 15 s re-check, and starts no second read", async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {

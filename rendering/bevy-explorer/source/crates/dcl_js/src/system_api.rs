@@ -1797,7 +1797,9 @@ pub async fn op_get_blocked_users(
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetBlockedUsers(sx))?;
 
-    rx.await.map_err(|e| anyhow::anyhow!(e))
+    rx.await
+        .map_err(|e| anyhow::anyhow!(e))?
+        .map_err(|e| anyhow::anyhow!(e))
 }
 
 pub async fn op_get_blocking_status(
