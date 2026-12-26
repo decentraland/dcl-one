@@ -13991,6 +13991,8 @@ An absent token means the original one-time delivery contract applies.
   the original outcome while signed or 404 without a valid live receipt.
   Send the same body to `POST /auth-api/v2/requests/{id}/acknowledge`.
   An acknowledgment returns 204 even when there was nothing to clear.
+  The Explorer polls `/resume` about once a second while a scene's
+  request waits for approval, and backs off up to five seconds on failures.
 - The token must contain 64 lowercase hexadecimal characters. HTTP clients
   can include a `requestId` matching the path. Malformed fields, mismatched
   IDs and extra fields get HTTP 400 or a socket error.
