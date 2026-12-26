@@ -1046,7 +1046,8 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
 
   it("says that the new one is still pending, and nothing of a clearing, when it went out before the wallet moved", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
-    const wallet = await offer({ moves: 2, pending: [`0x${"2".padStart(64, "0")}`] });
+    // Until it confirms, nothing is allowed.
+    const wallet = await offer({ moves: 2, pending: [`0x${"2".padStart(64, "0")}`], authorized: () => 0n });
     send();
     await waitFor(() => expect(wallet.sent).toHaveLength(2));
     await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
@@ -1886,6 +1887,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         // A read sees it confirmed before the wait does.
         seen = 180n * WHOLE;
         await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await act(() => vi.advanceTimersByTimeAsync(20));
         expect(complete()).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA");
         await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
         expect(await screen.findByRole("button", { name: "Sign offer" })).toBeEnabled();

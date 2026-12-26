@@ -529,10 +529,10 @@ describe("LegacyOrderBuy on an order that changes", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 
-  it("unchanged, a failed press offers Try again, whose review buys it with one more sale", async () => {
+  it.each(["User rejected the request.", "The network is busy."])("unchanged, a failed press offers Try again, whose review buys it with one more sale: %s", async (failure) => {
     const user = userEvent.setup();
     vi.mocked(executeLegacyOrder).mockClear();
-    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error(failure));
     await openFromPage(user);
     await user.click(screen.getByTestId("order-buy"));
     await user.click(await screen.findByRole("button", { name: "Try again" }));
