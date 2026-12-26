@@ -18,9 +18,9 @@ async function loadCard(query = '') {
   await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
   await browser.session.navigate(new URL(query || '/', browser.origin).href, 10_000)
   await browser.evaluate(`(async () => {
-    for (let i = 0; i < 120 && !document.querySelector('article'); i++)
+    for (let i = 0; i < 120 && !document.querySelector('article, [role="progressbar"]'); i++)
       await new Promise(resolve => requestAnimationFrame(resolve))
-    if (!document.querySelector('article')) throw new Error('CommunityCard fixture did not render')
+    if (!document.querySelector('article, [role="progressbar"]')) throw new Error('CommunityCard fixture did not render')
     await document.fonts.ready
   })()`)
 }
@@ -107,6 +107,24 @@ describe('when Sites shows a community on a profile', () => {
       })()`)
       expect(card).toMatchObject({ height: 40, label, fullWidth: true, buttons: 0 })
       expect(card.ratio).toBeCloseTo(16 / 9, 2)
+    },
+    TEST_TIMEOUT
+  )
+})
+
+describe('when profile communities load', () => {
+  it.each(['?sites', '?sites&phone'])(
+    'reserves six cards at the loaded height for %s',
+    async (query) => {
+      await loadCard(query + '&loading')
+      const heights = await browser.evaluate<number[]>(
+        `Array.from(document.querySelectorAll('[role="progressbar"]'), node => node.getBoundingClientRect().height)`
+      )
+      await loadCard(query)
+      const height = await browser.evaluate<number>(
+        "document.querySelector('article').getBoundingClientRect().height"
+      )
+      expect(heights).toEqual(Array(6).fill(height))
     },
     TEST_TIMEOUT
   )

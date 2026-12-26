@@ -24,7 +24,7 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
       <CommunityCard
         wideCover
         name={community.name}
-        ownerName={community.ownerName ? `${text.placeBy} ${community.ownerName}` : undefined}
+        ownerName={community.ownerName ? `${text.communityBy} ${community.ownerName}` : undefined}
         href={community.href}
         openLabel={
           community.joined
@@ -49,8 +49,8 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
   )
 }
 
-/** One desktop row of the five-column grid. */
-const LOADING_CARDS = 5
+/** One desktop row of the six-column grid. */
+const LOADING_CARDS = 6
 
 export function ProfileCommunities({
   own,
