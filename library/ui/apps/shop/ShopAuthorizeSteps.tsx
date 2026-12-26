@@ -33,7 +33,11 @@ export type ShopPermission =
           }
         | { for: 'purchase' }
       ))
-  | (PermissionOn & { of: 'collection' })
+  | (PermissionOn & {
+      of: 'collection'
+      /** LAND and NAMEs have no collection their owner knows of: they are named instead. */
+      sells?: 'parcel' | 'estate' | 'name'
+    })
 
 export type ShopAuthorizeStepsProps = {
   /** The steps, for a screen reader: "Your offer's steps". */
@@ -64,6 +68,14 @@ const MANA_USE = {
   purchase: { use: 'for this purchase', only: 'Only what this purchase needs' }
 } as const
 
+/** What a sale's permission covers: all of it, one of it, and what it is given for the first time. */
+const SOLD = {
+  collection: { all: 'items of this collection', one: 'item of this collection', first: 'this collection' },
+  parcel: { all: 'parcels', one: 'parcel', first: 'your parcels' },
+  estate: { all: 'Estates', one: 'Estate', first: 'your Estates' },
+  name: { all: 'NAMEs', one: 'NAME', first: 'your NAMEs' }
+} as const
+
 /** What Authorize does: its title, the line under it, and what it covers. */
 function says(permission: ShopPermission) {
   const contract = <ShopContractLink {...permission.contract} />
@@ -72,12 +84,12 @@ function says(permission: ShopPermission) {
       title: 'Authorize the sale',
       lead: (
         <>
-          First, authorize the {contract} on {permission.chain} to transfer your items of this collection when you sell them.
+          First, authorize the {contract} on {permission.chain} to transfer your {SOLD[permission.sells ?? 'collection'].all} when you sell them.
           {permission.networkFee ? ' Nothing is sold yet: you only pay the network fee.' : null}
         </>
       ),
       parts: undefined,
-      only: 'Only the first time for this collection'
+      only: `Only the first time for ${SOLD[permission.sells ?? 'collection'].first}`
     }
   const { use, only } = MANA_USE[permission.for]
   const parts = permission.for === 'offer' ? permission.parts : undefined
@@ -130,7 +142,7 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
         </Alert>
       ) : props.permission.of === 'collection' ? (
         <Alert tone="info" title={only}>
-          It covers every item of this collection in your account, until you turn it off in {settings}.
+          It covers every {SOLD[props.permission.sells ?? 'collection'].one} in your account, until you turn it off in {settings}.
         </Alert>
       ) : (
         <Alert tone="info" title={only}>

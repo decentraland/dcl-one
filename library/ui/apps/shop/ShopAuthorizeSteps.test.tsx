@@ -42,6 +42,17 @@ describe('when a permission is still missing', () => {
     expect(step).not.toHaveTextContent('fee')
   })
 
+  it.each([
+    ['parcel', 'to transfer your parcels when you sell them.', 'Only the first time for your parcelsIt covers every parcel in your account, until you turn it off in Settings.'],
+    ['estate', 'to transfer your Estates when you sell them.', 'Only the first time for your EstatesIt covers every Estate in your account, until you turn it off in Settings.'],
+    ['name', 'to transfer your NAMEs when you sell them.', 'Only the first time for your NAMEsIt covers every NAME in your account, until you turn it off in Settings.']
+  ] as const)('should name what it sells, not a collection, for a %s', (sells, lead, covers) => {
+    render(<ShopAuthorizeSteps {...authorize({ ...collection, sells })} />)
+    expect(screen.getByRole('group', { name: 'Authorize the sale' })).toHaveTextContent(lead)
+    expect(screen.getByRole('status')).toHaveTextContent(covers)
+    expect(screen.getByRole('group')).not.toHaveTextContent('collection')
+  })
+
   it("should say that a collection's has a network fee where it has one, and that nothing is sold yet", () => {
     render(<ShopAuthorizeSteps {...authorize({ ...collection, chain: 'Ethereum', networkFee: true })} />)
     expect(screen.getByRole('group', { name: 'Authorize the sale' })).toHaveTextContent(

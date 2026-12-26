@@ -21,7 +21,7 @@ import { useCollectionName } from "../../discovery/components/filterNames";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchToken, type Bid } from "@shop/market/lib/api";
 import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
-import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
+import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sameAddress } from "@shop/model/address";
 import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/money";
@@ -39,6 +39,7 @@ import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
+import { salePermission, staysAuthorized } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
@@ -65,8 +66,6 @@ type Phase =
 
 const EMAIL_ACCEPT_OFF = "Accepting offers from this account isn't available right now.";
 const PERMISSION_STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
-/** The same to a wallet's owner, who gave it in the Authorize step. */
-const STAYS_AUTHORIZED = "The Marketplace stays authorized for this collection. You can turn that off in Settings.";
 
 /** Why the offer can't be accepted, as the dialog finds it before anything is pressed. */
 function refusedText(error: Error): string {
@@ -135,7 +134,7 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
 function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord, permissionGiven: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, relayed: error.relayed };
-  const gone = (title: string, message: string, unasked = ""): Phase => ({ kind: "gone", title, message: `${message}${permissionGiven ? ` ${STAYS_AUTHORIZED}` : unasked}` });
+  const gone = (title: string, message: string, unasked = ""): Phase => ({ kind: "gone", title, message: `${message}${permissionGiven ? ` ${staysAuthorized(token)}` : unasked}` });
   if (error instanceof OfferClosedError) {
     // Only an offer that ended once the permission was there ends after the wallet was asked.
     if (permissionGiven) return gone("Offer no longer available", "The offer ended before it could be accepted.");
@@ -144,7 +143,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", "It has conditions the Shop can't meet.", " No wallet request was sent.");
   if (error instanceof OfferMismatchError) return gone("This offer changed", error.message);
   if (reportedText(error) === ERROR_COPY.reported) return gone("Offer can't be accepted", REPORTED_LINE);
-  const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message: permissionGiven ? <>{message} {STAYS_AUTHORIZED}</> : message });
+  const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message: permissionGiven ? <>{message} {staysAuthorized(token)}</> : message });
   // It starts in a moment: a later try may find it in effect.
   if (error instanceof OfferNotYetEffectiveError) return failed(uncheckedText(permissionGiven));
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "The Marketplace's permission with no network fee isn't available right now.");
@@ -509,7 +508,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
             settingsHref={shopPath("settings")}
             busy={busy ? working : undefined}
             {...(at === "authorize"
-              ? { at, permission: { of: "collection", contract: { name: contract?.name ?? "Decentraland Marketplace", href: (contract && explorerAddressUrl(bid.chainId, contract.address)) ?? undefined }, chain: network, networkFee: !isPolygon(bid.chainId as ChainId) } }
+              ? { at, permission: salePermission(token, { name: "Decentraland Marketplace", address: marketplace! }) }
               : { at, title: "Accept the offer", lead: <>Authorized. Confirm to sell {named} for {amount} MANA.</>, unless: "accept this offer" })}
           />
           <Button type="button" size="xl" viewport="responsive" loading={busy} onClick={() => void accept(at)}>

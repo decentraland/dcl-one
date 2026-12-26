@@ -385,7 +385,8 @@ describe("AcceptOfferDialog", () => {
       await accept();
       await authorize();
       expect(await screen.findByText("Authorize it in your wallet, then wait for Polygon to confirm it.")).toBeInTheDocument();
-      // The step reads it out: the dialog's own region would say it a second time.
+      // The step reads it out: the dialog's own region, which speaks from its second frame on, would say it a second time.
+      await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
       expect(screen.getByTestId("shop-accept-status")).toBeEmptyDOMElement();
       expect(step()).toBe("Step 1 of 2 · Authorize");
       expect(screen.getByRole("button", { name: /Authorize/ })).toHaveAttribute("aria-disabled", "true");
@@ -457,6 +458,24 @@ describe("AcceptOfferDialog", () => {
       await acceptNow();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect([posts, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    it.each<["parcel" | "estate" | "ens" | "wearable", string, string]>([
+      ["wearable", "transfer your items of this collection", "authorized for this collection"],
+      ["parcel", "transfer your parcels", "authorized for your parcels"],
+      ["estate", "transfer your Estates", "authorized for your Estates"],
+      ["ens", "transfer your NAMEs", "authorized for your NAMEs"],
+    ])("should name what it covers for a token of category %s", async (category, covers, stays) => {
+      const wallet = fakeWallet();
+      const bid = await signedOffer(bidderWallet());
+      const token = { ...toMyAsset(nftRow({ tokenId: "105312", itemId: "7", name: "Neon", owner: wallet.address })), owner: wallet.address, category };
+      mount(wallet, <AcceptOfferDialog token={token} bid={bid} onClose={vi.fn()} wait={noWait} />);
+      wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+      await accept();
+      expect(await screen.findByRole("group", { name: "Authorize the sale" })).toHaveTextContent(covers);
+      await authorize();
+      await acceptNow();
+      expect(await screen.findByRole("alert")).toHaveTextContent(stays);
     });
 
     it("should close its step when another account signs in", async () => {
