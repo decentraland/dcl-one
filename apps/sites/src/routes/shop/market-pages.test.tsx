@@ -2040,6 +2040,87 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(relayed).toHaveLength(1);
       });
 
+      it("stays on its step when the press that checks it can't read the open offers", async () => {
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        state.down = true;
+        press("Authorize");
+        await waitFor(() => expect(m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.status)).toEqual(["error"]));
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
+        expect(screen.queryByText(/couldn't check your other offers/)).toBeNull();
+        expect(screen.queryByLabelText("Offer amount")).toBeNull();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("keeps the form once it is back, whatever a later read says", async () => {
+        let held: bigint | null = 1000n;
+        const m = await confirming({
+          balance: () => {
+            if (held === null) throw new Error("no answer");
+            return held * WHOLE;
+          },
+        });
+        const reads = async (next: bigint | null) => {
+          held = next;
+          await act(() => m.client.refetchQueries({ queryKey: ["mana-balance"] }));
+          await act(() => vi.advanceTimersByTimeAsync(20));
+        };
+        await reads(50n);
+        expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+        for (const next of [null, 1000n]) {
+          await reads(next);
+          expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+          expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();
+        }
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("counts one found confirmed by a read as authorized: Sign offer keeps its step when it can't read the balance", async () => {
+        let [mined, down] = [false, false];
+        const m = await confirming({
+          pending: () => !mined,
+          allowance: () => (mined ? granted() : 0n),
+          balance: () => {
+            if (down) throw new Error("no answer");
+            return 1000n * WHOLE;
+          },
+        });
+        mined = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await screen.findByRole("button", { name: "Sign offer" });
+        down = true;
+        for (const _ of [1, 2]) {
+          press("Sign offer");
+          expect(await within(complete()).findByText("We couldn't check your MANA balance. The offer wasn't sent.")).toBeInTheDocument();
+          await act(() => vi.advanceTimersByTimeAsync(20));
+          expect(screen.getByRole("button", { name: "Sign offer" })).toBeEnabled();
+        }
+        down = false;
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["MetaTransaction", "Trade"]);
+      });
+
+      it("is over once another one is asked for: the form comes back when that one is declined and what it covers can't be read", async () => {
+        let mined = false;
+        const state = { down: false };
+        // It got in, and what it allowed was taken back.
+        const m = await confirming({ pending: () => !mined, bids: failTerms(state) });
+        mined = true;
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+          if (args.method === "eth_signTypedData_v4") throw Object.assign(new Error("declined"), { code: 4001 });
+          return request(args);
+        });
+        press("Authorize");
+        expect(await within(complete()).findByText(/declined|cancelled|rejected/i)).toBeInTheDocument();
+        state.down = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
+        expect(relayed).toHaveLength(1);
+      });
+
       const close = () => within(complete()).queryByRole("button", { name: "Close" });
 
       it("can't be closed once Authorize may ask the wallet", async () => {

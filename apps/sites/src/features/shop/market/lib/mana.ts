@@ -48,6 +48,9 @@ type Unconfirmed = { hash: string; allows: bigint; nonce?: bigint; clears?: true
 const unconfirmedApprovals = new Map<string, Unconfirmed>();
 const approvalKey = (chainId: ChainId, owner: string, spender: string) => `${chainId}:${owner}:${spender.toLowerCase()}`;
 
+/** Whether an approval this page sent for them may still be confirming, as far as this page has seen. */
+export const approvalPending = (chainId: ChainId, owner: string, spender: string): boolean => unconfirmedApprovals.has(approvalKey(chainId, owner.toLowerCase(), spender));
+
 /** How long a purchase waits for an earlier approval decision on the same key (which may hold a wallet prompt). */
 const QUEUE_WAIT_MS = 60_000;
 
