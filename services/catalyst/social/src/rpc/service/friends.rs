@@ -15,6 +15,7 @@ use crate::rpc::db::{
     DbError, friendship_probe_on, lock_friendship_pair, record_friendship_action,
 };
 use crate::rpc::drpc::service_module_definition::ProcedureContext;
+use crate::rpc::profiles::friend_profile;
 use crate::rpc::proto::errors::InvalidFriendshipAction;
 use crate::rpc::proto::v2::*;
 use crate::rpc::pubsub::SocialEvent;
@@ -232,13 +233,9 @@ impl SocialServiceImpl {
         let me = Self::caller(&context)?;
         let db = context.server_context.db();
         let (limit, offset) = page_friends(&request.pagination);
-        let (friends, total) = match db.get_friends(&me, limit, offset).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::error!(error = %e, "get_friends failed");
-                return Ok(empty_friends_profiles());
-            }
-        };
+        // A client keeps this list for its whole connection: a failed read is
+        // an error, never an empty list.
+        let (friends, total) = db.get_friends(&me, limit, offset).await?;
         let profiles = match context
             .server_context
             .profiles()
@@ -247,8 +244,11 @@ impl SocialServiceImpl {
         {
             Ok(profiles) => profiles,
             Err(error) => {
-                tracing::error!(%error, "friend profiles unavailable");
-                return Ok(empty_friends_profiles());
+                tracing::error!(%error, "friend profiles unavailable; answering addresses alone");
+                friends
+                    .iter()
+                    .map(|address| friend_profile(address, None))
+                    .collect()
             }
         };
         Ok(PaginatedFriendsProfilesResponse {
