@@ -2040,10 +2040,11 @@ fn push_grouped_offers(
 /// Whether a V2 page and its total take the grouped orders from a statement
 /// read before them. In the page's own statement the planner expects a few
 /// groups where every open trade gives thousands, and can then compare each
-/// with every item. A request that names contracts, items or URNs groups
-/// only their trades, in one statement.
+/// with every item. A request that names contracts, items or URNs stays in
+/// one statement; with a contract or a URN it groups only their trades.
 fn reads_offers_first(f: &CatalogFilters) -> bool {
-    f.urns.is_empty() && f.item_id.is_none() && listing_contracts(f).is_empty()
+    let names_item = f.item_id.as_deref().is_some_and(|id| !id.is_empty());
+    f.urns.is_empty() && !names_item && listing_contracts(f).is_empty()
 }
 
 /// The grouped orders [`reads_offers_first`] asks for, as

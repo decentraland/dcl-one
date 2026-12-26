@@ -12970,8 +12970,9 @@ builder (`market::items::build_items_query`).
     looks up the owner of each order's token.
   - No order is read when no item passes the request's item filters
     (`catalog.items`).
-  - A page that names contracts, items or URNs groups only their orders, in
-    its own statement.
+  - A page that names contracts, items or URNs reads its orders in its own
+    statement: with a contract or a URN only theirs, with an item number
+    alone all of them.
 - **The winners from the stored item offers:** while `ITEM_OFFER_READS`
   serves, the winners come from `shop.item_offer`, on the read's snapshot,
   when the grouped reads' gate (`item_offer::gate`) passes on it
