@@ -262,6 +262,7 @@ mod tests {
             selection: None,
             t_play: None,
             playback: None,
+            ground: None,
         }
     }
 

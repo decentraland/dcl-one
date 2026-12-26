@@ -1,6 +1,12 @@
 //! The uplink gate over a simulated link: the driver's pass and two real ENet hosts on a virtual
 //! clock, with a round trip, jitter, loss and a stall set per test. The link draws from a seeded
-//! generator, so every run is the same.
+//! generator ([`SeededDraws`], the one the Explorer's network paths draw from), so every run is the
+//! same.
+//!
+//! The link here is a plain datagram path, not the Explorer's channel model (`avatar`'s
+//! `link_sim`): it carries the datagrams of two real ENet hosts, so ENet's own reliability,
+//! ordering and retransmission run on top of it, where `link_sim` models each channel's delivery
+//! because no ENet runs there. `avatar` sits above `comms`, so this crate cannot use that model.
 //!
 //! The client side wakes as the driver does: on an input, on a datagram, and otherwise once a
 //! [`MAINTENANCE_INTERVAL`] has passed (or sooner when the gate asks). The server side is a plain
@@ -11,6 +17,8 @@
 use std::cell::{Cell, RefCell};
 use std::net::SocketAddrV4;
 use std::rc::Rc;
+
+use common::seeded_draws::SeededDraws;
 
 use super::*;
 use crate::pulse::movement_pacing::{Change, MovementPacer};
@@ -57,7 +65,7 @@ struct Datagram {
 struct Wire {
     now: Rc<Cell<u64>>,
     link: Link,
-    random: u64,
+    draws: SeededDraws,
     order: u64,
     queued: Vec<Datagram>,
     /// Lose what the client sends until cleared.
@@ -67,10 +75,7 @@ struct Wire {
 impl Wire {
     /// A uniform draw in [0, 1).
     fn draw(&mut self) -> f64 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 7;
-        self.random ^= self.random << 17;
-        (self.random >> 11) as f64 / (1u64 << 53) as f64
+        self.draws.draw()
     }
 
     fn send(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
@@ -215,8 +220,7 @@ impl Sim {
                 stall: None,
                 ..link
             },
-            // Never zero, which the generator would keep.
-            random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+            draws: SeededDraws::new(seed),
             order: 0,
             queued: Vec::new(),
             lose_uplink: false,

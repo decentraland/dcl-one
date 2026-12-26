@@ -28,7 +28,8 @@ and 144 fps (`crates/avatar/src/replication_sim/cells.rs`). The table gives the 
 network (median over the cells), the jerks and the jump apex errors (sums over the cells), and
 the position P95 of `glide_n2` and `jog_n4`. To compare two receivers, run the same command on each
 checkout and pass the earlier output as `--before`: only the cells both have are counted, and
-positions are taken at each cell's single best shift, so both receivers are measured the same way.
+positions and jerks are taken at each cell's single best shift, so both receivers are measured the
+same way.
 
 Each cell's scenario lasts a few seconds, so a cell is mostly the start of a session, and a
 network's rarer events (a burst of loss every 15 s) may not fall in it. For a long session, the

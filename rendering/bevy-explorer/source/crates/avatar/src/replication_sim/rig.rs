@@ -61,6 +61,9 @@ pub struct Sample {
     pub t_play: Option<f64>,
     /// The observer's: its playback's account of the frame, from a receiver that gives one.
     pub playback: Option<PlaybackProbe>,
+    /// The source's: how far the moving ground under it has moved since the run began; `None` off
+    /// one, and for the observer.
+    pub ground: Option<Vec3>,
 }
 
 /// The source's time a server time stands for, seconds on the rig's clock. The server stamps each
@@ -128,7 +131,7 @@ fn play(
     );
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
-    let mut loopback = Loopback::new(net, seed, SOURCE_WALLET, Instant::now());
+    let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if lose_stops {
         loopback.lose_stops();
     }
@@ -166,6 +169,7 @@ fn play(
                 selection: Some((frame.clip, frame.transition)),
                 t_play: None,
                 playback: None,
+                ground: frame.ground,
             });
             source_i += 1;
         } else if now == tick_t {
@@ -187,6 +191,7 @@ fn play(
                         .and_then(|playback| playback.t_play)
                         .map(|server_secs| source_time(server_secs, net)),
                     playback: pose.playback,
+                    ground: None,
                 });
             }
             for probe in receiver.probes() {
