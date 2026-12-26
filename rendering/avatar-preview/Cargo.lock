@@ -5217,8 +5217,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kira"
 version = "0.9.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb5a9f9dff5e262540b628b00d5e1a772270a962d6869f8695bb24832ff3b394"
+source = "git+https://github.com/decentraland/dcl-one?rev=afe993e5e34020052f324b11a71969513adbcf60#afe993e5e34020052f324b11a71969513adbcf60"
 dependencies = [
  "cpal",
  "glam",

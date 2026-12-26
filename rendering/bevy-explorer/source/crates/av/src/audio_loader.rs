@@ -49,3 +49,35 @@ impl AssetLoader for AudioAssetLoader {
         &["audio"]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tone.mp3` is 500 samples encoded by LAME, whose delay and padding fill two MPEG frames
+    /// (2304 samples). Decoding them would put a gap in a looped sound.
+    #[test]
+    fn an_mp3_decodes_to_the_length_of_its_source() {
+        let bytes = include_bytes!("testdata/tone.mp3");
+        let sound = StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
+        assert_eq!(sound.frames.len(), 500);
+    }
+
+    /// `untagged_vbr.mp3` starts at a higher bitrate than its average and has no header that
+    /// gives its length, so a length estimated from its first frames is about half the real one.
+    #[test]
+    fn an_mp3_without_a_header_keeps_its_end() {
+        let bytes = include_bytes!("testdata/untagged_vbr.mp3");
+        let sound = StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
+        assert_eq!(sound.frames.len(), 34560);
+    }
+
+    /// `one_page.ogg` holds 2205 samples and 99 of padding at its end, which symphonia reports as
+    /// a delay at its start: trimming that would cut the start of the sound.
+    #[test]
+    fn an_ogg_with_one_audio_page_is_not_trimmed() {
+        let bytes = include_bytes!("testdata/one_page.ogg");
+        let sound = StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
+        assert_eq!(sound.frames.len(), 2304);
+    }
+}

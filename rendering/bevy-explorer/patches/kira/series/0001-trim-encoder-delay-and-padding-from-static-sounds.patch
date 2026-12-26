@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000
+Subject: Trim encoder delay and padding from static sounds
+Date: 2026-12-23T17:19:18+00:00
+
+---
+diff --git a/crates/kira/src/sound/static_sound/data/from_file.rs b/crates/kira/src/sound/static_sound/data/from_file.rs
+index 818b3ebd23bdc1852bdafb183a51788674a0ce52..28fdfc0eba11021975970bacd661cebd5d01a802 100644
+--- a/crates/kira/src/sound/static_sound/data/from_file.rs
++++ b/crates/kira/src/sound/static_sound/data/from_file.rs
+@@ -1,6 +1,9 @@
+ use std::io::Cursor;
+ 
+-use symphonia::core::io::{MediaSource, MediaSourceStream};
++use symphonia::core::{
++	codecs::CODEC_TYPE_VORBIS,
++	io::{MediaSource, MediaSourceStream},
++};
+ 
+ use crate::sound::{
+ 	static_sound::StaticSoundSettings, symphonia::load_frames_from_buffer_ref, FromFileError,
+@@ -52,6 +55,14 @@ impl StaticSoundData {
+ 		let sample_rate = codec_params
+ 			.sample_rate
+ 			.ok_or(FromFileError::UnknownSampleRate)?;
++		// an Ogg stream with one audio page reports the padding at its end as a delay, so an Ogg's
++		// delay is not trimmed: it could cut the start of the sound
++		let delay = if codec_params.codec == CODEC_TYPE_VORBIS {
++			0
++		} else {
++			codec_params.delay.unwrap_or(0) as usize
++		};
++		let padding = codec_params.padding.unwrap_or(0) as usize;
+ 		let mut decoder = codecs.make(codec_params, &Default::default())?;
+ 		let mut frames = vec![];
+ 		loop {
+@@ -71,6 +82,13 @@ impl StaticSoundData {
+ 				},
+ 			}
+ 		}
++		// trim the encoder's delay and padding, so a loop has no gap. `enable_gapless` would also cut
++		// the sound at Symphonia's length, which is an estimate for an MP3 without a header
++		let end = frames.len().saturating_sub(padding);
++		if delay < end {
++			frames.truncate(end);
++			frames.drain(..delay);
++		}
+ 		Ok(Self {
+ 			sample_rate,
+ 			frames: frames.into(),
