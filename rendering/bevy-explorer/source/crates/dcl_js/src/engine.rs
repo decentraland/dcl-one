@@ -16,7 +16,9 @@ use crate::{
 };
 use dcl_types::{
     crdt::{append_component, delete_entity, put_component},
-    interface::{crdt_context::CrdtContext, CrdtComponentInterfaces, CrdtStore, CrdtType},
+    interface::{
+        crdt_context::CrdtContext, CrdtComponentInterfaces, CrdtMessageType, CrdtStore, CrdtType,
+    },
     AllocError, RendererResponse, RpcCalls, SceneElapsedTime, SceneLogMessage,
     SceneResourceCounters, SceneResponse, SceneResponseSender,
 };
@@ -97,36 +99,66 @@ fn message_key(data: &[u8]) -> Option<(SceneEntityId, SceneComponentId, SceneCrd
 /// How long a scene waits for a snapshot before it asks again, in its own time.
 const SNAPSHOT_RETRY_SECONDS: f64 = 1.0;
 
+/// The most appended values a scene keeps while it waits for a snapshot: as many as the channel.
+const MAX_WAITING_APPENDS: usize = 1000;
+
 /// Whether the scene has had every global update its crdt context sent.
 #[derive(Default)]
 enum GlobalUpdates {
     #[default]
     Complete,
     /// Some were dropped on the way, and no snapshot has come since.
-    Missed,
-    /// As `Missed`, with a snapshot asked for at this time.
-    Asked(f64),
+    Incomplete {
+        /// When the scene last asked for a snapshot.
+        asked: Option<f64>,
+        /// The appended values received since, which a snapshot does not have.
+        appended: Vec<GlobalCrdtMessage>,
+    },
 }
 
 impl GlobalUpdates {
     fn miss(&mut self) {
         if matches!(self, Self::Complete) {
-            *self = Self::Missed;
+            *self = Self::Incomplete {
+                asked: None,
+                appended: Vec::new(),
+            };
         }
     }
 
-    fn should_ask(&self, now: f64) -> bool {
-        match self {
-            Self::Complete => false,
-            Self::Missed => true,
-            Self::Asked(at) => now - at > SNAPSHOT_RETRY_SECONDS,
+    /// Whether to ask for a snapshot at `now`, which is then taken as done.
+    fn ask(&mut self, now: f64) -> bool {
+        let Self::Incomplete { asked, .. } = self else {
+            return false;
+        };
+        let due = asked.is_none_or(|at| now - at > SNAPSHOT_RETRY_SECONDS);
+        if due {
+            *asked = Some(now);
+        }
+        due
+    }
+
+    /// The snapshot came: what was appended while the scene waited for it.
+    fn complete(&mut self) -> Vec<GlobalCrdtMessage> {
+        match std::mem::take(self) {
+            Self::Complete => Vec::new(),
+            Self::Incomplete { appended, .. } => appended,
         }
     }
 }
 
+fn is_append(data: &[u8]) -> bool {
+    data.get(4..8) == Some(&(CrdtMessageType::AppendValue as u32).to_le_bytes())
+}
+
 /// What a snapshot changes for a scene that has `held`: the players who left go first, as an id
-/// freed by one may be another's by now, then the values the scene has not got.
-fn snapshot_changes(held: &CrdtStore, snapshot: Vec<GlobalCrdtMessage>) -> Vec<GlobalCrdtMessage> {
+/// freed by one may be another's by now, then the values the scene has not got, then what was
+/// `appended` to the players still there.
+fn snapshot_changes(
+    held: &CrdtStore,
+    snapshot: Vec<GlobalCrdtMessage>,
+    appended: Vec<GlobalCrdtMessage>,
+) -> Vec<GlobalCrdtMessage> {
     let present: HashSet<_> = snapshot
         .iter()
         .filter_map(|message| Some(message_key(&message.data)?.0))
@@ -149,7 +181,11 @@ fn snapshot_changes(held: &CrdtStore, snapshot: Vec<GlobalCrdtMessage>) -> Vec<G
                 .is_some_and(|entry| entry.timestamp == timestamp)
         })
     };
+    let still_there = |message: &GlobalCrdtMessage| {
+        message_key(&message.data).is_some_and(|(entity, ..)| present.contains(&entity))
+    };
     left.chain(snapshot.into_iter().filter(|message| !has(message)))
+        .chain(appended.into_iter().filter(still_there))
         .collect()
 }
 
@@ -548,16 +584,23 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
         match global_update_receiver.try_recv() {
             Ok(next) => match next {
                 GlobalCrdtStateUpdate::Crdt(data, localizer) => {
-                    // a player may have taken the id of one whose removal was missed: until the
-                    // snapshot removes that one, updates wait for it too
-                    if matches!(received, GlobalUpdates::Complete) {
-                        take_message(data, &localizer, &mut renderer_state.0, &mut entity_map)
+                    match &mut received {
+                        GlobalUpdates::Complete => {
+                            take_message(data, &localizer, &mut renderer_state.0, &mut entity_map)
+                        }
+                        // a player may have taken the id of one whose removal was missed, so the
+                        // snapshot goes first. It has the rest of what comes before it
+                        GlobalUpdates::Incomplete { appended, .. } => {
+                            if is_append(&data) && appended.len() < MAX_WAITING_APPENDS {
+                                appended.push(GlobalCrdtMessage { data, localizer });
+                            }
+                        }
                     }
                 }
                 GlobalCrdtStateUpdate::Snapshot(messages) => {
-                    received = GlobalUpdates::Complete;
+                    let appended = received.complete();
                     for GlobalCrdtMessage { data, localizer } in
-                        snapshot_changes(&renderer_state.0, messages)
+                        snapshot_changes(&renderer_state.0, messages, appended)
                     {
                         take_message(data, &localizer, &mut renderer_state.0, &mut entity_map);
                     }
@@ -582,8 +625,7 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
     }
 
     let now = op_state.borrow::<SceneElapsedTime>().0;
-    if received.should_ask(now) {
-        received = GlobalUpdates::Asked(now);
+    if received.ask(now) {
         let _ = op_state
             .borrow_mut::<SceneResponseSender>()
             .try_send(SceneResponse::MissedGlobalUpdates);

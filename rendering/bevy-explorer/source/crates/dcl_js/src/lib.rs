@@ -933,6 +933,28 @@ mod scene_log_budget_tests {
         assert!(!scene.tick(5.0).1, "the scene is up to date");
     }
 
+    // A snapshot has no emotes. One of a player who came and left unseen would bring them back.
+    #[test]
+    fn an_emote_received_before_the_snapshot_is_kept_for_a_player_who_is_there() {
+        let emote = |id| {
+            let component = dcl_component::SceneComponentId::AVATAR_EMOTE_COMMAND;
+            dcl_types::crdt::append_component(&id, &component, &[1])
+        };
+        let (stays, left_unseen) = (player(32, 0), player(33, 0));
+        let mut scene = GlobalReader::new(8);
+        scene.send(update(put(stays, 1)));
+        scene.tick(0.0);
+
+        scene.send(GlobalCrdtStateUpdate::Missed);
+        scene.send(update(emote(stays)));
+        scene.send(update(emote(left_unseen)));
+        assert!(scene.tick(0.1).0.is_empty(), "nothing before the snapshot");
+
+        scene.send(snapshot(&[put(stays, 1)]));
+        assert_eq!(scene.tick(0.2).0, [emote(stays)]);
+        assert!(scene.tick(0.3).0.is_empty(), "once");
+    }
+
     // A forwarder between the engine and the scene that lost updates says so in their place.
     #[test]
     fn a_scene_asks_again_for_a_snapshot_that_does_not_come() {
