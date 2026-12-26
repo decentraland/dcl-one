@@ -14219,10 +14219,23 @@ mod supervisor {
                     let walks = stats.walks.load(Ordering::SeqCst);
                     for indexer in [INDEXER_NFT, INDEXER_SALES] {
                         let shared = counted(indexer, "shared").unwrap_or_default();
-                        // The stop can cut the last one short.
-                        assert!((walks..=walks + 1).contains(&shared), "{}", handle.render());
+                        assert_eq!(shared, walks, "{}", handle.render());
                         assert_eq!(counted(indexer, "unplaced"), Some(1), "{}", handle.render());
                     }
+                    let total = |family: &str, skip: &str| -> usize {
+                        handle
+                            .render()
+                            .lines()
+                            .filter(|l| l.starts_with(family) && !l.contains(skip))
+                            .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
+                            .sum()
+                    };
+                    assert_eq!(
+                        total("catalyst_index_walk_dispatches_total{", "none"),
+                        walks + total("catalyst_index_walks_total{", "outcome=\"shared\""),
+                        "{}",
+                        handle.render()
+                    );
                     db.drop().await;
                 });
         });

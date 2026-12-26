@@ -58,9 +58,10 @@ enum Next<B> {
 pub enum Apart {
     /// At the walk's position, but neither due nor caught up.
     NotDue,
-    /// Still walking or closing.
+    /// At the walk's position, but still walking or closing.
     Busy,
-    /// Idle at another position.
+    /// At another position, or at none. A running slot keeps its old one
+    /// until it settles.
     Elsewhere,
     /// Without a healthy lease, or walking alone next.
     Unavailable,
@@ -126,23 +127,20 @@ impl<A, C, B> Slot<A, C, B> {
     where
         C: PartialEq,
     {
-        self.phase == Phase::Idle
-            && (self.due <= now || self.invitable)
-            && self.shared_checkpoint() == Some(at)
-            && self.acquisition.as_ref().is_some_and(healthy)
+        self.apart(at, now, healthy).is_none()
     }
 
-    /// The reason [`Self::can_join`] refuses, `None` when it accepts.
+    /// The reason a slot cannot join a walk, `None` when it can.
     pub fn apart(&self, at: &C, now: Instant, healthy: impl FnOnce(&A) -> bool) -> Option<Apart>
     where
         C: PartialEq,
     {
         if self.must_walk_alone() || !self.acquisition.as_ref().is_some_and(healthy) {
             Some(Apart::Unavailable)
-        } else if self.phase != Phase::Idle {
-            Some(Apart::Busy)
         } else if self.checkpoint.as_ref() != Some(at) {
             Some(Apart::Elsewhere)
+        } else if self.phase != Phase::Idle {
+            Some(Apart::Busy)
         } else if self.due > now && !self.invitable {
             Some(Apart::NotDue)
         } else {
@@ -254,13 +252,19 @@ mod tests {
             slot.due = [now, now + Duration::from_secs(1)][pick(2)];
             slot.invitable = pick(2) == 1;
             slot.acquisition = [None, Some(false), Some(true)][pick(3)];
-            slot.after_alone(pick(2) == 1);
+            let alone = pick(2) == 1;
+            slot.after_alone(alone);
+            let joins = matches!(slot.phase, Phase::Idle)
+                && (slot.due == now || slot.invitable)
+                && slot.checkpoint == Some(1)
+                && slot.acquisition == Some(true)
+                && !alone;
             let apart = slot.apart(&1, now, |healthy| *healthy);
-            assert_eq!(
-                apart.is_none(),
-                slot.can_join(&1, now, |healthy| *healthy),
-                "{case}"
-            );
+            assert_eq!(apart.is_none(), joins, "{case}");
+            assert_eq!(slot.can_join(&1, now, |healthy| *healthy), joins, "{case}");
+            if matches!(apart, Some(Apart::NotDue | Apart::Busy)) {
+                assert_eq!(slot.checkpoint, Some(1), "{case}");
+            }
             reasons.insert(format!("{apart:?}"));
         }
         assert_eq!(reasons.len(), 5, "{reasons:?}");
