@@ -23,12 +23,15 @@
 //! networks the way the old nginx `= /` location did.
 //!
 //! Each process limits a request ([`relay::MAX_REQUEST_BYTES`]), the bytes of
-//! all requests in flight (`relay::MAX_HELD_BYTES`) and of those that wait for
-//! one upstream (`relay::MAX_UPSTREAM_HELD_BYTES`), and its open sockets
-//! ([`routes::MAX_SOCKETS`], [`routes::MAX_SOCKETS_PER_ADDRESS`]). A request's
-//! `params` stay the caller's text on the way to the upstream.
+//! all requests in flight (`relay::MAX_HELD_BYTES`), of those that wait for one
+//! upstream (`relay::MAX_UPSTREAM_HELD_BYTES`) and of those of one client
+//! (`relay::MAX_CLIENT_HELD_BYTES`), and its open sockets
+//! ([`routes::MAX_SOCKETS`], [`routes::MAX_SOCKETS_PER_ADDRESS`]). A client is
+//! an IPv4 address or an IPv6 /64 (`clients::Client`). A request's `params`
+//! stay the caller's text on the way to the upstream.
 
 pub mod admin;
+mod clients;
 pub mod relay;
 pub mod routes;
 
@@ -39,8 +42,6 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use serde_json::Value;
 use sqlx::PgPool;
-
-use crate::comms::archipelago::state::IpSlots;
 
 /// The networks the old binary read an upstream for, with the variable
 /// each came from; a network with no variable set is unsupported (never a
@@ -248,12 +249,14 @@ pub struct State {
     pub fallback_slots: tokio::sync::Semaphore,
     /// Request bytes the relay may still take (`State::hold`).
     held_bytes: tokio::sync::Semaphore,
+    /// How many of them each client holds.
+    client_bytes: Arc<clients::Shares>,
     /// The same for the requests that wait for one upstream, by its URL
     /// (`State::hold_for`): two networks can have the same one.
     upstream_bytes: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
     /// WebSockets the relay may still open.
     sockets: Arc<tokio::sync::Semaphore>,
-    sockets_per_address: Arc<IpSlots>,
+    client_sockets: Arc<clients::Shares>,
 }
 
 pub type Shared = Arc<State>;
@@ -302,9 +305,10 @@ impl State {
             memo: RpcMemo::default(),
             fallback_slots: tokio::sync::Semaphore::new(relay::FALLBACK_SLOTS),
             held_bytes: tokio::sync::Semaphore::new(relay::MAX_HELD_BYTES),
+            client_bytes: clients::Shares::new(relay::MAX_CLIENT_HELD_BYTES),
             upstream_bytes: Mutex::default(),
             sockets: Arc::new(tokio::sync::Semaphore::new(routes::MAX_SOCKETS)),
-            sockets_per_address: IpSlots::new(routes::MAX_SOCKETS_PER_ADDRESS),
+            client_sockets: clients::Shares::new(routes::MAX_SOCKETS_PER_ADDRESS),
         })
     }
 

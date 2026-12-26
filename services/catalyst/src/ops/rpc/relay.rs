@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use futures::StreamExt;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -15,6 +16,7 @@ use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
+use super::clients::{Client, Share};
 use super::{RpcMemo, Shared, State, UPSTREAM_TIMEOUT};
 
 /// The most requests one batch may carry; a longer batch is refused whole
@@ -34,11 +36,17 @@ pub(super) const MAX_HELD_BYTES: usize = 128 * 1024 * 1024;
 /// slow one leaves room for the others.
 pub(super) const MAX_UPSTREAM_HELD_BYTES: usize = MAX_HELD_BYTES / 4;
 
+/// The most of them one client holds (`clients::Client`), a quarter of an
+/// upstream's. The Shop reads the largest Estate, of 9,559 parcels, in seven
+/// requests at once, 4.1 MiB in all; a small request on each socket an address
+/// may open is 4 MiB.
+pub(super) const MAX_CLIENT_HELD_BYTES: u32 = 8 * 1024 * 1024;
+
 /// What a smaller request counts for: it holds a connection and a task too.
 const MIN_HELD_BYTES: usize = 16 * 1024;
 
-/// The error while the relay holds all it may, in all or for one upstream:
-/// EIP-1474's "limit exceeded".
+/// The error while the relay holds all it may, in all, for one upstream or for
+/// one client: EIP-1474's "limit exceeded".
 const BUSY: (i64, &str) = (-32005, "The relay is busy; retry in a moment");
 
 /// The most bytes read from one upstream answer.
@@ -63,14 +71,25 @@ fn counted(bytes: u64) -> u32 {
 }
 
 impl State {
-    /// Reserves a request's share of `MAX_HELD_BYTES` until the guard is
-    /// dropped; `None` while the relay holds all it may.
-    pub(super) fn hold(&self, bytes: u64) -> Option<SemaphorePermit<'_>> {
-        self.held_bytes.try_acquire_many(counted(bytes)).ok()
+    /// Reserves a request's bytes, of its client's share and of
+    /// `MAX_HELD_BYTES`, until the guards are dropped; the status of the refusal
+    /// while the client, or the relay, holds all it may.
+    pub(super) fn hold(
+        &self,
+        client: Client,
+        bytes: u64,
+    ) -> Result<(Share, SemaphorePermit<'_>), StatusCode> {
+        let bytes = counted(bytes);
+        let share = self.client_bytes.take(client, bytes);
+        let share = share.ok_or(StatusCode::TOO_MANY_REQUESTS)?;
+        match self.held_bytes.try_acquire_many(bytes) {
+            Ok(room) => Ok((share, room)),
+            Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+        }
     }
 
-    /// The same for `upstream`'s `MAX_UPSTREAM_HELD_BYTES`, for a request that
-    /// is about to be sent there.
+    /// Reserves them of `upstream`'s `MAX_UPSTREAM_HELD_BYTES`, for a request
+    /// that is about to be sent there; `None` while it holds all it may.
     pub(super) fn hold_for(&self, upstream: &str, bytes: u64) -> Option<OwnedSemaphorePermit> {
         let room = self
             .upstream_bytes

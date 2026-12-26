@@ -4,9 +4,10 @@
 //! networks index the old nginx vhost answered statically.
 //!
 //! While the relay holds all the request bytes it may, a `POST` is a 503 with
-//! `Retry-After`, and a payload on a socket gets a JSON-RPC error and the
-//! socket stays open. While it holds all it may for one upstream, a request
-//! for that one gets the JSON-RPC error over HTTP too.
+//! `Retry-After`, or a 429 while it holds all it may for that client; a payload
+//! on a socket gets a JSON-RPC error and the socket stays open. While it holds
+//! all it may for one upstream, a request for that one gets the JSON-RPC error
+//! over HTTP too.
 
 use axum::body::HttpBody;
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
@@ -18,14 +19,15 @@ use axum::{Json, Router};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
+use super::clients::Client;
 use super::{Shared, relay};
-use crate::shared::client_ip::{client_ip, is_internal};
 
 /// The most open sockets. The Explorer opens one for each running scene that
 /// reads the chain.
 pub const MAX_SOCKETS: usize = 2048;
 
-/// The most of them one client address holds: many players can share one.
+/// The most of them one client holds (`clients::Client`): many players can
+/// share an address.
 pub const MAX_SOCKETS_PER_ADDRESS: u32 = 256;
 
 pub fn routes() -> Router<Shared> {
@@ -64,8 +66,9 @@ async fn http_rpc(
 ) -> Response {
     // A body that does not say its size counts as the largest.
     let size = request.body().size_hint().upper().unwrap_or(u64::MAX);
-    let Some(_held) = state.hold(size) else {
-        return busy(StatusCode::SERVICE_UNAVAILABLE);
+    let _held = match state.hold(Client::of(request.headers()), size) {
+        Ok(held) => held,
+        Err(refusal) => return busy(refusal),
     };
     match Json::<Box<RawValue>>::from_request(request, &()).await {
         Ok(Json(payload)) => {
@@ -81,12 +84,8 @@ async fn ws_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // The server made this header the peer's address or a trusted proxy's word;
-    // an internal one names no client.
-    let client = client_ip(&headers);
-    let counted = client.parse().is_ok_and(|ip| !is_internal(ip));
-    let addresses = &state.sockets_per_address;
-    let Ok(share) = addresses.try_acquire(counted.then_some(client.as_str())) else {
+    let client = Client::of(&headers);
+    let Some(share) = state.client_sockets.take(client, 1) else {
         dcl_metrics::ws::rejected("rpc_relay", "rate_limited");
         return busy(StatusCode::TOO_MANY_REQUESTS);
     };
@@ -97,33 +96,33 @@ async fn ws_upgrade(
     ws.max_message_size(relay::MAX_REQUEST_BYTES)
         .max_frame_size(relay::MAX_REQUEST_BYTES)
         .on_upgrade(move |socket| async move {
-            handle_socket(socket, state, network).await;
+            handle_socket(socket, state, network, client).await;
             drop((open, share));
         })
 }
 
-/// The answer to one message. The message and its share of the relay's bytes
-/// are let go once the answer is ready.
-async fn answer(state: &Shared, network: &str, text: Utf8Bytes) -> Value {
+/// The answer to one message. The message and what it holds of the relay's
+/// bytes are let go once the answer is ready.
+async fn answer(state: &Shared, network: &str, client: Client, text: Utf8Bytes) -> Value {
     let payload = match serde_json::from_str::<&RawValue>(&text) {
         Ok(payload) => payload,
         Err(e) => return relay::parse_error(&e),
     };
     let size = text.len() as u64;
-    let Some(_held) = state.hold(size) else {
+    let Ok(_held) = state.hold(client, size) else {
         return relay::busy(payload);
     };
     relay::handle_payload(state, network, payload, size).await
 }
 
-async fn handle_socket(socket: WebSocket, state: Shared, network: String) {
+async fn handle_socket(socket: WebSocket, state: Shared, network: String, client: Client) {
     use futures::{SinkExt, StreamExt};
     let mut socket = dcl_metrics::ws::Socket::new(socket, "rpc_relay");
     while let Some(incoming) = socket.next().await {
         let Ok(msg) = incoming else { break };
         match msg {
             Message::Text(t) => {
-                let reply = answer(&state, &network, t).await;
+                let reply = answer(&state, &network, client, t).await;
                 if socket
                     .send(Message::Text(reply.to_string().into()))
                     .await
@@ -230,11 +229,57 @@ mod tests {
     /// (`library/shop/land/estate.ts`).
     const ESTATE_READ_BYTES: usize = 673_100;
 
-    fn post_of(body: String) -> Request<Body> {
+    fn post_of(body: impl Into<Body>) -> Request<Body> {
         Request::post("/polygon")
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body))
+            .body(body.into())
             .unwrap()
+    }
+
+    /// The same from a client address.
+    fn post_from(address: &'static str, network: &str, body: impl Into<Body>) -> Request<Body> {
+        let mut request = post_of(body);
+        *request.uri_mut() = format!("/{network}").parse().unwrap();
+        request.headers_mut().extend(headers_of(address));
+        request
+    }
+
+    fn headers_of(address: &'static str) -> HeaderMap {
+        let address = axum::http::HeaderValue::from_static(address);
+        HeaderMap::from_iter([(header::HeaderName::from_static("x-real-ip"), address)])
+    }
+
+    async fn serve(state: &Shared) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, crate::ops::rpc::router(state.clone())).into_future());
+        addr
+    }
+
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    /// A socket from a client address, or the status of its refusal.
+    async fn connect(relay: std::net::SocketAddr, address: &'static str) -> Result<Ws, StatusCode> {
+        use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+
+        let mut request = format!("ws://{relay}/polygon")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().extend(headers_of(address));
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((ws, _)) => Ok(ws),
+            Err(Error::Http(response)) => Err(response.status()),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    async fn ask(ws: &mut Ws, request: &Value) -> Value {
+        let text = tokio_tungstenite::tungstenite::Message::text(request.to_string());
+        ws.send(text).await.unwrap();
+        let reply = ws.next().await.unwrap().unwrap();
+        serde_json::from_str(reply.to_text().unwrap()).unwrap()
     }
 
     fn call_of(bytes: usize) -> String {
@@ -268,6 +313,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_largest_estate_is_read_at_once_from_one_address() {
+        let (url, _upstream) = mock_upstream(true).await;
+        let app = crate::ops::rpc::router(test_state(&[("polygon", &url)]));
+        // 1,500 of its 9,559 parcels in each request, and the rest in the last.
+        let mut reads = vec![ESTATE_READ_BYTES; 6];
+        reads.push(ESTATE_READ_BYTES * 559 / 1_500);
+        let answers = futures::future::join_all(reads.into_iter().map(|bytes| {
+            let read = post_from("203.0.113.7", "polygon", call_of(bytes));
+            app.clone().oneshot(read)
+        }));
+        for answer in answers.await {
+            assert_eq!(answer.unwrap().status(), StatusCode::OK);
+        }
+    }
+
+    /// One client asks for more than the relay, and each upstream, may hold;
+    /// another one is answered by the same upstreams.
+    #[tokio::test]
+    async fn a_client_at_its_share_leaves_the_others_answered() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const NETWORKS: [&str; 4] = ["polygon", "mainnet", "sepolia", "amoy"];
+        let waiting = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut upstreams = Vec::new();
+        for network in NETWORKS {
+            let waiting = waiting.clone();
+            let slow = Router::new().route(
+                "/",
+                post(async move |Json(request): Json<Value>| {
+                    if request["method"] == "eth_call" {
+                        waiting.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending::<()>().await;
+                    }
+                    Json(json!({"id": request["id"], "result": "0x1"}))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            upstreams.push((
+                network,
+                format!("http://{}/", listener.local_addr().unwrap()),
+            ));
+            tokio::spawn(
+                axum::serve(listener, slow.layer(DefaultBodyLimit::disable())).into_future(),
+            );
+        }
+        let upstreams: Vec<_> = upstreams.iter().map(|(n, u)| (*n, u.as_str())).collect();
+        let state = test_state(&upstreams);
+        let app = crate::ops::rpc::router(state.clone());
+        let relay = serve(&state).await;
+
+        let (full, other) = ("203.0.113.7", "203.0.113.8");
+        let largest = axum::body::Bytes::from(call_of(relay::MAX_REQUEST_BYTES));
+        let mut asked = tokio::task::JoinSet::new();
+        for network in NETWORKS {
+            for i in 0..=relay::MAX_UPSTREAM_HELD_BYTES / relay::MAX_REQUEST_BYTES {
+                if i % 2 == 0 {
+                    let post = post_from(full, network, largest.clone());
+                    let asking = app.clone().oneshot(post);
+                    asked.spawn(async move { drop(asking.await) });
+                } else {
+                    let client = Client::of(&headers_of(full));
+                    let (state, text) = (state.clone(), Utf8Bytes::try_from(largest.clone()));
+                    asked.spawn(async move {
+                        drop(answer(&state, network, client, text.unwrap()).await);
+                    });
+                }
+            }
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while asked.len() > waiting.load(Ordering::SeqCst) {
+                while asked.try_join_next().is_some() {}
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("each request waits for its upstream or is refused");
+
+        let request = json!({"id": 1, "method": "eth_gasPrice"});
+        let mut ws = connect(relay, other).await.unwrap();
+        for network in NETWORKS {
+            let post = post_from(other, network, request.to_string());
+            let response = app.clone().oneshot(post).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{network}");
+            let body = axum::body::to_bytes(response.into_body(), 1024).await;
+            let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+            assert_eq!(body["result"], json!("0x1"), "{network}: {body}");
+        }
+        assert_eq!(ask(&mut ws, &request).await["result"], json!("0x1"));
+
+        let post = post_from(full, "polygon", request.to_string());
+        let response = app.clone().oneshot(post).await.unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        let mut ws = connect(relay, full).await.unwrap();
+        let refused = ask(&mut ws, &request).await;
+        assert_eq!(
+            (&refused["id"], &refused["error"]["code"]),
+            (&json!(1), &json!(-32005))
+        );
+        asked.shutdown().await;
+        assert!(state.client_bytes.is_empty());
+        assert_eq!(ask(&mut ws, &request).await["result"], json!("0x1"));
+    }
+
+    #[tokio::test]
     async fn a_busy_relay_asks_to_retry_and_a_socket_stays_open() {
         let (url, upstream) = mock_upstream(true).await;
         let state = test_state(&[("polygon", &url)]);
@@ -288,6 +438,10 @@ mod tests {
 
         let free = u32::try_from(relay::MAX_HELD_BYTES).unwrap();
         let held = state.held_bytes.try_acquire_many(free).unwrap();
+        let client = Client::of(&headers_of("203.0.113.7"));
+        let refusal = state.hold(client, 1).err();
+        assert_eq!(refusal, Some(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(state.client_bytes.is_empty());
         let response = app
             .clone()
             .oneshot(post_of(request.to_string()))
@@ -340,7 +494,9 @@ mod tests {
                 waiting.spawn(async move { drop(asked.await) });
             } else {
                 let (state, padded) = (state.clone(), Utf8Bytes::from(padded.as_str()));
-                waiting.spawn(async move { drop(answer(&state, "polygon", padded).await) });
+                waiting.spawn(async move {
+                    drop(answer(&state, "polygon", Client::default(), padded).await);
+                });
             }
         }
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -350,9 +506,10 @@ mod tests {
         })
         .await
         .expect("the upstream's share is taken");
-        let refused = answer(&state, "polygon", request.as_str().into()).await;
+        let nobody = Client::default();
+        let refused = answer(&state, "polygon", nobody, request.as_str().into()).await;
         assert_eq!(refused["error"]["code"], json!(-32005));
-        let answered = answer(&state, "mainnet", request.as_str().into()).await;
+        let answered = answer(&state, "mainnet", nobody, request.as_str().into()).await;
         assert_eq!(answered.get("error"), None, "{answered}");
     }
 
@@ -416,28 +573,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_address_has_its_share_of_the_sockets() {
-        use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
-
         let (url, _upstream) = mock_upstream(true).await;
         let state = test_state(&[("polygon", &url)]);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(axum::serve(listener, crate::ops::rpc::router(state.clone())).into_future());
-        let connect = async |address: &'static str| {
-            let mut request = format!("ws://{addr}/polygon")
-                .into_client_request()
-                .unwrap();
-            let address = axum::http::HeaderValue::from_static(address);
-            request.headers_mut().insert("x-real-ip", address);
-            match tokio_tungstenite::connect_async(request).await {
-                Ok((ws, _)) => Ok(ws),
-                Err(Error::Http(response)) => Err(response.status()),
-                Err(error) => panic!("{error}"),
-            }
-        };
+        let relay = serve(&state).await;
+        let connect = |address| connect(relay, address);
         let take = |address| {
-            let shares = &state.sockets_per_address;
-            shares.try_acquire(Some(address)).unwrap().unwrap()
+            let client = Client::of(&headers_of(address));
+            state.client_sockets.take(client, 1).unwrap()
         };
         let _others: Vec<_> = (1..MAX_SOCKETS_PER_ADDRESS)
             .flat_map(|_| [take("203.0.113.7"), take("10.0.0.7")])
