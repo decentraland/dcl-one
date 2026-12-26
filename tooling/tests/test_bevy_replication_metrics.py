@@ -1244,7 +1244,7 @@ class ReferenceTest(unittest.TestCase):
         directory = self.dir / name
         directory.mkdir()
         frames, marks = [], []
-        for i, repeat in enumerate(repeats):
+        for i, repeat in enumerate(repeats, 1):  # the first, `#0`, would be left out
             k0 = len(frames)
             frames += [(k0 + n, (k0 + n) / FPS, a, b) for n, (_, _, a, b) in enumerate(repeat)]
             marks += [{'name': f'k={case}#{i}', 'w': 1000.0 * (1000.0 + k0 / FPS)},
@@ -1367,9 +1367,28 @@ class ReferenceTest(unittest.TestCase):
         (_, raw), = rm.measure_raw(rm.from_recording(self.headed / 'clean__60fps_s0.jsonl'))
         windows = [('x/r1', 'pause#0', raw), ('x/r1', 'pause#1', raw), ('x/r2', 'pause#0', raw)]
         runs, dropped = rm.case_runs(windows)
-        self.assertEqual([(name, r['runs']) for name, r in runs['pause']], [('r1', 2), ('r2', 1)])
+        self.assertEqual([(name, r['runs']) for name, r in runs['pause']], [('r1', 1), ('r2', 1)])
         runs, dropped = rm.case_runs(windows, min_fps=FPS + 1)
         self.assertEqual((runs['pause'], [d['input'] for d in dropped['pause']]), ([], ['r1', 'r2']))
+
+    def test_a_short_repeat_right_after_another_case_is_left_out_when_others_follow(self):
+        # the observer still draws the first repeat on the clock and the delay of the case before: after one with a
+        # shorter path the median position error of a pause was three times that of the repeats that follow it
+        (_, raw), = rm.measure_raw(rm.from_recording(self.headed / 'clean__60fps_s0.jsonl'))
+        after, own = {**raw, 'errs': [0.29] * 9}, {**raw, 'errs': [0.08] * 9}
+
+        def kept(*windows, lost=()):
+            runs, dropped = rm.case_runs([('r1', f'pause-1.0#{i}', w) for i, w in windows],
+                                         lost=[('r1', f'pause-1.0#{i}') for i in lost])
+            self.assertEqual(len(dropped['pause-1.0']), len([i for i in lost if i]))
+            return [r['errs'] for _, r in runs['pause-1.0']]
+
+        self.assertEqual(kept((0, after), (1, own), (2, own)), [[0.08] * 18])
+        self.assertEqual(kept((0, after)), [[0.29] * 9])  # the only one played
+        self.assertEqual(kept((0, after), lost=(1, 2)), [])  # those that follow gave no window: nothing to measure
+        self.assertEqual(kept((1, own), lost=(0,)), [[0.08] * 9])  # one left out is no loss
+        long = {**after, 'window_s': rm.SETTLE_WINDOW}  # leaves out its own first seconds
+        self.assertEqual(kept((0, long), (1, own)), [[0.29] * 9 + [0.08] * 9])
 
     def test_a_reference_names_the_builds_it_was_recorded_on(self):
         with self.assertRaises(SystemExit) as e:

@@ -157,14 +157,15 @@ cells pool. `agree(layer cell, headed cell)` tests a layer against the headed re
 `AGREE`.
 
 The reference file (`REFERENCE_FORMAT`) keeps the headed cells, one per case. An input's case is its segment's
-label up to `#` (the repeats of one case in one input are one run) or, without marks, the recording's file name
-up to `__`, whose rest but a trailing `_s<seed>` must be the same in each recording of the case: a matrix's
+label up to `#` (the repeats of one case in one input are one run; of repeats shorter than 30 s the first, `#0`, is
+left out when another follows: B still draws it at the delay of the case before) or, without marks, the recording's
+file name up to `__`, whose rest but a trailing `_s<seed>` must be the same in each recording of the case: a matrix's
 scenarios (`clean__reverse`, `clean__stops`) are no repeats of one case, and exit 2. `--alias <label>=<case>` names a
 label's case. `--min-fps <fps>` leaves out the runs whose observer drew fewer frames a second, over its start or after
 it, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
 writing one, as most of the case's; the others are left out and listed.
 
-  {"format": "dcl-replication-reference/4",
+  {"format": "dcl-replication-reference/5",
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
    "warmup_s": 25.0, "start_window_s": 50.0,                the start's length and the shortest window with one; a
                                                             file with others is refused
@@ -1541,7 +1542,7 @@ def opens_in_band(B, t0, t1):
 # ----------------------------------------------------------------------------------------- the reference file
 
 # its number goes up when a metric's meaning changes: a file with the old values is refused, not compared
-REFERENCE_FORMAT = 'dcl-replication-reference/4'
+REFERENCE_FORMAT = 'dcl-replication-reference/5'
 NO_WINDOW = 'no window to measure'
 SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
@@ -1562,14 +1563,20 @@ def input_name(path):
 
 def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
     """({case: [(run name, raw)]}, {case: [dropped]}) of [(input, segment, raw)]: one run per input and case, its
-    repeats pooled (see the docstring), its start kept only on a new session. `lost` is [(input, segment)] of those
-    without a window, dropped too, as is a run not measured in parts, or whole, as its case is: `split` ({case: bool}),
-    or as most of the case's runs are, in parts for a tie."""
+    repeats pooled (see the docstring) but for the first of short ones, its start kept only on a new session. `lost`
+    is [(input, segment)] of those without a window, dropped too, as is a run not measured in parts, or whole, as its
+    case is: `split` ({case: bool}), or as most of the case's runs are, in parts for a tie."""
     def case_of(name, segment):
         label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
         return (aliases or {}).get(label, label)
 
     by, plays, segments = {}, {}, {}
+    # the inputs' cases played again after their first repeat, with a window or not, and none of whose repeats is long
+    # enough to leave out its own settling: that first one is no measurement, nor a lost one
+    again = {(n, case_of(n, s)) for n, s in [*((n, s) for n, s, _ in windows), *lost] if re.search(r'#[1-9]\d*$', s)}
+    again -= {(n, case_of(n, s)) for n, s, raw in windows if raw['window_s'] >= SETTLE_WINDOW}
+    windows = [w for w in windows if not (w[1].endswith('#0') and (w[0], case_of(*w[:2])) in again)]
+    lost = [x for x in lost if not (x[1].endswith('#0') and (x[0], case_of(*x)) in again)]
     for name, segment, raw in windows:
         by.setdefault(case_of(name, segment), {}).setdefault(name, []).append(raw)
         segments.setdefault(name, set()).add(segment)
