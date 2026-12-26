@@ -822,13 +822,14 @@ describe("the cart page", () => {
       expect(demo.relay.posts).toHaveLength(1);
     });
 
-    /** Checkout pressed signed out on the hat, then a sign-in to an account whose cart holds `saved`. */
-    const signInWith = async (saved: DemoScenario["lines"]) => {
+    /** Checkout pressed signed out on the hat, then a sign-in to an account whose cart holds `saved`, and `hats` of that hat. */
+    const signInWith = async (saved: DemoScenario["lines"], hats = 0) => {
       const demo = createDemo({ session: "web2", lines: [...HAT!, ...saved!] });
       const { cart } = demo;
       const [hat, ...own] = cart.getSnapshot().lines;
       cart.clear();
       for (const line of own) cart.add(line);
+      if (hats > 0) cart.add({ ...hat!, quantity: hats });
       cart.scopeTo(null);
       cart.add(hat!);
       const out = render(
@@ -862,6 +863,15 @@ describe("the cart page", () => {
       expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
       expect(demo.relay.posts).toHaveLength(0);
       expect(confirmButton()).toBeEnabled();
+    });
+
+    it("but not with another quantity of the same line saved in the account's cart", async () => {
+      const demo = await signInWith([], 3);
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.cart.getSnapshot().lines.map((l) => l.quantity)).toEqual([3]);
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
     });
 
     it("armed from the first render, before the account's cart takes in the lines added signed out", async () => {
