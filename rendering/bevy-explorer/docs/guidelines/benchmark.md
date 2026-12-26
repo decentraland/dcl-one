@@ -643,9 +643,9 @@ above, `Cache-Control: no-store`, `Content-Security-Policy: frame-ancestors 'sel
 **Chrome and its profile.** Chrome is found in its usual place on Windows and macOS, or at
 `CHROME_PATH`. It is opened visible and maximized (never headless or minimized: a hidden tab
 pauses the engine), with the flags in `src/chrome.rs`: no first-run, sign-in or crash-restore
-prompts, no throttling of a covered window, and `--force-high-performance-gpu`, because Chrome's
-WebGPU picks the low-power GPU of a laptop that has two while the desktop client renders on the
-other.
+prompts, no throttling of a covered window, no sound from the speakers (`--mute-audio`), and
+`--force-high-performance-gpu`, because Chrome's WebGPU picks the low-power GPU of a laptop that
+has two while the desktop client renders on the other.
 
 - One profile per laptop (`--profile`, `PERF_CHROME_PROFILE`; by default
   `decentraland-benchmark/chrome-profile` in the user's local application data folder), because
