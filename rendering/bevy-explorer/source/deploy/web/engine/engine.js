@@ -475,12 +475,12 @@ export function start(options = {}, onFailed) {
     let panic;
     worker.addEventListener("message", ({ data }) => {
       if (data?.__bevy_log === "error" && String(data.args[0]).includes("panicked at")) panic = data.args[0];
-    });
-    // its entry never returns, so an error means that it trapped or never started: the engine stops
-    workerReady(worker).catch((e) => {
+      // its entry never returns, so an error means that it trapped or failed as it started: the engine
+      // stops. One whose script did not load posts nothing: its pool's jobs run on the engine's thread
+      if (data?.__bevy_ready === undefined || data.error === undefined) return;
       // for the watchdog, in case the engine is stuck and never gets to stop
-      window.reportEngineError?.(e.message, `async ${i} worker`);
-      report_async_worker_lost(panic ?? e.message);
+      window.reportEngineError?.(data.error, `async ${i} worker`);
+      report_async_worker_lost(panic ?? data.error);
     });
   });
   engineWorker.onerror = workerCrashHandler("engine");

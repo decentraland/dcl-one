@@ -320,8 +320,8 @@ pub fn report_pointer_lock(locked: bool) {
 /// Why the async-compute worker is gone, once the page has seen it end.
 static ASYNC_WORKER_LOST: OnceCell<String> = OnceCell::new();
 
-/// Page side: the async-compute worker trapped or never started. [`stop_without_async_worker`]
-/// ends the engine with `reason`.
+/// Page side: the async-compute worker trapped or failed as it started.
+/// [`stop_without_async_worker`] ends the engine with `reason`.
 #[wasm_bindgen]
 pub fn report_async_worker_lost(reason: String) {
     let _ = ASYNC_WORKER_LOST.set(reason);
@@ -873,7 +873,8 @@ fn engine_heartbeat_system(_js: JsThread) {
 }
 
 /// Ends the engine once its async-compute worker is lost. The pool goes on counting a worker that
-/// joined it, so every later job (collision shapes, glyphs, NFT animations) would never run.
+/// joined it, so every later job (collision shapes, glyphs, NFT animations) would never run. One
+/// that failed before it joined stops the engine too: the page can't tell the two apart.
 fn stop_without_async_worker(_js: JsThread) {
     if let Some(reason) = ASYNC_WORKER_LOST.get() {
         panic!("the async worker was lost: {reason}");

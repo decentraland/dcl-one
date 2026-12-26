@@ -1,8 +1,8 @@
 // DOMAIN: the engine's workers when one does not start, or the async one ends (deploy/web/engine/engine.js).
 // Bevy's worker script catches the error and posts `{ __bevy_ready, error }`, and nothing throws on the
 // page: engine.js hands it to boot.js, which tells the host at once, and the async one's to the engine,
-// which stops. Over a stand-in for the wasm-bindgen glue, whose render worker is the one
-// engine_prepare_render returns.
+// which stops. An async worker whose script does not load posts nothing, and play goes on. Over a
+// stand-in for the wasm-bindgen glue, whose render worker is the one engine_prepare_render returns.
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
@@ -177,14 +177,13 @@ describe('when the engine has started', () => {
   })
 
   describe("and the async worker's script does not load", () => {
-    beforeEach(() => {
+    beforeEach(async () => {
       glue.asyncCompute.dispatchEvent(new Event('error'))
+      await new Promise((resolve) => setTimeout(resolve))
     })
 
-    it('should give the engine that error', async () => {
-      await vi.waitFor(() =>
-        expect(reportLost).toHaveBeenCalledExactlyOnceWith("The script of one of the engine's workers could not be loaded.")
-      )
+    it('should not report it lost', () => {
+      expect(reportLost).not.toHaveBeenCalled()
     })
   })
 

@@ -214,7 +214,6 @@ next frame, and a model stays hidden until both steps are done.
 - The frame-time budget (E2): replace the share of the target frame with a deadline after the
   scene loop, order
   requests nearest first, and gate avatar builds.
-- Mesh hashing off the main thread, as the earlier engine did: the walk-in shows single nodes of
-  about 40 ms.
+- Mesh hashing off the main thread, as the earlier engine did.
 - One archetype move per entity (a `BundleScratch`-like writer), if a measurement shows the
   per-entity cost matters.
