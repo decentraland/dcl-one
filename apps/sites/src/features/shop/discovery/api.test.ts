@@ -314,6 +314,15 @@ describe("the detail reads", () => {
     expect(resales.map((r) => r.tokenId)).toEqual([TOKEN_ID]);
   });
 
+  it("asks for an item's resales in MANA, which the feed leaves out otherwise, and keeps its order", async () => {
+    // As the feed answers them: no Credits price.
+    const inMana = (tokenId: string, manaWei: string) => ({ ...RESALE_WEARABLE, source: "legacy", tokenId, tradeId: `trade-${tokenId}`, priceCredits: null, manaWei });
+    const rows = [inMana("9", "12000000000000000000"), inMana("5", "30000000000000000000")];
+    const client = catalogClient("ok", { "/v3/catalog/unified": (url: URL) => ({ data: url.searchParams.get("includeLegacySecondary") === "true" ? rows : [], total: 2 }) });
+    const resales = await fetchItemResales(COLLECTION, ITEM_ID, { client, creatorSales: OFF });
+    expect(resales.map((r) => [r.tokenId, r.manaWei])).toEqual([["9", "12000000000000000000"], ["5", "30000000000000000000"]]);
+  });
+
   it("keeps classic orders without a signed trade, with their exact MANA", async () => {
     const client = catalogClient("ok", {
       "/v1/orders": { data: [{ tokenId: "5", issuedId: "5", owner: RESELLER, contractAddress: COLLECTION, price: "3000000000000000000", tradeId: null, expiresAt: 0 }, { tokenId: "6", owner: RESELLER, contractAddress: COLLECTION, price: "1", tradeId: "t" }] },

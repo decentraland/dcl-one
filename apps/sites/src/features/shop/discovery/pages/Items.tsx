@@ -16,7 +16,6 @@ import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness
 import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
-import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
@@ -61,10 +60,9 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   useSeo({ title: seo?.title ?? (rawQuery ? seoSearchTitle(rawQuery) : SEO_TITLE) });
 
   const flags = useShopFlags();
-  const marketplace = useMarketplace("resales");
-  const { session } = useShopWallet();
-  // The grid's resale results follow the `resales` audience: wait for it before fetching them on a cold navigation.
-  const marketplaceAccess = useMarketplaceAccess("resales");
+  const marketplace = useMarketplace("mana");
+  // The grid's resale results follow the `mana` audience: wait for it before fetching them on a cold navigation.
+  const marketplaceAccess = useMarketplaceAccess("mana");
   // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on; signed out, they are there to see.
   const nameResaleAccess = useMarketplaceAccess("ethereumResales");
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
@@ -76,7 +74,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const pickStatus = (status: string) => setFilters({ status }, status === "all" ? "status" : undefined);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
   const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
-  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
+  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -138,7 +136,6 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   if (status !== "not_for_sale" && (min != null || max != null)) chips.push({ key: "price", label: t("filter.price"), onRemove: () => setFilters({ priceMin: "", priceMax: "" }) });
   for (const r of RARITIES) if (rarities.includes(r)) chips.push({ key: `rarity-${r}`, label: rarityLabel(r), onRemove: () => toggleRarity(r) });
   if (wearableGenders) chips.push({ key: "bodyShape", label: t(`itemDetail.gender${bodyShape[0]!.toUpperCase()}${bodyShape.slice(1)}`), onRemove: () => setFilters({ bodyShape: "all" }) });
-  if (isUnified && listingType) chips.push({ key: "listingType", label: t(`filter.${listingType}`), onRemove: () => setFilters({ listingType: "all" }) });
   if (network !== "all") chips.push({ key: "network", label: t(`filter.${network}`), onRemove: () => setFilters({ network: "all" }) });
   for (const a of creators) chips.push({ key: `creator-${a}`, label: creatorNames[a]!, onRemove: () => setFilters({ creators: creators.filter((x) => x !== a) }) });
   if (collection) chips.push({ key: "collection", label: collectionName!, onRemove: () => setFilters({ collection: "" }) });
@@ -172,8 +169,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             subCategory={subCategory}
             onCategory={pickCategory}
             // The LAND page is a Marketplace page (its route's MarketplaceGate) and, as the Shop's LAND tab, not offered in
-            // the iOS web view: its row only where both let the visitor through, and once signed in.
-            landsHref={marketplace && session.kind !== "signedOut" && !isIapMode() ? `${SHOP_BASE}/lands` : undefined}
+            // the iOS web view: its row only where both let the visitor through.
+            landsHref={marketplace && !isIapMode() ? `${SHOP_BASE}/lands` : undefined}
             linkComponent={ChromeLink}
             onSub={(v) => setFilters({ subCategory: v })}
             priceMin={priceMin}
@@ -184,8 +181,6 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             onToggleRarity={toggleRarity}
             bodyShape={bodyShape}
             onBodyShape={category !== "emote" ? (v) => setFilters({ bodyShape: v }) : undefined}
-            listingType={listingType ?? "all"}
-            onListingType={isUnified && marketplace ? (v) => setFilters({ listingType: v }) : undefined}
             network={network}
             onNetwork={contracts ? undefined : (v) => setFilters({ network: v })}
             status={status}

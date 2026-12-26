@@ -35,9 +35,10 @@ export async function fetchPrimaryListingForItem(contractAddress: string, itemId
   return items.find((l) => !isResale(l)) ?? null;
 }
 
+/** An item's resales signed as trades, the cheapest first (the feed's order: one priced in MANA has no Credits price). */
 export async function fetchItemResales(contractAddress: string, itemId: string, opts: Opts): Promise<UnifiedListing[]> {
-  const { items } = await fetchUnified({ contractAddress, itemId, first: 100, sortBy: "cheapest" }, opts);
-  return items.filter((i) => !!i.tokenId && !!i.tradeId).sort((a, b) => a.priceCredits - b.priceCredits);
+  const { items } = await fetchUnified({ contractAddress, itemId, first: 100, sortBy: "cheapest", listingType: "secondary", manaResales: true }, opts);
+  return items.filter((i) => !!i.tokenId && !!i.tradeId);
 }
 
 export async function fetchSecondarySaleState(contractAddress: string, opts: Opts): Promise<Record<string, { tradeId: string }>> {

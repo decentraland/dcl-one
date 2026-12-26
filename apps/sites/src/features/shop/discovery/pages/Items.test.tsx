@@ -274,8 +274,7 @@ describe("the collectibles grid", () => {
     expect(reads).toHaveLength(1);
     const filters = new URL(reads[0]!.url).searchParams;
     expect(filters.get("rarity")).toBe("epic");
-    // Resales included for both: signed out, they are there to see.
-    expect(filters.get("listingType")).toBeNull();
+    expect(filters.get("listingType")).toBe(session === "web3" ? null : "primary");
   });
 
   it("offers a retry for a timed-out catalogue without showing the database diagnostic", async () => {
@@ -374,8 +373,6 @@ describe("the collectibles grid", () => {
     });
     items("/shop/items", { marketplace: true });
     await screen.findAllByTestId("card");
-    // The Marketplace is on here (its Sale type filter shows): only the web view keeps the row out.
-    expect(await screen.findByRole("button", { name: /^Sale type/ })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Lands" })).toBeNull();
   });
 
@@ -383,14 +380,13 @@ describe("the collectibles grid", () => {
     const head = (name: RegExp) => screen.getAllByRole("button").find((b) => name.test(b.textContent ?? ""))!;
     const view = items("/shop/items?category=wearable", { marketplace: true });
     await screen.findAllByTestId("card");
-    for (const name of [/^Body shape/, /^Sale type/]) expect(head(name)).toHaveAttribute("aria-expanded", "false");
+    expect(head(/^Body shape/)).toHaveAttribute("aria-expanded", "false");
     expect(head(/^Price/)).toHaveAttribute("aria-expanded", "true");
     view.unmount();
 
     items(`/shop/items?category=wearable&bodyShape=female&creators=${CREATOR}`, { marketplace: true });
     await screen.findAllByTestId("card");
     expect(head(/^Body shape/)).toHaveAttribute("aria-expanded", "true");
-    expect(head(/^Sale type/)).toHaveAttribute("aria-expanded", "false");
   });
 
   it("while a filter's results load, holds as many skeletons as cards were showing, not one", async () => {
@@ -464,19 +460,16 @@ describe("the collectibles grid", () => {
     expect(screen.getByTestId("where").textContent).not.toContain("emoteSound");
   });
 
-  it("filters primary offers before sorting, and hides sale type outside On Sale", async () => {
+  it("sorts what is on sale, offers no sale type, and reads the catalogue outside On Sale", async () => {
     const client = catalogClient();
     items("/shop/items", { client, marketplace: true });
     await screen.findAllByTestId("card");
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Sale type" })).getByRole("radio", { name: "From the creator" }));
+    expect(screen.queryByText("Sale type")).toBeNull();
     fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
     fireEvent.click(within(screen.getByTestId("sort-select")).getByRole("option", { name: /cheapest/i }));
     await waitFor(() => expect(lastUrl(client).searchParams.get("sortBy")).toBe("cheapest"));
-    expect(lastUrl(client).searchParams.get("listingType")).toBe("primary");
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Status" })).getByRole("radio", { name: /^Not for Sale$/ }));
     await waitFor(() => expect(lastUrl(client).pathname).toBe("/shop-api/v3/catalog/items"));
-    expect(lastUrl(client).searchParams.has("listingType")).toBe(false);
-    expect(screen.queryByRole("radiogroup", { name: "Sale type" })).toBeNull();
   });
 
   it("empty with a query says what was searched", async () => {

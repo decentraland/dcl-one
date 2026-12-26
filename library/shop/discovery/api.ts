@@ -89,6 +89,8 @@ export type ShopListingFilters = {
   onSale?: boolean;
   discounted?: boolean;
   listingType?: "primary" | "secondary";
+  /** Resales priced in MANA too, which the feed leaves out unless asked. */
+  manaResales?: boolean;
   network?: CatalogNetwork;
 } & EmoteAttributeFilters;
 
@@ -181,6 +183,7 @@ function shopQuery(params: ShopListingFilters): QueryParams {
   if (params.onSale != null) q.onSale = String(params.onSale);
   if (params.discounted != null) q.discounted = String(params.discounted);
   if (params.listingType) q.listingType = params.listingType;
+  if (params.manaResales) q.includeLegacySecondary = "true";
   if (params.network) q.network = params.network;
   return { ...q, ...emoteAttributeParams(params) };
 }
