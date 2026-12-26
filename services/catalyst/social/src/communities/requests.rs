@@ -81,6 +81,14 @@ async fn community_requests_page(
             "The user {signer} doesn't have permission to view requests"
         )));
     }
+    if !queries::community_exists(&state.pool, id, false)
+        .await
+        .map_err(super::http::database_error)?
+    {
+        return Err(CommError::not_found(format!(
+            "Community not found: {id_str}"
+        )));
+    }
     let pagination = get_pagination_params(pairs);
     let type_filter = parse_type(get_first(pairs, "type").as_deref());
     let (rows, total) =

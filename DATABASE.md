@@ -6928,14 +6928,14 @@ at most three matching member addresses per community; no index or storage was
 added. The legacy best-effort friendship-status wrapper remains available to
 its existing consumers outside these community reads.
 
-Member-request summaries read the pending request page and its total before any
-community lookup. An empty raw page returns immediately. A nonempty page adds
-one community-summary query bounded to its community IDs, followed by the
-existing relationship read even if every community is inactive, suspended or bans
-the caller. Voice and profile enrichment operate on surviving summaries. Results
-follow the saved raw request order, and total/page metadata still describe all
-pending requests; visibility filtering can leave a page empty. These statements
-use the same pool without a transaction or a repeated read of request rows.
+Member-request summaries read the page and its total in one statement, which
+joins each pending request of the wallet to its community and probes the ban of
+that pair by primary key: a community that is inactive or suspended or bans the
+wallet is in neither. An empty page past the first offset counts again, and an
+empty page returns at once. A nonempty page adds one community-summary query
+bounded to its community IDs, then the relationship read; voice and profile
+enrichment follow. Results keep the order of the page. These statements use the
+same pool without a transaction.
 
 Signed V1 member and ban rows retain `lastFriendshipAction` and `actingUser`
 from the existing latest-action query, including SQL null when no action exists.
