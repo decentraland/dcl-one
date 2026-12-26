@@ -1520,7 +1520,7 @@ async fn opensea_bounds_the_remote_resolutions_in_flight() {
     db.teardown().await;
 }
 
-/// Of the 64 slots a client network takes at most 24, the networks of an IPv6
+/// Of the 64 slots a client network takes at most 21, the networks of an IPv6
 /// /48 at most 32 together, and a contract at most 32.
 /// A client that leaves gives its slot back, and a request that waits for its
 /// network's share holds up no other network's request of the same token.
@@ -1560,23 +1560,23 @@ async fn opensea_shares_its_slots_between_networks_and_contracts() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         stub.hits("/rpc")
     };
-    let mut asked: Vec<_> = (0..24).map(|id| ask(1, id % 4 + 1, id)).collect();
-    let mut seen = vec![outside(24).await];
-    asked.extend((24..72).map(|id| ask(1, id % 4 + 1, id)));
-    seen.push(outside(24).await);
-    for left in asked.drain(..24) {
+    let mut asked: Vec<_> = (0..21).map(|id| ask(1, id % 4 + 1, id)).collect();
+    let mut seen = vec![outside(21).await];
+    asked.extend((21..63).map(|id| ask(1, id % 4 + 1, id)));
+    seen.push(outside(21).await);
+    for left in asked.drain(..21) {
         left.abort();
     }
-    seen.push(outside(48).await);
-    asked.push(ask(2, 71 % 4 + 1, 71));
-    seen.push(outside(49).await);
+    seen.push(outside(42).await);
+    asked.push(ask(2, 62 % 4 + 1, 62));
+    seen.push(outside(43).await);
     asked.extend((3..39).map(|network| ask(network, 9, 100 + u32::from(network))));
-    seen.push(outside(81).await);
+    seen.push(outside(75).await);
     gate.close();
     for request in asked {
         let _ = request.await.unwrap();
     }
-    assert_eq!(seen, [24, 24, 48, 49, 81]);
+    assert_eq!(seen, [21, 21, 42, 43, 75]);
 
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *stub.rpc_gate.lock() = Some(gate.clone());
