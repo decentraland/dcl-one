@@ -16,6 +16,7 @@ use crate::{
     foreign_dynamics::PlaybackProbe,
     link_sim::{LinkSpec, LinkStats, SenderFrames},
     self_replica::{
+        impair::from_now,
         loopback::Loopback,
         server::{CLOCK_START_MS, TICK_SECS},
     },
@@ -219,14 +220,19 @@ impl Recording {
     }
 }
 
-/// What the receiver asked for after silences in a run, and the stops it was not told of.
+/// What the receiver asked for after silences in a run, the stops it was not told of and what the
+/// source's hop carried. The counts are of the whole run, a stand before the case
+/// ([`STAND_FRAMES`]) included.
 pub struct Probes {
     /// The deltas that stopped the source and were lost on the observer's hop.
     pub stops_lost: u64,
-    /// When the receiver asked for the source's state, on the run's clock, seconds.
+    /// When the receiver asked for the source's state, seconds from the case's start, as the
+    /// recording's times are.
     pub at: Vec<f64>,
     /// What the source's own hop did with what it sent.
     pub uplink: LinkStats,
+    /// What it had done when the stand ended and the uplink narrowed; nothing without one.
+    pub stood: LinkStats,
 }
 
 /// Play `scenario` under `net` into `receiver`, with the observer's frames at `frames` and the
@@ -300,7 +306,17 @@ fn play(
     // a step on a frame the weak sender does not render sounds on the next one it does
     let mut step = None;
     // the live runner connects before it narrows the uplink and lets the player stand, so the first
-    // clip is registered and the round trip and the sender's clock are measured on the open path
+    // clip is registered and the round trip and the sender's clock are measured on the open path.
+    // The run's clock starts with the stand, whose frames are dropped at the end; the case's own
+    // frames and stalls stay where its clock has them
+    let stand = if net.sender_hop().bottleneck.is_some() {
+        let longer = SeededDraws::mixed(seed, STAND_STREAM).draw() * STAND_SPREAD;
+        STAND_FRAMES + longer as usize
+    } else {
+        0
+    };
+    let case_t = stand as f64 * SOURCE_FRAME;
+    let net = &from_now(net, case_t * 1000.0);
     let mut open = net.sender_hop().bottleneck.map(|_| Net {
         sender_pulse: Some(LinkSpec {
             bottleneck: None,
@@ -321,6 +337,7 @@ fn play(
     if lose_stops {
         loopback.lose_stops();
     }
+    let mut stood = LinkStats::default();
     let mut probes = Vec::new();
     // Told only where the announcements hold up the inputs behind them. Elsewhere they would change
     // nothing but the hop's draws.
@@ -332,19 +349,6 @@ fn play(
     let mut source = Vec::with_capacity(scenario.frames.len());
     let mut observer = Vec::new();
 
-    // the run's clock starts with the stand, whose frames are dropped at the end; the case's own
-    // frames stay where its clock has them
-    let stand = if open.is_some() {
-        let longer = SeededDraws::mixed(seed, STAND_STREAM).draw() * STAND_SPREAD;
-        STAND_FRAMES + longer as usize
-    } else {
-        0
-    };
-    let case_t = stand as f64 * SOURCE_FRAME;
-    assert!(
-        stand == 0 || net.sender_hop().stall.is_none(),
-        "a stall is timed from the case's start, a stand before it would move it"
-    );
     let case_times = source_times;
     let source_times: Vec<f64> = (0..stand)
         .map(|frame| case_times[0] + frame as f64 * SOURCE_FRAME)
@@ -362,6 +366,7 @@ fn play(
         let now_ms = now * 1000.0;
         if now == source_t {
             if source_i == stand && open.take().is_some() {
+                stood = loopback.stats().pulse_up;
                 loopback.set_net(net);
             }
             // the frame's own time in the case: one taken back from the run's clock rounds, and may
@@ -457,6 +462,7 @@ fn play(
             stops_lost: loopback.stops_lost(),
             at: probes,
             uplink: loopback.stats().pulse_up,
+            stood,
         },
     )
 }
@@ -503,7 +509,8 @@ mod tests {
 
     /// Before `rate-up` narrows the uplink the sender has stood connected for as long as a live one:
     /// it has sent the 10 to 12 states and the profile announcements of that time, one a second and
-    /// one every 5 s. The recording has the case alone, from its start.
+    /// one every 5 s. The uplink is open all that time: the narrow one holds a state past Chrome's
+    /// first probe, the open one draws none. The recording has the case alone, from its start.
     #[test]
     fn the_sender_stands_connected_before_its_uplink_narrows() {
         let narrow = spec_run::scenario(
@@ -513,13 +520,6 @@ mod tests {
         )
         .unwrap()
         .1;
-        let open = Net {
-            sender_pulse: Some(LinkSpec {
-                bottleneck: None,
-                ..narrow.sender_hop()
-            }),
-            ..narrow
-        };
         let still = Held {
             from: 0.0,
             to: 2.0,
@@ -528,19 +528,17 @@ mod tests {
         };
         let scenario = Scenario::keys("a stand", vec![still]);
         for seed in 1..=5 {
-            let [(narrow, narrow_sent), (open, open_sent)] = [narrow, open].map(|net| {
-                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
-                let frames = Frames::at(60.0);
-                let (recording, probes) =
-                    play(&scenario, &net, frames, seed, &mut receiver, false, true);
-                (recording, probes.uplink.sent)
-            });
-            let before = narrow_sent - open_sent;
-            assert!((11..=16).contains(&before), "seed {seed}: {before} sends");
-            assert_eq!(narrow.source.len(), open.source.len(), "seed {seed}");
-            assert!(narrow.source[0].t.abs() < 1e-6, "seed {seed}");
+            let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+            let frames = Frames::at(60.0);
+            let (recording, probes) =
+                play(&scenario, &narrow, frames, seed, &mut receiver, false, true);
+            let stood = probes.stood;
+            assert!((11..=16).contains(&stood.sent), "seed {seed}: {stood:?}");
+            assert_eq!(stood.probes, 0, "seed {seed}: narrow while it stood");
+            assert!(probes.uplink.probes > 0, "seed {seed}: never narrow");
+            assert!(recording.source[0].t.abs() < 1e-6, "seed {seed}");
             // the observer has the avatar placed when the case begins
-            assert!(narrow.observer[0].t < 0.02, "seed {seed}");
+            assert!(recording.observer[0].t < 0.02, "seed {seed}");
         }
     }
 
