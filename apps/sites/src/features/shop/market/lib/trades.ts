@@ -500,7 +500,8 @@ export class ApprovalNotShownError extends Error {
  * `account`: the owner who confirmed it. Another account on the wallet is asked nothing. Either way the send is bound to the
  * owner read first: a wallet that switched accounts since signs or sends nothing for it, and nothing is kept under another
  * owner's key. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
- * `ApprovalNotShownError` instead of being asked for. `beforeAsk`: the permission is missing and is about to be asked for;
+ * `ApprovalNotShownError` instead of being asked for. `given`: this page saw it confirmed a moment ago, so it is read again for
+ * a few seconds before it counts as missing. `beforeAsk`: the permission is missing and is about to be asked for;
  * the decision may have waited behind another one, so a caller reads again there what asking depends on, and throws to ask
  * for nothing; it is bounded like a read. `onAsk`: the wallet is about to be asked for it. Each read is bounded
  * (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent. While a permission this page
@@ -525,6 +526,7 @@ export async function ensureApproval(opts: {
   onAsk?: () => void;
   account?: string;
   shown?: boolean;
+  given?: boolean;
 }): Promise<string | null> {
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const owner = await bounded(walletAccount(opts.provider), readTimeoutMs);
@@ -534,6 +536,19 @@ export async function ensureApproval(opts: {
   // No time limit: a later decision on the same permission waits for the earlier one, wallet prompt and relay included,
   // so the permission is never asked for twice at once.
   return serialized(key, (release) => decidePermission(opts, owner, operator, key, readTimeoutMs, release));
+}
+
+/** How often a permission that was confirmed is read before it counts as missing, and how far apart. */
+const GIVEN_READS = 5;
+const GIVEN_READ_GAP_MS = 1_000;
+
+/** Whether a permission this page saw confirmed shows, asked again while it doesn't: the node that answers may be behind. */
+async function shows(granted: () => Promise<boolean>, wait?: WaitOptions): Promise<boolean> {
+  const sleep = wait?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (let left = GIVEN_READS; ; await sleep(GIVEN_READ_GAP_MS)) {
+    if (await granted()) return true;
+    if (--left === 0) return false;
+  }
 }
 
 async function decidePermission(
@@ -592,7 +607,7 @@ async function decidePermission(
     // Ended: it no longer holds another permission back.
     forget();
   }
-  if (again === undefined && (await granted())) {
+  if (again === undefined && (opts.given ? await shows(granted, opts.wait) : await granted())) {
     // A lost one kept below its nonce holds nothing back once the permission shows.
     forget();
     return null;

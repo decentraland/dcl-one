@@ -363,6 +363,8 @@ export async function acceptBid(opts: {
    * throws `ApprovalNotShownError` and nothing is asked: the owner sees what it covers first.
    */
   approvalShown: boolean;
+  /** `authorizeAcceptance` gave it a moment ago: a node that doesn't show it yet is asked again before it counts as missing. */
+  authorized?: boolean;
   /** Which of its two writes the wallet is about to be asked for: the permission only when it is missing. */
   onStep?: (step: AcceptStep) => void;
   /** The permission went through in this attempt, and stays whatever follows. */
@@ -370,6 +372,20 @@ export async function acceptBid(opts: {
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
+  return sellToOffer(opts);
+}
+
+/**
+ * The first of an acceptance's two steps, alone: gives the marketplace of `bid` the permission it needs over the collection,
+ * after the checks of an acceptance, and accepts nothing. Resolves once the permission is there, given now or before.
+ */
+export async function authorizeAcceptance(opts: Omit<Parameters<typeof acceptBid>[0], "approvalShown" | "authorized" | "onSubmitted">): Promise<void> {
+  if (!isBidTrade(opts.bid)) throw new OfferMismatchError();
+  await sellToOffer({ ...opts, approvalShown: true }, true);
+}
+
+/** `permissionOnly`: ends once the marketplace may take the collection's tokens, with the offer not accepted. */
+async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly = false): Promise<string> {
   const { bid, token } = opts;
   const checkToken = () => bounded(opts.checkToken(), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
   if (!opts.account) throw new WalletAccountChangedError();
@@ -415,13 +431,14 @@ export async function acceptBid(opts: {
     const permission = confirmIntent({ kind: "operatorGrant", account: opts.account, chainId: bid.chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address });
     const given = await guardStep(
       intentProvider(opts.provider, permission, () => review.live()),
-      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, beforeAsk: () => refuseReported(token).then(checkToken), onAsk: ask }).catch(pendingIsThePermission)),
+      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, given: opts.authorized, beforeAsk: () => refuseReported(token).then(checkToken), onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );
     if (given !== null) opts.onPermission?.();
     // Read again even when the permission was asked for: the token may have been listed while it was given.
     await closing(checkToken());
     if (closed()) throw expired();
+    if (permissionOnly) return "";
     opts.onStep?.("accept");
     return guardStep(opts.provider, (to) => closing(acceptTrade({ provider: to.provider, review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait, buyer: opts.account })));
   }

@@ -39,6 +39,14 @@ describe('when a permission is still missing', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Only the first time for this collectionIt covers every item of this collection in your account, until you turn it off in Settings.')
     expect(screen.getByRole('link', { name: 'Settings (opens in a new tab)' })).toHaveAttribute('href', '/shop/settings')
     expect(step).not.toHaveTextContent('MANA')
+    expect(step).not.toHaveTextContent('fee')
+  })
+
+  it("should say that a collection's has a network fee where it has one, and that nothing is sold yet", () => {
+    render(<ShopAuthorizeSteps {...authorize({ ...collection, chain: 'Ethereum', networkFee: true })} />)
+    expect(screen.getByRole('group', { name: 'Authorize the sale' })).toHaveTextContent(
+      'First, authorize the Decentraland Marketplace on Ethereum to transfer your items of this collection when you sell them. Nothing is sold yet: you only pay the network fee.'
+    )
   })
 })
 

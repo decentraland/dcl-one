@@ -928,6 +928,17 @@ const SHOP_STEPS: readonly CaptureView[] = [
       })
   },
   {
+    id: 'shop/steps/accept-authorize-ethereum',
+    title: "Accepting an offer on Ethereum: authorizing the collection's items has a network fee",
+    shows: ['Authorize the sale', 'Nothing is sold yet: you only pay the network fee.'],
+    render: () =>
+      inSteps('Accept offer', 'Authorize', {
+        ...SELL_STEPS,
+        at: 'authorize',
+        permission: { of: 'collection', contract: MARKETPLACE, chain: 'Ethereum', networkFee: true }
+      })
+  },
+  {
     id: 'shop/steps/accept',
     title: 'Accepting an offer: the second step',
     shows: ['Accept the offer', "even if you don't accept this offer"],

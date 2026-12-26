@@ -16,6 +16,8 @@ type PermissionOn = {
   contract: { name: string; href?: string }
   /** The network it is on, such as "Polygon". */
   chain: string
+  /** Authorizing has a network fee, as it has on Ethereum. */
+  networkFee?: boolean
 }
 
 /**
@@ -23,15 +25,14 @@ type PermissionOn = {
  * moving every item of one collection, until the account turns it off. Amounts are whole MANA to show, such as "180".
  */
 export type ShopPermission =
-  | (PermissionOn & {
-      of: 'mana'
-      for: 'offer' | 'purchase'
-      total: string
-      /** An offer's permission covers every open offer: this one's part of the total and the others'. */
-      parts?: { offer: string; others: string }
-      /** Authorizing has a network fee, as it has on Ethereum. */
-      networkFee?: boolean
-    })
+  | (PermissionOn & { of: 'mana'; total: string } & (
+        | {
+            for: 'offer'
+            /** An offer's permission covers every open offer: this one's part of the total and the others'. */
+            parts?: { offer: string; others: string }
+          }
+        | { for: 'purchase' }
+      ))
   | (PermissionOn & { of: 'collection' })
 
 export type ShopAuthorizeStepsProps = {
@@ -72,11 +73,14 @@ function says(permission: ShopPermission) {
       lead: (
         <>
           First, authorize the {contract} on {permission.chain} to transfer your items of this collection when you sell them.
+          {permission.networkFee ? ' Nothing is sold yet: you only pay the network fee.' : null}
         </>
       ),
+      parts: undefined,
       only: 'Only the first time for this collection'
     }
   const { use, only } = MANA_USE[permission.for]
+  const parts = permission.for === 'offer' ? permission.parts : undefined
   return {
     title: 'Authorize MANA',
     lead: (
@@ -85,7 +89,8 @@ function says(permission: ShopPermission) {
         {permission.networkFee ? 'No MANA is charged now: you only pay the network fee.' : 'Nothing is charged now.'}
       </>
     ),
-    only: permission.parts ? 'Only what your offers need' : only
+    parts,
+    only: parts ? 'Only what your offers need' : only
   }
 }
 
@@ -97,7 +102,7 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
   useEffect(() => ref.current?.focus(), [at, waiting])
   const steps = ['Authorize', action]
   const number = at === 'authorize' ? 1 : 2
-  const { title, lead, only } = props.at === 'authorize' ? says(props.permission) : { ...props, only: undefined }
+  const { title, lead, only, parts } = props.at === 'authorize' ? says(props.permission) : { ...props, only: undefined, parts: undefined }
   const settings = (
     <a
       className={styles.settings}
@@ -130,7 +135,7 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
       ) : (
         <Alert tone="info" title={only}>
           Up to {props.permission.total} MANA
-          {props.permission.parts ? `: ${props.permission.parts.offer} for this offer and ${props.permission.parts.others} for your other open offers.` : '.'} {change}
+          {parts ? `: ${parts.offer} for this offer and ${parts.others} for your other open offers.` : '.'} {change}
         </Alert>
       )}
       {props.status}
