@@ -11,7 +11,7 @@ use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 
-use crate::{Address, CommunityId, CommunityStanding};
+use crate::{Address, CommunityId};
 use futures::StreamExt;
 
 use super::dto::{ActiveCommunityVoiceChat, ActiveVoiceChatsData};
@@ -28,17 +28,15 @@ const GUEST_REMOVALS: usize = 4;
 /// never fails the community request.
 impl super::State {
     /// A leave or kick takes the seat in a private community. Anyone may
-    /// listen to a public one, so there a moderator only stops moderating.
-    pub(super) async fn call_follows_exit(
-        &self,
-        community: CommunityId,
-        wallet: &Address,
-        moderated: bool,
-    ) {
+    /// listen to a public one, so there a moderator stops moderating and speaking.
+    pub(super) async fn call_follows_exit(&self, community: CommunityId, wallet: &Address) {
+        if self.voice.get().is_none() {
+            return;
+        }
         match queries::is_private(&self.pool, community).await {
             Ok(Some(true)) => self.remove_from_call(community, wallet.as_str()).await,
-            Ok(Some(false)) if moderated => self.call_follows_role(community, wallet, false).await,
-            Ok(_) => {}
+            Ok(Some(false)) => self.call_follows_role(community, wallet, "none").await,
+            Ok(None) => {}
             Err(e) => {
                 tracing::warn!(error = %e, %community, %wallet, "privacy lookup for the voice call failed; the seat stays")
             }
@@ -52,35 +50,41 @@ impl super::State {
         }
     }
 
-    /// Owners and moderators keep a call open. Two changes can get here out of
-    /// order, so a changed seat is compared with the stored role again.
+    /// Owners and moderators keep a call open and have its controls. Two
+    /// changes can get here out of order, so what a seat was set to is compared
+    /// with the stored role again.
     pub(super) async fn call_follows_role(
         &self,
         community: CommunityId,
         wallet: &Address,
-        mut moderates: bool,
+        role: &str,
     ) {
         let Some(voice) = self.voice.get() else {
             return;
         };
-        let followed = async {
-            while voice
-                .set_moderator(community, wallet.as_str(), moderates)
-                .await?
+        let (mut role, mut before) = (role.to_owned(), None);
+        loop {
+            match voice
+                .set_role(community, wallet.as_str(), &role, before.as_deref())
+                .await
             {
-                let stored = load_standing_from_database(&self.pool, community, wallet)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .is_at_least(CommunityStanding::Moderator);
-                if stored == moderates {
-                    break;
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(error, %community, %wallet, role, "the voice call did not follow a role change");
                 }
-                moderates = stored;
             }
-            Ok::<_, String>(())
-        };
-        if let Err(error) = followed.await {
-            tracing::warn!(error, %community, %wallet, "the voice call did not follow a role change");
+            let stored = match load_standing_from_database(&self.pool, community, wallet).await {
+                Ok(standing) => standing.stored_role_or_none().to_owned(),
+                Err(error) => {
+                    tracing::warn!(%error, %community, %wallet, "role lookup for the voice call failed");
+                    return;
+                }
+            };
+            if stored == role {
+                return;
+            }
+            before = Some(std::mem::replace(&mut role, stored));
         }
     }
 

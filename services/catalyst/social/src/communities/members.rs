@@ -709,7 +709,7 @@ pub async fn remove_member(
             .into_response();
         }
     };
-    let moderated = if target == signer {
+    if target == signer {
         let standing = try_resp!(load_client_standing(&state, uuid, &signer).await);
         if standing.tier() == CommunityStanding::Owner {
             return err_json(
@@ -717,7 +717,6 @@ pub async fn remove_member(
                 format!("The owner cannot leave the community {uuid}"),
             );
         }
-        standing.tier() == CommunityStanding::Moderator
     } else {
         let (kicker, target_standing) =
             try_resp!(load_client_standing_pair(&state, uuid, &signer, &target).await);
@@ -735,14 +734,9 @@ pub async fn remove_member(
                 ),
             );
         }
-        target_tier == CommunityStanding::Moderator
-    };
+    }
     let slot = effect_slot().await;
-    finish_in_task(
-        slot,
-        delete_member(state, id, uuid, signer, target, moderated),
-    )
-    .await
+    finish_in_task(slot, delete_member(state, id, uuid, signer, target)).await
 }
 
 /// Deletes the member and tells everyone it concerns. A repeated kick finds no
@@ -753,7 +747,6 @@ async fn delete_member(
     uuid: CommunityId,
     signer: Address,
     target: Address,
-    moderated: bool,
 ) -> Response {
     let removed = !try_resp!(map_db(
         sqlx::query(
@@ -787,7 +780,7 @@ async fn delete_member(
         state.member_status_changed(uuid, &target, false).await;
     }
     if removed || target != signer {
-        state.call_follows_exit(uuid, &target, moderated).await;
+        state.call_follows_exit(uuid, &target).await;
     }
     if removed && target != signer {
         // upstream `kickMember`: MEMBER_REMOVED to the kicked wallet
@@ -905,7 +898,7 @@ async fn assign_role(
         return err_json(StatusCode::NOT_FOUND, "member not found in community");
     }
     state
-        .call_follows_role(uuid, &target, new_role == CommunityRole::Moderator)
+        .call_follows_role(uuid, &target, new_role.as_stored_text())
         .await;
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1006,8 +999,8 @@ async fn store_transfer(
     }
     try_resp!(map_db(tx.commit().await));
     drop(guard);
-    // the old owner still moderates the voice call as a moderator
-    state.call_follows_role(uuid, target, true).await;
+    state.call_follows_role(uuid, target, "owner").await;
+    state.call_follows_role(uuid, signer, "moderator").await;
     state
         .notify_community_event(
             "community_ownership_transferred",

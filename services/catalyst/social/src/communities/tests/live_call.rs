@@ -3,28 +3,40 @@
 use super::*;
 use crate::comms::gatekeeper::{self, CommsState};
 use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
+use crate::communities::fed::{CommunityBan, CommunityLeave, CommunityRoleUpdate, CommunityUpdate};
+use crate::fed::{TypedMessage, domains, test_support::sign};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// `(method, participant)` of every room call the LiveKit server got.
-type RoomCalls = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+/// Every room call the LiveKit server got: its method and body.
+type RoomCalls = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 
 struct Media {
     calls: RoomCalls,
+    /// Set, the server does not say who a participant is.
+    unreadable: Arc<AtomicBool>,
+    gatekeeper: Arc<CommsState>,
     server: tokio::task::JoinHandle<()>,
 }
 
 impl Media {
-    /// Attaches a gatekeeper whose LiveKit server accepts everything.
+    /// Attaches a gatekeeper whose LiveKit server accepts every change. Each
+    /// participant there is a speaker with a name.
     async fn attach(rig: &Rig) -> Self {
         let calls = RoomCalls::default();
-        let recorded = calls.clone();
+        let unreadable = Arc::new(AtomicBool::new(false));
+        let (recorded, refuses) = (calls.clone(), unreadable.clone());
         let router = axum::Router::new().route(
             "/twirp/livekit.RoomService/{method}",
             axum::routing::post(
                 move |axum::extract::Path(method): axum::extract::Path<String>,
                       axum::Json(body): axum::Json<Value>| async move {
-                    let who = body["identity"].as_str().unwrap_or_default().to_owned();
-                    recorded.lock().unwrap().push((method, who));
-                    axum::Json(json!({}))
+                    let read = method == "GetParticipant";
+                    let known = json!({"identity": body["identity"], "metadata": r#"{"name":"kept","isSpeaker":true}"#});
+                    recorded.lock().unwrap().push((method, body));
+                    if read && refuses.load(Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({})));
+                    }
+                    (StatusCode::OK, axum::Json(if read { known } else { json!({}) }))
                 },
             ),
         );
@@ -32,7 +44,7 @@ impl Media {
         let mut settings = gatekeeper::Settings::for_tests();
         settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        rig.state.set_voice_eviction(Arc::new(CommsState::new(
+        let gatekeeper = Arc::new(CommsState::new(
             rig.pool.clone(),
             crate::http::Outbound::for_tests(),
             settings,
@@ -42,8 +54,32 @@ impl Media {
             Arc::new(StubScenes::default()),
             Arc::new(crate::comms::presence::Presence::new()),
             Arc::new(StubDirectory::default()),
-        )));
-        Self { calls, server }
+        ));
+        rig.state.set_voice_eviction(gatekeeper.clone());
+        Self {
+            calls,
+            unreadable,
+            gatekeeper,
+            server,
+        }
+    }
+
+    /// The wallet's updates since the last look: its merged metadata, if any,
+    /// and whether it may publish, if that changed.
+    fn updates(&self, w: &Wallet) -> Vec<(Value, Option<bool>)> {
+        let mut updates = Vec::new();
+        self.calls.lock().unwrap().retain(|(method, body)| {
+            let own = method == "UpdateParticipant" && body["identity"] == w.address.as_str();
+            if own {
+                let metadata = body["metadata"].as_str();
+                updates.push((
+                    metadata.map_or(Value::Null, |m| serde_json::from_str(m).unwrap()),
+                    body["permission"]["canPublish"].as_bool(),
+                ));
+            }
+            !own
+        });
+        updates
     }
 
     fn removed(&self) -> Vec<String> {
@@ -53,7 +89,7 @@ impl Media {
             .unwrap()
             .iter()
             .filter(|(method, _)| method == "RemoveParticipant")
-            .map(|(_, who)| who.clone())
+            .map(|(_, body)| body["identity"].as_str().unwrap().to_owned())
             .collect();
         removed.sort();
         removed
@@ -209,6 +245,7 @@ async fn a_call_is_moderated_by_the_current_owner_and_moderators() {
             seated(&[(&owner, true), (&member, moderates), (&heir, false)]),
             "{role}"
         );
+        assert_eq!(media.updates(&member), [follows(role)]);
     }
     let before = stamp(&member).await;
     let status = assign(&rig, id, &owner, &member, "moderator").await;
@@ -218,6 +255,7 @@ async fn a_call_is_moderated_by_the_current_owner_and_moderators() {
         before,
         "the same role writes no seat, so a pending room event still matches it"
     );
+    assert_eq!(media.updates(&member), [follows("moderator")]);
 
     let status = assign(&rig, id, &owner, &heir, "owner").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -225,6 +263,9 @@ async fn a_call_is_moderated_by_the_current_owner_and_moderators() {
         seats(&rig, id).await,
         seated(&[(&owner, true), (&member, true), (&heir, true)])
     );
+
+    assert_eq!(media.updates(&heir), [follows("owner")]);
+    assert_eq!(media.updates(&owner), [follows("moderator")]);
 
     // a public call stays open to a guest, who moderates it no longer
     let path = format!("/v1/communities/{id}/members/{}", member.address);
@@ -234,7 +275,57 @@ async fn a_call_is_moderated_by_the_current_owner_and_moderators() {
         seats(&rig, id).await,
         seated(&[(&owner, true), (&member, false), (&heir, true)])
     );
+    assert_eq!(media.updates(&member), [follows("none")]);
     assert!(media.removed().is_empty());
+    rig.finish();
+}
+
+/// A participant shown with `role`: who does not moderate stops speaking.
+fn follows(role: &str) -> (Value, Option<bool>) {
+    if ["owner", "moderator"].contains(&role) {
+        let shown = json!({"name": "kept", "isSpeaker": true, "role": role});
+        return (shown, None);
+    }
+    let shown =
+        json!({"name": "kept", "isSpeaker": false, "isRequestingToSpeak": false, "role": role});
+    (shown, Some(false))
+}
+
+#[tokio::test]
+async fn a_member_who_never_moderated_leaves_a_public_call_as_it_was() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, member) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.member(id, &member, "member").await;
+    rig.voice(id, &member, "connected", false).await;
+    let path = format!("/v1/communities/{id}/members/{}", member.address);
+    let status = member_request(&rig, "delete", &member, path).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(seats(&rig, id).await, seated(&[(&member, false)]));
+    assert!(media.calls.lock().unwrap().is_empty());
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_demotion_ends_speaking_when_livekit_cannot_read_the_participant() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, member) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.member(id, &member, "moderator").await;
+    rig.voice(id, &member, "connected", true).await;
+    media.unreadable.store(true, Ordering::SeqCst);
+    let status = assign(&rig, id, &owner, &member, "member").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(seats(&rig, id).await, seated(&[(&member, false)]));
+    assert_eq!(media.updates(&member), [(Value::Null, Some(false))]);
     rig.finish();
 }
 
@@ -244,15 +335,27 @@ async fn a_late_role_change_leaves_the_seat_with_the_stored_role() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    let _media = Media::attach(&rig).await;
+    let media = Media::attach(&rig).await;
     let owner = wallet();
     let id = rig.community(&owner, false).await;
-    for (stored, late) in [("member", true), ("moderator", false)] {
-        let w = wallet();
-        rig.member(id, &w, stored).await;
-        rig.voice(id, &w, "connected", !late).await;
-        rig.state.call_follows_role(id, &w.address, late).await;
-        assert_eq!(seats(&rig, id).await[w.address.as_str()], !late, "{stored}");
+    for (stored, late) in [("member", "moderator"), ("moderator", "member")] {
+        for unreadable in [false, true] {
+            media.unreadable.store(unreadable, Ordering::SeqCst);
+            let w = wallet();
+            let moderates = stored == "moderator";
+            rig.member(id, &w, stored).await;
+            rig.voice(id, &w, "connected", moderates).await;
+            rig.state.call_follows_role(id, &w.address, late).await;
+            assert_eq!(
+                seats(&rig, id).await[w.address.as_str()],
+                moderates,
+                "{stored}"
+            );
+            let updates = media.updates(&w);
+            if !unreadable {
+                assert_eq!(updates, [follows(late), follows(stored)]);
+            }
+        }
     }
     rig.finish();
 }
@@ -328,6 +431,18 @@ async fn closing_a_community_ends_its_call() {
 struct HeldVoice {
     reached: tokio::sync::Semaphore,
     release: tokio::sync::Semaphore,
+    removed: tokio::sync::Semaphore,
+}
+
+impl HeldVoice {
+    fn new() -> Self {
+        let none = || tokio::sync::Semaphore::new(0);
+        Self {
+            reached: none(),
+            release: none(),
+            removed: none(),
+        }
+    }
 }
 
 impl super::super::VoiceEviction for HeldVoice {
@@ -339,6 +454,7 @@ impl super::super::VoiceEviction for HeldVoice {
         Box::pin(async move {
             self.reached.add_permits(1);
             self.release.acquire().await.unwrap().forget();
+            self.removed.add_permits(1);
             Ok(())
         })
     }
@@ -349,10 +465,7 @@ async fn a_kick_whose_request_ends_early_still_tells_the_member() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    let voice = Arc::new(HeldVoice {
-        reached: tokio::sync::Semaphore::new(0),
-        release: tokio::sync::Semaphore::new(0),
-    });
+    let voice = Arc::new(HeldVoice::new());
     rig.state.set_voice_eviction(voice.clone());
     let (owner, kicked) = (wallet(), wallet());
     let id = rig.community(&owner, true).await;
@@ -379,5 +492,197 @@ async fn a_kick_whose_request_ends_early_still_tells_the_member() {
     tokio::time::timeout(wait, told)
         .await
         .expect("the notice follows the removal");
+    rig.finish();
+}
+
+/// The wallet's own signed action on the community, stamped `age` seconds ago.
+async fn send_signed<T: TypedMessage>(
+    rig: &Rig,
+    method: &'static str,
+    path: String,
+    by: &Wallet,
+    message: T,
+    age: i64,
+) {
+    let signed_at = chrono::Utc::now().timestamp() - age;
+    let signed = sign(&by.signer, domains::communities(), message, signed_at);
+    let case = Case::new(method, path).signed(by).await;
+    let (status, v) = hit(&rig.app, case.json(&serde_json::to_value(&signed).unwrap())).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn a_signed_change_reaches_the_call_once_it_applies() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, member, guest, banned) = (wallet(), wallet(), wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    let community_id = id.as_uuid().simple().to_string();
+    let base = format!("/v1/communities/{id}");
+    for w in [&member, &banned] {
+        rig.member(id, w, "member").await;
+    }
+    for w in [&member, &banned, &guest] {
+        rig.voice(id, w, "connected", false).await;
+    }
+    let of = |w: &Wallet| format!("{base}/members/{}", w.address);
+    let to = |role: &str| CommunityRoleUpdate {
+        community_id: community_id.clone(),
+        target: member.address.to_string(),
+        role: role.into(),
+    };
+    send_signed(&rig, "patch", of(&member), &owner, to("mod"), 10).await;
+    assert!(seats(&rig, id).await[member.address.as_str()]);
+    assert_eq!(media.updates(&member), [follows("moderator")]);
+    // signed before the promotion, it changes nothing
+    send_signed(&rig, "patch", of(&member), &owner, to("member"), 20).await;
+    assert!(seats(&rig, id).await[member.address.as_str()]);
+    assert_eq!(media.updates(&member), []);
+
+    let leave = CommunityLeave {
+        community_id: community_id.clone(),
+        member: member.address.to_string(),
+    };
+    send_signed(&rig, "delete", of(&member), &member, leave, 5).await;
+    assert!(!seats(&rig, id).await[member.address.as_str()]);
+    assert_eq!(media.updates(&member), [follows("none")]);
+
+    let ban = CommunityBan {
+        community_id: community_id.clone(),
+        target: banned.address.to_string(),
+        reason: None,
+    };
+    let bans = format!("{}/bans", of(&banned));
+    send_signed(&rig, "post", bans, &owner, ban, 5).await;
+    assert_eq!(media.removed(), [banned.address.to_string()]);
+
+    let update = CommunityUpdate {
+        community_id,
+        name: None,
+        description: None,
+        private: Some(true),
+        unlisted: None,
+    };
+    send_signed(&rig, "patch", base.clone(), &owner, update, 0).await;
+    assert!(seats(&rig, id).await.is_empty(), "no seat is a member's");
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_signed_leave_whose_request_ends_early_still_frees_the_seat() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let voice = Arc::new(HeldVoice::new());
+    rig.state.set_voice_eviction(voice.clone());
+    let (owner, member) = (wallet(), wallet());
+    let id = rig.community(&owner, true).await;
+    rig.member(id, &member, "member").await;
+    let path = format!("/v1/communities/{id}/members/{}", member.address);
+    let leave = CommunityLeave {
+        community_id: id.as_uuid().simple().to_string(),
+        member: member.address.to_string(),
+    };
+    let now = chrono::Utc::now().timestamp();
+    let signed = sign(&member.signer, domains::communities(), leave, now);
+    let case = Case::new("delete", path).signed(&member).await;
+    let case = case.json(&serde_json::to_value(&signed).unwrap());
+    let app = rig.app.clone();
+    let request = tokio::spawn(async move { hit(&app, case).await });
+    let wait = std::time::Duration::from_secs(10);
+    tokio::time::timeout(wait, voice.reached.acquire())
+        .await
+        .expect("the leave reaches the call")
+        .unwrap()
+        .forget();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    voice.release.add_permits(1);
+    tokio::time::timeout(wait, voice.removed.acquire())
+        .await
+        .expect("the removal ends")
+        .unwrap()
+        .forget();
+    rig.finish();
+}
+
+/// Runs `change` in the transaction that stores the wallet's seat, so a join
+/// finds it after it read the community.
+async fn while_joining(rig: &Rig, w: &Wallet, change: String) {
+    let name = format!("social.join_{}", Uuid::new_v4().simple());
+    let sql = format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {change}; RETURN NULL; END $$; \
+         CREATE TRIGGER while_joining_{} AFTER INSERT ON social.community_voice_chat_users FOR EACH ROW \
+           WHEN (NEW.address = '{}') EXECUTE FUNCTION {name}()",
+        Uuid::new_v4().simple(),
+        w.address
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+}
+
+/// The role in the token of a join, or the refusal's text.
+async fn join(rig: &Rig, media: &Media, id: CommunityId, w: &Wallet) -> Result<String, String> {
+    use crate::rpc::{context::Context, db::Db, profiles::Profiles, service::ops};
+    use base64::Engine as _;
+    let ctx = Context::new(
+        crate::rpc::context::VoiceSettings::default(),
+        Db::new(rig.pool.clone()),
+        Profiles::new(None),
+        media.gatekeeper.clone(),
+    );
+    let url = ops::join_community_voice_chat(&ctx, w.address.as_str(), &id.to_string(), false)
+        .await
+        .map_err(|refusal| refusal.message().to_string())?;
+    let token = url.split("access_token=").nth(1).expect("a token");
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token.split('.').nth(1).unwrap())
+        .unwrap();
+    let claims: Value = serde_json::from_slice(&claims).unwrap();
+    let metadata: Value = serde_json::from_str(claims["metadata"].as_str().unwrap()).unwrap();
+    Ok(metadata["role"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn a_join_follows_a_change_that_lands_while_its_seat_is_stored() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, member, moderator, guest) = (wallet(), wallet(), wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.voice(id, &owner, "connected", true).await;
+    for (w, before, after) in [
+        (&member, "member", "moderator"),
+        (&moderator, "moderator", "member"),
+    ] {
+        rig.member(id, w, before).await;
+        let change = format!(
+            "UPDATE social.community_members SET role = '{after}' WHERE community_id = NEW.community_id AND member_address = NEW.address"
+        );
+        while_joining(&rig, w, change).await;
+        assert_eq!(join(&rig, &media, id, w).await.as_deref(), Ok(after));
+    }
+    assert_eq!(
+        seats(&rig, id).await,
+        seated(&[(&owner, true), (&member, true), (&moderator, false)])
+    );
+    assert!(media.removed().is_empty());
+
+    let private = "UPDATE social.communities SET private = true WHERE id = NEW.community_id";
+    while_joining(&rig, &guest, private.into()).await;
+    let refused = join(&rig, &media, id, &guest).await.unwrap_err();
+    assert!(refused.contains("is not a member"), "{refused}");
+    assert_eq!(
+        seats(&rig, id).await,
+        seated(&[(&owner, true), (&member, true), (&moderator, false)])
+    );
+    assert_eq!(media.removed(), [guest.address.to_string()]);
     rig.finish();
 }

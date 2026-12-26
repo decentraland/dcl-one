@@ -1049,25 +1049,6 @@ impl Db {
             .collect())
     }
 
-    /// Live ban status from `community_bans`; a ban deletes the membership
-    /// row, so a role captured before the ban is the stale value being raced.
-    pub async fn is_member_banned(
-        &self,
-        community_id: &str,
-        address: &str,
-    ) -> Result<bool, DbError> {
-        let Ok(cid) = Uuid::parse_str(community_id) else {
-            return Ok(false);
-        };
-        let active: Option<bool> =
-            sqlx::query_scalar("SELECT active FROM social.community_bans WHERE community_id = $1 AND banned_address = $2")
-                .bind(cid)
-                .bind(address.to_lowercase())
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(active.unwrap_or(false))
-    }
-
     /// Keyset pages bound recipient allocation before fan-out; the address pair indexes
     /// select one wallet's active relationships. No schema/index change is needed.
     /// `among` keeps only those wallets.

@@ -927,24 +927,32 @@ impl VoiceDb {
         Ok(())
     }
 
-    /// Sets whether a seat moderates the call and reports whether it changed. An unchanged seat is
-    /// not written, so its `webhook_version` stays.
+    /// Sets whether a seat moderates the call. Answers the seat's room and whether it moderated
+    /// before; `None` without a seat. An unchanged seat is not written, so its `webhook_version`
+    /// stays.
     pub async fn set_community_moderator(
         &self,
         community_id: CommunityId,
         address: &str,
         moderates: bool,
-    ) -> Result<bool, sqlx::Error> {
-        let changed = sqlx::query(
-            "UPDATE social.community_voice_chat_users SET is_moderator = $3 \
-             WHERE community_id = $1 AND address = $2 AND is_moderator <> $3",
+    ) -> Result<Option<(String, bool)>, sqlx::Error> {
+        let seat: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+            "WITH changed AS (UPDATE social.community_voice_chat_users SET is_moderator = $3 \
+                 WHERE community_id = $1 AND address = $2 AND is_moderator <> $3) \
+             SELECT room_generation, is_moderator FROM social.community_voice_chat_users \
+              WHERE community_id = $1 AND address = $2",
         )
         .bind(community_id)
         .bind(address)
         .bind(moderates)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        Ok(changed.rows_affected() > 0)
+        Ok(seat.map(|(generation, moderated)| {
+            (
+                crate::rooms::community_room(community_id, generation),
+                moderated,
+            )
+        }))
     }
 
     /// Whether `address` is a member of the exact physical room.

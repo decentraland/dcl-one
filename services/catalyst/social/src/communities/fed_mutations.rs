@@ -1,5 +1,6 @@
 //! Community federation mutations.
 
+use super::super::write_support::{effect_slot, finish_in_task};
 use super::*;
 
 pub(super) async fn create(ctx: &Ctx<'_>) -> Response {
@@ -168,9 +169,13 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
             return error.into_response();
         }
     }
-    let signature_hash = signed.signature_hash();
-    let applied: sqlx::Result<()> = async {
-        let mut tx = ctx.state.pool.begin().await?;
+    let state = ctx.state.clone();
+    let makes_private = m.private == Some(true);
+    let apply = async move {
+        let m = &signed.message;
+        let signature_hash = signed.signature_hash();
+        let applied: sqlx::Result<()> = async {
+        let mut tx = state.pool.begin().await?;
         sqlx::query(
             "UPDATE social.communities SET name = COALESCE($2, name), description = COALESCE($3, description), \
                private = COALESCE($4, private), unlisted = COALESCE($5, unlisted), updated_at = timezone('UTC', now()) WHERE id = $1",
@@ -186,10 +191,16 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
         tx.commit().await
     }
     .await;
-    if applied.is_ok() && m.private == Some(true) {
-        ctx.state.call_follows_privacy(community).await;
+        if applied.is_ok() && m.private == Some(true) {
+            state.call_follows_privacy(community).await;
+        }
+        applied.map(|_| ok(signature_hash)).unwrap_or_else(db_err)
+    };
+    if makes_private {
+        finish_in_task(effect_slot().await, apply).await
+    } else {
+        apply.await
     }
-    applied.map(|_| ok(signature_hash)).unwrap_or_else(db_err)
 }
 
 pub(super) async fn delete(ctx: &Ctx<'_>, id: &str) -> Response {
@@ -226,7 +237,8 @@ pub(super) async fn delete(ctx: &Ctx<'_>, id: &str) -> Response {
 /// Logs a role action and projects it into the member row unless a newer
 /// one on the same member was logged first. `None` refuses a grant to a
 /// banned member: under the membership lock the REST writers take, a ban
-/// committed after the handler's pre-check is still seen.
+/// committed after the handler's pre-check is still seen. Also answers whether
+/// the row follows this action.
 #[allow(
     clippy::too_many_arguments,
     reason = "the role change needs the signed message, its parties and the extra write"
@@ -240,7 +252,7 @@ async fn apply_role_action<T: TypedMessage>(
     member: &Address,
     role: &'static str,
     extra: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<()>,
-) -> sqlx::Result<Option<String>> {
+) -> sqlx::Result<Option<(String, bool)>> {
     let signature_hash = signed.signature_hash();
     let mut removed = false;
     let grants = matches!(role, "member" | "mod" | "owner");
@@ -271,7 +283,7 @@ async fn apply_role_action<T: TypedMessage>(
         // create a newer role action that can suppress a real role update.
         // Preflight already consumed the nonce, so replay still fails.
         tx.commit().await?;
-        return Ok(Some(signature_hash));
+        return Ok(Some((signature_hash, false)));
     }
     let fresh = record(
         &mut tx,
@@ -289,7 +301,7 @@ async fn apply_role_action<T: TypedMessage>(
         },
     )
     .await?;
-    if fresh
+    let applied = fresh
         && !superseded(
             &mut tx,
             community,
@@ -298,8 +310,8 @@ async fn apply_role_action<T: TypedMessage>(
             &signature_hash,
             matches!(T::PRIMARY_TYPE, "CommunityBan" | "CommunityUnban"),
         )
-        .await?
-    {
+        .await?;
+    if applied {
         match role {
             _ if T::PRIMARY_TYPE == "CommunityUnban" => {
                 // Lifting a ban never revokes membership. Another moderator
@@ -334,13 +346,13 @@ async fn apply_role_action<T: TypedMessage>(
     if removed {
         state.member_removed_from_worlds(community, member);
     }
-    Ok(Some(signature_hash))
+    Ok(Some((signature_hash, applied)))
 }
 
 /// A role action that grants membership answers 403 when its member is banned.
-fn role_action_reply(result: sqlx::Result<Option<String>>) -> Response {
+fn role_action_reply(result: sqlx::Result<Option<(String, bool)>>) -> Response {
     match result {
-        Ok(Some(signature_hash)) => ok(signature_hash),
+        Ok(Some((signature_hash, _))) => ok(signature_hash),
         Ok(None) => err_json(StatusCode::FORBIDDEN, "banned from community"),
         Err(e) => db_err(e),
     }
@@ -409,33 +421,35 @@ pub(super) async fn leave(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
     if !address.eq_ignore_ascii_case(signer.as_str()) {
         return err_json(StatusCode::FORBIDDEN, "path address must match signer");
     }
-    let moderated = match load_standing(&ctx.state.pool, community, &signer).await {
+    match load_standing(&ctx.state.pool, community, &signer).await {
         Ok(s) if s.tier() == CommunityStanding::Owner => {
             return err_json(
                 StatusCode::UNAUTHORIZED,
                 format!("The owner cannot leave the community {id}"),
             );
         }
-        Ok(s) => s.tier() == CommunityStanding::Moderator,
+        Ok(_) => {}
         Err(refusal) => return own_detail(&refusal),
-    };
-    let result = apply_role_action(
-        ctx.state,
-        &signed,
-        &signed.message.community_id,
-        community,
-        &signer,
-        &signer,
-        "none",
-        async |_| Ok(()),
-    )
-    .await;
-    if matches!(result, Ok(Some(_))) {
-        ctx.state
-            .call_follows_exit(community, &signer, moderated)
-            .await;
     }
-    role_action_reply(result)
+    let state = ctx.state.clone();
+    finish_in_task(effect_slot().await, async move {
+        let result = apply_role_action(
+            &state,
+            &signed,
+            &signed.message.community_id,
+            community,
+            &signer,
+            &signer,
+            "none",
+            async |_| Ok(()),
+        )
+        .await;
+        if matches!(result, Ok(Some((_, true)))) {
+            state.call_follows_exit(community, &signer).await;
+        }
+        role_action_reply(result)
+    })
+    .await
 }
 
 pub(super) async fn role(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
@@ -478,23 +492,26 @@ pub(super) async fn role(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
             "actor cannot assign roles for this member",
         );
     }
-    let result = apply_role_action(
-        ctx.state,
-        &signed,
-        &m.community_id,
-        community,
-        &signer,
-        &target,
-        role,
-        async |_| Ok(()),
-    )
-    .await;
-    if matches!(result, Ok(Some(_))) {
-        ctx.state
-            .call_follows_role(community, &target, role == "mod")
-            .await;
-    }
-    role_action_reply(result)
+    let state = ctx.state.clone();
+    finish_in_task(effect_slot().await, async move {
+        let result = apply_role_action(
+            &state,
+            &signed,
+            &signed.message.community_id,
+            community,
+            &signer,
+            &target,
+            role,
+            async |_| Ok(()),
+        )
+        .await;
+        if matches!(result, Ok(Some((_, true)))) {
+            let stored = if role == "mod" { "moderator" } else { role };
+            state.call_follows_role(community, &target, stored).await;
+        }
+        role_action_reply(result)
+    })
+    .await
 }
 
 pub(super) async fn ban(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
@@ -523,7 +540,9 @@ pub(super) async fn ban(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
     }
     let (reason, banned_by) = (m.reason.clone(), signer.clone());
     let banned = target.clone();
-    let result = apply_role_action(ctx.state, &signed, &m.community_id, community, &signer, &target, "banned", async move |tx: &mut PgConnection| {
+    let state = ctx.state.clone();
+    finish_in_task(effect_slot().await, async move {
+    let result = apply_role_action(&state, &signed, &signed.message.community_id, community, &signer, &target, "banned", async move |tx: &mut PgConnection| {
         sqlx::query("DELETE FROM social.community_requests WHERE community_id = $1 AND member_address = $2 AND status = 'pending'").bind(community).bind(&banned).execute(&mut *tx).await?;
         sqlx::query(
             "INSERT INTO social.community_bans (community_id, banned_address, banned_by, reason, active, banned_at) \
@@ -542,12 +561,16 @@ pub(super) async fn ban(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
     })
     .await;
     match result {
-        Ok(Some(sig)) => {
-            ctx.state.call_follows_ban(community, &target).await;
+        Ok(Some((sig, applied))) => {
+            if applied {
+                state.call_follows_ban(community, &target).await;
+            }
             ok(sig)
         }
         other => role_action_reply(other),
     }
+    })
+    .await
 }
 
 pub(super) async fn unban(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {

@@ -4210,7 +4210,7 @@ mod tests {
                     .set_community_moderator(id, MEMBER, promoted)
                     .await
                     .unwrap(),
-                promoted
+                Some((room.clone(), false))
             );
             // Without a LiveKit server the authorized delete fails after its attempt is stored.
             let applied = crate::gatekeeper::voice::apply_webhook_plan(&state, &receipt).await;

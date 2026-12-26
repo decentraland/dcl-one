@@ -229,12 +229,14 @@ pub trait VoiceEviction: Send + Sync {
     ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    /// Sets whether a wallet's seat moderates the call; true when a seat changed.
-    fn set_moderator<'a>(
+    /// A wallet's seat and what its participant may do follow its community role; false without a
+    /// seat. `before` is the role this change set last, when it corrects itself.
+    fn set_role<'a>(
         &'a self,
         _community_id: CommunityId,
         _target: &'a str,
-        _moderates: bool,
+        _role: &'a str,
+        _before: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
         Box::pin(async { Ok(false) })
     }
@@ -283,17 +285,23 @@ impl VoiceEviction for crate::comms::gatekeeper::CommsState {
             Ok(seats.into_iter().map(|seat| seat.address).collect())
         })
     }
-    fn set_moderator<'a>(
+    fn set_role<'a>(
         &'a self,
         community_id: CommunityId,
         target: &'a str,
-        moderates: bool,
+        role: &'a str,
+        before: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
-            self.voice_db
-                .set_community_moderator(community_id, target, moderates)
-                .await
-                .map_err(|e| e.to_string())
+            crate::comms::gatekeeper::voice::set_community_role(
+                self,
+                community_id,
+                target,
+                role,
+                before,
+            )
+            .await
+            .map_err(|e| e.to_string())
         })
     }
     fn end_call(

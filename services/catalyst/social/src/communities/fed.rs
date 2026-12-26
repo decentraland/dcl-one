@@ -430,7 +430,7 @@ pub async fn envelopes(State(state): State<SharedState>, request: Request, next:
 }
 
 struct Ctx<'a> {
-    state: &'a CommunitiesState,
+    state: &'a SharedState,
     headers: &'a HeaderMap,
     method: &'a str,
     path: &'a SignedPath,
