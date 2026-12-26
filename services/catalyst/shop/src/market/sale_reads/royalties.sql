@@ -1,9 +1,6 @@
--- An Ethereum v1 NFT identifies its item via the collection and Issue log.
 , resales AS MATERIALIZED (
-    SELECT s.*, coalesce(n.item_id, s.item_id) AS resolved_item_id
+    SELECT s.*
     FROM sold s
-    LEFT JOIN ethereum_tokens n ON s.network = 'ethereum' AND
-        (n.contract_address, n.token_id) = (s.contract_address, s.token_id)
     WHERE s.kind IN ('order', 'bid') AND s.token_id IS NOT NULL
         AND ($8::bigint IS NULL OR s.block_time * 1000 >= $8)
         AND ($9::bigint IS NULL OR s.block_time * 1000 <= $9)
@@ -14,7 +11,7 @@
 )
 SELECT coalesce(jsonb_agg(jsonb_build_object(
            'id', s.public_id, 'timestamp', s.block_time * 1000,
-           'contractAddress', s.contract_address, 'itemId', s.resolved_item_id::text,
+           'contractAddress', s.contract_address, 'itemId', coalesce(n.item_id, s.item_id)::text,
            'tokenId', s.token_id::text, 'priceWei', s.price::text,
            'royaltyWei', s.royalties::text, 'collector', collectors.recipient,
            'buyer', s.buyer, 'seller', s.seller, 'network', s.network
@@ -23,6 +20,10 @@ SELECT coalesce(jsonb_agg(jsonb_build_object(
        (SELECT coalesce(sum(royalties), 0)::text FROM resales),
        EXISTS (SELECT FROM resales WHERE NOT settled OR seller IS NULL)
 FROM page s
+-- An Ethereum v1 NFT identifies its item via the collection and Issue log.
+-- Only the page's rows look it up: the scope has no index on its tokens.
+LEFT JOIN ethereum_tokens n ON s.network = 'ethereum' AND
+    (n.contract_address, n.token_id) = (s.contract_address, s.token_id)
 CROSS JOIN LATERAL (
     SELECT CASE WHEN count(DISTINCT r.recipient) = 1 THEN min(r.recipient) END AS recipient
     FROM shop.sale_payment p JOIN shop.sale_payout r
