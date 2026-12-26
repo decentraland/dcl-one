@@ -1041,9 +1041,11 @@ class ReferenceTest(unittest.TestCase):
         (self.dir / 'old2.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/2'}), encoding='utf-8')
         # whole but for its format, whose holes split by a fresh frame counted twice
         (self.dir / 'old3.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/3'}), encoding='utf-8')
+        # whole but for its format, whose pauses counted their first repeat
+        (self.dir / 'old4.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/4'}), encoding='utf-8')
         for path, ref in (('trace', self.ref), ('nowhere', self.ref), ('cut.jsonl.gz', self.ref),
                           ('corrupt.jsonl.gz', self.ref), (good, 'nowhere.json'), (good, 'text.json'),
-                          (good, 'bare.json'), (good, 'old.json'), (good, 'old2.json'), (good, 'old3.json')):
+                          (good, 'bare.json'), (good, 'old.json'), (good, 'old2.json'), (good, 'old3.json'), (good, 'old4.json')):
             with self.subTest(path=path, ref=ref):
                 self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.dir / ref)], rm.cli)[0], 2)
 
@@ -1239,12 +1241,12 @@ class ReferenceTest(unittest.TestCase):
         # another case's holds are not a pause's
         self.assertFalse(set(own) & set(verdicts('stall', case='sender-stall-2s')[1]))
 
-    def repeats(self, name, case, *repeats):
+    def repeats(self, name, case, *repeats, first=1):
         """MIN_RUNS live traces, each with these repeats of `case` (lists of frames) one after the other."""
         directory = self.dir / name
         directory.mkdir()
         frames, marks = [], []
-        for i, repeat in enumerate(repeats, 1):  # the first, `#0`, would be left out
+        for i, repeat in enumerate(repeats, first):  # `#0` would be left out
             k0 = len(frames)
             frames += [(k0 + n, (k0 + n) / FPS, a, b) for n, (_, _, a, b) in enumerate(repeat)]
             marks += [{'name': f'k={case}#{i}', 'w': 1000.0 * (1000.0 + k0 / FPS)},
@@ -1380,15 +1382,31 @@ class ReferenceTest(unittest.TestCase):
         def kept(*windows, lost=()):
             runs, dropped = rm.case_runs([('r1', f'pause-1.0#{i}', w) for i, w in windows],
                                          lost=[('r1', f'pause-1.0#{i}') for i in lost])
-            self.assertEqual(len(dropped['pause-1.0']), len([i for i in lost if i]))
+            self.assertEqual(len(dropped['pause-1.0']), len(lost))
             return [r['errs'] for _, r in runs['pause-1.0']]
 
         self.assertEqual(kept((0, after), (1, own), (2, own)), [[0.08] * 18])
         self.assertEqual(kept((0, after)), [[0.29] * 9])  # the only one played
         self.assertEqual(kept((0, after), lost=(1, 2)), [])  # those that follow gave no window: nothing to measure
-        self.assertEqual(kept((1, own), lost=(0,)), [[0.08] * 9])  # one left out is no loss
+        self.assertEqual(kept((1, own), lost=(0,)), [[0.08] * 9])  # a lost one is listed all the same
         long = {**after, 'window_s': rm.SETTLE_WINDOW}  # leaves out its own first seconds
         self.assertEqual(kept((0, long), (1, own)), [[0.29] * 9 + [0.08] * 9])
+        # another case of the same input played once keeps its own
+        runs, _ = rm.case_runs([('r1', 'pause-1.0#0', after), ('r1', 'pause-1.0#1', own), ('r1', 'pause-2.0#0', after)])
+        self.assertEqual([r['errs'] for _, r in runs['pause-2.0']], [[0.29] * 9])
+
+    def test_a_player_undrawn_in_a_first_repeat_left_out_disagrees(self):
+        hold = held()
+        aside = [(k, t, a, {**b, 'pos': (b['pos'][0], b['pos'][1] + 0.29)}) for k, t, a, b in hold]
+        gone = [(k, t, a, None if 2.0 < t < 4.0 else b) for k, t, a, b in hold]
+        never = [(k, t, a, None) for k, t, a, _ in hold]
+        headed = self.repeats('first-headed', 'pause-2.0', hold, hold, hold, first=0)
+        run_cli([*map(str, headed), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        for name, first, code in (('same', hold, 0), ('aside', aside, 0), ('gone', gone, 1), ('never', never, 3)):
+            with self.subTest(name):
+                got, rows = self.check(*self.repeats(f'first-{name}', 'pause-2.0', first, hold, hold, first=0))
+                self.assertEqual(got, code, rows)
+                self.assertIs(rows['pause-2.0', 'undrawn_share']['ok'], name != 'gone')
 
     def test_a_reference_names_the_builds_it_was_recorded_on(self):
         with self.assertRaises(SystemExit) as e:

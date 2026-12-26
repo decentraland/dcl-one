@@ -288,9 +288,9 @@ uv run local-harness/replication/replication_metrics.py <layer's run>... --refer
 
 A run's case is its mark's label up to `#`, or without marks the file name up to `__`; the rest of the
 name, but a trailing `_s<seed>`, must be the same in each recording of a case, so a self replica's
-scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. Of a case's
-repeats in one input shorter than 30 s, a pause's, the first (`#0`) is left out when another follows it: the observer
-still draws it at the delay the case before left. The check prints
+scenarios of one condition (`clean__reverse`, `clean__stops`) are refused as repeats of one case. Where a case's
+repeats in one input are all shorter than 30 s, a pause's, and others follow the first (`#0`), only the time undrawn
+of that first one counts: an observer connected since the case before still draws it at the delay that case left. The check prints
 a line per case and metric and exits 1 when a metric disagrees or more of the layer's repeats or holds lack it, and 3
 when a case is not in the reference, is played otherwise than there, has a metric that would fail but too
 few runs to decide it, or has too few runs to decide any
