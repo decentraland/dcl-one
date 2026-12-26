@@ -48,8 +48,9 @@
 //! `ops.asset_bundle_manifests`, in a task of their own ([`cdn::Cdn::publish`]),
 //! only while the entity is still held when that task's turn comes (the content
 //! denylist and `explore::api::ab_cdn::entity_held`, since the send's check can be
-//! hours old), best effort: a failed publication changes no row and is not retried (the
-//! `/ab-cdn` route can still publish the manifest when its own upstream serves it). None [`VERIFY_WINDOW`] after the send queues the row for
+//! hours old), best effort: a failed publication changes no row and is not retried here (where the
+//! Registry answers from this node's rows, `explore::api::ab_cdn::store_active` stores it;
+//! elsewhere a request to `/ab-cdn` does). None [`VERIFY_WINDOW`] after the send queues the row for
 //! another send, with its attempts back to 0, until [`MAX_SENDS`] sends are
 //! spent; then the row ends `failed`. A check the CDN did not answer (an error
 //! or an unreadable manifest) counts for nothing: the row is checked again

@@ -70,7 +70,10 @@ type BidApproval = {
 async function withApproval<T>(opts: BidApproval & { approved?: boolean }, then: () => Promise<T>): Promise<T> {
   const { chainId } = opts.target;
   const spender = latestOffChainMarketplace(chainId).address;
-  const approval = { review: opts.review, chainId, spender, wait: opts.wait };
+  const { target } = opts;
+  // An offer for any copy of an item names no token to look at.
+  const beforeAsk = "tokenId" in target ? () => refuseReported(target) : undefined;
+  const approval = { review: opts.review, chainId, spender, wait: opts.wait, beforeAsk };
   if (!isPolygon(chainId)) {
     if (!opts.approved) opts.onPhase?.("approving");
     await ensureManaAllowance({

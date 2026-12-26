@@ -7,7 +7,7 @@ import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { REMOTE_FLAG, useRemoteFlag, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 
-import { friendlyError } from "@shop/checkout/lib/errors";
+import { friendlyError, reportedText } from "@shop/checkout/lib/errors";
 import { emailTradingAccess, emailTradingToken, marketplaceSession, type MarketplaceAccess } from "@shop/market/access-rule";
 
 import { managedSignIn } from "@/data/lib/auth/typed-data";
@@ -60,5 +60,5 @@ export const OLDER_LISTINGS_TEXT = "If you have older listings in this collectio
  * step that didn't go on.
  */
 export function inAppFailureText(error: unknown, fallback: string): string {
-  return error instanceof WalletAccountChangedError || (error as { code?: unknown } | null)?.code === 4100 ? fallback : friendlyError(error, fallback);
+  return error instanceof WalletAccountChangedError || (error as { code?: unknown } | null)?.code === 4100 ? (reportedText(error) ?? fallback) : friendlyError(error, fallback);
 }

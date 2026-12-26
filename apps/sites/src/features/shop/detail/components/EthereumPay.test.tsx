@@ -203,6 +203,24 @@ describe("EthereumPay", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("This listing changed");
     });
 
+    it("should say a token reported meanwhile was, not that its listing changed", () => {
+      const { update } = mount();
+      toReview();
+      update({ gone: true, reported: true });
+      expect(screen.getByRole("alert")).toHaveTextContent("This item was reported as stolenIt can't be bought, sold or rented here.");
+      expect(screen.queryByRole("button", { name: "Authorize and buy" })).not.toBeInTheDocument();
+    });
+
+    it("should offer no way on nor to get more of what is short once its token is reported", () => {
+      show({ funds: { mana: { needed: 120n * MANA, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 0n } }, review: null });
+      const { update } = mount();
+      expect(screen.getByRole("button", { name: "Buy ETH" })).toBeInTheDocument();
+      update({ reported: true });
+      expect(screen.getByRole("alert")).toHaveTextContent("This item was reported as stolenIt can't be bought, sold or rented here.");
+      for (const name of ["Buy ETH", "Buy MANA", "Continue", "Copy address"]) expect(screen.queryByRole("button", { name })).toBeNull();
+      expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
+    });
+
     it("should go on with a trade whose price in MANA moved with the rate", async () => {
       const listing = { ...LISTING, tradeId: "trade-1", price: 1n as ManaWei, quoted: (120n * MANA) as ManaWei };
       const checks = { uses: 1, expiration: 2_000_000_000_000, effective: 0, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] };

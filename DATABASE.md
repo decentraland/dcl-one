@@ -1400,7 +1400,11 @@ that cannot be published is served without being kept.
   `entity_id` (its unique key) whose `deleter_deployment` is null, or a
   `worlds.world_scenes` row by `entity_id` whose world (`worlds.worlds` by
   primary key) has no `blocked_since`, and whose id is not in
-  `content.denylist` (primary key). A held entity's `v<n>/<entityId>/…` and
+  `content.denylist` (primary key). A scene, wearable or emote replaced in the
+  last 7 days is held too while its successor has not both manifests, since the
+  Registry serves it meanwhile; its row must still be there, so where
+  `CONTENT_HISTORY_PRUNE_ENABLED` removes it after the prune's grace the hold
+  ends then. A held entity's `v<n>/<entityId>/…` and
   `LOD/…` keys are published as they are fetched, and a held entity's
   successful manifest publishes the files it lists, then stores the manifest
   in its row; a scene bundle (`v<n>/assets/…`) requested alone and every key
@@ -1430,7 +1434,9 @@ that cannot be published is served without being kept.
   or the holding. A key the upstream answers 404 or 403 for, or any key with
   no upstream, is asked of the conversion results (`ABGEN_RESULT_CDN`, when
   set), one more read per such miss: a key found there is served and stored
-  like an upstream one. Those reads take 8 slots of their own and wait at
+  like an upstream one. So is a manifest the upstream has only as a failed
+  conversion's, one more read per such key, replica and minute; without a
+  successful one there, the stored row is served, else the failure. Those reads take 8 slots of their own and wait at
   most 10 s for an answer's headers; a key gone upstream whose results read
   fails answers 404 and is not asked of either source again for 10 s on that
   pod, so a results outage neither holds the upstream's slots nor turns
@@ -1555,7 +1561,8 @@ whatever a mount's attribute cache says.
   tombstone: no body, no digest, `retired_at` set. The same check allows no
   other mix: its live arm names `body IS NOT NULL AND sha256 IS NOT NULL`,
   since a comparison with NULL would pass. `assets` lists the shared bundles
-  the manifest names (`<version>/assets/<file>`, every file it lists); a
+  the manifest names (`<version>/assets/<file>`, or `<version>/<file>` before
+  v25, every file it lists but the `dcl` directory); a
   tombstone of a denied entity keeps it, any other tombstone has none.
   Every write sets the list, so a live row has none only when it was written
   outside the node (by hand); such a row counts as listing every bundle
@@ -2119,7 +2126,12 @@ value Places derives for the same deployment
 when that id already names an identity of the world, active on other parcels
 or retired, the scene gets a random one. Identities created before this rule
 are random and unchanged. Retired identities keep their storage rows and are
-never bound to a deployment again.
+never bound to a deployment again. What an operator decided for one (its disable
+and content rating in `explore.place_moderation`) carries over, in the
+deployment's transaction, to the identity that takes one of its parcels: a new
+one, or a kept one that gains the parcel. The last decision of a parcel wins. An
+enable counts at the latest from its scene's retirement, and one carried together
+with a newer rating counts from the rating's time in the next carry.
 
 A DCL NAME world's publish is authorized during validation, before its write
 transaction, and re-checked inside that transaction. After the transaction
@@ -14416,8 +14428,16 @@ reported while it holds a reported parcel, which only the LAND index knows.
   (`land_token_id`, the 11 reported parcels) filtered by `estate_token_id`,
   on the published snapshot (`ready_snapshot`), whose transaction ends with
   the read. It runs only when a signed trade, a MANA quote, a rental
-  listing, a card purchase or `GET /v1/reported-tokens/…` (one per token
-  page) names an Ethereum Estate; any other token reads nothing. It writes nothing.
+  listing, a card purchase or `GET /v1/reported-tokens/…` names an
+  Ethereum Estate; any other token reads nothing. It writes nothing.
+- **Calls:** a page of a token asks for `GET /v1/reported-tokens/…` once
+  and keeps the answer five minutes. The browser asks again before each
+  step the pages of a token pay for: the MANA approval (and the clearing
+  before it), the permission to move the token, taking the earlier listing
+  down to list it again, and the sale itself. So one operation makes a few
+  calls, each started by a person. A new listing or offer is signed
+  without another call, and the cart makes none: the node refuses those
+  when they are posted or quoted.
 - **Invariants:** an index that can't answer (a stale or missing
   publication, another registry, a failed read) is unknown and refuses the
   Estate with a 503, never a pass. A database without a LAND cursor (a node
@@ -15093,7 +15113,7 @@ row carries their size, the three counts and two timestamps
 
 ## Place curation overlays
 
-Operators make a few place and world decisions a day. The places mirror and the derive pass apply those decisions when building each catalogue row's `raw`. `explore.place_moderation` holds the column decisions (disabled, highlighted, content rating), and `explore.place_ranking.overlay` holds the decided `raw` keys: `ranking`, `exclude_from_ranking` and `highlighted_image`. The `place_ranking_known_keys` check admits only those keys. Each write merges its keys into the overlay and into `raw` of both catalogue legs in one transaction. Each pass reads both tables by primary key and applies `raw || overlay`, so no pass undoes a decision. A `highlighted_image` of JSON `null` is a decided clear: it also hides the image upstream still lists. The highlight image is written with the highlight decision in the same transaction (`places::moderation`). A world-scene place reads its own overlay and, for `highlighted_image` only, its world's overlay (keyed by the world name) when its own has no such key. The image shares the row's single `set_by` with the ranking keys, so a later ranking write replaces the image's `set_by` and an image write makes the row an operator decision that the places import no longer refreshes (`tooling/migration/sources/places/MAPPING.md`). Step `0106_explore_place_ranking_highlighted_image` widens the check on existing databases.
+Operators make a few place and world decisions a day. The places mirror and the derive pass apply those decisions when building each catalogue row's `raw`. `explore.place_moderation` holds the column decisions (disabled, highlighted, content rating), and `explore.place_ranking.overlay` holds the decided `raw` keys: `ranking`, `exclude_from_ranking` and `highlighted_image`. The `place_ranking_known_keys` check admits only those keys. Each write merges its keys into the overlay and into `raw` of both catalogue legs in one transaction. Each pass reads both tables by primary key and applies `raw || overlay`, so no pass undoes a decision. A `highlighted_image` of JSON `null` is a decided clear: it also hides the image upstream still lists. The highlight image is written with the highlight decision in the same transaction (`places::moderation`). A deployment gives a world scene's identity the disable and the content rating decided last for the retired identities of its parcels (all parcels of a new identity, only the gained ones of a kept identity), each on its own: per parcel the last decision, whichever identity held it last, and over several parcels the newest, with a disable before an enable (`places::scene_identity`). A disable counts from its `disabled_at` and a rating from its row in `explore.place_content_ratings`: the newest one with that rating that is no later than the overlay row, since a rating the place did not take is logged too. The log does not mark such a row, so once a later decision moves the overlay row past it, a refused row that repeats the rating gives the rating its time. An enable, and a rating without such a row, count from the overlay row's `updated_at`, or from the identity's retirement when that is earlier, since a later decision on another field moves the row. A rating older than the operator's rating of the whole world, whose time is taken the same way, does not carry over, so the scene shows the world's rating. The rating's log row is copied under the identity that takes the rating, with its time, author and comment, so the rating keeps its time however often the scene is deployed again; the log can therefore hold one decision under several identities. The carried `set_by` and `updated_at` are taken together: the rating's when it is newer than the row the disable or enable comes from, otherwise that row's. When the identity already has an overlay row, only its undecided fields are filled, however old the decided ones are, and the newer of the two pairs of `set_by` and `updated_at` stays. The operator changes these decisions on the identity that took them; an enable is a decision too, so a later deployment that keeps the identity does not bring the disable back. The highlight and the ranking do not carry over. A decision on a world scene and a deployment of its world run one after the other: `places::moderation` locks the world row `FOR SHARE`, then the identity, then the catalogue rows, the order in which publishes and the worlds mirror lock them, and reads the scene after that. While the world has no row, the decision takes the advisory lock `explore.carry:<world name>` after the identity instead; a deployment holds that lock from before it reads the decisions to carry until it commits. On a retired identity it answers 409 with the ids of the active identities on its parcels and writes nothing; while there are none it records the decision, and the next identity there takes a disable or a rating. A world-scene place reads its own overlay and, for `highlighted_image` only, its world's overlay (keyed by the world name) when its own has no such key. The image shares the row's single `set_by` with the ranking keys, so a later ranking write replaces the image's `set_by` and an image write makes the row an operator decision that the places import no longer refreshes (`tooling/migration/sources/places/MAPPING.md`). Step `0106_explore_place_ranking_highlighted_image` widens the check on existing databases.
 
 ## Place ingestion notices
 
@@ -15708,6 +15728,54 @@ Credential issuance has no per-place limit, as upstream; historical imports
 preserve creation times. Whether to bound it is open next work in the
 [streaming notification ADR](docs/adr/2026-11-21-streaming-notification-recipients.md).
 
+## Registry reads workload
+
+Without a metadata source the Registry (`explore/src/api/registry/local.rs`)
+reads the node's rows on each request, with no cache and no write. A read is
+one read-only transaction on one connection with `statement_timeout` 5 s; at
+most 16 run at once on a replica, and one that waits 2 s for its turn is
+answered 503.
+
+- **`POST /entities/active`, `/entities/versions`.** At most 10,000 distinct
+  pointers. The live entities by `content.active_pointers.pointer = ANY($1)`;
+  their manifests by primary key (`version` and `date` of each body are read
+  in SQL, never the file list); their LOD keys and failed conversions by
+  primary key. For the pointers no complete entity has, the replaced
+  deployments on them (`deployments_entity_pointers_index`) with both
+  manifests: each is followed forward along `deleter_deployment` by primary
+  key, at most 16 deployments, to a live one through none complete or
+  unpublished, and dropped when a newer deployment on any of its pointers is
+  either (the same index). On a testnet database (532 active scenes) 60
+  scenes' pointers took 15 ms, their fallbacks 23 ms, and the fallbacks of
+  2,148 pointers 89 ms, before any manifest was stored.
+- **With `world_name`.** The rows of the scenes the worlds area names, by
+  primary key, whatever the parcels asked. The parcels are compared in the
+  process: a world has up to 90,601, a scene as many, and the request may name
+  them all, which array overlap in SQL compares pair by pair.
+- **`GET /entities/status/{id}`.** `content.deployments` by `entity_id`, then
+  `worlds.world_scenes` by `entity_id`, then the pointer as above. No index
+  serves the second read: like the holding rule's ("File publication ledger
+  workload"), it scans the node's world scenes, thousands at most, for an id or
+  pointer the first misses, reachable without authentication and bounded by
+  the slots and the timeout.
+- **`GET /entities/status`.** One verified signer's deployments by
+  `deployer_address_lower_case`, live and replaced, and a scan of
+  `worlds.world_scenes` for `lower(deployer)`.
+- **`GET /queues/status`.** The unfinished conversions, through
+  `abgen_conversion_due_idx` and `abgen_conversion_verify_idx`.
+
+The leased `ab-cdn-store-active` job (`explore/src/api/ab_cdn/store_active.rs`)
+runs on such a node when request storing is on and a source is set. It selects
+active entities without both live manifests: every 2 minutes the newest 200 of
+the last day (`deployments_type_local_ts_idx`; 4 ms on that database), and
+every 6 hours all of them by `entity_id`, 50 at a time (31 ms a page with 2,485
+to find). Each costs a scan of the world scenes and one manifest probe per
+active entity read. It writes only through the manifests' own publication path,
+one entity at a time.
+
+The holding rule of `/ab-cdn` ("Asset-bundle manifests workload") also joins a
+replaced deployment to its successor by primary key.
+
 ## Asset-bundle conversion queue
 
 `ops.abgen_conversion` (`schemas/60_ops.sql`, owned by the root crate, since
@@ -15942,8 +16010,8 @@ Invariants:
   manifest's write (one more read of the rule per platform), so an entity
   that stopped being held while its files were fetched has no later
   manifest written. A manifest retired after its generation was read stays
-  retired. A manifest that lists no files, or
-  whose files cannot all be read, is not stored; a failed publication writes nothing
+  retired. A manifest whose files cannot all be read
+  is not stored, and one that lists none is stored as it is; a failed publication writes nothing
   to `ops.abgen_conversion`, is logged and is not retried (the route can still
   publish the entity's manifest when its upstream or the same CDN serves it). It adds, per converted entity, the
   listed files' reads from the CDN: tens a day.

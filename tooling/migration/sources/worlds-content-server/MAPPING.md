@@ -98,8 +98,11 @@ know the migration inventory, so it deletes them; the loads check only the
 inventory tables. A `run` that loads `world` or `world_scene` therefore ends
 by checking that the store holds every blob an imported local scene or world
 thumbnail names, and fails (exit 1, listing them) when one is missing: run
-`blobs` again, then `run` again. It needs the node's storage root
-(`--storage-root` or `STORAGE_ROOT_FOLDER`).
+`blobs` again, then `run` again. Use the node's `STORAGE_CONTENT_DIR`
+(or `--content-dir`) for a named content tree; otherwise use
+`STORAGE_ROOT_FOLDER` (or `--storage-root` on imports and `--to` on copies).
+Do not combine a named content tree with a legacy root flag; see
+[Storage destinations](../../README.md#storage-destinations).
 
 - Upstream is a `STORAGE_FOLDER` (`<dir>/<sha1 shard>/<id>`, or flat with
   `disablePrefixHash`; a gzip-only `<id>.gzip` is inflated) or a `BUCKET`
@@ -235,17 +238,25 @@ the columns' range are capped (`max_parcels` at 2^31-1).
 
 ## Blocked names: required cutover preflight
 
-Export the running source deployment's `BLOCKED_WORLD_NAMES` setting to a JSON
-array and pass `--worlds-blocked-names FILE` for Worlds runs, including dry runs.
-An explicitly confirmed empty array `[]` is accepted. For a nonempty list,
-configure the target's `BLOCKED_WORLD_NAMES` and pass its effective setting as a
-JSON array with `--target-worlds-blocked-names FILE`. The migration requires the
-target to include every source name after trimming and lowercasing. Extra target
-blocks are allowed. Take both exports from the running configurations.
+Export the running source deployment's effective `BLOCKED_WORLD_NAMES` setting
+as a JSON array and pass `--worlds-blocked-names FILE` on every World import,
+including dry runs. A missing or invalid source export stops the import; an
+explicitly confirmed empty array `[]` is accepted. Do not infer an empty list
+from database rows: blocked names may have no row.
 
-`BLOCKED_WORLD_NAMES` matches the whole world name, including for names without
-rows. Use it to carry the source's exact blocks. The shared banned-name list
-strips name suffixes during its checks and can affect sibling names.
+The target supports exact-name blocking through its own `BLOCKED_WORLD_NAMES`
+setting. Configure it to include every source name, apply it to every target
+replica, and export the running target's effective setting as a JSON array.
+Pass that export as `--target-worlds-blocked-names FILE` on dry and real imports.
+The importer trims and lowercases both sets and rejects any source name absent
+from the target; additional target blocks are supported. A nonempty source
+requires this target export. For an empty source, the target export is optional.
+
+Use this exact-name setting rather than the shared banned-name list, which
+removes `.eth`/`.dcl` and could block an unrelated sibling. Setting
+`blocked_since` on existing rows alone misses blocked names without rows.
+Never replace a nonempty source export with `[]` to bypass the coverage check.
+Test a blocked name without a row and an allowed sibling as well.
 Verify the block on deployment, `/about`, and room admission.
 For `GET /permissions`, expect the default access setting. Stored grants and
 the owner can still appear. A name blocked only on the target can still acquire

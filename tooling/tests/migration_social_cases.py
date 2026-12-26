@@ -255,6 +255,37 @@ class SocialMigrationCases:
         self.sql(src, f"""INSERT INTO communities VALUES ('{self.SOCIAL_COMMUNITY}', 'c', '', '{owner}',
             false, true, false, false, '2026-01-01', '2026-01-01');""")
 
+    def test_when_imported_rows_are_lost_the_comparison_should_report_them(self):
+        from tooling.tests import migration_harness as harness
+        src, tgt = self.social_ea_dbs()
+        a, b = self.wallet('a'), self.wallet('b')
+        self.social_ea_community(src, a)
+        self.sql(src, f"""
+            INSERT INTO social_settings VALUES ('{a}', 'all', 'show_messages', 'show'), ('{b}', 'all', 'show_messages', 'show');
+            INSERT INTO blocks VALUES (gen_random_uuid(), '{a}', '{b}', '2026-01-01'), (gen_random_uuid(), '{b}', '{a}', '2026-01-01');
+            INSERT INTO user_mutes VALUES ('{a}', '{b}', '2026-01-01');
+            INSERT INTO community_members VALUES ('{self.SOCIAL_COMMUNITY}', '{a}', 'owner', '2026-01-01'),
+              ('{self.SOCIAL_COMMUNITY}', '{b}', 'member', '2026-01-01');
+            INSERT INTO community_posts VALUES (gen_random_uuid(), '{self.SOCIAL_COMMUNITY}', '{a}', 'hi', '2026-01-01');
+        """)
+        steps = ('user_settings', 'blocks', 'user_mutes', 'communities', 'community_members', 'community_posts')
+        self.social_ea_run(*steps)
+        compare = ['run', 'social-service-ea', '--dry-run', '--compare', *(x for s in steps for x in ('--step', s))]
+        code, out = self.migrate(*compare, sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.sql(tgt, f"""
+            DELETE FROM social.user_settings WHERE address = '{b}';
+            DELETE FROM social.blocks WHERE blocker_address = '{b}';
+            DELETE FROM social.user_mutes;
+            DELETE FROM social.community_members WHERE member_address = '{b}';
+            DELETE FROM social.community_posts;
+        """)
+        code, out = self.migrate(*compare, sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        for table in ('user_settings', 'blocks', 'user_mutes', 'community_members', 'community_posts'):
+            self.assertIn(f'social.{table}: 1 missing', out)
+        self.assertEqual(self.count(tgt, 'dcl_migration.social_block_loaded'), 2)
+
     def test_scoped_membership_refresh_reconciles_only_the_selected_community(self):
         from tooling.tests import migration_harness as harness
 

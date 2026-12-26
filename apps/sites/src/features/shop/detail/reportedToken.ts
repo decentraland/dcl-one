@@ -6,6 +6,9 @@ import { shopReads } from "@/data/lib/shop/reads";
 
 export const REPORTED_LINE = "This item was reported as stolen. It can't be bought, sold or rented here.";
 
+/** What a purchase open on its page says once it can't go on: the token was reported, or its listing isn't the one reviewed. */
+export const purchaseStopped = (reported: boolean): string => (reported ? REPORTED_LINE : "This listing changed. Close and review it again.");
+
 /**
  * True only when the node says so: while it can't tell, or the read is out or failed, the page shows no warning. An old
  * answer is read again first; one this page already showed stays while it is read again, and goes if that read fails.

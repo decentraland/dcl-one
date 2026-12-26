@@ -166,6 +166,17 @@ impl WorldLayouts for WorldsLayouts {
             }))
         })
     }
+
+    fn scenes<'a>(
+        &'a self,
+        world: &'a str,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<Vec<String>>> {
+        Box::pin(async move {
+            worlds::core::manifest::registry_scenes(&self.0, world)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:?}"))
+        })
+    }
 }
 
 /// Shop's refusal as the map's.

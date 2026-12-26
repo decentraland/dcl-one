@@ -89,6 +89,23 @@ const SHOP_ETHEREUM: CaptureView[] = [
     )
   },
   {
+    id: 'shop/ethereum/checks-reported',
+    title: 'Checks: the token was reported as stolen',
+    shows: ['This item was reported as stolen', "It can't be bought, sold or rented here."],
+    render: () => (
+      <ShopEthereumChecks
+        subject={SUBJECT}
+        reported
+        funds={funds(15_000n * MANA, micro(500))}
+        onContinue={noop}
+        onBuyMana={noop}
+        onBuyEth={noop}
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
     id: 'shop/ethereum/checks-ready',
     title: 'Checks: ready to continue',
     shows: ['you have 15,000 Ready', 'you have 0.021 Ready'],

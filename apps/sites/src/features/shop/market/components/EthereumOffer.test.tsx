@@ -9,6 +9,8 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { ShopApiError } from "@shop/api/client";
 import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { landNetwork } from "@shop/land/contracts";
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
@@ -293,7 +295,7 @@ describe("EthereumOffer", () => {
     api.open.mockResolvedValue(100n * MANA);
     await mount();
     await type();
-    await waitFor(() => expect(s.seen.at(-1)).toMatchObject({ kind: "offer", chainId: 1, open: 100n * MANA, price: 80n * MANA }));
+    await waitFor(() => expect(s.seen.at(-1)).toMatchObject({ kind: "offer", chainId: 1, open: 100n * MANA, price: 80n * MANA, token: { contractAddress: net.land, tokenId: "42" } }));
     expect(screen.getByText(/Sending it also lets/)).toHaveTextContent("180 MANA on Ethereum: 80 for this offer and 100 for your other open offers");
     await send();
     expect(did.confirmWith).toHaveBeenCalledOnce();
@@ -310,6 +312,20 @@ describe("EthereumOffer", () => {
     await send();
     expect(did.confirmWith).not.toHaveBeenCalled();
     expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["before its approval is paid", 0],
+    ["while its approval confirms", 1],
+  ])("should sign nothing on a token reported as stolen %s, and say so", async (_when, approvals) => {
+    setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported: did.confirmWith.mock.calls.length >= approvals } }) } } as unknown as ShopClient);
+    onTestFinished(() => setShopClient(null));
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText("This item was reported as stolen, so this can't be completed.")).toBeInTheDocument();
+    expect(did.confirmWith).toHaveBeenCalledTimes(approvals);
+    expect([api.sign.mock.calls.length, api.post.mock.calls.length]).toEqual([0, 0]);
   });
 
   it("should say nothing of the cost of a price it hasn't read yet", async () => {

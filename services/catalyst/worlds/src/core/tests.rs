@@ -4956,8 +4956,20 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         Some("https://worlds.example"),
     )
     .await;
+    let scenes = async |world: &WorldName| {
+        let mut ids = super::manifest::registry_scenes(&f.state, world.display())
+            .await
+            .unwrap();
+        ids.sort();
+        ids
+    };
     let ours = layout(&own).await.expect("a world held here");
     assert_eq!(ours.total, 513);
+    assert_eq!(
+        scenes(&own).await,
+        ["denied", "kept"],
+        "the reader leaves out the denied scene"
+    );
     assert_eq!(
         ours.parcels,
         (-3..510).map(|i| format!("{i},0")).collect::<Vec<_>>(),
@@ -4986,6 +4998,7 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
     insert_scene(&f.pool, &blocked, "scene", &["0,0".to_string()], None).await;
     let refused = layout(&blocked).await.expect("a world held here");
     assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+    assert!(scenes(&blocked).await.is_empty());
 
     let banned = world_name();
     sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
@@ -4998,7 +5011,9 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         let _deny = DenyListed::seed(&f.state.names, vec![banned.label().to_string()]);
         let refused = layout(&banned).await.expect("answered, not forwarded");
         assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+        assert!(scenes(&banned).await.is_empty());
     }
+    assert_eq!(scenes(&banned).await, ["scene"]);
     assert_eq!(layout(&banned).await.unwrap().total, 1);
 
     let mirrored = world_name();
@@ -5018,6 +5033,7 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         Some("https://worlds.example"),
     )
     .await;
+    assert!(scenes(&mirrored).await.is_empty());
     assert!(
         super::manifest::registry_layout(&f.state, mirrored.display(), &denylist)
             .await
