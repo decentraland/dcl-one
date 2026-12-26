@@ -31,10 +31,10 @@ use crate::content::JsJson;
 use crate::http::{ApiError, Subject};
 
 use super::ItemsComponent;
-use super::body::{FullItemOut, Reached};
+use super::body::{FullItemOut, Reached, document};
 use super::hash::{self, Hashed};
 use super::listing;
-use super::schema::{ItemInput, ItemType};
+use super::schema::{ItemInput, ItemType, sanitize};
 use super::sent;
 use super::urn::ThirdPartyItemUrn;
 
@@ -325,6 +325,104 @@ pub(crate) async fn forget_unnamed(
     Ok(())
 }
 
+/// A stored linked item as its content hash reads it.
+#[derive(sqlx::FromRow)]
+struct StoredLinked {
+    id: Uuid,
+    urn: String,
+    name: String,
+    description: Option<String>,
+    data: String,
+    metrics: Option<String>,
+    mappings: Option<String>,
+    files: Vec<String>,
+    hashes: Vec<String>,
+}
+
+impl StoredLinked {
+    /// The hash a save of the item as stored gives it; `None` without the
+    /// metrics every save writes.
+    fn hash(&self) -> Result<Option<String>, ApiError> {
+        let Some(metrics) = &self.metrics else {
+            return Ok(None);
+        };
+        let mut data = document(&self.data)?;
+        let mut mappings = self.mappings.as_deref().map(document).transpose()?;
+        let mut contents: Vec<(String, String)> = self
+            .files
+            .iter()
+            .cloned()
+            .zip(self.hashes.iter().cloned())
+            .collect();
+        sanitize(&mut contents, &mut data);
+        if let Some(mappings) = &mut mappings {
+            hash::order_mappings(mappings);
+        }
+        let hashed = Hashed {
+            name: &self.name,
+            description: self.description.as_deref(),
+            // Neither is in a linked item's hash.
+            rarity: None,
+            item_type: ItemType::Wearable,
+            data: &data,
+            metrics: &document(metrics)?,
+            contents: &contents,
+            mappings: mappings.as_ref(),
+        };
+        Ok(Some(hash::third_party(&hashed, &self.urn)))
+    }
+}
+
+/// How many items [`rehash_linked`] reads and writes at once.
+const REHASHED_AT_ONCE: usize = 500;
+
+/// Stores the content hash of the linked `items` as they are stored, moving
+/// them first when `moved` names their collection's previous and new URN.
+/// Answers the items it changed, with their hash. The caller holds their
+/// collection's row.
+pub(crate) async fn rehash_linked(
+    conn: &mut sqlx::PgConnection,
+    items: &[Uuid],
+    moved: Option<(&str, &str)>,
+) -> Result<Vec<(Uuid, Option<String>)>, ApiError> {
+    let (previous, next) = moved.unwrap_or_default();
+    let mut changed = Vec::new();
+    for items in items.chunks(REHASHED_AT_ONCE) {
+        let stored: Vec<StoredLinked> = sqlx::query_as(
+            "SELECT i.id, $3 || substr(i.urn_suffix, length($2) + 1) AS urn, i.name, i.description, \
+               i.data::text AS data, i.metrics::text AS metrics, i.mappings::text AS mappings, f.files, f.hashes \
+             FROM builder.items i CROSS JOIN LATERAL ( \
+               SELECT COALESCE(array_agg(c.file ORDER BY c.position, c.file), '{}') AS files, \
+                 COALESCE(array_agg(c.hash ORDER BY c.position, c.file), '{}') AS hashes \
+               FROM builder.item_contents c WHERE c.item_id = i.id) f \
+             WHERE i.id = ANY($1) AND i.urn_suffix IS NOT NULL",
+        )
+        .bind(items)
+        .bind(previous)
+        .bind(next)
+        .fetch_all(&mut *conn)
+        .await?;
+        let hashes = stored
+            .iter()
+            .map(StoredLinked::hash)
+            .collect::<Result<Vec<_>, _>>()?;
+        let written: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            "UPDATE builder.items i SET urn_suffix = t.urn, local_content_hash = COALESCE(t.hash, i.local_content_hash) \
+             FROM unnest($1::uuid[], $2::text[], $3::text[]) AS t(id, urn, hash) \
+             WHERE i.id = t.id AND (i.urn_suffix, i.local_content_hash) \
+               IS DISTINCT FROM (t.urn, COALESCE(t.hash, i.local_content_hash)) \
+             RETURNING i.id, i.local_content_hash",
+        )
+        .bind(stored.iter().map(|i| i.id).collect::<Vec<_>>())
+        .bind(stored.iter().map(|i| i.urn.as_str()).collect::<Vec<_>>())
+        .bind(&hashes)
+        .fetch_all(&mut *conn)
+        .await?;
+        changed.extend(written);
+    }
+    Ok(changed)
+}
+
 fn refused_input() -> ApiError {
     ApiError::bad_request("Invalid request body")
 }
@@ -353,6 +451,9 @@ impl ItemsComponent {
             return Err(refused_input());
         }
         input.sanitize();
+        if let Some(Some(mappings)) = &mut input.mappings {
+            hash::order_mappings(mappings);
+        }
         let id = save.id();
         let mut tx = self.pool.begin().await?;
         let view = chain_state::for_decision(&mut tx, &self.clock, self.network.chain_id).await?;

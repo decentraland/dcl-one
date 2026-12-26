@@ -52,6 +52,27 @@ export function relinkMappings(mappings: Mappings | null | undefined, to: Linked
   return mapping ? buildItemMappings(mapping, to) : null
 }
 
+/** The keys of a mapping in the order deployed entities hold them, then in the order the node once answered them. */
+const MAPPING_KEY_ORDERS = [
+  ['type', 'id', 'ids', 'from', 'to'],
+  ['id', 'to', 'ids', 'from', 'type']
+]
+
+/** The same mappings with their keys in each order an item's content hash may have been computed over. */
+export function inEachKeyOrder(mappings: Mappings): Mappings[] {
+  return MAPPING_KEY_ORDERS.map(keys => {
+    const rank = ([key]: [string, unknown]) => keys.indexOf(key)
+    const reorder = (mapping: Mapping) =>
+      Object.fromEntries(Object.entries(mapping).sort((a, b) => rank(a) - rank(b))) as Mapping
+    return Object.fromEntries(
+      Object.entries(mappings).map(([network, contracts]) => [
+        network,
+        Object.fromEntries(Object.entries(contracts ?? {}).map(([address, list]) => [address, list.map(reorder)]))
+      ])
+    )
+  })
+}
+
 /** `007` → `7`: the schema matches ids as exact strings, so a padded id would never match its token. */
 export function normalizeTokenId(value: string): string {
   const trimmed = value.trim()

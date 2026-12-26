@@ -115,6 +115,7 @@ struct Named {
     missing_content: bool,
     local_content_hash: Option<String>,
     mapped: bool,
+    approved: bool,
 }
 
 /// Publishes `request`'s items under `grant`.
@@ -152,8 +153,9 @@ pub async fn publish(
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
-    let named: Vec<Named> = sqlx::query_as(
+    let named: Vec<Named> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT i.id, i.name, i.collection_id, i.local_content_hash, i.mappings IS NOT NULL AS mapped, \
+           COALESCE({} = 'approved', false) AS approved, \
            (EXISTS (SELECT 1 FROM builder.item_contents ic WHERE ic.item_id = i.id AND NOT EXISTS ( \
              SELECT 1 FROM builder.uploaded_contents u WHERE u.hash = ic.hash AND u.uploaded_by = ic.named_by \
              AND (u.video OR ic.file <> 'video.mp4'))) \
@@ -161,7 +163,8 @@ pub async fn publish(
              WHERE u.hash = i.video AND u.uploaded_by = i.video_named_by AND u.video))) \
            AS missing_content \
          FROM builder.items i WHERE i.id = ANY($1) ORDER BY i.created_at, i.id",
-    )
+        crate::curation::newest_item_curation("i.id", "k.status")
+    )))
     .bind(&request.items)
     .fetch_all(&mut *tx)
     .await?;
@@ -233,10 +236,27 @@ pub async fn publish(
         .filter(|(_, hash)| !held.get(hash).copied().unwrap_or(false))
         .map(|(item, _)| *item)
         .collect();
+    // A stored hash may be of the item's previous URN; an approved item keeps the one approved.
+    let hashed: Vec<Uuid> = named
+        .iter()
+        .filter(|item| !item.approved)
+        .filter(|item| {
+            item.local_content_hash
+                .as_deref()
+                .is_some_and(crate::curation::content_hash)
+        })
+        .map(|item| item.id)
+        .collect();
+    let rehashed: std::collections::HashMap<Uuid, Option<String>> =
+        crate::items::save::rehash_linked(&mut tx, &hashed, None)
+            .await?
+            .into_iter()
+            .collect();
     let mut submitted = Vec::with_capacity(named.len());
     for item in &named {
-        match item
-            .local_content_hash
+        match rehashed
+            .get(&item.id)
+            .unwrap_or(&item.local_content_hash)
             .as_deref()
             .filter(|h| crate::curation::content_hash(h))
         {

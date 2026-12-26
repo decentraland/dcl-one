@@ -12,6 +12,7 @@ import {
   type DeployFailure
 } from './approveCollection'
 import {
+  asCurated,
   buildDeploymentForm,
   buildLinkedItemEntity,
   computeLinkedItemContentHash,
@@ -131,10 +132,11 @@ export async function prepareLinkedApproval(
   if (withVideo.length > 0) {
     throw new ApprovalError('has_video', `${withVideo.length} items have a preview video`, withVideo)
   }
-  const drifted = pendingItems.find(
-    item => approvalData.contentHashes[item.id] !== computeLinkedItemContentHash(collection, item)
-  )
-  if (drifted) throw new ApprovalError('changed', `Item ${drifted.id} changed since it was curated`)
+  const curatedItems = pendingItems.map(item => {
+    const curated = asCurated(collection, item, approvalData.contentHashes[item.id])
+    if (!curated) throw new ApprovalError('changed', `Item ${item.id} changed since it was curated`)
+    return curated
+  })
 
   const newItems = pendingItems.filter(item => !item.isApproved).length
 
@@ -152,7 +154,7 @@ export async function prepareLinkedApproval(
     throw new ApprovalError('invalid_cheque', `The cheque covers ${approvalData.cheque.qty} items, ${newItems} are new`)
   }
   return {
-    pendingItems,
+    pendingItems: curatedItems,
     approvalData,
     merkleRoot: tree.merkleRoot,
     needsRoot,

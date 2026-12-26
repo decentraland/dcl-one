@@ -3,7 +3,8 @@
 //! of its files and the entity metadata the catalyst would receive; for a
 //! third-party item, the keccak-256 of that metadata with its files and
 //! mappings. Both serialize the metadata as `JSON.stringify` does, so the
-//! documents keep the order they were saved in.
+//! documents keep the order they were saved in, and each token mapping's keys
+//! are in one order ([`order_mappings`]).
 
 use std::cmp::Ordering;
 
@@ -12,6 +13,10 @@ use crate::content::{JsJson, js_stringify};
 use super::schema::ItemType;
 
 const VIDEO_PATH: &str = "video.mp4";
+
+/// A token mapping's keys in the order the web app writes them and the
+/// deployed entities hold them.
+const MAPPING_KEYS: [&str; 5] = ["type", "id", "ids", "from", "to"];
 
 /// The parts of a saved item the hashes read.
 pub(crate) struct Hashed<'a> {
@@ -185,6 +190,34 @@ pub(crate) fn standard(
     dcl_auth::hash_bytes_v1(js_stringify(&payload).as_bytes())
 }
 
+/// Puts the keys of each token mapping in [`MAPPING_KEYS`]' order, the one an
+/// item's hash and its answered body share: the `jsonb` column keeps none.
+pub(crate) fn order_mappings(mappings: &mut JsJson) {
+    let JsJson::Object(networks) = mappings else {
+        return;
+    };
+    for (_, contracts) in networks {
+        let JsJson::Object(contracts) = contracts else {
+            continue;
+        };
+        for (_, list) in contracts {
+            let JsJson::Array(list) = list else {
+                continue;
+            };
+            for mapping in list {
+                if let JsJson::Object(fields) = mapping {
+                    fields.sort_by_key(|(key, _)| {
+                        MAPPING_KEYS
+                            .iter()
+                            .position(|k| k == key)
+                            .unwrap_or(MAPPING_KEYS.len())
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// The keccak-256 of a third-party item's metadata, files and mappings.
 pub(crate) fn third_party(item: &Hashed, urn: &str) -> String {
     let mut metadata = head(item, urn, None);
@@ -262,6 +295,29 @@ mod tests {
             standard(&POLYGON, &item, contract, "0"),
             "bafkreihav73zvqoxx32g2v7q4alu5o6q25ilgb4l34umist5mpifk3xole"
         );
+    }
+
+    #[test]
+    fn only_a_token_mappings_known_keys_are_moved() {
+        for (given, ordered) in [
+            (
+                r#"{"matic":{"0x1":[{"to":"9","from":"1","type":"range"},{"ids":["2","1"],"type":"multiple"}]}}"#,
+                r#"{"matic":{"0x1":[{"type":"range","from":"1","to":"9"},{"type":"multiple","ids":["2","1"]}]}}"#,
+            ),
+            (
+                r#"{"matic":{"0x1":[{"z":1,"id":"1","a":{"to":1,"from":2},"type":"single"}]}}"#,
+                r#"{"matic":{"0x1":[{"type":"single","id":"1","z":1,"a":{"to":1,"from":2}}]}}"#,
+            ),
+            (
+                r#"{"matic":{"0x1":{"id":"1","type":"any"}},"amoy":[]}"#,
+                r#"{"matic":{"0x1":{"id":"1","type":"any"}},"amoy":[]}"#,
+            ),
+            ("[1]", "[1]"),
+        ] {
+            let mut mappings: JsJson = serde_json::from_str(given).unwrap();
+            order_mappings(&mut mappings);
+            assert_eq!(js_stringify(&mappings), ordered);
+        }
     }
 
     /// The item editor's `catalystEntity.test.ts` pins the same two CIDs.

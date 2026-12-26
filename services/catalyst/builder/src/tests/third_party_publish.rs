@@ -2456,3 +2456,358 @@ async fn who_cant_edit_a_linked_item_reads_its_approved_version_whole() {
         assert_eq!(shown["contents"], json!({}));
     }
 }
+
+/// A linked item's content hash against the one the committee's page computes
+/// from the item's answered body.
+mod content_hash {
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::content::{JsJson, js_stringify};
+
+    const PROVIDER: &str = "urn:decentraland:matic:collections-thirdparty:kestrel-gallery";
+    /// Each mapping as the web app writes it, with its keys in another order,
+    /// and the page's `computeLinkedItemContentHash` of [`hat`] with it in the
+    /// collections `hats` and `caps`. `catalystEntity.test.ts` pins the first.
+    const KINDS: [[&str; 4]; 4] = [
+        [
+            r#"{"type":"any"}"#,
+            r#"{"type":"any"}"#,
+            "ecb748b9ade2ee7c824b16e8bc6864d6f35dc153500c49c4324af4b54a94ec36",
+            "06fdb23d53ccca515d71ba6f2635788af5d659afd7cadfbc157cc5dfd7866bf6",
+        ],
+        [
+            r#"{"type":"single","id":"7"}"#,
+            r#"{"id":"7","type":"single"}"#,
+            "e2fdfe9e7ec64d7370d98ecfd2dabc9a0c9c221eb7d38fd292290b70e4401f09",
+            "1715c9059ed1f3ed8dc4fcd88ef57d87726c990b510428927d08d8602883b3d6",
+        ],
+        [
+            r#"{"type":"multiple","ids":["7","10","9"]}"#,
+            r#"{"ids":["7","10","9"],"type":"multiple"}"#,
+            "3119a0e0c9ed2df5e824b4d7399940dcf00e7a83d3b9f9d8621154c234faa5f4",
+            "74d310888f33c7d579616306f9fb3ffb16fb62b9c7b4d342192f73da557fb2e1",
+        ],
+        [
+            r#"{"type":"range","from":"1","to":"90"}"#,
+            r#"{"to":"90","from":"1","type":"range"}"#,
+            "d1c325239318f72029be6ee9c75c8bca3ad2e7f3bb8a68060effe4a66bd2230f",
+            "70476be7747e3d48a2c423a99327a25d146676bf54941780b86f3a60c394d6a4",
+        ],
+    ];
+
+    fn hat(id: Uuid, collection: Uuid, urn: &str, mapping: &str) -> String {
+        let manager = address(MANAGER_KEY);
+        let cid = |text: &str| dcl_auth::hash_bytes_v1(text.as_bytes());
+        let (thumbnail, model, image) = (cid("thumbnail"), cid("model"), cid("image"));
+        format!(
+            r#"{{"item":{{"id":"{id}","name":"Hat","description":"A hat","type":"wearable",
+            "eth_address":"{manager}","collection_id":"{collection}","urn":"{urn}",
+            "contents":{{"thumbnail.png":"{thumbnail}","model.glb":"{model}","image.png":"{image}"}},
+            "metrics":{{"meshes":1,"bodies":1,"materials":1,"textures":1,"triangles":12,"entities":1}},
+            "data":{{"category":"hat","replaces":[],"hides":["hair"],"tags":["felt"],"representations":[{{
+              "bodyShapes":["urn:decentraland:off-chain:base-avatars:BaseMale"],"mainFile":"model.glb",
+              "contents":["model.glb"],"overrideHides":[],"overrideReplaces":[]}}]}},
+            "mappings":{{"mainnet":{{"0x2222222222222222222222222222222222222222":[{mapping}]}}}}}}}}"#
+        )
+    }
+
+    /// Saves [`hat`] with its body's keys in the order written.
+    async fn save(w: &World, id: Uuid, collection: Uuid, urn: &str, mapping: &str) {
+        let request =
+            super::super::support::request(Some(MANAGER_KEY), "PUT", &format!("/v1/items/{id}"))
+                .await
+                .header("content-type", "application/json")
+                .body(Body::from(hat(id, collection, urn, mapping)))
+                .unwrap();
+        let (status, answer) = super::super::support::answer(&w.app, request).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    async fn stored(w: &World, item: Uuid) -> String {
+        sqlx::query_scalar("SELECT local_content_hash FROM builder.items WHERE id = $1")
+            .bind(item)
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    }
+
+    /// The hash the page computes from the item's answered body: the
+    /// `buildLinkedItemBaseMetadata` of `catalystEntity.ts`, keys in its order.
+    async fn page_hash(w: &World, item: Uuid) -> String {
+        let request =
+            super::super::support::request(Some(MANAGER_KEY), "GET", &format!("/v1/items/{item}"))
+                .await
+                .body(Body::empty())
+                .unwrap();
+        let response = w.app.clone().oneshot(request).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: JsJson = serde_json::from_slice(&bytes).unwrap();
+        let item = body.get("data").unwrap();
+        let text = |value: &str| JsJson::String(value.to_string());
+        let field = |key: &str| (key.to_string(), item.get(key).unwrap().clone());
+        let data = [
+            "replaces",
+            "hides",
+            "removesDefaultHiding",
+            "tags",
+            "category",
+            "representations",
+        ]
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), item.get("data")?.get(key)?.clone())))
+        .collect();
+        let metadata = vec![
+            ("id".into(), item.get("urn").unwrap().clone()),
+            field("name"),
+            field("description"),
+            (
+                "i18n".into(),
+                JsJson::Array(vec![JsJson::Object(vec![
+                    ("code".into(), text("en")),
+                    ("text".into(), item.get("name").unwrap().clone()),
+                ])]),
+            ),
+            ("data".into(), JsJson::Object(data)),
+            ("image".into(), text("image.png")),
+            ("thumbnail".into(), text("thumbnail.png")),
+            field("metrics"),
+            ("content".into(), item.get("contents").unwrap().clone()),
+            field("mappings"),
+        ];
+        hex::encode(alloy::primitives::keccak256(
+            js_stringify(&JsJson::Object(metadata)).as_bytes(),
+        ))
+    }
+
+    /// The linked collection `hats` of [`PROVIDER`].
+    async fn hats(w: &World) -> Uuid {
+        w.registry
+            .put(PROVIDER, &[&address(MANAGER_KEY)], true, false);
+        w.registry.set(PROVIDER, "maxItems", json!("10"));
+        let id = Uuid::new_v4();
+        rename(w, id, "hats").await;
+        id
+    }
+
+    async fn rename(w: &World, id: Uuid, to: &str) {
+        let (status, answer) = send(
+            &w.app,
+            MANAGER_KEY,
+            "PUT",
+            &format!("/v1/collections/{id}"),
+            json!({ "collection": {
+                "id": id, "name": "Hats", "urn": format!("{PROVIDER}:{to}"), "eth_address": address(MANAGER_KEY),
+                "salt": null, "contract_address": null
+            } }),
+        )
+        .await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    /// Whatever order a mapping's keys are sent in, the saved hash is the one
+    /// the page computes from the answered item, and the deployed entities'.
+    #[tokio::test]
+    async fn a_saved_items_hash_is_the_one_of_its_answered_body() {
+        let Some(w) = world().await else { return };
+        let collection = hats(&w).await;
+        let item = Uuid::new_v4();
+        let mut wrong = Vec::new();
+        for [mapping, reordered, expected, _] in KINDS {
+            for sent in [mapping, reordered] {
+                save(&w, item, collection, &format!("{PROVIDER}:hats:hat"), sent).await;
+                let (saved, answered) = (stored(&w, item).await, page_hash(&w, item).await);
+                if (saved.as_str(), answered.as_str()) != (expected, expected) {
+                    wrong.push(format!("{sent}: saved {saved}, answered {answered}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A collection's new URN is part of its items' hashes, each the one a
+    /// save at that URN stores.
+    #[tokio::test]
+    async fn a_renamed_collections_items_hash_their_new_urn() {
+        let Some(w) = world().await else { return };
+        let collection = hats(&w).await;
+        let item = Uuid::new_v4();
+        let mut wrong = Vec::new();
+        for [mapping, _, at_hats, at_caps] in KINDS {
+            save(
+                &w,
+                item,
+                collection,
+                &format!("{PROVIDER}:hats:hat"),
+                mapping,
+            )
+            .await;
+            rename(&w, collection, "caps").await;
+            let renamed = stored(&w, item).await;
+            save(
+                &w,
+                item,
+                collection,
+                &format!("{PROVIDER}:caps:hat"),
+                mapping,
+            )
+            .await;
+            assert_eq!(stored(&w, item).await, at_caps, "{mapping}");
+            if renamed != at_caps {
+                wrong.push(format!("{mapping}: renamed {renamed}"));
+            }
+            rename(&w, collection, "hats").await;
+            let back = stored(&w, item).await;
+            if back != at_hats {
+                wrong.push(format!("{mapping}: renamed back {back}"));
+            }
+        }
+        // More items than are read at once.
+        let copies: Vec<Uuid> = sqlx::query_scalar(
+            "INSERT INTO builder.items (id, collection_id, eth_address, name, description, type, urn_suffix, \
+               local_content_hash, data, metrics, mappings) \
+             SELECT gen_random_uuid(), collection_id, eth_address, name || n, description, type, urn_suffix || n, \
+               local_content_hash, data, metrics, mappings \
+             FROM builder.items, generate_series(1, 501) n WHERE id = $1 RETURNING id",
+        )
+        .bind(item)
+        .fetch_all(&w.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO builder.item_contents (item_id, file, hash, position, named_by) \
+             SELECT copy, file, hash, position, named_by \
+             FROM builder.item_contents, unnest($2::uuid[]) copy WHERE item_id = $1",
+        )
+        .bind(item)
+        .bind(&copies)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+        rename(&w, collection, "Hats").await;
+        let hashes: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT local_content_hash) FROM builder.items WHERE urn_suffix LIKE $1 || ':Hats:hat%'",
+        )
+        .bind(PROVIDER)
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+        assert_eq!(hashes, 502, "each item its own");
+        for copy in [copies[0], copies[500]] {
+            assert_eq!(stored(&w, copy).await, page_hash(&w, copy).await);
+        }
+        let (saved, answered) = (stored(&w, item).await, page_hash(&w, item).await);
+        if saved != answered {
+            wrong.push(format!("another case: saved {saved}, answered {answered}"));
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        let before = version(&w, item).await;
+        rename(&w, collection, "Hats").await;
+        assert_eq!(version(&w, item).await, before, "a save at the same URN");
+    }
+
+    /// The transaction that last wrote the item's row.
+    async fn version(w: &World, item: Uuid) -> String {
+        sqlx::query_scalar("SELECT xmin::text FROM builder.items WHERE id = $1")
+            .bind(item)
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Records the files of [`hat`] as the manager's uploads.
+    async fn upload(w: &World) {
+        for file in ["thumbnail", "model", "image"] {
+            let hash = dcl_auth::hash_bytes_v1(file.as_bytes());
+            w.state
+                .items
+                .blobs
+                .store(&hash, file.as_bytes().into())
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, 5, $2)")
+                .bind(hash)
+                .bind(address(MANAGER_KEY))
+                .execute(&w.pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn submit(w: &World, collection: Uuid, items: &[Uuid]) {
+        let qty = i32::try_from(items.len()).unwrap();
+        let cheque = cheque(MANAGER_KEY, PROVIDER, qty, &salt());
+        let body = json!({ "itemIds": items, "cheque": cheque });
+        let (status, answer) = send(&w.app, MANAGER_KEY, "POST", &publish(collection), body).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    async fn set_hash(w: &World, item: Uuid, hash: &str) {
+        sqlx::query("UPDATE builder.items SET local_content_hash = $2 WHERE id = $1")
+            .bind(item)
+            .bind(hash)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+    }
+
+    /// A stored hash of other content than the item's, as one made at its
+    /// previous URN, is replaced as the item is submitted, the first time or
+    /// after a rejection. An approved item keeps its hash, and a right one
+    /// isn't written.
+    #[tokio::test]
+    async fn a_publish_submits_the_hash_of_what_each_item_holds() {
+        let Some(w) = world().await else { return };
+        let collection = hats(&w).await;
+        upload(&w).await;
+        let items @ [stale, right, later] = [(); 3].map(|()| Uuid::new_v4());
+        for ([mapping, ..], (n, item)) in KINDS[1..].iter().zip(items.iter().enumerate()) {
+            save(
+                &w,
+                *item,
+                collection,
+                &format!("{PROVIDER}:hats:i{n}"),
+                mapping,
+            )
+            .await;
+        }
+        let expected = page_hash(&w, stale).await;
+        set_hash(&w, stale, &"a".repeat(64)).await;
+        let before = version(&w, right).await;
+        submit(&w, collection, &[stale, right]).await;
+        assert_eq!(stored(&w, stale).await, expected);
+        assert_eq!(
+            newest_curation(&w, stale).await,
+            ("pending".into(), expected)
+        );
+        assert_eq!(
+            newest_curation(&w, right).await.1,
+            page_hash(&w, right).await
+        );
+        assert_eq!(version(&w, right).await, before);
+
+        sqlx::query("UPDATE builder.item_curations SET status = 'approved'")
+            .execute(&w.pool)
+            .await
+            .unwrap();
+        let approved = "f".repeat(64);
+        set_hash(&w, stale, &approved).await;
+        let expected = page_hash(&w, later).await;
+        for _ in 0..2 {
+            set_hash(&w, later, &"b".repeat(64)).await;
+            submit(&w, collection, &[stale, later]).await;
+            assert_eq!(newest_curation(&w, stale).await.1, approved);
+            assert_eq!(newest_curation(&w, later).await.1, expected);
+            sqlx::query(
+                "UPDATE builder.item_curations SET status = CASE WHEN item_id = $1 THEN 'approved' ELSE 'rejected' END \
+                 WHERE status = 'pending'",
+            )
+            .bind(stale)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+        }
+    }
+}

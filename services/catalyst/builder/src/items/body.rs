@@ -1,8 +1,9 @@
 //! An item as builder-server answers it (`FullItem`): the stored row, merged
 //! with the chain copy's item once a standard item is minted and the copy
 //! holds it (`Bridge.mergeItem`), and with its third-party collection for a
-//! third-party item (`Bridge.mergeTPItem`). `data`, `metrics`, `contents`
-//! and `mappings` are answered as stored, keys in the order they were saved.
+//! third-party item (`Bridge.mergeTPItem`). `data`, `metrics` and `contents`
+//! are answered as stored, keys in the order they were saved, and `mappings`
+//! with the keys in the order the content hash reads them.
 //!
 //! What a standard item's body says depends on whether the copy holds it:
 //! minted (`blockchain_item_id`), its collection's contract in the copy and
@@ -240,8 +241,14 @@ pub(crate) enum Reached {
     InList,
 }
 
-fn document(text: &str) -> Result<JsJson, ApiError> {
+pub(crate) fn document(text: &str) -> Result<JsJson, ApiError> {
     serde_json::from_str(text).map_err(|e| ApiError::internal(format!("item JSON: {e}")))
+}
+
+fn ordered_mappings(text: &str) -> Result<String, ApiError> {
+    let mut mappings = document(text)?;
+    super::hash::order_mappings(&mut mappings);
+    Ok(js_stringify(&mappings))
 }
 
 fn raw(text: String) -> Result<Box<RawValue>, ApiError> {
@@ -389,6 +396,8 @@ impl ItemRow {
         reached: Reached,
         view: View,
     ) -> Result<FullItemOut, ApiError> {
+        // Before the approved version takes its place, with the keys in its entity's own order.
+        self.mappings = self.mappings.as_deref().map(ordered_mappings).transpose()?;
         let unsent_changes = self.shown_to(view)?;
         let approved_thumbnail = match unsent_changes {
             Some(UnsentChanges::Visible) => {
@@ -621,5 +630,40 @@ mod tests {
         assert_eq!(out.is_mapping_complete, Some(true));
         assert!(!out.is_published);
         assert_eq!(out.rarity.as_deref(), Some("common"));
+    }
+
+    /// The answered mapping's keys are the ones the answered hash was made
+    /// over: the latest version's in the node's order, the approved one's in
+    /// its entity's.
+    #[test]
+    fn mappings_are_answered_in_the_order_their_version_was_hashed_in() {
+        let urn = "urn:decentraland:matic:collections-thirdparty:p:c:hat";
+        let latest = r#"{"mainnet":{"0x22":[{"type":"single","id":"7"},{"type":"range","from":"8","to":"9"}]}}"#;
+        let approved = r#"{"mainnet":{"0x22":[{"id":"7","type":"single"}]}}"#;
+        for (unsent, view, shown) in [
+            (false, View::Team, latest),
+            (false, View::Public, latest),
+            (true, View::Team, latest),
+            (true, View::Public, approved),
+        ] {
+            let mut r = row();
+            r.third_party_id = Some("urn:decentraland:matic:collections-thirdparty:p".into());
+            r.collection_urn = Some("urn:decentraland:matic:collections-thirdparty:p:c".into());
+            r.urn_suffix = Some(urn.into());
+            // As `jsonb` prints it.
+            r.mappings = Some(
+                r#"{"mainnet": {"0x22": [{"id": "7", "type": "single"}, {"to": "9", "from": "8", "type": "range"}]}}"#
+                    .into(),
+            );
+            r.unsent = unsent;
+            r.catalyst_id = Some(urn.into());
+            r.approved_metadata = Some(format!(
+                r#"{{"id":"{urn}","name":"Hat","data":{{"category":"hat"}},"mappings":{approved}}}"#
+            ));
+            let out = r
+                .out(&crate::network::POLYGON, Reached::ById, view)
+                .unwrap();
+            assert_eq!(out.mappings.unwrap().get(), shown, "{unsent} {view:?}");
+        }
     }
 }
