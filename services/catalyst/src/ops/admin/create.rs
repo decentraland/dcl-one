@@ -244,11 +244,13 @@ pub async fn builder_items_status(
         Err(resp) => return resp,
     };
     let item_ids: Vec<String> = match body.get("itemIds").or_else(|| body.get("item_ids")) {
-        Some(Value::Array(ids)) => ids
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect(),
+        Some(Value::Array(ids)) => {
+            let ids: Option<Vec<String>> = ids.iter().map(|id| Some(id.as_str()?.into())).collect();
+            match ids {
+                Some(ids) => ids,
+                None => return super::console::bad_body("an item id is not a string"),
+            }
+        }
         Some(Value::String(csv)) => csv
             .split(',')
             .map(str::trim)

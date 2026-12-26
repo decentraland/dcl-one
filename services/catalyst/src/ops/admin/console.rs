@@ -181,7 +181,9 @@ pub(crate) async fn finish(state: &SharedState, call: Call<'_>, answer: Response
 }
 
 /// Runs a call in a task of its own and waits for it: when the page goes away
-/// meanwhile, a write still does all its steps, its record included.
+/// meanwhile, a write still does all its steps, its record included. Nothing
+/// waits for the task once the page has gone, so a process that stops then can
+/// still cut it short.
 pub(super) async fn finish_in_task(request: axum::extract::Request, next: Next) -> Response {
     let call = next.run(request).in_current_span();
     match crate::shared::task::spawn_with(call).await {

@@ -220,7 +220,7 @@
       var nj=await nr.json();
       var sig=await ethereum.request({method:'personal_sign',params:[nj.message,acct]});
       var vr=await fetch('/admin/auth/verify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({message:nj.message,signature:sig})});
-      if(vr.ok){ flash(out,true,'Signed in &#x2014; reloading&#x2026;'); location.reload(); }
+      if(vr.ok){ flash(out,true,'Signed in \u2014 reloading\u2026'); location.reload(); }
       else { var t=await vr.text(); flash(out,false,'Sign-in rejected ('+vr.status+'). '+(t||'')); signin.disabled=false; }
     }catch(e){ flash(out,false,'Sign-in failed: '+(e&&e.message||e)); signin.disabled=false; }
   }); }
@@ -272,6 +272,8 @@
     return madeKeys[slot];
   }
   function openNote(made){
+    if(made&&made.applied) return ' (another call with the same '+(made.name==='broadcastId' ? 'broadcast id' : 'idempotency key')
+      +' was applied: this one added nothing to it, and the next one is a new call)';
     return made&&made.open ? ' (a call without an answer may have been applied: send the same values again to find out, or type a new '
       +(made.name==='broadcastId' ? 'broadcast id for another broadcast)' : 'idempotency key for another call)') : '';
   }
@@ -292,7 +294,7 @@
     var body=gather(el);
     var made=madeKey(el,action,body);
     if(made){ body[made.name]=made.key; made.open++; }
-    if(out){ out.classList.remove('ok-t','bad-t'); out.textContent='&#x2026;'; }
+    if(out){ out.classList.remove('ok-t','bad-t'); out.textContent='\u2026'; }
     try{
       var r=await fetch(action,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
       var j=null; try{ j=await r.json(); }catch(e){}
@@ -301,10 +303,11 @@
       var ok=r.ok && (j?(j.ok!==false):true);
       // A 5xx may have been applied, so it stays open.
       if(made && r.status<500) made.open--;
+      if(made && ok) made.applied=true;
       if(made && (ok || !made.open) && madeKeys[made.slot]===made) delete madeKeys[made.slot];
       var rendered = j ? (j.body!==undefined?pretty(j.body):pretty(j)) : ('HTTP '+r.status);
-      if(out) flash(out,ok,(ok?'&#x2713; ':'&#x2717; ')+(j&&j.status?('['+j.status+'] '):'')+rendered+(ok?'':openNote(made)));
-    }catch(e){ if(out) flash(out,false,'&#x2717; request failed: '+(e&&e.message||e)+openNote(made)); }
+      if(out) flash(out,ok,(ok?'\u2713 ':'\u2717 ')+(j&&j.status?('['+j.status+'] '):'')+rendered+(ok?'':openNote(made)));
+    }catch(e){ if(out) flash(out,false,'\u2717 request failed: '+(e&&e.message||e)+openNote(made)); }
   }
   // Wire every action element. Submit buttons fire via the form's submit event;
   // standalone buttons fire on click.

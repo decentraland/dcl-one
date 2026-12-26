@@ -1365,6 +1365,18 @@ async fn creator_calls_follow_the_create_gate() {
             "the builder's own answer for an unknown collection, or while its copy can't tell: {status} {body}"
         );
     }
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/builder/items-status",
+        json!({ "collection_id": collection, "item_ids": [item, 5], "status": "approved" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a list with something else in it: {body}"
+    );
     let rows = console_rows(&pool, &actor).await;
     assert_eq!(
         rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
