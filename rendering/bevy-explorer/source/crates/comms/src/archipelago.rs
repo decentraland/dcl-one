@@ -14,6 +14,7 @@ use serde_json::json;
 use tokio::sync::mpsc::{Receiver, Sender};
 
 use common::{
+    jitter::random_jitter,
     rpc::{RpcCall, RpcCallEvent, RpcEventSender},
     structs::{CurrentRealm, WorldHold},
     util::TaskExt,
@@ -22,7 +23,6 @@ use wallet::Wallet;
 
 use crate::{
     global_crdt::GlobalCrdtState,
-    pulse::reconnect::random_jitter,
     room_connection::{
         AdmissionError, ConnectionHealth, CredentialRequest, FailureKind, NeedsAdapter,
         RoomRecovery, RoomSuspended,

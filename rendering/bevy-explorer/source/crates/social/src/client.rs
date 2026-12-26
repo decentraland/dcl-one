@@ -4,7 +4,7 @@ use bevy::{
     log::{debug, error, info, warn},
     platform::collections::{HashMap, HashSet},
 };
-use common::util::AsH160;
+use common::{jitter::random_jitter, util::AsH160};
 #[cfg(target_arch = "wasm32")]
 use dcl_component::proto_components::social_service::v2::GetFriendshipStatusPayload;
 use dcl_component::proto_components::social_service::v2::{
@@ -187,11 +187,10 @@ impl SocialClientHandler {
         let (event_sx, event_rx) = mpsc::unbounded_channel();
         let (response_sx, response_rx) = mpsc::unbounded_channel();
         let (query_sx, query_rx) = mpsc::unbounded_channel();
-        let address = wallet.address().unwrap_or_default();
 
         runtime.spawn(async move {
             if let Err(e) =
-                social_socket_handler_inner(wallet, address, event_rx, query_rx, response_sx).await
+                social_socket_handler_inner(wallet, event_rx, query_rx, response_sx).await
             {
                 error!("[social] socket handler error: {e}");
             } else {
@@ -630,11 +629,9 @@ fn social_url() -> String {
 
 const PAGE_SIZE: i32 = 100;
 
-/// `backoff` times a factor from 0.5 to 1.5 of the player's own, taken from their address: the
-/// average wait stays `backoff`, and clients that lost the server together come back spread out.
-fn reconnect_delay(backoff: Duration, address: Address) -> Duration {
-    let own = u16::from_be_bytes([address[18], address[19]]);
-    backoff.mul_f64(0.5 + f64::from(own) / f64::from(u16::MAX))
+/// `backoff`, spread so that clients that lost the server together do not come back together.
+fn reconnect_delay(backoff: Duration) -> Duration {
+    backoff.mul_f64(random_jitter())
 }
 
 /// The friendship requests of an answer by address, or `None` when the server could not read them.
@@ -659,7 +656,6 @@ fn requests_by_address(
 
 async fn social_socket_handler_inner(
     wallet: wallet::Wallet,
-    address: Address,
     mut rx: UnboundedReceiver<UpsertFriendshipRequest>,
     mut query_rx: UnboundedReceiver<SocialQuery>,
     response_sx: UnboundedSender<FriendData>,
@@ -693,7 +689,7 @@ async fn social_socket_handler_inner(
             backoff = initial_backoff;
         }
 
-        let delay = reconnect_delay(backoff, address);
+        let delay = reconnect_delay(backoff);
         info!("[social] reconnecting in {delay:?}...");
         async_std::task::sleep(delay).await;
         backoff = (backoff * 2).min(max_backoff);

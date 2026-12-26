@@ -226,7 +226,7 @@ fn a_failed_read_at_connect_does_not_clear_the_blocks_or_the_requests() {
     let internal_server_error = field(2, &[]);
     answers.lock().unwrap().extend([
         (RECEIVED, internal_server_error.clone()),
-        (SENT, internal_server_error),
+        (SENT, internal_server_error.clone()),
         (BLOCKS, vec![]),
     ]);
     client.connect_once(&runtime, &wallet);
@@ -258,15 +258,11 @@ fn a_failed_read_of_the_blocked_users_reaches_the_caller() {
 }
 
 #[test]
-fn reconnect_waits_differ_by_player_and_keep_their_average() {
-    let of = |last: [u8; 2]| {
-        let mut address = Address::ZERO;
-        address[18..].copy_from_slice(&last);
-        reconnect_delay(Duration::from_secs(1), address)
-    };
-    assert_eq!(of([0, 0]), Duration::from_millis(500));
-    assert_eq!(of([255, 255]), Duration::from_millis(1500));
-    let total: Duration = (0..=255).map(|n| of([n, n])).sum();
-    let average = total.as_secs_f64() / 256.0;
-    assert!((average - 1.0).abs() < 1e-6, "{average}");
+fn reconnect_waits_stray_a_fifth_from_the_backoff_and_vary() {
+    let backoff = Duration::from_secs(30);
+    let waits: Vec<_> = (0..1000).map(|_| reconnect_delay(backoff)).collect();
+    let bounds = Duration::from_secs(24)..=Duration::from_secs(36);
+    assert!(waits.iter().all(|wait| bounds.contains(wait)), "{waits:?}");
+    assert!(waits.iter().any(|wait| *wait < Duration::from_secs(27)));
+    assert!(waits.iter().any(|wait| *wait > Duration::from_secs(33)));
 }

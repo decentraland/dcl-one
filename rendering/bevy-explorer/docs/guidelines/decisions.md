@@ -463,7 +463,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     left (or moved to another stream) is ended with `EndCommunityVoiceChat`.
   - Don't hold a hung-up private call in an ending state. One whose id is known ends at once,
     and `EndPrivateVoiceChat` is sent behind it. With the social link down the request waits for
-    the reconnect (up to 30 s of backoff), and an ending state would keep the nearby mic off and
+    the reconnect (up to 36 s of backoff), and an ending state would keep the nearby mic off and
     refuse new calls all that time. That request is not retried if it fails. A call whose start
     is still in flight at sign-out is not ended by the client either: its reply comes back after
     the account's link is gone, so the end goes out on the next account's link, where the server
