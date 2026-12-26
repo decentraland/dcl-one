@@ -1,5 +1,5 @@
 // The one loopback realm of the specs under this folder: every scene of `scenes/dcl-workspace.json`
-// but `video`, built and served at its own parcel. `visualRealm()` starts it once per process, on the realm
+// but `video` and `audio`, built and served at its own parcel. `visualRealm()` starts it once per process, on the realm
 // port, and registers its close for the end of the run; the spec files share the process
 // (`--test-isolation=none`), so a second server on that port would fail.
 import path from 'node:path'
@@ -10,6 +10,9 @@ import type { BuiltScene, RealmServer } from '../../driver/realm.ts'
 import { workspaceFolders } from '../../scripts/build-scenes.ts'
 
 let server: Promise<RealmServer> | undefined
+
+/** The scenes whose specs serve them on a realm of their own, so their media plays only there. */
+const OWN_REALM = ['video', 'audio']
 
 async function build(id: string): Promise<BuiltScene> {
   try {
@@ -24,13 +27,13 @@ async function build(id: string): Promise<BuiltScene> {
 }
 
 async function start(): Promise<RealmServer> {
-  const ids = (await workspaceFolders()).filter((id) => id !== 'video')
+  const ids = (await workspaceFolders()).filter((id) => !OWN_REALM.includes(id))
   const realm = await serveRealm({ scenes: await Promise.all(ids.map(build)), port: readTarget().ports.realm })
   after(() => realm.close())
   return realm
 }
 
-/** The realm, serving every workspace scene except `video`; started once per process. */
+/** The realm, serving every workspace scene except those with a realm of their own; started once per process. */
 export function visualRealm(): Promise<RealmServer> {
   server ??= start()
   return server

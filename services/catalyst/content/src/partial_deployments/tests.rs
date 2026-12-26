@@ -1705,25 +1705,18 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
 
     let mut deploy = pool.begin().await.unwrap();
     gc::lock_store_shared(&mut deploy).await.unwrap();
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let (cleaned, attempts) = tokio::join!(
-        async {
-            let cleaned = cleanup_expired(&pool, &storage, &limits, CancellationToken::new()).await;
-            done.store(true, Ordering::SeqCst);
-            cleaned
-        },
-        async {
-            // Each attempt is a transaction of its own trying for the exclusive side.
-            let mut seen = std::collections::HashSet::new();
-            while !done.load(Ordering::SeqCst) {
-                seen.extend(store_lock_waiters(&pool, "ExclusiveLock").await);
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            seen
-        }
-    );
+    let cleaned = cleanup_expired(&pool, &storage, &limits, CancellationToken::new()).await;
     assert_eq!(cleaned.unwrap(), 0);
-    assert_eq!(attempts.len(), 1, "one exclusive attempt: {attempts:?}");
+    // Every exclusive attempt times out while the deploy holds the shared side.
+    assert_eq!(
+        crate::series::test_support::sample(
+            &recorder.handle().render(),
+            crate::storage::gc::LOCK_WRITER_TIMEOUTS.descriptor.name,
+            &[]
+        ),
+        Some(1.0),
+        "one exclusive attempt"
+    );
     assert_eq!(
         pending_among(&pool, &ids).await,
         crate::shared::casts::len_i64(ids.len())

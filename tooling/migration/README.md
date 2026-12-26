@@ -1,5 +1,9 @@
 # Database migration from the TypeScript services
 
+For the complete deployment sequence, including schema setup, all source
+dependencies, media, rebuilt data and separate financial handovers, start with
+[Production data import order and coverage](../../docs/data-migration.md).
+
 `migrate.py` copies rows from the Postgres databases of the Decentraland
 TypeScript services into a `catalyst` database. It is one engine driven by one
 manifest per source service under `sources/<name>/`: the engine owns batching,
@@ -12,6 +16,8 @@ It reads from the sources (sessions are read-only) and writes only to the
 target. It needs `psql` and libpq 16 or later (`sslrootcert=system`) and Python 3.11 or later
 (`tomllib`), nothing else; `blobs --from-s3` also needs `boto3` (`blobs builder-server
 --from-url` reads the same files without it).
+
+## What this importer covers
 
 Out of scope: the Catalyst content servers (`content.*` comes from peer sync;
 their operator denylist file has its own import, below),
@@ -29,6 +35,63 @@ on-chain until they expire but are in no node balance, and MANA credits from
 Apple in-app purchases cannot be clawed back by a later Apple refund (USD ones
 are charged back, `sources/credits-server/MAPPING.md`).
 
+This tool copies service databases and supported files. It does not keep a
+continuous copy of production. Use the guide's [source table](../../docs/data-migration.md#database-sources)
+for all 16 sources and their required order.
+
+Profiles, saved avatar appearance and Genesis scenes come from Catalyst peer
+sync instead of SQL. **Copy and check Genesis content before importing
+`comms-gatekeeper` or `world-storage-service`**: moderation needs the active scene
+bindings, and saved scene/player values need the scene records to choose where
+they belong. See [step 3](../../docs/data-migration.md#3-copy-genesis-content-before-dependent-database-imports).
+World scenes use `worlds-content-server`; missing active-profile pictures can be
+recovered with `catalyst content repair-profile-snapshots`.
+
+`dcl-lists`, `feature-flags` and Explorer `denylist.json` have existing download
+paths outside this SQL tool. DCL-One's `_local` admin tables do not by themselves
+identify production data missing from those downloads. See
+[data copied without SQL](../../docs/data-migration.md#data-copied-without-the-sql-importer)
+and [known limits and data to check](../../docs/data-migration.md#known-limits-and-data-to-check).
+
+The guide separates the initial copy, ongoing updates and production handover.
+Neither document establishes what has run on a deployment. Source mappings
+detail omissions, files and financial limits. Check the actual source inventory
+before concluding that a missing importer or target-only table indicates a gap.
+
+For each source's timestamp-filtered steps versus full reads, see
+[Repeat runs: deltas and full reads](../../docs/data-migration.md#repeat-runs-deltas-and-full-reads).
+`--since last` catches up completed timestamped steps; other steps still read
+their whole extract. Profiles/scenes use content sync's own saved positions,
+not this SQL engine. The guide's final
+[public-launch section](../../docs/data-migration.md#before-opening-dcldev-to-the-community)
+separates missing copy tools, incomplete features and recoverable session loss.
+
+## Storage destinations
+
+Run the copier, row import and verification with the node's effective storage
+environment. Examples below omit content/item-file destination flags and inherit
+these variables, supporting both layouts without conflicting options:
+
+| Tree | Named-tree setting and flag | Legacy layout and flags |
+| --- | --- | --- |
+| Public content | `STORAGE_CONTENT_DIR` or `--content-dir DIR`, an existing absolute directory holding shards directly. | Without a named content tree, `STORAGE_ROOT_FOLDER` gives `<root>/contents`; copies/verification may use `--to ROOT`, and row imports `--storage-root ROOT`. |
+| Private Builder item files | `STORAGE_ITEM_FILES_DIR` or `--item-files-dir DIR`, an existing absolute directory holding private shards directly. | Without a named item-files tree, `STORAGE_ROOT_FOLDER` gives `<root>/item-files`; Builder copies/verification may use `--to ROOT`, and its row import `--storage-root ROOT`. |
+| Badge art | `BADGES_ASSETS_DIR`, or `--to DIR` on badge copy/verification. | Separate directory; no content-root fallback. |
+
+A named-tree variable may coexist with `STORAGE_ROOT_FOLDER`; it wins for its
+tree. Do not combine its variable or flag with `--to`/`--storage-root` for that
+tree: the importer refuses to guess. For example, with `STORAGE_CONTENT_DIR`
+set, `blobs shop-server --content-dir "$STORAGE_CONTENT_DIR"` and
+`run shop-server --step outfit_thumbnail --step outfit --content-dir "$STORAGE_CONTENT_DIR"`
+are explicit alternatives to inheriting it. With only the legacy root configured,
+use `blobs shop-server --to "$STORAGE_ROOT_FOLDER"` and
+`run shop-server --step outfit_thumbnail --step outfit --storage-root "$STORAGE_ROOT_FOLDER"`.
+Use the same selection for `blobs shop-server --verify`. For Builder use its
+item-files setting or `--item-files-dir` instead of the content-tree setting.
+Keep public content, private item files and badge art on separate, verified
+backing trees. See the guide's
+[destination read-back checks](../../docs/data-migration.md#2-copy-files-that-must-precede-rows).
+
 ## Before a cutover run
 
 - **Blobs first.** Rows that name stored files (builder item contents, camera
@@ -44,23 +107,23 @@ are charged back, `sources/credits-server/MAPPING.md`).
   checking the store holds every blob its imported rows name, and fails when
   one is missing. `blobs worlds-content-server` also goes before `run places`
   (world images are rewritten to the copied thumbnails' CIDs).
-- **Builder item files.** `migrate.py blobs builder-server --from-s3 BUCKET
-  --item-files-dir "$STORAGE_ITEM_FILES_DIR"` copies the files and videos upstream
-  items name from the bucket's `contents/` (or from the public URL that serves them,
+- **Builder item files.** `migrate.py blobs builder-server --from-s3 BUCKET`
+  copies the files and videos upstream items name from the bucket's `contents/` (or from the public URL that serves them,
   `--from-url BASE`, with no credentials) into the node's item-files tree, the
   tree the node reads them from: `STORAGE_ITEM_FILES_DIR` when the node sets it,
-  else `<STORAGE_ROOT_FOLDER>/item-files` (`--to "$STORAGE_ROOT_FOLDER"`).
+  else `<STORAGE_ROOT_FOLDER>/item-files`; see Storage destinations above.
   Run it, its `--verify` and `run builder-server` with the node's `STORAGE_*`
   settings and mounts (`sources/builder-server/MAPPING.md`, "Blobs").
-- **Shop outfit pictures.** Before importing outfits, `migrate.py blobs shop-server
-  --to "$STORAGE_ROOT_FOLDER"` copies `outfit_thumbnails.bytes` directly from
-  `SHOP_SERVER_DATABASE_URL` into the store and records each picture's CID and size.
+- **Shop outfit pictures.** Before importing outfits, `migrate.py blobs shop-server`
+  copies `outfit_thumbnails.bytes` directly from `SHOP_SERVER_DATABASE_URL` into the store and records each picture's CID and size.
   Then import only the outfit steps, without the treasury:
 
   ```sh
-  python3 tooling/migration/migrate.py blobs shop-server --to "$STORAGE_ROOT_FOLDER"
-  python3 tooling/migration/migrate.py run shop-server --step outfit_thumbnail --step outfit --storage-root "$STORAGE_ROOT_FOLDER"
-  python3 tooling/migration/migrate.py blobs shop-server --verify --to "$STORAGE_ROOT_FOLDER"
+  python3 tooling/migration/migrate.py blobs shop-server
+  python3 tooling/migration/migrate.py blobs shop-server --verify
+  python3 tooling/migration/migrate.py run shop-server --step outfit_thumbnail --step outfit --dry-run
+  python3 tooling/migration/migrate.py run shop-server --step outfit_thumbnail --step outfit
+  python3 tooling/migration/migrate.py blobs shop-server --verify
   ```
 
   `TARGET_DATABASE_URL` names the initialized destination database. The copy reads
@@ -97,14 +160,14 @@ are charged back, `sources/credits-server/MAPPING.md`).
   It writes with the node's upload rules: the directory must already exist,
   no link beneath it is followed, and a texture counts as copied only once
   its directory is synced and it reads back whole.
-- **Community thumbnails.** After `run social-service-ea`, `migrate.py blobs social-service-ea
-  --to "$STORAGE_ROOT_FOLDER"` reads each imported community's picture from upstream's CDN
+- **Community thumbnails.** After `run social-service-ea`,
+  `migrate.py blobs social-service-ea` reads each imported community's picture from upstream's CDN
   (`social/communities/<id>/raw-thumbnail.png` under `https://assets-cdn.decentraland.org/`, or
   `--from-url`, or `--from-dir` laid out by path) into the store and records it
   in `social.community_thumbnails`, as the node's own upload does. Communities upstream has no
   picture for keep none, and a thumbnail the node already holds stays. A re-run retries only the
   communities still without one (`sources/social-service-ea/MAPPING.md`).
-- **Event posters.** After `run events`, `migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"`
+- **Event posters.** After `run events`, `migrate.py blobs events`
   reads each poster the node's events name (`/poster[-vertical]/<file>`) from upstream's bucket
   (`https://events-assets-099ac00.decentraland.org/`, or `--from-url`, or `--from-dir` laid out
   by path) into the store and indexes it in `explore.poster`. Set `EVENTS_POSTER_UPSTREAM_URL` to an empty
@@ -127,8 +190,9 @@ are charged back, `sources/credits-server/MAPPING.md`).
 - **External state needs a separate handover.** These SQL imports do not copy
   referral Redis login-day state, live voice/streaming sessions or provider
   ownership. Export/reconcile that state or drain it before activation. Builder
-  media need its documented external transfer; Camera uses the offline filename
-  copy described in `sources/camera-reel-service/MAPPING.md`. Database
+  media use `blobs builder-server` and its byte-verification command; Camera
+  uses the offline filename copy described in
+  `sources/camera-reel-service/MAPPING.md`. Database
   rows alone are not a complete service migration.
 - **Content denylist file.** An old content server also hides the ids listed
   in `<STORAGE_ROOT_FOLDER>/<DENYLIST_FILE_NAME>` on its host (`denylist.txt`
@@ -217,19 +281,21 @@ export PLACES_DATABASE_URL=postgres://...      # one variable per source, see `l
 python3 tooling/migration/migrate.py list                 # sources, steps, variables
 python3 tooling/migration/migrate.py check places         # validate manifests and SQL, no writes
 python3 tooling/migration/migrate.py run places --dry-run # load everything, then roll back
+python3 tooling/migration/migrate.py run places --dry-run --compare # would loading again change anything?
+python3 tooling/migration/migrate.py fingerprint places   # row count and digest per step, read from the source
 python3 tooling/migration/migrate.py run places           # migrate, resuming where it stopped
 python3 tooling/migration/migrate.py run all              # excludes credits, shop and marketplace
 python3 tooling/migration/migrate.py status               # checkpoints per step
 python3 tooling/migration/migrate.py run places --since 2026-10-01T00:00:00Z
 python3 tooling/migration/migrate.py run places --since last
-python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --item-files-dir "$STORAGE_ITEM_FILES_DIR"
-python3 tooling/migration/migrate.py blobs builder-server --from-url https://BUCKET-WEBSITE-HOST/contents --item-files-dir "$STORAGE_ITEM_FILES_DIR"
-python3 tooling/migration/migrate.py blobs builder-server --verify --item-files-dir "$STORAGE_ITEM_FILES_DIR"
-python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --item-files-dir "$STORAGE_ITEM_FILES_DIR" --repair
+python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR
+python3 tooling/migration/migrate.py blobs worlds-content-server --verify
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET
+python3 tooling/migration/migrate.py blobs builder-server --from-url https://BUCKET-WEBSITE-HOST/contents
+python3 tooling/migration/migrate.py blobs builder-server --verify
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --repair
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
-python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`
+python3 tooling/migration/migrate.py blobs events  # after `run events`
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --content-dir "$STORAGE_CONTENT_DIR"
 python3 tooling/migration/migrate.py worlds-limits whitelist.json --max-size-mb 100
 python3 tooling/migration/migrate.py worlds-unban-quota-blocks --dry-run   # one-off, see the worlds MAPPING.md
@@ -275,6 +341,8 @@ Existing target blocks may also be present. Use the target's
 `BLOCKED_WORLD_NAMES` setting because the global denylist matches names
 differently.
 
+### Preserving local Worlds
+
 When a target already hosts local World deployments or settings, pass their
 names as a JSON array with `--worlds-preserve-target-names` on every Places or
 Worlds run for that target, including fresh walks, resumed walks, and
@@ -293,6 +361,8 @@ To refresh the communities connected to those Worlds, select the
 and `community_places` and pass `--community-ids communities.json`. This
 limits those steps and membership reconciliation to the community UUIDs in
 the file. Each scoped run keeps its own checkpoints.
+
+### Financial handover
 
 Import financial state only at the service handover, with upstream writers
 stopped, in-flight operations settled and the replacement's money-moving
@@ -379,6 +449,7 @@ Options of `run`:
 | Option | Effect |
 | --- | --- |
 | `--dry-run` | Plans the walk a real run would take from the stored checkpoints, then loads every selected step of every selected source in one target transaction and rolls it back, so later steps and sources see what earlier ones would write. Prints row counts per step and keeps no rows. Each step's extract is staged whole under `--work-dir`, so `--batch-size` does not apply. The transaction holds the row locks of everything it loads until it ends, and sequences it draws from stay advanced (sequences are not transactional): run it when the target is not serving, or accept the gaps. |
+| `--compare` | With `--dry-run`: loads every row again, compares the tables the loads wrote with what they held before, rolls back and exits 1 when any differs ([Checking an import](#checking-an-import)). |
 | `--step NAME` | Only these steps (repeatable). |
 | `--since TS` | Re-imports rows whose watermark is at or after `TS` (ISO 8601). Steps without a watermark re-scan fully. Refused while a step has an interrupted walk from another `--since`: finish it with a plain `run`, or pass `--restart`. |
 | `--since last` | `--since` the last completed walk of each step, minus `--overlap` (what a plain `run` does too). An interrupted walk is resumed instead. |
@@ -419,6 +490,56 @@ CA store unless `PGSSLROOTCERT` or `~/.postgresql/root.crt` names a CA (pass
 
 Database errors are printed terse, without the failing row; `--verbose-errors`
 (before the command) adds PostgreSQL's DETAIL, which can print row values.
+
+## Checking an import
+
+`fingerprint SOURCE...` reads only the source. It prints each step's row count
+and the SHA-256 of its extract in cursor order. Run it twice while a source is
+frozen: a line that differs means that something still writes there. An extract
+that reads the clock is no evidence: `social-service-ea/community_ranking_metrics`
+differs on every run, and four `credits-server` steps differ when something
+expires in between. `all` leaves out the same sources as `run all` and names
+them.
+
+`run SOURCE... --dry-run --compare` checks the target against the source by
+loading everything again. It ignores the checkpoints, runs the real loads in one
+transaction, compares each table they wrote by primary key and rolls back. Pass
+the same options as the import. Before loading it forgets, in that transaction,
+the import records whose row is gone, so a lost row is loaded again
+instead of being kept as deleted by the node. Per table it prints:
+
+- **missing**: rows the load would add, so the import lacks them;
+- **changed**: rows it would alter, with the names of the columns, never values;
+- **the load would remove**: rows it would delete;
+- **no load wrote to it, not compared**: a step names the table but wrote nothing.
+  Some loads write only what differs, so this can be correct. Check the row
+  count it prints and the load's notices.
+
+It exits 1 when a table differs, when a step read rows but its tables are empty
+and got none, or when no step read a row.
+
+It cannot see:
+
+- a source row that the extract or the load leaves out. The load's notices count some of them;
+- a target row whose source row is gone, unless the step reconciles deletions. A
+  target loaded once from a frozen source has none;
+- a value the load keeps on purpose, because the target's is newer, greater or
+  no longer the one the import wrote;
+- how many times a row repeats in a table without a primary key;
+- blobs (`blobs --verify`) and Camera Reel, which it refuses.
+
+A table can differ without being wrong when a load or a trigger stamps the
+current time or queues work (`shop.trade_listing_dirty` does, after some
+`marketplace-server` loads), or when a second load completes a document that the
+first stored as it came (`social.user_badge_progress.progress` gains an absent
+`steps`). Compare once in a rehearsal, right after its import, and explain each
+such table there. The whole written tables are copied to `--work-dir` and to
+temporary tables on the target.
+
+Run it on a clone or while every write to the target is closed. The rows are
+unlocked between the two reads, so a write in between shows as a difference. Each
+read covers all the written tables in one statement: raise `--statement-timeout`
+if the default 30 minutes is short.
 
 ## How a step runs
 
