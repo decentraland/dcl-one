@@ -164,6 +164,7 @@ fn decode(payload: &str) -> Result<Vec<TrackItem>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::segment_system::tests::batch_items;
 
     #[test]
     fn payment_queue_keeps_uuidv4_and_retries_replaced_ids_unchanged() {
@@ -196,11 +197,9 @@ mod tests {
             );
         }
 
-        let batch = metrics.next_batch("user", now);
+        let batch = batch_items(&mut metrics, now);
         assert_eq!(batch.len(), inputs.len());
-        assert_eq!(metrics.next_batch("user", now), batch);
-        for (item, requested) in batch.iter().zip(inputs) {
-            let wire: serde_json::Value = serde_json::from_str(item).unwrap();
+        for (wire, requested) in batch.iter().zip(inputs) {
             let actual = wire["messageId"].as_str().unwrap();
             let id = Uuid::parse_str(actual).unwrap();
             assert_eq!(id.get_version(), Some(uuid::Version::Random));
@@ -311,11 +310,7 @@ mod tests {
         let that_day = chrono::DateTime::parse_from_rfc3339("2026-07-02T14:00:00Z")
             .unwrap()
             .to_utc();
-        let events: Vec<serde_json::Value> = metrics
-            .next_batch("user", that_day)
-            .iter()
-            .map(|wire| serde_json::from_str(wire).unwrap())
-            .collect();
+        let events = batch_items(&mut metrics, that_day);
         assert_eq!(events.len(), 2);
         assert_eq!(
             events[0]["properties"]["dcl_eth_address"],
@@ -360,7 +355,7 @@ mod tests {
                 &common,
             );
         }
-        assert!(metrics.next_batch("user", now).is_empty());
+        assert!(batch_items(&mut metrics, now).is_empty());
     }
 
     #[test]
@@ -377,11 +372,7 @@ mod tests {
         let now = chrono::DateTime::parse_from_rfc3339("2026-07-02T14:00:00Z")
             .unwrap()
             .to_utc();
-        let events: Vec<serde_json::Value> = metrics
-            .next_batch("user", now)
-            .iter()
-            .map(|wire| serde_json::from_str(wire).unwrap())
-            .collect();
+        let events = batch_items(&mut metrics, now);
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["event"], "donation_ended");
         assert_eq!(events[0]["properties"]["outcome"], "sent");
@@ -414,10 +405,16 @@ mod tests {
         let that_day = chrono::DateTime::parse_from_rfc3339("2026-07-02T14:00:00Z")
             .unwrap()
             .to_utc();
-        let batch = metrics.next_batch("user", that_day);
-        let json: serde_json::Value = serde_json::from_str(&batch[0]).unwrap();
+        let batches = metrics.take_batches("user", "key", that_day);
+        let [segment::Message::Batch(batch)] = &batches[..] else {
+            panic!("one batch");
+        };
+        let json = serde_json::to_value(&batch.batch[0]).unwrap();
         assert_eq!(json["event"], "Screen Viewed");
-        assert_eq!(json["timestamp"], "2026-07-02T13:38:08.243Z");
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(json["timestamp"].as_str().unwrap()).unwrap(),
+            chrono::DateTime::parse_from_rfc3339("2026-07-02T13:38:08.243Z").unwrap()
+        );
         assert_eq!(json["messageId"], "m-page");
         assert_eq!(json["properties"]["screen_name"], "LOBBY");
         assert_eq!(json["properties"]["session_id"], "page");

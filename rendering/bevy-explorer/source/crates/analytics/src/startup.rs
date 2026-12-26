@@ -74,13 +74,10 @@ mod tests {
 
         app.update();
         app.update();
-        let events: Vec<serde_json::Value> = app
-            .world_mut()
-            .resource_mut::<SegmentMetricsEvents>()
-            .next_batch("user", chrono::Utc::now())
-            .iter()
-            .map(|wire| serde_json::from_str(wire).unwrap())
-            .collect();
+        let events = crate::segment_system::tests::batch_items(
+            &mut app.world_mut().resource_mut::<SegmentMetricsEvents>(),
+            chrono::Utc::now(),
+        );
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["event"], "initial_loading");
         assert_eq!(events[0]["properties"]["state"], "started");

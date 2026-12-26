@@ -42,14 +42,21 @@ hyphens at the top level. Segment normalizes property names when it writes wareh
 The Analytics debug section shows the current environment and deployment.
 
 Nothing leaves before the user has accepted the terms (`AppConfig::terms_accepted()`, set on the
-welcome page). Events queue meanwhile (2000, the oldest dropped) and go out on the first tick
-after, a batch at a time; each carries the time it was queued, so a held event keeps its place. A
-run that never shows the terms (a throwaway `--guest` on a fresh install) never sends. A send has
-15 s to answer. A batch whose send failed (transport, timeout, 408, 429, 5xx) goes out again as it
-was, after 10 s, then twice as long each time up to 10 min, until all of it is older than 36 h;
-one Segment refused (another 4xx) is dropped and the start of Segment's answer logged, for the
-first and then every 30th. An event held longer than 36 h, past what the warehouse reads, is
-dropped rather than sent late, when its batch is built.
+welcome page). Events are held meanwhile (2000, the oldest dropped), each with the time it was
+queued, so a held event keeps its place. A run that never shows the terms (a throwaway `--guest` on
+a fresh install) never sends. Once they are accepted the queue of
+[`decentraland/segment`](https://github.com/decentraland/segment) opens; the held events go into it
+as batches as soon as it is open and then every 10 s, and its daemon sends them (15 s per send
+natively), retries a failed one with a wait that doubles up to 60 s and drops one Segment can never
+take. The queue keeps up to 2000 batches, the oldest dropped. It survives a crash or a quit: natively
+a SQLite file in the config directory (`analytics-queue.sqlite3`, readable by its owner only; a
+second instance on the same profile keeps its queue in memory, and a file SQLite reports as damaged
+is moved to `analytics-queue.sqlite3.corrupt` and replaced), on the web two slot files in the
+origin's private file system (`analytics-queue.a`/`.b`; two tabs share them, the last write wins),
+written after each hand-over and again once the daemon has drained the queue. A native quit
+finishes opening the queue and queues what is still held. The debug section shows where the queue
+keeps its batches (`disk` or `memory`) and how many wait to be sent. An event older than 36 h,
+past what the warehouse reads, is dropped rather than sent late, whether held or queued.
 
 A scene being developed still reports, flagged `is_local_scene` on every event as the desktop
 client does, so the warehouse filters previews out of visits while keeping their crashes and
@@ -161,8 +168,8 @@ data separate from player-session metrics.
 Pointer summaries use four pending groups (one per event and outcome) outside the ordinary event
 queue. They collect only after consent and discard pending samples on a consent, account, session
 or realm change. The timestamp is the first completion in the group. Summaries have realm but
-no parcel attribution. A send can include them once every 30 seconds if there is room after
-ordinary events. Failed sends of summaries alone are best effort. Requests completed just before
+no parcel attribution. A hand-over to the Segment queue adds them after the ordinary events at
+most once every 30 seconds, and the queue retries them like any batch. Requests completed just before
 a realm or account change can be undercounted when the pending group is dropped. The debug panel
 shows how many groups are pending and the stream sees each summary selected for delivery.
 
