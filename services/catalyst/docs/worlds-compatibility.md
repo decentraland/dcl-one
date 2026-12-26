@@ -541,7 +541,8 @@ A difference not listed here is a gap, not a decision.
 - **`/index`** leaves out worlds an operator disabled. It pages over worlds
   with a deployed scene, so a page holds `limit` worlds while more remain. A
   page is reused for 30 seconds (or until a mirror pass changes the scenes);
-  `lastUpdated` is its build time.
+  `lastUpdated` is its build time. A scene's title is cut at 512 characters
+  and its description at 4,096.
 - **`/status`** counts rooms and users from this node's presence, live
   (upstream: LiveKit's room listing, cached 60 seconds), answers
   `adapterType: "offline"` without `statusUrl` when no LiveKit host is set,

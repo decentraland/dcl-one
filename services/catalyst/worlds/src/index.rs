@@ -237,16 +237,19 @@ fn bound_index_params(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
     (limit, offset)
 }
 
+/// The longest title and description, in characters: a deployment bounds neither, and one page
+/// carries every world's. The lengths a Places listing keeps.
+const MAX_TITLE_CHARS: usize = 512;
+const MAX_DESCRIPTION_CHARS: usize = 4096;
+
 fn scene_summary(scene: &WorldScene, base_url: &str, now_ms: i64) -> IndexSceneSummary {
     let display = scene.entity.get("metadata").and_then(|m| m.get("display"));
-    let text = |key: &str| {
-        display
-            .and_then(|d| d.get(key))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
+    let text = |key: &str, max: usize| -> String {
+        let text = display.and_then(|d| d.get(key)).and_then(Value::as_str);
+        text.unwrap_or_default().chars().take(max).collect()
     };
-    let (title, description) = (text("title"), text("description"));
+    let title = text("title", MAX_TITLE_CHARS);
+    let description = text("description", MAX_DESCRIPTION_CHARS);
     let thumbnail = display
         .and_then(|d| d.get("navmapThumbnail"))
         .and_then(Value::as_str)
@@ -286,7 +289,9 @@ pub(crate) fn content_file_hash<'a>(entity: &'a Value, file: &str) -> Option<&'a
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_INDEX_LIMIT, bound_index_params, scene_summary};
+    use super::{
+        MAX_DESCRIPTION_CHARS, MAX_INDEX_LIMIT, MAX_TITLE_CHARS, bound_index_params, scene_summary,
+    };
     use crate::queries::WorldScene;
     use serde_json::json;
 
@@ -688,6 +693,25 @@ mod tests {
             body,
             json!({ "id": "s", "title": "", "description": "", "pointers": [], "timestamp": 1234 })
         );
+    }
+
+    #[test]
+    fn scene_summary_cuts_a_long_title_and_description() {
+        let summary = |title: usize, description: usize| {
+            let (title, description) = ("é".repeat(title), "é".repeat(description));
+            let scene = WorldScene {
+                entity_id: "s".into(),
+                entity: json!({ "metadata": { "display": { "title": title, "description": description } } }),
+                parcels: vec![],
+                deployer: "0xowner".into(),
+                mirror_source: None,
+            };
+            let cut = scene_summary(&scene, "https://x", 1);
+            (cut.title.chars().count(), cut.description.chars().count())
+        };
+        let longest = (MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
+        assert_eq!(summary(longest.0, longest.1), longest);
+        assert_eq!(summary(longest.0 + 1, longest.1 + 1), longest);
     }
 
     /// `runtimeVersion: entity.metadata?.runtimeVersion`: a stored `null` is
