@@ -138,7 +138,7 @@ by one fleet leader when it holds local users, queues or sockets.
 | `comms/src/gatekeeper/bus/broker.rs#activate` | subscription | Subscriber tasks forward messages for one active link. | Check task counts return to baseline after repeated reconnects. |
 | `comms/src/stats/mod.rs#subscribe` | subscription | One deadline watcher expires incomplete transfers and exits when the owner disappears. | Keep the event deadline independent of scrape frequency. |
 | `scene-insights/src/tail.rs#tail` | connection | A follower sends updates to one open tail. | Verify cancellation on disconnect and enforce admission limits. |
-| `shared/src/rpc/ws.rs#spawn_configured` | connection | WebSocket transport work belongs to an individual socket. | Bound queues and close both sides on disconnect. |
+| `shared/src/rpc/ws.rs#spawn_with_ordinary_queue` | connection | WebSocket transport work belongs to an individual socket. | Bound queues and close both sides on disconnect. |
 | `worlds/src/scene_state/jsruntime/handle.rs#spawn` | scene | A dedicated thread runs scene code. | Preserve isolation and join on teardown. |
 | `worlds/src/scene_state/jsruntime/scene_thread.rs#run_scene_thread` | scene | A watchdog monitors script execution. | Keep it independent so blocked scripts can still be interrupted. |
 | `content/src/sync/orchestrator.rs#start_steady_state_sync` | peer | Sync starts per-peer work under the orchestrator. | Stop removed peers and drain on lease handoff. |
