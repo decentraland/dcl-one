@@ -1965,6 +1965,9 @@ CREATE TABLE social.profile_images (
     CONSTRAINT profile_images_size_check CHECK (byte_size > 0 AND byte_size <= 8388608)
 );
 
+-- Whether a profile picture has these bytes (`storage::gc`).
+CREATE INDEX profile_images_blob_cid_idx ON social.profile_images (blob_cid);
+
 -- The profile entities whose face and body are to be drawn: one row per
 -- entity, written by the deployment trigger below, by a /profile-images
 -- request that found nothing stored and by `catalyst

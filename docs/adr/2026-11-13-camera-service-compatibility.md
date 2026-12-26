@@ -31,9 +31,9 @@ filename and accepted MIME, so two aliases for identical bytes can retain
 different declared media types. Public URLs concatenate the configured base
 and filename literally. The byte handler resolves each alias through the photo
 row and applies moderation. Reupload may release deletion withholding, while
-rejection remains durable until an explicit moderation change. Camera handler
-verdict transactions and their in-process denylist projection are serialized;
-blob I/O runs outside that critical section.
+rejection remains durable until an explicit moderation change. Camera verdict
+transactions on one hash are serialized in the database, and their in-process
+denylist projections in the handlers; blob I/O runs outside both.
 
 Photo events and their consumers use the existing database and job registry.
 The Credits photo worker commits its receipt, progress, locally signed MANA

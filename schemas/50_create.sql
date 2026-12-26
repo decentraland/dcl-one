@@ -585,13 +585,14 @@ CREATE INDEX validator_seen_signatures_expires_idx ON builder.validator_seen_sig
 -- route already answers 404 from `images.review_status`; this relation is
 -- what makes the verdict hold on the content server's `/contents/{hash}`
 -- (root and worlds nest) and the builder's: the process loads it into the
--- shared in-memory `content::Denylist` at boot and on every write. A hash is
--- withheld only while no non-rejected `images` row and no
--- `content.content_files` / `builder.uploaded_contents` row names it (an
--- owner's delete must not hide a deployed file that happens to be the same
--- bytes); world scene files are named inside `worlds.world_scenes.entity`
--- and are not checked. `image_id` is the
--- row whose verdict wrote it, kept as a fact (no FK: a deleted row is gone).
+-- shared in-memory `content::Denylist` at boot and on every write. A
+-- rejection withholds its hashes whatever names them. A delete withholds a
+-- hash only when no non-rejected `images` row and no other published content
+-- names it (`storage::gc::pictures_among_on`, with
+-- `builder.uploaded_contents`): an owner's delete must not hide a deployed
+-- file, a poster or a World's file that happens to be the same bytes.
+-- `image_id` is the row whose verdict wrote it, kept as a fact (no FK: a
+-- deleted row is gone).
 CREATE TABLE camera_reel.withheld_blobs (
     hash text NOT NULL,
     image_id uuid NOT NULL,
