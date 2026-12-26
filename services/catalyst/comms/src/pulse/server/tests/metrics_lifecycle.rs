@@ -462,6 +462,30 @@ async fn replay_capacity_and_storage_are_counted_apart() {
 }
 
 #[tokio::test]
+async fn a_failed_journal_shows_admission_closed_until_the_process_ends() {
+    let (handle, _guard) = recorder();
+    let closed = || reading(&handle.render(), "pulse_admission_closed");
+    let mut transports = enet_transports(4).await;
+    let path = JournalPath::new("admission-closed");
+    let (bytes, _, timestamp) = signed_handshake_request().await;
+    let (mut server, gate) = journaled_server(&path.0, timestamp);
+    server.flush_metrics(&mut transports);
+    assert_eq!(closed(), 0);
+
+    assert!(
+        server
+            .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+            .is_none()
+    );
+    gate.send(WriterStep::Fail).unwrap();
+    journal_settled(&mut server).await;
+    for _ in 0..2 {
+        server.flush_metrics(&mut transports);
+        assert_eq!(closed(), 1);
+    }
+}
+
+#[tokio::test]
 async fn unauthenticated_input_counts_ignored_unauthenticated() {
     let (handle, _guard) = recorder();
     let mut transports = enet_transports(4).await;

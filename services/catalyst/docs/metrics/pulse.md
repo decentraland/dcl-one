@@ -52,6 +52,7 @@ estimate of the connections the server did not choose to end; it is exact for no
 | `pulse_connections_opened_total` | counter `transport` = `enet`, `webtransport` | A connection admitted to the server. |
 | `pulse_connections_closed_total` | counter `transport` | An admitted connection released. |
 | `pulse_connections` | gauge `transport` | Opened minus closed, set once per base tick. |
+| `pulse_admission_closed` | gauge | 1 when the [replay journal failed](../comms/pulse-replay-state.md#a-write-fails-while-pulse-runs), so Pulse refuses every new player until it restarts; otherwise 0. Alert on 1. |
 
 ## Handshakes and dropped input
 
