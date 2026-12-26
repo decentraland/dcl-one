@@ -20,7 +20,7 @@ import { placeCreator } from '@explorer-core/features/places/placesApi'
 import type { Community, Friend, GalleryPhoto } from '@explorer-core/engine/protocol'
 import { CommunityCard, FriendCard, GalleryCard, LandingCard, LiveEventCard, PlaceCard, UpcomingEventCard, type ConnectedFriend } from './LobbyCards'
 import { LobbyRail } from './LobbyRail'
-import { useProfile } from '../session/profileStore'
+import { useFriendIdentity } from '../friends/useFriendIdentity'
 import type { FriendLocation, LandingState } from './useLobbyData'
 import styles from './LobbyWidgets.module.css'
 
@@ -193,30 +193,17 @@ function UpcomingEvents({ ctx }: { ctx: LobbyWidgetContext }): React.JSX.Element
   )
 }
 
-/** The friend, named from their profile or by their short address when the social service sent no name. */
-function useNamedFriend(friend: Friend): Friend {
-  const nameless = friend.name.trim() === ''
-  const profile = useProfile(nameless ? friend.address : '')
-  if (!nameless) return friend
-  return {
-    ...friend,
-    name: nameOrAddress(profile, friend.address),
-    claimed: profile?.hasClaimedName,
-    nameColor: friend.nameColor ?? profile?.nameColor,
-    picture: friend.picture ?? profile?.picture
-  }
-}
-
 function OnlineFriend({ ctx, friend }: { ctx: LobbyWidgetContext; friend: Friend }): React.JSX.Element {
-  const f = useNamedFriend(friend)
+  const f = useFriendIdentity(friend, true)
+  const name = nameOrAddress(f, f.address)
   const location = ctx.locations.get(f.address.toLowerCase())
   const joinable = location != null && location.where.kind !== 'unknown'
   return (
     <FriendCard
-      name={f.name}
+      name={name}
       walletTag={f.claimed ? null : `#${f.address.slice(-4)}`}
       verified={f.claimed === true}
-      color={userColor(f.address, f.name, f.claimed, f.nameColor)}
+      color={userColor(f.address, name, f.claimed, f.nameColor)}
       picture={f.picture ?? null}
       presence={f.status === 'away' ? 'away' : f.status === 'online' ? 'online' : 'offline'}
       location={location?.title ?? 'Locating…'}

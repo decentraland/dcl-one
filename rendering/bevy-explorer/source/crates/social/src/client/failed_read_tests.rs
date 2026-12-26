@@ -277,6 +277,57 @@ fn a_failed_read_at_connect_does_not_clear_the_blocks_or_the_requests() {
     assert!(next.handler.blocked.contains(&address(BLOCKED)));
 }
 
+/// A list kept over a failed read can hold a request that ended meanwhile.
+#[test]
+fn a_live_change_leaves_nobody_in_both_request_lists_or_a_friend_in_one() {
+    use friendship_update::{AcceptResponse, RequestResponse, Update};
+    let requester = address(REQUESTER);
+    let friend = FriendProfile {
+        address: REQUESTER.to_owned(),
+        ..Default::default()
+    };
+    let request = FriendshipRequestResponse {
+        friend: Some(friend.clone()),
+        ..Default::default()
+    };
+    let received = Update::Request(RequestResponse {
+        friend: Some(friend.clone()),
+        ..Default::default()
+    });
+    let accepted = Update::Accept(AcceptResponse {
+        user: Some(User {
+            address: REQUESTER.to_owned(),
+        }),
+    });
+    let sent = FriendData::OwnRequestSent {
+        address: requester,
+        req: request.clone(),
+    };
+    let accepted_here = FriendData::OwnRequestAccepted {
+        address: requester,
+        profile: friend,
+    };
+    for (event, expected) in [
+        (FriendData::FriendshipEvent(received), (true, false, false)),
+        (sent, (false, true, false)),
+        (FriendData::FriendshipEvent(accepted), (false, false, true)),
+        (accepted_here, (false, false, true)),
+    ] {
+        let mut client = Client::new();
+        let handler = &mut client.handler;
+        handler.received_requests.insert(requester, request.clone());
+        handler.sent_requests.insert(requester, request.clone());
+        client.updates.send(event).unwrap();
+        handler.update();
+        let lists = (
+            handler.received_requests.contains_key(&requester),
+            handler.sent_requests.contains_key(&requester),
+            handler.friends.contains_key(&requester),
+        );
+        assert_eq!(lists, expected);
+    }
+}
+
 #[test]
 fn a_failed_read_of_the_blocked_users_reaches_the_caller() {
     IoTaskPool::get_or_init(Default::default);

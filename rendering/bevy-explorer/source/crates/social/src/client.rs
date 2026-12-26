@@ -144,7 +144,7 @@ type CommunityConnectivityCallback =
 type VoiceCallback = Box<dyn Fn(VoiceEvent) + Send + Sync + 'static>;
 
 /// What a handler leaves to the next one of the same account.
-pub struct Carried {
+pub(crate) struct Carried {
     sent_requests: HashMap<Address, FriendshipRequestResponse>,
     received_requests: HashMap<Address, FriendshipRequestResponse>,
     blocked: HashSet<Address>,
@@ -230,7 +230,7 @@ impl SocialClientHandler {
     }
 
     /// Ends this handler and gives what the next one of the same account starts with.
-    pub fn into_carried(self) -> Carried {
+    pub(crate) fn into_carried(self) -> Carried {
         Carried {
             sent_requests: self.sent_requests,
             received_requests: self.received_requests,
@@ -240,7 +240,7 @@ impl SocialClientHandler {
         }
     }
 
-    pub fn carry(&mut self, carried: Carried) {
+    pub(crate) fn carry(&mut self, carried: Carried) {
         self.sent_requests = carried.sent_requests;
         self.received_requests = carried.received_requests;
         self.blocked = carried.blocked;
@@ -521,6 +521,8 @@ impl SocialClientHandler {
                                 warn!("invalid friend request (no address): {body:?}");
                                 continue;
                             };
+                            // a kept list can still hold the answered request to them
+                            self.sent_requests.remove(&address);
                             self.received_requests.insert(
                                 address,
                                 FriendshipRequestResponse {
@@ -538,6 +540,7 @@ impl SocialClientHandler {
                                 warn!("invalid friend accept (no address): {body:?}");
                                 continue;
                             };
+                            self.received_requests.remove(&address);
                             // Move from sent_requests to friends
                             if let Some(req) = self.sent_requests.remove(&address) {
                                 if let Some(profile) = req.friend {
@@ -602,9 +605,11 @@ impl SocialClientHandler {
                     (self.community_connectivity_callback)(&community_id, address, status);
                 }
                 FriendData::OwnRequestSent { address, req } => {
+                    self.received_requests.remove(&address);
                     self.sent_requests.insert(address, req);
                 }
                 FriendData::OwnRequestAccepted { address, profile } => {
+                    self.sent_requests.remove(&address);
                     self.received_requests.remove(&address);
                     self.friends.insert(address, profile);
                 }
@@ -870,7 +875,10 @@ async fn run_one_connection(
 
     // Gather initial data: blocking status. Without it the connection fails and is tried again:
     // until one can read it, the handler keeps the blocks it knows.
-    let blocking = service_module.get_blocking_status().await.map_err(dbgerr)?;
+    let blocking = service_module
+        .get_blocking_status()
+        .await
+        .map_err(|e| anyhow!("get_blocking_status: {e:?}"))?;
     let blocked: HashSet<Address> = blocking
         .blocked_users
         .iter()

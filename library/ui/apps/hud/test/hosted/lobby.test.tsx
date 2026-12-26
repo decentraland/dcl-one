@@ -375,6 +375,21 @@ describe('lobby widgets', () => {
     expect(screen.getByRole('button', { name: "0x0000…00f2's profile" })).toBeInTheDocument()
   })
 
+  it('shows a named friend as the profile store has them, without a request for their profile', async () => {
+    resetProfileStore()
+    const request = vi.fn()
+    setProfileRequester(request)
+    const address = '0x00000000000000000000000000000000000000f3'
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [{ address, name: 'Ada', status: 'online' }]
+    await renderSettled(lobby(session))
+    expect(screen.getByRole('button', { name: "Ada's profile" })).toBeInTheDocument()
+    expect(request).not.toHaveBeenCalled()
+    act(() => receiveProfile(address, { address, name: 'Ada Lovelace', hasClaimedName: true, isGuest: false }))
+    expect(screen.getByRole('button', { name: "Ada Lovelace's profile" })).toBeInTheDocument()
+  })
+
   it("shows a friend's location from a read slower than the 15 s re-check, and starts no second read", async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
