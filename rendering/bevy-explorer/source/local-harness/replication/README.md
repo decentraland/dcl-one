@@ -330,11 +330,12 @@ as_the_local_sessions_do`). The jumps of its first 25 s on `j30-both` and `u150-
 headed sessions whose sender had just connected
 (`the_rig_starts_as_the_sessions_of_a_new_connection_do`).
 
-A key script's client renders on a live client's frame clock, up to 2 ms either way off the display's
-refresh, and its player moves by each frame's own length, as a live client's does. With the player kept on
-the exact frames and only the sends spaced by that clock, the observer jumps twice as often as a live one.
-Both clients refresh at a period of their own, 16.640 to 16.726 ms as the recorded clients' do, so their
-frames slide against the server's 50 ms ticks and a run meets many phases between them. The player moves by
+A key script's client renders on the recorded clients' frame clock, and its player moves by each frame's own
+length, as a live client's does. The display refreshes every 16.667 ms; a frame strays 1 ms about its
+refresh, one in five comes later still, by 2 ms on average, and about five frames in a thousand slip the
+clock by 2.5 ms or more, 6.5 ms on average. The slips slide the frames against the server's 50 ms ticks, so a
+run meets many phases between them. With the player kept on the exact frames and only the sends spaced by
+that clock, the observer jumps twice as often as a live one. The player moves by
 each frame of its client's clock for the whole of that frame, its first from standing too, with the keys held
 as the frame begins, as the movement scene steps it; the clock's frames meet the keys at other moments in
 each run, so the runs end their legs at different points of the 6.3 cm position grid, as far on average as
