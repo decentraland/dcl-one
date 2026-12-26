@@ -41,8 +41,16 @@ describe('when the Admin Tools item is placed', () => {
     expect(params).not.toHaveProperty('rewardsControl');
   });
 
-  it('should edit the admin allow list as wallet addresses', () => {
-    expect(list('authorizedAdminUsers', 'adminAllowList').item.format).toBe('wallet');
+  it('should offer only settings that the item reads', () => {
+    const settings = Object.entries(params as Record<string, ListOf['item']>).map(
+      ([name, { fields }]) => [name, Object.keys(fields)],
+    );
+    expect(Object.fromEntries(settings)).toEqual({
+      moderationControl: ['isEnabled'],
+      textAnnouncementControl: ['isEnabled'],
+      videoControl: ['isEnabled', 'disableVideoPlayersSound', 'videoPlayers'],
+      smartItemsControl: ['isEnabled', 'smartItems'],
+    });
   });
 });
 
