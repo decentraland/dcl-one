@@ -153,7 +153,7 @@ impl Input {
             #[cfg(test)]
             Input::Profile(announcement) => (
                 STREAM_HEADER_BYTES,
-                Message::ProfileAnnouncement(*announcement),
+                Message::ProfileAnnouncement(announcement.clone()),
             ),
         };
         let message = pulse::ClientMessage {

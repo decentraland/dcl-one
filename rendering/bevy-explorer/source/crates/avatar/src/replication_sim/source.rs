@@ -311,10 +311,11 @@ const START_PAST_FEET_PASS: f32 = 0.107;
 const STEP_MOVE_BLEND: f32 = 0.1;
 
 /// How many frames after a foot lands the scene sounds its step. It hears the foot in the engine's
-/// report of the playback, which a tick reads a frame old, from before the frame the engine then
-/// drew (`movement-scene/src/sounds.ts`). In 30 jogs of live sessions, timed by the inputs that
-/// carry the steps, they sound 33 ms later than they would with none.
-const STEP_HEARD_FRAMES: usize = 2;
+/// report of the playback, which a tick reads a frame old (`movement-scene/src/sounds.ts`). In 30
+/// jogs of live sessions, timed by the inputs that carry the steps, they sound 33 ms later than
+/// they would with neither this frame nor the one by which the locomotion follows the player's
+/// speed ([`Locomotion::step`]).
+const STEP_HEARD_FRAMES: usize = 1;
 
 /// The rig's clip for each of the scene's locomotion clips: it has one for the jog and the run.
 const LOCOMOTION_CLIPS: [Clip; 4] = [Clip::Idle, Clip::Walk, Clip::Run, Clip::Run];
@@ -2164,9 +2165,9 @@ mod tests {
         );
     }
 
-    /// A step sounds as the scene hears of it, two frames after the jog puts the foot down.
+    /// A step sounds as the scene hears of it, a frame after the jog puts the foot down.
     #[test]
-    fn a_step_sounds_two_frames_after_the_foot_lands() {
+    fn a_step_sounds_a_frame_after_the_foot_lands() {
         let (mut legs, dt) = (Locomotion::default(), SOURCE_FRAME as f32);
         let marks = STEP_MARKS[Gait::Jog.index() - 1]
             .map(|frame| frame / 60.0 / LOCOMOTION_LENGTHS[Gait::Jog.index()]);
@@ -2191,7 +2192,7 @@ mod tests {
                 .filter(|i| (100..280).contains(i))
                 .collect()
         };
-        let heard: Vec<i32> = landed.iter().map(|i| i + 2).collect();
+        let heard: Vec<i32> = landed.iter().map(|i| i + 1).collect();
         assert!(steady(&heard).len() > 6, "{landed:?}");
         assert_eq!(steady(&sounded), steady(&heard));
     }

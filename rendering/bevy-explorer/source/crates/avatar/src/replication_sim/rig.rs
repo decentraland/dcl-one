@@ -430,7 +430,7 @@ mod tests {
     use super::*;
     use crate::{
         link_cases,
-        replication_sim::{current::CurrentReceiver, spec_run},
+        replication_sim::{content_hash, current::CurrentReceiver, spec_run},
     };
 
     /// On `rate-up` the browser sends the first registration of the jog again while the
@@ -709,14 +709,22 @@ mod tests {
             .map(|seed| {
                 let scenario = on_live_clock(&one_leg(false), seed);
                 let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
-                let registered: Vec<f64> = scenario
+                let registered: Vec<(f64, String)> = scenario
                     .clocked
                     .iter()
                     .filter_map(|frame| Some((frame.t, sender.frame(&scenario.rendered(frame.t))?)))
-                    .flat_map(|(t, sent)| sent.registrations.into_iter().map(move |_| t))
+                    .flat_map(|(t, sent)| {
+                        let files = sent.registrations.into_iter();
+                        files.map(move |file| (t, file.content_hash))
+                    })
                     .collect();
-                // Idle as it connects, then Walk and Jog
-                1000.0 * (registered[2] - registered[1])
+                // a step may sound between the two
+                let at = |clip: &str| {
+                    let file = content_hash(clip);
+                    let found = registered.iter().find(|(_, hash)| *hash == file);
+                    found.expect("the clip is registered").0
+                };
+                1000.0 * (at("Jog") - at("Walk"))
             })
             .collect();
         after.sort_by(f64::total_cmp);
