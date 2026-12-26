@@ -629,8 +629,8 @@ A stalled write keeps the existing five-second deadline and retires the socket.
 The producer waits for each acknowledgement and rechecks topology and privacy
 before writing. Other domains retain their default 16 KiB guarded-frame limit.
 
-Ordinary Social RPC frames use an opt-in pending-message queue in the same
-writer. Its source adaptive capacity is 128 messages with the defaults. The seven
+Ordinary Social RPC frames use a pending-message queue in the same writer. Its
+source adaptive capacity is 128 messages with the defaults. The seven
 `WS_TRANSPORT_*` queue, size-estimate and retry settings use numeric-prefix
 parsing. Fractional queue thresholds and finite large capacities are preserved;
 the queue allocates as messages arrive. Overflow or retry exhaustion closes with
@@ -659,8 +659,7 @@ disables its limit with zero, and the source transport can compute an infinite
 queue capacity. `WS_MAX_BACKPRESSURE`
 still uses an unsigned integer parser, so the source's numeric-prefix,
 fractional, negative and wrapping native conversion forms remain configuration
-differences to check before cutover. Other users of the shared transport keep
-their existing ordinary writer unless they select this queue.
+differences to check before cutover.
 
 Both Social socket protocols read `WS_AUTH_TIMEOUT_IN_MS` and
 `WS_AUTH_SIGNATURE_EXPIRATION_IN_MS` separately using the source environment
