@@ -18,7 +18,10 @@ use std::{collections::VecDeque, time::Duration};
 
 use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
-use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
+use comms::pulse::{
+    PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt, DATAGRAM_HEADER_SIZE,
+    STREAM_HEADER_SIZE,
+};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 use prost::Message as _;
 
@@ -124,13 +127,9 @@ enum Input {
     Profile(pulse::ProfileVersionAnnouncement),
 }
 
-/// The header a client puts ahead of a message in a datagram, bytes: its channel and its sequence.
-const DATAGRAM_HEADER_BYTES: usize = 5;
-
-/// What a client's reliable message takes ahead of it, bytes: the four of its length in the
-/// stream, and the four by which QUIC's frame of a stream, which names its offset and its length,
-/// outgrows the frame of a datagram.
-const STREAM_HEADER_BYTES: usize = 4 + 4;
+/// The bytes by which QUIC's frame of a stream, which names its offset and its length, outgrows
+/// the frame of a datagram that [`crate::link_sim::WIRE_OVERHEAD_BYTES`] counts.
+const STREAM_FRAME_EXTRA: usize = 4;
 
 impl Input {
     /// The bytes the input takes in its datagram or stream, ahead of the wire's own: the whole
@@ -139,20 +138,23 @@ impl Input {
         use pulse::client_message::Message;
         let (header, message) = match input {
             Input::State(state, sample_ms) => (
-                DATAGRAM_HEADER_BYTES,
+                DATAGRAM_HEADER_SIZE,
                 Message::Input(pulse::PlayerStateInput {
                     state: Some(state.clone()),
                     sample_ms: *sample_ms,
                 }),
             ),
-            Input::Teleport(request) => (STREAM_HEADER_BYTES, Message::Teleport(request.clone())),
+            Input::Teleport(request) => (
+                STREAM_HEADER_SIZE + STREAM_FRAME_EXTRA,
+                Message::Teleport(request.clone()),
+            ),
             Input::Registration(registration) => (
-                STREAM_HEADER_BYTES,
+                STREAM_HEADER_SIZE + STREAM_FRAME_EXTRA,
                 Message::SceneContent(registration.clone()),
             ),
             #[cfg(test)]
             Input::Profile(announcement) => (
-                STREAM_HEADER_BYTES,
+                STREAM_HEADER_SIZE + STREAM_FRAME_EXTRA,
                 Message::ProfileAnnouncement(announcement.clone()),
             ),
         };
@@ -707,7 +709,10 @@ mod tests {
         let sampled = 1 + prost::encoding::encoded_len_varint(u64::from(sample_ms));
         let bare = state.encoded_len() + sampled;
         let input = Input::State(state, Some(sample_ms));
-        assert_eq!(Input::wire_size(&(0.0, input)), bare + 4 + 5);
+        assert_eq!(
+            Input::wire_size(&(0.0, input)),
+            bare + 4 + DATAGRAM_HEADER_SIZE
+        );
         let registration = pulse::SceneContentRegistration {
             index: 1,
             scene_hash: "s".repeat(59),
@@ -717,7 +722,7 @@ mod tests {
         assert_eq!(bare, 124, "as long as a live client's");
         let input = Input::Registration(registration);
         let weight = Input::wire_size(&(0.0, input));
-        assert_eq!(weight, bare + 2 + 8);
+        assert_eq!(weight, bare + 2 + STREAM_HEADER_SIZE + 4);
         // the UDP datagrams of the headed sessions' registrations, in every packet log
         assert_eq!(weight + WIRE_OVERHEAD_BYTES - 28, 160);
     }

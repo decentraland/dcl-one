@@ -339,7 +339,8 @@ as the frame begins, as the movement scene steps it; the clock's frames meet the
 each run, so the runs end their legs at different points of the 6.3 cm position grid, as far on average as
 on the exact frames. The movement scene's clip goes out a frame ahead of the velocity it belongs to as the
 player slows: a walk's stop sends its last velocity from the place it rests at, then its rest a pace of 0.1 s
-later. A start sends two inputs a frame apart, and its jog 300 ms after its walk. The cells' own scenarios do
+later. A start sends two inputs a frame apart, and its jog 300 ms after its walk; a jog's stop sends
+the walk it falls to 33 ms after the player stands. The cells' own scenarios do
 none of this.
 
 ### The self replica
