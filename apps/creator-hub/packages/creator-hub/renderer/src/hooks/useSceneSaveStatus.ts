@@ -27,7 +27,7 @@ export const SAVE_EVENT_TIMEOUT_MS = 5000;
 export function useSceneSaveStatus(projectPath: string | undefined) {
   const [status, setStatus] = useState<SceneSaveStatus>('idle');
   const savingSince = useRef<number | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const settleIn = useCallback((next: SceneSaveStatus, delay: number) => {
     clearTimeout(timer.current);

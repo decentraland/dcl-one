@@ -21,7 +21,7 @@ export function useDebugLogForwarding(
   inspectorReadyNonce = 0,
 ) {
   const logBatchRef = useRef<string[]>([]);
-  const timerRef = useRef<ReturnType<typeof setInterval>>();
+  const timerRef = useRef<ReturnType<typeof setInterval>>(undefined);
 
   useEffect(() => {
     if (!isPreviewRunning || !showDebugPanel || !projectPath || !iframeRef.current) return;

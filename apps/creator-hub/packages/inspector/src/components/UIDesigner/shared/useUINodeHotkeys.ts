@@ -8,7 +8,7 @@ import { isAssetExplorerActive } from '../../../redux/ui';
 import { useUINodeActions } from './useUINodeActions';
 
 /** UI-Designer keyboard shortcuts (copy/paste/duplicate/delete), scoped to the panel. */
-export function useUINodeHotkeys(containerRef: RefObject<HTMLElement>): void {
+export function useUINodeHotkeys(containerRef: RefObject<HTMLElement | null>): void {
   const selectedNode = useAppSelector(getSelectedNode);
   const assetExplorerActive = useAppSelector(isAssetExplorerActive);
   const { remove, duplicate } = useUINodeActions();

@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { XYCoord } from 'react-dnd';
 import { useDrag, useDrop } from 'react-dnd';

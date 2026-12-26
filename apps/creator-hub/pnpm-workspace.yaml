@@ -3,6 +3,10 @@ packages:
   - packages/inspector/agents/protocol
 # A flat node_modules: the app's packaging, the SDK's types and the published source maps read one.
 nodeLinker: hoisted
+# Keep the SDK's reconciler under @dcl/react-ecs so both load the same React 18 instance.
+# The Creator Hub renderer and Inspector each use React 19.
+externalDependencies:
+  - react-reconciler
 overrides:
   '@babylonjs/serializers': 8.7.0
   ws: ^8.18.0

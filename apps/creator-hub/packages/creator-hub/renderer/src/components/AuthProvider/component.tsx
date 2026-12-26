@@ -61,7 +61,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [chainId, setChainId] = useState<ChainId>(DEFAULT_CHAIN_ID);
 
-  const walletRef = useRef<string>();
+  const walletRef = useRef<string>(undefined);
   const setWallet = useCallback(
     (next: string | undefined) => {
       if (next === walletRef.current) return;

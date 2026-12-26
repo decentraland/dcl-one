@@ -25,8 +25,9 @@ yarn-debug.log*
 yarn-error.log*
 
 **/public/bundle*
-**/public/terrain-worker*
+/packages/inspector/public/shared-media/
 **/public/editor-tools
+**/public/terrain-worker*
 **/public/bin
 **/public/bevy-engine
 **/bevy-engine.local

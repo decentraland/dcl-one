@@ -17,20 +17,16 @@ const externalModulesArray = getNotBundledModules();
 const SHARED_ALIAS = {
   '@atoms': path.resolve(__dirname, '../creator-hub/renderer/src/atoms'),
   '@dcl/one-ui': path.resolve(__dirname, '../../../../library/ui'),
+  '@dcl/one-ui/foundations.css': path.resolve(
+    __dirname,
+    '../../../../library/ui/foundations/foundations.css',
+  ),
+  '@dcl/one-ui/text-styles.module.css': path.resolve(
+    __dirname,
+    '../../../../library/ui/foundations/typography/text-styles.module.css',
+  ),
   react: path.dirname(require.resolve('react/package.json')),
   'react-dom': path.dirname(require.resolve('react-dom/package.json')),
-};
-
-// This React 18 host takes only the foundations (icons, tokens) from the `@dcl/one-ui` entry: the
-// full entry also carries the sites and Shop apps, whose assets and styles this bundle doesn't load
-// (Tooltip comes by its own path). `tsconfig.json`, `tsconfig.shared.json` and `vitest.config.js`
-// map the bare name the same way; extend them with any new export.
-const ONE_UI_FOUNDATIONS = path.resolve(__dirname, '../../../../library/ui/foundations/index.ts');
-const oneUiFoundationsPlugin = {
-  name: 'one-ui-foundations',
-  setup(build) {
-    build.onResolve({ filter: /^@dcl\/one-ui$/ }, () => ({ path: ONE_UI_FOUNDATIONS }));
-  },
 };
 
 async function main() {
@@ -43,18 +39,20 @@ async function main() {
     bundle: true,
     platform: 'browser',
     outfile: 'public/bundle.js',
-    assetNames: 'editor-tools/[name]-[hash]',
+    assetNames: 'shared-media/[name]-[hash]',
     alias: SHARED_ALIAS,
     // @gltf-transform/core's NodeIO imports these lazily; the editor uses WebIO only.
     external: ['node:fs', 'node:path'],
-    plugins: [oneUiFoundationsPlugin],
     sourcemap: 'linked',
     minify: PRODUCTION,
     loader: {
       '.png': 'dataurl',
-      // The editor tools' pictures (terrain presets, textures): files beside the bundle,
-      // fetched when shown, instead of ~800 KB of base64 in it.
+      // The shared UI's media and the editor tools' pictures (terrain presets, textures): files
+      // beside the bundle, fetched when shown, instead of base64 in it.
       '.jpg': 'file',
+      '.webp': 'file',
+      '.mp4': 'file',
+      '.webm': 'file',
       '.svg': 'dataurl',
       '.eot': 'dataurl',
       '.woff': 'dataurl',
@@ -82,7 +80,7 @@ async function main() {
     platform: 'browser',
     format: 'iife',
     outfile: 'public/terrain-worker.js',
-    assetNames: 'editor-tools/[name]-[hash]',
+    assetNames: 'shared-media/[name]-[hash]',
     alias: SHARED_ALIAS,
     sourcemap: 'linked',
     minify: PRODUCTION,

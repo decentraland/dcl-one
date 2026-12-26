@@ -1,3 +1,4 @@
+import { useDndRef } from '../../../hooks/useDndRef';
 import React, {
   useCallback,
   useContext,
@@ -1148,9 +1149,10 @@ const EmptyRootDropZone: React.FC = () => {
     }),
     [],
   );
+  const dropRef = useDndRef(drop);
   return (
     <div
-      ref={drop}
+      ref={dropRef}
       className={cx('ui-designer-canvas-empty', { over: isOver })}
     >
       <div className="ui-designer-canvas-emptyroot">

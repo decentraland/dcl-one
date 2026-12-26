@@ -10,7 +10,7 @@ const MODAL_OPEN_CLASS = 'ReactModal__Body--open';
 const isModalOpen = () => document.body.classList.contains(MODAL_OPEN_CLASS);
 
 /** Whether the explorer's keys run (clicked inside, no modal open); the store gets the click alone. */
-export function useAssetExplorerActive(containerRef: RefObject<HTMLElement>): boolean {
+export function useAssetExplorerActive(containerRef: RefObject<HTMLElement | null>): boolean {
   const dispatch = useAppDispatch();
   const [clickedInside, setClickedInside] = useState(false);
   const [modalOpen, setModalOpen] = useState(isModalOpen);

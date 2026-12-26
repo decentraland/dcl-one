@@ -96,7 +96,7 @@ export const CallbackField: React.FC<CallbackFieldProps> = ({ field, entity, bou
 interface CallbackMenuProps {
   field: FieldConfig;
   bound?: string;
-  anchorRef: React.RefObject<HTMLElement>;
+  anchorRef: React.RefObject<HTMLElement | null>;
   onPick: (name: string | null) => void;
   onDismiss: () => void;
 }

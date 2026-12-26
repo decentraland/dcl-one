@@ -1,5 +1,6 @@
 import React from 'react';
 import { useDrag } from 'react-dnd';
+import { useDndRef } from '../../../hooks/useDndRef';
 import { cx } from '../../../lib/utils/cx';
 
 import { useAppSelector } from '../../../redux/hooks';
@@ -22,10 +23,11 @@ const PaletteCard: React.FC<{ entry: WidgetDef; enabled: boolean; disabledTitle:
     }),
     [entry.type, entry.preset, enabled],
   );
+  const dragRef = useDndRef(drag);
 
   return (
     <div
-      ref={drag as unknown as React.Ref<HTMLDivElement>}
+      ref={dragRef}
       className={cx('ui-designer-palette-card', { disabled: !enabled })}
       style={{ opacity: isDragging ? 0.4 : 1 }}
       aria-label={`Add ${entry.label}`}

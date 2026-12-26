@@ -3133,7 +3133,7 @@ The brand pink matches the inspector's `--primary-main`, but it's defined separa
 - **Page background:** one `.Main` background for every route, Sign In and the editor included; see [Background (Background)](#background-background).
 - **Input focus: the border, never a ring** (user decision). Every text input and bordered select in the app shows keyboard and pointer focus the way the DS draws it, with no `info.light` ring: the `Text-Input` set `5933:6383` goes from 1px White 40 at rest (1px White 60 on hover) to **1.5px Snow** when focused, and 1.5px System/Red on error; the bordered `Dropdown-Input` goes to **1px Snow** (its Selected state, as `5660:4447` draws it). Snow against the resting White 40 border is 4.66:1, so the border alone keeps focus visible. Code: the shared `components/TextInput` and the `DomainSelect` field. The borderless selects (the View bar's View and Sort by pills) take a **1px Snow inset border on keyboard focus only** (`:focus-visible`, no size shift, nothing on a mouse click), with no ring (user decision); Snow against the bar is 13.50:1. Buttons, links, tabs, menu rows, the atlas map and the other non-input controls keep the 2px `info.light` focus ring
 - Component styles follow CLAUDE.md → "Component styles": a CSS Module beside the component, with values from the tokens.
-- Reuse an atom (`/@/atoms/*`) or a renderer wrapper under `components/` before you build a control. When none fits, hand-roll it, as the settings Accordion is.
+- Use the component `@dcl/one-ui` exports before you build a control ([UI standards](../../../docs/ui-standards.md#composition)). Code that already imports an atom (`/@/atoms/*`) keeps it until that component migrates; the atoms may not grow.
 
 ### Analytics detail
 
