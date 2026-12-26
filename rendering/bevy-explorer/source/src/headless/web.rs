@@ -103,7 +103,8 @@ pub fn headless_run(options: JsValue) -> Result<(), JsValue> {
         filter: "symphonia=warn".to_owned(),
         custom_layer: |_| None,
     });
-    // as the client (lib.rs wasm_default_plugins): only the compute pool has real threads
+    // only the compute pool has real threads: no async worker, unlike the client (lib.rs
+    // wasm_default_plugins), which `common::structs::async_compute_off_thread` tells the crates
     let fixed = |n: usize| TaskPoolThreadAssignmentPolicy {
         min_threads: n,
         max_threads: n,

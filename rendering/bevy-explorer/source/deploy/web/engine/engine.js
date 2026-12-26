@@ -1,7 +1,7 @@
 // Engine logic - ES module
 // Handles WASM/WebGPU initialization and game execution
 
-import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_fps_cap, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
+import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_fps_cap, engine_set_page_focus, engine_set_hud_main_thread_cost, report_async_worker_lost } from "./pkg/webgpu_build.js";
 import { createSandboxHost } from "./sandbox_host.js";
 import { installViewport } from "./render_frames.js";
 import { installContentCachePageFunctions, requestPersistentStorage } from "./content_cache.js";
@@ -38,7 +38,7 @@ function workerMessageHandler(name) {
   return (e) => {
     const data = e.data;
     if (!data) return;
-    if (data.__bevy_ready !== undefined) console.log(`[Main JS] ${name} worker ready`);
+    if (data.__bevy_ready !== undefined) console.log(`[Main JS] ${name} worker ${data.error === undefined ? "ready" : "failed"}`);
     else if (data.type) console.log(`[Main JS] ${name} worker: ${data.type}`);
   };
 }
@@ -471,6 +471,17 @@ export function start(options = {}, onFailed) {
   asyncComputeWorkers.forEach((worker, i) => {
     worker.onerror = workerCrashHandler(`async ${i}`);
     worker.addEventListener("message", workerMessageHandler(`async ${i}`));
+    // a panic ends it, so the one it logged is why it was lost; a trap without one leaves only its error
+    let panic;
+    worker.addEventListener("message", ({ data }) => {
+      if (data?.__bevy_log === "error" && String(data.args[0]).includes("panicked at")) panic = data.args[0];
+      // its entry never returns, so an error means that it trapped or failed as it started: the engine
+      // stops. One whose script did not load posts nothing: its pool's jobs run on the engine's thread
+      if (data?.__bevy_ready === undefined || data.error === undefined) return;
+      // for the watchdog, in case the engine is stuck and never gets to stop
+      window.reportEngineError?.(data.error, `async ${i} worker`);
+      report_async_worker_lost(panic ?? data.error);
+    });
   });
   engineWorker.onerror = workerCrashHandler("engine");
   engineWorker.addEventListener("message", workerMessageHandler("engine"));

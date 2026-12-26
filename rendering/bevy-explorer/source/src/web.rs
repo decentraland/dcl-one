@@ -317,6 +317,16 @@ pub fn report_pointer_lock(locked: bool) {
     platform::report_pointer_lock(locked);
 }
 
+/// Why the async-compute worker is gone, once the page has seen it end.
+static ASYNC_WORKER_LOST: OnceCell<String> = OnceCell::new();
+
+/// Page side: the async-compute worker trapped or failed as it started.
+/// [`stop_without_async_worker`] ends the engine with `reason`.
+#[wasm_bindgen]
+pub fn report_async_worker_lost(reason: String) {
+    let _ = ASYNC_WORKER_LOST.set(reason);
+}
+
 // The page/worker entry points of the media hosts. Defined here rather than in their crates:
 // a `#[wasm_bindgen]` export in a dependency is only linked in if the root crate references it.
 
@@ -683,7 +693,11 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
         // apart from the frames and may close the debug panel before the next, and then its
         // Cancel would leave fullscreen too
         .add_systems(Update, exit_fullscreen.in_set(SceneSets::PostLoop))
-        .add_systems(Last, engine_heartbeat_system);
+        // the heartbeat first: the watchdog ignores an engine that never sent one
+        .add_systems(
+            Last,
+            (engine_heartbeat_system, stop_without_async_worker).chain(),
+        );
     if perf_output::stream::started() {
         app.add_systems(Update, perf_stream_drain)
             .insert_resource(PerfStreamEnd);
@@ -856,6 +870,15 @@ impl Drop for PerfStreamEnd {
 /// Pings the JS watchdog each frame so it can detect a stalled engine loop.
 fn engine_heartbeat_system(_js: JsThread) {
     engine_heartbeat();
+}
+
+/// Ends the engine once its async-compute worker is lost. The pool goes on counting a worker that
+/// joined it, so every later job (collision shapes, glyphs, NFT animations) would never run. One
+/// that failed before it joined stops the engine too: the page can't tell the two apart.
+fn stop_without_async_worker(_js: JsThread) {
+    if let Some(reason) = ASYNC_WORKER_LOST.get() {
+        panic!("the async worker was lost: {reason}");
+    }
 }
 
 fn exit_fullscreen(mut requests: EventReader<ExitFullscreenRequest>, _js: JsThread) {
