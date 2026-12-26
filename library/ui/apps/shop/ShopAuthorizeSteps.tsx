@@ -1,0 +1,133 @@
+// The two steps of an action whose permission is still missing, as the design system's Web file draws an offer's (Offers ·
+// DCL-ONE): Authorize, then the action itself (Sign, Buy, Accept). Each says what it does and what the permission covers,
+// or, while it is under way, what the wallet waits for. It goes in the dialog that asks for the action, on the web modal
+// with its title bar, over that dialog's one button. The caller owns the permission, the action and when one step follows
+// the other: a press of its own for each, or one press for both.
+
+import { useEffect, useRef, type ReactNode } from 'react'
+
+import { Alert } from '../../components/Alert/Alert'
+import { Stepper } from '../../components/Stepper/Stepper'
+import styles from './ShopAuthorizeSteps.module.css'
+import { ShopContractLink } from './ShopContractLink'
+
+type PermissionOn = {
+  /** The contract that is authorized, by name, with a link to its address. */
+  contract: { name: string; href?: string }
+  /** The network it is on, such as "Polygon". */
+  chain: string
+}
+
+/**
+ * What Authorize allows. `mana`: up to an exact amount of the account's MANA, for an offer or a purchase. `collection`:
+ * moving every item of one collection, until the account turns it off. Amounts are whole MANA to show, such as "180".
+ */
+export type ShopPermission =
+  | (PermissionOn & {
+      of: 'mana'
+      for: 'offer' | 'purchase'
+      total: string
+      /** An offer's permission covers every open offer: this one's part of the total and the others'. */
+      parts?: { offer: string; others: string }
+      /** Authorizing has a network fee, as it has on Ethereum. */
+      networkFee?: boolean
+    })
+  | (PermissionOn & { of: 'collection' })
+
+export type ShopAuthorizeStepsProps = {
+  /** The steps, for a screen reader: "Your offer's steps". */
+  label: string
+  /** The second step in a word: "Sign", "Buy". */
+  action: string
+  /** Where the account changes what it authorized. */
+  settingsHref: string
+  /** The step is under way: what the wallet waits for, or what is being done. */
+  busy?: string
+  /** The step's failure, under everything else. */
+  status?: ReactNode
+} & (
+  | { at: 'authorize'; permission: ShopPermission }
+  | {
+      at: 'action'
+      /** What the step does: "Sign your offer". */
+      title: string
+      /** The permission given and what is left to confirm. */
+      lead: ReactNode
+      /** What the permission outlives when the step isn't done: "sign this offer". */
+      unless: string
+    }
+)
+
+const MANA_USE = {
+  offer: { use: 'when a seller accepts your offer', only: 'Only what this offer needs' },
+  purchase: { use: 'for this purchase', only: 'Only what this purchase needs' }
+} as const
+
+/** What Authorize does: its title, the line under it, and what it covers. */
+function says(permission: ShopPermission) {
+  const contract = <ShopContractLink {...permission.contract} />
+  if (permission.of === 'collection')
+    return {
+      title: 'Authorize the sale',
+      lead: (
+        <>
+          First, authorize the {contract} on {permission.chain} to transfer your items of this collection when you sell them.
+        </>
+      ),
+      only: 'Only the first time for this collection'
+    }
+  const { use, only } = MANA_USE[permission.for]
+  return {
+    title: 'Authorize MANA',
+    lead: (
+      <>
+        First, authorize the {contract} on {permission.chain} to use your MANA {use}.{' '}
+        {permission.networkFee ? 'No MANA is charged now: you only pay the network fee.' : 'Nothing is charged now.'}
+      </>
+    ),
+    only: permission.parts ? 'Only what your offers need' : only
+  }
+}
+
+export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
+  const { at, action, busy } = props
+  const ref = useRef<HTMLDivElement>(null)
+  const waiting = busy !== undefined
+  // Each step takes the focus from the button that brought it, and from its own while it is off.
+  useEffect(() => ref.current?.focus(), [at, waiting])
+  const steps = ['Authorize', action]
+  const number = at === 'authorize' ? 1 : 2
+  const { title, lead, only } = props.at === 'authorize' ? says(props.permission) : { ...props, only: undefined }
+  const settings = (
+    <a href={props.settingsHref} target="_blank" rel="noopener noreferrer" aria-label="Settings (opens in a new tab)">
+      Settings
+    </a>
+  )
+  const change = <>You can change it anytime in {settings}.</>
+  return (
+    <div ref={ref} className={styles.root} tabIndex={-1} role="group" aria-label={title}>
+      <Stepper steps={steps} current={number} label={props.label} summary={`Step ${number} of 2 · ${steps[number - 1]}`} />
+      <div className={styles.says}>
+        <h3 className={styles.title}>{title}</h3>
+        <p className={styles.lead}>{lead}</p>
+      </div>
+      {waiting ? (
+        <Alert tone="info">{busy}</Alert>
+      ) : props.at === 'action' ? (
+        <Alert tone="success">
+          It stays authorized even if you don&apos;t {props.unless}. {change}
+        </Alert>
+      ) : props.permission.of === 'collection' ? (
+        <Alert tone="info" title={only}>
+          It covers every item of this collection in your account, until you turn it off in {settings}.
+        </Alert>
+      ) : (
+        <Alert tone="info" title={only}>
+          Up to {props.permission.total} MANA
+          {props.permission.parts ? `: ${props.permission.parts.offer} for this offer and ${props.permission.parts.others} for your other open offers.` : '.'} {change}
+        </Alert>
+      )}
+      {props.status}
+    </div>
+  )
+}
