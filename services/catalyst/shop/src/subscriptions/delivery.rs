@@ -34,6 +34,7 @@ use uuid::Uuid;
 use crate::email::{self, BODY, CONTENT_WIDTH, FONT, HEADING};
 use crate::market::MarketplaceState;
 use crate::shared::identity::Address;
+use crate::shared::markup::escape_html;
 use crate::shared::notifications::{
     KEY_REFUSED, MAX_UNANSWERED_ATTEMPTS, NewNotification, SendFailure, insert_in_app_notifications,
 };
@@ -169,23 +170,6 @@ pub trait AvailabilityMailer: Send + Sync {
         )
         .await
     }
-}
-
-/// Escapes the five HTML-significant characters, so creator-controlled
-/// values (the item name) and URLs cannot inject markup into the body.
-pub fn escape_html(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 pub const ITEM_AVAILABLE_SUBJECT: &str = "An item you asked about is now available";
