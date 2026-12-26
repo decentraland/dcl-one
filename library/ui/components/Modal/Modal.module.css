@@ -632,11 +632,17 @@
       gap: var(--dcl-space-32);
     }
 
+    /* The title bar's dialog is the same on a phone: 48px under the bar and the heading/4 title. */
+    .root[data-layout='titled'][open] {
+      gap: var(--dcl-space-48);
+    }
+
     .title {
       font-size: var(--dcl-font-size-heading-5);
     }
 
-    /* The purchase header keeps heading/4 on a phone, as its mobile frames draw it. */
+    /* The title bar and the purchase header keep heading/4 on a phone, as their mobile frames draw it. */
+    .titleBar .title,
     .titleRow > .title {
       font-size: var(--dcl-font-size-heading-4);
     }

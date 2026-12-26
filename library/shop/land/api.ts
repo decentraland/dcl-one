@@ -208,6 +208,12 @@ export async function fetchNftResult(
   return body?.data?.[0] ?? null;
 }
 
+/** A page of the account's own LAND, parcels and estates together, the newest first. */
+export async function fetchOwnedLandPage(owner: string, page: { first: number; skip: number }, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<{ results: NftResult[]; total: number }> {
+  const body = await client.market.nfts<NftsResponseBody>({ owner: owner.toLowerCase(), isLand: true, sortBy: "newest", ...page }, { signal });
+  return { results: body?.data ?? [], total: body?.total ?? 0 };
+}
+
 /** The account's own LAND, parcels and estates, for the map's "Owned by me" layer. */
 export async function fetchOwnedLand(owner: string, { client, signal, sleep }: { client: ShopClient } & PagesOptions): Promise<NftResult[]> {
   const { rows } = await readPages(async (page) => {

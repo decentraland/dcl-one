@@ -1240,6 +1240,26 @@ class ContentMigrationCases(harness.PostgresCase):
                     self.assertIn(f'builder.items: 1 rows, first: {ITEM}', out + err.getvalue())
                     self.assertEqual(self.builder_digest(tgt), before)
 
+    def test_when_builder_rows_are_lost_the_comparison_should_report_them(self):
+        src, tgt = self.builder_source('builder_lost_src'), self.content_db('builder_lost_tgt')
+        node = self.builder_volume(tgt, 'builder_lost_node')
+        env = {'BUILDER_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
+               'FORUM_URL': 'https://forum.example.test'}
+        run = ('run', 'builder-server', '--storage-root', str(node))
+        tables = ('collections', 'items', 'collection_curations', 'item_curations', 'virtual_third_parties')
+        with unittest.mock.patch.dict(os.environ, env):
+            code, out = self.migrate(*run, sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, 0, out)
+            code, out = self.migrate(*run, '--dry-run', '--compare', sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, 0, out)
+            self.assertIn('builder.items: no load wrote to it, not compared (holds', out)
+            self.sql(tgt, 'SET session_replication_role = replica;\n'
+                          + ''.join(f'DELETE FROM builder.{t} WHERE ctid = (SELECT min(ctid) FROM builder.{t});\n' for t in tables))
+            code, out = self.migrate(*run, '--dry-run', '--compare', sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        for table in tables:
+            self.assertIn(f'builder.{table}: 1 missing', out)
+
     def builder_volume(self, tgt, name):
         """A node volume whose item-files tree holds the model `builder_source` names, recorded as copied."""
         node = self.tmp / name

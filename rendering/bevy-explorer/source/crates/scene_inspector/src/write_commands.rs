@@ -44,7 +44,7 @@ impl StagedBevyUpdates {
         data: Option<&[u8]>,
     ) -> Result<(), String> {
         let (scene_entity, mut ctx) = resolver.resolve_mut()?;
-        ctx.crdt_store.force_update(
+        let timestamp = ctx.crdt_store.force_update(
             component_id,
             crdt_type,
             eid,
@@ -55,18 +55,33 @@ impl StagedBevyUpdates {
         // change without waiting for the scene to echo it back. Pure scene-side components
         // have no entry in CrdtExtractors and are applied when the scene echoes the write.
         if crdt_interfaces.0.contains_key(&component_id) {
-            self.updates.force_update(
-                component_id,
-                crdt_type,
-                eid,
-                data.map(DclReader::new).as_mut(),
-            );
+            self.stage(component_id, crdt_type, eid, timestamp, data);
             if !self.touched.contains(&component_id) {
                 self.touched.push(component_id);
             }
             self.scene_root = Some(scene_entity);
         }
         Ok(())
+    }
+
+    /// Stages a write at the timestamp the scene's store gave it. A system that settles a
+    /// scene's writes by their timestamp, as the ends of an AudioSource clip and of an Animator
+    /// clip are, then reads a console write as the newest, not as one made before that end.
+    fn stage(
+        &mut self,
+        component_id: SceneComponentId,
+        crdt_type: CrdtType,
+        eid: SceneEntityId,
+        timestamp: SceneCrdtTimestamp,
+        data: Option<&[u8]>,
+    ) {
+        self.updates.try_update(
+            component_id,
+            crdt_type,
+            eid,
+            timestamp,
+            data.map(DclReader::new).as_mut(),
+        );
     }
 
     /// Flush staged updates: one `CrdtStateComponent` per component, carrying every entity
@@ -687,5 +702,48 @@ fn highlight_cmd(
                 missing.join(", ")
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_staged_write_carries_the_timestamp_the_scenes_store_gave_it() {
+        let component = SceneComponentId::AUDIO_SOURCE;
+        let eid = SceneEntityId::new(512, 0);
+        let mut store = CrdtStore::default();
+        // the engine has written the component before, as it does when a clip ends
+        for value in [[1u8], [2u8]] {
+            store.force_update(
+                component,
+                CrdtType::LWW_ENT,
+                eid,
+                Some(&mut DclReader::new(&value[..])),
+            );
+        }
+        let mut staged = StagedBevyUpdates::default();
+        let staged_entry = |staged: &StagedBevyUpdates| {
+            let entry = &staged.updates.lww[&component].last_write[&eid];
+            (entry.timestamp, entry.is_some, entry.data.clone())
+        };
+
+        let value = [3u8];
+        let first = store.force_update(
+            component,
+            CrdtType::LWW_ENT,
+            eid,
+            Some(&mut DclReader::new(&value[..])),
+        );
+        staged.stage(component, CrdtType::LWW_ENT, eid, first, Some(&value[..]));
+        assert_eq!(first, SceneCrdtTimestamp(2), "past the engine's writes");
+        assert_eq!(staged_entry(&staged), (first, true, vec![3u8]));
+
+        // a later write of the same batch replaces it, and so does a removal
+        let second = store.force_update(component, CrdtType::LWW_ENT, eid, None);
+        staged.stage(component, CrdtType::LWW_ENT, eid, second, None);
+        assert!(second > first);
+        assert_eq!(staged_entry(&staged), (second, false, Vec::new()));
     }
 }

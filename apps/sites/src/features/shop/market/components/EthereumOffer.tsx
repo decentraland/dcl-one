@@ -28,6 +28,7 @@ import { oneAtATime, TurnTakenError } from "../ethereum/lock";
 import { SendRefusedError } from "../ethereum/sender";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
+import { refuseReported } from "../lib/reported";
 import { createBidTrade, fetchTrade, postTrade, type TradeCreation } from "../lib/trades";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../pages/tokenActionUi";
 import { bidPrice, bidUsd, DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
@@ -45,7 +46,7 @@ const DAY = 86_400_000;
 /** How long the typing has to rest before the fee is worked out for what was typed. */
 const TYPING_REST_MS = 400;
 
-export const EXPIRY_NOTE = `Offers last ${DEFAULT_ETHEREUM_BID_DAYS} days unless you pick another date. Your MANA stays in your account until the seller accepts. Cancelling sooner costs a network fee.`;
+export const EXPIRY_NOTE = `Offers last ${DEFAULT_ETHEREUM_BID_DAYS} days unless you pick another date. Cancelling sooner costs a network fee.`;
 
 const CHANGED = "Your open offers changed, so the offer wasn't sent. Check the amounts and send it again.";
 
@@ -118,8 +119,8 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const kind = landCategoryOf(target.contractAddress)?.category === "estate" ? "Estate" : landCategoryOf(target.contractAddress) ? "LAND" : "Token";
   const asksFor = rested !== null && openWei !== null && !existing && !isOwner;
   const purchase = useMemo<EthereumPurchase | null>(
-    () => (asksFor ? { kind: "offer", chainId, open: openWei!, price: rested!, item: { name: subject.name, kind, image: subject.image } } : null),
-    [asksFor, chainId, openWei, rested, subject.name, subject.image, kind],
+    () => (asksFor ? { kind: "offer", chainId, open: openWei!, price: rested!, token: { contractAddress: target.contractAddress, tokenId: target.tokenId }, item: { name: subject.name, kind, image: subject.image } } : null),
+    [asksFor, chainId, openWei, rested, target.contractAddress, target.tokenId, subject.name, subject.image, kind],
   );
   const view = useEthereumPurchase(purchase, env);
   const latest = useRef<EthereumPurchaseView>(view);
@@ -149,9 +150,10 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   });
   const updated = useFeeUpdated({ ready: ready && !covered, busy: view.busy, buying: funding.dialog !== null });
 
-  /** What the offer rests on, read again: no other offer of the account on it, the same open ones, its date and its Estate. */
+  /** What the offer rests on, read again: no report of the token, no other offer of the account on it, the same open ones, its date and its Estate. */
   const check = async (): Promise<`0x${string}` | undefined> => {
     if (!(expiresAtMs > now())) throw new OfferStoppedError("The expiration date has already passed, so the offer wasn't sent.");
+    await refuseReported(target);
     const [own, total] = await Promise.all([qc.fetchQuery({ ...mineRead, staleTime: 0 }), qc.fetchQuery({ ...openRead, staleTime: 0 })]).catch(() => {
       throw new OfferStoppedError("We couldn't check your other offers, so the offer wasn't sent. Try again in a moment.");
     });
@@ -275,7 +277,8 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     rarity: cardRarity(subject.rarity),
     creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
     detail: estate.detail,
-    ...(subject.price?.kind === "mana" ? { price: <ShopManaAmount wei={subject.price.wei} chainId={chainId} size={20} />, priceInUsd: manaInUsd(subject.price.wei, rate) } : {}),
+    whole: estate.parcels !== undefined && estate.parcels > 1 ? `all ${estate.parcels} parcels of ${subject.name}` : undefined,
+    ...(subject.price?.kind === "mana" ? { price: <ShopManaAmount wei={subject.price.wei} chainId={chainId} size={20} unit="hidden" />, priceInUsd: manaInUsd(subject.price.wei, rate) } : {}),
   };
   const again = (onClick: () => void, label = "Try again") => (
     <Button size="sm" variant="secondary" onClick={onClick}>
@@ -376,7 +379,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     <ShopSendOffer
       item={item}
       step={step}
-      balance={funds !== "checking" && funds.mana.balance !== null ? <ShopManaAmount wei={funds.mana.balance as ManaWei} chainId={chainId} /> : undefined}
+      balance={funds !== "checking" && funds.mana.balance !== null ? <ShopManaAmount wei={funds.mana.balance as ManaWei} chainId={chainId} size={12} unit="hidden" /> : undefined}
       notice={mine.isError ? <LoadFailure error={mine.error} what="Your existing offers" onRetry={() => void mine.refetch()} /> : null}
       onClose={close}
     />

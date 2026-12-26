@@ -6,7 +6,9 @@ import { isShopApiError } from "@shop/api/client";
 import { chainLabel } from "@shop/model/chain";
 import type { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { isUserRejection, isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { AccountChangedError, TxPendingError, TxRevertedError } from "@dcl/one-ui/apps/shop/land/evm";
+import { ReportedTokenError } from "../market/lib/reported";
 import { RentalIndexLagError, RentalInputError, RentedFirstError, RentalUnavailableError } from "./rentals";
 
 export type TxOutcome =
@@ -31,6 +33,7 @@ export function txOutcome(e: unknown): TxOutcome {
   }
   if (e instanceof AccountChangedError) return { kind: "failed", text: e.message + " Switch back, or sign in again with the new account.", retry: true };
   if (e instanceof TxRevertedError) return REVERTED;
+  if (e instanceof ReportedTokenError || (e instanceof AllowanceClearedError && e.cause instanceof ReportedTokenError)) return { kind: "failed", text: e.message, retry: false };
   if (e instanceof RentalInputError) return { kind: "failed", text: e.message, retry: !(e instanceof RentalUnavailableError) };
   if (isShopApiError(e)) return { kind: "failed", text: e.message, retry: e.status !== 401 };
   return { kind: "failed", text: (e as { message?: string } | null)?.message || "Something went wrong. Please try again.", retry: true };

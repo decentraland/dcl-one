@@ -3085,8 +3085,9 @@ mod tests {
         );
     }
 
-    /// The data team cannot rank an excluded world-scene place, and a retired
-    /// identity takes a decision without a notice.
+    /// The data team cannot rank an excluded world-scene place. A retired
+    /// identity takes a decision without a notice while no scene stands on its
+    /// parcels; one that was replaced refuses it, naming the current scene.
     #[tokio::test]
     async fn world_scene_curation_holds_for_the_data_team_and_retired_ids_stay_quiet() {
         let _outbox = crate::moderation_hooks::TEST_LOCK.lock().await;
@@ -3180,6 +3181,18 @@ mod tests {
             .unwrap();
             assert_eq!(queued, notices, "{id}");
         }
+
+        let replaced = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ('curated.dcl.eth', $1::uuid, ARRAY['1,1', '1,2'], NULL, false)")
+            .bind(&replaced)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let path = format!("/api/places/{replaced}/disable");
+        let (status, body) = call(&app, "PATCH", &path, Some("admin"), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(&active), "{body}");
+        assert_eq!(moderation::overlay(&pool, &replaced).await.unwrap(), None);
     }
 
     /// A scene identity that is also a catalogue id: the score path waits on

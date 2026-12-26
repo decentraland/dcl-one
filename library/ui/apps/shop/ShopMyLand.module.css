@@ -1,0 +1,204 @@
+/* My items › LAND: the pills 16px over the panel, and Rented's cards: a White/20 rim at radius/lg, 24px inside (16px on
+   a phone) and between their parts, the 56px map beside the name and the rental's facts, and the steps 12px apart on
+   Black/40 at radius/md. */
+@layer dcl.components {
+  .root,
+  .list,
+  .past {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    min-width: 0;
+  }
+
+  /* The design titles the panel on a phone only; where the sections fold away, their button is beside the title. */
+  .heading {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-16);
+  }
+
+  @media (min-width: 901px) {
+    .heading {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+
+  /* The Shop's card columns: 220px at least, sharing the row; two on a phone. */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--dcl-space-16);
+  }
+
+  .title {
+    composes: text68656164696e672f32 from '../../foundations/typography/text-styles.module.css';
+    flex: 1;
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .rentals {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-32);
+  }
+
+  .list,
+  .steps {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .card {
+    display: flex;
+    box-sizing: border-box;
+    flex-direction: column;
+    gap: var(--dcl-space-24);
+    padding: var(--dcl-space-24);
+    border: 1px solid var(--dcl-transparencies-white-20);
+    border-radius: var(--dcl-radius-lg);
+  }
+
+  .head,
+  .land {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-16);
+    min-width: 0;
+  }
+
+  .land {
+    flex: 1;
+  }
+
+  .info {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+    min-width: 0;
+  }
+
+  .name {
+    composes: text68656164696e672f34 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .name a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .name a:hover {
+    text-decoration: underline;
+  }
+
+  .facts {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+    line-height: 20px; /* body/sm as the design sets it here; the token's is 21px */
+  }
+
+  /* The design's sm button: button/xs, 6px before the icon, where Button's sm is one step larger. */
+  .head .transaction {
+    --button-gap: 6px;
+
+    flex: none;
+    font-weight: 600;
+    font-size: 12px;
+    letter-spacing: normal;
+  }
+
+  .lead {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  .steps {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-12);
+  }
+
+  .step {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-16);
+    padding: var(--dcl-space-12) var(--dcl-space-16);
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-transparencies-black-40);
+    color: var(--dcl-text-primary);
+    text-decoration: none;
+  }
+
+  .step:hover {
+    background: var(--dcl-transparencies-black-60);
+  }
+
+  .step svg {
+    flex: none;
+  }
+
+  .step:focus-visible,
+  .name a:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
+
+  .stepText {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+    min-width: 0;
+  }
+
+  .stepTitle {
+    composes: text626f64792f6d642d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+  }
+
+  .pastTitle {
+    composes: text68656164696e672f35 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    color: var(--dcl-text-primary);
+  }
+
+  /* As tall as the item page's empty Offers, whose content is centred in 423px. */
+  .empty {
+    --es-pad: 0 20px;
+
+    display: grid;
+    min-height: 423px;
+  }
+
+  @media (max-width: 767.98px) {
+    .grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .card {
+      padding: var(--dcl-space-16);
+    }
+
+    .head {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+
+    .land {
+      flex: none;
+      width: 100%;
+    }
+  }
+}

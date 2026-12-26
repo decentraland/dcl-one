@@ -223,7 +223,7 @@ function statusBody(step: Extract<ShopBuyManaStep, { kind: 'status' }>, currency
   return (
     <div className={styles.group} role="status">
       {step.outcome === 'untracked' || step.outcome === 'unconfirmed' ? (
-        <img className={styles.illustration} data-whole="" src={illustrationPending} alt="" width={60} height={60} />
+        <img className={styles.illustration} src={illustrationPending} alt="" width={60} height={60} />
       ) : (
         <img className={styles.illustration} src={illustrationError} alt="" width={60} height={60} />
       )}

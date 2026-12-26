@@ -28,6 +28,8 @@ vi.mock("./rentals", async (original) => ({ ...(await original<object>()), readR
 vi.mock("../market/lib/trades", async (original) => ({ ...(await original<object>()), hasApproval: async () => { if (s.unread) throw new Error("no answer"); return s.allowed; } }));
 vi.mock("../market/lib/rpc", async (original) => ({ ...(await original<object>()), readContract: async () => s.owner }));
 
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { RentalListing } from "@shop/land/rentalTerms";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
@@ -56,6 +58,10 @@ const sign = vi.fn(async (typed: unknown): Promise<string | null> => key.signTyp
 let posted: Record<string, unknown>[];
 let answer: () => { status?: number; body: unknown };
 let restore: () => void;
+/** What the node answers of a report when it is asked before a paid step. */
+let stolen = false;
+/** Runs as it is asked. */
+let whileAsked = () => {};
 
 function manage(result = parcelResult({ owner: OWNER }), answers: Record<string, Answer> = {}) {
   setThirdwebSession({ token: "example-session-1", address: OWNER });
@@ -102,9 +108,13 @@ beforeEach(() => {
   answer = () => ({ status: 201, body: { ok: true, data: rentalListing({ status: "open" }) } });
   primeRemoteFlags(ON);
   restore = marketplaceOn();
+  setShopClient({ market: { reportedToken: async () => (whileAsked(), { ok: true, data: { reported: stolen } }) } } as unknown as ShopClient);
 });
 afterEach(() => {
   report.reported = false;
+  stolen = false;
+  whileAsked = () => {};
+  setShopClient(null);
   vi.restoreAllMocks();
   restore();
   primeRemoteFlags(null);
@@ -212,6 +222,7 @@ describe("when an email account puts its LAND up for rent", () => {
     ["it left the account", () => (s.owner = TENANT), /isn't in your account anymore\. Nothing was listed\./],
     ["it is rented", () => (s.held = { ...s.held, lessor: OWNER, until: NOW + 60n }), /or it's rented\. Nothing was listed\./],
     ["the contract is allowed already", () => (s.allowed = true), /It can be rented for 7 days or 30 days/],
+    ["it was reported as stolen", () => (stolen = true), /This item was reported as stolen, so this can't be completed\. Nothing was listed\./],
   ])("should pay for no permission when %s since", async (_, change, text) => {
     s.allowed = false;
     manage();
@@ -241,6 +252,39 @@ describe("when an email account puts its LAND up for rent", () => {
     if (text) expect(await screen.findByText(text)).toBeInTheDocument();
     else await waitFor(() => expect(confirm).toHaveBeenCalled());
     expect(confirm).toHaveBeenCalledTimes(paid);
+  });
+
+  it("should pay for no permission when the chosen day starts while the report is read", async () => {
+    s.allowed = false;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    whileAsked = () => void vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
+    fireEvent.click(allow);
+    expect(await screen.findByLabelText("Expiration date")).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should hold the permission to its date until it is signed", async () => {
+    s.allowed = false;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    const holds = confirm.mock.calls[0]!.at(-1) as unknown as () => boolean;
+    expect(holds()).toBe(true);
+    vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
+    expect(holds()).toBe(false);
   });
 
   it("should keep a permission on its way on screen when the switch goes off, and ask for none after it", async () => {

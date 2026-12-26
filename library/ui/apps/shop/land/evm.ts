@@ -6,7 +6,7 @@
 // node's read-only JSON-RPC relay (`/rpc/{network}`); writes always go through the buyer's wallet,
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
-import { ALLOWANCE_UNREAD, AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
+import { AllowanceClearedError, AuthorizationUnreadError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
 import { bounded, READ_TIMEOUT_MS, readBudget } from "../../../../web-core/bounded";
 import { resetApprovalQueueForTests, serialized } from "../../../../web-core/approvalQueue";
 import { learnNonce, noteSent, overBy, type Ask } from "@shop/market/lib/sent";
@@ -16,7 +16,7 @@ import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
 import { subscribeWallet } from "../../../../web-core/auth/wallet-events";
 import { catalystBase } from "../../../../web-core/catalyst/client";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { askingFor, requireChain } from "@shop/checkout/chain/wallet-network";
 import { readContract, readContractAt, type ChainReader } from "@shop/land/read";
 
 export { readContract };
@@ -164,7 +164,7 @@ export async function sendTransaction(provider: Eip1193Provider, tx: TxRequest):
   const params: Record<string, string> = { from: tx.from, to: tx.to, data: tx.data };
   if (tx.value && tx.value > 0n) params.value = `0x${tx.value.toString(16)}`;
   assertReviewLive(tx.review);
-  const hash = await provider.request({ method: "eth_sendTransaction", params: [params] });
+  const hash = await provider.request(askingFor({ method: "eth_sendTransaction", params: [params] }, tx));
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet returned no transaction hash.");
   noteSent(hash, tx.from);
   void learnNonce(asking(provider), hash);
@@ -361,7 +361,7 @@ export async function ensureAllowance(
  * `FLOOR_READS` tries `gapMs` apart. Their reads share one budget of two reads (`readBudget`): a head gets what is left of
  * it, and the allowance as of a head at the floor its whole `readMs`, so a slow node isn't cut short with a head in hand.
  * A node that stops answering holds the key for about three reads and the gaps. Once the budget is spent it throws
- * ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves
+ * AuthorizationUnreadError, and nothing is asked. A reader that can't read as of a block leaves
  * those reads to the wallet's. With no floor it is read once, as of the newest block, as it always was.
  */
 async function allowanceSince(
@@ -388,7 +388,7 @@ async function allowanceSince(
       // No answer, or a node that hasn't got that block: tried again with a new head.
     }
   }
-  throw new Error(ALLOWANCE_UNREAD);
+  throw new AuthorizationUnreadError(true);
 }
 
 async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string, release: () => void): Promise<string | null> {

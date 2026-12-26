@@ -3,11 +3,11 @@ import { createRoot } from 'react-dom/client'
 import { Modal } from '../../components/Modal/Modal'
 import '../../foundations/foundations.css'
 
-// `?layout=message|detail|scene|page&tall=1`: one dialog over a page taller than the screen.
+// `?layout=message|detail|scene|titled|page&tall=1`: one dialog over a page taller than the screen.
 const query = new URLSearchParams(location.search)
 const kind = query.get('layout') ?? 'message'
 const tall = query.has('tall')
-const layout = kind === 'page' ? 'scene' : (kind as 'message' | 'detail' | 'scene')
+const layout = kind === 'page' ? 'scene' : (kind as 'message' | 'detail' | 'scene' | 'titled')
 const cover = <div data-cover style={{ aspectRatio: '880 / 449', background: '#333' }} />
 
 if (query.has('sites')) document.body.setAttribute('data-mobile-dialog-motion', '')
@@ -62,7 +62,7 @@ function ModalFixture() {
           pageContent={kind === 'page' || query.has('route')}
           title="Genesis Plaza"
           description={layout === 'message' ? 'You will return to Genesis Plaza.' : undefined}
-          image={layout === 'message' ? undefined : cover}
+          image={layout === 'message' || layout === 'titled' ? undefined : cover}
           desktopDetailClose={query.has('cover-close') ? 'cover' : undefined}
           onClose={() => {
             document.body.dataset.closes = String(Number(document.body.dataset.closes ?? 0) + 1)

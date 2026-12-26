@@ -8,8 +8,8 @@ import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
-import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
-import { useContext, useMemo, useState, type ReactNode } from "react";
+import { QueryClient, QueryClientContext, QueryClientProvider, type UseInfiniteQueryResult } from "@tanstack/react-query";
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -158,18 +158,51 @@ const SOURCE_TEXT: Record<string, string> = {
   "catalyrst-fed": "federation",
 };
 
+type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage" | "refetch">;
+
+/**
+ * The next page of `list`: whether it is on its way, whether it failed (the list keeps what it shows, with the failure after
+ * it), and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would take that read's
+ * place. When their last read failed they are read again first, as a page after them would count them as just read. Called
+ * beside the query, so that both are of the same render.
+ */
+export function useNextPage(list: string, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
+  const [step, setStep] = useState<"none" | "asked" | "reread" | "failed">("none");
+  // What was asked of another list ends with it.
+  const [shown, setShown] = useState(list);
+  if (shown !== list) {
+    setShown(list);
+    setStep("none");
+  }
+  // Decided once drawn, not in the press: a read that has just begun may not be on the page yet. One paused offline hasn't ended.
+  useEffect(() => {
+    if ((step !== "asked" && step !== "reread") || fetchStatus !== "idle") return;
+    if (!isRefetchError) {
+      setStep("none");
+      void fetchNextPage();
+    } else if (step === "asked") {
+      setStep("reread");
+      void refetch();
+    } else setStep("failed");
+  }, [step, fetchStatus, isRefetchError, fetchNextPage, refetch]);
+  const loading = step === "asked" || step === "reread" || isFetchingNextPage;
+  return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load: () => setStep("asked") };
+}
+
 /** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
+  // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
+  const named = what.charAt(0).toLowerCase() + what.slice(1);
   return (
     <div className="mk-note mk-note--error" role="alert" data-testid={outage ? "shop-outage" : "shop-error"}>
       {outage ? (
         <p>
-          We can't load {what.toLowerCase()} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
+          We can't load {named} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
           Nothing is missing from your account; try again later.
         </p>
       ) : (
-        <p>We could not load {what.toLowerCase()}.</p>
+        <p>We couldn't load {named}.</p>
       )}
       {onRetry ? (
         <Button size="sm" variant="secondary" onClick={onRetry}>
