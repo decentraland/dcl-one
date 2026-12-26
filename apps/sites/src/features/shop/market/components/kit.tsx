@@ -160,8 +160,11 @@ const SOURCE_TEXT: Record<string, string> = {
 
 type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage" | "refetch">;
 
-/** The lists whose next page was asked for while their pages were read again: the press stays with its list, shown or not, until that read ends. */
-const pressed = new WeakSet<Query>();
+/**
+ * The lists whose next page was asked for, and what it waits for: the pages shown, read again first (`pages`), or its own request
+ * (`request`). A press stays with its list until that request ends, also while another list is shown, or none.
+ */
+const pressed = new WeakMap<Query, "pages" | "request">();
 
 /**
  * The next page of the list under `queryKey`: whether it is on its way, whether it failed (the list keeps what it shows, with
@@ -172,26 +175,26 @@ const pressed = new WeakSet<Query>();
 export function useNextPage(queryKey: QueryKey, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
   const client = useQueryClient();
   const list = client.getQueryCache().get(hashKey(queryKey)) as Query;
-  const [step, setStep] = useState<"none" | "asked" | "reread" | "failed">(() => (pressed.has(list) ? "asked" : "none"));
+  const [step, setStep] = useState<"none" | "asked" | "reread" | "failed">(() => (pressed.get(list) === "pages" ? "asked" : "none"));
   // Another list has its own press, or none.
   const [shown, setShown] = useState(list);
   if (shown !== list) {
     setShown(list);
-    setStep(pressed.has(list) ? "asked" : "none");
+    setStep(pressed.get(list) === "pages" ? "asked" : "none");
   }
   // Once the list is read again by itself, that failure is over: another one is not of a page asked for.
   if (step === "failed" && !isRefetchError) setStep("none");
-  // One asked for offline waits for a connection in the list's own query, which isn't fetching then. It is told by the query, so
-  // it is still on its way when another list was shown meanwhile, or none.
-  const waits = fetchStatus === "paused" && client.getQueryState(queryKey)?.fetchMeta?.fetchMore?.direction === "forward";
+  // One asked for offline waits for a connection in the list's own query, which isn't fetching then. So may the list alone, read
+  // again: only the press tells them apart.
+  const waits = fetchStatus === "paused" && pressed.get(list) === "request";
   // Decided once drawn, not in the press: a read that has just begun may not be on the page yet. One paused offline hasn't ended.
   useEffect(() => {
     if (step === "none" || step === "failed" || fetchStatus !== "idle") return;
     if (!isRefetchError) {
       // Its request says the rest: it has begun, or waits for a connection, by the next render.
       setStep("none");
-      pressed.delete(list);
-      void fetchNextPage();
+      pressed.set(list, "request");
+      void fetchNextPage().finally(() => pressed.delete(list));
     } else if (step === "asked") {
       setStep("reread");
       void refetch();
@@ -202,7 +205,7 @@ export function useNextPage(queryKey: QueryKey, { fetchStatus, isRefetchError, i
   }, [step, list, fetchStatus, isRefetchError, fetchNextPage, refetch]);
   const loading = step === "asked" || step === "reread" || waits || isFetchingNextPage;
   const load = () => {
-    pressed.add(list);
+    pressed.set(list, "pages");
     setStep("asked");
   };
   return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load };

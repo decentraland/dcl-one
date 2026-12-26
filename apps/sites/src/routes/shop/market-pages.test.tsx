@@ -387,6 +387,42 @@ describe("My items", () => {
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
 
+  it("asks once for the next page asked for offline when the list is filtered otherwise meanwhile", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const pages: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/nfts$/,
+      reply: ({ url }) => {
+        const skip = Number(url.searchParams.get("skip"));
+        const name = url.searchParams.get("isOnSale") === null ? "any" : "kept";
+        return { body: { data: Array.from({ length: 48 }, (_, i) => nftRow({ tokenId: `${skip + i}`, name: `${name} ${skip + i}` })), total: 200 } };
+      },
+    };
+    const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [pages, importable(0)] });
+    const asked = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts") && r.url.searchParams.get("isOnSale") === null).map((r) => r.url.searchParams.get("skip"));
+    const pause = () => act(() => new Promise((done) => setTimeout(done, 100)));
+    const filter = async (status: string, first: string) => {
+      fireEvent.click(screen.getByRole("radio", { name: status }));
+      await screen.findByText(first);
+      await pause();
+    };
+    await screen.findByText("any 0");
+    await filter("Not for Sale", "kept 0");
+    await filter("All", "any 0");
+    const before = asked().length;
+    onlineManager.setOnline(false);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    await filter("Not for Sale", "kept 0");
+    await filter("All", "any 0");
+    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText("any 48")).toBeInTheDocument();
+    await pause();
+    expect(asked().slice(before)).toEqual(["48"]);
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
   it("keeps the items it shows when the next page can't be read, and asks for that page again", async () => {
     let down = true;
     const more: FakeRoute = {
