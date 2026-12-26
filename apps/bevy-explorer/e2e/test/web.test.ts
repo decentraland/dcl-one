@@ -2,9 +2,11 @@
 // a command's reply, a failure, and a real click reaching the page. Without Chrome the cases skip,
 // unless DCL_E2E_REQUIRE_CHROME=1.
 import assert from 'node:assert/strict'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, describe, test } from 'node:test'
-import { ConsoleError } from '../driver/console.ts'
+import { ClientGoneError, ConsoleError } from '../driver/console.ts'
 import { Explorer } from '../driver/explorer.ts'
 import { PACKAGE_ROOT } from '../driver/paths.ts'
 import { serveWebApp, type StaticServer } from '../driver/serve.ts'
@@ -52,6 +54,38 @@ describe('WebConsole', { skip: chrome ? false : 'no Chrome installed' }, () => {
     })
     assert.ok(Date.now() - started < 10_000, `it waited ${Date.now() - started} ms`)
     assert.equal(await web.run('player_position'), '(1, 2, 3)')
+  })
+
+  test('a command to a browser that is gone is a ClientGoneError', async () => {
+    const gone = await WebConsole.launch({ url: server.url, chrome, headless: true, readyTimeoutMs: 60_000 })
+    await gone.close()
+    await assert.rejects(gone.run('/player_position'), ClientGoneError)
+    const started = Date.now()
+    await assert.rejects(new Explorer(gone).waitInWorld(60_000), ClientGoneError)
+    assert.ok(Date.now() - started < 10_000, `it waited ${Date.now() - started} ms`)
+  })
+
+  test('a launch hears the page, keeps the profile it is given and runs its start screen first', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'web-profile-'))
+    const steps: string[] = []
+    const kept = await WebConsole.launch({
+      url: server.url,
+      chrome,
+      headless: true,
+      profile,
+      readyTimeoutMs: 60_000,
+      onMessage: (message) => steps.push(message.text),
+      onStartScreen: async (page) => void steps.push(await page.run('player_position'))
+    })
+    try {
+      steps.push('launched')
+      assert.deepEqual(steps.filter((step) => step === '(1, 2, 3)' || step === 'launched'), ['(1, 2, 3)', 'launched'])
+      assert.match(kept.product, /Chrome\/\d+/)
+    } finally {
+      await kept.close()
+    }
+    assert.ok((await readdir(profile)).length > 0)
+    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   })
 
   test('a HUD click is real input and changes the world state', async () => {

@@ -55,15 +55,39 @@ a frame of the page's origin with both `window.engine_console_command` and
 `window.__dclTrustedInput` (with `{ startScreen: true }`, the page's commands do in place of the
 console), and for the page to draw it (see "Wire protocol"); it rejects when its
 `timeout` (default 120 s) passes first. A page that never draws, such as a minimised headed window,
-makes `ready()` reject at that timeout. `frameTargets()` lists the page and the out-of-process
+makes `ready()` reject at that timeout. When the page or the app frame crashes, `ready()`,
+`console()` and `screenshot()` reject at once with `PAGE_CRASHED`; `isClientGone(message)` tells
+that, an exited browser and a closed driver from a failure a later command can recover from. `frameTargets()` lists the page and the out-of-process
 iframes.
 `DCL_WEB_DRIVER_DEBUG=1` logs what the driver ignores or cannot answer.
 
 `consoleMessages()` is what the page said so far, every frame's: `console.*` calls, uncaught
 exceptions, the browser's own log entries (a request that failed, a worker that would not
 register) and a target that crashed, oldest first, the last 300, each cut at 2000 characters once
-the credentials of the lines run were replaced. `screenshot()` is the page as a
-JPEG. Both are for a boot that does not become ready: what `ready()`'s timeout cannot say.
+the credentials of the lines run were replaced and a line's `%c` colours left out. `screenshot()` is
+the page as a JPEG, in the screen's pixels or, with `{ pageSize: true }`, in the page's own. Both tell
+what `ready()`'s timeout cannot say when a boot does not become ready.
+`launch`'s `onMessage` is called with each of those messages as it comes, past the last 300 too,
+and with a `crash` when Chrome exits without being closed. `processes()` lists the browser's processes
+as `{ id, type, cpuTime }`, so a caller can ask the system what each one uses. `display()` tells what
+the page is drawn with: `{ gpu, width, height, pixelRatio }`.
+`trace(categories)` records a Chrome trace of every process, which holds the page still for about a
+second as it starts. `mark(name)` on what it returns puts a moment in it, on the trace's clock, and
+`end(file)` writes it as gzipped JSON and resolves to `{ lost }`, whether Chrome dropped a part. The
+recording ends by itself when its room (`roomMiB`, 512) is nearly used (`endsAt`, 0.9), and a later
+mark is not in it.
+It is not redacted: a trace holds addresses and can hold credentials.
+`liveObjects({ GPUBuffer: '(buffer) => buffer.size' })` reads every live object of those classes in
+the page's workers and resolves to `{ values, silent }`: what the functions returned, by class, and
+how many workers were too blocked to answer. Chrome collects each worker's garbage first, so it is no
+reading for the middle of a measurement.
+`cdp(method, params, { target })` sends one command of the
+[DevTools protocol](https://chromedevtools.github.io/devtools-protocol/) and resolves to its answer.
+`target` is `page` (the default), `app` (the frame with the console), `browser`, or the `id` of one of
+`targets()`: the page, frames and workers. What is set on the first three lasts. One given by its id is
+attached to for that command only, so a setting there, such as `Network.emulateNetworkConditions`,
+ends with it. It reports no events, and a command that turns off what the driver uses, such as
+`Runtime.disable` on the page, breaks the driver.
 `resizeView([width, height])` lays the page out at that size in CSS px inside the same window,
 as a resized window would, and `resizeView(null)` returns it to the window's size. It resolves once
 the app frame has drawn two frames at the new size (an app frame that filled the page fills it

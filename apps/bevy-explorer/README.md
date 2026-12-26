@@ -18,7 +18,9 @@ desktop needs FFmpeg and the pinned CEF.
 CI uses `build-web.py --shared-build`: Cargo compiles the engine and scene runtime together,
 then the lockfile-matched wasm-bindgen emits two separate modules. `install-web-tools.py`
 checks the release archives' SHA-256 and the binding generator's version against Cargo.lock.
-Optimized builds retain the release compilation settings and run wasm-opt. Unoptimized PR
+Optimized builds retain the release compilation settings and run wasm-opt, which drops the names of
+the engine's functions; `dist/engine-names.txt.gz` keeps them for `perf explain --names`
+([guide](e2e/profile/README.md#explain-slow-frames)). Unoptimized PR
 builds use 16 codegen units; the larger modules trade download size for compilation speed. The
 two settings give every crate a different hash, so each has its own wasm target cache. Main
 fills the unoptimized one in the job `web-pr-target`, which runs `build-web.py --no-opt

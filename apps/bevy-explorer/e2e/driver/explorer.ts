@@ -90,6 +90,8 @@ export interface WorldState {
    *  none (the engine's `Option<String>`). */
   realmName: string | null
   realmConnected: boolean
+  /** Where the realm's content comes from. */
+  contentOrigin?: string | null
   worldHeld: boolean
   outOfWorld: boolean | null
   position: [number, number, number] | null
@@ -659,17 +661,17 @@ export function realmTarget(state: Pick<WorldState, 'realm' | 'realmName'>): str
 }
 
 /** `/live_scenes`: `<title> [<hash>, portable, smart wearable, broken]` per line, the flags
- *  optional, or `no scenes loaded`. */
+ *  optional, or `no scenes loaded`. A scene need not have a title. */
 export function parseLiveScenes(reply: string): LiveScene[] {
   if (reply.trim() === 'no scenes loaded') return []
   return reply
     .split('\n')
     .filter((line) => line.trim() !== '')
     .map((line) => {
-      const match = /^(.*) \[([^,\]]+)((?:, [a-z ]+)*)\]$/.exec(line.trim())
+      const match = /^(?:(.*) )?\[([^,\]]+)((?:, [a-z ]+)*)\]$/.exec(line.trim())
       if (!match) throw new Error(`unparseable live_scenes line: ${line}`)
       const flags = match[3]!.split(',').map((flag) => flag.trim()).filter(Boolean)
-      return { title: match[1]!, hash: match[2]!, portable: flags.includes('portable'), smartWearable: flags.includes('smart wearable'), broken: flags.includes('broken') }
+      return { title: match[1] ?? '', hash: match[2]!, portable: flags.includes('portable'), smartWearable: flags.includes('smart wearable'), broken: flags.includes('broken') }
     })
 }
 

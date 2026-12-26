@@ -194,6 +194,8 @@ describe('scrubCredentials', () => {
     assert.equal(scrubCredentials('AuthLink { signature: "0xdead", kind: x }'), 'AuthLink { signature: "REDACTED", kind: x }')
     assert.equal(scrubCredentials('event signature="0xbeef" ok'), 'event signature="REDACTED" ok')
     assert.equal(scrubCredentials('{"accessToken":"t0k"}'), '{"accessToken":"REDACTED"}')
+    // a quoted text that starts with the name
+    assert.equal(scrubCredentials('{"error":"access_token=t0k&x=1"}'), '{"error":"access_token=REDACTED&x=1"}')
   })
 
   test('replaces base64 of an identity, as /login_identity takes it', () => {

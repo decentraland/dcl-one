@@ -3,7 +3,7 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022"],
+    "lib": ["ES2022", "ES2024.Promise"],
     "types": ["node"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -19,5 +19,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["driver/**/*.ts", "specs/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
+  "include": ["driver/**/*.ts", "specs/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "profile/**/*.ts"]
 }

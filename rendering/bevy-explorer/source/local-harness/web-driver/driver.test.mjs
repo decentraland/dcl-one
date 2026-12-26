@@ -12,15 +12,17 @@
 // its types stripped as each request is served) need a Node with module.stripTypeScriptTypes.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import * as nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { APP_GONE, acceptsBinding, findChrome, launch, redact, secretsOf } from './driver.mjs';
+import { gunzipSync } from 'node:zlib';
+import { APP_GONE, PAGE_CRASHED, acceptsBinding, findChrome, isClientGone, launch, redact, secretsOf } from './driver.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, 'fixture');
@@ -212,6 +214,17 @@ const KEY = {
   control: { code: 'ControlLeft', key: 'Control', keyCode: 17, location: 1 },
   shift: { code: 'ShiftLeft', key: 'Shift', keyCode: 16, location: 1 }
 };
+
+// Kill the renderers of the one browser that uses `profile`, as running out of memory does.
+function crashRenderers(profile) {
+  const pids = execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' })
+    .split('\n')
+    .filter((line) => line.includes('--type=renderer') && line.includes(`--user-data-dir=${profile}`))
+    .map((line) => Number.parseInt(line, 10))
+    .filter((pid) => pid !== process.pid);
+  assert.ok(pids.length > 0, 'this browser has a renderer');
+  for (const pid of pids) process.kill(pid, 'SIGKILL');
+}
 
 // The events an action causes.
 async function during(driver, action) {
@@ -531,6 +544,203 @@ describe('a frame of another origin', { skip: noChrome }, () => {
   });
 });
 
+describe('onMessage', { skip: noChrome || (process.platform === 'win32' && 'no signal ends Chrome there') }, () => {
+  test('hears the page from its start, and a crash when Chrome exits by itself', { timeout: 120_000 }, async () => {
+    const server = await serve({ isolated: true });
+    const heard = [];
+    const driver = await launch({ url: `${server.url}/?mode=protocol`, chrome, onMessage: (message) => heard.push(message) });
+    try {
+      await driver.ready({ timeout: 60_000 });
+      await driver.console('/fixture_say 400');
+      const said = heard.filter((message) => message.text.startsWith('line '));
+      assert.equal(said.length, 400);
+      assert.ok(driver.consoleMessages().length <= 300);
+      assert.ok(!heard.some((message) => message.kind === 'crash'));
+      const processes = await driver.processes();
+      assert.equal(processes.find(({ type }) => type === 'browser').id, driver.pid);
+      assert.ok(processes.some(({ type }) => type === 'renderer'));
+      const { gpu, width, height, pixelRatio } = await driver.display();
+      assert.ok(gpu.length > 0 && width > 0 && height > 0 && pixelRatio > 0, `${gpu} ${width}x${height} at ${pixelRatio}`);
+      process.kill(driver.pid, 'SIGKILL');
+      await assert.rejects(driver.console('/fixture_state'), /Chrome exited/);
+      assert.match(heard.at(-1).text, /Chrome exited/);
+      assert.equal(heard.at(-1).kind, 'crash');
+    } finally {
+      await driver.close();
+      await server.close();
+    }
+  });
+
+  test('hears no crash when the driver closes Chrome', { timeout: 120_000 }, async () => {
+    const server = await serve({ isolated: true });
+    const heard = [];
+    const driver = await launch({ url: `${server.url}/?mode=protocol`, chrome, onMessage: (message) => heard.push(message) });
+    await driver.close();
+    await server.close();
+    assert.ok(!heard.some((message) => message.kind === 'crash'));
+  });
+});
+
+describe('trace', { skip: noChrome }, () => {
+  let server;
+  let driver;
+  let folder;
+
+  beforeEach(async () => {
+    folder = await mkdtemp(path.join(tmpdir(), 'web-driver-trace-'));
+    server = await serve({ isolated: true });
+    driver = await launch({ url: `${server.url}/?mode=protocol`, chrome });
+    await driver.ready({ timeout: 60_000 });
+  });
+
+  afterEach(async () => {
+    await driver.close();
+    await server.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  test('writes what the page did, with the marks put in it', { timeout: 120_000 }, async () => {
+    const file = path.join(folder, 'trace.json.gz');
+    const recording = await driver.trace(['devtools.timeline', '__metadata']);
+    await recording.mark('before');
+    // it draws the page
+    await driver.screenshot();
+    await recording.mark('after');
+    assert.deepEqual(await recording.end(file), { lost: false });
+    const { traceEvents } = JSON.parse(gunzipSync(await readFile(file)).toString());
+    const at = (mark) => traceEvents.find(({ name, args }) => name === 'clock_sync' && args.sync_id === mark).ts;
+    assert.ok(at('before') < at('after'));
+    assert.ok(traceEvents.some(({ cat, ts }) => cat.includes('devtools.timeline') && ts > at('before') && ts < at('after')));
+  });
+
+  test('ends before its room is used up, with the marks made until then', { timeout: 120_000 }, async () => {
+    const file = path.join(folder, 'trace.json.gz');
+    const recording = await driver.trace(['devtools.timeline', 'cc', 'viz', '__metadata'], { roomMiB: 8, endsAt: 0.3 });
+    await recording.mark('early');
+    for (let shot = 0; shot < 200; shot++) await driver.screenshot();
+    await recording.mark('late');
+    assert.deepEqual(await recording.end(file), { lost: false });
+    const { traceEvents } = JSON.parse(gunzipSync(await readFile(file)).toString());
+    assert.deepEqual(traceEvents.filter(({ name }) => name === 'clock_sync').map(({ args }) => args.sync_id), ['early']);
+  });
+
+  test('can record again after it wrote one', { timeout: 120_000 }, async () => {
+    for (const name of ['one', 'two']) {
+      const recording = await driver.trace(['devtools.timeline', '__metadata']);
+      await recording.end(path.join(folder, name));
+      assert.ok((await stat(path.join(folder, name))).size > 0);
+    }
+  });
+
+  test('fails when Chrome goes away, instead of waiting for it', { timeout: 120_000, skip: process.platform === 'win32' && 'no signal ends Chrome there' }, async () => {
+    const recording = await driver.trace(['devtools.timeline', '__metadata']);
+    const ended = recording.end(path.join(folder, 'trace.json.gz'));
+    process.kill(driver.pid, 'SIGKILL');
+    await assert.rejects(ended, /Chrome exited/);
+  });
+});
+
+describe('liveObjects', { skip: noChrome }, () => {
+  const width = '(canvas) => canvas.width';
+  let server;
+  let driver;
+
+  beforeEach(async () => {
+    server = await serve({ isolated: true });
+    driver = await launch({ url: `${server.url}/?mode=protocol`, chrome });
+    await driver.ready({ timeout: 60_000 });
+    await driver.console('/fixture_workers');
+  });
+
+  afterEach(async () => {
+    await driver.close();
+    await server.close();
+  });
+
+  test('reads what the workers keep, nested ones too, and not what they dropped', { timeout: 120_000 }, async () => {
+    const { values, silent } = await driver.liveObjects({ OffscreenCanvas: width, NoSuchClass: width });
+    values.OffscreenCanvas.sort();
+    assert.deepEqual([values, silent], [{ OffscreenCanvas: [10, 20, 30], NoSuchClass: [] }, 1]);
+  });
+
+  test('reads the same again, and leaves the page answering', { timeout: 120_000 }, async () => {
+    await driver.liveObjects({ OffscreenCanvas: width });
+    assert.equal((await driver.liveObjects({ OffscreenCanvas: width })).values.OffscreenCanvas.length, 3);
+    assert.ok(await driver.console('/fixture_state'));
+  });
+
+  test('leaves out a worker that ends while it is read', { timeout: 120_000 }, async () => {
+    const ends = '(canvas) => { if (canvas.width === 30) close(); return canvas.width; }';
+    const { values } = await driver.liveObjects({ OffscreenCanvas: ends, NoSuchClass: width });
+    assert.deepEqual(values.OffscreenCanvas.filter((kept) => kept !== 30).sort(), [10, 20]);
+  });
+
+  test('fails when a reading does', { timeout: 120_000 }, async () => {
+    await assert.rejects(driver.liveObjects({ OffscreenCanvas: '(canvas) => canvas.no.such' }), /failed on a OffscreenCanvas: TypeError/);
+  });
+});
+
+for (const isolated of [true, false]) {
+  describe(`cdp, app frame ${isolated ? 'out of process' : 'in process'}`, { skip: noChrome }, () => {
+    let server;
+    let driver;
+
+    beforeEach(async () => {
+      server = await serve({ isolated });
+      driver = await launch({ url: `${server.url}/?mode=protocol`, chrome });
+      await driver.ready({ timeout: 60_000 });
+    });
+
+    afterEach(async () => {
+      await driver.close();
+      await server.close();
+    });
+
+    const value = async (expression, target) => (await driver.cdp('Runtime.evaluate', { expression, returnByValue: true }, { target })).result.value;
+
+    test('asks the page, its app frame and the browser', { timeout: 120_000 }, async () => {
+      assert.deepEqual([await value('typeof engine_console_command'), await value('typeof engine_console_command', 'app')], ['undefined', 'function']);
+      assert.match((await driver.cdp('Browser.getVersion', {}, { target: 'browser' })).product, /Chrome/);
+    });
+
+    test('asks a worker by its id, and gives up on one too blocked to answer', { timeout: 120_000 }, async () => {
+      await driver.console('/fixture_workers');
+      const workers = (await driver.targets()).filter(({ type }) => type === 'worker');
+      const ask = ({ id }) => driver.cdp('Runtime.evaluate', { expression: 'self.constructor.name' }, { target: id, timeout: 2_000 }).then(({ result }) => result.value, (error) => error.message);
+      const answers = await Promise.all(workers.map(ask));
+      assert.ok(answers.includes('DedicatedWorkerGlobalScope'), answers.join());
+      assert.ok(answers.includes('Runtime.evaluate did not finish within 2000 ms'), answers.join());
+    });
+
+    test('lists the page and nothing of the browser itself', { timeout: 120_000 }, async () => {
+      const targets = await driver.targets();
+      assert.ok(targets.some(({ type, url }) => type === 'page' && url.startsWith(server.url)));
+      assert.deepEqual(targets.filter(({ url }) => url.startsWith('chrome')), []);
+    });
+
+    test('fails as the browser does, and leaves the page answering', { timeout: 120_000 }, async () => {
+      await assert.rejects(driver.cdp('No.such'), /No\.such/);
+      await assert.rejects(driver.cdp('Runtime.evaluate', {}, { target: 'none' }), /No target/);
+      assert.ok(await driver.console('/fixture_state'));
+    });
+  });
+}
+
+describe('ready', { skip: noChrome }, () => {
+  test('keeps its timeout while the page is too busy to answer', { timeout: 120_000 }, async () => {
+    const server = await serve({ isolated: true });
+    const driver = await launch({ url: `${server.url}/?mode=protocol&busy=8000`, chrome });
+    try {
+      const started = Date.now();
+      await assert.rejects(driver.ready({ timeout: 500 }), /within 500 ms/);
+      assert.ok(Date.now() - started < 4_000, `it waited ${Date.now() - started} ms`);
+    } finally {
+      await driver.close();
+      await server.close();
+    }
+  });
+});
+
 describe('the command line', () => {
   function run(args, input = '') {
     return new Promise((resolve) => {
@@ -602,6 +812,40 @@ for (const isolated of [true, false]) {
       assert.equal(state.crossOriginIsolated, isolated);
     });
   });
+
+  describe(`a page that crashed, ${kind}`, { skip: noChrome || (process.platform === 'win32' && 'no ps to find the renderers with') }, () => {
+    test('fails the command that was running and every later one at once, with PAGE_CRASHED', { timeout: 120_000 }, async () => {
+      const server = await serve({ isolated });
+      const profile = mkdtempSync(path.join(tmpdir(), 'dcl-web-driver-crash-'));
+      const askedOnNews = [];
+      const onMessage = ({ kind }) => {
+        if (kind === 'crash') askedOnNews.push(driver.console('/fixture_state', { timeout: 60_000 }).then(() => 'it answered', (error) => error.message));
+      };
+      const driver = await launch({ url: `${server.url}/?mode=protocol`, chrome, profile, onMessage });
+      try {
+        await driver.ready({ timeout: 60_000 });
+        const started = Date.now();
+        const running = assert.rejects(driver.console('/fixture_hang', { timeout: 60_000 }), { message: PAGE_CRASHED });
+        // a command sent before the kill is in the page by the time the next one has answered
+        await driver.console('/fixture_state');
+        crashRenderers(profile);
+        await running;
+        await assert.rejects(driver.ready({ timeout: 60_000 }), { message: PAGE_CRASHED });
+        await assert.rejects(driver.console('/fixture_state', { timeout: 60_000 }), { message: PAGE_CRASHED });
+        await assert.rejects(driver.screenshot(), { message: PAGE_CRASHED });
+        assert.ok(Date.now() - started < 15_000, `it waited ${Date.now() - started} ms`);
+        assert.ok(driver.consoleMessages().some((message) => message.kind === 'crash'));
+        // whoever asks as the news comes is told the same
+        assert.ok(askedOnNews.length > 0);
+        for (const said of await Promise.all(askedOnNews)) assert.equal(said, PAGE_CRASHED);
+        assert.ok(isClientGone(PAGE_CRASHED) && !isClientGone(APP_GONE));
+      } finally {
+        await driver.close();
+        await server.close();
+        rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      }
+    });
+  });
 }
 
 describe('console and screenshot', { skip: noChrome }, () => {
@@ -614,6 +858,16 @@ describe('console and screenshot', { skip: noChrome }, () => {
     assert.equal(said[0].kind, 'log');
     const shot = await page.driver.screenshot();
     assert.deepEqual([...shot.subarray(0, 2)], [0xff, 0xd8]);
+  });
+
+  test("leaves the colours out of a line, and nothing else that looks like one", async () => {
+    await page.driver.console('/fixture_log {"text":"%cINFO%c a.rs:1%c loaded /%c3%a9","styles":["color: whitesmoke","color: gray","color: inherit"]}');
+    assert.equal(page.driver.consoleMessages().at(-1).text, 'INFO a.rs:1 loaded /%c3%a9');
+  });
+
+  test("takes a picture in the page's own pixels, whatever the screen's ratio", async () => {
+    const { width, height } = await page.driver.display();
+    assert.deepEqual(jpegSize(await page.driver.screenshot({ pageSize: true })), [width, height]);
   });
 });
 

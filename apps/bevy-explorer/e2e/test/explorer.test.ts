@@ -868,6 +868,7 @@ describe('smart wearables and live scenes', () => {
       { title: 'Smart Wearable Fixture', hash: 'e2e123', portable: true, smartWearable: true, broken: false },
       { title: 'Old', hash: 'b1', portable: true, smartWearable: false, broken: true }
     ])
+    assert.deepEqual(parseLiveScenes(' [bafyabc]').map(({ title, hash }) => [title, hash]), [['', 'bafyabc']])
     assert.throws(() => parseLiveScenes('no brackets here'), /unparseable live_scenes line/)
   })
 

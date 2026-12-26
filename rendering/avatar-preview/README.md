@@ -47,7 +47,11 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   `alphaZero` (a screenshot's corners, bottom row, edges or top fifth are fully transparent) and
   `alphaSome` (something is drawn there) expectations on their results), saves each screenshot a step
   returns as `<outPrefix>-step<index>.png`, and exits 0 only when every expectation holds.
+  `--node <origin>` sends the page's and the engine's production requests to that dcl-one node, and
+  `--against <outPrefix>` compares the screenshots with an earlier run's (below).
   The `update-replaces` scenario reads the page's debug log, so it runs with `debug=1` (its `query` sets it).
+- `tools/preview-check.mjs`: the parts of `contract-check.mjs` that need no browser, such as the
+  picture rule and its limits.
 - `tools/package.py`: lays a build out for publication (below): the page, and every file it loads
   under a content-hashed name; `--max-wasm-gzip` fails it over a size limit.
 - `tools/serve.py`: serves `web/` with `Cache-Control: no-cache` for iteration, or with `--dist <dir>`
@@ -85,6 +89,25 @@ Release builds use `opt-level = "z"`, fat LTO, `panic = "abort"` and `wasm-opt -
 `image` crate uses `opt-level = 3` for the texture filters that run on the browser's main thread.
 On 2026-12-15, `tools/package.py` measured 25.78 MB raw and 8.72 MB compressed for WebGPU,
 and 26.60 MB raw and 9.04 MB compressed for WebGL2 with gzip level 9.
+
+### Comparing two builds
+
+Unpack both CI artifacts (`bevy-explorer-web-<sha>`; each holds its preview in `avatar-preview/`), or
+use `tools/package.py`'s output, and serve them side by side:
+
+```
+python3 tools/serve.py 5301 --dist <main>/avatar-preview &
+python3 tools/serve.py 5302 --dist <branch>/avatar-preview &
+check() { node tools/contract-check.mjs "http://localhost:$1/avatar-preview/?backend=webgpu" 45 "$2" \
+  --scenario tools/scenarios/pictures.json --node https://dcl.dev "${@:3}"; }
+check 5301 /tmp/main
+check 5302 /tmp/branch --against /tmp/main
+```
+
+It takes six pictures, four avatars held one second into an emote and two items on their own, and exits
+with 1 when one changed; `/tmp/branch-step<n>-diff.png` shows where. Run it again with
+`backend=webgl2`: the two backends never draw the same picture, so compare each with itself. The last
+line counts the requests each host got. It says nothing about speed: the cache is off.
 
 ### Measuring a product change
 
