@@ -1309,6 +1309,8 @@ fn mark_wayland_window(
         ),
     >,
 ) {
+    use common::util::InsertOrWarnExt;
+
     for (entity, mut window, handle) in &mut windows {
         if matches!(
             handle.get_display_handle(),
@@ -1316,7 +1318,7 @@ fn mark_wayland_window(
         ) {
             commands
                 .entity(entity)
-                .insert(common::structs::WaylandWindow);
+                .insert_or_warn(common::structs::WaylandWindow);
             if matches!(window.mode, bevy::window::WindowMode::Fullscreen(..)) {
                 window.mode = bevy::window::WindowMode::BorderlessFullscreen(
                     bevy::window::MonitorSelection::Current,

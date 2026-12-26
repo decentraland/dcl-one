@@ -54,6 +54,7 @@ use bevy_atmosphere::{
     prelude::{AtmosphereCamera, AtmosphereModel},
 };
 use common::sky_preset::{evaluate_by_phase, STARS_V2};
+use common::util::InsertOrWarnExt;
 use scene_material::highlight::HighlightLabel;
 
 use crate::stylized_sky::StylizedSky;
@@ -382,7 +383,9 @@ fn prepare_stars_pipelines(
             hdr: view.hdr,
         };
         let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
-        commands.entity(entity).insert(StarsPipelineId { id, key });
+        commands
+            .entity(entity)
+            .insert_or_warn(StarsPipelineId { id, key });
     }
 }
 

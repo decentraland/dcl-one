@@ -774,7 +774,7 @@ fn connect_scene_room(
                 SceneAdmission::allowed(&ev.scene_id)
                     .for_session(&ev.realm_about_url, wallet.address().unwrap()),
             );
-            commands.entity(entity).insert((
+            commands.entity(entity).try_insert((
                 SceneRoom(ev.scene_id.clone()),
                 SceneRoomTarget {
                     scene: ev,
@@ -828,7 +828,7 @@ fn connect_scene_room(
             ..default()
         };
         recovery.retry.due = due;
-        room.insert((recovery, room_connection::BanRecheck));
+        room.try_insert((recovery, room_connection::BanRecheck));
     }
 }
 
@@ -899,7 +899,7 @@ impl AdapterManager<'_, '_> {
         let entity = self.connect_inner(adapter, context)?;
         self.commands
             .entity(entity)
-            .insert(room_connection::RealmRoom);
+            .try_insert(room_connection::RealmRoom);
         Some(entity)
     }
 

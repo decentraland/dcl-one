@@ -25,6 +25,7 @@ use bevy::{
         view::{ExtractedView, ViewTarget},
     },
 };
+use common::util::InsertOrWarnExt;
 
 use super::{
     phase::{DrawHighlightPunch, HighlightMaskItem, MASK_FORMAT},
@@ -91,7 +92,7 @@ pub fn prepare_highlight_textures(
             mask: texture("highlight mask", viewport),
             glow: texture("highlight glow", glow_size(viewport)),
         };
-        commands.entity(entity).insert(textures);
+        commands.entity(entity).insert_or_warn(textures);
     }
 }
 

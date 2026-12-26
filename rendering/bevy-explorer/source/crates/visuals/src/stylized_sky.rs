@@ -40,6 +40,7 @@ use bevy_atmosphere::{
     plugin::AtmosphereSkyBox, prelude::AtmosphereModel, skybox::SkyBoxMaterial,
     system_param::AtmosphereMut,
 };
+use common::util::InsertOrWarnExt;
 
 use scene_runner::update_world::lights::{celestial_swap, moon_progress};
 
@@ -587,7 +588,7 @@ fn use_stylized_skybox(
     commands
         .entity(trigger.target())
         .remove::<MeshMaterial3d<SkyBoxMaterial>>()
-        .insert(MeshMaterial3d(material.0.clone()));
+        .insert_or_warn(MeshMaterial3d(material.0.clone()));
 }
 
 /// Copies the model into the material: what the compute model reads, so the screen and the cube

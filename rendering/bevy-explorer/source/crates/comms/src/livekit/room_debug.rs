@@ -1,4 +1,4 @@
-use common::sets::SetupSets;
+use common::{sets::SetupSets, util::InsertOrWarnExt};
 
 use bevy::{
     color::palettes,
@@ -175,7 +175,9 @@ fn connection_quality_changed(
     };
     match children.len() {
         1 => {
-            commands.entity(children[0]).insert(TextColor(color.into()));
+            commands
+                .entity(children[0])
+                .insert_or_warn(TextColor(color.into()));
         }
         _ => unreachable!("Invalid number of children."),
     }

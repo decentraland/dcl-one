@@ -33,7 +33,7 @@ use common::{
         PrimaryPlayerRes, PrimaryUser,
     },
     text::{capped, one_line},
-    util::AsH160,
+    util::{AsH160, InsertOrWarnExt},
 };
 use comms::{
     global_crdt::ForeignPlayer,
@@ -1370,7 +1370,7 @@ impl TagBuilder<'_, '_> {
 
     /// The tag's glyphs, the bubble's included while it is up, are its to keep in the atlas.
     fn keep_glyphs(&mut self, tag: Entity, nametag: &Nametag, bubble: Option<&BubbleTexts>) {
-        self.commands.entity(tag).insert(glyph_use(
+        self.commands.entity(tag).insert_or_warn(glyph_use(
             &text::ATLAS,
             nametag
                 .name

@@ -10,6 +10,7 @@ use boimp::{
     render::{FRAGMENT_HANDLE, VERTEX_HANDLE},
     Imposter,
 };
+use common::util::InsertOrWarnExt;
 
 use crate::render::SceneImposter;
 
@@ -119,7 +120,7 @@ fn tag_new_tiles(
         let color = tile_debug_color(tile);
         // Use the tile that owns this mesh at spawn. During a pending LOD switch its
         // child may temporarily be reparented to a different tile.
-        commands.entity(entity).insert((
+        commands.entity(entity).insert_or_warn((
             TileDebugColor(color),
             MeshTag(if debug.0 { color } else { 0 }),
         ));

@@ -15,6 +15,7 @@ use common::{
         AvatarDynamicState, CurrentRealm, EngineMovementControl, Landing, PermissionType,
         PlayerBounds, PrimaryUser, ReturnedToWorld, SpawnPoint,
     },
+    util::InsertOrWarnExt,
 };
 use comms::global_crdt::ForeignPlayer;
 use dcl_component::{proto_components::common::Vector3, transform_and_parent::DclTranslation};
@@ -282,7 +283,7 @@ fn end_landing(
     let mut player = commands.entity(player);
     player.remove::<OutOfWorld>();
     if let Some(name) = out_of_world.spawn_point() {
-        player.insert(LastNamedLanding {
+        player.insert_or_warn(LastNamedLanding {
             name: name.clone(),
             found,
         });

@@ -6,6 +6,7 @@ use common::{
         AppConfig, PlayerAddress, PointAtMarkerVisibility, PointAtMarkerVisibilityChanged,
         PointAtSync, PrimaryCamera, PrimaryUser, ZOrder,
     },
+    util::InsertOrWarnExt,
 };
 use comms::{
     global_crdt::ForeignPlayer,
@@ -195,7 +196,9 @@ fn update_marker_images(
                     if let Ok(mut image_node) = images.get_mut(image_ent) {
                         image_node.image = handle;
                     } else {
-                        commands.entity(image_ent).insert(ImageNode::new(handle));
+                        commands
+                            .entity(image_ent)
+                            .insert_or_warn(ImageNode::new(handle));
                     }
                     commands.entity(marker_ent).remove::<PendingMarkerImage>();
                 }

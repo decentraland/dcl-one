@@ -604,7 +604,7 @@ fn switch_lod(
             if let Some(solid) =
                 prototype_solid(instance.prototype, &assets.meshes[instance.prototype])
             {
-                root.insert(solid);
+                root.try_insert(solid);
             }
             let entity = root.id();
             instance.entity = Some(entity);

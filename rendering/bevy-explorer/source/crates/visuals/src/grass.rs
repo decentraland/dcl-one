@@ -27,6 +27,7 @@ use bevy::{
 use common::{
     sets::RealmLifecycle,
     structs::{LandscapeDistance, ParcelGrassConfig, PrimaryUser},
+    util::InsertOrWarnExt,
 };
 use scene_runner::{
     initialize_scene::{PointerResult, ScenePointers},
@@ -402,9 +403,9 @@ fn update_parcels(
         } else if density_changed {
             commands
                 .entity(entity)
-                .insert((BladesPending, FlowersPending));
+                .insert_or_warn((BladesPending, FlowersPending));
         } else if ground_changed {
-            commands.entity(entity).insert(FlowersPending);
+            commands.entity(entity).insert_or_warn(FlowersPending);
         }
     }
     for parcel in wanted {

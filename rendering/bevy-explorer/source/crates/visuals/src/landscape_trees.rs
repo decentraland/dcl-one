@@ -26,6 +26,7 @@ use common::{
     sets::RealmLifecycle,
     structs::{LandscapeDistance, PrimaryUser},
     terrain::Occupancy,
+    util::InsertOrWarnExt,
 };
 use console::DoAddConsoleCommand;
 use scene_runner::{initialize_scene::ScenePointers, vec3_to_parcel};
@@ -441,12 +442,12 @@ fn dress_trees(
             .find_map(|ancestor| ranges.get(ancestor).ok());
         let mut entity = commands.entity(entity);
         if let Some(range) = range {
-            entity.insert(range.0.clone());
+            entity.insert_or_warn(range.0.clone());
         }
         entity.remove::<MeshMaterial3d<StandardMaterial>>();
         match surface_material {
-            SurfaceMaterial::Tree(handle) => entity.insert(MeshMaterial3d(handle.clone())),
-            SurfaceMaterial::Stone(handle) => entity.insert(MeshMaterial3d(handle.clone())),
+            SurfaceMaterial::Tree(handle) => entity.insert_or_warn(MeshMaterial3d(handle.clone())),
+            SurfaceMaterial::Stone(handle) => entity.insert_or_warn(MeshMaterial3d(handle.clone())),
         };
         let padding = wind_padding(surface.spec().wind.as_ref());
         if padding > 0.0 {
@@ -458,7 +459,7 @@ fn dress_trees(
                 Some(aabb)
             });
             if let Some(aabb) = aabb {
-                entity.insert(aabb);
+                entity.insert_or_warn(aabb);
             }
         }
     }

@@ -246,7 +246,7 @@ impl AttachPoints {
     pub fn new_without_body(commands: &mut Commands) -> Self {
         let points = Self::new(commands);
         for (bone, height) in points.standing_bone_heights() {
-            commands.entity(bone).insert(Transform {
+            commands.entity(bone).try_insert(Transform {
                 translation: Vec3::Y * height,
                 ..Self::bone_rest_transform()
             });

@@ -2657,10 +2657,10 @@ pub fn process_scene_lifecycle(
             crate::load_timing::SpawnedAt(web_time::Instant::now()),
         ));
         if let Some((_, failures)) = retry {
-            scene.insert(SceneLoadRetried(failures));
+            scene.try_insert(SceneLoadRetried(failures));
         }
         if takes_slot {
-            scene.insert(WaveSlotSince(time.elapsed()));
+            scene.try_insert(WaveSlotSince(time.elapsed()));
         }
         let entity = scene.id();
         info!("spawning scene {:?} @ ??: {entity:?}", required_scene_hash);

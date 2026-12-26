@@ -13,6 +13,7 @@ use common::structs::{
     AppConfig, FogSetting, LandscapeDistance, LensFlare, PrimaryCamera, SceneLoadDistance,
     StageLight, TimeOfDay, MIN_HOST_RENDER_SCALE,
 };
+use common::util::InsertOrWarnExt;
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use serde_json::json;
 
@@ -687,7 +688,8 @@ fn render_view(
                 if enabled {
                     view.remove::<NoIndirectDrawing>();
                 } else {
-                    view.insert(NoIndirectDrawing).remove::<OcclusionCulling>();
+                    view.insert_or_warn(NoIndirectDrawing)
+                        .remove::<OcclusionCulling>();
                     occlusion = false;
                 }
             }
@@ -700,7 +702,7 @@ fn render_view(
                 }
                 occlusion = enabled;
                 if enabled {
-                    view.insert(OcclusionCulling);
+                    view.insert_or_warn(OcclusionCulling);
                 } else {
                     view.remove::<OcclusionCulling>();
                 }

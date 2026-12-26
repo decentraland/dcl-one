@@ -8,14 +8,16 @@ use bevy::{
     app::Update,
     asset::{AsAssetId, AssetServer, Assets, RenderAssetUsages, UntypedAssetId},
     ecs::{
+        bundle::InsertMode,
         component::{Component, Mutable},
         schedule::IntoScheduleConfigs,
         system::{
-            Commands, EntityCommand, EntityCommands, Query, ResMut, ScheduleSystem, SystemParam,
+            entity_command, Commands, EntityCommand, EntityCommands, Query, ResMut, ScheduleSystem,
+            SystemParam,
         },
         world::EntityWorldMut,
     },
-    log::error,
+    log::{error, warn},
     math::Vec3,
     pbr::{MeshMaterial3d, StandardMaterial},
     prelude::{Bundle, Command, Entity, GlobalTransform, Image, Mesh, Plugin, Res, With, World},
@@ -728,6 +730,40 @@ impl<T, E: std::fmt::Debug> ReportErr for Result<T, E> {
     }
 }
 
+/// Inserts that warn, with the caller's location, when the entity is gone by the time the
+/// command applies. Bevy's `insert` panics there and `try_insert` drops the bundle silently.
+pub trait InsertOrWarnExt {
+    fn insert_or_warn(&mut self, bundle: impl Bundle) -> &mut Self;
+    fn insert_if_new_or_warn(&mut self, bundle: impl Bundle) -> &mut Self;
+}
+
+impl InsertOrWarnExt for EntityCommands<'_> {
+    #[track_caller]
+    fn insert_or_warn(&mut self, bundle: impl Bundle) -> &mut Self {
+        queue_insert_or_warn(self, bundle, InsertMode::Replace);
+        self
+    }
+
+    #[track_caller]
+    fn insert_if_new_or_warn(&mut self, bundle: impl Bundle) -> &mut Self {
+        queue_insert_or_warn(self, bundle, InsertMode::Keep);
+        self
+    }
+}
+
+#[track_caller]
+fn queue_insert_or_warn(commands: &mut EntityCommands, bundle: impl Bundle, mode: InsertMode) {
+    let entity = commands.id();
+    let caller = Location::caller();
+    let insert = entity_command::insert(bundle, mode);
+    commands.commands().queue(
+        move |world: &mut World| match world.get_entity_mut(entity) {
+            Ok(entity) => insert.apply(entity),
+            Err(e) => warn!("insert skipped: {e} @ {caller}"),
+        },
+    );
+}
+
 pub trait InvertedScaleExt {
     /// Test wether the scale has 1 or 3 negative axis
     fn is_inverted(&self) -> bool;
@@ -1096,6 +1132,34 @@ pub fn upload_mesh(mesh: &mut Mesh, images: &mut Assets<Image>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_insert_on_a_despawned_entity_is_skipped() {
+        #[derive(Component, Debug, PartialEq)]
+        struct Held(u32);
+
+        let mut world = World::new();
+        let gone = world.spawn_empty().id();
+        let kept = world.spawn(Held(1)).id();
+        let bare = world.spawn_empty().id();
+
+        let mut commands = world.commands();
+        commands.entity(gone).despawn();
+        commands
+            .entity(gone)
+            .insert_or_warn(Held(2))
+            .insert_if_new_or_warn(Held(2));
+        commands.entity(kept).insert_if_new_or_warn(Held(2));
+        commands.entity(bare).insert_if_new_or_warn(Held(2));
+        world.flush();
+        assert!(world.get_entity(gone).is_err());
+        assert_eq!(world.get(kept), Some(&Held(1)));
+        assert_eq!(world.get(bare), Some(&Held(2)));
+
+        world.commands().entity(kept).insert_or_warn(Held(3));
+        world.flush();
+        assert_eq!(world.get(kept), Some(&Held(3)));
+    }
 
     /// The mixers fade an emitter on its own rolloff: 5.27 m (the default third-person camera's
     /// distance to the avatar's feet) gives `1 / d` for a movement sound and `(1 - d / 75)²` for
