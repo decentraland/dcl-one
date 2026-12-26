@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
@@ -23,6 +23,7 @@ import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { takeTopUpReturn } from "../credits/returns";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
+import { stashResumeIntent } from "@web-core/shop-auth-return";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { setShopClient } from "@play/shop/api";
 import { fakeShop, type FakeRoute } from "../market/testing";
@@ -751,6 +752,35 @@ describe("the cart page", () => {
       await screen.findByText(/doesn't cover the items paid in MANA/);
       fireEvent.click(screen.getByRole("button", { name: "Remove Vintage Jacket" }));
       await boughtNothing(demo);
+    });
+  });
+
+  describe("a checkout resumed on the same cart buys it with no press", () => {
+    const HAT: DemoScenario["lines"] = [MIXED![0]!];
+    afterEach(() => sessionStorage.clear());
+
+    it.each([
+      ["a sign-in", () => stashResumeIntent({ type: "cart-checkout" })],
+      ["a top-up", () => sessionStorage.setItem(RESUME_CART_KEY, "1")],
+    ])("after %s", async (_from, armed) => {
+      armed();
+      const { demo } = renderCart({ session: "web2", lines: HAT });
+      await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+      expect(demo.relay.posts).toHaveLength(1);
+    });
+
+    it("armed from the first render, before the account's cart takes in the lines added signed out", async () => {
+      const demo = createDemo({ session: "web2", lines: HAT });
+      const { cart } = demo;
+      const line = cart.getSnapshot().lines[0]!;
+      cart.clear();
+      cart.scopeTo(null);
+      cart.add(line);
+      // Adopting a line clears its way to pay, so the two carts are not the same to the resume.
+      cart.setMethod(line.id, "credits");
+      renderHook(() => useCheckout({ autoConfirm: true }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+      await act(async () => cart.scopeTo(BOOK.buyer));
+      await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
     });
   });
 

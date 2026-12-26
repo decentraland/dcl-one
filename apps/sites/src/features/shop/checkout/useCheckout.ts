@@ -948,6 +948,7 @@ export function useCheckout(
       return;
     }
     resumedCart.current ??= cartIdentity;
+    if (resumedCart.current === null) return;
     if (resumedCart.current !== cartIdentity) {
       setAutoConfirm(false);
       return;
