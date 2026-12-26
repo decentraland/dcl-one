@@ -1597,12 +1597,13 @@ mod tests {
     }
 
     /// The avatar of a player on a level or a turning platform jumps in speed at most the agreement's
-    /// 8 jumps a minute more often than in the live sessions of the case, at their median of five.
+    /// 8 jumps a minute more often than in the live sessions of the case: five of each, ten of
+    /// `platform-walk`.
     #[test]
     fn the_rig_jumps_on_a_platform_as_the_live_sessions_do() {
         for (name, live) in [
             ("platform-ride", 5.8),
-            ("platform-walk", 0.0),
+            ("platform-walk", 2.15),
             ("platform-rotate", 2.3),
         ] {
             let rate = jumps_a_minute(name, seeds(name));

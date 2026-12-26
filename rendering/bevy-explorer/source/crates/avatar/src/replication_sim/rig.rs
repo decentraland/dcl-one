@@ -583,9 +583,35 @@ mod tests {
 
     /// The clip of a stop comes a frame ahead of the velocity, as live clients send them: a walk's
     /// stop sends once at the velocity it had, where it rests, and its rest a pace of 0.1 s later. A
-    /// start sends twice, a frame apart, as it sets out and with its walk.
+    /// start sends twice, a frame apart, as it sets out and with its walk, on flat ground and on the
+    /// scenery.
     #[test]
     fn a_clip_is_sent_a_frame_ahead_of_its_velocity() {
+        let local = crate::link_cases::reference("local").unwrap();
+        for name in ["wall", "ledge", "stairs"] {
+            let case = crate::link_cases::find(name).unwrap();
+            let (scenario, _) =
+                crate::replication_sim::spec_run::scenario(case, None, local).unwrap();
+            assert!(scenario.has_scenery(), "{name}");
+            let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+            let sent: Vec<(usize, f32)> = (0..scenario.frames.len())
+                .filter_map(|i| {
+                    let state = sender
+                        .frame(&scenario.rendered(i as f64 * SOURCE_FRAME))?
+                        .state?;
+                    let (x, z) = (
+                        state.velocity_x_dequantized(),
+                        state.velocity_z_dequantized(),
+                    );
+                    Some((i, x.hypot(z)))
+                })
+                .collect();
+            let first = sent.iter().position(|(_, v)| *v > 0.1).unwrap();
+            let start = &sent[first - 1..first + 4];
+            assert_eq!(start[2].0 - start[1].0, 1, "{name}: {start:?}");
+            assert!(start[3].0 - start[2].0 > 1, "{name}: {start:?}");
+        }
+
         let scenario = one_leg(true);
         let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
         let sent: Vec<(usize, f32, f32)> = (0..scenario.frames.len())

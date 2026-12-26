@@ -1162,35 +1162,33 @@ macro_rules! scenery_cells {
 }
 
 scenery_cells! {
-    ledge_scenery_clean: "ledge", Net::N0 => [Latency(170.0), DvEvents(0.945), DvStrictRate(5.88), PerceivedDv(0.784)];
-    ledge_scenery_n1: "ledge", Net::N1 => [Latency(160.0), DvEvents(1.77), DvStrictRate(5.13), PerceivedDv(0.856), TempoHigh(1.07)];
-    platform_ride_scenery_clean: "platform-ride", Net::N0 => [Latency(160.0), LagPeak(213.2), DvEvents(0.981), PerceivedDv(1.21), StopBack(0.521), TakeOffDip(8.67), GravityLow(-0.774), GhostMove(1.0), RestDrift(2.55)];
-    platform_ride_scenery_n1: "platform-ride", Net::N1 => [Latency(160.0), ClipOffset(52.8), DvEvents(0.975), PerceivedDv(1.13), TakeOffDip(8.67), GravityLow(-0.720), GhostMove(1.0), RestDrift(2.52)];
-    platform_ride_slow_sender_scenery_clean: "platform-ride-slow-sender", Net::N0 => [Latency(155.0), LagPeak(213.2), VelocityJumps(2.11), DvEvents(2.70), PerceivedDv(1.34), StopBack(0.521), TakeOffDip(8.67), GravityLow(-0.769), GhostMove(1.0), RestDrift(0.690)];
-    platform_ride_slow_sender_scenery_n1: "platform-ride-slow-sender", Net::N1 => [Latency(155.0), VelocityJumps(2.09), ClipOffset(52.8), DvEvents(2.43), PerceivedDv(1.16), TakeOffDip(8.67), GravityLow(-0.714), Backward(1.0)];
+    ledge_scenery_clean: "ledge", Net::N0 => [Latency(170.0), DvEvents(1.18), DvStrictRate(5.48), PerceivedDv(1.02), TempoHigh(1.07)];
+    ledge_scenery_n1: "ledge", Net::N1 => [Latency(165.0), DvEvents(1.36), DvStrictRate(5.53), PerceivedDv(0.959), TempoHigh(1.07)];
+    platform_ride_scenery_clean: "platform-ride", Net::N0 => [Latency(160.0), LagPeak(202.9), DvEvents(0.942), PerceivedDv(1.31), TakeOffLag(1.15), TakeOffDip(8.67), GravityLow(-0.741), GhostMove(1.0), RestDrift(2.61)];
+    platform_ride_scenery_n1: "platform-ride", Net::N1 => [Latency(160.0), LagPeak(204.3), ClipOffset(51.0), DvEvents(0.786), PerceivedDv(1.19), TakeOffLag(1.03), TakeOffDip(8.67), GravityLow(-0.674), GhostMove(1.0), RestDrift(2.64)];
+    platform_ride_slow_sender_scenery_clean: "platform-ride-slow-sender", Net::N0 => [Latency(155.0), LagPeak(202.9), VelocityJumps(2.11), DvEvents(2.77), PerceivedDv(1.38), TakeOffLag(1.15), TakeOffDip(8.67), GravityLow(-0.735), GhostMove(1.0), RestDrift(2.55)];
+    platform_ride_slow_sender_scenery_n1: "platform-ride-slow-sender", Net::N1 => [Latency(155.0), LagPeak(204.3), VelocityJumps(2.15), ClipOffset(51.0), DvEvents(2.64), PerceivedDv(1.45), TakeOffLag(1.03), TakeOffDip(8.67), GravityLow(-0.670), Backward(1.0), GhostMove(1.0), RestDrift(2.45)];
+    platform_walk_scenery_clean: "platform-walk", Net::N0 => [LagPeak(202.9), ClipOffset(55.3), DvEvents(1.19), PerceivedDv(1.31), TakeOffLag(1.15), TakeOffDip(8.67), GravityLow(-0.674), GhostMove(1.0), RestDrift(3.13), TurnOver(11.8)];
+    platform_walk_scenery_n1: "platform-walk", Net::N1 => [LagPeak(204.3), ClipOffset(67.3), DvEvents(1.34), PerceivedDv(1.19), TakeOffLag(1.03), TakeOffDip(8.67), GravityLow(-0.700), GhostMove(1.0), RestDrift(3.12), Heading(0.345), TurnOver(10.4), TurnLag(52.2)];
+    platform_walk_slow_sender_scenery_clean: "platform-walk-slow-sender", Net::N0 => [LagPeak(202.9), VelocityJumps(2.16), ClipOffset(68.8), DvEvents(2.86), PerceivedDv(1.38), TakeOffLag(1.15), TakeOffDip(8.67), GravityLow(-0.689), Backward(1.0), GhostMove(1.0), RestDrift(3.13), Heading(0.179), TurnOver(10.6)];
+    platform_walk_slow_sender_scenery_n1: "platform-walk-slow-sender", Net::N1 => [LagPeak(204.3), VelocityJumps(1.99), ClipOffset(67.3), DvEvents(2.92), PerceivedDv(1.48), TakeOffLag(1.03), TakeOffDip(8.67), GravityLow(-0.696), GhostMove(1.0), RestDrift(3.13), Heading(0.353), TurnOver(12.2), TurnLag(56.5)];
+    platform_lift_scenery_clean: "platform-lift", Net::N0 => [Latency(170.0), LagPeak(207.5), ClipOffset(82.3), DvEvents(0.989), PerceivedDv(1.15), TakeOffDip(7.80), GhostMove(3.0), RestDrift(2.69)];
     #[allow(clippy::approx_constant, reason = "a recorded rest drift, not an angle")]
-    platform_walk_scenery_clean: "platform-walk", Net::N0 => [LagPeak(213.2), ClipOffset(64.3), DvEvents(1.27), PerceivedDv(1.21), TakeOffDip(8.67), GravityLow(-0.674), GhostMove(1.0), RestDrift(3.14), TurnOver(9.86)];
-    #[allow(clippy::approx_constant, reason = "a recorded rest drift, not an angle")]
-    platform_walk_scenery_n1: "platform-walk", Net::N1 => [Latency(150.0), VelocityJumps(1.05), ClipOffset(67.3), DvEvents(1.45), PerceivedDv(1.13), TakeOffDip(8.67), GravityLow(-0.634), GhostMove(1.0), RestDrift(3.14), TurnOver(5.99)];
-    #[allow(clippy::approx_constant, reason = "a recorded rest drift, not an angle")]
-    platform_walk_slow_sender_scenery_clean: "platform-walk-slow-sender", Net::N0 => [LagPeak(213.2), VelocityJumps(2.04), DvEvents(2.78), PerceivedDv(1.44), TakeOffDip(8.67), GravityLow(-0.651), Backward(1.0), GhostMove(1.0), RestDrift(3.14), Heading(0.533), TurnOver(10.1)];
-    platform_walk_slow_sender_scenery_n1: "platform-walk-slow-sender", Net::N1 => [VelocityJumps(2.26), ClipOffset(67.3), DvEvents(2.83), PerceivedDv(1.29), TakeOffDip(8.67), GravityLow(-0.639), Backward(1.0), GhostMove(1.0), RestDrift(3.13), Heading(0.351), TurnOver(10.5), TurnLag(34.3)];
-    platform_lift_scenery_clean: "platform-lift", Net::N0 => [Latency(170.0), LagPeak(218.4), ClipOffset(68.0), DvEvents(1.25), PerceivedDv(1.09), TakeOffDip(7.80), GhostMove(3.0), RestDrift(2.94)];
-    platform_lift_scenery_n1: "platform-lift", Net::N1 => [Latency(170.0), ClipOffset(84.1), DvEvents(1.03), PerceivedDv(1.31), TakeOffDip(7.80), GhostMove(3.0), RestDrift(2.84)];
-    platform_rotate_scenery_clean: "platform-rotate", Net::N0 => [Extrapolating(15.6), ClipOffset(68.8), ExtraChanges(1.0), DvEvents(1.32), PerceivedDv(1.80), StopOvershoot(17.8), StopReturn(19.3), StopBack(1.76), TakeOffDip(2.28), GravityLow(-0.591), GhostMove(1.0), RestDrift(4.66), TurnLag(52.3), TempoHigh(1.08)];
-    platform_rotate_scenery_n1: "platform-rotate", Net::N1 => [Extrapolating(17.0), ClipOffset(97.1), ExtraChanges(1.0), DvEvents(1.00), PerceivedDv(1.03), StopBack(0.486), TakeOffLag(2.44), TakeOffDip(2.28), GravityLow(-0.641), GhostMove(1.0), RestDrift(2.74), Heading(0.272), TurnLag(41.3), TempoHigh(1.07)];
-    stairs_scenery_clean: "stairs", Net::N0 => [Peak(22.7), ClipOffset(82.5), DvEvents(1.13), SpeedModulationMax(12.8), PerceivedDv(0.510), TakeOffLag(18.2), TakeOffDip(90.8), GhostMove(2.0), RestDrift(3.19), TempoHigh(1.07)];
-    stairs_scenery_n1: "stairs", Net::N1 => [Peak(28.2), ClipOffset(99.4), DvEvents(1.22), SpeedModulationMax(14.9), PerceivedDv(0.560), StopOvershoot(6.63), StopReturn(5.56), StopBack(0.451), TakeOffLag(19.6), TakeOffDip(86.3), GravityLow(-0.893), GhostMove(1.0), RestDrift(5.56), TurnLag(37.0), TempoHigh(1.08)];
-    slopes_scenery_clean: "slopes", Net::N0 => [Latency(165.0), ClipOffset(83.7), DvSmooth(0.593), DvEvents(1.36), DvStrictRate(2.39), DvSeenRate(1.19), PerceivedDv(0.852), StopBack(4.84), Backward(1.0), GhostMove(1.0), RestDrift(0.522), TempoHigh(1.06)];
-    slopes_scenery_n1: "slopes", Net::N1 => [Latency(165.0), DvSmooth(0.699), DvEvents(1.51), DvStrictRate(2.79), DvSeenRate(0.986), PerceivedDv(1.04), StopBack(2.78), Backward(1.0), GhostMove(1.0), RestDrift(1.09), Heading(0.121), TempoHigh(1.06)];
+    platform_lift_scenery_n1: "platform-lift", Net::N1 => [Latency(170.0), LagPeak(212.5), ClipOffset(82.3), DvEvents(1.21), PerceivedDv(1.21), TakeOffDip(7.80), GhostMove(2.0), RestDrift(3.14)];
+    platform_rotate_scenery_clean: "platform-rotate", Net::N0 => [Extrapolating(15.9), ClipOffset(64.7), ExtraChanges(1.0), DvEvents(1.16), PerceivedDv(0.991), StopBack(0.465), TakeOffLag(1.70), TakeOffDip(2.28), GravityLow(-0.729), GhostMove(1.0), RestDrift(4.28), TurnLag(52.3), TempoHigh(1.08)];
+    platform_rotate_scenery_n1: "platform-rotate", Net::N1 => [Extrapolating(18.8), ClipOffset(84.7), ExtraChanges(2.0), DvEvents(1.06), PerceivedDv(1.07), StopBack(0.604), TakeOffLag(1.28), TakeOffDip(2.28), GravityLow(-0.656), GhostMove(1.0), RestDrift(3.94), TurnLag(34.1), TempoHigh(1.08)];
+    stairs_scenery_clean: "stairs", Net::N0 => [Peak(11.0), ClipOffset(67.4), DvEvents(0.966), PerceivedDv(0.545), TakeOffLag(30.2), TakeOffDip(72.9), GhostMove(2.0), RestDrift(3.20), TurnLag(35.4), TempoHigh(1.08)];
+    stairs_scenery_n1: "stairs", Net::N1 => [Peak(12.2), Jerks(1.0), ClipOffset(80.1), DvEvents(1.16), DvStrictRate(0.968), SpeedModulationMax(17.6), PerceivedDv(0.574), StopReturn(5.62), StopBack(0.454), TakeOffLag(30.1), TakeOffDip(78.2), GravityLow(-0.851), GhostMove(1.0), RestDrift(5.62), TempoHigh(1.09)];
+    slopes_scenery_clean: "slopes", Net::N0 => [Latency(165.0), ClipOffset(68.3), DvSmooth(0.586), DvEvents(1.41), DvStrictRate(2.39), DvSeenRate(0.793), PerceivedDv(0.996), StopBack(4.89), Backward(1.0), GhostMove(3.0), RestDrift(1.88), Heading(0.0607)];
+    slopes_scenery_n1: "slopes", Net::N1 => [Latency(170.0), ClipOffset(63.9), DvSmooth(0.604), DvEvents(1.38), DvStrictRate(3.00), DvSeenRate(1.19), PerceivedDv(1.03), StopBack(3.33), Backward(1.0), GhostMove(3.0), RestDrift(1.92), Heading(0.0607), TempoHigh(1.07)];
     // its dip at take-off is 4.66 cm on Windows and 3.52 on macOS, recorded between
-    bumps_scenery_clean: "bumps", Net::N0 => [Peak(6.51), VelocityJumps(1.17), ClipOffset(90.8), DvEvents(1.86), DvStrictRate(1.55), PerceivedDv(1.09), TakeOffLag(1.59), TakeOffDip(4.09), GravityLow(-0.743), GhostMove(2.0), RestDrift(2.03), TempoHigh(1.07)];
+    bumps_scenery_clean: "bumps", Net::N0 => [Latency(155.0), Peak(9.18), VelocityJumps(1.32), ClipOffset(82.1), DvEvents(1.62), DvStrictRate(1.04), DvSeenRate(0.477), PerceivedDv(0.967), TakeOffDip(4.09), GravityLow(-0.727), GhostMove(2.0), RestDrift(2.15), TempoHigh(1.07)];
     // its dip at take-off is 4.66 cm on Linux and Windows and 3.68 on macOS, recorded between;
     // its smooth Δv P99 sits on its bar of 0.4 m/s, 0.46 on Linux and 0.34 on the others
     #[cfg_attr(target_os = "linux", ignore = "its smooth Δv sits on the bar on Linux")]
-    bumps_scenery_n1: "bumps", Net::N1 => [Latency(150.0), Peak(7.67), VelocityJumps(1.26), ClipOffset(76.3), DvEvents(1.77), DvStrictRate(1.50), PerceivedDv(1.06), TakeOffLag(1.57), TakeOffDip(4.09), GravityLow(-0.734), GhostMove(1.0), RestDrift(3.55), TempoHigh(1.06)];
-    wall_scenery_clean: "wall", Net::N0 => [Latency(165.0), DvEvents(1.16), DvStrictRate(4.23), PerceivedDv(0.734), GhostMove(1.0), RestDrift(4.42), TurnOver(5.74)];
-    wall_scenery_n1: "wall", Net::N1 => [Latency(160.0), VelocityJumps(1.11), DvEvents(1.67), DvStrictRate(4.14), PerceivedDv(0.996), StopReturn(6.24), StopBack(0.510), GhostMove(1.0), RestDrift(6.90), TurnOver(6.31), TempoHigh(1.07)];
+    bumps_scenery_n1: "bumps", Net::N1 => [Latency(155.0), Peak(8.94), VelocityJumps(1.16), ClipOffset(83.1), DvEvents(1.57), DvStrictRate(1.42), DvSeenRate(0.486), PerceivedDv(0.990), TakeOffDip(4.09), GravityLow(-0.742), GhostMove(2.0), RestDrift(1.82), TempoHigh(1.08)];
+    wall_scenery_clean: "wall", Net::N0 => [Latency(160.0), VelocityJumps(1.07), ClipOffset(66.2), DvEvents(1.31), DvStrictRate(2.12), PerceivedDv(1.03), GhostMove(2.0), RestDrift(4.85), TurnOver(6.96), TempoHigh(1.07)];
+    wall_scenery_n1: "wall", Net::N1 => [Latency(165.0), VelocityJumps(1.26), ClipOffset(65.1), DvEvents(1.56), DvStrictRate(3.11), PerceivedDv(0.965), StopOvershoot(7.08), StopReturn(8.63), StopBack(0.748), GhostMove(1.0), RestDrift(6.69), TurnOver(6.92), TempoHigh(1.08)];
 }
 
 /// Every case of the spec that starts at a place of its own has a cell.
