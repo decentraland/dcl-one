@@ -34,6 +34,24 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use sha2::{Digest as _, Sha256};
 
+/// Both manifests a client needs of the entity id expression `$id`, mac's and
+/// windows', are stored: what the Registry serves, `/ab-cdn` holds a replaced
+/// deployment for and the store job looks for.
+macro_rules! both_stored_sql {
+    ($id:literal) => {
+        concat!(
+            "(SELECT count(*) = 2 FROM ops.asset_bundle_manifests bs \
+              WHERE bs.retired_at IS NULL \
+                AND bs.key IN ('manifest/' || ",
+            $id,
+            " || '_mac.json', 'manifest/' || ",
+            $id,
+            " || '_windows.json'))"
+        )
+    };
+}
+pub(crate) use both_stored_sql;
+
 /// The largest manifest body a row holds (the table's check): the bound the
 /// conversion job reads a manifest to.
 pub const MAX_MANIFEST_BYTES: usize = 4 << 20;

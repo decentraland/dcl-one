@@ -14,6 +14,7 @@ import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensureManaAllowance } from "../lib/mana";
+import { refuseReported } from "../lib/reported";
 import { acceptTrade, ListingMismatchError, plainListing, TRADE_ASSET, type Trade } from "../lib/trades";
 import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 
@@ -78,6 +79,7 @@ export async function buyTradeWithMana(opts: {
   if (!marketplace) throw new Error("This listing names a contract that is not a marketplace.");
   // Before the allowance: the marketplace takes every leg the trade names, and only one MANA price was shown.
   if (!plainListing(opts.trade, opts.token)) throw new ListingMismatchError();
+  const { token } = opts;
   const buyer = await buyerOf(opts);
   opts.onPhase?.("approving");
   const approval = await ensureManaAllowance({
@@ -88,6 +90,7 @@ export async function buyTradeWithMana(opts: {
     amount: manaAllowanceFor(opts.trade, opts.manaQuote ?? null),
     wait: opts.wait,
     owner: buyer,
+    beforeAsk: token && (() => refuseReported({ ...token, chainId: opts.trade.chainId })),
     onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
   });
   opts.onPhase?.("confirming");
@@ -131,11 +134,12 @@ export async function executeLegacyOrder(opts: {
   const legacy = LEGACY_MARKETPLACE[chainId];
   const named = opts.order.marketplaceAddress?.toLowerCase();
   if (!legacy || (named && named !== legacy.address.toLowerCase()) || !opts.order.tokenId) throw new Error("This order cannot be executed from the Shop.");
+  const { contractAddress, tokenId } = opts.order;
   const venue = legacy.address;
   const price = BigInt(opts.order.price);
   const buyer = await buyerOf(opts);
   opts.onPhase?.("approving");
-  const approval = await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId, spender: venue, amount: price, wait: opts.wait, owner: buyer, onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]) });
+  const approval = await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId, spender: venue, amount: price, wait: opts.wait, owner: buyer, beforeAsk: () => refuseReported({ chainId, contractAddress, tokenId }), onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]) });
   opts.onPhase?.("confirming");
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.

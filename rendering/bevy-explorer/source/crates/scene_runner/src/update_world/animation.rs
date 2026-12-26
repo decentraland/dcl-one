@@ -13,7 +13,7 @@ use bevy::{
 use common::{anim_last_system, sets::SceneSets, structs::NoRenderApp};
 use dcl_component::{
     proto_components::sdk::components::{PbAnimationState, PbAnimator},
-    DclReader, DclWriter, FromDclReader, SceneComponentId, SceneCrdtTimestamp, SceneEntityId,
+    SceneComponentId, SceneCrdtTimestamp, SceneEntityId,
 };
 use dcl_types::{
     crdt::lww::CrdtLWWState,
@@ -23,7 +23,8 @@ use dcl_types::{
 use crate::{RendererSceneContext, SceneEntity, SceneLoopSchedule, SceneLoopSets};
 
 use super::{
-    gltf_container::GltfReady, process_crdt_lww_updates, AddCrdtInterfaceExt, CrdtStateComponent,
+    gltf_container::GltfReady, process_crdt_lww_updates, settle_stale_lww_write,
+    AddCrdtInterfaceExt, CrdtStateComponent,
 };
 
 pub struct AnimatorPlugin;
@@ -139,26 +140,32 @@ fn settle_stale_animator_writes(
                 commands.entity(ent).try_remove::<ReportedClips>();
                 continue;
             }
-            if !write.is_some {
-                // the report the scene has yet to read would give it the Animator back
-                context.clear_crdt(SceneComponentId::ANIMATOR, CrdtType::LWW_ANY, id);
-                commands.entity(ent).try_remove::<ReportedClips>();
-                continue;
-            }
-            let Ok(mut animator) = PbAnimator::from_reader(&mut DclReader::new(&write.data)) else {
-                continue;
-            };
-            for state in animator.states.iter_mut() {
-                if state.playing() && reported.0.iter().any(|(clip, _)| *clip == state.clip) {
-                    state.playing = Some(false);
+            let ended = &reported.0;
+            let settled = settle_stale_lww_write(
+                &mut context,
+                write,
+                SceneComponentId::ANIMATOR,
+                CrdtType::LWW_ANY,
+                id,
+                |animator: &mut PbAnimator| {
+                    for state in animator.states.iter_mut() {
+                        if state.playing() && ended.iter().any(|(clip, _)| *clip == state.clip) {
+                            state.playing = Some(false);
+                        }
+                    }
+                },
+            );
+            match settled {
+                Some(timestamp) => {
+                    for (_, told) in reported.0.iter_mut() {
+                        *told = timestamp;
+                    }
                 }
-            }
-            write.data.clear();
-            DclWriter::new(&mut write.data).write(&animator);
-            let timestamp =
-                context.update_crdt(SceneComponentId::ANIMATOR, CrdtType::LWW_ANY, id, &animator);
-            for (_, told) in reported.0.iter_mut() {
-                *told = timestamp;
+                // a removal: the scene was sent it again
+                None if !write.is_some => {
+                    commands.entity(ent).try_remove::<ReportedClips>();
+                }
+                None => {}
             }
         }
     }

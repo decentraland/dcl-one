@@ -47,6 +47,7 @@ import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stil
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { purchaseStopped } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
 import type { LegacyOrderRef } from "@shop/detail/api";
 
@@ -70,6 +71,8 @@ export type LegacyOrderBuyProps = {
   reader?: ChainReader;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
+  /** The token was reported as stolen: nothing more is asked for either. */
+  reported?: boolean;
   /** How often a purchase still confirming is looked at; tests shorten it. */
   watchMs?: number;
 };
@@ -89,7 +92,7 @@ const STEP_TEXT: Record<OrderPhase, string> = {
   pending: "Waiting for the transaction to confirm…",
 };
 
-export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed = false, watchMs }: LegacyOrderBuyProps) {
+export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed: listingChanged = false, reported = false, watchMs }: LegacyOrderBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -97,6 +100,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the listing, and when the dialog goes. The approval and the sale each read it right before the wallet is asked.
+  const changed = listingChanged || reported;
   const attempts = useReviewAttempts(changed);
   // An Estate is bought bound to the composition the page shows: its registry fingerprint, read with its parcels.
   const estate = useEstateAsShown({ contractAddress, tokenId, parcels, reader });
@@ -227,7 +231,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           </DialogNote>
           {changed ? (
             <DialogWarning testId="purchase-changed">
-              This listing changed. Close and review it again.
+              {purchaseStopped(reported)}
             </DialogWarning>
           ) : null}
           {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}

@@ -583,7 +583,7 @@ async fn the_holding_sweep_retires_for_both_processes() {
     }
     f.wait_published(bundle, b"shared").await;
 
-    sqlx::query("UPDATE content.deployments SET deleter_deployment = id WHERE entity_id = $1")
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = -1 WHERE entity_id = $1")
         .bind(&left)
         .execute(&f.db.pool)
         .await

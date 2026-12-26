@@ -5,6 +5,10 @@ use common::inputs::InputIdentifier;
 
 pub(super) const ENTITY_NOT_LIVE: &str = "entity not live";
 pub(super) const HUD_HOLDS_INPUT: &str = "input held by the HUD";
+/// The press was played and the scene has ticked since, and no `PetDown` was logged for the
+/// entity. This says only what was seen: the reply's `entries` show how the cursor stands to the
+/// entity's entries for the button.
+pub(super) const NO_PET_DOWN: &str = "no PetDown came for the entity";
 
 /// What a job does once the aim is on the entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,9 @@ pub struct Observed {
     pub down_logged: bool,
     /// a `PetUp` for the entity is in the log since the job started
     pub up_logged: bool,
+    /// the press the job queued has been played, and this frame's pointer pipeline ran after it,
+    /// so a `PetDown` the press brings is in the log by now
+    pub press_played: bool,
     /// the release the job queued has been played, and this frame's pointer pipeline ran after it
     pub release_played: bool,
     /// the scene still maps the entity to the aimed bevy entity
@@ -59,6 +66,7 @@ impl Default for Observed {
             scene_tick: None,
             down_logged: false,
             up_logged: false,
+            press_played: false,
             release_played: false,
             entity_live: true,
         }
@@ -100,9 +108,12 @@ impl Stage {
 /// `started + timeout` the job times out naming the stage it waited in; a hover's deadline is at
 /// least `started + frames + 3`, so the default timeout never cuts a long hover short. While no
 /// target is resolved the job waits (a collider may still be loading); a resolved target that is
-/// not the entity fails at once. A release is done once the scene logged the `PetUp` or the release
-/// has been played (a target with no `PetUp` entry logs none). A failure does not release a press
-/// itself: [`ClickMachine::holds_press`] tells the caller to.
+/// not the entity fails at once. A release is done once the scene logged the `PetUp` or the
+/// release has been played (a target with no `PetUp` entry logs none). A press that was played
+/// and logged no `PetDown` is released once the scene's tick number has moved past the one it was
+/// played on, rather than held until the timeout, and the job fails with [`NO_PET_DOWN`] once
+/// that release is done. Any other failure does not release a press itself:
+/// [`ClickMachine::holds_press`] tells the caller to.
 pub struct ClickMachine {
     kind: ClickKind,
     entity: u32,
@@ -112,6 +123,10 @@ pub struct ClickMachine {
     pressed: bool,
     /// the scene tick the down was first seen at
     down_tick: Option<u32>,
+    /// the scene tick the press was first seen played at
+    press_tick: Option<u32>,
+    /// the press logged no `PetDown` and was released for it: the job ends with [`NO_PET_DOWN`]
+    no_pet_down: bool,
 }
 
 impl ClickMachine {
@@ -128,6 +143,8 @@ impl ClickMachine {
             stage: Stage::Target,
             pressed: kind == ClickKind::Up,
             down_tick: None,
+            press_tick: None,
+            no_pet_down: false,
         }
     }
 
@@ -175,7 +192,7 @@ impl ClickMachine {
             Stage::Hovering => self.hover(frame),
             Stage::Tick => {
                 if !observed.down_logged {
-                    return Vec::new();
+                    return self.unanswered(observed);
                 }
                 if self.kind == ClickKind::Down {
                     return self.finish(Ok(()));
@@ -192,8 +209,36 @@ impl ClickMachine {
                     Vec::new()
                 }
             }
-            Stage::Release if observed.up_logged || observed.release_played => self.finish(Ok(())),
+            Stage::Release if observed.up_logged || observed.release_played => {
+                let result = if self.no_pet_down {
+                    Err(NO_PET_DOWN.to_owned())
+                } else {
+                    Ok(())
+                };
+                self.finish(result)
+            }
             Stage::Release | Stage::Done => Vec::new(),
+        }
+    }
+
+    /// A press with no `PetDown` logged yet. The pipeline writes a `PetDown` in the frame the press
+    /// is played, so once it has been played none is coming. The press is still kept down until
+    /// the scene's tick number moves on, so a scene-wide press is normally delivered before the
+    /// release. The tick number moves whenever the scene answers a tick, including one it was
+    /// sent before the press, so a slow scene can still get the press and the release together.
+    /// The release goes through [`Stage::Release`] like an answered click's, so the job ends, with
+    /// its diagnosis, only after the release: a `PetUp` it brings the entity is in the log by then.
+    fn unanswered(&mut self, observed: Observed) -> Vec<Effect> {
+        let Some(tick) = observed.scene_tick.filter(|_| observed.press_played) else {
+            return Vec::new();
+        };
+        if tick > *self.press_tick.get_or_insert(tick) {
+            self.pressed = false;
+            self.no_pet_down = true;
+            self.stage = Stage::Release;
+            vec![Effect::Release]
+        } else {
+            Vec::new()
         }
     }
 
@@ -502,6 +547,84 @@ mod tests {
             vec![Effect::Finish(Ok(()))]
         );
         assert!(!m.holds_press());
+    }
+
+    /// A frame of a pressed target: the scene tick, and whether the press has been played and
+    /// a `PetDown` logged.
+    fn pressed(tick: u32, press_played: bool, down_logged: bool) -> Observed {
+        Observed {
+            target: seen(7),
+            scene_tick: Some(tick),
+            press_played,
+            down_logged,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_unanswered_press_is_released_on_the_tick_after_it_was_played_and_then_fails() {
+        for kind in [ClickKind::Click, ClickKind::Down] {
+            let mut m = ClickMachine::new(kind, 7, 600, 0);
+            assert_eq!(m.step(2, pressed(10, false, false)), vec![Effect::Press]);
+            // played, but the scene has not ticked since: the press stays down
+            assert!(m.step(3, pressed(10, true, false)).is_empty(), "{kind:?}");
+            assert!(m.step(4, pressed(10, true, false)).is_empty(), "{kind:?}");
+            // the tick moved on: released, well before the timeout
+            assert_eq!(
+                m.step(5, pressed(11, true, false)),
+                vec![Effect::Release],
+                "{kind:?}"
+            );
+            assert!(!m.holds_press(), "{kind:?}");
+            // the diagnosis waits for the release, so a PetUp it brings is logged before the reply
+            assert!(m.step(6, pressed(11, true, false)).is_empty(), "{kind:?}");
+            assert_eq!(
+                m.step(
+                    7,
+                    Observed {
+                        release_played: true,
+                        ..pressed(11, true, false)
+                    }
+                ),
+                vec![Effect::Finish(Err(NO_PET_DOWN.into()))],
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_press_not_played_yet_waits_whatever_the_scene_ticks() {
+        let mut m = ClickMachine::new(ClickKind::Click, 7, 600, 0);
+        assert_eq!(m.step(2, pressed(10, false, false)), vec![Effect::Press]);
+        // other steps are queued ahead of the press: nothing has been decided yet
+        for (frame, tick) in (3..8).zip(10..) {
+            let fx = m.step(frame, pressed(tick, false, false));
+            assert!(fx.is_empty(), "frame {frame}: {fx:?}");
+        }
+        // played on tick 14: it is held until the tick number moves on
+        assert!(m.step(8, pressed(14, true, false)).is_empty());
+        assert_eq!(m.step(9, pressed(15, true, false)), vec![Effect::Release]);
+    }
+
+    #[test]
+    fn a_press_that_logged_its_pet_down_goes_on_as_a_click_when_the_tick_moves_on() {
+        let mut m = ClickMachine::new(ClickKind::Click, 7, 600, 0);
+        assert_eq!(m.step(2, pressed(10, false, false)), vec![Effect::Press]);
+        // the pipeline logs the PetDown in the frame the press is played
+        assert!(m.step(3, pressed(10, true, true)).is_empty());
+        // a logged PetDown is checked first, so the moved tick releases a click that landed
+        assert_eq!(m.step(4, pressed(11, true, true)), vec![Effect::Release]);
+        assert!(!m.holds_press());
+        assert_eq!(
+            m.step(
+                5,
+                Observed {
+                    release_played: true,
+                    ..pressed(11, true, true)
+                }
+            ),
+            vec![Effect::Finish(Ok(()))]
+        );
     }
 
     #[test]

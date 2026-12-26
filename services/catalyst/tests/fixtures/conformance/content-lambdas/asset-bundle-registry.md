@@ -76,9 +76,9 @@ The gateway uses `EXPLORER_REGISTRY_METADATA_SOURCE_URL` for metadata and
 `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` for moderation. Both inherit
 `EXPLORER_REGISTRY_SOURCE_URL` when omitted. A loopback URL selects a local
 abgen runtime with native Registry state. A public URL selects a remote
-Registry. Explicitly blank metadata answers valid boot reads with `[]` and
-other forwarded metadata reads with `503`. Locally owned world layouts stay
-local. Blank moderation publishes local rows alone.
+Registry. Blank metadata answers every metadata read from the node's own rows
+(`services/catalyst/explore/src/api/registry/local.rs`,
+`docs/adr/2026-12-25-registry-local-reads.md`). Blank moderation publishes local rows alone.
 
 ## 2. Endpoint inventory
 
@@ -102,7 +102,7 @@ local. Blank moderation publishes local rows alone.
 "forwarded": the gateway passes the method, raw query, body and content type to the Registry source
 and answers its status and body (`services/catalyst/explore/src/api/registry.rs`). With a public Registry the answer is
 Decentraland's; with the local runtime, its native state; without a source,
-`503 {"message":"Registry service is not configured","ok":false}`.
+the node's own rows (`services/catalyst/explore/src/api/registry/local.rs`).
 
 Counts: 14 endpoints. MATCH 3, GAP 4, DIVERGENT 2, MISSING 4 (the ABR admin routes, outside catalyst
 parity), and `/queues/status` forwarded, outside parity scope. Content-related: 7 (`entities/active`,
@@ -137,7 +137,7 @@ Upstream routes: `decentraland/asset-bundle-registry:src/controllers/routes.ts:3
 | trailing slash | `POST /profiles/metadata/` answers as without it ([`AB-1-trailing-slash.json`](captures/abr/AB-1-trailing-slash.json)) | trimmed for the shared Registry routes (`NormalizePath::trim_trailing_slash` in `mount_services`, `services/catalyst/comms/src/stats/http.rs`, called by `serve`) | MATCH |
 | CORS preflight | `204`, `allow-origin: *`, `allow-methods: GET,HEAD,OPTIONS,DELETE,POST,PUT`, `allow-headers` reflected, `max-age: 86400`, `vary: Access-Control-Request-Headers` ([`AB-12-preflight.json`](captures/abr/AB-12-preflight.json)) | `shared::cors::registry_cors` (`services/catalyst/shared/src/cors.rs`, re-exported as Explore's `registry::cors`) on both halves of the prefix and on the gateway half's fallback (`registry.rs`, `services/catalyst/shop/src/market/profiles/registry.rs`; `router` in `services/catalyst/explore/src/api/mod.rs` nests the Registry outside the gateway's permissive CORS): every `OPTIONS` under the prefix, routed or not, is `204` with the captured headers; other responses get `allow-origin: *` only when the request has an `Origin`, and no exposed headers. axum also adds `Allow` to a preflight on a route without an `OPTIONS` handler | MATCH |
 | backend failure | n/a | `502 {"message":"Registry service unavailable","ok":false}`; no free backend slot within 2 s: `503` with `Retry-After: 1` (`services/catalyst/explore/src/api/registry.rs`) | dcl-one only |
-| no source configured | n/a | the boot reads answer `200 []` after the pointer rule, the other forwarded reads `503` (`services/catalyst/explore/src/api/registry.rs`); `EXPLORER_REGISTRY_SOURCE_URL` is set by `NODE_POSTURE=mirror` (the `EXPLORER_REGISTRY_SOURCE_URL` row in `services/catalyst/config/src/posture.rs`) or by the operator | dcl-one only |
+| no source configured | n/a | every read answers from the node's own rows (`services/catalyst/explore/src/api/registry/local.rs`): the boot reads the entities whose mac and windows manifests are stored, or what they replaced, after the pointer rule; more than 10,000 distinct pointers without `world_name` are `400 {"ok":false,"message":"Too many pointers"}`, and no free slot within 2 s is the `503` above; `EXPLORER_REGISTRY_SOURCE_URL` is set by `NODE_POSTURE=mirror` (the `EXPLORER_REGISTRY_SOURCE_URL` row in `services/catalyst/config/src/posture.rs`) or by the operator | dcl-one only |
 | rate limits | none in ABR | gateway limit by IP (README "Rate limits") | as the other areas |
 | request body size | no limit in the handlers | `entities/active` and `entities/versions` take at most 1 MiB (`services/catalyst/explore/src/api/registry.rs`); a larger body is axum's `413` before the pointer rule. unity-explorer's largest read, every occupied parcel of a world at the coordinate bound, is 865,088 bytes | dcl-one only |
 
@@ -196,10 +196,10 @@ or a pointer; query `world_name`. No auth.
 
 | trigger | status | body | upstream | dcl-one | verdict |
 |---|---|---|---|---|---|
-| found | 200 | `{"entityId":"bafkrei…","catalyst":"complete","complete":false,"assetBundles":{"mac":"pending","windows":"pending"},"lods":{"mac":"pending","windows":"pending"}}` ([`AB-6-by-pointer.json`](captures/abr/AB-6-by-pointer.json)); a pointer resolves to the newest registry of any status; missing AB values read `pending`; `lods` always present (defaults) | `get-entity-status.ts:5-54` | forwarded (`services/catalyst/explore/src/api/registry.rs`): the backend's answer; `503` without a source | MATCH for entities the backend knows |
+| found | 200 | `{"entityId":"bafkrei…","catalyst":"complete","complete":false,"assetBundles":{"mac":"pending","windows":"pending"},"lods":{"mac":"pending","windows":"pending"}}` ([`AB-6-by-pointer.json`](captures/abr/AB-6-by-pointer.json)); a pointer resolves to the newest registry of any status; missing AB values read `pending`; `lods` always present (defaults) | `get-entity-status.ts:5-54` | forwarded (`services/catalyst/explore/src/api/registry.rs`): the backend's answer; without a source, the same object from the node's rows | MATCH for entities the backend knows, or the node holds |
 | denylisted entity | 200 | answered as any other ([`AB-6-denylisted-id.json`](captures/abr/AB-6-denylisted-id.json)) | `db.ts:121-130` (no denylist filter) | forwarded | MATCH for entities the backend knows |
-| not found | 404 | `{"ok":false,"message":"No active entity found for the provided id or pointer"}` ([`AB-6-unknown-id.json`](captures/abr/AB-6-unknown-id.json)) | `get-entity-status.ts:56-65` | the backend's `404`; `503` without a source | MATCH with a source |
-| entity only this node holds | 200 | the status object | — | a public Registry's `404`; `503` without a source | GAP (AB-6) |
+| not found | 404 | `{"ok":false,"message":"No active entity found for the provided id or pointer"}` ([`AB-6-unknown-id.json`](captures/abr/AB-6-unknown-id.json)) | `get-entity-status.ts:56-65` | the backend's `404`; the same bytes without a source | MATCH |
+| entity only this node holds | 200 | the status object | — | a public Registry's `404`; the status object without a source | GAP (AB-6) with a source |
 
 The body is built with `JSON.stringify` and sent as a string with `Content-Type: application/json`.
 
@@ -223,9 +223,9 @@ are refused (`decentraland/asset-bundle-registry:src/controllers/routes.ts:22-32
 
 | trigger | status | body | upstream | dcl-one | verdict |
 |---|---|---|---|---|---|
-| name not matching `^[a-zA-Z0-9-]+(\.dcl)?\.eth$` | 400 | `{"ok":false,"message":"A valid world name is required"}`, no `Content-Type` set by the handler (the captured answer is `application/json`) ([`AB-8-invalid-name.json`](captures/abr/AB-8-invalid-name.json)) | `get-world-manifest.ts:24-46`, `schemas/worlds.ts:1-3` | forwarded (`services/catalyst/explore/src/api/registry.rs`): the backend's 400; `503` without a source | MATCH with a source |
+| name not matching `^[a-zA-Z0-9-]+(\.dcl)?\.eth$` | 400 | `{"ok":false,"message":"A valid world name is required"}`, no `Content-Type` set by the handler (the captured answer is `application/json`) ([`AB-8-invalid-name.json`](captures/abr/AB-8-invalid-name.json)) | `get-world-manifest.ts:24-46`, `schemas/worlds.ts:1-3` | forwarded (`services/catalyst/explore/src/api/registry.rs`): the backend's 400; the same bytes without a source | MATCH |
 | unknown or empty world | 200 | `{"occupied":[],"spawn_coordinate":{"x":0,"y":0},"total":0}` ([`AB-8-unknown-world.json`](captures/abr/AB-8-unknown-world.json)) | `coordinates/component.ts:286-288` | forwarded | MATCH with a source |
-| world with scenes | 200 | `occupied`: distinct `"x,y"` strings of the world's converted, non-denylisted scenes, unordered (`SELECT DISTINCT unnest(pointers)`); `spawn_coordinate`: the stored spawn (`world_spawn_coordinates`) if inside the bounding box, else the occupied parcel nearest the centroid; `x` and `y` are numbers; `total` = `occupied.length` | `coordinates/component.ts:277-310`, `:57-80`, `db.ts:887-901` | a world this node holds as its own (a `worlds.worlds` row without `mirror_source`): the worlds core's layout (`registry_layout` in `services/catalyst/worlds/src/core/manifest.rs`, reached through `WorldLayouts`): every parcel of its local scenes sorted by x then y without scenes on the content denylist, `total`, the stored spawn if inside the bounding box else the occupied parcel nearest the centroid; with no such scene, or for a name on the worlds name deny list or a blocked world, the empty layout; `Cache-Control: no-store`, with or without a source. A world held only as a mirrored copy, a world not held and an invalid name are forwarded (the backend's worlds; `503` without a source) | GAP (AB-8): the local layout does not filter by conversion state |
+| world with scenes | 200 | `occupied`: distinct `"x,y"` strings of the world's converted, non-denylisted scenes, unordered (`SELECT DISTINCT unnest(pointers)`); `spawn_coordinate`: the stored spawn (`world_spawn_coordinates`) if inside the bounding box, else the occupied parcel nearest the centroid; `x` and `y` are numbers; `total` = `occupied.length` | `coordinates/component.ts:277-310`, `:57-80`, `db.ts:887-901` | a world this node holds as its own (a `worlds.worlds` row without `mirror_source`): the worlds core's layout (`registry_layout` in `services/catalyst/worlds/src/core/manifest.rs`, reached through `WorldLayouts`): every parcel of its local scenes sorted by x then y without scenes on the content denylist, `total`, the stored spawn if inside the bounding box else the occupied parcel nearest the centroid; with no such scene, or for a name on the worlds name deny list or a blocked world, the empty layout; `Cache-Control: no-store`, with or without a source. A world held only as a mirrored copy, a world not held and an invalid name are forwarded (the backend's worlds; without a source the empty layout, also `no-store`, and the `400` above). The scenes `POST /entities/active` serves of a world are those its layout takes its parcels from (`registry_scenes`) | GAP (AB-8): the local layout does not filter by conversion state |
 | database failure | 500 | `{"ok":false,"message":<error message or "Failed to get world manifest">}` | `get-world-manifest.ts:48-57` | the backend's answer; `502 {"ok":false,"message":"Registry service unavailable"}` when the backend or the node's own read fails | dcl-one only on failure |
 
 **Data dependency:** the worlds store: the world row (`mirror_source`, `blocked_since`,
@@ -409,11 +409,9 @@ there, `GET /denylist` is the merged list of section 11, and the writes have no 
       [`AB-4-empty-pointers.json`](captures/abr/AB-4-empty-pointers.json)).
    2. Closed: entities carry ABR's `timestamp` string and `deployer` because the body is the
       backend's, unchanged unless AB-5 drops an entity.
-   3. Open (owner decision): an entity this node holds and the backend has not converted is absent,
-      as ABR answers nothing for an entity without a registry. With the local abgen runtime the node's
-      deployments are converted there; with a public Registry an entity only this node holds stays
-      absent, and without a source the answer is `[]`. Whether to answer such an entity from the
-      node's content with AB fields `pending` (and which `status`) is not decided.
+   3. Closed: an entity that is not converted is absent, as ABR answers nothing for one without a
+      complete registry; what it replaced is served as `fallback`. Without a source that state is the
+      node's own; with a public Registry an entity only this node holds stays absent.
 5. **AB-5** `POST /entities/active` and `/entities/versions` against the node's denylist. Status:
    MATCH. An `/entities/active` answer drops every entity whose `id` is in the content reads'
    projection (`content.denylist` and the `DENYLIST_URLS` lists), with their rule
@@ -426,13 +424,13 @@ there, `GET /denylist` is the merged list of section 11, and the writes have no 
 6. **AB-6** `GET /entities/status/:id`. The route forwards to the Registry source
    (`services/catalyst/explore/src/api/registry.rs`, `docs/adr/2026-11-09-registry-local-catalyst.md`): with a public Registry it answers
    section 6 for the entities that Registry knows, the local abgen runtime answers from its native
-   state, and without a source it answers `503`. Open (owner decision): serving `entityId` and
-   `catalyst` from the node's content (current id, overwritten id, newest entity on a pointer,
-   `world_name`) with the AB fields from the source or `pending`, and the 404 body
-   `{"ok":false,"message":"No active entity found for the provided id or pointer"}` for ids the node
-   does not hold, replaces the ADR's forwarding for this route. Severity: P1.
+   state, and without a source the node answers from its own rows (current id, overwritten id, newest
+   entity on a pointer, `world_name`), with the 404 body
+   `{"ok":false,"message":"No active entity found for the provided id or pointer"}` for what it does
+   not hold. Open with a public Registry only. Severity: P1.
 7. **AB-7** `GET /entities/status` (signed fetch). Forwarded with the signed-fetch headers to the local
-   abgen runtime only (`services/catalyst/explore/src/api/registry.rs`); a public Registry answers the captured unsigned 400. Expected:
+   abgen runtime only (`services/catalyst/explore/src/api/registry.rs`); a public Registry answers the captured unsigned 400. Without a source the node verifies the signature
+   and answers for the signer's current and overwritten entities. Expected with a public Registry:
    section 7 (`get-entity-status.ts:68-101`, `routes.ts:22-38`) for the signer's current and
    overwritten entities on this node. Change: `services/catalyst/explore/src/api/registry.rs` with the node's signed-fetch verifier.
    Severity: P2 (creator tooling).
@@ -443,7 +441,7 @@ there, `GET /denylist` is the merged list of section 11, and the writes have no 
    bounds else the parcel nearest the centroid, with numeric `x`/`y`; the empty layout for a world without
    such a scene, a denied name or a blocked world. Scenes on the content denylist are left out. Every
    other world, an unknown one included, and an invalid name are forwarded to the Registry source (`200`
-   empty layout and `400` as section 8 shows; `503` without a source). Remaining difference
+   empty layout and `400` as section 8 shows; without a source the node answers both itself). Remaining difference
    (`decentraland/asset-bundle-registry:src/controllers/handlers/get-world-manifest.ts:13-59`,
    `src/logic/coordinates/component.ts:277-310`): the Registry counts only converted scenes, which the
    worlds store does not know, so the local layout holds every non-denylisted local scene. Severity: P1.
@@ -483,7 +481,7 @@ there, `GET /denylist` is the merged list of section 11, and the writes have no 
 13. **AB-13** error envelopes on the ABR host. The profile routes and the boot reads answer ABR's
     envelopes (`{"error":"Bad request","message":…}`, `{"ok":false,"message":…}` in ABR's key order,
     `500 {"error":"Internal Server Error"}`) and ignore `Content-Type` (section 2, cross-cutting
-    table). Open: the gateway's own answers (`503` without a source, `502` on a backend failure, `400`
+    table). Open: the gateway's own answers (`503` with no free slot, `502` on a backend failure, `400`
     for a normalized path) serialize `{"message":…,"ok":false}` with sorted keys
     (`services/catalyst/explore/src/api/registry.rs`). Severity: P2.
 14. **AB-14** production routing. No production or zone Catalyst URL redirects or proxies to ABR
