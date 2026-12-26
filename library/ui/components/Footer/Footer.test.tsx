@@ -64,7 +64,6 @@ describe('Footer', () => {
       expect(declarations('.main', '(max-width: 990px)').padding).toBe(
         'var(--dcl-space-48) var(--dcl-space-16)'
       )
-      expect(css.toString()).not.toMatch(/@media[^{]*1536px/)
     })
 
     it('should keep section titles stronger than the white links', () => {

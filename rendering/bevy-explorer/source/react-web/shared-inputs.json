@@ -21631,7 +21631,7 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "sha256": "467bc8cd7a0dc0e85e3976c80c9339a21352ad8b62647306b4bd0bbb6ea89075"
+      "sha256": "4db853f302243a2c97f9ed28e2a5992d8a87644d0158eb9a0201160feca9f0ea"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
@@ -22867,7 +22867,7 @@
     },
     {
       "path": "library/ui/components/Footer/Footer.tsx",
-      "sha256": "a5edcd378a95d70c9bd69e6c2ae0266fdf6bf728ed42118af2fc0b20fe9bd7ca"
+      "sha256": "282d498234809f7cad33bbb9b4196f5f1eac174748f62558b9c5bbf9250fbac5"
     },
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.module.css",
