@@ -44,7 +44,11 @@
     align-items: start;
   }
 
-  /* The design draws the field's mark in the placeholder's colour. */
+  /* The design's field: 12px under its label and its mark in the placeholder's colour. */
+  .fields label {
+    margin-bottom: var(--dcl-space-4);
+  }
+
   .mark {
     color: var(--dcl-neutrals-silver);
   }

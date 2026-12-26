@@ -111,7 +111,7 @@
     color: var(--dcl-text-primary);
     line-height: 20px;
   }
-  .root :is(.label:not([data-hidden]), .description) + :is(.fieldRow, .outline, .field) {
+  .root[data-surface='explorer'] :is(.label:not([data-hidden]), .description) + :is(.fieldRow, .outline) {
     margin-top: var(--dcl-space-4);
   }
   .root[data-surface='explorer']:has(:disabled) {

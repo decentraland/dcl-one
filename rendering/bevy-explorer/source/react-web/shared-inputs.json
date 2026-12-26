@@ -20639,7 +20639,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "713d0bb68ef4896c026381ed64c0614d9c535872bdc49035723401a84f00d119"
+      "sha256": "23e2e501bde24cb58e73e90ea6018c02667dbf90c08e4de0bdb6572b89cc0183"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
@@ -22915,7 +22915,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "d3fae312d5dd7ecae327db20f3dc557a4581953d22521cf6a7765c716cfea2d5"
+      "sha256": "c82fb39bb15a550a2baa01144d18248eb347066ff69c527c7d4d7f1f41b62e69"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
