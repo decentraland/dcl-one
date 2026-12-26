@@ -21,6 +21,9 @@ on:
       - 'tooling/migration/**'
       - 'tooling/index-proof/**'
       - '.github/workflows/index-verification.yml'
+      # the self-replica and rig tables, which tooling/tests/test_bevy_self_replica_table.py and
+      # test_bevy_rig_table.py run
+      - 'rendering/bevy-explorer/source/local-harness/replication/*.py'
       - 'services/catalyst/**'
       # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
       - 'apps/dcl-scene-cli/Cargo.toml'
@@ -485,6 +488,9 @@ jobs:
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
       - name: Check configuration and PostgreSQL lifecycle
         timeout-minutes: 20
+        env:
+          # the dev shell's Python carries numpy: the self-replica table's tests fail without it, never skip
+          SELF_REPLICA_REQUIRE_NUMPY: '1'
         run: nix develop --command python3 tooling/run-unittest-parallel.py -s tooling/tests -p 'test_*.py' -v
 
   web:

@@ -8,7 +8,7 @@ web client) and two live sessions through a deployed Pulse server.
 | --- | --- |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
-| `self-replica-table.py` | Turns those recordings into the self-replica table |
+| `self-replica-table.py` | Turns those recordings, or a live pair's, into the self-replica table, its events and the perception metrics |
 
 Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
@@ -114,6 +114,54 @@ The table gives, per condition, the median over the scenarios of:
 `self-replica-table.py --help` gives the exact definitions and the frames left out around
 teleports; `--cells` adds one row per recording.
 
+`--events` adds the movement's events, found on the player's path and measured on the ghost at its
+playhead, each defined exactly in `--help`:
+
+- **Stops**: the player from at least 1 m/s to standing. Overrun (how far, cm, and how long more
+  than 5 cm, ms, the ghost runs past the stop point), return (how far it comes back) and settle
+  (from the playhead reaching the stop to the ghost staying within 5 cm of it).
+- **Turns**: the player's facing turning faster than 90°/s. Yaw overshoot past the final facing,
+  yaw lag (when the ghost's facing crosses the turn's middle, less when the player's does, on the
+  playhead) and the largest position error during the turn. A turn is `not made` when the ghost's
+  facing never crosses that middle the way the player turns.
+- **Jumps**: each take-off of the player, a jump or an air jump: its climb grows upward by more
+  than 2 m/s from one frame to the next, as the rig's take-off, and the climb leaves the ground
+  (`grounded` false, the feet more than 0.2 m up), so a step up a stair is none. A jump runs up to
+  the next take-off or 0.2 s past the landing. Apex error (the ghost's highest point less the
+  player's, cm, below zero when lower) and apex time error (ms).
+
+It prints a summary row per recording (with `--before`, `before → after`) and one row per event.
+Stops also give the ghost's fastest speed back (`v_back`) and, once it has settled, how often it
+moves and how far it drifts beyond the player's own drift; jumps give the take-off's lag, the dip under
+it and the ghost's gravity against the player's. The ghost's gravity is fitted on the observer's
+clock, so a ghost that plays the arc slower than the player shows a lower gravity.
+
+`--perception` adds the perception metrics M1–M13 with their bars. Each column is one edges
+mode (`/remote_playback edges`, from the recording's `playback`), so `shared` and `two-piece` stand
+side by side, whether one run switches mode or `--before` holds the other mode's run. The first
+second of the ghost (and after a gap or a hard reset) is measured apart from the steady frames,
+and the steady frames split into smooth motion and the windows around take-offs, landings,
+starts, stops, turns and impulses. A value past its bar is marked ✗ at the network levels the bar
+holds at. `--help` defines each row.
+
+| Metric | What it measures | Bar |
+| --- | --- | --- |
+| M1 | Δv over 0.1 s, off the player's own: smooth, events, start | P99 ≤ 0.4 m/s |
+| M2 | episodes of Δv above 0.13 and 0.4 m/s per second of smooth motion | < 0.5/s; 0/s |
+| M3 | the ghost's speed swing over 1 s of smooth motion, and its share at 10 Hz | ≤ 12 % (strict 5 %) |
+| M4 | the velocities through a 40 ms low-pass, as the eye smooths them | max ≤ 0.4 m/s |
+| M5 | the receiver's pairs | n/a: needs the receiver's per-pair class, step and arrival times |
+| M6 | stops: overshoot, return, `v_back`, settle, unsettled | ≤ 5 cm; ≤ 5 cm (2); ≤ 0.4 m/s; unsettled 0 at N0–N2 |
+| M7 | take-off lag, dip, gravity ratio, `peak_cm` | ≤ 1 frame; ≤ 1 cm; 0.92–1.30 |
+| M8 | backward, freeze ≥ 100 ms, ghost_move, rest drift | 0 at N0–N2 |
+| M9 | heading off by > 45°, turns not made, yaw overshoot and lag, corner cut E⊥ | 0 at N0–N1; 0; ≤ 5°; ≤ 30 ms |
+| M10 | rate change per frame, tempo C3 P1/P99, hard resets | 0.90–1.06 |
+| M11 | sideways speed of the ghost and the player; foot slip | comparative; slip n/a: needs each clip's stride |
+| M12 | LDLJ and SPARC of smooth motion, player against ghost | comparative |
+| M13 | position error at the playhead, horizontal and vertical apart | P95 ≤ 10 cm at N0–N1 |
+
+The dip assumes a level floor, as the recordings carry no floor height.
+
 To judge a change, record the same matrix on the build before it and print both with
 `--before`. The profiles with loss vary from run to run, so compare their rows over several runs.
 
@@ -142,6 +190,29 @@ Two players through the deployed Pulse server, one watching the other. This is d
 Live latency includes the uplink, the server and the downlink, and varies by session more than by
 run.
 
+When each client records its own player and the other player as it draws it, in the self replica's
+format with the wall clock (`wz`, `wallAtZero`) and the wallets (`wallet`, `peer`, `ghost.wallet`)
+that `self-replica-table.py --help` lists, the table measures A as B draws it. Its tests split a self
+replica's recording into such a pair.
+
+```sh
+uv run local-harness/replication/self-replica-table.py --live a.jsonl b.jsonl --events --merged-out live-after.jsonl
+```
+
+It merges the two on the wall clock (A's `player`, B's `ghost` of A's wallet, on A's clock; A's
+recording must name its wallet) and prints the self replica's four numbers with B's receiver delay
+(P50 of the delay it holds for A). The observer does not know when A sent each state, so the
+playhead's offset from A's clock is fitted within 0..400 ms and printed (`Live offset`); the script
+warns when the fit sits at a bound of that range or, with too few moving frames, falls back to
+200 ms. The merged file reads as one recording later: compare two runs with
+`--before live-before.jsonl`, or read B as A draws it with `--live b.jsonl a.jsonl`.
+
+The fitted offset also takes up a ghost drawn a constant time late, so a live pair's E P95 does not
+compare with a self replica's; compare live pairs with live pairs.
+
+Run both clients on one machine, so both recordings read one wall clock. Between machines, any skew
+of their clocks adds to L, and to E P95 once the offset's fit reaches a bound.
+
 ## Checks
 
 ```sh
@@ -150,4 +221,8 @@ node local-harness/replication/self-replica.mjs --dry-run
 ```
 
 The self-test checks the four metrics on synthetic recordings (a ghost that plays the player
-exactly reads L at its delay and no error); the dry run checks the options and the timelines.
+exactly reads L at its delay and no error), finds the events of a recording with one stop, turn and
+jump, and merges back a live pair split from one recording; the dry run checks the options and the
+timelines. `tooling/tests/test_bevy_self_replica_table.py` runs the self-test, measures each event
+and perception metric on recordings with known errors, and holds the table of a fixed self-replica
+matrix to the same bytes, so the other options cannot move the self replica's numbers.
