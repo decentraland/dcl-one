@@ -6347,7 +6347,8 @@ sends one at login (`only_sdk7=true`, 48 rows).
 - Those names come from one read of the World names of `explore.place_indexed`
   and `worlds.worlds`, at most every 10 seconds in each process (2,000 Worlds
   take PostgreSQL 4 to 8 ms from a warm cache). It runs beside the request that
-  finds them old; only the first list of a process waits for it.
+  finds them old; only the first one of a process, and one that finds them over
+  a minute old, waits for it.
 
 A write of a place runs the function once, about 0.01 ms, and adds one
 boolean entry to each index of its table.

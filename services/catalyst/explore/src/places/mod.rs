@@ -596,12 +596,18 @@ impl PlacesComponent {
 
     pub async fn categories_for_place(&self, place_id: &str) -> Result<Vec<String>, ApiError> {
         if let Some(scene) = self.find_world_scene_place(place_id, None).await? {
+            let scene = self.unless_refused(scene).await?;
             return Ok(scene.map(|p| p.categories).unwrap_or_default());
         }
-        let row = sqlx::query("SELECT categories FROM explore.place_indexed WHERE id = $1")
-            .bind(place_id)
-            .fetch_optional(&self.pool)
-            .await?;
+        let refused = self.refused_worlds().await?;
+        let row = sqlx::query(
+            "SELECT categories FROM explore.place_indexed \
+              WHERE id = $1 AND (world IS FALSE OR lower(world_name) <> ALL($2))",
+        )
+        .bind(place_id)
+        .bind(refused.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row
             .map(|r| {
                 r.try_get::<Vec<String>, _>("categories")

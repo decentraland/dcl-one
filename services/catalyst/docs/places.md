@@ -48,10 +48,11 @@ Places removed the `/should-index` check in
 
 A World whose name the Worlds area refuses (on the `banned-names` list, or in
 `BLOCKED_WORLD_NAMES`) is left out too, by the same rule as its `/about`: the
-lists, the search, `/api/world_names`, its scene list and its own page, card
-and scenes. Nothing about it is deleted, so its scene admins, bans and stream
+lists, the search, `/api/world_names`, its scene list and its own page, card,
+categories and scenes. Nothing about it is deleted, so its scene admins, bans and stream
 keys stay, and it is shown again once its name is allowed. While it answers
-lists, each process asks for the refused names again every 10 seconds; the
+lists, each process asks for the refused names again every 10 seconds, and a
+request waits for that answer when the last one is over a minute old; the
 Worlds area sees a change of the list in about 5.
 
 ## Places derived from scene deployments

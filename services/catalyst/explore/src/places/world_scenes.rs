@@ -524,7 +524,7 @@ mod tests {
         let raw = |world: &str| json!({"world": true, "world_name": world, "owner": "0xaa", "image": "https://content.example/a.png", "positions": ["0,0"]});
         let mut scenes = Vec::new();
         for world in ["harbour.dcl.eth", "meadow.dcl.eth"] {
-            sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+            sqlx::query("INSERT INTO worlds.worlds (name, categories) VALUES ($1, '{game}')")
                 .bind(world)
                 .execute(&pool)
                 .await
@@ -534,7 +534,7 @@ mod tests {
                 .bind(world).bind(raw(world)).execute(&pool).await.unwrap();
         }
         // A World this node knows by its catalogue row alone.
-        sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ('copied.dcl.eth', '0,0', 'Lantern', $1)")
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, categories, raw) VALUES ('copied.dcl.eth', '0,0', 'Lantern', '{game}', $1)")
             .bind(raw("Copied.dcl.eth")).execute(&pool).await.unwrap();
         let state = Arc::new(crate::ExploreState::new(
             pool.clone(),
@@ -581,13 +581,14 @@ mod tests {
             let status: Vec<bool> = status.iter().map(|scene| scene.disabled).collect();
             (totals, shown, listed, status)
         };
+        use super::super::world_names::{REFUSED_WORLDS_MAX_AGE, REFUSED_WORLDS_TTL};
+        let known = &state.places.refused.known;
         // The last answer stands while the rule is asked again.
         let ask_again = async |refused: Vec<&'static str>| {
             let last = state.places.refused_worlds().await.unwrap();
             let count = refused.len();
             *names.0.lock() = refused;
-            let ttl = super::super::world_names::REFUSED_WORLDS_TTL;
-            state.places.refused.known.backdate(&(), ttl);
+            known.backdate(&(), REFUSED_WORLDS_TTL);
             assert_eq!(state.places.refused_worlds().await.unwrap(), last);
             let asked = async {
                 while state.places.refused_worlds().await.unwrap().len() != count {
@@ -630,9 +631,29 @@ mod tests {
             (disabled(harbour).await, disabled(meadow).await),
             (true, false)
         );
+        let categories = async || {
+            let mut counts = Vec::new();
+            for place in [harbour, meadow, "copied.dcl.eth"] {
+                let found = state.places.categories_for_place(place).await;
+                counts.push(found.unwrap().len());
+            }
+            counts
+        };
+        assert_eq!(categories().await, [0, 1, 0]);
 
         ask_again(vec![]).await;
         assert_eq!(read().await, before);
+        assert_eq!(categories().await, [1, 1, 1]);
+
+        // After a quiet minute the first request waits for the answer.
+        *names.0.lock() = vec!["harbour.dcl.eth"];
+        known.backdate(&(), REFUSED_WORLDS_MAX_AGE);
+        let refused = state.places.refused_worlds().await.unwrap();
+        assert_eq!(*refused, ["harbour.dcl.eth"]);
+        // When it cannot be read, the last one stands.
+        known.backdate(&(), REFUSED_WORLDS_MAX_AGE);
+        pool.close().await;
+        assert_eq!(state.places.refused_worlds().await.unwrap(), refused);
     }
 
     #[tokio::test]

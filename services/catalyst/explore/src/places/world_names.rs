@@ -14,6 +14,9 @@ use crate::shared::errors::ApiError;
 /// How long the refused names are kept before they are asked for again.
 pub(super) const REFUSED_WORLDS_TTL: Duration = Duration::from_secs(10);
 
+/// How old an answer may be for a request that does not wait for the next one.
+pub(super) const REFUSED_WORLDS_MAX_AGE: Duration = Duration::from_mins(1);
+
 /// Every World whose row or scenes Places can show.
 const HELD_WORLDS_SQL: &str = "SELECT lower(world_name) FROM explore.place_indexed \
      WHERE world IS TRUE AND world_name IS NOT NULL \
@@ -42,7 +45,8 @@ impl RefusedWorlds {
         })
     }
 
-    async fn ask(&self, pool: &sqlx::PgPool) -> Result<Arc<Vec<String>>, ApiError> {
+    /// Requests that wait together share the answer, or the failure.
+    async fn ask(&self, pool: &sqlx::PgPool) -> Result<Arc<Vec<String>>, Arc<sqlx::Error>> {
         let Some(rule) = self.rule.get() else {
             return Ok(Arc::default());
         };
@@ -50,7 +54,7 @@ impl RefusedWorlds {
             let held = sqlx::query_scalar(HELD_WORLDS_SQL).fetch_all(pool).await?;
             Ok(Arc::new(rule.refused(held).await))
         };
-        self.known.get_or_fetch((), read).await
+        self.known.get_or_fetch_shared((), read).await
     }
 }
 
@@ -60,13 +64,18 @@ impl PlacesComponent {
         let _ = self.refused.rule.set(names);
     }
 
-    /// The refused names among the Worlds this node holds, lowercased. Only
-    /// the first read waits: later ones take the last answer, and one of them
-    /// at a time asks again beside its request.
+    /// The refused names among the Worlds this node holds, lowercased. A
+    /// request takes an answer of the last minute, and one at a time asks again
+    /// beside it. The first one, and one after a quiet minute, waits; when its
+    /// read fails, it takes the last answer.
     pub(super) async fn refused_worlds(&self) -> Result<Arc<Vec<String>>, ApiError> {
         let refused = &self.refused;
-        let Some(known) = refused.known.get_stale(&()) else {
-            return refused.ask(&self.pool).await;
+        let Some(known) = refused.known.get_within(&(), REFUSED_WORLDS_MAX_AGE) else {
+            return refused.ask(&self.pool).await.or_else(|error| {
+                tracing::warn!(%error, "the refused World names were not read");
+                let last = refused.known.get_stale(&());
+                last.ok_or_else(|| ApiError::internal(format!("refused World names: {error}")))
+            });
         };
         if refused.known.get_fresh(&()).is_none()
             && let Ok(turn) = refused.asking.clone().try_lock_owned()
