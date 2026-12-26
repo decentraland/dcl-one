@@ -75,6 +75,25 @@ describe('when the date range dropdown opens', () => {
     await b.session.send('Emulation.clearDeviceMetricsOverride')
   })
 
+  it('should draw a focus ring on the trigger but not on the press fallback', async () => {
+    await open(390, 'start')
+    await press('Tab', 'Tab', 9)
+    const fallback = await b.evaluate(`(() => {
+      const root = document.querySelector('button[aria-expanded]').parentElement
+      root.focus()
+      return { focused: document.activeElement === root, outline: getComputedStyle(root).outlineStyle }
+    })()`)
+    expect(fallback).toEqual({ focused: true, outline: 'none' })
+    await press('Escape', 'Escape', 27)
+    await frames()
+    expect(
+      await b.evaluate(`(() => {
+        const trigger = document.querySelector('button[aria-expanded]')
+        return trigger.matches(':focus-visible') && getComputedStyle(trigger).outlineStyle !== 'none'
+      })()`)
+    ).toBe(true)
+  })
+
   it.each([
     [390, 'start'],
     [390, 'end'],

@@ -558,7 +558,8 @@ export function DateRangeDropdown(picker: (RangeProps | SingleDayProps) & { trig
     return () => document.removeEventListener('pointerdown', outside)
   }, [open])
   return (
-    <div ref={root} className={styles.dropdown} data-theme={picker.variant === 'shop' ? 'dark' : (picker.theme ?? 'dark')} data-variant={picker.variant === 'shop' ? 'shop' : undefined} onBlur={(event) => {
+    // WebKit may focus an ancestor before a tapped button gets its click. Keep that focus inside the dropdown.
+    <div ref={root} tabIndex={-1} className={styles.dropdown} data-theme={picker.variant === 'shop' ? 'dark' : (picker.theme ?? 'dark')} data-variant={picker.variant === 'shop' ? 'shop' : undefined} onBlur={(event) => {
       // The focus leaving the dropdown (Tab past its last control) dismisses it as an outside press does.
       if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
     }} onKeyDown={(event) => {
