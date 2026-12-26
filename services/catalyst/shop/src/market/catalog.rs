@@ -2043,7 +2043,7 @@ fn push_grouped_offers(
 /// with every item. A request that names contracts, items or URNs groups
 /// only their trades, in one statement.
 fn reads_offers_first(f: &CatalogFilters) -> bool {
-    f.urns.is_empty() && listing_contracts(f).is_empty()
+    f.urns.is_empty() && f.item_id.is_none() && listing_contracts(f).is_empty()
 }
 
 /// The grouped orders [`reads_offers_first`] asks for, as
@@ -5425,6 +5425,7 @@ mod tests {
             ("contractAddress", contract),
             ("id", &format!("{contract}-1")),
             ("urn", &urn),
+            ("itemId", "1"),
         ] {
             let f = parse_catalog_filters(&pairs(&[(name, value), ("isOnSale", "true")])).unwrap();
             assert!(!reads_offers_first(&f), "{name}");
