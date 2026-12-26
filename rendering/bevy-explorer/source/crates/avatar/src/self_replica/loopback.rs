@@ -121,20 +121,37 @@ enum Input {
     Registration(pulse::SceneContentRegistration),
 }
 
+/// The header a client puts ahead of a message in a datagram, bytes: its channel and its sequence.
+const DATAGRAM_HEADER_BYTES: usize = 5;
+
+/// What a client's reliable message takes ahead of it, bytes: the four of its length in the
+/// stream, and the four by which QUIC's frame of a stream, which names its offset and its length,
+/// outgrows the frame of a datagram.
+const STREAM_HEADER_BYTES: usize = 4 + 4;
+
 impl Input {
-    /// The bytes the input takes in its datagram or stream, ahead of the wire's own.
+    /// The bytes the input takes in its datagram or stream, ahead of the wire's own: the whole
+    /// `ClientMessage` a client encodes and the header it goes behind.
     fn wire_size((_, input): &(f64, Input)) -> usize {
-        match input {
-            // the sample time is a field of its own beside the state
-            Input::State(state, sampled) => {
-                state.encoded_len()
-                    + sampled.map_or(0, |ms| {
-                        1 + prost::encoding::encoded_len_varint(u64::from(ms))
-                    })
-            }
-            Input::Teleport(request) => request.encoded_len(),
-            Input::Registration(registration) => registration.encoded_len(),
-        }
+        use pulse::client_message::Message;
+        let (header, message) = match input {
+            Input::State(state, sample_ms) => (
+                DATAGRAM_HEADER_BYTES,
+                Message::Input(pulse::PlayerStateInput {
+                    state: Some(state.clone()),
+                    sample_ms: *sample_ms,
+                }),
+            ),
+            Input::Teleport(request) => (STREAM_HEADER_BYTES, Message::Teleport(request.clone())),
+            Input::Registration(registration) => (
+                STREAM_HEADER_BYTES,
+                Message::SceneContent(registration.clone()),
+            ),
+        };
+        let message = pulse::ClientMessage {
+            message: Some(message),
+        };
+        header + message.encoded_len()
     }
 }
 
@@ -655,6 +672,28 @@ mod tests {
             sequence: Some(sequence),
             ..Default::default()
         }
+    }
+
+    /// An input weighs what a client puts into its packet: the whole message with its wrappers,
+    /// four bytes over a state and its sample time and two over a registration, behind the header
+    /// of its datagram or of its stream.
+    #[test]
+    fn an_input_weighs_its_whole_message_and_header() {
+        let state = state(1.0);
+        let sample_ms = 40_000;
+        let sampled = 1 + prost::encoding::encoded_len_varint(u64::from(sample_ms));
+        let bare = state.encoded_len() + sampled;
+        let input = Input::State(state, Some(sample_ms));
+        assert_eq!(Input::wire_size(&(0.0, input)), bare + 4 + 5);
+        let registration = pulse::SceneContentRegistration {
+            index: 1,
+            scene_hash: "s".repeat(59),
+            content_hash: "c".repeat(59),
+        };
+        let bare = registration.encoded_len();
+        assert_eq!(bare, 124, "as long as a live client's");
+        let input = Input::Registration(registration);
+        assert_eq!(Input::wire_size(&(0.0, input)), bare + 2 + 8);
     }
 
     /// Run the loopback for `secs`, sending an input every 100 ms and an animation packet with the
