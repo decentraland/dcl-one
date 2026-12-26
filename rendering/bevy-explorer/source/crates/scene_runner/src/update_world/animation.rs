@@ -32,6 +32,7 @@ pub struct AnimatorPlugin;
 mod diagnostics;
 #[cfg(test)]
 mod tests;
+mod unread;
 
 impl Plugin for AnimatorPlugin {
     fn build(&self, app: &mut App) {
@@ -55,6 +56,8 @@ impl Plugin for AnimatorPlugin {
         app.add_systems(PostUpdate, report_finished_clips.after(anim_last_system!()));
         if app.world().get_resource::<NoRenderApp>().is_none() {
             app.add_plugins(diagnostics::AnimatorDiagnosticsPlugin);
+        } else {
+            app.add_plugins(unread::UnreadBonesPlugin);
         }
     }
 }

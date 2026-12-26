@@ -2375,7 +2375,7 @@ pub struct SceneNodeLink {
     mesh_definition: Option<MeshDefinition>,
 }
 #[derive(Component)]
-pub struct RendererNodeLink(Entity);
+pub struct RendererNodeLink(pub(super) Entity);
 
 /// The meshes that scene entities linked to glTF nodes (`GltfNode`) take from their nodes.
 #[derive(SystemParam)]
