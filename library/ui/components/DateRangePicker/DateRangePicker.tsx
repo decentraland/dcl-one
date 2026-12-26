@@ -486,11 +486,10 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
         <>
           <div ref={calendar} className={styles.calendar} onKeyDown={moveFocus}>
             <span id={hint} hidden>{labels.keyboardHint ?? defaults.keyboardHint}</span>
-            {/* Explicit tab stops keep WebKit from focusing the surrounding page and dismissing the picker before click. */}
-            <button ref={previousButton} type="button" tabIndex={0} className={styles.previous} aria-label={labels.previousMonth} disabled={isFirst(month)} onClick={(event) => pageMonth(event.currentTarget, moveMonth(month, -1))}>‹</button>
+            <button ref={previousButton} type="button" className={styles.previous} aria-label={labels.previousMonth} disabled={isFirst(month)} onClick={(event) => pageMonth(event.currentTarget, moveMonth(month, -1))}>‹</button>
             <Month first={month} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} selects={selects} onPick={pick} />
             {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} onPick={pick} />}
-            <button ref={nextButton} type="button" tabIndex={0} className={styles.next} aria-label={labels.nextMonth} disabled={isLast(lastVisible)} onClick={(event) => pageMonth(event.currentTarget, next)}>›</button>
+            <button ref={nextButton} type="button" className={styles.next} aria-label={labels.nextMonth} disabled={isLast(lastVisible)} onClick={(event) => pageMonth(event.currentTarget, next)}>›</button>
           </div>
           <div ref={footer} className={styles.footer}>
             {single ? (
@@ -559,7 +558,8 @@ export function DateRangeDropdown(picker: (RangeProps | SingleDayProps) & { trig
     return () => document.removeEventListener('pointerdown', outside)
   }, [open])
   return (
-    <div ref={root} className={styles.dropdown} data-theme={picker.variant === 'shop' ? 'dark' : (picker.theme ?? 'dark')} data-variant={picker.variant === 'shop' ? 'shop' : undefined} onBlur={(event) => {
+    // WebKit may focus an ancestor before a tapped button gets its click. Keep that focus inside the dropdown.
+    <div ref={root} tabIndex={-1} className={styles.dropdown} data-theme={picker.variant === 'shop' ? 'dark' : (picker.theme ?? 'dark')} data-variant={picker.variant === 'shop' ? 'shop' : undefined} onBlur={(event) => {
       // The focus leaving the dropdown (Tab past its last control) dismisses it as an outside press does.
       if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
     }} onKeyDown={(event) => {
