@@ -2,7 +2,7 @@
 //       catalyrst-v2 ui3/src/marketplace/pages/{MkAccountPage,MkOnSaleOnRentAccountSections,MkMyBids}.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { hashKey, keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
@@ -131,7 +131,7 @@ function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
       return loaded < last.total && last.items.length > 0 ? loaded : undefined;
     },
   });
-  const next = useNextPage(hashKey(queryKey), query);
+  const next = useNextPage(queryKey, query);
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const total = query.data?.pages[0]?.total ?? items.length;
   return { query, next, items, total };
