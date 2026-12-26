@@ -18,6 +18,8 @@ import { VideoControl } from './VideoControl';
 import { TextAnnouncementsControl } from './TextAnnouncementsControl';
 import { SmartItemsControl } from './SmartItemsControl';
 import { TextAnnouncements } from './TextAnnouncements';
+import { LinkButtonsControl } from './LinkButtonsControl';
+import { LinkButtons } from './LinkButtons';
 import { getAssetsUrl } from './constants';
 import { TabType } from './types';
 import { ModerationControl, type SceneAdmin } from './ModerationControl';
@@ -166,6 +168,12 @@ function initTextAnnouncementSync(engine: IEngine) {
   });
 }
 
+function initLinkButtonsSync(engine: IEngine) {
+  const { LinkButtons } = getComponents(engine);
+
+  LinkButtons.createOrReplace(state.adminToolkitUiEntity, { links: [] });
+}
+
 let adminDataInitialized = false;
 export async function initializeAdminData(
   engine: IEngine,
@@ -178,6 +186,7 @@ export async function initializeAdminData(
     setAdminToolkitUiEntity(getAdminToolkitEntity(engine) ?? engine.addEntity());
 
     initTextAnnouncementSync(engine);
+    initLinkButtonsSync(engine);
 
     if (!VideoControlState.getOrNull(state.adminToolkitUiEntity)) {
       VideoControlState.create(state.adminToolkitUiEntity);
@@ -401,6 +410,12 @@ const uiComponent = (
                   enabled={adminToolkitEntity.textAnnouncementControl.isEnabled}
                   onClick={() => setActiveTab(TabType.TEXT_ANNOUNCEMENT_CONTROL)}
                 />
+                <IconTab
+                  name="link"
+                  active={state.activeTab === TabType.LINK_BUTTONS_CONTROL}
+                  enabled={Boolean(adminToolkitEntity.linkButtonsControl?.isEnabled)}
+                  onClick={() => setActiveTab(TabType.LINK_BUTTONS_CONTROL)}
+                />
               </UiEntity>
             </UiEntity>
             <Divider />
@@ -420,6 +435,12 @@ const uiComponent = (
                   engine={engine}
                   state={state}
                   player={player}
+                />
+              ) : null}
+              {state.activeTab === TabType.LINK_BUTTONS_CONTROL ? (
+                <LinkButtonsControl
+                  engine={engine}
+                  state={state}
                 />
               ) : null}
               {state.activeTab === TabType.VIDEO_CONTROL ? (
@@ -486,6 +507,11 @@ const uiComponent = (
       <TextAnnouncements
         engine={engine}
         state={state}
+      />
+      <LinkButtons
+        engine={engine}
+        state={state}
+        isAdmin={Boolean(isPlayerAdmin)}
       />
     </UiEntity>,
     state.moderationControl.showModalAdminList && (

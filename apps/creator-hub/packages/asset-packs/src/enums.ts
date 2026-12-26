@@ -16,6 +16,7 @@ export const ComponentName = {
   VIDEO_SCREEN: getLatestVersionName(BaseComponentNames.VIDEO_SCREEN),
   REWARDS: getLatestVersionName(BaseComponentNames.REWARDS),
   TEXT_ANNOUNCEMENTS: getLatestVersionName(BaseComponentNames.TEXT_ANNOUNCEMENTS),
+  LINK_BUTTONS: getLatestVersionName(BaseComponentNames.LINK_BUTTONS),
   VIDEO_CONTROL_STATE: getLatestVersionName(BaseComponentNames.VIDEO_CONTROL_STATE),
   SCRIPT: getLatestVersionName(BaseComponentNames.SCRIPT),
   PLACEHOLDER: getLatestVersionName(BaseComponentNames.PLACEHOLDER),

@@ -304,6 +304,7 @@ export function getComponents(engine: IEngine) {
     VideoScreen: getComponent<VideoScreen>(ComponentName.VIDEO_SCREEN, engine),
     Rewards: getComponent<Rewards>(ComponentName.REWARDS, engine),
     TextAnnouncements: getComponent<TextAnnouncements>(ComponentName.TEXT_ANNOUNCEMENTS, engine),
+    LinkButtons: getComponent<LinkButtons>(ComponentName.LINK_BUTTONS, engine),
     VideoControlState: getComponent<VideoControlState>(ComponentName.VIDEO_CONTROL_STATE, engine),
     Script: getComponent<Script>(ComponentName.SCRIPT, engine),
     Placeholder: getComponent<Placeholder>(ComponentName.PLACEHOLDER, engine),
@@ -322,6 +323,7 @@ export function createComponents(engine: IEngine) {
     AdminTools: components[BaseComponentNames.ADMIN_TOOLS],
     Rewards: components[BaseComponentNames.REWARDS],
     TextAnnouncements: components[BaseComponentNames.TEXT_ANNOUNCEMENTS],
+    LinkButtons: components[BaseComponentNames.LINK_BUTTONS],
     VideoControlState: components[BaseComponentNames.VIDEO_CONTROL_STATE],
     VideoScreen: components[BaseComponentNames.VIDEO_SCREEN],
     Script: components[BaseComponentNames.SCRIPT],
@@ -485,6 +487,10 @@ export type Rewards = ReturnType<RewardsComponent['schema']['deserialize']>;
 
 export type TextAnnouncementsComponent = Components['TextAnnouncements'];
 export type TextAnnouncements = ReturnType<TextAnnouncementsComponent['schema']['deserialize']>;
+
+export type LinkButtonsComponent = Components['LinkButtons'];
+export type LinkButtons = ReturnType<LinkButtonsComponent['schema']['deserialize']>;
+export type LinkButton = LinkButtons['links'][0];
 
 export type VideoControlStateComponent = Components['VideoControlState'];
 export type VideoControlState = ReturnType<VideoControlStateComponent['schema']['deserialize']>;

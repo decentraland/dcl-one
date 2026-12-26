@@ -62,6 +62,10 @@ describe('AdminTools', () => {
       expect(getAdminConfigOrNull(ecs.engine)?.adminPermissions).toBe('PUBLIC');
     });
 
+    it('should enable link buttons by default', () => {
+      expect(getAdminConfigOrNull(ecs.engine)?.linkButtonsControl).toEqual({ isEnabled: true });
+    });
+
     describe('and its entity is removed', () => {
       beforeEach(async () => {
         ecs.engine.removeEntity(admin.entity);
