@@ -7,13 +7,16 @@
 //!
 //! The player keeps running, so the scene is still told when a clip ends, and a bone that is read
 //! again takes the current pose. A clip that stops leaves its bones as they are, so they must have
-//! had a pose of it: a model animates whole while it plays a clip once, and for [`SETTLE`] after
-//! its Animator changes. From then on it only repeats its clips.
+//! its last pose: they take it before the scene's change to the Animator is applied, and a model
+//! animates whole while it plays a clip once.
 
 use std::time::Duration;
 
 use bevy::{
-    animation::AnimationTarget, app::Animation, platform::collections::HashSet, prelude::*,
+    animation::{animate_targets, AnimationTarget},
+    app::Animation,
+    platform::collections::HashSet,
+    prelude::*,
     scene::SceneSpawner,
 };
 use common::sets::SceneSets;
@@ -82,8 +85,14 @@ fn animate_changed_models(
     unread: Query<&UnreadBones>,
 ) {
     let removed = removed.read().filter(|model| models.contains(*model));
+    let mut returned = false;
     for model in changed.iter().chain(removed) {
+        returned |= unread.contains(model);
         animate_whole(&mut commands, model, &unread, time.elapsed());
+    }
+    // the players are still as the last frame left them, so this is the pose their bones missed
+    if returned {
+        commands.run_system_cached(animate_targets);
     }
 }
 

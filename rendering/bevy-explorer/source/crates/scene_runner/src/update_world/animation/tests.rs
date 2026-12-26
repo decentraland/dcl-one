@@ -853,6 +853,33 @@ fn a_server_poses_a_bone_again_in_the_frame_something_reads_it() {
 }
 
 #[test]
+fn a_server_model_rests_in_the_pose_a_drawn_one_does_when_its_clip_is_stopped() {
+    let mut stopped = playing("swim");
+    stopped.playing = Some(false);
+    let without = PbAnimator { states: Vec::new() };
+    let stopped = PbAnimator {
+        states: vec![stopped],
+    };
+    for stop in [stopped, without] {
+        let rest = |(mut app, root, id, container): (App, _, _, _)| {
+            let bone = load_model(&mut app, container);
+            send_animator(&mut app, root, id, Some(&swim_animator()));
+            // the clip is in another phase than when a server's bone left the evaluation
+            updates(&mut app, 17);
+            send_animator(&mut app, root, id, Some(&stop));
+            updates(&mut app, 15);
+            let link = app.world_mut().spawn_empty().id();
+            app.world_mut()
+                .entity_mut(bone)
+                .insert(RendererNodeLink(link));
+            updates(&mut app, 2);
+            scale(&app, bone)
+        };
+        assert_eq!(rest(server_fixture()), rest(scene_fixture()), "{stop:?}");
+    }
+}
+
+#[test]
 fn a_server_animates_the_bones_above_a_collider_and_no_others() {
     let (mut app, _, _, container) = server_fixture();
     let [unread, read, node] = load_model_of(&mut app, container);
