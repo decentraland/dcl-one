@@ -895,6 +895,10 @@ pub(crate) fn initialize_scene(
             scene_origin,
             wake.clone(),
         );
+        if common::structs::multi_tenant() {
+            // A queued spawn owns its script, and a failed spawn won't retry this asset.
+            commands.entity(root).remove::<SceneInitialData>();
+        }
 
         let (main_sx, kill_guard) = match spawn {
             Ok(handle) => handle,

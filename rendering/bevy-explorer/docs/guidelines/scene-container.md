@@ -223,6 +223,10 @@ hosts, deployed or in preview, and costs nothing while no one asks.
 - Any other bundle's places are places in the bundle as it runs (`scene.js:13:73614`). A
   production build has the minified names and no map. A bundle whose engine was replaced begins with
   the rewrite's library and is not the lines it was built as, so its map is not used.
+- An orchestrated headless server has no `/scene_profile` command. It omits the SDK's final
+  inline map when copying a scene to the sidecar, except for inspected and system scenes.
+  Once the sidecar queue owns the script, the engine releases its asset handle. The original
+  file and the copy used for standalone preview keep the map.
 - A function is its name and file. One with no name counts as one function for each place
   it made a call from.
 - A line and column are where the function last made a call, not the line that was running.
