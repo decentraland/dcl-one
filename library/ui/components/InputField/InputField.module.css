@@ -293,7 +293,7 @@
     .webField .input[type='date']:has(+ .calendar) {
       margin-inline-end: 0;
     }
-    .calendar {
+    .webField .calendar {
       display: none;
     }
   }
