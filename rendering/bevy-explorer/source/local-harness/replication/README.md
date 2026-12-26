@@ -174,6 +174,8 @@ the server's next tick answers it 43 to 44 ms later. A native client stamps each
 reads it off the socket. It is on for the cases the live tools play and off for
 the models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it in the self
 replica, where `clean` names the rig's profile, so the live case is `clean --hosts on`.
+Under them a sender on a bottleneck (`rate-up`) also sends again what the queue holds up, as Chrome
+does; the self replica does not announce its profile there, as the rig does.
 A local Pulse server on the default Windows timer also sends each tick's messages when that
 timer wakes, up to 15.625 ms late; the live rig's server raises its timer resolution, so the
 models leave this out unless `--server-timer on` (`Net::with_server_timer`) puts it back to
@@ -267,6 +269,22 @@ The source plays under the movement scene, its clips on
 Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
 movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
 way to the observer shows at the next delta, as on the live rig, not after a second of silence.
+The scene also sounds the player's steps, each one of the gait's files drawn by the run's seed. The
+sender's connection is new at the start of a run, as after a reconnect, so it registers each clip
+and each step file with the server as the scene first plays it, most of them in the first 25 s. A
+registration that arrives after the input naming it makes the server publish that player's last
+state again, and the drawn player stops and dashes; so jitter or loss on the sender's uplink
+gives a run's start more velocity jumps than the rest of it, as in the live sessions.
+A registration carries two hashes as long as real ones, about twice an input on the wire, so at a
+narrow uplink (`rate-up`) the first steps of a jog or a run hold back the inputs behind them. There
+the rig connects and stands 10 s before the uplink narrows, as the live runner's player does, and sends
+two more things a live client does: its profile's version every 5 s, and the copy Chrome's QUIC makes of a registration that
+the queue holds longer than its probe timer waits. The copy fills the queue, which then drops inputs.
+A live session that connects through the narrow uplink instead starts worse: its handshake takes a
+second, and the server's search for the path's packet size, which that slows, then has the browser's
+answers in the queue as the player sets off. Compare the rig with sessions that connect first.
+A jump, an air jump and a glide each go by one file, and their sounds are not played, so a script that
+jumps registers fewer files than a live client.
 A case with a hold is played twice over on one connection, its hold in each play, and the second play
 is written, its times counted from its start: live sessions repeat such a case, so their observer has
 measured the player's delay well before the hold. An observer new to the player halves its delay as the
@@ -308,7 +326,9 @@ different measures, so compare a live session on the parcel with the rig on `s62
 
 On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
 either side: its jumps and median position error on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
-as_the_local_sessions_do`).
+as_the_local_sessions_do`). The jumps of its first 25 s on `j30-both` and `u150-up` are held to the
+headed sessions whose sender had just connected
+(`the_rig_starts_as_the_sessions_of_a_new_connection_do`).
 
 A key script's client renders on the recorded clients' frame clock, and its player moves by each frame's own
 length, as a live client's does. The display refreshes every 16.667 ms; a frame strays 1 ms about its

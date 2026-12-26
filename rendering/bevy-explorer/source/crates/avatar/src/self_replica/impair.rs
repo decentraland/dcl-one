@@ -334,7 +334,7 @@ fn check_non_reordering(path: &str, spec: &LinkSpec) -> Result<(), String> {
 
 /// `net` with its stalls, the observer's and the sender's, moved to start that long after
 /// `now_ms`, when the conditions take effect; a repeating stall repeats from there.
-pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
+pub(crate) fn from_now(net: &Net, now_ms: f64) -> Net {
     let shift = |stall: Option<Stall>| stall.map(|stall| stall.shifted(now_ms));
     Net {
         observer_stall: shift(net.observer_stall),

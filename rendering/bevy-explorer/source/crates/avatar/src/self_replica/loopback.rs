@@ -122,6 +122,9 @@ enum Input {
     Teleport(pulse::TeleportRequest),
     /// A scene file its inputs name by index, reliable.
     Registration(pulse::SceneContentRegistration),
+    /// The version of the sender's profile, reliable.
+    #[cfg(test)]
+    Profile(pulse::ProfileVersionAnnouncement),
 }
 
 /// The bytes by which QUIC's frame of a stream, which names its offset and its length, outgrows
@@ -148,6 +151,11 @@ impl Input {
             Input::Registration(registration) => (
                 STREAM_HEADER_SIZE + STREAM_FRAME_EXTRA,
                 Message::SceneContent(registration.clone()),
+            ),
+            #[cfg(test)]
+            Input::Profile(announcement) => (
+                STREAM_HEADER_SIZE + STREAM_FRAME_EXTRA,
+                Message::ProfileAnnouncement(announcement.clone()),
             ),
         };
         let message = pulse::ClientMessage {
@@ -426,6 +434,18 @@ impl Loopback {
         );
     }
 
+    /// The sender's announcement of its profile's version at `now_ms`, reliable on its Pulse
+    /// connection. It changes nothing the observer is told of the movement, only what the inputs
+    /// behind it wait for.
+    #[cfg(test)]
+    pub fn announce_profile(&mut self, now_ms: f64) {
+        self.inputs.send(
+            now_ms,
+            Delivery::ReliableOrdered,
+            (now_ms, Input::Profile(Default::default())),
+        );
+    }
+
     /// What the sender sends at `now_ms`, lost on the sender's own hop whatever that hop's
     /// conditions: its Pulse input when it has one (`state`) and its scene-driven animation packet
     /// when it has one (`anim`). Both go unreliable, so the observer sees an ordinary loss; a
@@ -457,6 +477,8 @@ impl Loopback {
                 Input::State(state, sample_ms) => self.server.input(at, state, sample_ms),
                 Input::Teleport(request) => self.server.teleport(at, request),
                 Input::Registration(registration) => self.server.register(at, registration),
+                #[cfg(test)]
+                Input::Profile(_) => None,
             };
             if let Some(server_secs) = published {
                 if self.published.len() == PUBLISHED_KEPT {

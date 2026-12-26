@@ -28,7 +28,7 @@ pub(crate) mod loopback;
 pub(crate) mod server;
 
 mod gizmos;
-mod impair;
+pub(crate) mod impair;
 pub(crate) mod record;
 mod sender_clock;
 mod view;
