@@ -13,7 +13,8 @@ import { VIBE_CREATORS } from "@/data/lib/catalyst/landings/vibe-creators";
 import { homeEventHref } from "./links";
 import { homeCopy } from "./locale";
 
-// Home media and recurring events from decentraland/sites at cfdfa1a51216f9dc90c5b148686a95e7ee9c2862 (src/data/static-content.ts).
+// Home artwork and the Monday and Tuesday event IDs come from decentraland/sites at cfdfa1a51216f9dc90c5b148686a95e7ee9c2862 (src/data/static-content.ts).
+// Wednesday uses a different ID because an admin removed the event listed there.
 
 /** Two creators' clips; names and wallets are public profile data, as on source Sites. */
 export const VIBE_CLIPS = [
