@@ -180,7 +180,7 @@ async fn carry_moderation(
          world AS ( \
            SELECT COALESCE(l.created_at, m.updated_at) AS rated_at FROM explore.place_moderation m \
            LEFT JOIN LATERAL (SELECT created_at FROM explore.place_content_ratings \
-                              WHERE entity_id = m.place_id AND update_rating = m.content_rating AND taken IS NOT FALSE AND created_at <= m.updated_at \
+                              WHERE entity_id = m.place_id AND update_rating = m.content_rating AND (taken OR (taken IS NULL AND created_at <= m.updated_at)) \
                               ORDER BY created_at DESC LIMIT 1) l ON true \
            WHERE m.place_id = $2 AND m.content_rating IS NOT NULL), \
          rating AS ( \
@@ -188,7 +188,7 @@ async fn carry_moderation(
                   l.entity_type, l.original_rating, l.comment \
            FROM held h \
            LEFT JOIN LATERAL (SELECT * FROM explore.place_content_ratings \
-                              WHERE entity_id = h.place_id AND update_rating = h.content_rating AND taken IS NOT FALSE AND created_at <= h.updated_at \
+                              WHERE entity_id = h.place_id AND update_rating = h.content_rating AND (taken OR (taken IS NULL AND created_at <= h.updated_at)) \
                               ORDER BY created_at DESC LIMIT 1) l ON true \
            WHERE h.content_rating IS NOT NULL AND (SELECT content_rating FROM own) IS NULL \
              AND NOT EXISTS (SELECT 1 FROM world WHERE rated_at > COALESCE(l.created_at, h.decided_at)) \
@@ -1076,6 +1076,31 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A rating counts from its own time also when the row holds an earlier one,
+    /// as after a decision by a replica whose clock is behind.
+    #[tokio::test]
+    async fn a_rating_is_no_older_than_it_was() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let world = "clocks.dcl.eth";
+        let older = stand(&pool, world, "e1", &["0,1"]).await;
+        decide(&pool, older, None, Some("T")).await;
+        undeploy(&pool, world).await;
+        tokio::time::sleep(CLOCKS).await;
+        let newer = stand(&pool, world, "e2", &["0,0"]).await;
+        decide(&pool, newer, None, Some("R")).await;
+        sqlx::query("UPDATE explore.place_moderation SET updated_at = updated_at - interval '1 hour' WHERE place_id = $1")
+            .bind(newer.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        undeploy(&pool, world).await;
+        let next = stand(&pool, world, "e3", &["0,0", "0,1"]).await;
+        let rated = Some((None, None, Some("R".to_owned())));
+        assert_eq!(decided(&pool, next).await, rated);
     }
 
     /// Retires every scene of `world`, as an undeploy does.
