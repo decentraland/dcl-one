@@ -239,16 +239,7 @@ impl SocialServiceImpl {
         let me = Self::caller(&context)?;
         let db = context.server_context.db();
         let (limit, offset) = page_blocked_users(&request.pagination);
-        let (rows, total) = match db.get_blocked_users(&me, limit, offset).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::error!(error = %e, "get_blocked_users failed");
-                return Ok(GetBlockedUsersResponse {
-                    profiles: Vec::new(),
-                    pagination_data: Some(PaginatedResponse { total: 0, page: 1 }),
-                });
-            }
-        };
+        let (rows, total) = db.get_blocked_users(&me, limit, offset).await?;
         let addrs: Vec<String> = rows.iter().map(|r| r.address.clone()).collect();
         let resolved = match context
             .server_context
@@ -258,11 +249,11 @@ impl SocialServiceImpl {
         {
             Ok(profiles) => profiles,
             Err(error) => {
-                tracing::error!(%error, "blocked profiles unavailable");
-                return Ok(GetBlockedUsersResponse {
-                    profiles: Vec::new(),
-                    pagination_data: Some(PaginatedResponse { total: 0, page: 1 }),
-                });
+                tracing::error!(%error, "blocked profiles unavailable; answering addresses alone");
+                addrs
+                    .iter()
+                    .map(|address| profiles::ProfileInfo::address_only(address))
+                    .collect()
             }
         };
         let blocked_at = rows
@@ -298,15 +289,10 @@ impl SocialServiceImpl {
         context: ProcedureContext<Context>,
     ) -> Result<GetBlockingStatusResponse, SocialError> {
         let me = Self::caller(&context)?;
-        let (blocked_users, blocked_by_users) = context
-            .server_context
-            .db()
-            .get_blocking_status(&me)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::error!(error = %e, "get_blocking_status failed");
-                Default::default()
-            });
+        // A client applies this answer as its whole block list: a failed read is
+        // an error, never empty lists.
+        let (blocked_users, blocked_by_users) =
+            context.server_context.db().get_blocking_status(&me).await?;
         Ok(GetBlockingStatusResponse {
             blocked_users,
             blocked_by_users,
