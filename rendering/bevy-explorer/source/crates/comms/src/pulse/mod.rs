@@ -46,6 +46,13 @@ mod wasm;
 #[cfg(any(target_arch = "wasm32", test))]
 mod framing;
 
+/// Length-prefix header of a message on the web client's reliable stream: a 4-byte big-endian
+/// payload length.
+pub const STREAM_HEADER_SIZE: usize = 4;
+
+/// Header of a web client's datagram: 1-byte channel id + 4-byte big-endian sequence.
+pub const DATAGRAM_HEADER_SIZE: usize = 5;
+
 /// World ↔ parcel mapping, mirroring the server's `ParcelEncoder`. The server folds `Padding` into
 /// the bounds, so we recompute `min`/`width` exactly the same way rather than pre-baking a width —
 /// a padding change on the server can't silently desync the decode.
