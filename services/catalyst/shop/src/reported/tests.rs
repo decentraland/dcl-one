@@ -408,3 +408,104 @@ fn a_call_that_expands_past_its_bound_is_not_decoded() {
     assert!(big.len() < 64 * 1024, "{}", big.len());
     assert_eq!(sold_tokens(POLYGON, MARKETPLACE, &big), Err(Undecodable));
 }
+
+/// What a call settles: a listing, a bid's acceptance and a mint, on every
+/// route the relay takes. An offer, a transfer and a cancellation settle
+/// nothing.
+#[test]
+fn a_settling_call_names_the_tokens_and_items_it_sells() {
+    use crate::policy_entry::{credits_managers, encode_use_credits, manager_routes};
+    let routes = manager_routes(ChainId(POLYGON)).unwrap();
+    let store = routes.collection_store;
+    let price = || leg(1, routes.mana, U256::from(5));
+    let token = AssetId::token(ChainId(POLYGON), COLLECTION.into(), CLEAN_ID);
+    let item = AssetId::item(ChainId(POLYGON), COLLECTION.into(), U256::from(4));
+    let sold = |target: Address, call: &[u8]| settled_assets(POLYGON, target, call).unwrap();
+    let accept = |sent: Vec<_>, received: Vec<_>| {
+        offchain::acceptCall {
+            _trades: vec![trade_of(sent, received)],
+        }
+        .abi_encode()
+    };
+    let minted = accept(vec![leg(4, COLLECTION, U256::from(4))], vec![price()]);
+    let buy = abi::buyCall {
+        itemsToBuy: vec![abi::ItemToBuy {
+            collection: COLLECTION,
+            ids: vec![U256::from(4)],
+            prices: vec![U256::from(5)],
+            beneficiaries: vec![Address::repeat_byte(0x22)],
+        }],
+    }
+    .abi_encode();
+    let transfer = |to: Address| {
+        abi::safeTransferFromCall {
+            from: Address::repeat_byte(0x22),
+            to,
+            tokenId: CLEAN_ID,
+            data: vec![1; 32].into(),
+        }
+        .abi_encode()
+    };
+    let bid = abi::placeBidCall {
+        _tokenAddress: COLLECTION,
+        _tokenId: CLEAN_ID,
+        _price: U256::from(5),
+        _duration: U256::from(86_400),
+    }
+    .abi_encode();
+    let order = abi::executeOrderCall {
+        nftAddress: COLLECTION,
+        assetId: CLEAN_ID,
+        price: U256::from(5),
+    }
+    .abi_encode();
+    for (what, target, call, assets) in [
+        (
+            "a listing",
+            MARKETPLACE,
+            accept(vec![leg(3, COLLECTION, CLEAN_ID)], vec![price()]),
+            vec![token],
+        ),
+        (
+            "a bid's acceptance",
+            MARKETPLACE,
+            accept(vec![price()], vec![leg(3, COLLECTION, CLEAN_ID)]),
+            vec![token],
+        ),
+        ("an item order", MARKETPLACE, minted.clone(), vec![item]),
+        ("a store mint", store, buy.clone(), vec![item]),
+        ("a legacy order", MARKETPLACE_V2, order, vec![token]),
+        (
+            "a legacy bid's acceptance",
+            COLLECTION,
+            transfer(BID_V2),
+            vec![token],
+        ),
+        (
+            "a transfer",
+            COLLECTION,
+            transfer(Address::repeat_byte(0x33)),
+            vec![],
+        ),
+        ("a legacy bid", BID_V2, bid, vec![]),
+    ] {
+        assert_eq!(sold(target, &call), assets, "{what}");
+        assert_eq!(
+            relayed_assets(POLYGON, target, &wrap_combined(call)),
+            Ok(assets),
+            "{what}, relayed"
+        );
+    }
+    for (target, call) in [(MARKETPLACE, minted), (store, buy)] {
+        let used = encode_use_credits(
+            target,
+            call[..4].try_into().unwrap(),
+            call[4..].to_vec(),
+            U256::from(5),
+            U256::ZERO,
+            U256::from(5),
+        );
+        let manager = credits_managers(ChainId(POLYGON))[0];
+        assert_eq!(sold(manager, &used), vec![item], "with credits");
+    }
+}

@@ -160,6 +160,11 @@ async fn relay(
         return reconciled(state, named.as_deref(), &tx, replay, err).await;
     }
 
+    let settles = match super::super::transaction::settled_assets(&state.settings, &tx) {
+        Ok(assets) => assets,
+        Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
+    };
+
     let session_id = uuid::Uuid::new_v4().to_string();
 
     // The approval request the call answers, when the post names one: claimed before any quota
@@ -189,6 +194,7 @@ async fn relay(
             &tx.params[0],
             crate::evm::now(),
             replay.as_ref(),
+            &settles,
         )
         .await
     {
