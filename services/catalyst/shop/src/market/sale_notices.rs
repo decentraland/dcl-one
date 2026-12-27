@@ -21,7 +21,7 @@
 //! the badge processor's do ([`ItemWait`]). A held cursor shows as a growing
 //! `shop_notification_cursor_lag`. The Ethereum ERC721Bid was never polled.
 //! A trade of a token the nft index has no row for holds its cursor too,
-//! until that index covers the trade ([`TokenWait`]).
+//! until that index covers the trade and for a day at most ([`TokenWait`]).
 //!
 //! Each (source, network) reads only up to its index's `folded_block` while
 //! `chain_walk::is_ready`; its first pass starts at that published block, so
@@ -361,13 +361,14 @@ impl TokenWait {
     }
 
     /// Whether a trade of one of `contract`'s tokens waits: until the index
-    /// is published over its block, and for at most [`ITEM_HOLD_MAX_SECS`]
-    /// while the index still reads a late collection's past.
+    /// is published over its block and has read a late collection's past, and
+    /// for at most [`ITEM_HOLD_MAX_SECS`] after the trade, so an index that
+    /// stands still delays the later sales no longer than that.
     fn holds(&self, contract: &str, block: i64, block_time: i64, now: i64) -> bool {
-        self.contracts.get(contract).is_some_and(|behind| {
-            self.published.is_none_or(|through| through < block)
-                || (*behind && now.saturating_sub(block_time) < ITEM_HOLD_MAX_SECS)
-        })
+        now.saturating_sub(block_time) < ITEM_HOLD_MAX_SECS
+            && self.contracts.get(contract).is_some_and(|behind| {
+                *behind || self.published.is_none_or(|through| through < block)
+            })
     }
 }
 
@@ -995,7 +996,8 @@ mod tests {
     /// A trade of a token the nft index has no row for holds the cursor until
     /// that index is published over the trade: a walk that starts again says
     /// nothing of the token. The trades before it go out, the ones after it
-    /// follow, and a contract the index never reads passes once it covers it.
+    /// follow, and a contract the index never reads passes once it covers it,
+    /// or a day after the trade while it is not published.
     #[tokio::test]
     async fn a_trade_waits_for_the_nft_index_to_read_its_token() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -1018,6 +1020,13 @@ mod tests {
         };
         let item = || json!([asset(ASSET_TYPE_COLLECTION_ITEM, COLLECTION, "0")]);
         let token = |contract: &str| json!([asset(ASSET_TYPE_ERC721, contract, "7")]);
+        let traded_ago = async |secs: i64| {
+            sqlx::query("UPDATE shop.trade_event SET block_time = $1")
+                .bind(Utc::now().timestamp() - secs)
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
         publish(&pool, INDEXER_TRADE_EVENTS, 100).await;
         publish(&pool, INDEXER_NFT, 100).await;
         assert_eq!(emitted().await, 0);
@@ -1033,6 +1042,7 @@ mod tests {
         traded(&pool, 101, 0, CREATOR, BUYER, item(), price()).await;
         traded(&pool, 102, 0, SELLER, BUYER, token(COLLECTION), price()).await;
         traded(&pool, 103, 0, CREATOR, BUYER, item(), price()).await;
+        traded_ago(0).await;
         publish(&pool, INDEXER_TRADE_EVENTS, 120).await;
         assert_eq!(emitted().await, 1, "the trade before the token's");
         publish(&pool, INDEXER_NFT, 101).await;
@@ -1050,15 +1060,32 @@ mod tests {
         // A contract no index reads.
         traded(&pool, 130, 0, SELLER, BUYER, token(CREATOR), price()).await;
         traded(&pool, 131, 0, CREATOR, BUYER, item(), price()).await;
+        traded_ago(0).await;
         publish(&pool, INDEXER_TRADE_EVENTS, 140).await;
         assert_eq!(emitted().await, 0);
         publish(&pool, INDEXER_NFT, 140).await;
         assert_eq!(emitted().await, 1, "only the item's");
+
+        // The index is not published for a day.
+        sqlx::query("UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL WHERE indexer = 'nft'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        traded(&pool, 141, 0, SELLER, BUYER, token(CREATOR), price()).await;
+        for block in 142..149 {
+            traded(&pool, block, 0, CREATOR, BUYER, item(), price()).await;
+        }
+        publish(&pool, INDEXER_TRADE_EVENTS, 150).await;
+        traded_ago(ITEM_HOLD_MAX_SECS / 2).await;
+        assert_eq!(emitted().await, 0, "half a day after the trades");
+        traded_ago(ITEM_HOLD_MAX_SECS).await;
+        assert_eq!(emitted().await, 7, "every sale but the token's");
+        assert_eq!(emitted().await, 0, "nothing twice");
     }
 
-    /// Which tokens wait: a LAND token never does (the LAND index describes
-    /// it), and a collection whose past the nft index still reads does for a
-    /// day. Where no nft index ran, none does.
+    /// Which tokens wait, for a day at most: a LAND token never does (the LAND
+    /// index describes it), and a collection whose past the nft index still
+    /// reads does. Where no nft index ran, none does.
     #[tokio::test]
     async fn only_a_token_the_nft_index_may_still_describe_waits() {
         use crate::land_authz::LAND_REGISTRY_MAINNET;
@@ -1105,7 +1132,8 @@ mod tests {
         .await
         .unwrap();
         let ethereum = tokens(ChainNet::Ethereum).await.unwrap();
-        assert!(ethereum.holds(COLLECTION, 105, 0, 0));
+        assert!(ethereum.holds(COLLECTION, 105, 0, ITEM_HOLD_MAX_SECS - 1));
+        assert!(!ethereum.holds(COLLECTION, 105, 0, ITEM_HOLD_MAX_SECS));
         assert!(!ethereum.holds(LAND_REGISTRY_MAINNET, 105, 0, 0));
 
         // Listed, and not watched yet, then watched with a backfill owed.
