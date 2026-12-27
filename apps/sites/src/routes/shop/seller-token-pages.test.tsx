@@ -1101,15 +1101,18 @@ describe("List a token for sale: a resale, MANA only", () => {
       const posted: unknown[] = [];
       const row = jacket(wallet, null);
       const order = { status: "open", id: row.order!.id, contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, owner: wallet.address, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address, price: MANA(1), ...over };
-      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order], total: 1 } }) }, publish(posted)] });
+      const { client } = mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order], total: 1 } }) }, publish(posted)] });
       if (taken) {
         await sell("3");
         expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
         const call = decodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, data: wallet.sent[0]!.data });
         expect([wallet.sent.length, wallet.sent[0]!.to.toLowerCase(), call.functionName, call.args![1]]).toEqual([1, LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address.toLowerCase(), "cancelOrder", 105312n]);
+        // An offer for it isn't held back by the order it took down, whatever becomes of the new listing.
+        expect(liveTradeId(client, order.id)).toBeUndefined();
       } else {
         expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("verify your active listings");
         expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
+        expect(liveTradeId(client, order.id)).toBe(order.id);
       }
     });
   });

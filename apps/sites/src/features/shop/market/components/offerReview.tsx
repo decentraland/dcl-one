@@ -39,6 +39,12 @@ export function useOwnListing(token: TokenRecord, seller: string | null): { bloc
   const at = { contractAddress: token.contractAddress, tokenId: token.tokenId };
   const readToken = () => qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
   const shown = showsOnSale(token, dead);
+  // From when the page has it on sale, the page says when it no longer is.
+  const [before, setBefore] = useState(shown);
+  if (shown !== before) {
+    setBefore(shown);
+    setFound(false);
+  }
   // Read again as the offer opens: a listing removed elsewhere, or that the index still had, doesn't hold it back for good.
   useEffect(() => {
     if (shown) void readToken();

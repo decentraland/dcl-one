@@ -81,7 +81,7 @@ export function dateRefused(error: unknown): string | null {
 /** Why an offer or a listing can't end on the day a date input names, as its field says it; undefined when it can. */
 export function dateProblem(value: string, now: number): string | undefined {
   if (value === "") return "Choose an expiration date.";
-  if (!dateAfterToday(value, now)) return "Choose a date after today.";
-  // By its time: a year of more than four digits doesn't sort as text.
-  return dateInputMs(value) > dateInputMs(lastDateInput(now)) ? TOO_FAR : undefined;
+  // First, and by its time: a year of more than four digits doesn't sort as text.
+  if (dateInputMs(value) > dateInputMs(lastDateInput(now))) return TOO_FAR;
+  return dateAfterToday(value, now) ? undefined : "Choose a date after today.";
 }

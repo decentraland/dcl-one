@@ -365,6 +365,8 @@ export async function acceptBid(opts: {
   approvalShown: boolean;
   /** Which of its two writes the wallet is about to be asked for: the permission only when it is missing. */
   onStep?: (step: AcceptStep) => void;
+  /** The permission went through in this attempt, and stays whatever follows. */
+  onPermission?: () => void;
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
@@ -411,11 +413,12 @@ export async function acceptBid(opts: {
     };
     // The permission as its owner confirmed it: this collection, to the marketplace that takes this offer, by this account.
     const permission = confirmIntent({ kind: "operatorGrant", account: opts.account, chainId: bid.chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address });
-    await guardStep(
+    const given = await guardStep(
       intentProvider(opts.provider, permission, () => review.live()),
       (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, beforeAsk: () => refuseReported(token).then(checkToken), onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );
+    if (given !== null) opts.onPermission?.();
     // Read again even when the permission was asked for: the token may have been listed while it was given.
     await closing(checkToken());
     if (closed()) throw expired();

@@ -306,11 +306,10 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     setPhase({ kind: "working", step: null, sent: false });
     try {
       const onStep = (next: AcceptStep) => {
-        // A browser wallet's acceptance follows a permission only once that one went through (`onPermission` says it for an email account).
-        if (!managed && step === "approve" && next === "accept") permissionGiven = true;
         step = next;
         setPhase({ kind: "working", step: next, sent: false });
       };
+      const onPermission = () => void (permissionGiven = true);
       const onSubmitted = () => setPhase({ kind: "working", step: "accept", sent: true });
       let txHash: string;
       if (reviewed) {
@@ -335,11 +334,11 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
           approvalShown: notice !== null,
           wait,
           onStep,
-          onPermission: () => void (permissionGiven = true),
+          onPermission,
           onSubmitted,
         });
       } else {
-        txHash = await acceptBid({ provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, approvalShown: notice !== null, wait, onStep, onSubmitted });
+        txHash = await acceptBid({ provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, approvalShown: notice !== null, wait, onStep, onPermission, onSubmitted });
       }
       // Confirmed: held for the page's life before anything else, which can't undo that.
       hold.sent();

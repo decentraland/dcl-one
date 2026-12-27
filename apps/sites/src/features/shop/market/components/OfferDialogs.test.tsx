@@ -640,6 +640,35 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
     });
 
+    it("should not say that nothing was sent when its listings can't be read once the permission was given", async () => {
+      approved = false;
+      const { wallet, locked } = await review();
+      listings = () => { if (posts > 0) throw new Error("down"); return []; };
+      await accept();
+      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. We couldn't check this offer. Try again in a moment.");
+      expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
+    });
+
+    it("should open the review again once its page has the listing it found, and then no longer does", async () => {
+      const wallet = fakeWallet();
+      const bid = await signedOffer(bidderWallet());
+      const dialog = (onSale: { price: string; tradeId?: string } | null) => (
+        <AcceptOfferDialog token={{ ...toMyAsset(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, onSale })), owner: wallet.address }} bid={bid} onClose={vi.fn()} wait={noWait} />
+      );
+      const { show } = mount(wallet, dialog(null));
+      await screen.findByTestId("shop-accept-confirm");
+      listings = () => [signed(wallet.address)];
+      await accept();
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      show(dialog({ price: MANA(9), tradeId: "own-1" }));
+      expect(screen.getByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      listings = () => [];
+      show(dialog(null));
+      await accept();
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
     it("should stop at once when its page reads it as on sale while the permission is given, and say so", async () => {
       approved = false;
       let answer: () => void = () => {};

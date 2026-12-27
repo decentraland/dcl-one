@@ -515,6 +515,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           down = true;
           cancelledOrder = { id: order.id, marketplaceAddress: order.marketplaceAddress };
           setRemoval(cancelledOrder);
+          markListingCancelled(qc, order.id);
         }
       }
       go("sign");

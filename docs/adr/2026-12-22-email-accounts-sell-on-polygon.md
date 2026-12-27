@@ -155,7 +155,8 @@ take-down, another try only lists.
 - A sale pays MANA to the account's address on Polygon.
 - An item on sale comes off sale before an offer for it is accepted. The screen
   offers to remove the listing, and the account's listings are read again before
-  each step of the acceptance: found, or unread, nothing more is signed. An older
+  each step of the acceptance: found, or unread, nothing more is signed. They are
+  the listings the node's index has: one it lacks isn't seen here. An older
   kind of listing, which this account can't remove, keeps offers from being
   accepted here until it ends.
 - The relay refuses an acceptance below the node's minimum sale value. The page
