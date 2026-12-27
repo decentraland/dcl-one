@@ -6,9 +6,9 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown, wallet: null as unknown, reported: false, listed: null as unknown, rival: null as { hash: string; earlierTransfer: boolean } | null, asked: [] as unknown[], funding: null as unknown }));
+const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown, wallet: null as unknown, reported: false, trade: null as unknown, listed: null as unknown, rival: null as { hash: string; earlierTransfer: boolean } | null, asked: [] as unknown[], funding: null as unknown }));
 vi.mock("../ethereum/resolve", async (original) => ({ ...(await original<object>()), rivalOf: async (_chain: number, _account: string, records: unknown[], purchase: string) => ((s.asked = [records, purchase]), s.rival) }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.on, holdWallet: () => {}, ethereumWalletNow: () => s.wallet }));
 vi.mock("../emailTrading", async (original) => ({ ...(await original<object>()), useTradesOnEthereum: () => s.on }));
@@ -35,6 +35,7 @@ import { reviewAttempt } from "@shop/model/review";
 import { MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { markListingCancelled } from "../lib/dead-listings";
 import { createBidTrade, type Trade } from "../lib/trades";
+import { READ_TIMEOUT_MS } from "../lib/tx";
 import { OfferMismatchError, prepareAcceptance } from "../purchase/bids";
 import { isOfferAcceptLocked, reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
 import { fakeChain, fakeShop, fakeWallet, listingRow, openListings } from "../testing";
@@ -61,7 +62,7 @@ async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Part
   const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: LAND, chainId: CHAIN.ETHEREUM, tokenId: "7" }, priceWei: BigInt(MANA(8)), expiresAtMs });
   restore();
   const stored = over({ ...trade, id: row.tradeId ?? "t-1", contract: MARKET });
-  setShopClient(fakeShop([openListings(() => (s.listed as () => unknown[])()), { method: "GET", path: /^\/v1\/trades\/t-\d$/, reply: () => ({ body: { ok: true, data: stored } }) }, { method: "GET", path: /^\/v1\/reported-tokens\/1\/0x[0-9a-f]{40}\/7$/, reply: () => ({ body: { ok: true, data: { reported: s.reported } } }) }], { signer: SELLER }).client);
+  setShopClient(fakeShop([openListings(() => (s.listed as () => unknown[])()), { method: "GET", path: /^\/v1\/trades\/t-\d$/, reply: async () => (await s.trade, { body: { ok: true, data: stored } }) }, { method: "GET", path: /^\/v1\/reported-tokens\/1\/0x[0-9a-f]{40}\/7$/, reply: () => ({ body: { ok: true, data: { reported: s.reported } } }) }], { signer: SELLER }).client);
   return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, seller: SELLER, price: MANA(8), contractAddress: LAND, tokenId: "7", chainId: CHAIN.ETHEREUM, expiresAt: expiresAtMs, fingerprint: "0x", ...row } as Bid;
 }
 /** The page the browser is on. */
@@ -103,7 +104,7 @@ const type = (amount: string) => fireEvent.change(screen.getByLabelText(/Enter t
 
 beforeEach(() => {
   did = { refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) };
-  Object.assign(s, { on: true, seen: [], sent: null, wallet: null, reported: false, listed: () => [], states: { acceptOffer: { kind: "live" } }, rival: null, asked: [], views: { allowSales: view(), acceptOffer: view() } });
+  Object.assign(s, { on: true, seen: [], sent: null, wallet: null, reported: false, trade: null, listed: () => [], states: { acceptOffer: { kind: "live" } }, rival: null, asked: [], views: { allowSales: view(), acceptOffer: view() } });
   resetCancelledOffersForTests();
   told = false;
 });
@@ -205,6 +206,25 @@ describe("when an email account accepts an offer on Ethereum", () => {
       expect([names(), did.confirm.mock.calls.length]).toEqual([[], 0]);
     });
 
+    it.each<[string, Record<string, unknown>, () => Promise<unknown>]>([
+      ["the permission", NEEDED, () => screen.findByRole("button", { name: "Allow" })],
+      ["the review", { acceptOffer: { kind: "live" } }, () => screen.findByTestId("shop-accept-confirm")],
+    ])("should go on to %s once the listing it found as it opened comes down somewhere else", async (_, states, next) => {
+      s.listed = () => [signed];
+      s.states = states;
+      open(await offer());
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      const said: string[] = [];
+      const watch = new MutationObserver(() => said.push(document.body.textContent ?? ""));
+      watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+      onTestFinished(() => watch.disconnect());
+      s.listed = () => [];
+      fireEvent.focus(window);
+      expect(await next()).toBeInTheDocument();
+      expect(said.filter((text) => text.includes("We couldn't check this offer"))).toEqual([]);
+      expect(did.confirm).not.toHaveBeenCalled();
+    });
+
     it("should ask for no permission once it was listed with the dialog open", async () => {
       s.states = NEEDED;
       open(await offer());
@@ -265,6 +285,24 @@ describe("when an email account accepts an offer on Ethereum", () => {
       expect(blocked).toHaveTextContent("We couldn't check this offer. Try again in a moment.");
       expect(names()).toEqual([]);
       s.listed = () => [];
+      fireEvent.click(within(blocked).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Allow" })).toBeInTheDocument();
+    });
+
+    it.each([
+      ["offer", () => (s.trade = new Promise(() => {}))],
+      ["listings", () => (s.listed = () => new Promise(() => {}))],
+    ])("should offer to try again when the read of its %s never ends as it opens", async (_what, stall) => {
+      s.states = NEEDED;
+      const later = globalThis.setTimeout;
+      const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) => later(run, ms === READ_TIMEOUT_MS ? 5 : ms)) as typeof setTimeout);
+      stall();
+      open(await offer());
+      const blocked = await screen.findByTestId("shop-accept-blocked");
+      clock.mockRestore();
+      expect(blocked).toHaveTextContent("We couldn't check this offer. Try again in a moment.");
+      expect(names()).toEqual([]);
+      Object.assign(s, { trade: null, listed: () => [] });
       fireEvent.click(within(blocked).getByRole("button", { name: "Try again" }));
       expect(await screen.findByRole("button", { name: "Allow" })).toBeInTheDocument();
     });

@@ -896,7 +896,11 @@ const SHOP_STEPS: readonly CaptureView[] = [
   {
     id: 'shop/steps/buying',
     title: 'Buying with MANA: the wallet asked for the purchase, the second step',
-    shows: ['Buy Parcel 12,-4', 'MANA authorized', 'Confirm the purchase in your wallet'],
+    shows: [
+      'Buy Parcel 12,-4',
+      'Now confirm the purchase in your wallet',
+      'Waiting for your wallet…'
+    ],
     render: () =>
       inSteps(
         'Complete your purchase',
@@ -905,9 +909,9 @@ const SHOP_STEPS: readonly CaptureView[] = [
           ...BUY_STEPS,
           at: 'action',
           title: 'Buy Parcel 12,-4',
-          lead: 'MANA authorized. Confirm to buy Parcel 12,-4 for 3,500 MANA.',
+          lead: 'MANA authorized. Now confirm the purchase in your wallet: Parcel 12,-4 for 3,500 MANA.',
           unless: 'buy',
-          busy: 'Confirm the purchase in your wallet.'
+          busy: 'Waiting for your wallet…'
         },
         '5,000'
       )

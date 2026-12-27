@@ -15883,7 +15883,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "64e9aa10b7082c6b1f8658270e240e3b17689737155d82e398334a73fd6a796a"
+      "sha256": "04c83446ffb8fd21131697b849965b8abf2b267f973b5f7e66eda0edd3cc6485"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -15943,7 +15943,7 @@
     },
     {
       "path": "library/shop/model/payment.ts",
-      "sha256": "c725eccd1c8b5b0b5359a3725a78e4ac49e2cfc81bc7953c64c44daac7d354b5"
+      "sha256": "86b8eec495991a840b3f3f2aeece65f4575c27ea0466a027056b0cb225b0a5f7"
     },
     {
       "path": "library/shop/payment/copy.ts",
@@ -20715,7 +20715,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "11a5bc833b9b5ec87a1fc2b22a1c4c9a72a3f3c1f9684f87bb60a6cfdb2c96e3"
+      "sha256": "b2d86d79ba6dbe1ef3120214f2fd0440ba5c4edf6d4b8fe4e940032c46fce678"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",

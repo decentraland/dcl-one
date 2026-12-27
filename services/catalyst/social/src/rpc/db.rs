@@ -42,9 +42,13 @@ pub struct Db {
     voice_due: Arc<AtomicI64>,
 }
 
-/// The most wallets a page of co-members looks up one by one (`Db::connectivity_members_page`);
-/// past about this many, reading the co-members is faster.
+/// The most listed wallets a page of co-members looks up by index
+/// (`Db::connectivity_members_page`); past about this many, reading the co-members is faster.
 pub(super) const FEW_LISTED: usize = 500;
+
+/// The most communities a wallet is in for that lookup to go through each of them; past about
+/// this many, finding all communities of the listed wallets is faster.
+pub(super) const FEW_COMMUNITIES: usize = 4;
 
 /// The counterparty of `$1` in the pair: the requester on the received list,
 /// the requested party on the sent list (upstream `getReceivedFriendshipRequests`
@@ -1054,9 +1058,10 @@ impl Db {
 
     /// The co-members of `address`, of them only those in `among` when given. The
     /// membership PK (community_id, member_address) is the stable two-column cursor.
-    /// `= ANY` would prepare `among` again for each community, so up to [`FEW_LISTED`] are looked
-    /// up by index, and more are hashed once and tested as the co-members are read in order
-    /// (`IS TRUE` keeps that a filter: the planner would make it a join).
+    /// Up to [`FEW_LISTED`] are looked up by index. `= ANY` prepares the list again for each
+    /// community it is looked up in, so above [`FEW_COMMUNITIES`] the lookup starts from the list;
+    /// one half of the UNION runs. A longer list is hashed once and tested as the co-members are
+    /// read in order. `IS TRUE` keeps both tests a filter: the planner would make them a join.
     pub async fn connectivity_members_page(
         &self,
         address: &str,
@@ -1064,19 +1069,41 @@ impl Db {
         among: Option<&[String]>,
     ) -> Result<Vec<(Uuid, String)>, DbError> {
         let (community, member) = after.unwrap_or((Uuid::nil(), String::new()));
-        let among_condition = match among.map(<[String]>::len) {
-            None => "",
-            Some(0..=FEW_LISTED) => "AND m.member_address IN (SELECT unnest($4::text[]))",
-            Some(_) => "AND (m.member_address IN (SELECT unnest($4::text[]))) IS TRUE",
+        let query = if among.is_some_and(|among| among.len() <= FEW_LISTED) {
+            format!(
+                "WITH own AS MATERIALIZED ( \
+                   SELECT community_id FROM social.community_members WHERE member_address = $1 \
+                 ), found AS ( \
+                   SELECT m.community_id, m.member_address \
+                   FROM own JOIN social.community_members m USING (community_id) \
+                   WHERE m.member_address = ANY($4) \
+                     AND (SELECT count(*) FROM own) <= {FEW_COMMUNITIES} \
+                   UNION ALL \
+                   SELECT m.community_id, m.member_address FROM social.community_members m \
+                   WHERE m.member_address = ANY($4) \
+                     AND (SELECT count(*) FROM own) > {FEW_COMMUNITIES} \
+                     AND (m.community_id IN (SELECT community_id FROM own)) IS TRUE \
+                 ) \
+                 SELECT f.community_id, f.member_address FROM found f \
+                 JOIN social.communities c ON c.id = f.community_id AND c.active \
+                 WHERE f.member_address <> $1 \
+                   AND (f.community_id, f.member_address) > ($2, $3) \
+                 ORDER BY f.community_id, f.member_address LIMIT 256"
+            )
+        } else {
+            let among_condition = among.map_or(
+                "",
+                |_| "AND (m.member_address IN (SELECT unnest($4::text[]))) IS TRUE",
+            );
+            format!(
+                "SELECT m.community_id, m.member_address FROM social.community_members m \
+                 JOIN social.communities c ON c.id = m.community_id AND c.active \
+                 JOIN social.community_members own ON own.community_id = m.community_id AND own.member_address = $1 \
+                 WHERE m.member_address <> $1 {among_condition} \
+                   AND (m.community_id, m.member_address) > ($2, $3) \
+                 ORDER BY m.community_id, m.member_address LIMIT 256"
+            )
         };
-        let query = format!(
-            "SELECT m.community_id, m.member_address FROM social.community_members m \
-             JOIN social.communities c ON c.id = m.community_id AND c.active \
-             JOIN social.community_members own ON own.community_id = m.community_id AND own.member_address = $1 \
-             WHERE m.member_address <> $1 {among_condition} \
-               AND (m.community_id, m.member_address) > ($2, $3) \
-             ORDER BY m.community_id, m.member_address LIMIT 256"
-        );
         let mut query = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(address.to_lowercase())
             .bind(community)

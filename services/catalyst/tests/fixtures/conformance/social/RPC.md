@@ -133,11 +133,12 @@ Differences that apply throughout:
   moving to the oneof would change the wire. The community voice procedures answer a runtime failure in the oneof's
   `internalServerError` with upstream's fixed message ("Failed to start community voice chat", …; local
   `social/src/rpc/service/community_voice.rs:436-453`).
-- **Failed friend and block reads.** `GetFriends`, `GetBlockedUsers` and `GetBlockingStatus` answer a failed database
-  read with that same remote error, where upstream answers empty lists: a client reads them when it connects and keeps
-  them. When only the profiles can't be read, the two lists name each wallet by its address (FA
-  `a_failed_read_of_the_friends_or_blocks_is_an_error_not_an_empty_list`,
-  `unreadable_profiles_leave_the_friends_and_blocked_users_by_address`).
+- **Failed friend and block reads.** `GetFriends`, `GetMutualFriends`, `GetBlockedUsers` and `GetBlockingStatus` answer
+  a failed database read with that same remote error, where upstream answers empty lists: a client could not tell it
+  from having no friends or blocks. When only the profiles can't be read, the lists and the friend updates name each
+  wallet by its address (FA `a_failed_read_of_the_friends_or_blocks_is_an_error_not_an_empty_list`,
+  `unreadable_profiles_leave_the_friends_and_blocked_users_by_address`,
+  `unreadable_profiles_leave_the_friend_updates_by_address`).
 - **Profiles.** No procedure answers `profileNotFound` on either side at this revision. With its profile source
   (the active profile entities, as in every deployment), Catalyst leaves out a wallet without a usable profile where
   upstream's registry drops it: a listed friend or request (the total stays the row count), a friendship update or a
@@ -303,7 +304,7 @@ upstream PostgreSQL.
 | Community voice: a missing community at start, logging | 3 | T `a_former_owner_cannot_start_or_end_voice_chat_in_a_deleted_community` | covered (the refusal); logging n/a |
 | A second subscription of one stream on one connection ends with the stream-closed notice | 6 | `tests/subscription_lifecycle.rs` `duplicate_rpc_streams_send_the_pinned_final_notice` | covered (throughout); its metric and log cases n/a |
 | One address on two connections: both receive | 2 | `pubsub.rs` `publish_is_shared_by_every_receiver` | covered |
-| The initial snapshot comes before live updates: an update published after subscribing follows the replay; a failed snapshot continues live | 3 | T `two_explorers_exchange_a_friend_request_over_the_socket`; CN `a_live_update_published_after_subscribing_follows_the_snapshot`; `subscriptions.rs` `replay_tests` | covered, ported; differs: a failed snapshot ends the stream, as recorded under the friend-connectivity row |
+| The initial snapshot comes before live updates: an update published after subscribing follows the replay; a failed snapshot continues live | 3 | T `two_explorers_exchange_a_friend_request_over_the_socket`; CN `a_live_update_published_after_subscribing_follows_the_snapshot`; `subscriptions.rs` `replay_tests` | covered, ported; a failed snapshot has no local test |
 | A stream without a connection id or emitter | 2 | — | n/a: an unauthenticated transport is refused before any stream (`social/src/rpc/service/mod.rs:56-61`) |
 | The live loop yields the parsed updates its filter accepts, and skips one whose profile is not found | 10 | `service/helpers.rs` `pubsub_routing_tests::one_publish_reaches_only_the_matching_stream_in_order`; F `a_wallet_without_a_profile_is_left_out_with_a_profile_source` | covered, ported: with a profile source a friendship or friend connectivity update whose sender has no profile is not published (see Profiles, throughout); registration and error-path cases n/a. Upstream `src/logic/updates.ts:530-550`; local `social/src/rpc/context.rs:152-172`, `:480` |
 | Deleting a community tells its online members it went OFFLINE | 3 | CW `membership_changes_and_deletion_reach_the_open_member_streams` | ported: each member on an open stream hears itself OFFLINE in it. Upstream `src/logic/community/communities.ts:164`, `src/logic/updates.ts:302-328`; local `social/src/rpc/pubsub.rs:176-198`, `social/src/communities/communities.rs:1048` |
