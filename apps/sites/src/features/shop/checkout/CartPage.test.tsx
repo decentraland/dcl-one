@@ -1017,6 +1017,16 @@ describe("the cart page", () => {
       expect(sessionStorage.getItem("shop:resume_after_signin") === null).toBe(unseen);
     });
 
+    it("on terms that tell one MANA price from another", () => {
+      const { lines, session } = createDemo({ session: "web2", lines: [{ ...HAT![0]!, method: "mana" }] });
+      const line = lines[0]!;
+      const seen = line.seen!;
+      const dearer = { ...seen, quotes: seen.quotes.map((q) => (q.method === "mana" ? { ...q, amount: (q.amount + 1n) as typeof q.amount } : q)) };
+      const terms = (offer: typeof seen) => checkoutTerms([{ ...line, method: "mana" }], { [line.id]: offer }, session);
+      expect(terms(seen)).toContain("|mana|");
+      expect(terms(dearer)).not.toBe(terms(seen));
+    });
+
     it("but not when pressed on an offer with no Credits price, though it was seen", async () => {
       const { demo } = renderCart({ session: "signedOut", lines: [{ offer: (s) => ({ ...storeMint(s), quotes: storeMint(s).quotes.filter((q) => q.method === "mana") }), name: "Rainbow Hat", method: "credits" }] }, (d) => {
         d.services.fetchOffers = () => new Promise(() => {});
