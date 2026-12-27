@@ -100,6 +100,8 @@ impl SocialServiceImpl {
         let closed = yielder.clone();
         let updates = async move {
             let mut after = String::new();
+            // After one failed read the other pages wait for none.
+            let mut profiles_readable = true;
             loop {
                 let Ok(Ok(page)) = tokio::time::timeout(
                     crate::comms::topology::STATUS_DELIVERY_DEADLINE,
@@ -113,20 +115,33 @@ impl SocialServiceImpl {
                     break;
                 };
                 after = last.clone();
-                let friends: Vec<_> = match tokio::time::timeout(
-                    crate::comms::topology::STATUS_DELIVERY_DEADLINE,
-                    ctx.profiles().get_profiles_with_actors_result(&page),
-                )
-                .await
-                {
-                    Ok(Ok(profiles)) => profiles
-                        .into_iter()
-                        .map(|(actor, profile)| (actor, Some(profile)))
-                        .collect(),
-                    _ => {
-                        tracing::error!("friend profiles unavailable; sending addresses alone");
-                        page.iter().map(|actor| (actor.clone(), None)).collect()
+                let mut profiles = Vec::new();
+                if profiles_readable {
+                    let read = tokio::time::timeout(
+                        crate::comms::topology::STATUS_DELIVERY_DEADLINE,
+                        ctx.profiles().get_profiles_with_actors_result(&page),
+                    )
+                    .await
+                    .map_err(|late| late.to_string())
+                    .and_then(|read| read.map_err(|error| error.to_string()));
+                    match read {
+                        Ok(read) => profiles = read,
+                        Err(error) => {
+                            tracing::error!(
+                                error,
+                                "friend profiles unavailable; sending addresses alone"
+                            );
+                            profiles_readable = false;
+                        }
                     }
+                }
+                let friends: Vec<_> = if profiles_readable {
+                    let named = profiles.into_iter();
+                    named
+                        .map(|(actor, profile)| (actor, Some(profile)))
+                        .collect()
+                } else {
+                    page.iter().map(|actor| (actor.clone(), None)).collect()
                 };
                 for (actor, profile) in friends {
                     let friend = friend_profile(&actor, profile.as_ref());

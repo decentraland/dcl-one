@@ -211,6 +211,72 @@ async fn unreadable_profiles_leave_the_friend_updates_by_address() {
     cleanup_pair(&db, &me, &friend).await;
 }
 
+/// The first list has two pages, and the profiles' database accepts a
+/// connection and then says nothing.
+#[tokio::test]
+async fn the_first_list_waits_once_for_profiles_that_do_not_answer() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "postgres://postgres@{}/silent",
+        silent.local_addr().unwrap()
+    );
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = reads.clone();
+    let server = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            open.push(socket);
+        }
+    });
+    let profiles = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(250))
+        .connect_lazy(&url)
+        .unwrap();
+    let ctx = Context::new(
+        VoiceSettings::default(),
+        Db::new(pool.clone()),
+        Profiles::new(Some(profiles)),
+        Arc::new(FakeVoiceRooms::new(pool.clone())),
+    );
+    let me = addr("failb");
+    let mut friends: Vec<String> = (0..257).map(|n| addr(&format!("failc{n}"))).collect();
+    friends.sort();
+    sqlx::query(
+        "INSERT INTO social.friendships (id, address_requester, address_requested, is_active, last_action, last_actor) \
+         SELECT gen_random_uuid(), $1, friend, true, 'accept', $1 FROM unnest($2::text[]) AS friend",
+    )
+    .bind(&me)
+    .bind(&friends)
+    .execute(&pool)
+    .await
+    .unwrap();
+    ctx.topology()
+        .set_members_for_tests(friends.iter().map(String::as_str));
+
+    let mut updates = SocialServiceImpl
+        .subscribe_to_friend_connectivity_updates(
+            procedure_ctx(&ctx, &me, 81),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    for friend in &friends {
+        let update = next_update(&mut updates).await;
+        assert_eq!(update.friend.unwrap().address, *friend);
+    }
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    server.abort();
+    sqlx::query("DELETE FROM social.friendships WHERE address_requester = $1")
+        .bind(&me)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn the_other_failed_calls_answer_as_upstream_does() {
     let ctx = unreachable_ctx();
