@@ -351,7 +351,7 @@ ParticleSystem.create(emitter, {
 
 ## Performance
 
-The Bevy-based explorer gives each scene a budget, currently about 5000 live particles. It adds up what the scene's particle systems ask for: the particles that each system's `rate` × `lifetime` and bursts keep alive, up to its `maxParticles`.
+The Bevy-based explorer gives each scene a budget, currently about 5000 live particles. It adds up what the scene's particle systems ask for: the particles that each system's `rate` × `lifetime` and bursts keep alive, up to its `maxParticles`. A system with `loop: false` emits its rate for one second only, and stops counting once its particles have died.
 
 - Within the budget, every system emits exactly as configured.
 - Over the budget, every system that asks for more than 10 particles is reduced by the same factor, so that the scene holds about 5000. Both rates and bursts are scaled down, but a burst always emits at least one particle.
@@ -361,7 +361,7 @@ The budget can change, so don't tune a scene to the exact number. Plan your scen
 
 - Prefer fewer, visually impactful systems over many low-impact ones.
 - Use `maxParticles` to cap individual systems.
-- Turn off systems that are off-screen or out of range with `active: false` or `PS_STOPPED`. A paused system (`PS_PAUSED`) keeps its particles, so it still counts against the budget.
+- Turn off systems that are off-screen or out of range with `active: false` or `PS_STOPPED`. A paused system (`PS_PAUSED`) still counts in full against the budget, even if it shows few or no particles.
 - Go easy on large particles close to the camera. On a weak GPU they cost far more than the same number of small ones.
 - Short `lifetime` values keep the live-particle count lower than a high emission `rate` alone suggests.
 

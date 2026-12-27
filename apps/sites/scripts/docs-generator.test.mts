@@ -164,6 +164,7 @@ it("should generate the committed particle budget section from the mirror", () =
   const page = fs.readFileSync("content/docs/creator/sdk7/3d-essentials/particle-system/index.md", "utf8");
   const section = page.split("## Performance\n")[1].split("## Particle Lab")[0].trim();
   expect(section).toContain("currently about 5000 live particles");
-  expect(section).toContain("A paused system (`PS_PAUSED`) keeps its particles, so it still counts");
+  expect(section).toContain("A system with `loop: false` emits its rate for one second only");
+  expect(section).toContain("A paused system (`PS_PAUSED`) still counts in full");
   expect(updateCommsDocs(particlesSource, upstreamParticles)).toBe(section);
 });

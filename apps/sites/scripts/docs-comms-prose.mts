@@ -48,7 +48,7 @@ const updates: Record<string, readonly (readonly [string | RegExp, string])[]> =
     [
       "The engine enforces a per-scene particle budget and will automatically scale down emission rates across all active particle systems in the scene if the total particle count would exceed the limit. Plan your scenes accordingly:",
       [
-        "The Bevy-based explorer gives each scene a budget, currently about 5000 live particles. It adds up what the scene's particle systems ask for: the particles that each system's `rate` × `lifetime` and bursts keep alive, up to its `maxParticles`.",
+        "The Bevy-based explorer gives each scene a budget, currently about 5000 live particles. It adds up what the scene's particle systems ask for: the particles that each system's `rate` × `lifetime` and bursts keep alive, up to its `maxParticles`. A system with `loop: false` emits its rate for one second only, and stops counting once its particles have died.",
         [
           "- Within the budget, every system emits exactly as configured.",
           "- Over the budget, every system that asks for more than 10 particles is reduced by the same factor, so that the scene holds about 5000. Both rates and bursts are scaled down, but a burst always emits at least one particle.",
@@ -60,7 +60,7 @@ const updates: Record<string, readonly (readonly [string | RegExp, string])[]> =
     [
       "- Use `active` or `playbackState` to disable systems that are off-screen or out of range.",
       [
-        "- Turn off systems that are off-screen or out of range with `active: false` or `PS_STOPPED`. A paused system (`PS_PAUSED`) keeps its particles, so it still counts against the budget.",
+        "- Turn off systems that are off-screen or out of range with `active: false` or `PS_STOPPED`. A paused system (`PS_PAUSED`) still counts in full against the budget, even if it shows few or no particles.",
         "- Go easy on large particles close to the camera. On a weak GPU they cost far more than the same number of small ones.",
       ].join("\n"),
     ],
