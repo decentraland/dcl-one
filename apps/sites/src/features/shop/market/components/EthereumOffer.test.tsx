@@ -479,7 +479,7 @@ describe("EthereumOffer", () => {
     expect(sendButton()).toBeDisabled();
     const last = (date as HTMLInputElement).max;
     fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
-    expect(screen.getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect(screen.getByText("Choose a date less than two years from today.")).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
     fireEvent.change(date, { target: { value: last } });
     expect(sendButton()).toBeEnabled();
@@ -595,7 +595,7 @@ describe("EthereumOffer", () => {
 
   it.each([
     ["The offer is too low.", "The offer is too low. The offer wasn't sent."],
-    ["the trade must expire within 365 days", "Choose a date less than a year from today. The offer wasn't sent."],
+    ["the trade must expire within 730 days", "Choose a date less than two years from today. The offer wasn't sent."],
   ])("should say why the node refused it: %s", async (message, said) => {
     api.post.mockRejectedValue(new ShopApiError(message, 400, "/v1/trades"));
     await mount();

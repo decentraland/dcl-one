@@ -1601,9 +1601,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     m.untouched();
     expect(date()).toHaveAttribute("min", local(1));
     const last = date().getAttribute("max")!;
-    expect([local(363), local(364)]).toContain(last);
-    fireEvent.change(date(), { target: { value: local(366) } });
-    expect(screen.getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect([local(728), local(729)]).toContain(last);
+    fireEvent.change(date(), { target: { value: local(731) } });
+    expect(screen.getByText("Choose a date less than two years from today.")).toBeInTheDocument();
     expect(send()).toBeDisabled();
     fireEvent.submit(form());
     m.untouched();
@@ -2276,9 +2276,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       });
 
       it("goes back to the form, with its date, when the Shop refuses it for ending too late", async () => {
-        const m = await authorized({ refuses: "the trade must expire within 365 days" });
+        const m = await authorized({ refuses: "the trade must expire within 730 days" });
         press("Sign offer");
-        expect(await screen.findByText("Choose a date less than a year from today. The offer wasn't sent.")).toBeInTheDocument();
+        expect(await screen.findByText("Choose a date less than two years from today. The offer wasn't sent.")).toBeInTheDocument();
         expect(screen.getByLabelText("Expiration date")).toBeInTheDocument();
         expect(screen.queryByText(/must expire within/)).toBeNull();
         expect(m.posted).toHaveLength(0);

@@ -138,7 +138,7 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     const last = (date as HTMLInputElement).max;
     fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
-    expect(screen.getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect(screen.getByText("Choose a date less than two years from today.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.change(date, { target: { value: last } });
     expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
@@ -321,7 +321,7 @@ describe("when an email account sells its token on Ethereum", () => {
 
   it.each([
     ["no", "The Shop didn't accept the listing. Nothing was listed."],
-    ["the trade must expire within 365 days", "Choose a date less than a year from today. Nothing was listed."],
+    ["the trade must expire within 730 days", "Choose a date less than two years from today. Nothing was listed."],
   ])("should say the Shop refused it, and let it be tried again: %s", async (message, said) => {
     answer = () => ({ status: 400, body: { ok: false, message } });
     mount();

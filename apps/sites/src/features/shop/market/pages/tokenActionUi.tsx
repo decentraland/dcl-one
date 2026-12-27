@@ -63,19 +63,19 @@ export function dateAfterToday(value: string, now: number): boolean {
 const HOUR_MS = 3_600_000;
 
 /**
- * The last day a form takes for an offer or a listing, where the user is. The node takes one that ends up to 365 days after
- * it is sent, so this day ends more than an hour before that: usually 364 days ahead.
+ * The last day a form takes for an offer or a listing, where the user is. The node takes one that ends up to 730 days after
+ * it is sent, so this day ends more than an hour before that: usually 729 days ahead.
  */
 export function lastDateInput(now: number): string {
-  const limit = new Date(now + 365 * 24 * HOUR_MS - HOUR_MS);
+  const limit = new Date(now + 730 * 24 * HOUR_MS - HOUR_MS);
   return dateInputValue(new Date(limit.getFullYear(), limit.getMonth(), limit.getDate() - 1).getTime());
 }
 
-const TOO_FAR = "Choose a date less than a year from today.";
+const TOO_FAR = "Choose a date less than two years from today.";
 
-/** What the date field says, for the node's own refusal of a date it takes no trade for; null for any other error. */
+/** What the date field says, for the node's own refusal of a date it takes no trade for, whatever its limit is; null for any other error. */
 export function dateRefused(error: unknown): string | null {
-  return (error as Error | null)?.message === "the trade must expire within 365 days" ? TOO_FAR : null;
+  return /^the trade must expire within \d+ days$/.test((error as Error | null)?.message ?? "") ? TOO_FAR : null;
 }
 
 /** Why an offer or a listing can't end on the day a date input names, as its field says it; undefined when it can. */

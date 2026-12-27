@@ -25,23 +25,23 @@ describe("when a person chooses the day something they sign stays open until", (
 });
 
 describe("the last day an offer or a listing may end on", () => {
-  const YEAR = 365 * 86_400_000;
+  const LIMIT = 730 * 86_400_000;
   // Every half hour of two years: around midnight, over a leap day and over each change of the clocks.
   const moments = Array.from({ length: 2 * 365 * 48 }, (_, i) => Date.UTC(2027, 0, 1) + i * 1_800_000);
 
-  it.each(["UTC", "America/New_York", "Pacific/Auckland"])("should end more than an hour before the 365 days, and be the last whole day that does, in %s", (zone) => {
+  it.each(["UTC", "America/New_York", "Pacific/Auckland"])("should end more than an hour before the 730 days, and be the last whole day that does, in %s", (zone) => {
     vi.stubEnv("TZ", zone);
     for (const now of moments) {
       const end = dateInputMs(lastDateInput(now));
       const after = new Date(end);
       after.setDate(after.getDate() + 1);
-      if (end >= now + YEAR - 3_600_000 || after.getTime() < now + YEAR - 3_600_000) expect.fail(`${new Date(now).toISOString()} → ${lastDateInput(now)}`);
+      if (end >= now + LIMIT - 3_600_000 || after.getTime() < now + LIMIT - 3_600_000) expect.fail(`${new Date(now).toISOString()} → ${lastDateInput(now)}`);
     }
   });
 
-  it("should be 364 days ahead at any hour of an ordinary day but its first", () => {
+  it("should be 729 days ahead at any hour of an ordinary day but its first", () => {
     const at = (hour: number) => lastDateInput(new Date(2026, 11, 27, hour, 30).getTime());
-    expect([at(0), at(1), at(12), at(23)]).toEqual(["2027-12-25", "2027-12-26", "2027-12-26", "2027-12-26"]);
+    expect([at(0), at(1), at(12), at(23)]).toEqual(["2028-12-24", "2028-12-25", "2028-12-25", "2028-12-25"]);
   });
 
   it.each([
@@ -49,19 +49,19 @@ describe("the last day an offer or a listing may end on", () => {
     ["2026-12-27", "Choose a date after today."],
     ["2020-01-01", "Choose a date after today."],
     ["2026-12-28", undefined],
-    ["2027-12-26", undefined],
-    ["2027-12-27", "Choose a date less than a year from today."],
-    ["2090-01-01", "Choose a date less than a year from today."],
+    ["2028-12-25", undefined],
+    ["2028-12-26", "Choose a date less than two years from today."],
+    ["2090-01-01", "Choose a date less than two years from today."],
     // A year of six digits sorts before this one as text.
-    ["202610-01-01", "Choose a date less than a year from today."],
-    ["10000-01-01", "Choose a date less than a year from today."],
-    ["275760-09-13", "Choose a date less than a year from today."],
+    ["202610-01-01", "Choose a date less than two years from today."],
+    ["10000-01-01", "Choose a date less than two years from today."],
+    ["275760-09-13", "Choose a date less than two years from today."],
   ])("should say of %j: %s", (day, says) => {
     expect(dateProblem(day, new Date(2026, 11, 27, 12).getTime())).toBe(says);
   });
 
   it("should say the same when the node refuses the date, and nothing of any other refusal", () => {
-    expect(dateRefused(new Error("the trade must expire within 365 days"))).toBe("Choose a date less than a year from today.");
-    for (const other of [new Error("the trade has expired"), new Error(""), null, undefined, "the trade must expire within 365 days"]) expect(dateRefused(other)).toBeNull();
+    for (const days of [365, 730]) expect(dateRefused(new Error(`the trade must expire within ${days} days`))).toBe("Choose a date less than two years from today.");
+    for (const other of [new Error("the trade has expired"), new Error(""), null, undefined, new Error("the trade must expire within days"), "the trade must expire within 730 days"]) expect(dateRefused(other)).toBeNull();
   });
 });

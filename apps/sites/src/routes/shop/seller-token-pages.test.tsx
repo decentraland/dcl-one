@@ -259,17 +259,17 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
-  it("a date more than a year away can't be listed", async () => {
+  it("a date more than two years away can't be listed", async () => {
     const wallet = fakeWallet();
     mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet)] });
     await price("5");
     const date = dialog().getByLabelText<HTMLInputElement>("Expiration date");
     const last = date.max;
     fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
-    expect(dialog().getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect(dialog().getByText("Choose a date less than two years from today.")).toBeInTheDocument();
     expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.change(date, { target: { value: last } });
-    expect(dialog().queryByText("Choose a date less than a year from today.")).toBeNull();
+    expect(dialog().queryByText("Choose a date less than two years from today.")).toBeNull();
     expect(dialog().getByRole("button", { name: "Continue" })).toBeEnabled();
   });
 
@@ -1252,7 +1252,7 @@ describe("List a token for sale: a resale, MANA only", () => {
   it.each<[number, string | undefined, string, string?]>([
     [409, "legacy_order_open", "This item still has an on-chain listing."],
     [503, "order_lookup_unavailable", "Try again in a minute"],
-    [400, undefined, "Choose a date less than a year from today.", "the trade must expire within 365 days"],
+    [400, undefined, "Choose a date less than two years from today.", "the trade must expire within 730 days"],
   ])("a %i %s refuses publication without retrying the signed listing", async (status, code, advice, message = "refused") => {
     const wallet = fakeWallet();
     const reply = vi.fn(() => ({ status, body: { ok: false, code, message } }));
