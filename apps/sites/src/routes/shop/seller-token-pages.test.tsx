@@ -15,10 +15,11 @@ import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { TRADE_ASSET, createManaListing, createUsdPeggedListing, ensureApproval, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
+import { liveTradeId } from "@/features/shop/market/lib/dead-listings";
+import { TRADE_ASSET, createManaListing, ensureApproval, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
-import { fakeChain, fakeWallet, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import { createDollarListing, fakeChain, fakeWallet, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { markListingCancelled } from "@/features/shop/market/lib/dead-listings";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
@@ -241,6 +242,20 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
+  it("a date more than a year away can't be listed", async () => {
+    const wallet = fakeWallet();
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet)] });
+    await price("5");
+    const date = dialog().getByLabelText<HTMLInputElement>("Expiration date");
+    const last = date.max;
+    fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
+    expect(dialog().getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(date, { target: { value: last } });
+    expect(dialog().queryByText("Choose a date less than a year from today.")).toBeNull();
+    expect(dialog().getByRole("button", { name: "Continue" })).toBeEnabled();
+  });
+
   it("stays on sale through the whole day chosen, the one its review names, and can't end today", async () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];
@@ -442,7 +457,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       const id = row(wallet).order!.tradeId!;
       const nft = { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON } as const;
       const terms = { review: reviewAttempt(), provider: wallet, nft, expiresAtMs: Date.now() + 30 * 86_400_000 };
-      const made = kind === "dollars" ? await createUsdPeggedListing({ ...terms, usdCents: 1250 }) : await createManaListing({ ...terms, priceWei: DOLLARS });
+      const made = kind === "dollars" ? await createDollarListing({ ...terms, usdCents: 1250 }) : await createManaListing({ ...terms, priceWei: DOLLARS });
       wallet.signed.length = 0;
       return { ...made, id, contract: MARKET } as Trade;
     };
@@ -1208,12 +1223,13 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect([call.functionName, call.args![1]]).toEqual(["cancelOrder", 105313n]);
   });
 
-  it.each([
+  it.each<[number, string | undefined, string, string?]>([
     [409, "legacy_order_open", "This item still has an on-chain listing."],
     [503, "order_lookup_unavailable", "Try again in a minute"],
-  ] as const)("a %i %s refuses publication without retrying the signed listing", async (status, code, advice) => {
+    [400, undefined, "Choose a date less than a year from today.", "the trade must expire within 365 days"],
+  ])("a %i %s refuses publication without retrying the signed listing", async (status, code, advice, message = "refused") => {
     const wallet = fakeWallet();
-    const reply = vi.fn(() => ({ status, body: { ok: false, code, message: "refused" } }));
+    const reply = vi.fn(() => ({ status, body: { ok: false, code, message } }));
     mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), { method: "POST", path: /^\/v1\/trades$/, reply }] });
     await sell("5");
     const alert = await dialog().findByRole("alert");
@@ -2066,12 +2082,14 @@ describe("Remove from sale", () => {
     };
     const trade = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105313", chainId: 137 }, priceWei: BigInt(signed.price), expiresAtMs: Date.now() + 60_000 });
     const details: FakeRoute = { method: "GET", path: /^\/v1\/trades\/sale-b$/, reply: () => ({ body: { ok: true, data: { ...trade, id: signed.tradeId, contract: MARKET } } }) };
-    mountShop({ path: page("105313"), who: "web3", wallet, routes: [nfts(row), orders, details] });
+    const { client } = mountShop({ path: page("105313"), who: "web3", wallet, routes: [nfts(row), orders, details] });
     const confirm = within(await screen.findByTestId("shop-remove-confirm"));
     expect(confirm.getByRole("button", { name: "Remove listing" })).toBeDisabled();
     fireEvent.click(confirm.getByRole("radio", { name: /On-chain listing/ }));
     await remove();
     const done = await screen.findByTestId("shop-remove-done");
+    // The one removed no longer holds an offer back, whatever the index still says, and the other one does.
+    expect([previous.id, signed.tradeId].map((id) => liveTradeId(client, id))).toEqual([undefined, signed.tradeId]);
     await waitFor(() => expect(done).toHaveTextContent("Cyber Boots is still for sale."));
     expect(done).toHaveTextContent("Signed listing");
     await waitFor(() => expect(done).toHaveTextContent(`${price} MANA`));

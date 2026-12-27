@@ -32,7 +32,7 @@ import { parseTypedMana, readManaAllowance, readManaBalance, typedManaProblem } 
 import { bounded, declined, isTxPending, READ_TIMEOUT_MS, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
 import { approveBid, DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, type OfferTerms } from "../purchase/offerAllowance";
-import { dateAfterToday, dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
+import { dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -207,7 +207,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const [completing, setCompleting] = useState<Completing | null>(null);
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !dateAfterToday(expiresAt, now());
+  const invalidDate = dateProblem(expiresAt, now());
   const short = amount !== null && balance.isSuccess && balance.data < amount;
   // Only a balance read for this account and chain that covers the offer lets it go out: an unread one doesn't.
   const covered = amount !== null && balance.isSuccess && balance.data >= amount;
@@ -309,6 +309,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         if (declined(e) && stays !== null) throw new Error(`You declined the offer in your wallet, so it wasn't sent. Your authorization for ${stays} MANA stays.`, { cause: e });
         if (part === "authorize" && isTxPending(e)) throw new Error(`Your MANA authorization is still confirming on ${chainLabel(chainId)}. Press Authorize again in a moment to check it.`, { cause: e });
         if (authorized && e instanceof AuthorizationUnreadError) throw new Error("We couldn't read your MANA authorization, so the offer wasn't sent. Try again in a moment.", { cause: e });
+        const late = dateRefused(e);
+        if (late) throw inForm(new Error(`${late} The offer wasn't sent.`, { cause: e }));
         // An approval may have gone out before, so it isn't said that nothing was sent.
         if (inApp && e instanceof WalletAccountChangedError) throw new Error("Your sign-in changed before the offer was sent, so it wasn't. Try again.", { cause: e });
         // Moved right after an earlier approval was cleared: both are said, since no offer is covered until MANA is approved again.
@@ -417,11 +419,12 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 priceError: short ? "You don't have enough MANA." : amount === null ? typedManaProblem(price) : undefined,
                 expiresAt,
                 minExpiresAt: dateInputValue(tomorrow(now())),
+                maxExpiresAt: lastDateInput(now()),
                 onExpiresAt: (day) => {
                   editing();
                   setExpiresAt(day);
                 },
-                expiresAtError: expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined,
+                expiresAtError: invalidDate,
                 status: (
                   <>
                     {failure ? <WriteStatus state={failure} /> : null}
