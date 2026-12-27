@@ -2,11 +2,13 @@ use std::borrow::Cow;
 
 use dcl_component::SceneComponentId;
 
-// CRDT batch envelope tag. The base SDK layout numbers it 1; the authoritative-server SDK layout
-// numbers the same message 7. Both carry CRDT records right after the tag, so both are walked.
 const CRDT_BATCH: u8 = 1;
-const CRDT_BATCH_AUTH: u8 = 7;
 const CRDT_STATE_RESPONSE: u8 = 3;
+// The tags of the SDK for an authoritative server: the changes of a client or of the server, a
+// correction by the server, and its state for a client that joins. None names a destination.
+const AUTH_CRDT_CORRECTION: u8 = 5;
+const AUTH_CRDT_BATCH: u8 = 7;
+const AUTH_CRDT_STATE_RESPONSE: u8 = 9;
 
 const PUT_COMPONENT: u32 = 1;
 const DELETE_COMPONENT: u32 = 2;
@@ -17,15 +19,18 @@ const DELETE_COMPONENT_NETWORK: u32 = 6;
 const DELETE_ENTITY_NETWORK: u32 = 7;
 const AUTHORITATIVE_PUT_COMPONENT: u32 = 8;
 
-/// Filters SDK CRDT traffic inside a binary scene message. The CRDT batch tag is 1 in the base
-/// SDK layout and 7 in the authoritative-server layout; the state-response tag is 3. Other binary
-/// tags are opaque. A malformed CRDT envelope or record drops the whole packet.
+/// Filters SDK CRDT traffic inside a binary scene message. Other binary tags are opaque.
+/// A malformed CRDT envelope or record drops the whole packet.
 pub(crate) fn filter_scene_crdt(payload: &[u8], trusted: bool) -> Option<Cow<'_, [u8]>> {
-    let body_offset = match payload.first().copied() {
-        Some(CRDT_BATCH) | Some(CRDT_BATCH_AUTH) => 1,
+    let tag = payload.first().copied();
+    let body_offset = match tag {
+        Some(CRDT_BATCH | AUTH_CRDT_BATCH | AUTH_CRDT_CORRECTION | AUTH_CRDT_STATE_RESPONSE) => 1,
         Some(CRDT_STATE_RESPONSE) => 2 + usize::from(*payload.get(1)?),
         _ => return Some(Cow::Borrowed(payload)),
     };
+    // the server's scene judges what a client changes, and answers a change it refuses; clients
+    // take these from the server alone
+    let trusted = trusted || tag == Some(AUTH_CRDT_BATCH);
     let mut remaining = payload.get(body_offset..)?;
     let mut filtered = None;
     let mut copy_start = 0;
@@ -237,33 +242,53 @@ mod tests {
     }
 
     #[test]
-    fn authoritative_server_batch_tag_is_walked_like_the_base_tag() {
+    fn a_video_a_client_changes_is_left_to_the_authoritative_servers_scene() {
         let normal = record(5, &[1, ORDINARY_COMPONENT, 1, 2, 2], b"ok");
         let video = record(5, &[1, SceneComponentId::VIDEO_PLAYER.0, 1, 2, 0], b"");
-        let payload = packet(&[CRDT_BATCH_AUTH], &[&normal, &video]);
-
-        assert_eq!(
-            filter_scene_crdt(&payload, false).unwrap().as_ref(),
-            packet(&[CRDT_BATCH_AUTH], &[&normal])
+        let local = record(
+            5,
+            &[1, SceneComponentId::VIDEO_CONTROL_STATE.0, 1, 2, 0],
+            b"",
         );
-        assert_eq!(
-            filter_scene_crdt(&payload, true).unwrap().as_ref(),
-            packet(&[CRDT_BATCH_AUTH], &[&normal, &video])
-        );
+        let payload = packet(&[7], &[&normal, &video, &local]);
+        for trusted in [false, true] {
+            assert_eq!(
+                filter_scene_crdt(&payload, trusted).unwrap().as_ref(),
+                packet(&[7], &[&normal, &video])
+            );
+        }
     }
 
     #[test]
-    fn rejects_non_advancing_and_desynced_records_under_the_authoritative_server_batch_tag() {
-        // A record whose declared length is zero never advances the walk; the packet is dropped
-        // rather than forwarded to a reader that would not progress past it.
-        let zero_length = 0u32.to_le_bytes();
-        let payload = packet(&[CRDT_BATCH_AUTH], &[&zero_length[..]]);
-        assert!(filter_scene_crdt(&payload, false).is_none());
+    fn corrections_and_states_of_an_authoritative_server_are_filtered() {
+        let normal = record(8, &[1, ORDINARY_COMPONENT, 1, 2], b"ok");
+        let video = record(8, &[1, SceneComponentId::VIDEO_PLAYER.0, 1, 0], b"");
+        let local = record(8, &[1, SceneComponentId::VIDEO_CONTROL_STATE.0, 1, 0], b"");
+        for tag in [5, 9] {
+            let payload = packet(&[tag], &[&local, &normal, &video]);
+            assert_eq!(
+                filter_scene_crdt(&payload, true).unwrap().as_ref(),
+                packet(&[tag], &[&normal, &video])
+            );
+            assert_eq!(
+                filter_scene_crdt(&payload, false).unwrap().as_ref(),
+                packet(&[tag], &[&normal])
+            );
+            // the state of a scene with nothing in it
+            assert_eq!(filter_scene_crdt(&[tag], true).unwrap().as_ref(), [tag]);
+        }
+    }
 
-        // A known record kind whose declared length does not match its body desyncs the walk and
-        // is dropped, not trusted.
-        let desynced = record(1, &[1, ORDINARY_COMPONENT, 2, 3], b"ok");
-        let payload = packet(&[CRDT_BATCH_AUTH], &[&desynced]);
-        assert!(filter_scene_crdt(&payload, false).is_none());
+    #[test]
+    fn a_malformed_record_drops_an_authoritative_servers_packet() {
+        let mut no_length = record(99, &[], b"");
+        no_length[..4].fill(0);
+        let size_mismatch = record(1, &[1, ORDINARY_COMPONENT, 2, 3], b"ok");
+        for tag in [5, 7, 9] {
+            for malformed in [&no_length, &size_mismatch] {
+                let payload = packet(&[tag], &[malformed]);
+                assert!(filter_scene_crdt(&payload, true).is_none());
+            }
+        }
     }
 }

@@ -850,9 +850,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   force/impulse components in both directions; incoming VideoPlayer edits require a trusted
   development realm, a room admin or the authoritative server. This protects the video source;
   peers can still move, hide or delete its entity. An untrusted state response omits VideoPlayer, so late joiners need a trusted sender to
-  supply it. Filtering covers SDK envelopes 1 and 3. Auth-server SDK envelopes are
-  opaque: those clients accept CRDT only from the authoritative server, but local-only component
-  filtering for that generation is unverified. Malformed recognized CRDT packets are dropped.
+  supply it. Filtering covers SDK envelopes 1 and 3, and 5, 7 and 9 of the SDK for an
+  authoritative server. In envelope 7 a peer's VideoPlayer edit is left to the server's scene,
+  whose `validateBeforeChange` accepts it or sends the peer a correction; clients of that SDK
+  accept CRDT only from the authoritative server. Malformed recognized CRDT packets are dropped.
   Outgoing binary payloads are limited to 13,269 bytes, reserving a sender-length byte and 42
   address bytes in Unity Explorer's 13 KiB receiver frame. Incoming binary payloads retain the
   30,000-byte bus limit for older peers. Strings retain 30,000 bytes; topics retain 13 KiB.
