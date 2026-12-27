@@ -1954,13 +1954,18 @@ mod tests {
                 .push((community_id, target.to_string()));
             Box::pin(async { Ok(()) })
         }
+        fn seats(
+            &self,
+            _: CommunityId,
+        ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async { Ok(vec!["0x00000000000000000000000000000000000000aa".into()]) })
+        }
     }
 
-    /// A ban in a private community takes the seat in its voice room
-    /// (upstream #482) through the comms module's eviction; a public one's
-    /// is left alone.
+    /// A ban takes the seat in the community's voice room (upstream #482)
+    /// through the comms module's eviction, in a public community too.
     #[tokio::test]
-    async fn a_ban_in_a_private_community_evicts_the_voice_seat() {
+    async fn a_ban_evicts_the_voice_seat() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
         };
@@ -2027,7 +2032,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|(c, t)| c.as_uuid() == id && *t == address(&member));
-            assert_eq!(evicted, private, "private={private}");
+            assert!(evicted, "private={private}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

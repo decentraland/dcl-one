@@ -19,7 +19,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use uuid::Uuid;
 
 use super::context::{Context, VoiceSettings};
-use super::db::{Db, FEW_COMMUNITIES, FEW_LISTED};
+use super::db::{
+    Db, FEW_COMMUNITIES, FEW_LISTED, VoiceCommunity, VoiceGate, VoiceParty, VoicePlace,
+};
 use super::drpc::client::{RpcClient, RpcClientModule, ServiceClient};
 use super::drpc::service_module_definition::ProcedureContext;
 use super::drpc::stream_protocol::Generator;
@@ -1214,6 +1216,65 @@ async fn drop_community(pool: &PgPool, id: Uuid) {
         .bind(id)
         .execute(pool)
         .await;
+}
+
+#[test]
+fn a_voice_gate_places_a_wallet_by_the_community_its_ban_and_its_role() {
+    let community = |private, suspended| {
+        Some(VoiceCommunity {
+            name: "c".into(),
+            private,
+            unlisted: false,
+            suspended,
+        })
+    };
+    let within = |role: &str| VoicePlace::In(role.into());
+    for (community, role, banned, expected) in [
+        (None, Some("owner"), false, VoicePlace::Closed),
+        (
+            community(false, true),
+            Some("owner"),
+            false,
+            VoicePlace::Closed,
+        ),
+        (community(false, false), None, true, VoicePlace::Out),
+        (community(true, false), Some("owner"), true, VoicePlace::Out),
+        (community(true, false), None, false, VoicePlace::Out),
+        (
+            community(true, false),
+            Some("unknown"),
+            false,
+            VoicePlace::Out,
+        ),
+        (
+            community(true, false),
+            Some("member"),
+            false,
+            within("member"),
+        ),
+        (
+            community(false, false),
+            Some("moderator"),
+            false,
+            within("moderator"),
+        ),
+        (
+            community(false, false),
+            Some("unknown"),
+            false,
+            within("none"),
+        ),
+        (community(false, false), None, false, within("none")),
+    ] {
+        let case = format!("{community:?} {role:?} {banned}");
+        let role = role.map(str::to_owned);
+        let gate = VoiceGate {
+            community,
+            a: VoiceParty { role, banned },
+            b: VoiceParty::default(),
+        };
+        assert_eq!(gate.place(), expected, "{case}");
+    }
 }
 
 #[tokio::test]

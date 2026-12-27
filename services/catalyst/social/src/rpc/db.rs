@@ -17,6 +17,7 @@
 //! `social.community_voice_chat_users` (the old comms gatekeeper tables, now
 //! in this schema) instead of asking the gatekeeper over HTTP.
 
+use crate::CommunityStanding;
 use crate::comms::gatekeeper::voice::db::{PrivateVoiceChatRow, voice_row};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use sqlx::{PgPool, Row};
@@ -138,6 +139,32 @@ pub struct VoiceGate {
     pub community: Option<VoiceCommunity>,
     pub a: VoiceParty,
     pub b: VoiceParty,
+}
+
+/// Whether a wallet may be in a community's call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoicePlace {
+    /// The community is closed or suspended, and has no call.
+    Closed,
+    /// It is banned, or no member of a private community.
+    Out,
+    /// With its stored role, `none` for a guest of a public community.
+    In(String),
+}
+
+impl VoiceGate {
+    /// The place of `a`, by the one rule that a join, an exit and a repeat follow.
+    pub fn place(&self) -> VoicePlace {
+        let Some(community) = self.community.as_ref().filter(|c| !c.suspended) else {
+            return VoicePlace::Closed;
+        };
+        let role = self.a.role.as_deref();
+        let member = CommunityStanding::from_rows(false, role) != CommunityStanding::NotAMember;
+        if self.a.banned || (community.private && !member) {
+            return VoicePlace::Out;
+        }
+        VoicePlace::In(role.filter(|_| member).unwrap_or("none").to_owned())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -969,25 +996,6 @@ impl Db {
                 )
             })
             .collect())
-    }
-
-    /// Live ban status from `community_bans`; a ban deletes the membership
-    /// row, so a role captured before the ban is the stale value being raced.
-    pub async fn is_member_banned(
-        &self,
-        community_id: &str,
-        address: &str,
-    ) -> Result<bool, DbError> {
-        let Ok(cid) = Uuid::parse_str(community_id) else {
-            return Ok(false);
-        };
-        let active: Option<bool> =
-            sqlx::query_scalar("SELECT active FROM social.community_bans WHERE community_id = $1 AND banned_address = $2")
-                .bind(cid)
-                .bind(address.to_lowercase())
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(active.unwrap_or(false))
     }
 
     /// Keyset pages bound recipient allocation before fan-out; the address pair indexes

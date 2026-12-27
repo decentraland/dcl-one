@@ -396,15 +396,26 @@ pub(in crate::gatekeeper) async fn set_speaker(
     target: &str,
     speaker: bool,
 ) -> Result<(), ApiError> {
+    let speaking = [
+        ("isRequestingToSpeak", serde_json::json!(false)),
+        ("isSpeaker", serde_json::json!(speaker)),
+    ];
+    set_speaker_with(state, room, target, speaker, patch(&speaking)).await
+}
+
+async fn set_speaker_with(
+    state: &CommsState,
+    room: &str,
+    target: &str,
+    speaker: bool,
+    metadata: serde_json::Map<String, Value>,
+) -> Result<(), ApiError> {
     let service = state.room_service();
     let result = service
         .merge_participant_metadata_with_permission(
             room,
             target,
-            patch(&[
-                ("isRequestingToSpeak", serde_json::json!(false)),
-                ("isSpeaker", serde_json::json!(speaker)),
-            ]),
+            metadata,
             serde_json::json!({ "canPublish": speaker, "canSubscribe": true, "canPublishData": true }),
         )
         .await;
@@ -438,6 +449,54 @@ pub(in crate::gatekeeper) async fn set_speaker(
         )));
     }
     Ok(())
+}
+
+/// What a role change found in the call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RoleChange {
+    NoSeat,
+    Shown,
+    /// The seat has the role, but LiveKit did not confirm that the participant shows it.
+    Unconfirmed(String),
+}
+
+/// The seat and the participant of `target` follow its community role. The participant's metadata
+/// shows who moderates, and who stops moderating speaks no longer. With `restate` that holds even
+/// when the seat did not moderate, since the participant may still show it.
+pub async fn set_community_role(
+    state: &CommsState,
+    community_id: CommunityId,
+    target: &str,
+    role: &str,
+    restate: bool,
+) -> Result<RoleChange, ApiError> {
+    let moderates = claimed_role_grants_speaker_rights(role);
+    let Some((room, moderated)) = state
+        .voice_db
+        .set_community_moderator(community_id, target, moderates)
+        .await?
+    else {
+        return Ok(RoleChange::NoSeat);
+    };
+    let role = ("role", serde_json::json!(role));
+    let shown = if !state.livekit.configured {
+        Ok(())
+    } else if moderates {
+        merge_metadata(state, &room, target, patch(&[role])).await
+    } else if moderated || restate {
+        let listener = [
+            role,
+            ("isRequestingToSpeak", serde_json::json!(false)),
+            ("isSpeaker", serde_json::json!(false)),
+        ];
+        set_speaker_with(state, &room, target, false, patch(&listener)).await
+    } else {
+        Ok(())
+    };
+    Ok(match shown {
+        Ok(()) => RoleChange::Shown,
+        Err(error) => RoleChange::Unconfirmed(error.to_string()),
+    })
 }
 
 pub async fn community_promote_speaker(
@@ -501,6 +560,23 @@ pub async fn kick_from_community_room(
         .remove_community_user(community_id, target)
         .await?;
     kick_room(state, &room, target).await
+}
+
+/// Repeats a removal of [`kick_from_community_room`] that LiveKit did not confirm; a participant or
+/// a room that is gone counts as removed. False, and nothing done, while the wallet has a seat.
+pub async fn repeat_community_kick(
+    state: &CommsState,
+    community_id: CommunityId,
+    target: &str,
+) -> Result<bool, ApiError> {
+    match state
+        .voice_db
+        .community_room_without(community_id, target)
+        .await?
+    {
+        Some(room) => kick_room(state, &room, target).await.map(|()| true),
+        None => Ok(false),
+    }
 }
 
 pub(super) async fn kick_room(

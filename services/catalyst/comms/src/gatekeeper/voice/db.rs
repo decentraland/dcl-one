@@ -117,6 +117,10 @@ const CONNECTED_SQL: &str = "(status = 'connected' \
      OR (status = 'connection_interrupted' AND status_updated_at > $1) \
      OR (status = 'not_connected' AND joined_at > $2))";
 
+/// The community of `room.community_id` is inactive or suspended.
+const CLOSED_COMMUNITY_SQL: &str = "(SELECT c.active AND NOT c.suspended \
+     FROM social.communities c WHERE c.id = room.community_id) IS NOT TRUE";
+
 #[derive(Debug, Clone)]
 pub struct VoiceChatUserRow {
     pub address: String,
@@ -923,6 +927,34 @@ impl VoiceDb {
         Ok(())
     }
 
+    /// Sets whether a seat moderates the call. Answers the seat's room and whether it moderated
+    /// before; `None` without a seat. An unchanged seat is not written, so its `webhook_version`
+    /// stays.
+    pub async fn set_community_moderator(
+        &self,
+        community_id: CommunityId,
+        address: &str,
+        moderates: bool,
+    ) -> Result<Option<(String, bool)>, sqlx::Error> {
+        let seat: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+            "WITH changed AS (UPDATE social.community_voice_chat_users SET is_moderator = $3 \
+                 WHERE community_id = $1 AND address = $2 AND is_moderator <> $3) \
+             SELECT room_generation, is_moderator FROM social.community_voice_chat_users \
+              WHERE community_id = $1 AND address = $2",
+        )
+        .bind(community_id)
+        .bind(address)
+        .bind(moderates)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(seat.map(|(generation, moderated)| {
+            (
+                crate::rooms::community_room(community_id, generation),
+                moderated,
+            )
+        }))
+    }
+
     /// Whether `address` is a member of the exact physical room.
     pub(in crate::gatekeeper) async fn has_community_seat(
         &self,
@@ -961,6 +993,25 @@ impl VoiceDb {
             .bind(community_id).bind(address).fetch_optional(&mut *tx).await?.flatten();
         tx.commit().await?;
         Ok(crate::rooms::community_room(community_id, generation))
+    }
+
+    /// The community's room while `address` has no seat in it. Without any seat it is the name a
+    /// next call may have again.
+    pub(super) async fn community_room_without(
+        &self,
+        community_id: CommunityId,
+        address: &str,
+    ) -> sqlx::Result<Option<String>> {
+        let call: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+            "SELECT room_generation, bool_or(address=$2) FROM social.community_voice_chat_users
+             WHERE community_id=$1 GROUP BY room_generation LIMIT 1",
+        )
+        .bind(community_id)
+        .bind(address)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (generation, seated) = call.unwrap_or_default();
+        Ok((!seated).then(|| crate::rooms::community_room(community_id, generation)))
     }
 
     pub async fn community_users_in_room(
@@ -1054,8 +1105,9 @@ impl VoiceDb {
         .await
     }
 
-    /// The bounded sweep: rooms with no moderator row, or whose moderators
-    /// have all been inactive past `community_no_moderator_ttl_ms`.
+    /// The bounded sweep: rooms with no moderator row, whose moderators have
+    /// all been inactive past `community_no_moderator_ttl_ms`, or whose
+    /// community is inactive or suspended.
     pub async fn delete_expired_community_voice_chats(
         &self,
     ) -> Result<Vec<CommunityId>, sqlx::Error> {
@@ -1072,9 +1124,10 @@ impl VoiceDb {
                     MAX(CASE WHEN is_moderator THEN status_updated_at END) AS last_moderator_activity \
                 FROM social.community_voice_chat_users GROUP BY community_id \
              ), expired AS ( \
-                SELECT community_id FROM room_moderator_status \
+                SELECT community_id FROM room_moderator_status room \
                 WHERE moderator_count = 0 \
                    OR (active_moderator_count = 0 AND last_moderator_activity <= $3) \
+                   OR {CLOSED_COMMUNITY_SQL} \
                 LIMIT $4 \
              ) \
              SELECT community_id FROM expired WHERE pg_try_advisory_xact_lock(hashtextextended('voice.room:' || community_id::text, 0))"
@@ -1085,10 +1138,11 @@ impl VoiceDb {
         // acquisition. Re-read eligibility after locking before retiring a name.
         let rows: Vec<CommunityId> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "WITH expired AS (
-                SELECT community_id FROM social.community_voice_chat_users WHERE community_id=ANY($4)
+                SELECT community_id FROM social.community_voice_chat_users room WHERE community_id=ANY($4)
                 GROUP BY community_id HAVING count(*) FILTER (WHERE is_moderator)=0 OR
                 (count(*) FILTER (WHERE is_moderator AND {CONNECTED_SQL})=0
                   AND max(status_updated_at) FILTER (WHERE is_moderator)<=$3)
+                OR {CLOSED_COMMUNITY_SQL}
             ), removed AS (
                 DELETE FROM social.community_voice_chat_users u USING expired
                 WHERE u.community_id=expired.community_id RETURNING u.community_id,u.room_generation)
@@ -1804,6 +1858,48 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn expiry_ends_the_moderated_call_of_a_closed_community() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let owner = Address::parse("0x1111111111111111111111111111111111111111").unwrap();
+        let mut calls = Vec::new();
+        for change in [
+            "name = name",
+            "active = false",
+            "suspended = true, suspended_at = now(), suspended_by = 'op'",
+        ] {
+            let id = CommunityId::new();
+            sqlx::query(
+                "INSERT INTO social.communities(id,name,owner_address) VALUES ($1,'voice test',$2)",
+            )
+            .bind(id)
+            .bind(&owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE social.communities SET {change} WHERE id = $1"
+            )))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            db.join_user_to_community_room(id, &owner, true)
+                .await
+                .unwrap();
+            calls.push(id);
+        }
+        let mut expired = db.delete_expired_community_voice_chats().await.unwrap();
+        expired.sort_by_key(CommunityId::as_uuid);
+        let mut closed = calls.split_off(1);
+        closed.sort_by_key(CommunityId::as_uuid);
+        assert_eq!(expired, closed);
+        assert_eq!(db.community_users_in_room(calls[0]).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

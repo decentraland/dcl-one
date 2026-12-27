@@ -11,9 +11,9 @@
 //! (a banned wallet has no member row; a re-ban reactivates), the admin
 //! bearer and the global-moderator allow-list. The federation envelopes each
 //! write route also accepts, the federation log and its content routes are
-//! `fed` (over `crate::fed`). A member who leaves, is banned or is kicked from a
-//! private community leaves its voice room ([`State::evict_from_private_community_voice`]
-//! through the [`VoiceEviction`] the comms module attaches in `main`). The
+//! `fed` (over `crate::fed`). A live voice call follows its community's
+//! membership, roles, privacy and closing (`voice`, through the
+//! [`VoiceEviction`] the comms module attaches in `main`). The
 //! `onlyOnline` member filter reads the wallet topology (the Pulse population)
 //! the social RPC's connectivity stream reads, attached in `serve`
 //! ([`State::set_topology`]).
@@ -77,6 +77,7 @@ use axum::http::HeaderMap;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
+use crate::comms::gatekeeper::voice::RoleChange;
 use crate::shared::fleet_limit::FleetLimiter;
 use crate::storage::Storage;
 use crate::{Address, CommunityId};
@@ -210,21 +211,55 @@ pub struct State {
     pub explore: crate::explore::SharedState,
 }
 
-/// Removes a wallet from a community's voice room (the old gatekeeper's
-/// `DELETE /community-voice-chat/{id}/users/{address}`).
+/// What a community changes in its voice room.
 pub trait VoiceEviction: Send + Sync {
     fn presence_config(&self) -> crate::comms::gatekeeper::voice::db::VoiceDbConfig {
         Default::default()
     }
+    /// Removes a wallet (the old gatekeeper's
+    /// `DELETE /community-voice-chat/{id}/users/{address}`).
     fn evict<'a>(
         &'a self,
         community_id: CommunityId,
         target: &'a str,
     ) -> futures::future::BoxFuture<'a, Result<(), String>>;
+    /// Repeats what LiveKit did not confirm of an [`Self::evict`]. False, and nothing done, while
+    /// the wallet has a seat.
+    fn evict_again<'a>(
+        &'a self,
+        _community_id: CommunityId,
+        _target: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(true) })
+    }
+    /// The wallets with a seat; none without a call.
+    fn seats(
+        &self,
+        _community_id: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// A wallet's seat and what its participant may do follow its community role. `restate`: the
+    /// participant may still show a moderator, whatever the seat says.
+    fn set_role<'a>(
+        &'a self,
+        _community_id: CommunityId,
+        _target: &'a str,
+        _role: &'a str,
+        _restate: bool,
+    ) -> futures::future::BoxFuture<'a, Result<RoleChange, String>> {
+        Box::pin(async { Ok(RoleChange::NoSeat) })
+    }
+    /// Ends the call, when there is one.
+    fn end_call(
+        &self,
+        _community_id: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
-/// The gatekeeper's eviction (upstream #482): the same removal as its
-/// `DELETE /community-voice-chat/{id}/users/{address}`.
+/// The gatekeeper's voice room (upstream #482).
 impl VoiceEviction for crate::comms::gatekeeper::CommsState {
     fn presence_config(&self) -> crate::comms::gatekeeper::voice::db::VoiceDbConfig {
         crate::comms::gatekeeper::voice::rooms::VoiceRooms::presence_config(self)
@@ -245,6 +280,75 @@ impl VoiceEviction for crate::comms::gatekeeper::CommsState {
             )
             .await
             .map_err(|e| format!("{e:?}"))
+        })
+    }
+    fn evict_again<'a>(
+        &'a self,
+        community_id: CommunityId,
+        target: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            // Without LiveKit nobody is connected.
+            if !self.livekit.configured {
+                return Ok(true);
+            }
+            crate::comms::gatekeeper::voice::repeat_community_kick(
+                self,
+                community_id,
+                &target.to_lowercase(),
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))
+        })
+    }
+    fn seats(
+        &self,
+        community_id: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let seats = self
+                .voice_db
+                .community_users_in_room(community_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(seats.into_iter().map(|seat| seat.address).collect())
+        })
+    }
+    fn set_role<'a>(
+        &'a self,
+        community_id: CommunityId,
+        target: &'a str,
+        role: &'a str,
+        restate: bool,
+    ) -> futures::future::BoxFuture<'a, Result<RoleChange, String>> {
+        Box::pin(async move {
+            crate::comms::gatekeeper::voice::set_community_role(
+                self,
+                community_id,
+                target,
+                role,
+                restate,
+            )
+            .await
+            .map_err(|e| e.to_string())
+        })
+    }
+    fn end_call(
+        &self,
+        community_id: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            // Without LiveKit there is no call to end.
+            if !self.livekit.configured {
+                return Ok(());
+            }
+            crate::comms::gatekeeper::voice::rooms::VoiceRooms::end_community_voice_chat(
+                self,
+                community_id.as_uuid(),
+                "",
+            )
+            .await
+            .map_err(|e| e.to_string())
         })
     }
 }
@@ -525,39 +629,12 @@ impl State {
     }
 
     /// A deleted, suspended or deactivated community stops admitting anyone
-    /// to the worlds listing it.
-    pub fn community_closed_to_worlds(&self, community_id: CommunityId) {
+    /// to the worlds listing it, and its voice call ends.
+    pub fn community_closed(&self, community_id: CommunityId) {
         if let Some(worlds) = self.worlds.get() {
             worlds.community_closed(community_id);
         }
-    }
-
-    /// A leave, ban or kick removes the wallet's seat in a private community's
-    /// voice room. A failure is logged and never fails the membership request.
-    pub async fn evict_from_private_community_voice(
-        &self,
-        community_id: CommunityId,
-        target: &Address,
-    ) {
-        match queries::is_private(&self.pool, community_id).await {
-            Ok(Some(true)) => match self.voice.get() {
-                Some(voice) => match voice.evict(community_id, target.as_str()).await {
-                    Ok(()) => {
-                        tracing::info!(%community_id, %target, "kicked user from private community voice chat")
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, %community_id, %target, "failed to kick user from community voice chat")
-                    }
-                },
-                None => {
-                    tracing::warn!(%community_id, %target, "no voice transport attached, the private community voice seat stays")
-                }
-            },
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, %community_id, %target, "privacy lookup for voice eviction failed; skipping kick")
-            }
-        }
+        self.end_call(community_id);
     }
 
     /// Writes a community notification whose metadata is the community's
