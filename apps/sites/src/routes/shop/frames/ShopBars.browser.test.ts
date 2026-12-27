@@ -54,10 +54,11 @@ describe("the Shop's pinned bars", () => {
       const root = document.querySelector("[data-testid=subnav-tabs]");
       const box = root.getBoundingClientRect();
       const cut = [...root.querySelectorAll("a")].filter((a) => { const r = a.getBoundingClientRect(); return r.left < box.left - 1 || r.right > box.right + 1; });
-      const middle = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 8); };
+      const boxes = [root, ...document.querySelectorAll(".shop-search, .shop-subnav__credits")].map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top);
       return {
         cut: cut.map((a) => a.textContent),
-        rows: new Set([root, ".shop-search", ".shop-subnav__credits"].map((s) => (typeof s === "string" ? middle(s) : Math.round((box.top + box.bottom) / 2 / 8)))).size,
+        // A row starts where a box is under every one above it.
+        rows: boxes.filter((r, i) => boxes.slice(0, i).every((above) => r.top > above.bottom - 1)).length,
         under: box.top >= document.querySelector(".shop-search").getBoundingClientRect().bottom,
         search: document.querySelector(".shop-search").getBoundingClientRect().width,
       };
@@ -66,6 +67,28 @@ describe("the Shop's pinned bars", () => {
     expect(bar.rows).toBe(rows);
     expect(bar.under).toBe(rows > 1);
     expect(bar.search).toBeGreaterThanOrEqual(240);
+  }, 60_000);
+
+  it.each([
+    [1440, 4, 1],
+    [1280, 6, 2],
+    [1024, 4, 2],
+    [901, 4, 2],
+  ])("at %ipx, %i tabs in %i row(s) leave the filters whole while the page scrolls", async (width, tabs, rows) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.load(`#${tabs}`);
+    await page.until("document.querySelectorAll('[data-testid=subnav-tabs] a').length > 0 && document.fonts.status === 'loaded'");
+    await page.evaluate("window.scrollTo(0, 1000)");
+    await page.until("window.scrollY === 1000");
+    const { bar, height, top, bottom } = await page.evaluate<{ bar: number; height: number; top: number; bottom: number }>(`(() => {
+      const bar = document.querySelector(".cs__tools").getBoundingClientRect();
+      const filters = document.querySelector("[data-testid=browse-sidebar]").getBoundingClientRect();
+      return { bar: bar.bottom, height: bar.height, top: filters.top, bottom: filters.bottom };
+    })()`);
+    expect(height > 100).toBe(rows > 1);
+    expect(top).toBeGreaterThanOrEqual(bar);
+    expect(top - bar).toBeLessThanOrEqual(2);
+    expect(bottom).toBeLessThanOrEqual(800);
   }, 60_000);
 
   it("on a desktop: each on its own layer, so a blurred bar can't drop out for a frame while the page scrolls, blur kept", async () => {

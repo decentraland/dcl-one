@@ -20299,7 +20299,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBrowseLayout.module.css",
-      "sha256": "3e8913def68cac6754dde7fbb8a0e905d8e1603e3f7f7a5565482b0019b85ea6"
+      "sha256": "d0cf4b78b017deae489bff47d202f495c08ecdf9dca3c99f0322424053632b3a"
     },
     {
       "path": "library/ui/apps/shop/ShopBrowseLayout.tsx",
@@ -20375,7 +20375,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopChrome.tsx",
-      "sha256": "039d5ced2bfd9e6ae603370a1d955555668f42ac2c8a1084a762e77a69798c0b"
+      "sha256": "7412c5c97d0680e99d52b2cb6e378fddd0b822b37dbd3236b6a34f518519f76a"
     },
     {
       "path": "library/ui/apps/shop/ShopCollection.module.css",

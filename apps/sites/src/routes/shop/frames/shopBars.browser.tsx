@@ -1,9 +1,9 @@
 // The Shop's two pinned bars in a site layout: the Sites top bar and, in the Shop's frame, its tools row with the sub
-// nav: `#6` for six tabs, else four. ShopBars.browser.test.ts measures them.
+// nav: `#6` for six tabs, else four, over a catalogue with more filters than fit. ShopBars.browser.test.ts measures them.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import { createRoot } from "react-dom/client";
-import { NavBar, ShopNavigation, SiteLayout, type ShopNavTab } from "@dcl/one-ui";
+import { NavBar, ShopBrowseLayout, ShopNavigation, SiteLayout, type ShopNavTab } from "@dcl/one-ui";
 import layout from "@/features/components/chrome/SitesLayout.module.css";
 import topBar from "@/features/components/chrome/SitesTopBar.module.css";
 import "./shoptheme.css";
@@ -32,7 +32,9 @@ createRoot(document.getElementById("root")!).render(
           <div className="shop-subnav__icon" style={tool} />
         </ShopNavigation>
       </div>
-      <div style={{ height: 3000 }} />
+      <ShopBrowseLayout open={false} onClose={() => {}} sidebar={<div style={{ height: 2000 }} />}>
+        <div style={{ height: 3000 }} />
+      </ShopBrowseLayout>
     </div>
   </SiteLayout>,
 );
