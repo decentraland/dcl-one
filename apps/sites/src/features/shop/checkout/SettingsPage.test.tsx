@@ -186,7 +186,7 @@ describe("the settings page (authorizations)", () => {
     expect(await screen.findByText(/^Turned off: Unlimited MANA, Decentraland Marketplace V3 on Polygon\.$/i)).toBeInTheDocument();
     expect(await screen.findByText("Nothing is on for your MANA or the items you have.")).toBeInTheDocument();
     expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: MARKET, amount: 0n }]);
-    expect(document.activeElement).toHaveTextContent(/^You gave these permissions when/);
+    expect(document.activeElement).toHaveTextContent(/^You gave these permissions when you bought, sold, rented or made an offer\. If you turn one off, the Shop asks you again the next time it needs it\./);
     // It explains and never changes: read with the page, not announced.
     expect(within(document.activeElement as HTMLElement).getByRole("note")).toBeInTheDocument();
   });

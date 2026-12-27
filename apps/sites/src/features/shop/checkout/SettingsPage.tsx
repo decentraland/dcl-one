@@ -408,7 +408,7 @@ function SettingsScreen() {
         <div className={styles.value}>
           <div ref={intro} tabIndex={-1} className={styles.intro}>
             <Alert tone="info" role="note">
-              You gave these permissions when you bought, sold, rented or made an offer. If you turn one off, the Shop asks for it again when you need it.{" "}
+              You gave these permissions when you bought, sold, rented or made an offer. If you turn one off, the Shop asks you again the next time it needs it.{" "}
               {/* A wallet's goes through the relay, or from the wallet itself when that is down. */}
               {showsWalletConfirmations(kind) ? "Turning one off on Polygon is usually free; if it isn't, your wallet shows the fee first." : "Turning one off on Polygon is free."}
             </Alert>
