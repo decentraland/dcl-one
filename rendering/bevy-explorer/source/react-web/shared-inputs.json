@@ -22331,11 +22331,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "26323ae6ba7fc495aa2c7b4f87a335670d615582b75b4e3a86f68b1601c1fc20"
+      "sha256": "7103bd2517dfa120999169bc7cf92d6f3c10d62b0fe518e766770af2088882c7"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "058ac4b6b9f4a152c4977f71d2e518670bbb84fb6013614a4844928dfd33da03"
+      "sha256": "a4a312352b69caae9e6e29821992f683ffe611cfe0f04df8702ed0d54a0b1843"
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
