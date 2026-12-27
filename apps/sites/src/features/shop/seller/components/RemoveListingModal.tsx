@@ -18,6 +18,7 @@ import { useNavigate } from "react-router";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { isMyLand } from "@shop/land/my-land";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
@@ -284,6 +285,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       } else {
         if (!order) throw new ListingGoneError();
         txHash = await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait }), answered), retry);
+        markListingCancelled(qc, listing.id);
       }
 
       // Show the receipt immediately. A lagging index cannot keep the dialog busy or prove all sales are gone.
@@ -293,6 +295,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
       }
       void qc.invalidateQueries({ queryKey: ["my-assets", account] });
+      void qc.invalidateQueries({ predicate: isMyLand });
       void qc.invalidateQueries({ queryKey: ["owned-token", token.contractAddress, token.tokenId] });
       void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
       if (order) {

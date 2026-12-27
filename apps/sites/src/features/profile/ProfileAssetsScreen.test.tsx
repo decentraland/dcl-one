@@ -12,9 +12,14 @@ vi.hoisted(() => {
     $RefreshReg$: () => {},
   });
 });
-const net = vi.hoisted(() => ({ fetchProfileAssets: vi.fn(), fetchProfileAssetCount: vi.fn() }));
+const net = vi.hoisted(() => ({ profiles: vi.fn(), creators: vi.fn(), fetchProfileAssets: vi.fn(), fetchProfileAssetCount: vi.fn() }));
+vi.mock("@/data/lib/catalyst/social/member-profiles", async (original) => ({
+  ...(await original<typeof import("@/data/lib/catalyst/social/member-profiles")>()),
+  fetchMemberProfiles: net.profiles,
+}));
 vi.mock("@/data/lib/catalyst/marketplace/profile-collectibles", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/marketplace/profile-collectibles")>()),
+  fetchAssetCreators: net.creators,
   fetchProfileAssets: net.fetchProfileAssets,
   fetchProfileAssetCount: net.fetchProfileAssetCount,
 }));
@@ -87,6 +92,13 @@ describe("ProfileAssetsScreen", () => {
     net.fetchProfileAssetCount.mockResolvedValue(1);
   });
 
+  it("puts the loading grid directly inside the selected category panel", async () => {
+    net.fetchProfileAssets.mockReturnValue(new Promise(() => {}));
+    show();
+    const [placeholder] = await screen.findAllByTestId("profile-item-skeleton");
+    expect(placeholder.closest("ul")?.parentElement).toBe(screen.getByRole("tabpanel", { name: "All" }));
+  });
+
   describe("when the assets load", () => {
     let link: HTMLElement;
 
@@ -96,8 +108,8 @@ describe("ProfileAssetsScreen", () => {
       link = await screen.findByRole("link", { name: "Power Up 1" });
     });
 
-    it("should keep the default asset grid", () => {
-      expect(link.closest("[data-creations]")).toBeNull();
+    it("puts the loaded grid directly inside the selected category panel", () => {
+      expect(link.closest("ul")?.parentElement).toBe(screen.getByRole("tabpanel", { name: "All" }));
     });
 
     it("should link each token to its Shop page", () => {
@@ -580,6 +592,48 @@ describe("ProfileAssetsScreen", () => {
     fail(new Error("503"));
     expect(await screen.findByText("No se pudieron cargar más activos.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reintentar" })).toBeTruthy();
+  });
+
+  it("batches creator lookups by page without refetching earlier cards", async () => {
+    const creator = "0x" + "2".repeat(40);
+    const other = "0x" + "3".repeat(40);
+    const first = Array.from({ length: PROFILE_COLLECTIBLES_PAGE }, (_, n) => asset(n, { urn: "first" }));
+    net.fetchProfileAssets.mockResolvedValueOnce(page(first, 25)).mockResolvedValueOnce(page([asset(24, { urn: "second" })], 25));
+    net.creators.mockResolvedValueOnce({ first: creator }).mockResolvedValueOnce({ second: other });
+    net.profiles.mockResolvedValueOnce({ [creator]: { name: "Jenny" } }).mockRejectedValueOnce(new Error("503"));
+    const { client } = show();
+    expect(await screen.findAllByText("Jenny")).toHaveLength(24);
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    const link = await screen.findByRole("link", { name: "Power Up 24" });
+    expect(link.closest("[data-creations]")).toBeNull();
+    await waitFor(() => expect(net.profiles).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(within(card("Power Up 24")).getByText("0x3333…3333")).toBeTruthy();
+    expect(net.creators.mock.calls.map(([urns]) => urns)).toEqual([["first"], ["second"]]);
+    expect(net.profiles.mock.calls.map(([addresses]) => addresses)).toEqual([[creator], [other]]);
+    expect(screen.getAllByText("Jenny")).toHaveLength(24);
+  });
+
+  it("does not look up a creator for a token without a URN", async () => {
+    net.fetchProfileAssets.mockResolvedValue(page([asset(1)]));
+    show();
+    await screen.findByRole("link", { name: "Power Up 1" });
+    expect(net.creators).not.toHaveBeenCalled();
+    expect(net.profiles).not.toHaveBeenCalled();
+  });
+
+  it("keeps priced cards available while the catalog is pending and after it fails", async () => {
+    let fail!: (reason: Error) => void;
+    net.fetchProfileAssets.mockResolvedValue(page([asset(1, { urn: "first", price: "12" })]));
+    net.creators.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    const { client } = show();
+    await screen.findByRole("link", { name: "Power Up 1" });
+    expect(card("Power Up 1").textContent).toContain("12");
+    expect(net.creators).toHaveBeenCalledTimes(1);
+    fail(new Error("503"));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(card("Power Up 1").textContent).toContain("12");
+    expect(net.profiles).not.toHaveBeenCalled();
   });
 
   describe("when Load more is clicked", () => {

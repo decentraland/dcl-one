@@ -228,6 +228,22 @@ describe("an account's offers on Ethereum", () => {
         expect(await afterReset(price, dearer)).toMatchObject({ kind: "fee-moved", steps: [{ step: "approve", state: "waiting", ...cost, cleared: true }] });
       });
 
+      it("should drop a new fee once the offer is for another token, though it can't be read again", async () => {
+        const named = (tokenId: string): EthereumPurchase => ({ ...offer(5n * M, 20n * M), token: { contractAddress: net.land, tokenId } }) as EthereumPurchase;
+        allowance = 0n;
+        const s = store(named("12"));
+        await s.refresh();
+        dearer();
+        await s.confirm();
+        expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+        unreachable();
+        s.adopt(named("13"));
+        await s.refresh();
+        expect(s.snapshot().send).toBeNull();
+        expect(await s.confirmFee()).toBe(false);
+        expect(chain.sent).toHaveLength(0);
+      });
+
       it("should say that none is in place when the approve is turned down", async () => {
         allowance = 20n * M;
         const take = chain.broadcast;

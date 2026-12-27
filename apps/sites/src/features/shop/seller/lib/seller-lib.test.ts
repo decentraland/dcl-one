@@ -10,8 +10,12 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
 import { CHAIN } from "@shop/model/chain";
+import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { BOOK } from "@shop/payment/fixtures";
 import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
+import type { NftResult } from "@catalyst-api/market/NftResult";
+import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { myLandKey } from "@shop/land/my-land";
 import type { MyAsset } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { WalletAccountChangedError } from "../../market/lib/tx";
@@ -41,6 +45,7 @@ import { buildEntity, hashV1, signEntityId } from "@/data/lib/catalyst/deploymen
 import { DEFAULT_CAPABILITIES, myStoreAccess, myStoreAccessWith, parseAddressList, setShopCapabilities, shopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, prepareImportRow, RelistFailedError, type ImportItem } from "./import";
 import { patchManageCaches } from "./manage-cache";
+import { parcelResult, saleOrder } from "../../land/fixtures";
 import { stubClient } from "../../land/testkit";
 import type { ShopSigner } from "@shop/api/signer";
 import { standardLeafHash, standardMerkleRoot } from "./merkle";
@@ -363,6 +368,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     it.each([
       ["when a wallet that pays its own gas declines", no],
       ["when the page refused before that wallet got it", new WalletAccountChangedError()],
+      ["when the page found that wallet on another network first", refusedBeforeWallet(new WrongNetworkError(137, 1))],
     ])("%s", async (_what, refusal) => {
       const wallet = fakeWallet({ chainId: 1 });
       const market = latestOffChainMarketplace(CHAIN.ETHEREUM);
@@ -869,6 +875,80 @@ describe("capabilities and caches", () => {
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
     expect(qc.getQueryData<InfiniteData<{ items: MyAsset[]; total: number }>>(["my-assets", BOOK.buyer, "wearables"])?.pages[0]).toEqual({ items: [], total: 0 });
     expect(qc.getQueryData(["owned-token", BOOK.collection, "42", BOOK.buyer])).toBeNull();
+  });
+
+  it("takes a sold LAND off the account's own list, whatever the case of its address, and leaves the LAND it rents alone", () => {
+    const qc = new QueryClient();
+    const [sold, kept] = [parcelResult({ x: 1, y: 2, order: saleOrder("5") }), parcelResult({ x: 3, y: 4, order: saleOrder("7") })];
+    const own = myLandKey(BOOK.buyer, "owned");
+    const rented = { active: [], ended: [] };
+    const listed = () => qc.getQueryData<InfiniteData<{ results: NftResult[]; total: number }>>(own)!.pages[0]!;
+    qc.setQueryData(own, { pages: [{ results: [sold, kept], total: 2 }], pageParams: [0] });
+    qc.setQueryData(myLandKey(BOOK.buyer, "rented"), rented);
+    const target = { address: BOOK.buyer.toUpperCase().replace("0X", "0x"), contractAddress: sold.nft.contractAddress.toUpperCase().replace("0X", "0x"), tokenId: sold.nft.tokenId };
+    patchManageCaches(qc, target, { kind: "removed" });
+    expect(listed().results.map((r) => r.order?.price)).toEqual([undefined, "7"]);
+    patchManageCaches(qc, target, { kind: "gone" });
+    expect(listed()).toEqual({ results: [kept], total: 1 });
+    expect(qc.getQueryData(myLandKey(BOOK.buyer, "rented"))).toBe(rented);
+    expect(qc.getQueryState(own)!.isInvalidated).toBe(false);
+  });
+
+  it.each([["held by the list", true], ["of another kind", false]])("leaves the LAND it had yet to read again still to be read, after a token is gone: %s", (_, held) => {
+    const qc = new QueryClient();
+    const [land, bought] = [parcelResult({ x: 1, y: 2 }), parcelResult({ x: 3, y: 4 })];
+    const own = myLandKey(BOOK.buyer, "owned");
+    const before = { pages: [{ results: [land, bought], total: 2 }], pageParams: [0] };
+    qc.setQueryData(own, before, { updatedAt: 1 });
+    void qc.invalidateQueries({ queryKey: own });
+    const token = held ? { contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId } : { contractAddress: BOOK.collection, tokenId: "42" };
+    patchManageCaches(qc, { address: BOOK.buyer, ...token }, { kind: "gone" });
+    expect(qc.getQueryState(own)!.isInvalidated).toBe(true);
+    if (held) expect(qc.getQueryData<InfiniteData<{ results: NftResult[] }>>(own)!.pages[0]!.results).toEqual([bought]);
+    else expect([qc.getQueryData(own), qc.getQueryState(own)!.dataUpdatedAt]).toEqual([before, 1]);
+  });
+
+  it("has the LAND it was reading as a token went read again, as that read is dropped", async () => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const own = myLandKey(BOOK.buyer, "owned");
+    qc.setQueryData(own, { pages: [{ results: [land], total: 1 }], pageParams: [0] });
+    let dropped = false;
+    void qc.prefetchQuery({ queryKey: own, staleTime: 0, queryFn: ({ signal }) => new Promise(() => signal.addEventListener("abort", () => (dropped = true))) });
+    await vi.waitFor(() => expect(qc.getQueryState(own)!.fetchStatus).toBe("fetching"));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId }, { kind: "gone" });
+    expect([dropped, qc.getQueryState(own)!.isInvalidated]).toEqual([true, true]);
+    expect(qc.getQueryData<InfiniteData<{ results: NftResult[] }>>(own)!.pages[0]!.results).toEqual([]);
+  });
+
+  it("counts a token that is gone in every page of its list, so none asks for a page past the last", () => {
+    const qc = new QueryClient();
+    const land = [1, 2, 3].map((x) => parcelResult({ x, y: 1 }));
+    const own = myLandKey(BOOK.buyer, "owned");
+    qc.setQueryData(own, { pages: [{ results: land.slice(0, 2), total: 3 }, { results: land.slice(2), total: 3 }], pageParams: [0, 2] });
+    const asset = (tokenId: string): MyAsset => ({ id: tokenId, contractAddress: BOOK.collection, tokenId, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null });
+    qc.setQueryData(["my-assets", BOOK.buyer, "wearables"], { pages: [{ items: [asset("1"), asset("2")], total: 3 }, { items: [asset("3")], total: 3 }], pageParams: [0, 2] });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land[0]!.nft.contractAddress, tokenId: land[0]!.nft.tokenId }, { kind: "gone" });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "1" }, { kind: "gone" });
+    const totals = (key: readonly unknown[]) => qc.getQueryData<InfiniteData<{ total: number }>>(key)!.pages.map((page) => page.total);
+    expect([totals(own), totals(["my-assets", BOOK.buyer, "wearables"])]).toEqual([[2, 2], [2, 2]]);
+  });
+
+  it("reads the account's LAND again once a new listing is up, and nobody else's", () => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const [mine, theirs] = [myLandKey(BOOK.buyer, "owned"), myLandKey(BOOK.creator, "owned")];
+    for (const key of [mine, theirs]) qc.setQueryData(key, { pages: [{ results: [land], total: 1 }], pageParams: [0] });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId }, { kind: "listed", price: { kind: "mana", wei: 5n as never } });
+    expect([mine, theirs].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, false]);
+  });
+
+  it("reads both LAND lists again after a purchase", () => {
+    const qc = new QueryClient();
+    const keys = [myLandKey(BOOK.buyer, "owned"), myLandKey(BOOK.buyer, "rented"), ["private", BOOK.buyer, "shop", "other"]];
+    for (const key of keys) qc.setQueryData(key, { pages: [], pageParams: [] });
+    invalidateAfterPurchase(qc, { contractAddress: BOOK.collection, tokenId: "42" });
+    expect(keys.map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, false]);
   });
 });
 

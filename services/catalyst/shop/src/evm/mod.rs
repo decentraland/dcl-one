@@ -93,7 +93,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::shared::routing::{get, post};
-use alloy_primitives::{Address, U256};
+use alloy_primitives::U256;
 use axum::Router;
 use chrono::NaiveDateTime;
 use sqlx::PgPool;
@@ -224,10 +224,6 @@ pub struct Settings {
     pub receipt_poll_interval: Duration,
     pub receipt_timeout: Duration,
     pub broker_reconcile_interval: Duration,
-    /// `MANA_USD_AGGREGATOR_ADDRESS`, `USD_PEGGED_ORACLE_MAX_AGE_SECS` (60), `USD_PEGGED_SLIPPAGE_BPS` (100).
-    pub mana_usd_aggregator: Address,
-    pub usd_pegged_oracle_max_age_secs: u64,
-    pub usd_pegged_slippage_bps: u64,
     /// `DATA_WRITES_ENABLED` (false): the write gate.
     pub data_writes_enabled: bool,
     /// `OPS_WRITES_ENABLED` (false): the relay's write gate under `CREDITS_TRIAL_MODE`
@@ -276,9 +272,6 @@ impl Settings {
             receipt_poll_interval: Duration::from_millis(3_000),
             receipt_timeout: Duration::from_millis(180_000),
             broker_reconcile_interval: Duration::from_millis(60_000),
-            mana_usd_aggregator: oracle::MANA_USD_AGGREGATOR_POLYGON,
-            usd_pegged_oracle_max_age_secs: 60,
-            usd_pegged_slippage_bps: 100,
             data_writes_enabled: false,
             ops_writes_enabled: false,
         }
@@ -290,7 +283,6 @@ impl Settings {
             receipt_timeout: Duration::from_millis(500),
             oz_max_status_checks: 3,
             oz_sleep_between_checks: Duration::from_millis(10),
-            mana_usd_aggregator: Address::ZERO,
             data_writes_enabled: true,
             ops_writes_enabled: true,
             ..Self::defaults()
@@ -470,14 +462,6 @@ impl Settings {
         {
             anyhow::bail!(
                 "META_TX_BROADCAST_ENABLED=true and RELAYER_PRIVATE_KEY set, but RPC_ENDPOINT_POLYGON is empty"
-            );
-        }
-        if oracle::exceeds_onchain_stale_tolerance(self.usd_pegged_oracle_max_age_secs) {
-            tracing::warn!(
-                max_age_secs = self.usd_pegged_oracle_max_age_secs,
-                onchain_tolerance_secs = oracle::ONCHAIN_MANA_USD_STALE_TOLERANCE_SECS,
-                "USD_PEGGED_ORACLE_MAX_AGE_SECS is looser than the deployed marketplace manaUsdAggregatorTolerance; \
-                 the chain refuses at execution what this bound accepts"
             );
         }
         Ok(())

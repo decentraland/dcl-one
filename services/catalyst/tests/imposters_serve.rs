@@ -4,10 +4,9 @@
 //! fake renderer) and another serves.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
-use crate::serve::FleetDb;
+use crate::serve::{self, FleetDb, free_port, tail};
 use catalyst::explore::imposters::zips;
 use reqwest::StatusCode;
 use tokio::process::{Child, Command};
@@ -41,25 +40,11 @@ struct Node {
     url: String,
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
         .unwrap()
-}
-
-fn tail(log: &Path) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
 /// A serve process over `shared`, its own state under `root/name`.
@@ -72,15 +57,13 @@ async fn start(
 ) -> Node {
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
-    let port = free_port();
-    crate::serve::provision_store(&home.join("content"));
+    serve::provision_store(&home.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
         .current_dir(&home)
         .env("DATABASE_URL", &db.url)
         .env("HTTP_SERVER_HOST", "127.0.0.1")
-        .env("HTTP_SERVER_PORT", port.to_string())
         .env("SERVE_METRICS_BIND", "127.0.0.1:0")
         .env("FLEET_JOBS_ENABLED", "false")
         .env("LIVEKIT_ALLOW_DEV_CREDS", "true")
@@ -98,33 +81,11 @@ async fn start(
         .env("IMPOSTERS_DIR", shared)
         .env("TEMP", &home)
         .env("TMP", &home)
-        .env("TMPDIR", &home)
-        .kill_on_drop(true)
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(home.join("serve.log")).unwrap());
+        .env("TMPDIR", &home);
     for (key, value) in extra {
         cmd.env(key, value);
     }
-    let mut child = cmd.spawn().unwrap();
-    let url = format!("http://127.0.0.1:{port}");
-    let client = client();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "serve {name} exited during startup: {}",
-                tail(&home.join("serve.log"))
-            );
-            if let Ok(resp) = client.get(format!("{url}/health")).send().await
-                && resp.status() == StatusCode::OK
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    })
-    .await
-    .expect("serve did not become healthy");
+    let (child, url) = serve::start(cmd, name, &home.join("serve.log"), free_port()).await;
     Node { child, url }
 }
 

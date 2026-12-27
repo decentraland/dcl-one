@@ -1,6 +1,6 @@
 // from: shop@94584a5c:app/src/store/cart.ts
 // Each account keeps its cart and checkout progress. Signing in adopts the anonymous lines with their
-// payment choice cleared. Switching accounts restores the new account's own cart and checkout.
+// payment choice cleared and the price they saw kept. Switching accounts restores the new account's own cart and checkout.
 // A line stores what identifies the listing and a rendering snapshot, never a price authority.
 
 import { ANONYMOUS, CART_KEY_PREFIX, CHECKOUT_KEY_PREFIX } from "../checkout/persistenceKeys";
@@ -239,8 +239,15 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       const st = storage();
       let lines = loadLines(next);
       if (s.account === null && next !== null && s.lines.length > 0) {
-        const have = new Set(lines.map((l) => l.id));
-        lines = [...lines, ...s.lines.filter((l) => !have.has(l.id)).map((l) => ({ ...l, method: null, seen: null }))];
+        // The seen offer stays, on a line the account had saved too, so a price that moved during the sign-in is shown as a
+        // change; it was quoted for a visitor, so it is never recent enough to stand in for this account's own (`seenRecently`).
+        const visited = new Map(s.lines.map((l) => [l.id, { ...l, method: null, seen: l.seen && { ...l.seen, quotedAt: 0 } }]));
+        lines = lines.map((l) => {
+          const seen = visited.get(l.id)?.seen;
+          visited.delete(l.id);
+          return seen ? { ...l, seen } : l;
+        });
+        lines = [...lines, ...visited.values()];
         try {
           st?.removeItem(cartKey(null));
         } catch {

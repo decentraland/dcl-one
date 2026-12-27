@@ -16,9 +16,12 @@ export type MarketplaceAccess = "pending" | "on" | "off";
  *   sold on Ethereum (the page of one token or item there) counts an account that can pay for it there, from its own
  *   address, as a holder (`sendsOnEthereum`);
  * - `web3`: what a web3 wallet alone can do: anything else on Ethereum, which needs gas a web2 account cannot pay, and
- *   selling, accepting an offer and managing LAND.
+ *   selling, accepting an offer and managing LAND;
+ * - `resales` and `ethereumResales`: seeing, and keeping in the cart, what `mana` (resales, offers) and `web3` (NAME
+ *   resales) buy. Whoever is in that audience, and a visitor who isn't signed in: they are asked to sign in when they buy
+ *   or make an offer, and what they see from then on is their account's.
  */
-export type MarketplaceAudience = "everyone" | "mana" | "web3";
+export type MarketplaceAudience = "everyone" | "mana" | "web3" | "resales" | "ethereumResales";
 
 export function marketplaceAccess(
   flag: boolean | null,
@@ -30,9 +33,11 @@ export function marketplaceAccess(
   if (wallet.resolving) return "pending";
   // A session that can never qualify is off at once, without waiting for the flag.
   const kind = wallet.session.kind;
-  const broad = audience === "everyone" || kind === "web3";
+  const seen = audience === "resales" || audience === "ethereumResales";
+  const broad = audience === "everyone" || kind === "web3" || (seen && kind === "signedOut");
+  const spendsMana = audience === "mana" || audience === "resales";
   const manaHeld = wallet.sendsOnEthereum ? true : wallet.manaHeld;
-  if (!broad && (audience !== "mana" || kind !== "web2" || manaHeld === false)) return "off";
+  if (!broad && (!spendsMana || kind !== "web2" || manaHeld === false)) return "off";
   if (flag === null) return "pending";
   if (broad) return "on";
   // A web2 account's MANA still being read is pending, not none: a gate holding the page then waits one balance read
@@ -67,10 +72,12 @@ export function marketplaceSession(session: Session, web3Usable: boolean): Sessi
   return session.kind === "web3" && !web3Usable ? { kind: "web2", account: session.wallet } : session;
 }
 
-/** Who may buy a Marketplace cart line: a Polygon resale spends Polygon MANA (`mana`); a rental, or anything on
- * Ethereum, needs a web3 wallet. */
-export function lineAudience(line: CartLine): MarketplaceAudience {
-  return line.listing.rentalId || !isPolygon(line.asset.chainId) ? "web3" : "mana";
+/** Who a Marketplace cart line is priced for: a Polygon resale spends Polygon MANA (`resales`); anything on Ethereum
+ * (`ethereumResales`), or a rental, needs a web3 wallet. A visitor who isn't signed in keeps the resales they added and
+ * signs in to check out. */
+export function lineAudience(line: CartLine): "resales" | "ethereumResales" | "web3" {
+  if (line.listing.rentalId) return "web3";
+  return isPolygon(line.asset.chainId) ? "resales" : "ethereumResales";
 }
 
 /** Whether a token's transfer is relayed, so a web2 account's in-app signer may sign it: a Polygon collection's

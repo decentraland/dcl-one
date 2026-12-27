@@ -115,6 +115,12 @@ function CartScreen() {
   const goBack = () => (location.key !== "default" ? navigate(-1) : navigate(`${SHOP_BASE}/items`));
   const services = useShopServices();
   const nav = (location.state ?? {}) as CartNavState;
+  // The top-up's hand-off is this visit's alone (useCheckout took it as the page mounted): left in the history entry, a
+  // reload would start the checkout again with whatever the cart holds by then.
+  useEffect(() => {
+    if (!nav.resumeCheckout) return;
+    navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state: { ...nav, resumeCheckout: undefined } });
+  }, [nav, navigate, location.pathname, location.search, location.hash]);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [fitting, setFitting] = useState<CatalogItem[] | null>(null);
   const [fittingBusy, setFittingBusy] = useState(false);

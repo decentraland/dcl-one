@@ -95,6 +95,20 @@ describe("one cart in two tabs", () => {
   });
 });
 
+it("a line both carts hold keeps the account's quantity and way to pay, and the price the visitor saw, never as a recent one", () => {
+  const storage = memoryStorage();
+  const store = createCartStore({ storage: () => storage });
+  const offer = storeMint(web2());
+  const saved = { asset: offer.asset, display: { name: "Line" }, seen: null };
+  store.scopeTo(BOOK.buyer);
+  const { id } = store.add({ ...saved, quantity: 2 });
+  store.setMethod(id, "mana");
+  store.scopeTo(null);
+  store.add({ ...saved, seen: offer });
+  store.scopeTo(BOOK.buyer);
+  expect(store.getSnapshot().lines).toMatchObject([{ id, quantity: 2, method: "mana", seen: { ...offer, quotedAt: 0 } }]);
+});
+
 it("a cart that can't be stored still works, and no other page is taken to have changed it", () => {
   const blocked = () => {
     throw new DOMException("blocked", "SecurityError");

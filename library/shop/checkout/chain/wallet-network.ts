@@ -5,8 +5,46 @@
 // gesture (-32006 / 4100), and a declined switch (4001) is an answer, not an error to retry around.
 
 import { CHAIN, chainLabel } from "../../model/chain";
+import type { ReviewToken } from "../../model/review";
 
 export type WalletRequests = { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
+
+/**
+ * A request the page itself refused before handing it to the wallet (a guard over the provider, such as /play's
+ * walletGuard): it never reached the wallet. Only this class, or an error that guard marked (`refusedBeforeWallet`), says
+ * so, by identity: a wallet's own error with the same name or code proves nothing.
+ */
+export class RefusedBeforeWallet extends Error {
+  override name = "RefusedBeforeWallet";
+}
+
+const refused = new WeakSet<Error>();
+
+/**
+ * `error`, as such a guard throws it instead of asking the wallet, or once the wallet turned the request down for its network
+ * without doing anything with it. It stays the error it is for whoever expects that one.
+ */
+export function refusedBeforeWallet<T extends Error>(error: T): T {
+  refused.add(error);
+  return error;
+}
+
+export const wasRefusedBeforeWallet = (e: unknown): boolean => e instanceof RefusedBeforeWallet || (e instanceof Error && refused.has(e));
+
+/** What a request to the wallet was confirmed for, and the network it was checked to be on, where that matters. */
+type AskedFor = { review: ReviewToken; chainId?: number };
+const asked = new WeakMap<object, AskedFor>();
+
+/**
+ * `request`, with what it is for: a guard that waits before it hands it to the wallet checks both again after that wait
+ * (`askedFor`), and can name that network in the transaction. Nothing of this is in the request itself.
+ */
+export function askingFor<T extends object>(request: T, what: AskedFor): T {
+  asked.set(request, what);
+  return request;
+}
+
+export const askedFor = (request: object): AskedFor | undefined => asked.get(request);
 
 export const USER_REJECTED = 4001;
 const UNKNOWN_CHAIN = 4902;

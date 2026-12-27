@@ -298,7 +298,6 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "tradeTypedData", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
   { name: "createManaListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/components/SellOnEthereum.tsx`, `${SHOP}/seller/pages/TokenSell.tsx`] },
   { name: "signRental", definedIn: `${SHOP}/land/rentals.ts`, users: [`${SHOP}/land/RentOnEthereum.tsx`] },
-  { name: "createUsdPeggedListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
   {
     name: "createPrimaryUsdPeggedListing",
     definedIn: `${SHOP}/market/lib/trades.ts`,

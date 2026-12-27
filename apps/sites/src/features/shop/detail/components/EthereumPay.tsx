@@ -214,10 +214,17 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
       setReviewing(false);
       view.refresh();
     },
+    stopped: reported,
   });
   const wait = () => {
     if (!view.mustStayOpen) onClose();
   };
+  // Read again before each step is signed: a report the page gets meanwhile stops the steps left, whatever the sender's own read answers.
+  const reportedNow = useRef(reported);
+  useLayoutEffect(() => {
+    reportedNow.current = reported;
+  }, [reported]);
+  const unreported = () => !reportedNow.current;
   const canPutAway = view.dismiss !== null && !view.tryAgain && (nothingOnSale || listed.fault !== null);
   const [notPutAway, setNotPutAway] = useState(false);
   const putAway = () => {
@@ -248,7 +255,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         busy={view.busy}
         changed={changed}
         reported={reported}
-        onConfirmFee={view.confirmFee}
+        onConfirmFee={() => void view.confirmFee(unreported)}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
@@ -279,7 +286,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         usd={view.usd}
         blocked={reported ? "reported" : changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}
-        onConfirm={view.confirm}
+        onConfirm={() => void view.confirm(unreported)}
         onClose={wait}
       />
     );

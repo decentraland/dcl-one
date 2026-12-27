@@ -10,8 +10,7 @@ import { setSplitPaymentForTests } from "@shop/payment/present";
 
 import type { CartAddInput } from "@shop/cart/store";
 import { createDemo, DemoShell, type DemoScenario } from "../../checkout/demo";
-import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
-import { takeBuyNowReturn, takeTopUpReturn } from "../../credits/returns";
+import { stashCartTopUp, takeBuyNowReturn, takePressedCart, takeTopUpReturn } from "../../credits/returns";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { batchAuthorization, relayedApproval, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -352,10 +351,11 @@ describe("Buy now's dialog", () => {
       await waitFor(() => expect(confirm).toBeEnabled());
       await act(async () => fireEvent.click(confirm));
       await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
-      expect(leaving()).toBe(true);
+      // The question starts and ends in an effect, which runs just after what is drawn with it.
+      await waitFor(() => expect(leaving()).toBe(true));
       fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
       await screen.findByTestId("buy-error", undefined, { timeout: 5000 });
-      expect(leaving()).toBe(false);
+      await waitFor(() => expect(leaving()).toBe(false));
       unmount();
       expect(leaving()).toBe(false);
     });
@@ -1344,10 +1344,10 @@ describe("Buy now's dialog", () => {
   });
 
   it("never takes the cart's own resume hand-off", async () => {
-    sessionStorage.setItem(RESUME_CART_KEY, "1");
+    stashCartTopUp({ cart: "a x1", account: BOOK.buyer });
     renderBuy({ session: "web2" });
     await settledDialog();
-    expect(sessionStorage.getItem(RESUME_CART_KEY)).toBe("1");
+    expect(takePressedCart(BOOK.buyer)).toBe("a x1");
   });
 
   it("a purchase not confirmed yet says so, can be checked again, and can be closed", async () => {

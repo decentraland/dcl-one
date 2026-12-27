@@ -271,6 +271,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
           )
         }
         beforeAllow={stillNeeded}
+        holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
           setStage({ kind: "review" });

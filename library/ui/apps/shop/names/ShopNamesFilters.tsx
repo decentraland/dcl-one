@@ -40,8 +40,8 @@ export function namePricePosition(price: number): number {
 }
 
 export type ShopNamesFiltersProps = {
-  /** Where the other categories lead: the collectibles grid on wearables and emotes, and the LAND page. */
-  hrefs: { wearables: string; emotes: string; lands: string }
+  /** Where the other categories lead: the collectibles grid on wearables and emotes, and the LAND page (no row without it). */
+  hrefs: { wearables: string; emotes: string; lands?: string }
   linkComponent?: ComponentType<ShopCardLinkProps>
   /** The applied price bounds, in MANA, as typed ('' for none). */
   minPrice: string
@@ -90,12 +90,14 @@ export function ShopNamesFilters({
           <MaskIcon src={namesIcon} size={20} />
           <span className={styles.itemLabel}>NAMEs</span>
         </span>
-        <Anchor className={styles.item} href={hrefs.lands}>
-          <span className={styles.places} aria-hidden="true">
-            <MaskIcon src={landsIcon} width="100%" height="100%" />
-          </span>
-          <span className={styles.itemLabel}>Lands</span>
-        </Anchor>
+        {hrefs.lands ? (
+          <Anchor className={styles.item} href={hrefs.lands}>
+            <span className={styles.places} aria-hidden="true">
+              <MaskIcon src={landsIcon} width="100%" height="100%" />
+            </span>
+            <span className={styles.itemLabel}>Lands</span>
+          </Anchor>
+        ) : null}
         </div>
       </ShopFilterSection>
       <ShopFilterSection

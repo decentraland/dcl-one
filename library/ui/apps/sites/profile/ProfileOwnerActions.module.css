@@ -145,3 +145,30 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.mutualButton {
+  /* Both profile headers use a 6px gap between the pictures and count. */
+  --button-gap: 6px;
+  padding-inline: var(--dcl-space-0);
+}
+
+.mutualPictures {
+  display: flex;
+}
+
+.mutualPictures > * + * {
+  margin-inline-start: calc(-1 * var(--dcl-space-8));
+}
+
+.mutualLabel {
+  color: var(--dcl-neutrals-pearl);
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.mutualLabel strong {
+  font-weight: 600;
+}

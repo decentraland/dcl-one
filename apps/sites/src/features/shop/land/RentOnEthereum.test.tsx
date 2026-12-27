@@ -270,6 +270,23 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it("should hold the permission to its date until it is signed", async () => {
+    s.allowed = false;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    const holds = confirm.mock.calls[0]!.at(-1) as unknown as () => boolean;
+    expect(holds()).toBe(true);
+    vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
+    expect(holds()).toBe(false);
+  });
+
   it("should keep a permission on its way on screen when the switch goes off, and ask for none after it", async () => {
     s.allowed = false;
     manage();

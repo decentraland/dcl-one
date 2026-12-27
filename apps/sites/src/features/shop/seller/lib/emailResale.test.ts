@@ -7,9 +7,9 @@ import { latestOffChainMarketplace, MARKETPLACE_ABI } from "@shop/market/lib/con
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 
-import { createManaListing, createUsdPeggedListing, signedBySigner, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { createManaListing, signedBySigner, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import type { SellerOrder } from "../../market/purchase/ownListing";
-import { fakeChain, fakeWallet } from "../../market/testing";
+import { createDollarListing, fakeChain, fakeWallet } from "../../market/testing";
 import { matchListing } from "./emailResale";
 
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
@@ -28,7 +28,7 @@ async function listing(chainId: ChainId, contractAddress: string, fingerprint?: 
   const wallet = fakeWallet({ chainId });
   const expiresAt = Date.UTC(2099, 0, 15);
   const asked = { review: reviewAttempt(), provider: wallet, nft: { contractAddress, tokenId: "7", chainId }, expiresAtMs: expiresAt, fingerprint };
-  const made = await (inDollars ? createUsdPeggedListing({ ...asked, usdCents: 500 }) : createManaListing({ ...asked, priceWei: 5n * 10n ** 18n }));
+  const made = await (inDollars ? createDollarListing({ ...asked, usdCents: 500 }) : createManaListing({ ...asked, priceWei: 5n * 10n ** 18n }));
   const marketplaceAddress = latestOffChainMarketplace(chainId).address;
   const trade = { ...made, received: [paid(made.received[0]!)], id: "t-1", contract: marketplaceAddress } as Parameters<typeof matchListing>[0];
   const order = { id: "o-1", tradeId: "t-1", marketplaceAddress, contractAddress, tokenId: "7", chainId, owner: wallet.address, price: (5n * 10n ** 18n).toString(), expiresAt } as SellerOrder;
