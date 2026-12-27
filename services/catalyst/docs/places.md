@@ -46,6 +46,15 @@ moderation checks still apply. Storage allowance governs deployment size.
 Places removed the `/should-index` check in
 [Make All Worlds Discoverable](https://github.com/decentraland/places/pull/361).
 
+A World whose name the Worlds area refuses (on the `banned-names` list, or in
+`BLOCKED_WORLD_NAMES`) is left out too, by the same rule as its `/about`: the
+lists, the search, `/api/world_names`, its scene list and its own page, card,
+categories and scenes. Nothing about it is deleted, so its scene admins, bans and stream
+keys stay, and it is shown again once its name is allowed. While it answers
+lists, each process asks for the refused names again every 10 seconds, and a
+request waits for that answer when the last one is over a minute old; the
+Worlds area sees a change of the list in about 5.
+
 ## Places derived from scene deployments
 
 A Genesis City place this node derives from scene deployments serves the `owner` and `creator_address` its scene names, as the scene writes them: `owner` is the scene's `metadata.owner`, and `creator_address` is the creator the scene's `scene.json` names, else the entity metadata's `creator`. Where the scene names none (a missing, empty or blank value, or one longer than 256 bytes), the place serves the address that signed the deployment, lowercased; a deployment with no signer on record serves null. The 256-byte cap is a margin, not the limit: both values reach btree indexes whose entries cannot exceed about 2.7 KB, and one row over that fails its whole page and with it the derive pass. An address is 42 bytes and a name far shorter than 256, and the margin leaves room for lowercasing to grow a multibyte value. What a scene names is unauthenticated: any deployer can name any wallet. The derive pass recomputes both for every derived place on each pass, reading a `scene.json` again only when the deployment or its hash changed ([decision](../../../docs/adr/2026-12-04-place-served-and-signed-identities.md)).

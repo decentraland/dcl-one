@@ -203,11 +203,11 @@ pub async fn get_place(
 ) -> Result<Json<ApiData<PlaceRow>>, ApiError> {
     validate_place_id(&place_id)?;
     let user = state.viewer(&headers, method.as_str(), uri.path()).await;
-    match state
+    let row = state
         .places
         .find_by_id_for(&place_id, user.as_deref())
-        .await?
-    {
+        .await?;
+    match state.places.unless_refused(row).await? {
         Some(mut p) => {
             live::fill_user_counts(std::slice::from_mut(&mut p), &state.live.headcount());
             p.apply_realms_detail(realms_detail_for(&state, &pairs, false));
@@ -715,12 +715,12 @@ pub async fn get_world(
     // World/model.ts:333: `WHERE w.id = $1` on the worlds table, the parameter
     // verbatim, so an upper-case name or a world scene's id is a miss
     // (capture `places.get_world.upper_case_name`).
-    match state
+    let row = state
         .places
         .find_world_by_id_for(&world_id, user.as_deref())
         .await?
-        .filter(|w| w.id == world_id && w.is_world_catalogue_row())
-    {
+        .filter(|w| w.id == world_id && w.is_world_catalogue_row());
+    match state.places.unless_refused(row).await? {
         Some(mut w) => {
             live::fill_user_counts(std::slice::from_mut(&mut w), &state.live.headcount());
             Ok(Json(ApiData::ok(WorldRow::from(w))))

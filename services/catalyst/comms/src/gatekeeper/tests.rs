@@ -21,7 +21,7 @@ use crate::interfaces::test_support::{StubPolicy, StubScenes};
 use crate::{Address, CommunityId, PermissionDecision};
 
 use super::admission::handlers;
-use super::admission::scene::{self, PlaceLookup, RoomContext};
+use super::admission::scene;
 use super::auth::test_support::{
     AUTHORITATIVE_KEY, KEY, OUTSIDER_KEY, address_of, random_key, signed,
 };
@@ -2005,148 +2005,6 @@ async fn world_ban_status_uses_requested_parcel_and_completed_ban_result() {
         .unwrap_err()
         .code,
         401
-    );
-}
-
-fn ctx(place_id: &str, realm: &str, scene_id: &str, parcel: Option<&str>) -> RoomContext {
-    let mut metadata = serde_json::json!({ "realmName": realm, "sceneId": scene_id });
-    if let Some(parcel) = parcel {
-        metadata["parcel"] = serde_json::json!(parcel);
-    }
-    RoomContext::from_metadata(&metadata, place_id, "main")
-}
-
-#[tokio::test]
-async fn a_mutation_reaches_only_the_rooms_of_the_place_it_is_authorized_on() {
-    let Some(pool) = scratch().await else { return };
-    let mut state = state_with(pool.clone(), Settings::for_tests());
-    let genesis = format!("place-genesis-{}", tag());
-    let world_place = format!("place-world-{}", tag());
-    let world = format!("{}.dcl.eth", tag());
-    let realm = crate::world_identity::RealmId::parse(&world).unwrap();
-    let parcel = crate::world_identity::Parcel { x: 0, y: 0 };
-    Arc::get_mut(&mut state).unwrap().scenes = Arc::new(StubScenes {
-        room: Ok(crate::rooms::ResolvedRoom {
-            realm: realm.clone(),
-            scene_id: Some(crate::world_identity::SceneId::parse("bafkreiworld").unwrap()),
-            deployment: None,
-            room: crate::rooms::worlds_service_scene_room(
-                &crate::world_identity::WorldName::parse(&world).unwrap(),
-                &crate::world_identity::SceneId::parse("bafkreiworld").unwrap(),
-            ),
-        }),
-        scene: Ok(Some(crate::rooms::ActiveDeployment {
-            title: None,
-            scene_id: crate::world_identity::SceneId::parse("bafkreiworld").unwrap(),
-            parcels: [parcel].into_iter().collect(),
-            base: parcel,
-            namespace: crate::world_identity::SceneNamespace::new(&realm, parcel, None),
-            local: true,
-        })),
-    });
-    seed_place(
-        &pool,
-        &genesis,
-        serde_json::json!({ "world": false, "positions": ["10,20", "10,21"] }),
-        "10,20",
-    )
-    .await;
-    seed_place(
-        &pool,
-        &world_place,
-        serde_json::json!({ "world": true, "world_name": world, "positions": ["0,0"] }),
-        "0,0",
-    )
-    .await;
-    seed_world_scene(&pool, &world, "bafkreiworld", &["0,0"]).await;
-
-    let rooms = scene::resolve_rooms(
-        &state,
-        &ctx(&genesis, "main", "bafkreiabc", Some("10,21")),
-        &PlaceLookup::new(&state, &genesis, &genesis),
-    )
-    .await
-    .unwrap();
-    assert_eq!(rooms, vec!["scene:main:bafkreiabc".to_string()]);
-    let err = scene::resolve_rooms(
-        &state,
-        &ctx(&genesis, "main", "bafkreiabc", Some("99,99")),
-        &PlaceLookup::new(&state, &genesis, &genesis),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        err.code, 400,
-        "a parcel outside the authorized place is a mismatch"
-    );
-    let err = scene::resolve_rooms(
-        &state,
-        &ctx(&genesis, &world, "bafkreiabc", None),
-        &PlaceLookup::new(&state, &genesis, &genesis),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        err.code, 400,
-        "a world context cannot aim at a Genesis place"
-    );
-    let rooms = scene::resolve_rooms(
-        &state,
-        &ctx(&world_place, &world, &world, None),
-        &PlaceLookup::new(&state, &world_place, &world_place),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        rooms,
-        vec![
-            format!("world-{world}"),
-            crate::rooms::worlds_service_scene_room(
-                &crate::world_identity::WorldName::parse(&world).unwrap(),
-                &crate::world_identity::SceneId::parse("bafkreiworld").unwrap()
-            )
-        ],
-        "a world-shaped scene id resolves to the active scene"
-    );
-    let rooms = scene::resolve_rooms(
-        &state,
-        &RoomContext::from_metadata(&serde_json::json!({}), &world_place, "main"),
-        &PlaceLookup::new(&state, &world_place, &world_place),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        rooms.len(),
-        2,
-        "no realm in the metadata falls back to the place record"
-    );
-    let err = scene::resolve_rooms(
-        &state,
-        &ctx("no-such-place", "main", "bafkreiabc", Some("10,20")),
-        &PlaceLookup::new(&state, "no-such-place", "no-such-place"),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code, 400, "an unknown place cannot be bound to a room");
-    let unconfigured = state_with(
-        pool,
-        Settings {
-            livekit: super::LiveKit {
-                configured: false,
-                ..Settings::for_tests().livekit
-            },
-            ..Settings::for_tests()
-        },
-    );
-    assert!(
-        scene::resolve_rooms(
-            &unconfigured,
-            &ctx("no-such-place", "main", "x", None),
-            &PlaceLookup::new(&unconfigured, "no-such-place", "no-such-place")
-        )
-        .await
-        .unwrap()
-        .is_empty()
     );
 }
 
@@ -4531,41 +4389,33 @@ async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses()
         .code,
         500
     );
-    for world in ["missing.eth", " foo.eth", "foo/bar.eth"] {
-        let error = scene::resolve_listing_place_id(
-            &state,
-            Some(world.to_string()),
-            &serde_json::json!({}),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, 400);
-        assert_eq!(
-            error.message,
-            format!("Failed to resolve scene ID for world {world}")
-        );
+}
+
+/// A world realm names the room of a scene that stands in that world.
+#[tokio::test]
+async fn an_adapter_room_needs_a_scene_of_its_world() {
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    for (answer, world, scene_id, code) in [
+        (None, "missing.eth", "missing.eth", 400),
+        (Some("explicit"), "missing.eth", "explicit", 404),
+        (Some("explicit"), "foo/bar.eth", "explicit", 400),
+        (Some("explicit"), " foo.eth", "explicit", 400),
+    ] {
+        state.scenes = Arc::new(StubScenes {
+            room: Err(match answer {
+                None => crate::rooms::ResolveError::WorldHasNoScene(world.into()),
+                Some(scene) => crate::rooms::ResolveError::SceneNotInWorld {
+                    world: world.into(),
+                    scene: scene.into(),
+                },
+            }),
+            scene: Ok(None),
+        });
+        let error = scene::resolve_adapter_room(&state, world, scene_id)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code, "{world} {scene_id}: {}", error.message);
     }
-    state.scenes = Arc::new(StubScenes {
-        room: Err(crate::rooms::ResolveError::SceneNotInWorld {
-            world: "missing.eth".into(),
-            scene: "explicit".into(),
-        }),
-        scene: Ok(None),
-    });
-    assert_eq!(
-        scene::resolve_world_scene_id(&state, "missing.eth", "explicit")
-            .await
-            .unwrap_err()
-            .code,
-        404
-    );
-    assert_eq!(
-        scene::resolve_world_scene_id(&state, "foo/bar.eth", "explicit")
-            .await
-            .unwrap_err()
-            .code,
-        400
-    );
 }
 
 #[tokio::test]

@@ -1365,6 +1365,48 @@ async fn a_streaming_key_admits_the_presentation_bot() {
 }
 
 #[tokio::test]
+async fn a_bot_has_link_viewers_while_somebody_is_in_its_audience_room() {
+    let Some(pool) = scratch().await else { return };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let scene = genesis_scene();
+    let day = chrono::Duration::days(1);
+    let key = seed_access(&pool, &scene.place_id, Some(&scene.room), day).await;
+    let (_, body) = h
+        .post("/cast/presentation-bot-token", json!({"streamingKey": key}))
+        .await;
+    let bot = claims(&body["token"])["sub"].as_str().unwrap().to_owned();
+    let audience = crate::gatekeeper::streaming::cast::audience_rooms(
+        &pool,
+        std::slice::from_ref(&scene.room),
+    )
+    .await
+    .unwrap()
+    .remove(0);
+    let watched = || crate::gatekeeper::streaming::has_link_viewers(&h.state, &bot);
+
+    assert!(!watched().await.unwrap(), "nobody opened the link");
+    h.livekit.join(&audience, "stream:cast-relay", 1);
+    assert!(!watched().await.unwrap(), "the relay is no viewer");
+    h.livekit.join(
+        &audience,
+        &format!("watch:{audience}:{}", Uuid::new_v4()),
+        2,
+    );
+    assert!(watched().await.unwrap());
+    h.livekit.fail_participants.store(true, Ordering::SeqCst);
+    assert!(watched().await.is_err(), "no answer is not an empty room");
+    h.livekit.fail_participants.store(false, Ordering::SeqCst);
+    let (access, session) = (Uuid::new_v4(), Uuid::new_v4());
+    let other = format!("presentation-bot:{}:{access}:{session}", scene.room);
+    assert!(
+        !crate::gatekeeper::streaming::has_link_viewers(&h.state, &other)
+            .await
+            .unwrap(),
+        "another credential's viewers"
+    );
+}
+
+#[tokio::test]
 async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     let Some(pool) = scratch().await else { return };
     let scene = genesis_scene();

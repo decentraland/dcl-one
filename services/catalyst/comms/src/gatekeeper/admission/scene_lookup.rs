@@ -32,40 +32,11 @@ pub(crate) fn signed_realm_url(metadata: &Value) -> Option<&str> {
     metadata.pointer("/realm/hostname").and_then(Value::as_str)
 }
 
-/// The key the scene-bans listings use: a world realm keys on its scene hash
-/// when the metadata carries one, else on the world name (resolved below).
-pub(crate) fn listing_key_candidate(meta: &Value, node_realm: &str) -> Option<String> {
-    let realm_name = realm_name_from_metadata(meta, node_realm);
-    let scene_id = meta_str(meta, "sceneId");
-    match realm_name {
-        Some(realm) if is_world_realm_name(&realm) => match scene_id {
-            Some(id) if !is_world_realm_name(&id) => Some(id),
-            _ => Some(realm),
-        },
-        _ => scene_id,
-    }
-}
-
 /// Keep raw lookup keys: parsing must never turn a missing raw key into a hit.
-pub(super) fn raw_world(world: &str) -> Option<WorldName> {
+fn raw_world(world: &str) -> Option<WorldName> {
     WorldName::parse(world)
         .ok()
         .filter(|parsed| parsed.key() == world.to_lowercase())
-}
-
-pub(crate) async fn active_scene_id(
-    state: &CommsState,
-    world: &str,
-) -> Result<Option<String>, ApiError> {
-    let Some(world) = raw_world(world) else {
-        return Ok(None);
-    };
-    state
-        .scenes
-        .world_active_scene(&world)
-        .await
-        .map(|dep| dep.map(|dep| dep.scene_id.to_string()))
-        .map_err(|error| ApiError::internal(error.to_string()))
 }
 
 pub(crate) async fn participant_room(
@@ -111,18 +82,7 @@ pub(crate) async fn participant_room(
 /// for a replaced version or an invented id); a shared realm's id is
 /// returned as signed, and `/get-scene-adapter` then checks it against this
 /// node's content with [`require_genesis_deployment`].
-pub async fn resolve_world_scene_id(
-    state: &CommsState,
-    realm_name: &str,
-    scene_id: &str,
-) -> Result<String, ApiError> {
-    resolve_adapter_room(state, realm_name, scene_id)
-        .await?
-        .scene_id
-        .map(SceneId::into_string)
-        .ok_or_else(|| ApiError::internal("scene resolution returned a lobby"))
-}
-
+///
 /// Resolve once, retaining the room and the deployment's original scene key.
 /// Signed keys must already be well-formed: parsing must not trim a request
 /// into a different deployment. Shared/preview realms retain their signed
@@ -226,28 +186,6 @@ pub(crate) async fn require_genesis_deployment(
 }
 
 use crate::rooms::is_local_preview;
-
-/// The scene-bans listing key: an explicit `place_id`, else the metadata's,
-/// with a world name resolved to its active scene.
-pub async fn resolve_listing_place_id(
-    state: &CommsState,
-    explicit: Option<String>,
-    meta: &Value,
-) -> Result<String, ApiError> {
-    let candidate = explicit
-        .filter(|s| !s.is_empty())
-        .or_else(|| listing_key_candidate(meta, &state.settings.realm_name))
-        .ok_or_else(|| ApiError::bad_request("missing place_id query"))?;
-    if !is_world_realm_name(&candidate) {
-        return Ok(candidate);
-    }
-    match active_scene_id(state, &candidate).await? {
-        Some(id) => Ok(id),
-        None => Err(ApiError::bad_request(format!(
-            "Failed to resolve scene ID for world {candidate}"
-        ))),
-    }
-}
 
 #[derive(Clone)]
 pub struct PlaceInfo {
@@ -355,17 +293,5 @@ impl<'a> PlaceLookup<'a> {
             .as_ref()
             .map(Option::as_ref)
             .map_err(String::as_str)
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    use super::*;
-    pub(crate) fn cached_place<'a>(
-        state: &'a CommsState,
-        id: &str,
-        info: PlaceInfo,
-    ) -> PlaceLookup<'a> {
-        PlaceLookup::resolved(state, id, info, id)
     }
 }

@@ -2174,6 +2174,15 @@ finish before the response. Cleanup retains its independent store lock and
 expiry rules. See the
 [session ownership decision](docs/adr/2026-11-16-worlds-partial-upload-session.md).
 
+A content partial batch holds its entity's session advisory lock on a pool
+connection of its own from its accounting through its publication, and its
+statements take further connections. So a process gives these sessions at most
+`max(1, PG_POOL_SIZE / 4)` connections (`WriteDeployer::partial_sessions`), and
+other batches wait their turn, at most 30 s because they keep their memory and
+disk reserved, and then answer the 503 with `Retry-After` of a busy entity. That
+wait does not count towards the 30 s a batch waits for its entity's lock, and a
+batch that waits for the lock gives its place back meanwhile.
+
 Partial (multi-request) world publishes stage in `worlds.pending_scenes` and
 `worlds.pending_scene_files`, with no world row until the completing batch's
 publish transaction consumes the upload and writes its
@@ -6340,6 +6349,15 @@ sends one at login (`only_sdk7=true`, 48 rows).
   refuse a row that is valid without it. A page reads them from the row, not
   its document.
 - Lists that name Worlds or parcels skip the check, and lookups never had it.
+- While the Worlds area refuses the name of a World this node holds, each list
+  also has `(world IS FALSE OR lower(world_name) <> ALL($n))` with those names,
+  which the indexes of the Genesis places imply, so a count of those stays
+  index-only. Otherwise its statement has no such condition.
+- Those names come from one read of the World names of `explore.place_indexed`
+  and `worlds.worlds`, at most every 10 seconds in each process (2,000 Worlds
+  take PostgreSQL 4 to 8 ms from a warm cache). It runs beside the request that
+  finds them old; only the first one of a process, and one that finds them over
+  a minute old, waits for it.
 
 A write of a place runs the function once, about 0.01 ms, and adds one
 boolean entry to each index of its table.
@@ -15026,6 +15044,15 @@ builds it from its own indexes.
   under the same floor. A PNG answer takes one grid
   for its validators, cache key and body, and for an estate's
   dissolved-estate redirect.
+- **Image cache:** each process keeps rendered map images in memory, at most
+  256 of them and 128 MiB. An image without prices or rental listings (both
+  minimaps, and a map, parcel or estate image without `on-sale` and
+  `listed-for-rent`) depends on the land alone: its cache key and ETag carry
+  the land version (`/v2/tiles/info`'s `landVersion`), its ETag also the
+  renderer's version, and it stays until the land changes or the cache needs
+  its room, the one read least lately first. The other images carry the grid's
+  stamp in their ETag and go after two minutes or with the next revision. A
+  render stores its image even when the request that started it has left.
 - **Rules:** atlas-server's `buildTile`, `addSpecialTiles`,
   `getEstateFlags` and `applyTrades`, with its roads and plazas vendored
   (`special_tiles.json`). The rules and the known differences are in the
@@ -15404,8 +15431,7 @@ consumes it by shared SQL: at most 100 due rows a pass on
 cannot replay it, `attempts` and `retry_at` advanced with capped backoff, and
 a cleaned row deleted, and the place's `place_removal_state` row with it once
 neither catalogue holds the place and no pending row for it remains. Its context lookups read
-`explore.place_indexed`, joined to `content.active_pointers` and
-`content.deployments` for shared-scene rooms, by primary key or world name.
+`explore.place_indexed` by primary key or world name.
 Its cleanup ends the stream keys of the removed place ("Scene stream keys").
 Neither table has an FK: queue rows outlive catalogue deletion.
 
@@ -17963,6 +17989,10 @@ Until a rebuild is published, `folded_block` stays NULL, so each pass rebuilds a
 An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
 
 Every statement in the fold's transaction is planned for its own bound (`plan_cache_mode = force_custom_plan`). A generic plan cannot see `since` and scans the log. See [LAND fold statistics](METRICS.md#land-fold-statistics-2026-12-07).
+
+### The LAND list's rights by operator
+
+`/lambdas/users/{address}/lands-access` lists the account-wide rights that name a wallet as operator, revoked ones included, with one probe of `land_authz.account_right_operator_idx (operator, kind)`. The index therefore holds every right, not only the approved ones. It is in `schema_migrate::CONCURRENT_INDEXES`, so `catalyst schema migrate` rebuilds it on an existing database without a step. Run it explicitly: `schema status` compares an index by name and validity, so with nothing else pending it reports no work, and `tooling/schema_rollout.py --expand` then does not migrate. With 188,312 rights, 28,437 of them revoked, the statement reads 7 buffers; over an index of the approved rights alone it read 4,283, the whole table's primary key. A fold of 1,000 events writes 2 to 4% more WAL records.
 
 ### The LAND on-sale offers: the LAND page's recently listed, cheapest and newest reads
 
