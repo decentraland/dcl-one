@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000
+Subject: name a slow event instead of formatting it
+Date: 2026-12-27T13:38:53+00:00
+
+---
+diff --git a/livekit/src/room/mod.rs b/livekit/src/room/mod.rs
+index 81da806ad04337a640d6ef21c8a4be27fb0ebde3..1df7f2d65cd1290f6b6b207a634adb56bf6f1ac2 100644
+--- a/livekit/src/room/mod.rs
++++ b/livekit/src/room/mod.rs
+@@ -1032,7 +1032,7 @@ impl RoomSession {
+         loop {
+             tokio::select! {
+                 Some(event) = engine_events.recv() => {
+-                    let debug = format!("{:?}", event);
++                    let name = crate::utils::variant_name(&event);
+                     let inner = self.clone();
+                     let (tx, rx) = oneshot::channel();
+                     let task = tokio::spawn(async move {
+@@ -1046,7 +1046,7 @@ impl RoomSession {
+                     tokio::select! {
+                         _ = rx => {},
+                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
+-                            log::error!("engine_event is taking too much time: {}", debug);
++                            log::error!("engine_event is taking too much time: {}", name);
+                         }
+                     }
+ 
+diff --git a/livekit/src/rtc_engine/mod.rs b/livekit/src/rtc_engine/mod.rs
+index 75a080fa07f0b533c4599395ef534c67fd96f1ca..4d6617a2ec33d1baf6eb92cab84823e3e9befee5 100644
+--- a/livekit/src/rtc_engine/mod.rs
++++ b/livekit/src/rtc_engine/mod.rs
+@@ -595,7 +595,7 @@ impl EngineInner {
+                     let Some(inner) = this.upgrade() else {
+                         break;
+                     };
+-                    let debug = format!("{:?}", event);
++                    let name = crate::utils::variant_name(&event);
+                     let (tx, rx) = oneshot::channel();
+                     let task = tokio::spawn(async move {
+                         if let Err(err) = inner.on_session_event(event).await {
+@@ -608,7 +608,7 @@ impl EngineInner {
+                     tokio::select! {
+                         _ = rx => {},
+                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
+-                            log::error!("session_event is taking too much time: {}", debug);
++                            log::error!("session_event is taking too much time: {}", name);
+                         }
+                     }
+ 
+diff --git a/livekit/src/rtc_engine/rtc_session.rs b/livekit/src/rtc_engine/rtc_session.rs
+index 81ae606473516c78bc4fb987258924e340d95b17..1b9613757ee921bd415ea1efa0f8401e049aaafb 100644
+--- a/livekit/src/rtc_engine/rtc_session.rs
++++ b/livekit/src/rtc_engine/rtc_session.rs
+@@ -1102,7 +1102,7 @@ impl SessionInner {
+         loop {
+             tokio::select! {
+                 Some(event) = rtc_events.recv() => {
+-                    let debug = format!("{:?}", event);
++                    let name = crate::utils::variant_name(&event);
+                     let inner = self.clone();
+                     let (tx, rx) = oneshot::channel();
+                     let task = tokio::spawn(async move {
+@@ -1116,7 +1116,7 @@ impl SessionInner {
+                     tokio::select! {
+                         _ = rx => {},
+                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
+-                            log::error!("rtc_event is taking too much time: {}", debug);
++                            log::error!("rtc_event is taking too much time: {}", name);
+                         }
+                     }
+ 
+@@ -1141,7 +1141,7 @@ impl SessionInner {
+                 Some(signal) = signal_events.recv() => {
+                     match signal {
+                         SignalEvent::Message(signal) => {
+-                            let debug = format!("{:?}", signal);
++                            let name = crate::utils::variant_name(&signal);
+                             let inner = self.clone();
+                             let (tx, rx) = oneshot::channel();
+                             let task = tokio::spawn(async move {
+@@ -1155,7 +1155,7 @@ impl SessionInner {
+                             tokio::select! {
+                                 _ = rx => {},
+                                 _ = tokio::time::sleep(Duration::from_secs(10)) => {
+-                                    log::error!("signal_event taking too much time: {}", debug);
++                                    log::error!("signal_event taking too much time: {}", name);
+                                 }
+                             }
+ 
+diff --git a/livekit/src/utils/mod.rs b/livekit/src/utils/mod.rs
+index 1590cba02b0c361e9340eb30c332718a30d99c9f..6bf0682c1ea17966388e92ed48b3e59727391eed 100644
+--- a/livekit/src/utils/mod.rs
++++ b/livekit/src/utils/mod.rs
+@@ -12,7 +12,10 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-use std::collections::HashMap;
++use std::{
++    collections::HashMap,
++    fmt::{self, Debug, Write},
++};
+ 
+ use livekit_protocol as proto;
+ 
+@@ -25,6 +28,27 @@ pub mod take_cell;
+ pub mod ttl_map;
+ pub mod tx_queue;
+ 
++/// The name of an enum's variant, as its derived `Debug` begins. What the variant holds, such as
++/// the bytes of a packet, is not formatted.
++pub(crate) fn variant_name(value: &impl Debug) -> String {
++    struct Name(String);
++    impl Write for Name {
++        fn write_str(&mut self, text: &str) -> fmt::Result {
++            let end = text.find(|c: char| !c.is_alphanumeric()).unwrap_or(text.len());
++            self.0.push_str(&text[..end]);
++            // an error ends the formatting
++            if end == text.len() {
++                Ok(())
++            } else {
++                Err(fmt::Error)
++            }
++        }
++    }
++    let mut name = Name(String::new());
++    let _ = write!(name, "{value:?}");
++    name.0
++}
++
+ pub(crate) fn convert_kind_details(kind_details: &[i32]) -> Vec<ParticipantKindDetail> {
+     kind_details
+         .iter()
+@@ -59,3 +83,29 @@ pub fn calculate_changed_attributes(
+     }
+     changed
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    struct Payload;
++    impl Debug for Payload {
++        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
++            panic!("formatted")
++        }
++    }
++
++    #[test]
++    fn a_variants_name_is_taken_without_what_it_holds() {
++        #[derive(Debug)]
++        #[allow(dead_code)]
++        enum Event {
++            Closed,
++            Message(Payload),
++            Data { payload: Payload },
++        }
++        assert_eq!(variant_name(&Event::Closed), "Closed");
++        assert_eq!(variant_name(&Event::Message(Payload)), "Message");
++        assert_eq!(variant_name(&Event::Data { payload: Payload }), "Data");
++    }
++}
