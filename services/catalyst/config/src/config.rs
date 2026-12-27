@@ -935,6 +935,10 @@ impl Config {
         if self.worlds.scene_host_enabled {
             let market = &self.marketplace;
             for (name, slot) in [
+                (
+                    "CATALYRST_CREDITS_ADMIN_TOKEN",
+                    &self.shop.catalyrst_credits_admin_token,
+                ),
                 ("CREDITS_SIGNER_KEY", &self.shop.credits_signer_key),
                 (
                     "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
@@ -1385,6 +1389,7 @@ mod tests {
     #[test]
     fn serve_signers_isolate_scene_hosts_even_when_writes_are_off() {
         for key in [
+            "CATALYRST_CREDITS_ADMIN_TOKEN",
             "CREDITS_SIGNER_KEY",
             "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
             "CREDITS_REVOKER_KEY",

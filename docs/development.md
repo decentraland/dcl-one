@@ -236,7 +236,7 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    providers. When `SCENE_HOST_ENABLED=true`, the server refuses to start with any of these
    credentials, even when writes are disabled. The check runs after resolving secret files.
 
-   - Credits and relay signing keys or an OZ API key
+   - Credits admin token, Credits and relay signing keys or an OZ API key
    - Stripe API and webhook secrets
    - Wert API, purchase signing and publication fee signing keys
    - Transak API key, API secret and token refresh credential

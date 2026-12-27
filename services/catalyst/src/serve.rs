@@ -77,6 +77,7 @@ mod signer_startup_tests {
         const CHILD: &str = "CATALYST_SIGNER_STARTUP_CHILD";
         let Ok(key) = std::env::var(CHILD) else {
             for key in [
+                "CATALYRST_CREDITS_ADMIN_TOKEN",
                 "CREDITS_SIGNER_KEY",
                 "STRIPE_SECRET_KEY",
                 "STRIPE_WEBHOOK_SECRET",
