@@ -36,9 +36,9 @@
 //! - [`current_for_charge`], for sizing a credit charge
 //!   (`credits::pricing::LocalMarket`): the same, with the round at most
 //!   `MANA_PRICE_MAX_STALENESS_SECS` old, the spot's bound.
-//! - [`current_for_purchase`], for the MANA quote of a line priced in USD:
-//!   also refused once the read is [`SERVE_FOR`] old or the round is within
-//!   [`SETTLE_MARGIN_SECS`] of the marketplace's tolerance, measured on the
+//! - the second rate of [`current_rates`], for the MANA quote of a line priced
+//!   in USD: also refused once the read is [`SERVE_FOR`] old or the round is
+//!   within [`SETTLE_MARGIN_SECS`] of the marketplace's tolerance, measured on the
 //!   chain's clock (the read block's timestamp plus everything since the read
 //!   started, monotonic), so a node whose clock runs behind the chain, or a
 //!   slow read, does not offer a round the contract has already stopped
@@ -414,11 +414,6 @@ fn slot() -> Option<Arc<RateSlot>> {
 /// the spot), else the last good read or [`Unavailable`]. Never blocks.
 pub fn current() -> Option<Result<ShopRate, Unavailable>> {
     slot().map(|slot| slot.at(Instant::now()))
-}
-
-/// The rate to quote a purchase at now ([`RateSlot::for_purchase_at`]).
-pub fn current_for_purchase() -> Option<Result<ShopRate, Unavailable>> {
-    slot().map(|slot| slot.for_purchase_at(Instant::now()))
 }
 
 /// The rate to charge credits at now ([`RateSlot::for_charge_at`]).

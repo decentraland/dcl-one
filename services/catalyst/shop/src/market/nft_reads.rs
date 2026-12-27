@@ -1367,7 +1367,8 @@ pub(super) fn account_on_sale_page(
 /// order: a full tie at the edge is neither repeated nor skipped. Equality
 /// includes every filter, so a new filter cannot silently widen the
 /// projection's contract. The sort is the default, newest first, whether
-/// the request leaves `sortBy` out or names it.
+/// the request leaves `sortBy` out or names it. Every seller's page may name
+/// a category, wearable or emote; an owner's may not.
 pub(super) fn account_on_sale_filters(f: &NftFilters, land: Option<LandNetwork>) -> bool {
     if f.include_social_emotes == Some(false) {
         return false;
@@ -1384,6 +1385,10 @@ pub(super) fn account_on_sale_filters(f: &NftFilters, land: Option<LandNetwork>)
                 unclaimed_land: f.unclaimed_land.clone(),
                 account_generation: f.account_generation,
                 sort_by: f.sort_by.filter(|sort| *sort == NftSortBy::Newest),
+                category: f.category.filter(|category| {
+                    f.owner.is_none()
+                        && matches!(category, NftCategory::Wearable | NftCategory::Emote)
+                }),
                 ..NftFilters::default()
             }
 }
@@ -1428,7 +1433,7 @@ async fn account_page(
             .await?
         }
         None => match super::account_listing::listed_page_keys(
-            conn, sources, window, now, since, MAX_WINDOW,
+            conn, sources, f.category, window, now, since, MAX_WINDOW,
         )
         .await?
         {
@@ -7165,7 +7170,12 @@ mod tests {
              INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address,
                                           status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log)
              SELECT network, contract_address, token_id, network || token_id::text, '{c}',
-                    'open', owner, 1, 4000000000000, 1, 1, 1, 0 FROM shop.nft WHERE owner='{seller}'"
+                    'open', owner, 1, 4000000000000, 1, 1, 1, 0 FROM shop.nft WHERE owner='{seller}';
+             INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, available, price, image, name, category, body_shapes, search_is_collection_approved, created_at, updated_at, reviewed_at, mirrored_at)
+             VALUES ('matic', '{c}', 1, 137, 'emote_v1', 'urn:decentraland:matic:collections-v2:{c}:1', '{a}', 'rare', 1, 99, 1, 5, 'i', 'Wave', 'dance', ARRAY['BaseMale'], true, 1, 1, 1, now()),
+                    ('ethereum', '{c}', 1, 1, 'emote_v1', 'urn:decentraland:ethereum:collections-v1:twin:w:1', '{a}', 'rare', 1, 99, 0, 0, 'i', 'Wave', 'dance', ARRAY['BaseMale'], true, 1, 1, 1, now());
+             UPDATE shop.nft SET item_id = 1, wearable_id = 'w:1'
+             WHERE contract_address = '{c}' AND (token_id = 1 OR (owner = '{seller}' AND token_id % 4 = 0))"
         )))
         .execute(&pool)
         .await
@@ -7296,14 +7306,19 @@ mod tests {
 
         // Every seller's on-sale page: each window, its total and its v3
         // orders through both readers on one snapshot, as the route serves
-        // them (all three sources).
+        // them: with no category (all three sources), then of the wearables
+        // and of the emotes, which split it. Emotes are on sale on both
+        // networks, by a legacy order and by a v3 listing.
         let sources = Sources {
             collections: true,
             names: true,
             land: state.land_network().is_some(),
         };
-        let listed = async |first: i64, skip: i64| {
-            let f = parse_filters(&pairs(&[("isOnSale", "true")])).unwrap();
+        let listed_of = async |category: Option<&str>, first: i64, skip: i64| {
+            let mut query = vec![("isOnSale", "true")];
+            query.extend(category.map(|category| ("category", category)));
+            let f = parse_filters(&pairs(&query)).unwrap();
+            let sources = category.map_or(sources, |_| sources_for(&f));
             let mut snapshot = pool.begin().await.unwrap();
             let mut snapshots = Vec::new();
             for published in [None, Some(generation)] {
@@ -7368,10 +7383,21 @@ mod tests {
                 snapshots.push(serde_json::to_value((&page, total)).unwrap());
             }
             snapshot.rollback().await.unwrap();
-            assert_eq!(snapshots[0], snapshots[1], "first {first}, skip {skip}");
+            assert_eq!(
+                snapshots[0], snapshots[1],
+                "{category:?}, first {first}, skip {skip}"
+            );
             let (page, total): (Vec<serde_json::Value>, i64) =
                 serde_json::from_value(snapshots.remove(0)).unwrap();
             (page.len(), total)
+        };
+        let listed = async |first: i64, skip: i64| {
+            let (_, wearables) = listed_of(Some("wearable"), first, skip).await;
+            let (_, emotes) = listed_of(Some("emote"), first, skip).await;
+            let page = listed_of(None, first, skip).await;
+            assert!(emotes > 0 && wearables > 0);
+            assert_eq!(wearables + emotes, page.1, "first {first}, skip {skip}");
+            page
         };
         // The window's edge is LISTED_PAGE_WINDOW (first + skip = 1,000).
         let windows = [
@@ -7406,6 +7432,7 @@ mod tests {
         let (uncapped, total) = super::super::account_listing::listed_page_keys(
             &mut snapshot,
             sources,
+            None,
             (5, 0),
             utc,
             since,
@@ -7419,6 +7446,7 @@ mod tests {
             let (keys, total) = super::super::account_listing::listed_page_keys(
                 &mut snapshot,
                 sources,
+                None,
                 (5, 0),
                 utc,
                 since,
@@ -7537,6 +7565,7 @@ mod tests {
                 let (keys, total) = super::super::account_listing::listed_page_keys_shaped(
                     &mut snapshot,
                     sources,
+                    None,
                     (100, 0),
                     utc,
                     since,
@@ -7843,6 +7872,8 @@ mod tests {
         let listed = &[("isOnSale", "true")][..];
         let owned = &[("isOnSale", "true"), ("owner", owner)][..];
         let newest = &[("isOnSale", "true"), ("sortBy", "newest")][..];
+        let worn = &[("isOnSale", "true"), ("category", "wearable")][..];
+        let emotes = &[("isOnSale", "true"), ("category", "emote")][..];
         for (q, first, skip) in [
             (listed, 24, 0),
             (listed, 24, 976),
@@ -7854,12 +7885,20 @@ mod tests {
             (owned, 100, 0),
             (newest, 24, 0),
             (newest, 24, 1000),
+            (worn, 24, 0),
+            (worn, 24, 1000),
+            (emotes, 24, 1000),
         ] {
             assert!(sorted(q, first, skip), "{q:?} {first} {skip}");
         }
         let listed_at = &[("isOnSale", "true"), ("sortBy", "recently_listed")][..];
-        let worn = &[("isOnSale", "true"), ("category", "wearable")][..];
-        for q in [listed_at, worn] {
+        let names = &[("isOnSale", "true"), ("category", "ens")][..];
+        let owned_worn = &[
+            ("isOnSale", "true"),
+            ("category", "wearable"),
+            ("owner", owner),
+        ][..];
+        for q in [listed_at, names, owned_worn] {
             assert!(!sorted(q, 24, 1000), "{q:?}");
         }
     }
@@ -8093,6 +8132,107 @@ mod tests {
                         .map(str::to_owned)
                         .collect();
                     assert_eq!(reasons.len(), 3, "{reasons:#?}");
+                    own.drop().await;
+                });
+        });
+    }
+
+    /// Through the route, every seller's page of a category (wearable or
+    /// emote) is read from the rows as the page of all of them is: once
+    /// they serve, it counts no exact read, and its answer is the exact
+    /// reader's. The two split the whole page, and a token whose item the
+    /// catalogue lacks is in neither. An owner's page of a category is not
+    /// one the rows serve, so it counts nothing before either.
+    #[test]
+    fn every_sellers_category_pages_are_read_from_the_rows() {
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let counted = || {
+            handle
+                .render()
+                .lines()
+                .filter(|l| l.starts_with("catalyst_account_listing_exact_reads_total{"))
+                .map(|l| l.rsplit(' ').next().unwrap().parse::<u64>().unwrap())
+                .sum::<u64>()
+        };
+        dcl_metrics::with_local_recorder(&recorder, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let Some(own) =
+                        crate::market::tests::support::OwnDb::create("listedcategories").await
+                    else {
+                        return;
+                    };
+                    let pool = own.pool.clone();
+                    seed_listed_edge(&pool, 3, false, None).await;
+                    // Item 1 is an emote on both networks, the twins and
+                    // every third older token its; token 6001's item is
+                    // missing. Those writes are published.
+                    sqlx::raw_sql(
+                        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+                         SELECT network, contract_address, 1, chain_id, 'emote_v1', CASE network WHEN 'matic' THEN regexp_replace(urn, '0$', '1') ELSE regexp_replace(urn, 'w0$', 'w:1') END,
+                                creator, rarity, 1, 9999, 0, 0, 'Wave', 'dance', 1, 1, 1, mirrored_at FROM shop.items;
+                         UPDATE shop.nft SET item_id = 1, wearable_id = 'w:1' WHERE token_id >= 5000 AND token_id % 3 = 2;
+                         UPDATE shop.nft SET item_id = 7 WHERE token_id = 6001;
+                         DELETE FROM shop.projection_write WHERE projection = 'nft';
+                         INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+                         SELECT m, n, 'test', timezone('UTC', now())
+                         FROM unnest(ARRAY['collections', 'items']) m, unnest(ARRAY['ethereum', 'matic']) n",
+                    )
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    // Local trades are this node's own (no upstream).
+                    let state = MarketplaceState::new(
+                        pool.clone(),
+                        crate::http::Outbound::for_tests(),
+                        crate::market::Settings {
+                            data_writes_enabled: true,
+                            ..crate::market::Settings::for_tests()
+                        },
+                    );
+                    let read = async |query: &[(&str, &str)]| {
+                        let mut all = vec![("isOnSale", "true")];
+                        all.extend(query);
+                        let f = parse_filters(&pairs(&all)).unwrap();
+                        let (page, total) = match super::super::nfts::list_nfts(&state, &f).await {
+                            Ok(page) => page,
+                            Err(r) => {
+                                let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+                                panic!("{query:?}: {}", String::from_utf8_lossy(&body));
+                            }
+                        };
+                        (serde_json::to_value(&page).unwrap(), total)
+                    };
+                    let owner = "0x0000000000000000000000000000000000000001";
+                    read(&[("category", "emote"), ("owner", owner)]).await;
+                    assert_eq!(counted(), 0);
+                    let pages = async || {
+                        let mut pages = Vec::new();
+                        for category in ["wearable", "emote"] {
+                            for (first, skip) in [("24", "0"), ("3", "2"), ("1", "11")] {
+                                let window = [("first", first), ("skip", skip)];
+                                pages.push(read(&[&[("category", category)][..], &window].concat()).await);
+                            }
+                        }
+                        pages
+                    };
+                    let exact = pages().await;
+                    assert_eq!(counted(), 6);
+                    let totals: Vec<i64> = exact.iter().map(|(_, total)| *total).collect();
+                    assert_eq!(totals, [22, 22, 22, 12, 12, 12]);
+                    let (all, total) = read(&[("first", "100")]).await;
+                    assert_eq!((all.as_array().unwrap().len(), total), (34, 34));
+                    assert_eq!(counted(), 7);
+                    let generation = super::super::account_listing::build(&pool).await.unwrap();
+                    super::super::account_listing::activate(&pool, generation)
+                        .await
+                        .unwrap();
+                    assert_eq!(pages().await, exact);
+                    assert_eq!(counted(), 7, "a category's page left the rows");
                     own.drop().await;
                 });
         });

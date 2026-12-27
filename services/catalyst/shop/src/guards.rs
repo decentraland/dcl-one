@@ -22,13 +22,13 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use super::policy::{
-    Authoritative, Facts, MissingFact, Refusal, eligibility, guard_group_credit_spend, guard_method,
+    Authoritative, Facts, MissingFact, Refusal, guard_group_credit_spend, guard_method,
 };
 use super::policy_entry::{self, ItemFacts, item_facts_from_mirror, manager_routes};
 use super::types::{
-    AssetId, ChainId, ContractRef, ContractRole, CustomEffect, EvmAddress, ExternalCall,
-    ItemRecord, Lookup, ManaWei, NameLabel, Offer, PaymentMethod, Session, SettlementOperation,
-    SignedTrade, TokenRecord, TradeAssetType, TradeCoupon, UsdCents,
+    ChainId, ContractRef, ContractRole, CustomEffect, EvmAddress, ExternalCall, ItemRecord, Lookup,
+    ManaWei, NameLabel, Offer, PaymentMethod, Session, SettlementOperation, SignedTrade,
+    TokenRecord, TradeAssetType, TradeCoupon, UsdCents,
 };
 
 /// The `error` code of every rule refusal.
@@ -732,21 +732,12 @@ pub mod catalog {
     }
 }
 
-/// The lines of a call as the [`eligibility`] table sees them, for tests and
-/// diagnostics: every asset the rule would offer credits for.
-pub fn credit_eligible_assets(lines: &[Authoritative]) -> Vec<AssetId> {
-    lines
-        .iter()
-        .filter(|line| eligibility(line).allows(PaymentMethod::Credits))
-        .map(|line| line.asset())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::checkout::calls::PurchaseMode;
     use crate::credits::pricing::ItemInfo;
+    use crate::types::AssetId;
     use alloy_primitives::address;
 
     const COLLECTION: &str = "0xeede64bfaf8055492aa500846ec7c6e6a9f533d5";

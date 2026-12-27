@@ -34,12 +34,6 @@ pub const NEW_ROW_PRIVATE_MESSAGES_PRIVACY: &str = "only_friends";
 pub const DEFAULT_BLOCKED_USERS_MESSAGES_VISIBILITY: &str = "show_messages";
 pub const DEFAULT_SHOW_SITUATION_REACTIONS: &str = "show";
 
-/// Liveness of a presence row that never confirmed / lost its connection
-/// (the comms gatekeeper's `VOICE_CHAT_CONNECTION_INTERRUPTED_TTL` and
-/// `VOICE_CHAT_INITIAL_CONNECTION_TTL` defaults).
-pub const VOICE_CONNECTION_INTERRUPTED_TTL_MS: i64 = 300_000;
-pub const VOICE_INITIAL_CONNECTION_TTL_MS: i64 = 300_000;
-
 #[derive(Clone)]
 pub struct Db {
     pool: PgPool,
@@ -91,31 +85,27 @@ const BLOCKING_CONDITION: &str = r#"NOT EXISTS (
               ELSE f.address_requester END)
   )"#;
 
-/// `FROM … WHERE` of the friends of `$1`: active friendships without a block in either direction.
-/// The blocks are one set, since a generic plan of [`BLOCKING_CONDITION`] compares them all with
-/// each friend. They come from an array, whose size Postgres does not estimate: a set estimated
-/// over `work_mem` would be scanned for each friend.
-const FRIENDS_FROM: &str = r#"FROM social.friendships f
-  WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1)
-    AND CASE WHEN f.address_requester = $1 THEN f.address_requested
-             ELSE f.address_requester END NOT IN (SELECT unnest(ARRAY(
+/// [`BLOCKING_CONDITION`] for a list of many pairs of `$1`. The blocks are one set, since a generic
+/// plan of that condition compares them all with each pair. They come from an array, whose size
+/// Postgres does not estimate: a set estimated over `work_mem` would be scanned for each pair.
+const NOT_IN_BLOCKS: &str = r#"CASE WHEN f.address_requester = $1 THEN f.address_requested
+         ELSE f.address_requester END NOT IN (SELECT unnest(ARRAY(
       SELECT blocked_address FROM social.blocks WHERE blocker_address = $1
       UNION ALL
       SELECT blocker_address FROM social.blocks WHERE blocked_address = $1)))"#;
 
+/// `FROM … WHERE` of the friends of `$1`: active friendships without a block in either direction.
+fn friends_from() -> String {
+    format!(
+        "FROM social.friendships f \
+         WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1) \
+           AND {NOT_IN_BLOCKS}"
+    )
+}
+
 /// The pair probe on the expressions of `friendships_unordered_pair_uidx`.
 const PAIR_COND: &str = "LEAST(address_requester, address_requested) = LEAST($1, $2) \
      AND GREATEST(address_requester, address_requested) = GREATEST($1, $2)";
-
-/// The comms gatekeeper's "connected" predicate over a presence row `p`,
-/// with the bind names of `now`, the interrupted TTL and the initial TTL.
-fn presence_live_cond(now: &str, interrupted_ttl: &str, initial_ttl: &str) -> String {
-    format!(
-        "(p.status = 'connected' \
-         OR (p.status = 'connection_interrupted' AND p.status_updated_at > {now} - ({interrupted_ttl} * interval '1 millisecond')) \
-         OR (p.status = 'not_connected' AND p.joined_at > {now} - ({initial_ttl} * interval '1 millisecond')))"
-    )
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -352,10 +342,11 @@ impl Db {
             SELECT CASE WHEN f.address_requester = $1 THEN f.address_requested
                         ELSE f.address_requester END AS friend,
                    COUNT(*) OVER () AS total
-            {FRIENDS_FROM}
+            {}
             ORDER BY f.created_at DESC, friend
             LIMIT $2 OFFSET $3
-            "#
+            "#,
+            friends_from()
         )))
         .bind(&addr)
         .bind(limit)
@@ -377,7 +368,8 @@ impl Db {
 
     pub async fn count_friends(&self, address: &str) -> Result<i64, DbError> {
         let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) {FRIENDS_FROM}"
+            "SELECT COUNT(*) {}",
+            friends_from()
         )))
         .bind(address.to_lowercase())
         .fetch_one(&self.pool)
@@ -879,34 +871,6 @@ impl Db {
             .collect())
     }
 
-    pub async fn are_users_being_called_or_calling_someone(
-        &self,
-        addresses: &[String],
-        _expiration_ms: i64,
-    ) -> Result<bool, DbError> {
-        let normalized: Vec<String> = addresses.iter().map(|a| a.to_lowercase()).collect();
-        let busy: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM social.private_voice_chats \
-             WHERE (caller_address = ANY($1) OR callee_address = ANY($1)) \
-               AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=private_voice_chats.id))",
-        )
-        .bind(&normalized)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(busy)
-    }
-
-    pub async fn friendship_is_active(&self, a: &str, b: &str) -> Result<Option<bool>, DbError> {
-        let row: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT is_active FROM social.friendships WHERE {PAIR_COND} LIMIT 1"
-        )))
-        .bind(a.to_lowercase())
-        .bind(b.to_lowercase())
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row)
-    }
-
     /// One read for every gate of `start_private_voice_chat`: blocks, both
     /// privacy settings, the friendship, the busy probe and the four presence
     /// probes the old service asked the gatekeeper for.
@@ -945,37 +909,6 @@ impl Db {
         })
     }
 
-    /// The comms gatekeeper's `/users/{address}/voice-chat-status`: live
-    /// presence in a private call room.
-    pub async fn is_user_in_private_voice_chat(&self, address: &str) -> Result<bool, DbError> {
-        let found: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.address = $1 AND {})",
-            presence_live_cond("$2", "$3", "$4")
-        )))
-        .bind(address.to_lowercase())
-        .bind(now_naive())
-        .bind(VOICE_CONNECTION_INTERRUPTED_TTL_MS)
-        .bind(VOICE_INITIAL_CONNECTION_TTL_MS)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(found)
-    }
-
-    /// The gatekeeper's `/users/{address}/community-voice-chat-status`.
-    pub async fn is_user_in_community_voice_chat(&self, address: &str) -> Result<bool, DbError> {
-        let found: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM social.community_voice_chat_users p WHERE p.address = $1 AND {})",
-            presence_live_cond("$2", "$3", "$4")
-        )))
-        .bind(address.to_lowercase())
-        .bind(now_naive())
-        .bind(VOICE_CONNECTION_INTERRUPTED_TTL_MS)
-        .bind(VOICE_INITIAL_CONNECTION_TTL_MS)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(found)
-    }
-
     pub async fn get_private_voice_chat(
         &self,
         call_id: Uuid,
@@ -999,21 +932,6 @@ impl Db {
         )))
         .bind(callee.to_lowercase())
         .bind(expiration_ms)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.as_ref().map(voice_row))
-    }
-
-    /// The pending call this address is on, on either side.
-    pub async fn get_private_voice_chat_of_user(
-        &self,
-        address: &str,
-    ) -> Result<Option<PrivateVoiceChatRow>, DbError> {
-        let row = sqlx::query(
-            "SELECT id, caller_address, callee_address FROM social.private_voice_chats \
-             WHERE (caller_address = $1 OR callee_address = $1) AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=private_voice_chats.id) ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(address.to_lowercase())
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.as_ref().map(voice_row))
@@ -1059,11 +977,15 @@ impl Db {
         unblocked: bool,
         among: Option<&[String]>,
     ) -> Result<Vec<String>, DbError> {
-        let among_condition = among.map_or("", |_| "AND friend = ANY($4)");
+        // Few friends are left after `among`, and each is looked up.
+        let (among_condition, blocking) = match among {
+            Some(_) => ("AND friend = ANY($4)", BLOCKING_CONDITION),
+            None => ("", NOT_IN_BLOCKS),
+        };
         let query = format!(
             "SELECT friend FROM (SELECT CASE WHEN f.address_requester = $1 THEN f.address_requested ELSE f.address_requester END AS friend \
              FROM social.friendships f WHERE f.is_active AND $1 IN (f.address_requester, f.address_requested) \
-             AND (NOT $3 OR ({BLOCKING_CONDITION}))) candidates WHERE friend > $2 {among_condition} ORDER BY friend LIMIT 256"
+             AND (NOT $3 OR ({blocking}))) candidates WHERE friend > $2 {among_condition} ORDER BY friend LIMIT 256"
         );
         let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
             .bind(address.to_lowercase())
@@ -1196,34 +1118,6 @@ impl Db {
                 banned: row.get("banned_b"),
             },
         })
-    }
-
-    /// `(community_id, member_address)` for every other member of every
-    /// active community this address belongs to (the presence fan-out); an
-    /// inactive one's members (a deactivated mirrored community keeps them)
-    /// are inert.
-    pub async fn community_co_members(
-        &self,
-        address: &str,
-    ) -> Result<Vec<(String, String)>, DbError> {
-        let rows = sqlx::query(
-            "SELECT m.community_id, m.member_address FROM social.community_members m \
-             JOIN social.communities c ON c.id = m.community_id AND c.active \
-             WHERE m.member_address <> $1 \
-               AND m.community_id IN (SELECT community_id FROM social.community_members WHERE member_address = $1)",
-        )
-        .bind(address.to_lowercase())
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                (
-                    r.get::<Uuid, _>("community_id").to_string(),
-                    r.get::<String, _>("member_address"),
-                )
-            })
-            .collect())
     }
 }
 
@@ -1590,15 +1484,20 @@ mod friends_plan_tests {
     use super::*;
     use serde_json::Value;
 
-    /// The most rows a node of `plan` returns over all its loops.
-    fn most_rows(plan: &Value) -> f64 {
-        let own = plan["Actual Rows"].as_f64().unwrap() * plan["Actual Loops"].as_f64().unwrap();
+    /// The most `measure` gives for a node of `plan`.
+    fn most(plan: &Value, measure: fn(&Value) -> f64) -> f64 {
         let below = plan["Plans"].as_array().into_iter().flatten();
-        below.map(most_rows).fold(own, f64::max)
+        below
+            .map(|p| most(p, measure))
+            .fold(measure(plan), f64::max)
+    }
+
+    fn loops(node: &Value) -> f64 {
+        node["Actual Loops"].as_f64().unwrap()
     }
 
     #[tokio::test]
-    async fn a_friends_list_reads_the_blocks_once_with_any_plan() {
+    async fn the_friends_lists_read_the_blocks_once_with_any_plan() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -1625,12 +1524,6 @@ mod friends_plan_tests {
         let db = Db::new(pool.clone());
         let mut expected: Vec<String> = (5..=300).map(|n| format!("friend{n}")).collect();
         expected.sort();
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "PREPARE friends(text) AS SELECT COUNT(*) {FRIENDS_FROM}"
-        )))
-        .execute(&pool)
-        .await
-        .unwrap();
         for mode in ["force_custom_plan", "force_generic_plan"] {
             sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET plan_cache_mode = {mode}")))
                 .execute(&pool)
@@ -1640,12 +1533,39 @@ mod friends_plan_tests {
             friends.sort();
             assert_eq!((&friends, total), (&expected, 296), "{mode}");
             assert_eq!(db.count_friends("me").await.unwrap(), 296, "{mode}");
-            let plan: Value =
-                sqlx::query_scalar("EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE friends('me')")
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            assert!(most_rows(&plan[0]["Plan"]) <= 10_000.0, "{mode}: {plan}");
+            let online = db.connectivity_friends_page("me", "", true, None).await;
+            assert_eq!(online.unwrap(), expected[..256], "{mode}");
+
+            // The plans of the statements that those calls prepared on the one connection.
+            let statements: Vec<(String, Vec<String>)> = sqlx::query_as(
+                "SELECT name, parameter_types::text[] FROM pg_prepared_statements WHERE statement LIKE $1",
+            )
+            .bind("%social.blocks%")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(statements.len(), 3, "{statements:?}");
+            for (name, types) in statements {
+                let arguments = match types.len() {
+                    1 => "'me'",
+                    _ if types[1] == "text" => "'me', '', true",
+                    _ => "'me', 500, 0",
+                };
+                let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE {name}({arguments})"
+                )))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let rows = |node: &Value| node["Actual Rows"].as_f64().unwrap() * loops(node);
+                let reads = |node: &Value| match node["Relation Name"].as_str() {
+                    Some("blocks") => loops(node),
+                    _ => 0.0,
+                };
+                let plan = &plan[0]["Plan"];
+                assert_eq!(most(plan, reads), 1.0, "{mode} {types:?}: {plan}");
+                assert!(most(plan, rows) <= 10_000.0, "{mode} {types:?}: {plan}");
+            }
         }
     }
 }

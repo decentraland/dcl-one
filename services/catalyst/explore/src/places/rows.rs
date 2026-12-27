@@ -383,6 +383,9 @@ pub struct PlaceListFilters {
     pub viewer: Option<String>,
     /// Restrict the page to `viewer`'s favorites inside the query (EXISTS).
     pub viewer_favorites_only: bool,
+    /// Lowercased names of Worlds to leave out
+    /// ([`super::world_names::WorldNames`]); `PlacesComponent` sets it.
+    pub refused_worlds: std::sync::Arc<Vec<String>>,
 }
 
 /// Viewer interaction columns; `idx` is the placeholder bound to the lowercased address.

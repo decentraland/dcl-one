@@ -651,9 +651,11 @@ fn item_to_trimmed_value(item: &OwnedItem, category: &str, include_amount: bool)
     Value::Object(obj)
 }
 
-async fn fetch_base_items(state: &MarketplaceState) -> Vec<Arc<OwnedItem>> {
-    let base = cached_base_wearables(state).await;
-    base.iter().map(|wearable| wearable.item.clone()).collect()
+async fn fetch_base_items(state: &MarketplaceState) -> Result<Vec<Arc<OwnedItem>>, FetchFailure> {
+    let base = cached_base_wearables(state)
+        .await
+        .map_err(|()| FetchFailure::Fetch("base wearables lookup failed".to_owned()))?;
+    Ok(base.iter().map(|wearable| wearable.item.clone()).collect())
 }
 
 fn third_party_item(e: TpwElement) -> OwnedItem {
@@ -854,7 +856,7 @@ async fn compute_explorer_items(
         if base_allowed {
             fetch_base_items(state).await
         } else {
-            Vec::new()
+            Ok(Vec::new())
         }
     };
     let owned_leg = async {
@@ -884,7 +886,8 @@ async fn compute_explorer_items(
             Ok(Vec::new())
         }
     };
-    let (mut items, owned, third_party) = tokio::join!(base_leg, owned_leg, third_party_leg);
+    let (base, owned, third_party) = tokio::join!(base_leg, owned_leg, third_party_leg);
+    let mut items = base?;
     items.extend(
         owned
             .map_err(FetchFailure::Fetch)?
