@@ -871,9 +871,9 @@ describe("the cart page", () => {
     });
 
     /** Checkout pressed signed out on the hat, then a sign-in to an account whose cart holds `saved`, and `hats` of that hat. */
-    const signInWith = async (saved: DemoScenario["lines"], hats = 0, { offers, unseen }: { offers?: DemoScenario["offers"]; unseen?: boolean } = {}) => {
+    const signInWith = async (saved: DemoScenario["lines"], hats = 0, { offers, visitorOffers, unseen }: { offers?: DemoScenario["offers"]; visitorOffers?: DemoScenario["offers"]; unseen?: boolean } = {}) => {
       const demo = createDemo({ session: "web2", lines: [...HAT!.map((l) => ({ ...l, unseen })), ...saved!], offers });
-      const priced = createDemo({ session: "signedOut", lines: HAT });
+      const priced = createDemo({ session: "signedOut", lines: HAT, offers: visitorOffers });
       const { cart } = demo;
       const [hat, ...own] = cart.getSnapshot().lines;
       cart.clear();
@@ -887,6 +887,7 @@ describe("the cart page", () => {
         </DemoShell>,
       );
       if (unseen) await waitFor(() => expect(screen.queryByText("Checking the price…")).toBeNull());
+      if (visitorOffers) await screen.findByRole("button", { name: "Accept the changes" });
       await clickWhenEnabled(confirmButton);
       expect(sessionStorage.getItem("shop:resume_after_signin")).toContain(hat!.id);
       out.unmount();
@@ -942,6 +943,28 @@ describe("the cart page", () => {
       fireEvent.click(confirmButton());
       await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
       expect(demo.relay.posts).toHaveLength(1);
+    });
+
+    it("but not at a changed price the buyer was shown and didn't accept before signing in", async () => {
+      const demo = await signInWith([], 0, { offers: "repriced", visitorOffers: "repriced" });
+      expect(await screen.findByRole("button", { name: "Accept the changes" })).toBeTruthy();
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+    });
+
+    it.each([
+      ["with a price checked", false],
+      ["before the price is checked", true],
+    ])("left for a top-up %s: it comes back to finish only with a price to compare", async (_when, checking) => {
+      const demo = createDemo({ session: "web2", lines: HAT!.map((l) => ({ ...l, unseen: true })) });
+      if (checking) demo.services.fetchOffers = () => new Promise(() => {});
+      const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+      await waitFor(() => expect(result.current.review.kind).toBe(checking ? "checking" : "current"));
+      act(() => result.current.stashForTopUp());
+      expect(!!demo.cart.getSnapshot().lines[0]!.seen).toBe(!checking);
+      expect(sessionStorage.getItem(RESUME_CART_KEY)).toBe(checking ? null : "1");
+      expect(!!takeTopUpReturn()?.confirmAgain).toBe(checking);
     });
 
     it.each([

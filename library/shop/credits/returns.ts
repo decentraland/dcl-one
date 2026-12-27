@@ -22,7 +22,8 @@ const MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 /**
  * `orderId`: the pack order the top-up created, once known; a return bound to one resumes only after that order.
- * `confirmAgain`: the order was continued later, so the page it returns to waits for the buyer's press.
+ * `confirmAgain`: the order was continued later, or left a cart with no price to compare, so the page it returns to waits for
+ * the buyer's press.
  */
 export type TopUpReturn = { path: string; at: number; attempt?: string; orderId?: string; confirmAgain?: true };
 
@@ -56,12 +57,12 @@ export function createTopUpReturns(store: () => CartStorage | null) {
    * Remember where to resume after the credits land (a same-origin /shop path only). A top-up that is not Buy now's
    * (no `attempt`) replaces Buy now's record too: it is the one hand-off, and its page has nothing to finish.
    */
-  function stashTopUpReturn(path: string, now: number = Date.now(), attempt?: string): void {
+  function stashTopUpReturn(path: string, now: number = Date.now(), attempt?: string, confirmAgain = false): void {
     if (!path.startsWith("/shop") || path.startsWith("//")) return;
     try {
       const s = store();
       if (!attempt) s?.removeItem(BUY_NOW_KEY);
-      s?.setItem(KEY, JSON.stringify({ path, at: now, ...(attempt ? { attempt } : {}) }));
+      s?.setItem(KEY, JSON.stringify({ path, at: now, ...(attempt ? { attempt } : {}), ...(confirmAgain ? { confirmAgain } : {}) }));
     } catch {
       // The purchase is still in the cart or on its page; the buyer returns by hand.
     }

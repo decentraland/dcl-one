@@ -1044,8 +1044,9 @@ export function useCheckout(
     dismissTopUp: () => setTopUp(null),
     bindTopUp: bindTopUpReturn,
     stashForTopUp: () => {
-      keepShownPrices();
-      stashTopUpReturn("/shop/cart");
+      const kept = keepShownPrices();
+      stashTopUpReturn("/shop/cart", undefined, undefined, !kept);
+      if (!kept) return;
       try {
         sessionStorage.setItem(RESUME_CART_KEY, "1");
       } catch {
