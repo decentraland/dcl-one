@@ -3763,8 +3763,8 @@ pub enum GlobalCrdtStateUpdate {
     CameraFov(f32),
     /// Updates were lost before this one, on the way to the scenes that read it.
     Missed,
-    /// Every last-write value the context holds, for the scenes that missed updates: a player
-    /// it names nothing of has left.
+    /// For the scenes that missed updates: the deletes of the players who left last from each
+    /// free id, then every last-write value the context holds.
     Snapshot(Vec<GlobalCrdtMessage>),
 }
 

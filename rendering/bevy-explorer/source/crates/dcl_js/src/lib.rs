@@ -897,62 +897,105 @@ mod scene_log_budget_tests {
         GlobalCrdtStateUpdate::Snapshot(messages.iter().map(message).collect())
     }
 
+    fn gone(id: dcl_component::SceneEntityId) -> Vec<u8> {
+        dcl_types::crdt::delete_entity(&id)
+    }
+
     // A scene too slow to read that a player left would keep them forever, and take the one who
     // got the freed id as a second player of that id.
     #[test]
     fn a_scene_that_missed_updates_catches_up_from_a_snapshot() {
         let (stays, leaves, takes_over) = (player(32, 0), player(33, 0), player(33, 1));
+        let (left_unseen, left) = (player(34, 0), player(35, 0));
         let mut scene = GlobalReader::new(4);
-        scene.send(update(put(stays, 1)));
-        scene.send(update(put(leaves, 1)));
+        for id in [stays, leaves, left] {
+            scene.send(update(put(id, 1)));
+        }
         assert!(!scene.tick(0.0).1, "nothing was missed");
 
-        scene.send(update(dcl_types::crdt::delete_entity(&leaves)));
+        scene.send(update(gone(leaves)));
         scene.send(update(put(takes_over, 1)));
-        for timestamp in 2..=4 {
+        scene.send(update(gone(left)));
+        // as many as the channel holds: the three before them are dropped
+        for timestamp in 2..=5 {
             scene.send(update(put(stays, timestamp)));
         }
         let (received, asked) = scene.tick(0.1);
-        assert!(received.is_empty(), "the removal was missed");
+        let moves: Vec<_> = (2..=5).map(|timestamp| put(stays, timestamp)).collect();
+        assert_eq!(received, moves, "what was not dropped is not held back");
         assert!(asked, "the scene asks for what it missed");
         assert!(!scene.tick(0.2).1, "once, while it waits");
 
-        scene.send(snapshot(&[put(stays, 1), put(takes_over, 1)]));
-        scene.send(update(put(stays, 5)));
+        let messages = [gone(left_unseen), gone(left)];
+        let messages = messages
+            .into_iter()
+            .chain([put(stays, 5), put(takes_over, 1)]);
+        scene.send(snapshot(&messages.collect::<Vec<_>>()));
+        scene.send(update(put(stays, 6)));
         let (received, asked) = scene.tick(0.3);
         assert_eq!(
             received,
-            [
-                dcl_types::crdt::delete_entity(&leaves),
-                put(takes_over, 1),
-                put(stays, 5)
-            ],
-            "the one who left, then the one who came, nothing the scene had, then what follows"
+            [gone(left), gone(leaves), put(takes_over, 1), put(stays, 6)],
+            "who left, then who has their id, nothing the scene had, then what follows"
         );
         assert!(!asked);
         assert!(!scene.tick(5.0).1, "the scene is up to date");
     }
 
-    // A snapshot has no emotes. One of a player who came and left unseen would bring them back.
+    // The engine sends a context's channel again from an earlier point when a scene joins it.
     #[test]
-    fn an_emote_received_before_the_snapshot_is_kept_for_a_player_who_is_there() {
-        let emote = |id| {
-            let component = dcl_component::SceneComponentId::AVATAR_EMOTE_COMMAND;
-            dcl_types::crdt::append_component(&id, &component, &[1])
-        };
-        let (stays, left_unseen) = (player(32, 0), player(33, 0));
+    fn a_snapshot_read_again_changes_nothing_that_came_after_it() {
+        let (stays, leaves, joins) = (player(32, 0), player(33, 0), player(34, 0));
         let mut scene = GlobalReader::new(8);
+        let sent = || snapshot(&[put(stays, 1), put(leaves, 1)]);
+        scene.send(sent());
+        scene.send(update(put(stays, 2)));
+        scene.send(update(gone(leaves)));
+        scene.send(update(put(joins, 1)));
+        assert_eq!(scene.tick(0.0).0.len(), 5);
+
+        scene.send(sent());
+        assert!(scene.tick(0.1).0.is_empty());
+    }
+
+    // The channel holds fewer updates than come between two ticks of a slow scene in a crowd, so
+    // it drops every snapshot: the scene still gets where the players are, and who took an id.
+    #[test]
+    fn a_scene_that_never_reads_a_snapshot_still_gets_the_updates() {
+        let (stays, leaves, takes_over) = (player(32, 0), player(33, 0), player(33, 1));
+        let mut scene = GlobalReader::new(2);
         scene.send(update(put(stays, 1)));
+        scene.send(update(put(leaves, 1)));
         scene.tick(0.0);
 
-        scene.send(GlobalCrdtStateUpdate::Missed);
-        scene.send(update(emote(stays)));
-        scene.send(update(emote(left_unseen)));
-        assert!(scene.tick(0.1).0.is_empty(), "nothing before the snapshot");
+        for tick in 1..=3u32 {
+            scene.send(snapshot(&[put(stays, tick), put(takes_over, tick)]));
+            scene.send(update(put(stays, tick * 10)));
+            scene.send(update(put(takes_over, tick * 10)));
+            let (received, asked) = scene.tick(f64::from(tick) * 1.5);
+            let mut expected = vec![put(stays, tick * 10), put(takes_over, tick * 10)];
+            if tick == 1 {
+                expected.insert(1, gone(leaves));
+            }
+            assert_eq!(received, expected, "tick {tick}");
+            assert!(asked, "tick {tick}: it still asks");
+        }
+    }
 
-        scene.send(snapshot(&[put(stays, 1)]));
-        assert_eq!(scene.tick(0.2).0, [emote(stays)]);
-        assert!(scene.tick(0.3).0.is_empty(), "once");
+    // Every scene of a context reads the snapshot that one of them asked for.
+    #[test]
+    fn a_snapshot_another_scene_asked_for_tells_an_up_to_date_scene_nothing() {
+        let (stays, left) = (player(32, 0), player(33, 0));
+        let mut scene = GlobalReader::new(8);
+        scene.send(update(put(stays, 1)));
+        scene.send(update(put(left, 1)));
+        scene.send(update(gone(left)));
+        scene.tick(0.0);
+
+        scene.send(snapshot(&[gone(left), put(stays, 1)]));
+        let (received, asked) = scene.tick(0.1);
+        assert!(received.is_empty());
+        assert!(!asked);
     }
 
     // A forwarder between the engine and the scene that lost updates says so in their place.

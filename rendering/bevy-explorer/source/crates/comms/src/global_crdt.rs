@@ -1,4 +1,4 @@
-use std::{f32::consts::TAU, sync::Arc};
+use std::{f32::consts::TAU, sync::Arc, time::Duration};
 
 use alloy_core::primitives::Address;
 use bevy::{
@@ -81,6 +81,18 @@ impl PlayerIdAllocator {
     fn free(&mut self, id: SceneEntityId) {
         self.free
             .push(SceneEntityId::new(id.id, id.generation.wrapping_add(1)));
+    }
+
+    /// The delete of the last player each free id had.
+    fn left(&self) -> Vec<GlobalCrdtMessage> {
+        let left = self.free.iter().filter_map(|next| {
+            let generation = next.generation.checked_sub(1)?;
+            Some(GlobalCrdtMessage {
+                data: delete_entity(&SceneEntityId::new(next.id, generation)),
+                localizer: Localizer::None,
+            })
+        });
+        left.collect()
     }
 
     /// How many ids are held: issued and not freed.
@@ -189,19 +201,30 @@ impl Plugin for GlobalCrdtPlugin {
 #[derive(Event)]
 pub struct SceneMissedGlobalUpdates(pub Arc<str>);
 
+/// A context sends no two snapshots closer than this, however many of its scenes ask. Shorter than
+/// the second a scene waits before it asks again, so that one is answered.
+const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(500);
+
 /// Answers the scenes that lost updates, once for each context: every scene of a context reads
 /// the same channel.
 fn send_missed_updates(
     mut missed: EventReader<SceneMissedGlobalUpdates>,
     contexts: Res<CrdtContexts>,
-    states: Query<&GlobalCrdtState>,
+    time: Res<Time>,
+    mut states: Query<&mut GlobalCrdtState>,
 ) {
     let missed: HashSet<Entity> = missed
         .read()
         .filter_map(|SceneMissedGlobalUpdates(hash)| contexts.try_for_scene_hash(hash))
         .collect();
-    for state in states.iter_many(missed) {
-        state.send_snapshot();
+    let now = time.elapsed();
+    let mut states = states.iter_many_mut(missed);
+    while let Some(mut state) = states.fetch_next() {
+        let sent = state.snapshot_sent;
+        if sent.is_none_or(|sent| now.saturating_sub(sent) >= SNAPSHOT_INTERVAL) {
+            state.snapshot_sent = Some(now);
+            state.send_snapshot();
+        }
     }
 }
 
@@ -373,6 +396,8 @@ pub struct GlobalCrdtState {
     /// Whether refusing a player past [`MAX_PLAYERS_WITHOUT_SCENE_SLOT`] was logged since no
     /// player last waited for a slot.
     player_cap_reported: bool,
+    /// When the last snapshot was sent.
+    snapshot_sent: Option<Duration>,
     store: CrdtStore,
     lookup: BiMap<Address, Entity>,
     pub(crate) realm_bounds: (IVec2, IVec2),
@@ -393,6 +418,7 @@ impl GlobalCrdtState {
             next_arrival: 0,
             slots_exhaustion_reported: false,
             player_cap_reported: false,
+            snapshot_sent: None,
             store: Default::default(),
             lookup: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
@@ -528,10 +554,10 @@ impl GlobalCrdtState {
         (store, self.int_sender.subscribe())
     }
 
-    /// Send all that the context holds, in its place among the updates. Grow-only values are left
-    /// out: a scene would take each as a new one.
+    /// Send who left and all that the context holds, in its place among the updates. It names who
+    /// left, so a scene that reads it late, or again, loses no one who came since.
     fn send_snapshot(&self) {
-        let mut messages = Vec::new();
+        let mut messages = self.allocator.left();
         for (component_id, state) in &self.store.lww {
             let localizer = self
                 .localizers
@@ -3143,14 +3169,16 @@ mod tests {
         assert!(foreign_players(&mut app).is_empty());
     }
 
-    // Both scenes read the one channel of their context, so one snapshot answers both.
+    // Both scenes read the one channel of their context, so one snapshot answers both, and one
+    // that asks again at once waits for the next.
     #[test]
-    fn scenes_that_missed_updates_are_sent_what_their_context_holds() {
+    fn scenes_that_missed_updates_are_sent_who_left_and_what_their_context_holds() {
         let mut app = App::new();
         app.add_event::<SceneMissedGlobalUpdates>()
+            .init_resource::<Time>()
             .add_systems(Update, send_missed_updates);
         let mut state = GlobalCrdtState::new(None);
-        let (gone, player) = (SceneEntityId::new(32, 0), SceneEntityId::new(33, 0));
+        let [gone, player] = [(); 2].map(|()| state.allocator.alloc().unwrap());
         for id in [gone, player] {
             state.write_player_identity(id, Address::ZERO, false);
         }
@@ -3165,6 +3193,7 @@ mod tests {
             &pose,
         );
         state.delete_entity(gone);
+        state.allocator.free(gone);
         let mut updates = state.subscribe(Vec3::ZERO).1;
         let context = app.world_mut().spawn(state).id();
         app.insert_resource(CrdtContexts(HashMap::from_iter([
@@ -3172,17 +3201,27 @@ mod tests {
             ("b".to_owned(), context),
         ])));
 
-        for hash in ["a", "b"] {
-            app.world_mut()
-                .send_event(SceneMissedGlobalUpdates(hash.into()));
-        }
-        app.update();
+        let ask = |app: &mut App, after: Duration| {
+            app.world_mut().resource_mut::<Time>().advance_by(after);
+            for hash in ["a", "b"] {
+                app.world_mut()
+                    .send_event(SceneMissedGlobalUpdates(hash.into()));
+            }
+            app.update();
+        };
+        ask(&mut app, Duration::ZERO);
 
         let Ok(GlobalCrdtStateUpdate::Snapshot(messages)) = updates.try_recv() else {
             panic!("expected a snapshot");
         };
         assert!(updates.try_recv().is_err(), "one for the context");
-        let mut held: Vec<_> = messages
+        ask(&mut app, SNAPSHOT_INTERVAL / 2);
+        assert!(updates.try_recv().is_err(), "none so soon");
+        ask(&mut app, SNAPSHOT_INTERVAL / 2);
+        assert!(updates.try_recv().is_ok(), "asked again later");
+
+        assert_eq!(messages[0].data, delete_entity(&gone));
+        let mut held: Vec<_> = messages[1..]
             .iter()
             .map(|message| {
                 let mut header = DclReader::new(&message.data[8..16]);

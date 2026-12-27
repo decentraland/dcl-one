@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 
 // Engine module
 use bevy::log::{debug, error, info, warn};
@@ -99,36 +99,26 @@ fn message_key(data: &[u8]) -> Option<(SceneEntityId, SceneComponentId, SceneCrd
 /// How long a scene waits for a snapshot before it asks again, in its own time.
 const SNAPSHOT_RETRY_SECONDS: f64 = 1.0;
 
-/// The most appended values a scene keeps while it waits for a snapshot: as many as the channel.
-const MAX_WAITING_APPENDS: usize = 1000;
-
 /// Whether the scene has had every global update its crdt context sent.
 #[derive(Default)]
 enum GlobalUpdates {
     #[default]
     Complete,
-    /// Some were dropped on the way, and no snapshot has come since.
-    Incomplete {
-        /// When the scene last asked for a snapshot.
-        asked: Option<f64>,
-        /// The appended values received since, which a snapshot does not have.
-        appended: Vec<GlobalCrdtMessage>,
-    },
+    /// Some were dropped on the way, and no snapshot has come since. The scene last asked for one
+    /// at `asked`.
+    Incomplete { asked: Option<f64> },
 }
 
 impl GlobalUpdates {
     fn miss(&mut self) {
         if matches!(self, Self::Complete) {
-            *self = Self::Incomplete {
-                asked: None,
-                appended: Vec::new(),
-            };
+            *self = Self::Incomplete { asked: None };
         }
     }
 
     /// Whether to ask for a snapshot at `now`, which is then taken as done.
     fn ask(&mut self, now: f64) -> bool {
-        let Self::Incomplete { asked, .. } = self else {
+        let Self::Incomplete { asked } = self else {
             return false;
         };
         let due = asked.is_none_or(|at| now - at > SNAPSHOT_RETRY_SECONDS);
@@ -137,56 +127,73 @@ impl GlobalUpdates {
         }
         due
     }
+}
 
-    /// The snapshot came: what was appended while the scene waited for it.
-    fn complete(&mut self) -> Vec<GlobalCrdtMessage> {
-        match std::mem::take(self) {
-            Self::Complete => Vec::new(),
-            Self::Incomplete { appended, .. } => appended,
+/// The players a scene holds values of, as (id, generation). An id is given again, a generation
+/// up, once its player has left: so a message about one generation tells that the earlier ones
+/// are gone, whether or not the scene was told.
+struct HeldPlayers(BTreeSet<(u16, u16)>);
+
+impl HeldPlayers {
+    fn of(held: &CrdtStore) -> Self {
+        let entities = held.lww.values().flat_map(|state| state.last_write.keys());
+        Self(
+            entities
+                .filter(|entity| SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&entity.id))
+                .map(|entity| (entity.id, entity.generation))
+                .collect(),
+        )
+    }
+
+    /// Takes note of a message the scene is about to be given: the players it shows to be gone.
+    fn left_before(&mut self, message: &[u8]) -> Vec<SceneEntityId> {
+        let Some(SceneEntityId { id, generation }) = message_entity(message) else {
+            return Vec::new();
+        };
+        if !SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&id) {
+            return Vec::new();
         }
+        let left: Vec<_> = self.0.range((id, 0)..(id, generation)).copied().collect();
+        for player in &left {
+            self.0.remove(player);
+        }
+        if is_delete_entity(message) {
+            self.0.remove(&(id, generation));
+        } else {
+            self.0.insert((id, generation));
+        }
+        let entity = |(id, generation)| SceneEntityId { id, generation };
+        left.into_iter().map(entity).collect()
+    }
+
+    fn holds(&self, SceneEntityId { id, generation }: SceneEntityId) -> bool {
+        self.0.contains(&(id, generation))
     }
 }
 
-fn is_append(data: &[u8]) -> bool {
-    data.get(4..8) == Some(&(CrdtMessageType::AppendValue as u32).to_le_bytes())
+fn message_entity(data: &[u8]) -> Option<SceneEntityId> {
+    DclReader::new(data.get(8..12)?).read().ok()
 }
 
-/// What a snapshot changes for a scene that has `held`: the players who left go first, as an id
-/// freed by one may be another's by now, then the values the scene has not got, then what was
-/// `appended` to the players still there.
-fn snapshot_changes(
+fn is_delete_entity(data: &[u8]) -> bool {
+    data.get(4..8) == Some(&(CrdtMessageType::DeleteEntity as u32).to_le_bytes())
+}
+
+/// Whether a message of a snapshot tells the scene something: most of it the scene has.
+fn is_news(
+    message: &[u8],
+    players: &HeldPlayers,
     held: &CrdtStore,
-    snapshot: Vec<GlobalCrdtMessage>,
-    appended: Vec<GlobalCrdtMessage>,
-) -> Vec<GlobalCrdtMessage> {
-    let present: HashSet<_> = snapshot
-        .iter()
-        .filter_map(|message| Some(message_key(&message.data)?.0))
-        .collect();
-    let left: HashSet<_> = held
-        .lww
-        .values()
-        .flat_map(|state| state.last_write.keys())
-        .filter(|id| SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&id.id) && !present.contains(*id))
-        .collect();
-    let left = left.into_iter().map(|id| GlobalCrdtMessage {
-        data: delete_entity(id),
-        localizer: Localizer::None,
-    });
-    let has = |message: &GlobalCrdtMessage| {
-        message_key(&message.data).is_some_and(|(entity, component, timestamp)| {
-            held.lww
-                .get(&component)
-                .and_then(|state| state.last_write.get(&entity))
-                .is_some_and(|entry| entry.timestamp == timestamp)
-        })
-    };
-    let still_there = |message: &GlobalCrdtMessage| {
-        message_key(&message.data).is_some_and(|(entity, ..)| present.contains(&entity))
-    };
-    left.chain(snapshot.into_iter().filter(|message| !has(message)))
-        .chain(appended.into_iter().filter(still_there))
-        .collect()
+    entity_map: &CrdtContext,
+) -> bool {
+    if is_delete_entity(message) {
+        return message_entity(message).is_some_and(|entity| players.holds(entity));
+    }
+    message_key(message).is_some_and(|(entity, component, timestamp)| {
+        let state = held.lww.get(&component);
+        let entry = state.and_then(|state| state.last_write.get(&entity));
+        !entity_map.is_dead(entity) && entry.is_none_or(|entry| entry.timestamp < timestamp)
+    })
 }
 
 pub fn crdt_send_to_renderer(op_state: Rc<RefCell<impl State>>, messages: &[u8]) {
@@ -564,6 +571,8 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
         op_state.take::<tokio::sync::broadcast::Receiver<GlobalCrdtStateUpdate>>();
     let scene_origin = SceneOrigin(op_state.borrow::<SceneOrigin>().0);
     let mut received = op_state.try_take::<GlobalUpdates>().unwrap_or_default();
+    // only while updates are missing: otherwise every player's leaving is in the updates
+    let mut players: Option<HeldPlayers> = None;
     let mut take_message = |data: Vec<u8>,
                             localizer: &Localizer,
                             store: &mut CrdtStore,
@@ -584,25 +593,38 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
         match global_update_receiver.try_recv() {
             Ok(next) => match next {
                 GlobalCrdtStateUpdate::Crdt(data, localizer) => {
-                    match &mut received {
-                        GlobalUpdates::Complete => {
-                            take_message(data, &localizer, &mut renderer_state.0, &mut entity_map)
-                        }
-                        // a player may have taken the id of one whose removal was missed, so the
-                        // snapshot goes first. It has the rest of what comes before it
-                        GlobalUpdates::Incomplete { appended, .. } => {
-                            if is_append(&data) && appended.len() < MAX_WAITING_APPENDS {
-                                appended.push(GlobalCrdtMessage { data, localizer });
-                            }
+                    if matches!(received, GlobalUpdates::Incomplete { .. }) {
+                        let players =
+                            players.get_or_insert_with(|| HeldPlayers::of(&renderer_state.0));
+                        for left in players.left_before(&data) {
+                            take_message(
+                                delete_entity(&left),
+                                &Localizer::None,
+                                &mut renderer_state.0,
+                                &mut entity_map,
+                            );
                         }
                     }
+                    take_message(data, &localizer, &mut renderer_state.0, &mut entity_map)
                 }
                 GlobalCrdtStateUpdate::Snapshot(messages) => {
-                    let appended = received.complete();
-                    for GlobalCrdtMessage { data, localizer } in
-                        snapshot_changes(&renderer_state.0, messages, appended)
-                    {
-                        take_message(data, &localizer, &mut renderer_state.0, &mut entity_map);
+                    received = GlobalUpdates::Complete;
+                    let mut players = players
+                        .take()
+                        .unwrap_or_else(|| HeldPlayers::of(&renderer_state.0));
+                    for GlobalCrdtMessage { data, localizer } in messages {
+                        let news = is_news(&data, &players, &renderer_state.0, &entity_map);
+                        for left in players.left_before(&data) {
+                            take_message(
+                                delete_entity(&left),
+                                &Localizer::None,
+                                &mut renderer_state.0,
+                                &mut entity_map,
+                            );
+                        }
+                        if news {
+                            take_message(data, &localizer, &mut renderer_state.0, &mut entity_map);
+                        }
                     }
                 }
                 GlobalCrdtStateUpdate::Missed => received.miss(),
