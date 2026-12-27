@@ -809,9 +809,11 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       const failing = new Promise<void>((r) => (fail = r));
       let down = true;
       let asked = 0;
+      let tokenReads = 0;
       const transport = async (req: TransportRequest) => {
         const url = new URL(req.url, "http://shop.test");
         const resale = url.pathname.endsWith("/v3/catalog/unified") && url.searchParams.get("listingType") === "secondary";
+        if (url.pathname.endsWith("/v1/nfts") && url.searchParams.get("tokenId")) tokenReads++;
         if (!resale) return shop(req);
         const own = Number(url.searchParams.get("skip") ?? 0) >= 1000;
         if (own !== (which === "token's own")) return shop(req);
@@ -829,8 +831,10 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       const failed = await screen.findByTestId("item-error");
       expect(screen.queryByTestId("item-not-found")).toBeNull();
       down = false;
+      const before = tokenReads;
       fireEvent.click(within(failed).getByRole("button"));
       expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.RESALE_WEARABLE.name);
+      expect(tokenReads).toBe(before);
     });
 
     it.each(["MATIC", "ETHEREUM"] as const)("should be the token's on its page (%s)", async (network) => {

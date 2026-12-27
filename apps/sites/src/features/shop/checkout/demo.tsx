@@ -217,13 +217,13 @@ export function DemoShell({
   children: ReactNode;
   routes?: Record<string, ReactNode>;
 }) {
-  const [pathname, search = ""] = path.split("?");
+  const { pathname, search, hash } = new URL(path, "http://shop.test");
   const qc = useMemo(() => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } }), []);
   return (
     <QueryClientProvider client={qc}>
       <ShopServicesProvider value={demo.services}>
         <ShopWalletProvider host={demo.host} cart={demo.cart}>
-          <MemoryRouter initialEntries={[{ pathname, search: search ? `?${search}` : "", state }]}>
+          <MemoryRouter initialEntries={[{ pathname, search, hash, state }]}>
             <Routes>
               <Route path={pattern ?? pathname} element={children} />
               {Object.entries(routes ?? {}).map(([p, el]) => (
