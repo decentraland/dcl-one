@@ -122,7 +122,9 @@ pub use community::{
     community_voice_credentials_for, kick_from_community_room, repeat_community_kick,
     set_community_role,
 };
-pub(super) use community::{merge_metadata, patch, set_speaker};
+pub(super) use community::{
+    claimed_role_grants_speaker_rights, follow_stored_role, merge_metadata, patch, set_speaker,
+};
 mod lifecycle;
 pub(super) use lifecycle::destroy_community_voice_chat;
 #[cfg(any(test, feature = "test-support"))]
@@ -140,8 +142,7 @@ pub use lifecycle::{
 
 #[cfg(test)]
 use community::{
-    claimed_role_grants_speaker_rights, community_and_claimed_target, community_join_metadata,
-    validate_bulk_community_ids,
+    community_and_claimed_target, community_join_metadata, validate_bulk_community_ids,
 };
 #[cfg(test)]
 use lifecycle::{community_streaming_ended_event, is_stale_leave};

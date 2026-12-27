@@ -41,7 +41,9 @@ const CLAIMED_ROLE_WHEN_OMITTED: &str = "none";
 /// Whether the role the platform service **claimed** is one this handler
 /// grants publish rights and the persisted moderator flag for. Exactly
 /// `owner | moderator` (lowercased): not `mod`, not `admin`.
-pub(super) fn claimed_role_grants_speaker_rights(claimed_role_lowercased: &str) -> bool {
+pub(in crate::gatekeeper) fn claimed_role_grants_speaker_rights(
+    claimed_role_lowercased: &str,
+) -> bool {
     matches!(claimed_role_lowercased, "owner" | "moderator")
 }
 
@@ -497,6 +499,34 @@ pub async fn set_community_role(
         Ok(()) => RoleChange::Shown,
         Err(error) => RoleChange::Unconfirmed(error.to_string()),
     })
+}
+
+/// The role changed after the token of a participant of `room` was issued: the seat and what the
+/// participant shows follow the stored role, and a change in between is followed too.
+pub(in crate::gatekeeper) async fn follow_stored_role(
+    state: &CommsState,
+    community_id: CommunityId,
+    room: &str,
+    wallet: &Address,
+) -> Result<(), ApiError> {
+    let mut role = state.social.community_role(community_id, wallet).await?;
+    for _ in 0..3 {
+        let change = set_community_role(state, community_id, wallet.as_str(), &role, true).await?;
+        if let RoleChange::Unconfirmed(error) = change {
+            // Whoever left again is checked at the next join.
+            let livekit = state.room_service();
+            return match livekit.get_participant(room, wallet.as_str()).await {
+                Ok(None) => Ok(()),
+                _ => Err(ApiError::internal(error)),
+            };
+        }
+        let stored = state.social.community_role(community_id, wallet).await?;
+        if stored == role {
+            return Ok(());
+        }
+        role = stored;
+    }
+    Err(ApiError::internal("the community role keeps changing"))
 }
 
 pub async fn community_promote_speaker(

@@ -955,21 +955,21 @@ impl VoiceDb {
         }))
     }
 
-    /// Whether `address` is a member of the exact physical room.
-    pub(in crate::gatekeeper) async fn has_community_seat(
+    /// Whether the seat of `address` in the exact physical room moderates; `None` without one.
+    pub(in crate::gatekeeper) async fn community_seat(
         &self,
         community_id: CommunityId,
         generation: Option<Uuid>,
         address: &Address,
-    ) -> sqlx::Result<bool> {
+    ) -> sqlx::Result<Option<bool>> {
         sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM social.community_voice_chat_users
-             WHERE community_id=$1 AND address=$2 AND room_generation IS NOT DISTINCT FROM $3)",
+            "SELECT is_moderator FROM social.community_voice_chat_users
+             WHERE community_id=$1 AND address=$2 AND room_generation IS NOT DISTINCT FROM $3",
         )
         .bind(community_id)
         .bind(address)
         .bind(generation)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
     }
 

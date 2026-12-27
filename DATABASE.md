@@ -6850,7 +6850,10 @@ size. Deleting revision keys while delayed effects refer to them risks
 mistaking old work for the current revision.
 A kick deletes one member's row. Each wallet's join webhook in a community room
 reads its own row for that exact generation (one primary-key probe) and removes
-a participant without one.
+a participant without one. When the row's `is_moderator` differs from the role of
+the participant's token, which was issued before a role change, the webhook reads
+the stored role through `SocialDirectory`, before and after it applies the role as
+a role change does.
 Credentials are answered only after the row commits, so a member who was not
 kicked, or who joined the chat again, has it.
 Social's membership, role, privacy and closing changes reach a live call after

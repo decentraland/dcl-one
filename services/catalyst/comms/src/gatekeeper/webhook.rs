@@ -98,6 +98,19 @@ pub(in crate::gatekeeper) struct ParticipantEvent {
         deserialize_with = "deserialize_watcher"
     )]
     pub(in crate::gatekeeper) watcher: Option<crate::Address>,
+    /// Whether the role that a community voice participant joined with moderates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::gatekeeper) moderates: Option<bool>,
+}
+
+/// The role in the metadata of the token that a community voice participant joined with.
+fn joined_as_moderator(room: &str, participant: Option<&Value>) -> Option<bool> {
+    crate::rooms::community_room_parts(room)?;
+    let metadata = participant?.get("metadata")?.as_str()?;
+    let metadata: Value = serde_json::from_str(metadata).ok()?;
+    Some(super::voice::claimed_role_grants_speaker_rights(
+        metadata.get("role")?.as_str()?,
+    ))
 }
 
 fn serialize_watcher<S: serde::Serializer>(
@@ -188,6 +201,7 @@ impl ValidatedEvent {
                         })
                         .flatten()
                         .and_then(|wallet| crate::Address::parse(wallet.as_str()?).ok()),
+                    moderates: joined_as_moderator(&room, event.get("participant")),
                     sid,
                     current_key: identity_key(&room, &identity),
                     room,
@@ -409,8 +423,7 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
             && let Some(attempt) =
                 durable::start_effect(&state.pool, receipt, "cast_guard", false).await?
         {
-            super::streaming::cast::refuse_on_join(state, &p.room, &p.identity, p.watcher.as_ref())
-                .await?;
+            super::streaming::cast::refuse_on_join(state, p).await?;
             durable::finish_effect(&state.pool, &event.id, "cast_guard", attempt).await?;
         }
         return Ok(());
@@ -511,9 +524,7 @@ async fn apply_event(
             {
                 super::streaming::cast::on_publisher_joined(
                     state,
-                    &p.room,
-                    &p.identity,
-                    p.watcher.as_ref(),
+                    p,
                     receipt
                         .session
                         .as_ref()
