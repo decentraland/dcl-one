@@ -119,7 +119,8 @@ export const permissionSentQuery = (permission: Permission, account: string, rea
       await client.invalidateQueries({ queryKey });
       if (client.getQueryState(queryKey)?.status !== "success") return sent.hash;
       forgetSentPermission(account, permission.id, sent.hash);
-      return null;
+      // Another tab may have sent a later one while the permission was read.
+      return sentPermission(account, permission.id)?.hash ?? null;
     },
     staleTime: 0,
     refetchInterval: ({ state }) => (state.data ? 10_000 : false),

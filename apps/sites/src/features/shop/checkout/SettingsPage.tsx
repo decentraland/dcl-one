@@ -303,6 +303,8 @@ function usePermissions(account: string | null) {
   const held = useQuery({
     queryKey: ["shop-held-collections", account],
     enabled: !!account,
+    // As the permissions themselves: a wallet's window that closes doesn't check them all again.
+    refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       const { rows, truncated } = await readPages(async (page) => {
         const body = await services.client.market.nfts<{ data?: { nft?: { contractAddress?: string; chainId?: number } }[]; total?: number }>({ owner: account!, ...page }, { signal });
@@ -315,6 +317,8 @@ function usePermissions(account: string | null) {
   const sold = useQuery({
     queryKey: ["shop-sold-collections", account],
     enabled: !!account,
+    // As the permissions themselves: a wallet's window that closes doesn't check them all again.
+    refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       const read = (type: "order" | "bid") => fetchSellerSales({ seller: account!, type }, { cap: SALES_TO_SCAN, signal, sleep: defaultSleep }, services.client);
       // One after the other, for the server answers few sales reads at once.
@@ -337,11 +341,15 @@ function usePermissions(account: string | null) {
   const read = useQueries({ queries: collections.map(collectionNameQuery) });
   const names = new Map(collections.map((contract, i) => [contract, read[i]?.data || shortAddress(contract)]));
   // What an earlier read said may have changed since. A permission it read as on is listed, so none is missing for it.
-  const failed = [...[held, sold].filter((q) => q.isError), ...states.filter((q) => q.isError && !q.data?.on)];
+  const unsure = [held, sold, ...states.filter((q) => !q.data?.on)];
+  /** Offline, a read waits for the connection, and goes on by itself when it is back. */
+  const offline = unsure.some((q) => q.isPaused);
+  const failed = unsure.filter((q) => q.isError && !q.isPaused);
   return {
     on,
     names,
-    checking: held.isLoading || sold.isLoading || states.some((q) => q.isLoading) || failed.some((q) => q.isFetching),
+    offline,
+    checking: unsure.some((q) => q.isPending || q.isFetching),
     failed: failed.length > 0,
     /** The account has more items or sales than the page reads. */
     cut: !!held.data?.cut || !!sold.data?.cut,
@@ -355,7 +363,7 @@ function SettingsScreen() {
   const kind = wallet.host?.walletKind ?? null;
   const pol = settlementChainId();
   const controlOf = ({ chainId }: Permission): Control => (showsWalletConfirmations(kind) ? "wallet" : kind === "managed" && chainId === pol ? "relay" : "none");
-  const { on, names, checking, failed, cut, retry } = usePermissions(account);
+  const { on, names, offline, checking, failed, cut, retry } = usePermissions(account);
   const intro = useRef<HTMLDivElement>(null);
   const [turnedOff, setTurnedOff] = useState("");
 
@@ -439,13 +447,15 @@ function SettingsScreen() {
           })}
           {/* Always here, so a screen reader hears what it says as it changes. */}
           <p className={styles.status} role="status">
-            {checking
-              ? "Checking your permissions…"
-              : cut
-                ? "You have more items or sales than this page checks, so a permission may be missing here."
-                : on.length === 0 && !failed
-                  ? "Nothing is on for your MANA or the items you have."
-                  : null}
+            {offline
+              ? "You're offline. We'll check your permissions when you're back online."
+              : checking
+                ? "Checking your permissions…"
+                : cut
+                  ? "You have more items or sales than this page checks, so a permission may be missing here."
+                  : on.length === 0 && !failed
+                    ? "Nothing is on for your MANA or the items you have."
+                    : null}
           </p>
           <p className={accessibility.visuallyHidden} role="status">
             {turnedOff}

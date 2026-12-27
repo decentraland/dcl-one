@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { encodeAbiParameters } from "viem";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -47,6 +47,26 @@ it("keeps the transaction it sent while the chain can't say how it ended", async
   await client.fetchQuery(permissionQuery(permission, TWO!, down));
   expect(await client.fetchQuery(permissionSentQuery(permission, TWO!, down))).toBe(FIRST);
   expect(sentPermission(TWO!, permission.id)?.hash).toBe(FIRST);
+});
+
+it("answers with the later one another tab sent while the permission was read after the first one ended", async () => {
+  const permission = permissions[0]!;
+  keepSentPermission(TWO!, permission.id, FIRST!);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let ended = false;
+  const chain = {
+    receipt: async (_chain: number, hash: string) => (hash === FIRST ? ((ended = true), { status: "reverted" }) : null),
+    call: async () => {
+      if (ended) keepSentPermission(TWO!, permission.id, SECOND!);
+      return on;
+    },
+  } as unknown as ShopServices["reader"];
+  // On and on the page, so it is read again once the first one ended.
+  const page = new QueryObserver(client, permissionQuery(permission, TWO!, chain)).subscribe(() => undefined);
+  await vi.waitFor(() => expect(client.getQueryData(permissionQuery(permission, TWO!, chain).queryKey)?.on).toBe(true));
+  expect(await client.fetchQuery(permissionSentQuery(permission, TWO!, chain))).toBe(SECOND);
+  expect(sentPermission(TWO!, permission.id)?.hash).toBe(SECOND);
+  page();
 });
 
 it("forgets one transaction, never a later one", () => {

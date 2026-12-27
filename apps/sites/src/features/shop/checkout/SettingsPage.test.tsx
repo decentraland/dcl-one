@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import "../test-setup";
+import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -435,6 +436,18 @@ describe("the settings page (authorizations)", () => {
     await waitFor(() => expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: built, amount: 0n }]));
   });
 
+  /** The page, and the same one opened again with what it read before. */
+  function reopened(demo: ReturnType<typeof createDemo>) {
+    const shell = (page: ReactNode) => <DemoShell demo={demo} path="/shop/settings">{page}</DemoShell>;
+    const { rerender } = render(shell(<SettingsPage />));
+    return () => {
+      rerender(shell(null));
+      rerender(shell(<SettingsPage />));
+    };
+  }
+  const NOTHING = "Nothing is on for your MANA or the items you have.";
+  const OFFLINE = "You're offline. We'll check your permissions when you're back online.";
+
   it("says so too when one read as off before can't be read again, and lists it once it is read as on", async () => {
     let down = false;
     const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [], total: 0 }), sales: () => ({ data: [], total: 0 }) } });
@@ -444,21 +457,63 @@ describe("the settings page (authorizations)", () => {
       if (down && JSON.stringify(args).includes(MARKET.slice(2))) throw new Error("down");
       return call(...args);
     };
-    const shell = (page: ReactNode) => <DemoShell demo={demo} path="/shop/settings">{page}</DemoShell>;
-    const { rerender } = render(shell(<SettingsPage />));
-    const nothing = "Nothing is on for your MANA or the items you have.";
-    expect(await screen.findByText(nothing)).toBeInTheDocument();
+    const open = reopened(demo);
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
     // Turned on elsewhere, and the page opened again with what it read before.
     allow(demo, 137, MARKET);
     down = true;
-    rerender(shell(null));
-    rerender(shell(<SettingsPage />));
+    open();
     expect(await screen.findByText(/We couldn't check all your permissions/)).toBeInTheDocument();
-    expect(screen.queryByText(nothing)).toBeNull();
+    expect(screen.queryByText(NOTHING)).toBeNull();
     down = false;
     await press(screen.getByRole("button", { name: "Try again" }));
     expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
     expect(screen.queryByText(/We couldn't check/)).toBeNull();
+  });
+
+  it.each([
+    ["it read nothing yet", false],
+    ["it read them as off before", true],
+  ])("says it is offline, never that nothing is on, when %s, and reads them once it is back", async (_, before) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [], total: 0 }), sales: () => ({ data: [], total: 0 }) } });
+    if (!before) onlineManager.setOnline(false);
+    const open = reopened(demo);
+    if (before) {
+      expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+      onlineManager.setOnline(false);
+      open();
+    }
+    allow(demo, 137, MARKET);
+    expect(await screen.findByText(OFFLINE)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(NOTHING)).toBeNull();
+    act(() => onlineManager.setOnline(true));
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    await waitFor(() => expect(screen.queryByText(OFFLINE)).toBeNull());
+    expect(screen.queryByText("Checking your permissions…")).toBeNull();
+  });
+
+  it("says it is checking, never that nothing is on, while one read as off before is read again", async () => {
+    const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [], total: 0 }), sales: () => ({ data: [], total: 0 }) } });
+    const reader = demo.services.reader!;
+    const call = reader.call.bind(reader);
+    let wait: Promise<void> | null = null;
+    reader.call = async (...args) => {
+      if (JSON.stringify(args).includes(MARKET.slice(2))) await wait;
+      return call(...args);
+    };
+    const open = reopened(demo);
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    let answer = () => {};
+    wait = new Promise((done) => (answer = done));
+    open();
+    expect(await screen.findByText("Checking your permissions…")).toBeInTheDocument();
+    // The others have answered by now.
+    await act(async () => new Promise((done) => setTimeout(done, 100)));
+    expect(screen.getByText("Checking your permissions…")).toBeInTheDocument();
+    expect(screen.queryByText(NOTHING)).toBeNull();
+    await act(async () => answer());
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
   });
 
   it("says when one can't be read, never that it is off, and reads it again when asked", async () => {
