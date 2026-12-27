@@ -5,7 +5,7 @@
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const magic = vi.hoisted(() => ({ isLoggedIn: vi.fn(), request: vi.fn() }));
 vi.mock("magic-sdk", () => ({
@@ -338,10 +338,22 @@ describe("the settings page of an email account", () => {
     const demo = settings({ relay: "refuse" });
     await press();
     expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't turn this off right now. Try again later. It's still on.");
+    expect(screen.queryByText(/^Turned off/)).toBeNull();
     demo.relay.state.mode = "ok";
     await press();
     await gone();
     expect(demo.methods).not.toContain("eth_sendTransaction");
+  });
+
+  it("signs and sends nothing with the relay off, and says it is still on", async () => {
+    vi.stubEnv("VITE_SHOP_GASLESS", "false");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const demo = settings();
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't turn this off right now. Try again later. It's still on.");
+    expect([signed, demo.relay.posts.length]).toEqual([0, 0]);
+    // The in-app wallet isn't asked for anything, a transaction of its own included.
+    expect(demo.methods).toEqual([]);
   });
 
   it("says when it is limited", async () => {

@@ -100,6 +100,24 @@ describe("the settings page (authorizations)", () => {
     });
     await waitFor(() => expect(rows()).toHaveLength(4));
     expect(rows().join("\n")).toMatch(/Unlimited MANADecentraland Rentals[^]*Up to 100 MANADecentraland NAMEs[^]*All your LANDDecentraland Rentals[^]*All your EstatesDecentraland Rentals/);
+    expect(rows()[2]).toContain("can't be rented until it's on again. The exception is anything you haven't claimed back from a rental that ended.");
+  });
+
+  it("lists every contract that may spend the account's MANA, on both networks", async () => {
+    const [polygon, ethereum] = [requireContracts(CHAIN.POLYGON), requireContracts(CHAIN.ETHEREUM)];
+    const spenders = [
+      ...[polygon.collectionStore!, polygon.creditsManager!, polygon.legacyMarketplace!, polygon.bids!, ...polygon.offChainMarketplaces].map(({ address }) => [137, address] as const),
+      ...[ethereum.legacyMarketplace!, ethereum.bids!, ethereum.rentals!, ...ethereum.offChainMarketplaces].map(({ address }) => [1, address] as const),
+      [1, LAND.nameController] as const,
+    ];
+    expect(spenders).toHaveLength(14);
+    renderSettings({}, (demo) => spenders.forEach(([chain, spender]) => allow(demo, chain, spender)));
+    await waitFor(() => expect(rows()).toHaveLength(spenders.length));
+    const linked = screen.getAllByTestId("authorization").map((row) => {
+      const { host, pathname } = new URL(within(row).getByRole<HTMLAnchorElement>("link").href);
+      return `${host.includes("polygon") ? 137 : 1}:${pathname.split("/").pop()!.toLowerCase()}`;
+    });
+    expect(linked.sort()).toEqual(spenders.map(([chain, spender]) => `${chain}:${spender.toLowerCase()}`).sort());
   });
 
   it("lists the original Marketplace's permission over a collection, LAND, Estates and NAMEs, and says what each moves", async () => {
@@ -146,7 +164,23 @@ describe("the settings page (authorizations)", () => {
     await waitFor(() => expect(demo.relay.posts).toHaveLength(0));
     await act(async () => decline());
     expect(await screen.findByRole("alert")).toHaveTextContent("You declined it in your wallet. It's still on.");
+    expect(screen.queryByText(/^Turned off/)).toBeNull();
     expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+  });
+
+  it("doesn't say it was declined, nor that it is still on, when the wallet fails otherwise", async () => {
+    renderSettings({}, (d) => {
+      allow(d, 137, MARKET);
+      const provider = d.host.provider!()!;
+      const request = provider.request.bind(provider);
+      // Neither the relay's signature nor the wallet's own transaction, which it tries next.
+      provider.request = (asked) => (["eth_signTypedData_v4", "eth_sendTransaction"].includes(asked.method) ? Promise.reject(new Error("The wallet could not sign")) : request(asked));
+    });
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("That didn't go through. Try again.");
+    expect(alert).not.toHaveTextContent(/declined|still on/);
+    expect(screen.queryByText(/^Turned off/)).toBeNull();
   });
 
   it("an Ethereum one needs the wallet on Ethereum: it asks to switch, never switches by itself", async () => {

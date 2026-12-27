@@ -20,7 +20,8 @@ const TEXT: Record<Exclude<PermissionUse, SellUse>, Text> = {
   credits: { what: "Pays the MANA part when you buy with Credits and MANA.", off: "your next purchase asks only for the MANA it needs." },
   rent: { what: "Pays for LAND you rent.", off: "your next rental asks for it again." },
   name: { what: "Pays for NAMEs you buy with MANA.", off: "your next NAME asks for it again." },
-  "rent-out": { what: "Holds what you put up for rent while someone rents it.", off: "what you have listed for rent can't be rented until it's on again. Rentals already running aren't affected." },
+  // The contract takes the LAND from its owner only when it doesn't hold it already.
+  "rent-out": { what: "Holds what you put up for rent while someone rents it.", off: "what you have listed for rent can't be rented until it's on again. The exception is anything you haven't claimed back from a rental that ended. Rentals already running aren't affected." },
 };
 
 type SellUse = "sell" | "old-sell" | "original-sell";
