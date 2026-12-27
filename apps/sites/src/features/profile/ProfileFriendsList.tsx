@@ -15,17 +15,24 @@ import { useProfile } from "./hooks";
 import { ProfileDialogNavigation, RenderMemberProfile } from "./profile-dialog";
 import { profileHref, type ProfileTab } from "./tabs";
 
-function friendInfo(address: string, profile?: MemberProfile) {
-  const addressLabel = shortAddress(address);
+function friendAvatar(address: string, profile?: MemberProfile) {
   return {
     key: address,
-    href: profileHref(address),
-    name: profile?.name || addressLabel,
-    addressLabel,
+    name: profile?.name ?? "",
     picture: profile?.picture ?? undefined,
     nameColor: profile?.name
       ? getAvatarBackgroundColor(getDisplayName(profile.name, profile.claimed, address))
       : undefined,
+  };
+}
+
+function friendInfo(address: string, profile?: MemberProfile) {
+  const addressLabel = shortAddress(address);
+  return {
+    ...friendAvatar(address, profile),
+    href: profileHref(address),
+    name: profile?.name || addressLabel,
+    addressLabel,
     verified: profile?.claimed === true,
   };
 }
@@ -146,7 +153,7 @@ export function ProfileFriendsAction({
       {showButton ? (
         <ProfileFriendsButton
           mutual={Boolean(mutualOf)}
-          avatars={preview.map((address) => friendInfo(address, profiles.data?.[address]))}
+          avatars={preview.map((address) => friendAvatar(address, profiles.data?.[address]))}
           count={count}
           triggerRef={triggerRef}
           onOpen={() => dialog && mutualOf ? dialog.showMutual(mutualOf, count) : setOpenCount(count)}

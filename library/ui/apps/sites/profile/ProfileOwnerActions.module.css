@@ -147,6 +147,8 @@
 }
 
 .mutualButton {
+  /* Both profile headers use a 6px gap between the pictures and count. */
+  --button-gap: 6px;
   padding-inline: var(--dcl-space-0);
 }
 

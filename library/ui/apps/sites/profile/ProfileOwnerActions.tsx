@@ -357,6 +357,8 @@ export function ProfileFriendsButton({
               <ProfilePic
                 key={key}
                 name={name}
+                fallback={name ? 'initial' : 'blockie'}
+                seed={key}
                 src={picture}
                 nameColor={nameColor}
                 size={28}

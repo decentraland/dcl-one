@@ -515,15 +515,19 @@ describe("friends counters", () => {
     expect(net.profiles.mock.calls[0]?.[0]).toEqual([shared[2]]);
   });
 
-  it("opens the dialog even if the pictures are still loading or fail", async () => {
+  it.each(["pending", "failed"])("opens with distinct wallet pictures while the profile batch is %s", async (state) => {
     let fail!: (error: Error) => void;
     net.fetchMutualFriendsPage.mockResolvedValue({ addresses: shared, total: 3 });
     net.profiles.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
     show(<MemoryRouter><ProfileMemberActions address={OTHER} name="Bob" /></MemoryRouter>);
     const trigger = await findButton("3 Mutual friends");
-    expect(trigger).toHaveProperty("disabled", false);
-    fail(new Error("offline"));
-    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await waitFor(() => expect(net.profiles).toHaveBeenCalledTimes(1));
+    if (state === "failed") {
+      fail(new Error("offline"));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    }
+    const patterns = trigger.querySelectorAll('[data-fallback="blockie"] path');
+    expect(new Set(Array.from(patterns, (pattern) => pattern.getAttribute("d"))).size).toBe(3);
     await userEvent.click(trigger);
     expect(await screen.findByRole("dialog", { name: "Mutual friends (3)" })).toBeTruthy();
   });
