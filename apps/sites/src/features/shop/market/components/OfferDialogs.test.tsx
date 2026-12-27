@@ -23,7 +23,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { markListingCancelled } from "../lib/dead-listings";
 import { createBidTrade, resetPendingPermissionsForTests, TRADE_ASSET, tradeTypedData, type Trade } from "../lib/trades";
-import { WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { READ_TIMEOUT_MS, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { acceptBid, bidPrice, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
 import { fakeChain, fakeShop, fakeWallet, legacyBidStub, listingRow, noWait, openListings, type ContractStub } from "../testing";
@@ -707,6 +707,24 @@ describe("AcceptOfferDialog", () => {
         expect([reads, posts, wallet.sent.length, wallet.signed.length, locked()]).toEqual([3, 0, 0, 0, false]);
         await accept();
         expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      });
+
+      it("should read again after a read that never ended, whose late answer changes nothing", async () => {
+        await waiting();
+        const real = globalThis.setTimeout;
+        const short = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...rest: unknown[]) => real(run, ms === READ_TIMEOUT_MS ? 5 : ms, ...rest)) as typeof setTimeout);
+        onTestFinished(() => short.mockRestore());
+        let late: (rows: unknown[]) => void = () => {};
+        listings = () => (reads++, new Promise<unknown[]>((resolve) => (late = resolve)) as never);
+        await quarter();
+        late([]);
+        await settle();
+        expect([reads, screen.getByTestId("shop-accept-blocked").textContent]).toEqual([1, expect.stringContaining(LISTED)]);
+        listings = () => (reads++, []);
+        fireEvent.focus(window);
+        await settle();
+        expect(reads).toBe(2);
+        expect(screen.getByTestId("shop-accept-confirm")).toBeInTheDocument();
       });
 
       it("should read nothing while nobody sees the page, nor once it is closed", async () => {

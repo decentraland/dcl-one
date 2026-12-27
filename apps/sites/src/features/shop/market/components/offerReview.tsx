@@ -16,7 +16,7 @@ import { DialogButton } from "../../checkout/components/CheckoutDialog";
 import { sawRemoved } from "../../seller/components/listingCancellation";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { liveTradeId } from "../lib/dead-listings";
-import { bounded } from "../lib/tx";
+import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
 import { TokenListedError } from "../purchase/bids";
 import { hasListing, showsOnSale } from "../purchase/ownListing";
 import { ManaAmount, manaNetworkOf } from "./kit";
@@ -58,9 +58,10 @@ export function useOwnListing(token: TokenRecord, seller: string | null): { bloc
   const waits = found || shown;
   const now = useRef({ look: async () => {} });
   now.current.look = async () => {
-    if (!seller || (await hasListing(shopClient(), seller, token, dead))) return;
+    // A read that never ends would hold back every later one. Ended here, its late answer changes nothing.
+    if (!seller || (await bounded(hasListing(shopClient(), seller, token, dead), READ_TIMEOUT_MS))) return;
     setFound(false);
-    if (shown) await readToken();
+    if (shown) await bounded(readToken(), REFRESH_MS);
   };
   useEffect(() => {
     if (!waits) return;
