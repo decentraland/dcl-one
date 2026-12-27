@@ -113,7 +113,7 @@ export const permissionSentQuery = (permission: Permission, account: string, rea
     queryFn: async ({ client, signal }): Promise<string | null> => {
       const sent = sentPermission(account, permission.id);
       if (!sent) return null;
-      const ended = await withDeadline((within) => permissionSendEnded(sent, permission.chainId, reader, within), READ_MS, signal).catch(() => false);
+      const ended = await withDeadline((within) => permissionSendEnded(sent, permission.chainId, reader, within), READ_MS, signal).catch(() => null);
       if (!ended) return sent.hash;
       const { queryKey } = permissionQuery(permission, account, reader);
       await client.invalidateQueries({ queryKey });
