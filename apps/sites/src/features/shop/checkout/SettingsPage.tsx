@@ -4,9 +4,9 @@
 //       Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd. /shop/authorizations aliases here.
 // The permissions the account gave Decentraland's contracts that are on now, each with a button that turns it off. None is
 // turned on here: each purchase, offer, sale or rental asks for the one it needs.
-import { Alert, Button, CopyFeedback, GeneralCheck, GeneralCopy, ProfilePic, ShopContractLink } from "@dcl/one-ui";
+import { Alert, Button, cardRarity, CopyFeedback, GeneralCheck, GeneralCopy, ProfilePic, ShopCategoryLandsIcon, ShopCategoryNamesIcon, ShopCollectionBadge, ShopContractLink, ShopManaMark, useShopQuery } from "@dcl/one-ui";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ThirdwebError } from "@/data/lib/auth/thirdweb";
 import { signedInAs } from "@/data/lib/auth/typed-data";
@@ -14,6 +14,7 @@ import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { collectionNameQuery, itemPermissions, manaPermissions, permissionQuery, permissionSentQuery, type Permission } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission } from "@/data/lib/shop/checkout/permissionSends";
+import { shopReads } from "@/data/lib/shop/reads";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { isPendingTxError, isRevertedTxError, type TxPendingError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { setAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
@@ -25,14 +26,17 @@ import { provedNotSent } from "@shop/checkout/chain/metatx";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
+import { collectionPreviewQuery } from "@shop/discovery/lib/collectionPreview";
 import { fetchSellerSales } from "@shop/market/sales";
 import { shortAddress } from "@shop/model/address";
-import { chainLabel } from "@shop/model/chain";
+import { chainLabel, isPolygon } from "@shop/model/chain";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
+import { SHOP_BASE } from "@shop/route-aliases";
+import { CardLink } from "../discovery/components/CardLink";
 import { walletRefused } from "../market/lib/tx";
 import { MarketSignIn } from "../seller/pages/SellerSignIn";
 import accessibility from "../ShopAccessibility.module.css";
-import { holderName, limitText, permissionText, propertyName } from "./permissionText";
+import { actionOf, ACTIONS, alsoFor, holderName, limitText, permissionText, propertyName } from "./permissionText";
 import { EnsureQueryClient, useShopServices } from "./services";
 import styles from "./SettingsPage.module.css";
 
@@ -59,10 +63,49 @@ function revokeFailure(e: unknown, sent: boolean, signedIn: boolean): string {
   return `${relayLimitText(e) ?? "We couldn't turn this off right now. Try again later."} It's still on.`;
 }
 
+/** `text`, which names MANA or an amount of it, after the mark of the MANA of `chainId` and never on two lines. */
+function Mana({ chainId, text }: { chainId: number; text: string }) {
+  return (
+    <span className={styles.mana}>
+      <ShopManaMark network={isPolygon(chainId) ? "polygon" : "ethereum"} chainId={chainId} size={14} />
+      {text}
+    </span>
+  );
+}
+
+/** `text` with MANA's mark where it first names it, before its amount when it says one. */
+function WithMana({ text, chainId }: { text: string; chainId: number }) {
+  const named = /(\d\S* )?\bMANA\b/.exec(text);
+  if (!named) return text;
+  return (
+    <>
+      {text.slice(0, named.index)}
+      <Mana chainId={chainId} text={named[0]} />
+      {text.slice(named.index + named[0].length)}
+    </>
+  );
+}
+
+/** A collection, with the picture of its first item: its address stands for a name that isn't known. */
+function CollectionTitle({ contract, name }: { contract: string; name: string }) {
+  const { key, read, staleMs } = collectionPreviewQuery(contract, shopReads);
+  const first = useShopQuery(key, read, { staleMs }).data?.items[0];
+  return <ShopCollectionBadge wrap linkComponent={CardLink} href={`${SHOP_BASE}/collection/${contract}`} name={name} image={first?.thumbnail} rarity={cardRarity(first?.rarity)} label={(shown) => <>All your items in {shown}</>} />;
+}
+
+function PropertyTitle({ name }: { name: string }) {
+  return (
+    <span className={styles.property}>
+      <span className={styles.propertyIcon}>{name === "NAMEs" ? <ShopCategoryNamesIcon /> : <ShopCategoryLandsIcon />}</span>
+      All your {name}
+    </span>
+  );
+}
+
 type RowProps = { permission: Permission; account: string; control: Control; onOff: (name: string) => void };
 
-/** `twin`: another collection here has the same name, so its address tells them apart. */
-function PermissionRow({ permission, account, control, onOff, title, twin = false }: RowProps & { title: string; twin?: boolean }) {
+/** `title` names it in words and `heading` draws it. `twin`: another collection here has the same name, so its address tells them apart. */
+function PermissionRow({ permission, account, control, onOff, title, heading, twin = false }: RowProps & { title: string; heading: ReactNode; twin?: boolean }) {
   const services = useShopServices();
   const wallet = useShopWallet();
   const qc = useQueryClient();
@@ -79,6 +122,7 @@ function PermissionRow({ permission, account, control, onOff, title, twin = fals
   const network = chainLabel(permission.chainId);
   const holder = holderName(permission);
   const text = permissionText(permission);
+  const also = alsoFor(permission);
   const named = `${twin ? `${title} (${shortAddress(permission.contractAddress)})` : title}, ${holder} on ${network}`;
 
   const settings = () => ({
@@ -195,7 +239,8 @@ function PermissionRow({ permission, account, control, onOff, title, twin = fals
   return (
     <li className={styles.permission} data-testid="authorization">
       <div className={styles.about}>
-        <h3 className={styles.name}>{title}</h3>
+        <h3 className={styles.name}>{heading}</h3>
+        {also ? <p className={styles.also}>{also}</p> : null}
         {twin ? (
           <p className={styles.text}>
             Collection <ShopContractLink name={shortAddress(permission.contractAddress)} href={explorerAddressUrl(permission.chainId, permission.contractAddress)} />
@@ -204,7 +249,9 @@ function PermissionRow({ permission, account, control, onOff, title, twin = fals
         <p className={styles.text}>
           <ShopContractLink name={holder} href={explorerAddressUrl(permission.chainId, permission.spenderAddress)} /> on {network}
         </p>
-        <p className={styles.text}>{text.what}</p>
+        <p className={styles.text}>
+          <WithMana text={text.what} chainId={permission.chainId} />
+        </p>
         {control === "none" ? null : <p className={styles.text}>If you turn it off, {text.off}</p>}
         {control === "wallet" && permission.chainId !== settlementChainId() ? <p className={styles.text}>Turning it off has an Ethereum network fee, paid in ETH.</p> : null}
         {onItsWay && !busy ? (
@@ -286,8 +333,7 @@ function usePermissions(account: string | null) {
   const names = new Map(collections.map((contract, i) => [contract, read[i]?.data || shortAddress(contract)]));
   const failed = [held, sold, ...states].filter((q) => q.isError && q.data === undefined);
   return {
-    mana: on.filter(({ state }) => state.amount !== null),
-    items: on.filter(({ state }) => state.amount === null),
+    on,
     names,
     checking: held.isLoading || sold.isLoading || states.some((q) => q.isLoading),
     failed: failed.length > 0,
@@ -303,8 +349,8 @@ function SettingsScreen() {
   const kind = wallet.host?.walletKind ?? null;
   const pol = settlementChainId();
   const controlOf = ({ chainId }: Permission): Control => (showsWalletConfirmations(kind) ? "wallet" : kind === "managed" && chainId === pol ? "relay" : "none");
-  const { mana, items, names, checking, failed, cut, retry } = usePermissions(account);
-  const intro = useRef<HTMLParagraphElement>(null);
+  const { on, names, checking, failed, cut, retry } = usePermissions(account);
+  const intro = useRef<HTMLDivElement>(null);
   const [turnedOff, setTurnedOff] = useState("");
 
   if (!account) {
@@ -320,7 +366,17 @@ function SettingsScreen() {
     setTurnedOff(`Turned off: ${name}.`);
     intro.current?.focus();
   };
-  const none = mana.length === 0 && items.length === 0;
+  const row = ({ permission, state }: (typeof on)[number]) => {
+    const shared = { permission, account, control: controlOf(permission), onOff };
+    const key = `${account}:${permission.id}`;
+    if (state.amount !== null) return <PermissionRow key={key} {...shared} title={limitText(state.amount)} heading={<WithMana text={limitText(state.amount)} chainId={permission.chainId} />} />;
+    const property = propertyName(permission);
+    if (property) return <PermissionRow key={key} {...shared} title={`All your ${property}`} heading={<PropertyTitle name={property} />} />;
+    const contract = permission.contractAddress;
+    const name = names.get(contract) ?? shortAddress(contract);
+    const twin = [...names.values()].filter((other) => other.trim().toLowerCase() === name.trim().toLowerCase()).length > 1;
+    return <PermissionRow key={key} {...shared} title={`All your items in ${name}`} heading={<CollectionTitle contract={contract} name={name} />} twin={twin} />;
+  };
 
   return (
     <main className={styles.page} aria-labelledby="shop-settings-title">
@@ -350,11 +406,13 @@ function SettingsScreen() {
       <div className={styles.row}>
         <div className={styles.label}>Authorizations</div>
         <div className={styles.value}>
-          <p ref={intro} tabIndex={-1} className={styles.intro}>
-            These are the permissions you gave Decentraland&apos;s contracts when you bought, sold, rented or made an offer. If you turn one off and need it again, the Shop asks for it then.{" "}
-            {/* A wallet's goes through the relay, or from the wallet itself when that is down. */}
-            {showsWalletConfirmations(kind) ? "Turning one off on Polygon is usually free. If it isn't, your wallet shows the fee first." : "Turning one off on Polygon is free."}
-          </p>
+          <div ref={intro} tabIndex={-1} className={styles.intro}>
+            <Alert tone="info" role="note">
+              You gave these permissions when you bought, sold, rented or made an offer. If you turn one off, the Shop asks for it again when you need it.{" "}
+              {/* A wallet's goes through the relay, or from the wallet itself when that is down. */}
+              {showsWalletConfirmations(kind) ? "Turning one off on Polygon is usually free; if it isn't, your wallet shows the fee first." : "Turning one off on Polygon is free."}
+            </Alert>
+          </div>
           {failed ? (
             <div className={styles.unread}>
               <Alert tone="warning" action={<Button variant="secondary" size="sm" onClick={retry}>Try again</Button>}>
@@ -362,43 +420,24 @@ function SettingsScreen() {
               </Alert>
             </div>
           ) : null}
-          {mana.length > 0 ? (
-            <section className={styles.group} aria-labelledby="shop-settings-mana">
-              <h2 id="shop-settings-mana" className={styles.groupTitle}>
-                Your MANA
-              </h2>
-              <ul className={styles.list}>
-                {mana.map(({ permission, state }) => (
-                  <PermissionRow key={`${account}:${permission.id}`} permission={permission} account={account} control={controlOf(permission)} onOff={onOff} title={limitText(state.amount ?? 0n)} />
-                ))}
-              </ul>
-            </section>
-          ) : null}
-          {items.length > 0 ? (
-            <section className={styles.group} aria-labelledby="shop-settings-items">
-              <h2 id="shop-settings-items" className={styles.groupTitle}>
-                Your items
-              </h2>
-              <ul className={styles.list}>
-                {items.map(({ permission }) => {
-                  const row = { permission, account, control: controlOf(permission), onOff };
-                  const property = propertyName(permission);
-                  const key = `${account}:${permission.id}`;
-                  if (property) return <PermissionRow key={key} {...row} title={`All your ${property}`} />;
-                  const name = names.get(permission.contractAddress) ?? shortAddress(permission.contractAddress);
-                  const twin = [...names.values()].filter((other) => other.trim().toLowerCase() === name.trim().toLowerCase()).length > 1;
-                  return <PermissionRow key={key} {...row} title={`All your items in ${name}`} twin={twin} />;
-                })}
-              </ul>
-            </section>
-          ) : null}
+          {(Object.keys(ACTIONS) as (keyof typeof ACTIONS)[]).map((action) => {
+            const rows = on.filter(({ permission }) => actionOf(permission) === action);
+            return rows.length === 0 ? null : (
+              <section key={action} className={styles.group} aria-labelledby={`shop-settings-${action}`}>
+                <h2 id={`shop-settings-${action}`} className={styles.groupTitle}>
+                  {ACTIONS[action]}
+                </h2>
+                <ul className={styles.list}>{rows.map(row)}</ul>
+              </section>
+            );
+          })}
           {/* Always here, so a screen reader hears what it says as it changes. */}
           <p className={styles.status} role="status">
             {checking
               ? "Checking your permissions…"
               : cut
                 ? "You have more items or sales than this page checks, so a permission may be missing here."
-                : none && !failed
+                : on.length === 0 && !failed
                   ? "Nothing is on for your MANA or the items you have."
                   : null}
           </p>

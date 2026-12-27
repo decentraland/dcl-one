@@ -7,11 +7,39 @@ import { formatManaPrice, type ManaWei } from "@shop/model/money";
 
 type Text = { what: string; off: string };
 
+/** What the account does with a permission: the page's groups, in its order. */
+export const ACTIONS = { buy: "Buy", offers: "Offers", sell: "Sell", rent: "Rent", publish: "Publish" } as const;
+export type PermissionAction = keyof typeof ACTIONS;
+
+/** The action a permission is listed under. */
+const ACTION: Record<PermissionUse, PermissionAction> = {
+  store: "buy",
+  market: "buy",
+  "old-market": "buy",
+  "original-market": "buy",
+  "first-market": "buy",
+  credits: "buy",
+  name: "buy",
+  "old-offers": "offers",
+  sell: "sell",
+  "old-sell": "sell",
+  "original-sell": "sell",
+  "first-sell": "sell",
+  rent: "rent",
+  "rent-out": "rent",
+  publish: "publish",
+};
+
+export const actionOf = ({ use }: Permission): PermissionAction => ACTION[use];
+
+/** What else one permission serves: it is on, or off, for both. */
+export const alsoFor = ({ use }: Permission): string | null => (use === "market" ? "Also pays for your offers when someone accepts them" : null);
+
 /** `what` it is for, and what happens once it is `off`: the end of "If you turn it off, …". */
 const TEXT: Record<Exclude<PermissionUse, SellUse>, Text> = {
   store: { what: "Pays for new items you buy from creators with MANA.", off: "your next purchase asks for it again." },
   market: {
-    what: "Pays for items you buy with MANA, and for your offers when someone accepts them.",
+    what: "Pays for items you buy with MANA.",
     off: "your open offers can't be accepted until it's on again. Your next purchase or offer asks for it.",
   },
   "old-market": { what: "Pays for listings and offers made on an earlier version of the Marketplace.", off: "offers you still have open there can't be accepted." },

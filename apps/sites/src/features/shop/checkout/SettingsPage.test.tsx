@@ -86,7 +86,7 @@ describe("the settings page (authorizations)", () => {
     });
     await waitFor(() => expect(rows()).toHaveLength(3));
     await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
-    expect(rows()[0]).toMatch(/^Unlimited MANADecentraland Marketplace V3 on Polygon/i);
+    expect(rows()[0]).toMatch(/^Unlimited MANAAlso pays for your offers when someone accepts themDecentraland Marketplace V3 on Polygon/i);
     expect(screen.getByText(/Turning one off on Polygon is usually free/)).toBeInTheDocument();
     expect(rows()[0]).not.toContain("fee");
     expect(rows()[1]).toMatch(/^Up to 250 MANADecentraland Offers on Ethereum/);
@@ -104,8 +104,41 @@ describe("the settings page (authorizations)", () => {
       approve(demo, 1, LAND.estate, LAND.rentals);
     });
     await waitFor(() => expect(rows()).toHaveLength(4));
-    expect(rows().join("\n")).toMatch(/Unlimited MANADecentraland Rentals[^]*Up to 100 MANADecentraland NAMEs[^]*All your LANDDecentraland Rentals[^]*All your EstatesDecentraland Rentals/);
+    expect(rows().join("\n")).toMatch(/Up to 100 MANADecentraland NAMEs[^]*Unlimited MANADecentraland Rentals[^]*All your LANDDecentraland Rentals[^]*All your EstatesDecentraland Rentals/);
     expect(rows()[2]).toContain("can't be rented until it's on again. The exception is anything you haven't claimed back from a rental that ended.");
+  });
+
+  it("groups them by what the account does, each once, with its network's MANA mark", async () => {
+    renderSettings({}, (demo) => {
+      for (const { address } of [requireContracts(CHAIN.POLYGON).collectionStore!, getContract(ContractName.CollectionManager, 137), { address: MARKET }]) allow(demo, 137, address);
+      allow(demo, 1, requireContracts(CHAIN.ETHEREUM).bids!.address, 250n * 10n ** 18n);
+      allow(demo, 1, LAND.rentals);
+      approve(demo, 137, BOOK.collection, MARKET);
+      approve(demo, 1, LAND.land, LAND.rentals);
+    });
+    await waitFor(() => expect(rows()).toHaveLength(7));
+    const groups = screen.getAllByRole("region").map((group) => {
+      const inside = within(group).getAllByTestId("authorization");
+      return [within(group).getByRole("heading", { level: 2 }).textContent, ...inside.map((row) => `${within(row).getByRole("heading", { level: 3 }).textContent} ${row.querySelector("h3 [data-network]")?.getAttribute("data-network") ?? "-"}`)];
+    });
+    expect(groups).toEqual([
+      ["Buy", "Unlimited MANA polygon", "Unlimited MANA polygon"],
+      ["Offers", "Up to 250 MANA ethereum"],
+      ["Sell", expect.stringMatching(/^All your items in .* -$/)],
+      ["Rent", "Unlimited MANA ethereum", "All your LAND -"],
+      ["Publish", "Unlimited MANA polygon"],
+    ]);
+    expect(rows().filter((row) => row.includes("Also pays for your offers when someone accepts them"))).toEqual([expect.stringContaining("Decentraland Marketplace V3")]);
+  });
+
+  it("shows a collection with its first item's picture, and links to it", async () => {
+    const item = { id: "one", contractAddress: BOOK.collection, itemId: "0", name: "Visor", thumbnail: "https://example.com/visor.png", rarity: "epic", category: "wearable", creator: BOOK.creator, chainId: 137, network: "MATIC" };
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown) => new Response(JSON.stringify({ data: String(url).includes("/catalog/items") ? [item] : [], total: 1 }), { headers: { "content-type": "application/json" } })));
+    renderSettings({}, (demo) => approve(demo, 137, BOOK.collection, MARKET));
+    const link = await screen.findByRole("link", { name: /^All your items in / });
+    expect(new URL((link as HTMLAnchorElement).href).pathname).toBe(`/shop/collection/${BOOK.collection.toLowerCase()}`);
+    await waitFor(() => expect(link.querySelector("img")?.src).toContain("visor.png"));
+    expect(link.querySelector("[data-rarity=epic]")).not.toBeNull();
   });
 
   it("lists every contract that may spend the account's MANA, on both networks", async () => {
@@ -153,7 +186,9 @@ describe("the settings page (authorizations)", () => {
     expect(await screen.findByText(/^Turned off: Unlimited MANA, Decentraland Marketplace V3 on Polygon\.$/i)).toBeInTheDocument();
     expect(await screen.findByText("Nothing is on for your MANA or the items you have.")).toBeInTheDocument();
     expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: MARKET, amount: 0n }]);
-    expect(document.activeElement).toHaveTextContent(/^These are the permissions you gave/);
+    expect(document.activeElement).toHaveTextContent(/^You gave these permissions when/);
+    // It explains and never changes: read with the page, not announced.
+    expect(within(document.activeElement as HTMLElement).getByRole("note")).toBeInTheDocument();
   });
 
   it("says to confirm it in the wallet while that is open, and that it is still on when declined", async () => {
