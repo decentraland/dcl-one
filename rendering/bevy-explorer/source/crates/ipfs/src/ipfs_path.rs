@@ -739,6 +739,12 @@ impl IpfsPath {
         self.ipfs_type.hash(context).map(|h| h.into_owned())
     }
 
+    /// Whether the scene or entity this path belongs to has the file. `hash` alone does not tell:
+    /// it gives a url that is not in the content map a hash too.
+    pub fn is_in_content_map(&self, context: &IpfsContext) -> bool {
+        self.ipfs_type.hash_names_content(context)
+    }
+
     pub fn cache_key(&self, context: &IpfsContext) -> Option<CacheKey> {
         let hash = self.hash(context)?;
         if !self.should_cache(&hash) {

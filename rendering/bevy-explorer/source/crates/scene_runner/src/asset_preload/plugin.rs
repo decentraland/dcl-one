@@ -149,9 +149,10 @@ fn asset_load_on_insert(
         // Without a render app (the headless server) nothing plays a preloaded clip or sound, so
         // no file is loaded before the scene places it: a file the scene has is ready.
         if no_render_app.is_some() {
-            let state = match content_hash() {
-                Some(_) => LoadingState::Finished,
-                None => LoadingState::NotFound,
+            let state = if ipfs_path.is_in_content_map(&ipfas.ipfs().context.blocking_read()) {
+                LoadingState::Finished
+            } else {
+                LoadingState::NotFound
             };
             report(file_path, state);
             continue;

@@ -302,17 +302,22 @@ fn an_app_without_a_render_app_reports_a_listed_file_finished_without_loading_it
 #[test]
 fn an_app_without_a_render_app_reports_a_file_the_scene_lacks_not_found() {
     const MISSING: &str = "models/missing.glb";
+    // a server does not fetch an address the scene names, so placing this model fails
+    const ADDRESS: &str = "https://example.com/models/step.glb";
     let mut app = app_without_a_render_app();
     let asset_load = spawn_asset_load_of_step(&mut app);
     // the scene asks for another file later: the new list is reported whole
     app.world_mut().entity_mut(asset_load).insert(AssetLoad {
-        assets: vec![STEP_FILE.to_owned(), MISSING.to_owned()],
+        assets: [STEP_FILE, MISSING, ADDRESS].map(str::to_owned).to_vec(),
     });
 
-    assert_eq!(
-        reported_for(&app, asset_load, MISSING),
-        [LoadingState::Loading, LoadingState::NotFound]
-    );
+    for file in [MISSING, ADDRESS] {
+        assert_eq!(
+            reported_for(&app, asset_load, file),
+            [LoadingState::Loading, LoadingState::NotFound],
+            "{file}"
+        );
+    }
     assert_eq!(
         reported_for(&app, asset_load, STEP_FILE).last(),
         Some(&LoadingState::Finished)
