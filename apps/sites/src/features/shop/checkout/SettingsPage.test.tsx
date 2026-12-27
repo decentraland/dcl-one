@@ -1,23 +1,23 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { marketplaceOn } from "../market/testing-flags";
+import { LAND_NETWORKS } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
-import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 
-function renderSettings(s: Partial<DemoScenario> = {}) {
+function renderSettings(s: Partial<DemoScenario> = {}, before?: (demo: ReturnType<typeof createDemo>) => void) {
   const demo = createDemo({
     session: "web3",
-    handlers: { nfts: () => ({ data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }] }) },
+    handlers: { nfts: () => ({ data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }] }), sales: () => ({ data: [], total: 0 }) },
     ...s,
   });
+  before?.(demo);
   render(
     <DemoShell demo={demo} path="/shop/settings">
       <SettingsPage />
@@ -26,11 +26,16 @@ function renderSettings(s: Partial<DemoScenario> = {}) {
   return demo;
 }
 
-const rowOf = (name: RegExp, chain: string) =>
-  screen.getAllByTestId("authorization").find((r) => name.test(r.textContent ?? "") && (r.textContent ?? "").includes(`on ${chain}`))!;
+const MARKET = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
+const LAND = LAND_NETWORKS[CHAIN.ETHEREUM]!;
+const allow = (demo: ReturnType<typeof createDemo>, chain: number, spender: string, amount = 10n ** 30n) => demo.chain.allowances.set(`${chain}:${BOOK.buyer}:${spender.toLowerCase()}`, amount);
+const approve = (demo: ReturnType<typeof createDemo>, chain: number, contract: string, operator: string) => demo.chain.approvals.set(`${chain}:${contract.toLowerCase()}:${BOOK.buyer}:${operator.toLowerCase()}`, true);
+
+const rows = () => screen.getAllByTestId("authorization").map((row) => row.textContent ?? "");
+const turnOff = (name: RegExp) => screen.findByRole("button", { name });
+const press = async (button: HTMLElement) => act(async () => fireEvent.click(button));
 
 describe("the settings page (authorizations)", () => {
-  beforeEach(() => marketplaceOn());
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -68,165 +73,119 @@ describe("the settings page (authorizations)", () => {
     expect(screen.getByText("Address copied")).toBeInTheDocument();
   });
 
-  it("shows the address row and upstream's authorization groups", async () => {
-    renderSettings();
-    expect(screen.getByText("Copy address")).toBeTruthy();
-    for (const g of ["For buying", "For bidding", "For renting"]) expect(screen.getByRole("group", { name: g })).toBeTruthy();
-    expect(within(screen.getByRole("group", { name: "For bidding" })).getAllByTestId("authorization")).toHaveLength(2);
-    expect(within(screen.getByRole("group", { name: "For renting" })).getAllByTestId("authorization")[0]!.textContent).toContain("Rentals");
+  it("lists only what is on, with how much and for whom, and offers to turn nothing on", async () => {
+    renderSettings({}, (demo) => {
+      allow(demo, 137, MARKET);
+      allow(demo, 1, requireContracts(CHAIN.ETHEREUM).bids!.address, 250n * 10n ** 18n);
+      approve(demo, 137, BOOK.collection, MARKET);
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+    expect(rows()[0]).toMatch(/^Unlimited MANADecentraland Marketplace V3 on Polygon/i);
+    expect(screen.getByText(/Turning one off on Polygon is usually free/)).toBeInTheDocument();
+    expect(rows()[0]).not.toContain("fee");
+    expect(rows()[1]).toMatch(/^Up to 250 MANADecentraland Offers on Ethereum/);
+    expect(rows()[1]).toContain("has an Ethereum network fee");
+    expect(rows()[2]).toMatch(/^All your items in .*Decentraland Marketplace V3 on Polygon/i);
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Turn off/ })).toHaveLength(3);
   });
 
-  it("lists MANA allowances per chain and the granted selling approvals of held collections, read from the chain", async () => {
-    const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }] }) } });
-    demo.chain.allowances.set(`137:${BOOK.buyer}:0xe38ef22abe871513555cba89adfe45ab4f548ada`, 10n ** 30n);
-    demo.chain.approvals.set(`137:${BOOK.collection.toLowerCase()}:${BOOK.buyer}:0xe38ef22abe871513555cba89adfe45ab4f548ada`, true);
-    render(
-      <DemoShell demo={demo} path="/shop/settings">
-        <SettingsPage />
-      </DemoShell>,
+  it("lists the permissions to rent, to rent out and to buy a NAME", async () => {
+    renderSettings({}, (demo) => {
+      allow(demo, 1, LAND.rentals);
+      allow(demo, 1, LAND.nameController, 100n * 10n ** 18n);
+      approve(demo, 1, LAND.land, LAND.rentals);
+      approve(demo, 1, LAND.estate, LAND.rentals);
+    });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(rows().join("\n")).toMatch(/Unlimited MANADecentraland Rentals[^]*Up to 100 MANADecentraland NAMEs[^]*All your LANDDecentraland Rentals[^]*All your EstatesDecentraland Rentals/);
+  });
+
+  it("lists the original Marketplace's permission over a collection, LAND, Estates and NAMEs, and says what each moves", async () => {
+    const [polygon, ethereum] = [CHAIN.POLYGON, CHAIN.ETHEREUM].map((chain) => requireContracts(chain).legacyMarketplace!.address);
+    const property = [LAND.land, LAND.estate, LAND.nameRegistrar];
+    const demo = renderSettings(
+      { handlers: { nfts: () => ({ data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }, ...property.map((contractAddress) => ({ nft: { contractAddress, chainId: 1 } }))] }), sales: () => ({ data: [], total: 0 }) } },
+      (d) => {
+        approve(d, 137, BOOK.collection, polygon!);
+        for (const contract of property) approve(d, 1, contract, ethereum!);
+      },
     );
-    await waitFor(() => expect(rowOf(/OffChainMarketplaceV3/, "Polygon").textContent).toContain("Authorized"));
-    expect(rowOf(/CollectionStore/, "Polygon").textContent).toContain("Not authorized");
-    expect(screen.getAllByTestId("authorization").some((r) => (r.textContent ?? "").includes("Ethereum"))).toBe(true);
-    await waitFor(() => expect(screen.getByRole("group", { name: "For selling" })).toBeTruthy());
-    expect(within(screen.getByRole("group", { name: "For selling" })).getAllByTestId("authorization")).toHaveLength(1);
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(rows().every((row) => /Original Decentraland Marketplace/.test(row))).toBe(true);
+    expect(rows()[0]).toContain("Moves an item of yours in this collection when a listing on the original Marketplace sells it.");
+    expect(rows()[1]).toMatch(/^All your LAND.*Moves your LAND when a listing on the original Marketplace sells it\..*your LAND on sale there can't be bought, but its listings aren't removed\./);
+    expect(rows()[2]).toMatch(/^All your Estates.*Moves your Estates when .* sells them\..*but their listings aren't removed\./);
+    expect(rows()[3]).toMatch(/^All your NAMEs/);
+    await press(await turnOff(/^Turn off All your items in .*Original Decentraland Marketplace on Polygon/));
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
   });
 
-  it("a Polygon allowance is granted relayed, from the buyer's click", async () => {
-    const demo = renderSettings();
-    const row = await waitFor(() => {
-      const r = rowOf(/CollectionStore/, "Polygon");
-      expect(r.textContent).toContain("Not authorized");
-      return r;
-    });
-    await act(async () => fireEvent.click(within(row).getByRole("switch")));
-    await waitFor(() => expect(rowOf(/CollectionStore/, "Polygon").textContent).toContain("Authorized"));
-    expect(demo.relay.posts).toHaveLength(1);
+  it("turns one off through the relay, says so, and leaves the focus on the page", async () => {
+    const demo = renderSettings({}, (d) => allow(d, 137, MARKET));
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    expect(await screen.findByText(/^Turned off: Unlimited MANA, Decentraland Marketplace V3 on Polygon\.$/i)).toBeInTheDocument();
+    expect(await screen.findByText("Nothing is on for your MANA or the items you have.")).toBeInTheDocument();
+    expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: MARKET, amount: 0n }]);
+    expect(document.activeElement).toHaveTextContent(/^These are the permissions you gave/);
   });
 
-  it("an Ethereum change needs the wallet on Ethereum: it asks to switch, never switches by itself", async () => {
-    const demo = renderSettings();
-    const row = await waitFor(() => {
-      const r = rowOf(/OffChainMarketplaceV3/, "Ethereum");
-      expect(r.textContent).toContain("Not authorized");
-      return r;
+  it("says to confirm it in the wallet while that is open, and that it is still on when declined", async () => {
+    let decline = () => {};
+    const demo = renderSettings({}, (d) => {
+      allow(d, 137, MARKET);
+      const provider = d.host.provider!()!;
+      const request = provider.request.bind(provider);
+      provider.request = (asked) =>
+        asked.method === "eth_signTypedData_v4" ? new Promise((_, reject) => (decline = () => reject(Object.assign(new Error("User rejected the request."), { code: 4001 })))) : request(asked);
     });
-    await act(async () => fireEvent.click(within(row).getByRole("switch")));
-    const alert = await within(rowOf(/OffChainMarketplaceV3/, "Ethereum")).findByRole("alert");
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    expect(await screen.findByText("Confirm it in your wallet")).toHaveAttribute("role", "status");
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeDisabled();
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(0));
+    await act(async () => decline());
+    expect(await screen.findByRole("alert")).toHaveTextContent("You declined it in your wallet. It's still on.");
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+  });
+
+  it("an Ethereum one needs the wallet on Ethereum: it asks to switch, never switches by itself", async () => {
+    const demo = renderSettings({}, (d) => allow(d, 1, requireContracts(CHAIN.ETHEREUM).bids!.address));
+    await press(await turnOff(/Decentraland Offers on Ethereum/));
+    const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Switch your wallet to Ethereum");
     expect(demo.wallet.chainId).toBe(137);
-    await act(async () => fireEvent.click(within(alert).getByRole("button", { name: "Switch to Ethereum" })));
+    await press(within(alert).getByRole("button", { name: "Switch to Ethereum" }));
     expect(demo.wallet.chainId).toBe(1);
   });
 
-  it("never offers to grant the CreditsManager: it has no row while it holds no allowance", async () => {
-    renderSettings();
-    await waitFor(() => expect(rowOf(/CollectionStore/, "Polygon").textContent).toContain("Not authorized"));
-    expect(screen.getAllByTestId("authorization").some((r) => /CreditsManager/.test(r.textContent ?? ""))).toBe(false);
-  });
-
-  it("can revoke an allowance to the build manager after the runtime manager replaces it", async () => {
+  it("can turn off an allowance to the build's credits manager after the runtime one replaces it", async () => {
     const built = `0x${"23".repeat(20)}`;
     vi.stubEnv("VITE_SHOP_CHAIN_ID", "137");
     vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", built);
     window.__DCL_PUBLIC__ = { shopChainId: "137", shopCreditsManager: `0x${"45".repeat(20)}` };
-    const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [] }) } });
-    demo.chain.allowances.set(`137:${BOOK.buyer}:${built}`, 100n);
-    render(<DemoShell demo={demo} path="/shop/settings"><SettingsPage /></DemoShell>);
-    const revoke = await screen.findByRole("switch", { name: /CreditsManager \(previous\)/ });
-    await act(async () => fireEvent.click(revoke));
-    await waitFor(() => expect(demo.relay.posts.map(relayedApproval)).toEqual([
-      { owner: BOOK.buyer.toLowerCase(), spender: built, amount: 0n },
-    ]));
+    const demo = renderSettings({}, (d) => allow(d, 137, built, 10n ** 18n));
+    await press(await turnOff(/^Turn off Up to 1 MANA, Decentraland Credits on Polygon/));
+    await waitFor(() => expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: built, amount: 0n }]));
   });
 
-  it("an allowance the CreditsManager holds from before is listed, and its switch only revokes it", async () => {
-    const manager = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
-    const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [] }) } });
-    demo.chain.allowances.set(`137:${BOOK.buyer}:${manager}`, 10n ** 30n);
-    render(
-      <DemoShell demo={demo} path="/shop/settings">
-        <SettingsPage />
-      </DemoShell>,
-    );
-    const row = await waitFor(() => {
-      const r = rowOf(/CreditsManager contract/, "Polygon");
-      expect(r.textContent).toContain("Authorized");
-      return r;
+  it("says when one can't be read, never that it is off, and reads it again when asked", async () => {
+    let down = true;
+    renderSettings({}, (demo) => {
+      allow(demo, 137, MARKET);
+      const reader = demo.services.reader!;
+      const call = reader.call.bind(reader);
+      reader.call = async (...args) => {
+        if (down && JSON.stringify(args).includes(MARKET.slice(2))) throw new Error("down");
+        return call(...args);
+      };
     });
-    expect(row.textContent).toContain("Purchases with Credits and MANA approve it only what each one needs");
-    await act(async () => fireEvent.click(within(row).getByRole("switch")));
-    await waitFor(() => expect(screen.getAllByTestId("authorization").some((r) => /CreditsManager contract/.test(r.textContent ?? ""))).toBe(false));
-    expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: manager, amount: 0n }]);
-  });
-
-  it("a web2 account holding Polygon MANA is offered no bidding or renting grants: those are a web3 wallet's", async () => {
-    const demo = createDemo({ session: "web2", handlers: { nfts: () => ({ data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }] }) } });
-    render(
-      <DemoShell demo={demo} path="/shop/settings">
-        <ShopManaHeldContext.Provider value={true}>
-          <SettingsPage />
-        </ShopManaHeldContext.Provider>
-      </DemoShell>,
-    );
-    await waitFor(() => expect(screen.getAllByTestId("authorization").length).toBeGreaterThan(0));
-    for (const g of ["For bidding", "For renting"]) expect(screen.queryByRole("group", { name: g })).toBeNull();
-  });
-
-  it("a managed wallet sees them read-only", async () => {
-    renderSettings({ session: "web2" });
-    expect(screen.getByText("Handled for you")).toBeTruthy();
-    await waitFor(() => expect(screen.getAllByRole("switch").length).toBeGreaterThan(0));
-    expect(screen.getAllByRole("switch").every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
-  });
-});
-
-describe("the settings page without the Marketplace", () => {
-  it("is open, and lists only the Shop's own approvals: no marketplaces, bids, rentals or selling", async () => {
-    let scanned = 0;
-    renderSettings({
-      handlers: {
-        nfts: () => {
-          scanned += 1;
-          return { data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }] };
-        },
-      },
-    });
-    await waitFor(() => expect(rowOf(/CollectionStore/, "Polygon").textContent).toContain("Not authorized"));
-    expect(screen.getByRole("group", { name: "For buying" })).toBeTruthy();
-    for (const g of ["For bidding", "For renting", "For selling"]) expect(screen.queryByRole("group", { name: g })).toBeNull();
-    expect(screen.getAllByTestId("authorization").some((r) => /Marketplace/.test(r.textContent ?? ""))).toBe(false);
-    // The held collections are still read, so a selling approval granted before can be revoked.
-    await waitFor(() => expect(scanned).toBeGreaterThan(0));
-  });
-
-  it("still lists a Marketplace approval the account granted earlier, so it can be revoked, and only that one", async () => {
-    const demo = createDemo({ session: "web3" });
-    demo.chain.allowances.set(`137:${BOOK.buyer}:0xe38ef22abe871513555cba89adfe45ab4f548ada`, 10n ** 30n);
-    render(
-      <DemoShell demo={demo} path="/shop/settings">
-        <SettingsPage />
-      </DemoShell>,
-    );
-    const group = await screen.findByRole("group", { name: "Granted to the Marketplace" });
-    const rows = within(group).getAllByTestId("authorization");
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.textContent).toMatch(/OffChainMarketplaceV3/);
-    expect(rows[0]!.textContent).toContain("Polygon");
-    expect(rows[0]!.textContent).toContain("Authorized");
-    for (const g of ["For bidding", "For renting", "For selling"]) expect(screen.queryByRole("group", { name: g })).toBeNull();
-  });
-
-  it("lists a selling approval of a held collection granted earlier, so it can be revoked", async () => {
-    const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }] }) } });
-    demo.chain.approvals.set(`137:${BOOK.collection.toLowerCase()}:${BOOK.buyer}:0xe38ef22abe871513555cba89adfe45ab4f548ada`, true);
-    render(
-      <DemoShell demo={demo} path="/shop/settings">
-        <SettingsPage />
-      </DemoShell>,
-    );
-    const group = await screen.findByRole("group", { name: "Granted to the Marketplace" });
-    await waitFor(() => expect(within(group).getAllByTestId("authorization").some((r) => (r.textContent ?? "").includes("Authorized"))).toBe(true));
-    expect(screen.queryByRole("group", { name: "For selling" })).toBeNull();
+    expect(await screen.findByText(/We couldn't check all your permissions/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+    expect(screen.queryByText("Nothing is on for your MANA or the items you have.")).toBeNull();
+    down = false;
+    await press(screen.getByRole("button", { name: "Try again" }));
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(screen.queryByText(/We couldn't check/)).toBeNull();
   });
 });

@@ -3,7 +3,7 @@
 // in-app signers: the thirdweb session's proxy and Magic's client. Only the chain, the relay, the proxy, Magic's frame and
 // the collection factories are stand-ins.
 import "../test-setup";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +28,7 @@ import { deployedOffChainMarketplaces, latestOffChainMarketplace } from "@shop/m
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
-import { marketplaceOn } from "../market/testing-flags";
+import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
 
@@ -131,7 +131,7 @@ function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: 
   // The relay's transaction takes effect: the permission is off once it is mined.
   demo.services.fetchImpl = (async (...args: Parameters<typeof fetch>) => {
     const res = await relay(...args);
-    if (demo.relay.state.mode !== "refuse" && demo.relay.state.mode !== "down" && demo.relay.state.confirm === "success") for (const c of revoked(demo.relay.posts)) demo.chain.approvals.set(approvalKey(c.contract, c.operator), c.approved);
+    if (demo.relay.state.mode !== "refuse" && demo.relay.state.mode !== "down" && demo.relay.state.confirm === "success") for (const c of revoked(demo.relay.posts.filter((post) => !relayedApproval(post)))) demo.chain.approvals.set(approvalKey(c.contract, c.operator), c.approved);
     return res;
   }) as typeof fetch;
   const page = (
@@ -153,12 +153,12 @@ function revoked(posts: unknown[]) {
   });
 }
 
-const sellingSwitch = (contract = HELD) => screen.findByRole("switch", { name: new RegExp(`^${contract.slice(0, 6)}.* for .*Marketplace`, "i") });
+const sellingButton = (contract = HELD) => screen.findByRole("button", { name: new RegExp(`^Turn off All your items in ${contract.slice(0, 6)}.*Marketplace`, "i") });
 const press = async (contract?: string) => {
-  const toggle = await sellingSwitch(contract);
+  const toggle = await sellingButton(contract);
   await act(async () => fireEvent.click(toggle));
 };
-const gone = () => waitFor(() => expect(screen.queryByRole("group", { name: "Granted to the Marketplace" })).toBeNull());
+const gone = () => waitFor(() => expect(screen.queryByRole("heading", { name: "Your items" })).toBeNull());
 
 describe.each([
   ["thirdweb", withThirdweb],
@@ -238,7 +238,7 @@ describe("the settings page of an email account", () => {
         market.sales = reads.watch(market.sales.bind(market)) as typeof market.sales;
       },
     });
-    expect(await sellingSwitch(SOLD)).toBeChecked();
+    expect(await sellingButton(SOLD)).toBeEnabled();
     expect([reads.count, reads.most]).toEqual([14, 1]);
   });
 
@@ -253,14 +253,13 @@ describe("the settings page of an email account", () => {
         reader.call = calls.watch(reader.call.bind(reader));
       },
     });
-    expect(await sellingSwitch(SOLD)).toBeChecked();
+    expect(await sellingButton(SOLD)).toBeEnabled();
     expect(calls.count).toBeGreaterThan(60);
     // The page's own few permissions are asked beside them.
     expect(calls.most).toBeLessThan(30);
   });
 
-  it("enables only the Marketplace's permission to sell a Polygon collection", async () => {
-    marketplaceOn();
+  it("can turn off everything on Polygon, and nothing on Ethereum, which it says", async () => {
     settings({
       handlers: { nfts: () => ({ data: [{ nft: { contractAddress: HELD, chainId: 137 } }, { nft: { contractAddress: SOLD, chainId: 1 } }], total: 2 }) },
       onChain: (chain) => {
@@ -268,11 +267,23 @@ describe("the settings page of an email account", () => {
         chain.allowances.set(`137:${ACCOUNT}:${MARKET}`, 10n ** 18n);
       },
     });
-    const toggle = await sellingSwitch();
-    // The collection store's MANA, the Marketplace's, and the permission over a collection on Ethereum stay as they were.
-    await waitFor(() => expect(screen.getAllByRole("switch")).toHaveLength(4));
-    expect(screen.getAllByRole("switch").filter((s) => !(s as HTMLButtonElement).disabled)).toEqual([toggle]);
+    await waitFor(() => expect(screen.getAllByTestId("authorization")).toHaveLength(3));
+    expect(screen.getAllByRole("button", { name: /^Turn off/ }).map((b) => b.getAttribute("aria-label")!.replace(/^Turn off /, "").split(",")[0])).toEqual(["Up to 1 MANA", expect.stringMatching(/^All your items in/)]);
+    const ethereum = screen.getAllByTestId("authorization").find((row) => /on Ethereum/.test(row.textContent!))!;
+    expect(ethereum).toHaveTextContent("An email account can't turn this off here.");
+    expect(ethereum).not.toHaveTextContent(/network fee|If you turn it off/);
+    expect(screen.getByText(/Turning one off on Polygon is free\.$/)).toBeInTheDocument();
     expect(screen.getByText(/can't be bought, but their listings aren't removed/)).toBeInTheDocument();
+  });
+
+  it("turns off the Marketplace's MANA through the relay", async () => {
+    const demo = settings({ granted: [], onChain: (chain) => chain.allowances.set(`137:${ACCOUNT}:${MARKET}`, 10n ** 30n) });
+    const button = await screen.findByRole("button", { name: /^Turn off Unlimited MANA, Decentraland Marketplace V3 on Polygon/i });
+    await act(async () => fireEvent.click(button));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Your MANA" })).toBeNull());
+    expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: ACCOUNT, spender: MARKET, amount: 0n }]);
+    expect(signed).toBe(1);
+    expect(demo.methods).not.toContain("eth_sendTransaction");
   });
 
   it("lists the permission of a collection it sold from and no longer holds, and turns it off", async () => {
@@ -301,36 +312,25 @@ describe("the settings page of an email account", () => {
     expect(screen.queryByText(/may be missing here/)).toBeNull();
   });
 
-  it("doesn't say to turn a permission off below when the only one is on Ethereum, which it can't", async () => {
-    marketplaceOn();
-    settings({
-      granted: [],
-      handlers: { nfts: () => ({ data: [{ nft: { contractAddress: SOLD, chainId: 1 } }], total: 1 }) },
-      onChain: (chain) => chain.approvals.set(approvalKey(SOLD, latestOffChainMarketplace(CHAIN.ETHEREUM).address.toLowerCase(), 1), true),
-    });
-    expect(await sellingSwitch(SOLD)).toBeDisabled();
-    expect(screen.queryByText(/turn it off below/)).toBeNull();
-  });
-
   it("lists a collection it holds and sold from once, for each marketplace that has its permission", async () => {
     const older = deployedOffChainMarketplaces(CHAIN.POLYGON).find((m) => m.address.toLowerCase() !== MARKET)!.address.toLowerCase();
     settings({ handlers: { sales: ({ query }) => ({ data: [sale(HELD, query.get("type")!)], total: 1 }) }, onChain: (chain) => chain.approvals.set(approvalKey(HELD, older), true) });
-    await waitFor(() => expect(within(screen.getByRole("group", { name: "Granted to the Marketplace" })).getAllByTestId("authorization")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("authorization")).toHaveLength(2));
   });
 
   it.each([
-    ["its sales can't be read", { sales: () => ({ status: 503, body: { error: "down" } }) }],
-    ["it holds more than the page reads", { nfts: () => ({ data: [{ nft: { contractAddress: HELD, chainId: 137 } }], total: 5000 }) }],
-    ["it sold more than the page reads", { sales: () => ({ data: [sale(SOLD, "order")], total: 5000 }) }],
-  ] as [string, DemoScenario["handlers"]][])("says that a permission may be missing when %s, and still lists the rest", async (_case, handlers) => {
+    ["its sales can't be read", { sales: () => ({ status: 503, body: { error: "down" } }) }, /We couldn\'t check all your permissions/],
+    ["it holds more than the page reads", { nfts: () => ({ data: [{ nft: { contractAddress: HELD, chainId: 137 } }], total: 5000 }) }, /more items or sales than this page checks/],
+    ["it sold more than the page reads", { sales: () => ({ data: [sale(SOLD, "order")], total: 5000 }) }, /more items or sales than this page checks/],
+  ] as [string, DemoScenario["handlers"], RegExp][])("says that a permission may be missing when %s, and still lists the rest", async (_case, handlers, text) => {
     settings({ handlers });
-    expect(await sellingSwitch()).toBeEnabled();
-    expect(await screen.findByText(/a permission to sell may be missing here/)).toBeInTheDocument();
+    expect(await sellingButton()).toBeEnabled();
+    expect(await screen.findByText(text)).toBeInTheDocument();
   });
 
   it("doesn't say so when it read them all", async () => {
     settings();
-    await sellingSwitch();
+    await sellingButton();
     expect(screen.queryByText(/may be missing here/)).toBeNull();
   });
 
@@ -421,7 +421,7 @@ describe("the settings page of an email account", () => {
     });
     await press();
     await waitFor(() => expect(reads).toBeGreaterThan(1));
-    expect(screen.queryByRole("group", { name: "Granted to the Marketplace" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Your items" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(demo.relay.posts).toHaveLength(1);
   });
@@ -437,7 +437,7 @@ describe("the settings page of an email account", () => {
     // The next press stops before anything is signed.
     end(demo);
     await press();
-    await waitFor(() => expect(screen.getByRole("switch", { name: new RegExp(`^${HELD.slice(0, 6)}`, "i") })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^Turn off All your items in ${HELD.slice(0, 6)}`, "i") })).toBeEnabled());
     expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
     expect([signed, demo.relay.posts.length]).toEqual([1, 1]);
   });
@@ -451,11 +451,11 @@ describe("the settings page of an email account", () => {
   });
 
   describe("while it looks for permissions", () => {
-    const LOOKING = "Checking the collections you have items in or sold items from…";
-    const NOTHING = /so there is nothing to set up here/;
+    const LOOKING = "Checking your permissions…";
+    const NOTHING = "Nothing is on for your MANA or the items you have.";
     const none = { nfts: () => ({ data: [], total: 0 }) };
 
-    it("says it is checking, shows what it found, and doesn't say there is nothing to set up", async () => {
+    it("says it is checking, shows what it found, and doesn't say nothing is on", async () => {
       let end = () => {};
       const held = new Promise<void>((resolve) => (end = resolve));
       settings({
@@ -469,14 +469,14 @@ describe("the settings page of an email account", () => {
       });
       expect(screen.getByText(LOOKING)).toHaveAttribute("role", "status");
       expect(screen.queryByText(NOTHING)).toBeNull();
-      expect(await sellingSwitch(SOLD)).toBeChecked();
+      expect(await sellingButton(SOLD)).toBeEnabled();
       expect(screen.getByText(LOOKING)).toBeInTheDocument();
       await act(async () => end());
       await waitFor(() => expect(screen.queryByText(LOOKING)).toBeNull());
       expect(screen.queryByText(NOTHING)).toBeNull();
     });
 
-    it("says there is nothing to set up once it checked them all and found nothing", async () => {
+    it("says nothing is on once it checked them all and found nothing", async () => {
       settings({ granted: [] });
       expect(await screen.findByText(NOTHING)).toBeInTheDocument();
       expect(screen.queryByText(LOOKING)).toBeNull();
@@ -485,7 +485,7 @@ describe("the settings page of an email account", () => {
 
     it("says only that it couldn't check them all when it ended so", async () => {
       settings({ granted: [], handlers: { ...none, sales: () => ({ status: 500, body: {} }) } });
-      expect(await screen.findByText(/a permission to sell may be missing here/)).toHaveAttribute("role", "status");
+      expect(await screen.findByText(/We couldn't check all your permissions/)).toBeInTheDocument();
       expect(screen.queryByText(LOOKING)).toBeNull();
       expect(screen.queryByText(NOTHING)).toBeNull();
     });
