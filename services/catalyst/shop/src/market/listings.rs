@@ -1,7 +1,7 @@
 //! `POST /v1/trades`: a wallet-signed off-chain listing or bid accepted as
 //! local authority (`shop.trades`, `mirrored_from` NULL) behind
-//! `DATA_WRITES_ENABLED`. The old policy, except that only the current
-//! marketplace accepts new trades: the signed-fetch chain must carry
+//! `DATA_WRITES_ENABLED`. New trades must expire within 365 days and use
+//! the current marketplace. The signed-fetch chain must carry
 //! `signer` dcl:marketplace|dcl:builder and intent `dcl:create-trade`, the
 //! recovered address must be the trade's signer, the EIP-712 signature must
 //! verify against the chain's current off-chain marketplace (v3; one that
@@ -737,6 +737,7 @@ pub async fn owner_of(
 #[derive(Debug)]
 pub enum TradeCreationError {
     Expired,
+    ExpirationTooFar,
     EffectiveAfterExpiration,
     SignerMismatch,
     UnsupportedChain(i64),
@@ -797,6 +798,7 @@ impl std::fmt::Display for TradeCreationError {
         match self {
             Self::Reported(refusal) => write!(f, "{refusal}"),
             Self::Expired => write!(f, "the trade has already expired"),
+            Self::ExpirationTooFar => write!(f, "the trade must expire within 365 days"),
             Self::EffectiveAfterExpiration => {
                 write!(f, "the trade becomes effective after it expires")
             }
@@ -1337,6 +1339,8 @@ pub fn checks_json(checks: &TradeChecksInput) -> serde_json::Value {
     v
 }
 
+const MAX_TRADE_EXPIRATION_MS: i64 = chrono::Duration::days(365).num_milliseconds();
+
 /// The whole policy, then the insert; `state` carries the RPC access (none
 /// = an erc721 listing fails closed as unverifiable).
 pub async fn create_trade(
@@ -1348,6 +1352,9 @@ pub async fn create_trade(
 ) -> Result<String, TradeCreationError> {
     if trade.checks.expiration < now_ms {
         return Err(TradeCreationError::Expired);
+    }
+    if trade.checks.expiration > now_ms.saturating_add(MAX_TRADE_EXPIRATION_MS) {
+        return Err(TradeCreationError::ExpirationTooFar);
     }
     if trade.checks.expiration < trade.checks.effective {
         return Err(TradeCreationError::EffectiveAfterExpiration);
@@ -1763,12 +1770,21 @@ pub(crate) mod test_support {
             .unwrap()
     }
 
+    // A stable clock across signing and rebuilding the request body.
+    pub static NOW_MS: std::sync::LazyLock<i64> =
+        std::sync::LazyLock::new(|| Utc::now().timestamp_millis());
+
+    pub fn expiration_ms() -> i64 {
+        *NOW_MS + chrono::Duration::days(30).num_milliseconds()
+    }
+
     pub fn trade_json_on(signer_address: &str, signature: &str, chain_id: i64) -> String {
         let mana = mana_token(chain_id).unwrap_or(NOT_MANA);
+        let expiration = expiration_ms();
         format!(
             r#"{{
               "signer": "{signer_address}", "signature": "{signature}", "type": "public_nft_order", "network": "MATIC", "chainId": {chain_id},
-              "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+              "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
               "sent": [ {{"assetType": 3, "contractAddress": "0x1111111111111111111111111111111111111111", "tokenId": "42", "extra": "0x"}} ],
               "received": [ {{"assetType": 1, "contractAddress": "{mana}", "amount": "1000", "extra": "0x", "beneficiary": "0x3333333333333333333333333333333333333333"}} ]
             }}"#
@@ -1907,10 +1923,12 @@ mod tests {
         let address = signer().address().to_checksum(None);
         let polygon = offchain_marketplace_v2(MATIC_MAINNET).unwrap();
         let ethereum = offchain_marketplace_v2(ETHEREUM_MAINNET).unwrap();
-        let plain = parse(
+        let mut plain = parse(
             &trade_json_on(&address, "0x00", MATIC_MAINNET)
                 .replace(mana_token(MATIC_MAINNET).unwrap(), NOT_MANA),
         );
+        // The captured hashes include the original timestamps. These vectors never submit a trade.
+        plain.checks.expiration = 4_102_444_800_000;
         assert_eq!(
             hex::encode(signing_hash(&plain, &polygon).unwrap()),
             "3d05ec81149b209755d224fbdc951ac74a14e0dce7ae990544483f3d9e98b6c8"
@@ -2095,7 +2113,7 @@ mod tests {
                 trade.network = "ETHEREUM".into();
                 sign(&mut trade, &offchain_marketplace_v2(chain_id).unwrap());
             }
-            let err = create_trade(&state.pool, None, &trade, &trade.signer.clone(), 1_000)
+            let err = create_trade(&state.pool, None, &trade, &trade.signer.clone(), *NOW_MS)
                 .await
                 .unwrap_err();
             assert!(
@@ -2154,7 +2172,7 @@ mod tests {
         };
         for (token_id, reported) in [("359", true), ("358", false)] {
             let trade = bid(token_id);
-            let err = create_trade(&state.pool, None, &trade, &trade.signer.clone(), 1_000)
+            let err = create_trade(&state.pool, None, &trade, &trade.signer.clone(), *NOW_MS)
                 .await
                 .unwrap_err();
             assert_eq!(
@@ -2202,6 +2220,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_dated_trade_has_the_expired_error_shape() {
+        use crate::market::tests::support::status_and_json;
+        let mut trade = signed_trade();
+        trade.checks.expiration = i64::MAX;
+        let state = crate::market::tests::support::state_without_db();
+        let err = create_trade(&state.pool, None, &trade, &trade.signer, *NOW_MS)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TradeCreationError::ExpirationTooFar));
+        let (status, body) = status_and_json(creation_error_to_api(err)).await;
+        let (_, mut expected) =
+            status_and_json(creation_error_to_api(TradeCreationError::Expired)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        expected["message"] = json!("the trade must expire within 365 days");
+        assert_eq!(body, expected);
+    }
+
+    #[tokio::test]
     async fn the_policy_refuses_before_any_signature_or_database_work() {
         let state = crate::market::tests::support::state_without_db();
         let pool = &state.pool;
@@ -2220,7 +2256,7 @@ mod tests {
                 None,
                 &trade,
                 "0x9999999999999999999999999999999999999999",
-                1_000
+                *NOW_MS
             )
             .await
             .unwrap_err(),
@@ -2228,7 +2264,7 @@ mod tests {
         ));
         assert!(
             matches!(
-                create_trade(pool, None, &trade, &trade.signer.clone(), 1_000)
+                create_trade(pool, None, &trade, &trade.signer.clone(), *NOW_MS)
                     .await
                     .unwrap_err(),
                 TradeCreationError::OwnershipUnverifiable(137)
@@ -2237,7 +2273,7 @@ mod tests {
         );
         assert!(
             matches!(
-                create_trade(pool, Some(&state), &trade, &trade.signer.clone(), 1_000)
+                create_trade(pool, Some(&state), &trade, &trade.signer.clone(), *NOW_MS)
                     .await
                     .unwrap_err(),
                 TradeCreationError::OwnershipUnverifiable(137)
@@ -2247,9 +2283,15 @@ mod tests {
         let testnet = signed_trade_on(MATIC_AMOY, &offchain_marketplace_v3(MATIC_AMOY).unwrap());
         assert!(
             matches!(
-                create_trade(pool, Some(&state), &testnet, &testnet.signer.clone(), 1_000)
-                    .await
-                    .unwrap_err(),
+                create_trade(
+                    pool,
+                    Some(&state),
+                    &testnet,
+                    &testnet.signer.clone(),
+                    *NOW_MS
+                )
+                .await
+                .unwrap_err(),
                 TradeCreationError::WrongChain {
                     expected: 137,
                     got: MATIC_AMOY
@@ -2260,9 +2302,15 @@ mod tests {
         let mut other_chain = signed_trade();
         other_chain.chain_id = 42;
         assert!(matches!(
-            create_trade(pool, None, &other_chain, &other_chain.signer.clone(), 1_000)
-                .await
-                .unwrap_err(),
+            create_trade(
+                pool,
+                None,
+                &other_chain,
+                &other_chain.signer.clone(),
+                *NOW_MS
+            )
+            .await
+            .unwrap_err(),
             TradeCreationError::UnsupportedChain(42)
         ));
         let mut wrong_network = signed_trade();
@@ -2273,7 +2321,7 @@ mod tests {
                 None,
                 &wrong_network,
                 &wrong_network.signer.clone(),
-                1_000
+                *NOW_MS
             )
             .await
             .unwrap_err(),
@@ -2323,7 +2371,7 @@ mod tests {
         nft_for_nft.received[0] = order().sent.remove(0);
         cases.push(("an nft priced in an nft", nft_for_nft));
         for (why, trade) in &cases {
-            let err = create_trade(pool, None, trade, &address, 1_000)
+            let err = create_trade(pool, None, trade, &address, *NOW_MS)
                 .await
                 .unwrap_err();
             assert!(
@@ -2349,7 +2397,7 @@ mod tests {
             ("a bid paid in another erc20", foreign_bid),
             ("an order priced in another chain's MANA", other_chains_mana),
         ] {
-            let err = create_trade(pool, None, &trade, &address, 1_000)
+            let err = create_trade(pool, None, &trade, &address, *NOW_MS)
                 .await
                 .unwrap_err();
             assert!(
@@ -2379,7 +2427,7 @@ mod tests {
             let mut bid = on_chain(bid_on("1"));
             bid.sent[0].contract_address = mana.into();
             for (why, trade) in [("a resale in MANA", resale), ("a bid in MANA", bid)] {
-                let err = create_trade(pool, None, &trade, &address, 1_000)
+                let err = create_trade(pool, None, &trade, &address, *NOW_MS)
                     .await
                     .unwrap_err();
                 assert!(
@@ -2395,7 +2443,7 @@ mod tests {
                 bid.sent[0].asset_type = ASSET_TYPE_USD_PEGGED_MANA;
                 bid.sent[0].contract_address = contract.into();
                 for (why, trade) in [("a resale in dollars", resale), ("a bid in dollars", bid)] {
-                    let err = create_trade(pool, None, &trade, &address, 1_000)
+                    let err = create_trade(pool, None, &trade, &address, *NOW_MS)
                         .await
                         .unwrap_err();
                     assert!(
@@ -2420,7 +2468,7 @@ mod tests {
             &offchain_marketplace_v3(MATIC_MAINNET).unwrap(),
         );
         assert!(matches!(
-            create_trade(pool, None, &checksummed, &address, 1_000)
+            create_trade(pool, None, &checksummed, &address, *NOW_MS)
                 .await
                 .unwrap_err(),
             TradeCreationError::OwnershipUnverifiable(MATIC_MAINNET)
@@ -2632,6 +2680,7 @@ mod tests {
                     let book = offchain_marketplace_v3(chain).unwrap();
                     let mut trade = signed_trade_on(chain, &book);
                     trade.network = network_for_chain(chain).unwrap().to_string();
+                    trade.checks.expiration = 200_000;
                     sign(&mut trade, &book);
                     let err =
                         create_trade(&state.pool, Some(&state), &trade, &trade.signer, 100_000)
@@ -2776,7 +2825,7 @@ mod tests {
         let create = |trade: TradeCreation| {
             let state = state.clone();
             let address = address.clone();
-            async move { create_trade(&state.pool, Some(&state), &trade, &address, 1_000).await }
+            async move { create_trade(&state.pool, Some(&state), &trade, &address, *NOW_MS).await }
         };
         for (why, extra) in [
             ("no fingerprint", "0x"),
@@ -2802,7 +2851,7 @@ mod tests {
             TradeCreationError::Reported(crate::reported::Refusal::Unchecked)
         ));
         // Without an endpoint the fingerprint cannot be read: fail closed.
-        let err = create_trade(&state.pool, None, &estate_bid(CURRENT), &address, 1_000)
+        let err = create_trade(&state.pool, None, &estate_bid(CURRENT), &address, *NOW_MS)
             .await
             .unwrap_err();
         assert!(matches!(

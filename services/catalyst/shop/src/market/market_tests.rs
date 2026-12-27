@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+use super::listings::test_support::NOW_MS;
 use super::tests::support::{
     MIRROR_STATE_LOCK, serve_empty_graph, state_with_db, state_without_db_settings,
 };
@@ -3762,9 +3763,10 @@ async fn open_item_order_ids(pool: &PgPool) -> Vec<String> {
 }
 
 fn item_order_json(signer: &str, contract: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_item_order", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 4, "contractAddress": "{contract}", "itemId": "1", "extra": "0x"}} ],
              "received": [ {{"assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "amount": "1000000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
@@ -3876,27 +3878,27 @@ async fn on_an_owned_network_an_item_order_needs_an_authorizing_publication() {
     owning::own(&pool, "matic", 137, 100, 60).await;
     owning::walk_past(&pool, "matic", 101, &contract).await;
     let why = unavailable(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
     );
     assert!(why.contains("walked"), "{why}");
     owning::own(&pool, "matic", 137, 101, 31 * 60).await;
     unavailable(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
     );
     owning::rewind(&pool, "matic").await;
     unavailable(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
     );
 
     // Published a minute ago: the creator signs it.
     owning::own(&pool, "matic", 137, 101, 60).await;
-    let id = listings::create_trade(&pool, None, &trade, &signer, 1_000)
+    let id = listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
         .await
         .unwrap();
     crate::test_db::open_trade_verdict(&pool, &id).await;
@@ -3935,7 +3937,7 @@ async fn an_item_order_is_priced_in_dollars_and_a_stored_dollar_resale_is_still_
         .execute(&pool)
         .await
         .unwrap();
-    let primary_id = listings::create_trade(&pool, None, &primary, &signer, 1_000)
+    let primary_id = listings::create_trade(&pool, None, &primary, &signer, *NOW_MS)
         .await
         .unwrap();
 
@@ -3948,7 +3950,7 @@ async fn an_item_order_is_priced_in_dollars_and_a_stored_dollar_resale_is_still_
     );
     listings::test_support::sign(&mut resale, &marketplace);
     assert!(matches!(
-        listings::create_trade(&pool, None, &resale, &signer, 1_000)
+        listings::create_trade(&pool, None, &resale, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::DollarPrice
@@ -3995,14 +3997,14 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
     // A primary sale is the creator's: an unmirrored item, or another
     // creator's, is refused before the insert.
     assert!(matches!(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::ItemUnknown
     ));
     seed_item_row(&pool, &contract, "1", WALLET_A).await;
     assert!(matches!(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::NotTheCreator
@@ -4019,14 +4021,14 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
         .execute(&pool)
         .await
         .unwrap();
-    let id = listings::create_trade(&pool, None, &trade, &signer, 1_000)
+    let id = listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
         .await
         .unwrap();
     assert!(!open_item_order_ids(&pool).await.contains(&id));
     crate::test_db::open_trade_verdict(&pool, &id).await;
     assert!(open_item_order_ids(&pool).await.contains(&id));
     assert!(matches!(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::Duplicate
@@ -4345,9 +4347,10 @@ async fn a_resale_listing_is_decided_the_same_whatever_wallet_kind_its_session_n
 }
 
 fn item_bid_json(signer: &str, contract: &str, item_id: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "bid", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "amount": "1500000000000000000", "extra": "0x"}} ],
              "received": [ {{"assetType": 4, "contractAddress": "{contract}", "itemId": "{item_id}", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
@@ -4425,6 +4428,41 @@ async fn a_stored_dollar_bid_is_read_by_its_bidder_alone() {
 }
 
 #[tokio::test]
+async fn listings_and_bids_expire_at_most_365_days_from_admission() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 4);
+    let signer = listings::test_support::signer().address().to_checksum(None);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    seed_item_row(pool, &contract, "1", &signer).await;
+
+    for body in [
+        item_order_json(&signer, &contract),
+        item_bid_json(&signer, &contract, "1"),
+    ] {
+        let mut trade = listings::test_support::parse(&body);
+        // The effective date cannot move the deadline. The two expiries
+        // differ by one millisecond even when their signed seconds agree.
+        trade.checks.effective = *NOW_MS + 60_000;
+        trade.checks.expiration = *NOW_MS + 31_536_000_001;
+        listings::test_support::sign(&mut trade, &marketplace);
+        assert!(matches!(
+            listings::create_trade(pool, None, &trade, &signer, *NOW_MS).await,
+            Err(listings::TradeCreationError::ExpirationTooFar)
+        ));
+        trade.checks.expiration -= 1;
+        listings::test_support::sign(&mut trade, &marketplace);
+        let id = listings::create_trade(pool, None, &trade, &signer, *NOW_MS)
+            .await
+            .unwrap();
+        delete_trade(pool, &id).await;
+    }
+    cleanup_mirror(pool, &[contract]).await;
+}
+
+#[tokio::test]
 async fn a_local_bid_notifies_the_item_creator_once() {
     let Some(state) = state_with_db(Settings::for_tests()).await else {
         return;
@@ -4453,17 +4491,17 @@ async fn a_local_bid_notifies_the_item_creator_once() {
     };
 
     let trade = bid("1");
-    let id = listings::create_trade(&pool, Some(&state), &trade, &signer, 1_000)
+    let id = listings::create_trade(&pool, Some(&state), &trade, &signer, *NOW_MS)
         .await
         .unwrap();
     assert!(matches!(
-        listings::create_trade(&pool, Some(&state), &trade, &signer, 1_000)
+        listings::create_trade(&pool, Some(&state), &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::Duplicate
     ));
     // A bid on an item no index describes is stored without a notification.
-    let unknown = listings::create_trade(&pool, Some(&state), &bid("2"), &signer, 1_000)
+    let unknown = listings::create_trade(&pool, Some(&state), &bid("2"), &signer, *NOW_MS)
         .await
         .unwrap();
     let rows = bid_notifications(&pool, &creator).await;
@@ -4528,7 +4566,7 @@ async fn a_bid_stands_without_its_notification() {
         trade
     };
 
-    let self_bid = listings::create_trade(&pool, Some(&state), &bid("2"), &signer, 1_000)
+    let self_bid = listings::create_trade(&pool, Some(&state), &bid("2"), &signer, *NOW_MS)
         .await
         .unwrap();
     assert!(
@@ -4550,7 +4588,7 @@ async fn a_bid_stands_without_its_notification() {
     .execute(&pool)
     .await
     .unwrap();
-    let stored = listings::create_trade(&pool, Some(&state), &bid("1"), &signer, 1_000).await;
+    let stored = listings::create_trade(&pool, Some(&state), &bid("1"), &signer, *NOW_MS).await;
     for drop in [
         format!("DROP TRIGGER {func} ON social.notifications"),
         format!("DROP FUNCTION public.{func}()"),

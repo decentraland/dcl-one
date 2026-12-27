@@ -2152,9 +2152,15 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     let pool = &state.pool;
     let t = tag();
     // 2 full pages and a short one: 205 trades, newest first.
-    let heads: Vec<Value> = (0..205)
+    let mut heads: Vec<Value> = (0..205)
         .map(|i| head(&t, i, 1_733_691_667_473 - i as i64))
         .collect();
+    // A trade already signed elsewhere remains visible even if a new
+    // local submission with the same expiry would be refused.
+    let distant = chrono::Utc::now() + chrono::Duration::days(400);
+    heads[0]["expires_at"] = json!(distant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    heads[0]["checks"]["expiration"] = json!(distant.timestamp_millis());
+    let path = format!("/v1/trades/{}", heads[0]["id"].as_str().unwrap());
     let up = FakeUpstream::new(heads, Some(100), false);
     let upstream = serve_fake(up.clone()).await;
     let jobs = crate::jobs::Jobs::new();
@@ -2244,6 +2250,13 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
         crate::http::Outbound::for_tests(),
         settings,
     ));
+    let (status, body) = get_json(router(visible.clone()), &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"]["checks"]["expiration"],
+        distant.timestamp_millis()
+    );
+
     let (status, body) = get_json(router(visible), "/v1/trades-mirror").await;
     assert_eq!(status, StatusCode::OK);
     let d = &body["data"];
