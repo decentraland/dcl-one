@@ -13293,6 +13293,15 @@ its current check (a mirror pass, or none):
     otherwise the blocks still ahead of the cursor; a pass whose index is
     not published leaves it as it was) and
     `badges_processor_cursor_lag{source}` for the badge sales logs.
+  - An off-chain trade of a token without a row in `shop.nft` also waits, on
+    either network and for as long as it takes, until the nft index is
+    published over the trade (`sale_notices::TokenWait`): a walk that starts
+    again, or is behind, says nothing of the token. A token of a listed
+    collection the index has no `shop.nft_contract` row for, or still owes a
+    backfill or its refold, waits up to a day more. A LAND or Estate token,
+    which `land_authz` describes, never waits for it, and nothing does where
+    no nft index has a cursor on that chain. Only a page with such a token
+    reads the cursor and the watched contracts, by key.
   - A sale's description, its collection membership and its wait come from
     one snapshot (the royalty notices' from the statement that joins the
     items).

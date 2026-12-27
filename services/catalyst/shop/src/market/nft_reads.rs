@@ -4206,6 +4206,14 @@ pub(crate) fn described_by_catalogue(net: ChainNet, contract: &str, chain_id: i6
         .is_none()
 }
 
+/// Whether the LAND index, not the nft one, describes `contract`'s tokens.
+pub(crate) fn described_by_land(net: ChainNet, contract: &str, chain_id: i64) -> bool {
+    matches!(
+        registry_of(net, &contract.to_ascii_lowercase(), chain_id).1,
+        Some(Registry::Land(_))
+    )
+}
+
 /// [`asset_meta`] of many `(contract, token_id)` at once, one query per
 /// source, keyed as asked; non-numeric token ids describe nothing.
 pub async fn asset_metas(
