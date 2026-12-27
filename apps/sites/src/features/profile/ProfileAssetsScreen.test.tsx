@@ -87,6 +87,13 @@ describe("ProfileAssetsScreen", () => {
     net.fetchProfileAssetCount.mockResolvedValue(1);
   });
 
+  it("puts the loading grid directly inside the selected category panel", async () => {
+    net.fetchProfileAssets.mockReturnValue(new Promise(() => {}));
+    show();
+    const [placeholder] = await screen.findAllByTestId("profile-item-skeleton");
+    expect(placeholder.closest("ul")?.parentElement).toBe(screen.getByRole("tabpanel", { name: "All" }));
+  });
+
   describe("when the assets load", () => {
     let link: HTMLElement;
 
@@ -96,8 +103,8 @@ describe("ProfileAssetsScreen", () => {
       link = await screen.findByRole("link", { name: "Power Up 1" });
     });
 
-    it("should keep the default asset grid", () => {
-      expect(link.closest("[data-creations]")).toBeNull();
+    it("puts the loaded grid directly inside the selected category panel", () => {
+      expect(link.closest("ul")?.parentElement).toBe(screen.getByRole("tabpanel", { name: "All" }));
     });
 
     it("should link each token to its Shop page", () => {
