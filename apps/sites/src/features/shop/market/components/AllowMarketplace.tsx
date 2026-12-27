@@ -30,7 +30,7 @@ const OLDER_RENTALS: Record<string, string> = {
 /** What a token's card and its words read of it. */
 type Token = Parameters<typeof tokenName>[0] & Parameters<typeof TokenAsset>[0]["token"] & { category: string };
 
-export function AllowMarketplace({ token, reviewed, title, blocked = null, beforeAllow, holds, onAllowed, onClose, env }: {
+export function AllowMarketplace({ token, reviewed, title, blocked = null, warning = null, onBack, beforeAllow, holds, onAllowed, onClose, env }: {
   token: Token;
   /** The same object while it is the same permission. */
   reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission } | { name: "allowRentals"; args: RentalsPermission }; /** What it is asked for. */ token: { contractAddress: string; tokenId: string }; item: { name: string; kind: string } } };
@@ -38,6 +38,10 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
   title: string;
   /** What takes its place while it can't be asked for; never one already on its way. */
   blocked?: ReactNode;
+  /** What to know before paying for it. */
+  warning?: ReactNode;
+  /** Returns to the step before, in place of leaving. */
+  onBack?: () => void;
   /** Read as it is pressed, and as a moved fee is confirmed: whether it is still needed. Nothing is sent otherwise. */
   beforeAllow?: () => Promise<boolean>;
   /** Asked again right before the wallet signs: whether what it is for can still be made, by the clock. */
@@ -93,6 +97,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
     <DialogShell {...shell} busy={view.busy}>
       <DialogBody testId="shop-allow-confirm">
         <TokenAsset token={token} />
+        {warning}
         <DialogNote>
           Step 1 of 2: allow the {rents ? "Decentraland Rentals contract" : "Decentraland Marketplace"} to move your {IN_TEXT[token.category] ?? "item"} when it {rents ? "is rented" : "sells"}.
         </DialogNote>
@@ -103,8 +108,8 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
         {fee}
         {updated.line}
         <DialogCtas stack>
-          <DialogButton variant="secondary" onClick={close} disabled={view.busy}>
-            Cancel
+          <DialogButton variant="secondary" onClick={onBack ?? close} disabled={view.busy}>
+            {onBack ? "Back" : "Cancel"}
           </DialogButton>
           <DialogButton variant="primary" onClick={() => void allow("confirmWith")} disabled={!ready || checking}>
             Allow

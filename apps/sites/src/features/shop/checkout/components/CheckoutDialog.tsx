@@ -275,9 +275,9 @@ export function DialogBalanceLine({ balance, testId, titled = false }: { balance
  * A warning (Figma `alert`, tone warning): a `status` that waits its turn, or an `alert` for what the buyer must act on
  * (a price that moved).
  */
-export function DialogWarning({ testId, alert, children }: { testId?: string; alert?: boolean; children: ReactNode }) {
+export function DialogWarning({ testId, alert, title, children }: { testId?: string; alert?: boolean; title?: string; children: ReactNode }) {
   return (
-    <Alert tone="warning" role={alert ? "alert" : "status"} data-testid={testId}>
+    <Alert tone="warning" role={alert ? "alert" : "status"} title={title} data-testid={testId}>
       {children}
     </Alert>
   );
