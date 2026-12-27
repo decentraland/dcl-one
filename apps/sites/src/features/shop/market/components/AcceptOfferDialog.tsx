@@ -42,7 +42,7 @@ import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
 import { salePermission, StillMoves, staysAuthorized, TokenMovedError } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
+import { BlockedBody, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
 
 /** The two steps a wallet's owner sees when the marketplace's permission is missing, each with a press of its own. */
@@ -179,14 +179,14 @@ function ApprovalNotice({ bid, contract, version, asks }: { bid: Bid; contract: 
   const name = `Decentraland Marketplace ${version}`;
   const explorer = explorerAddressUrl(bid.chainId, contract);
   return (
-    <DialogHint testId="shop-accept-approval">
+    <Alert tone="info" role="note" data-testid="shop-accept-approval">
       This offer uses <ShopContractLink name={name} href={explorer} /> on {chainLabel(bid.chainId)}.{" "}
       {asks ? (
         <>Your wallet will first ask you to let it transfer all your tokens in this collection until you revoke that permission.</>
       ) : (
         <>If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.</>
       )}
-    </DialogHint>
+    </Alert>
   );
 }
 
