@@ -18479,7 +18479,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
-      "sha256": "bf1799f29c6b106092e55dccc3bfa17ae3d090690e2474009f025c2194197816"
+      "sha256": "295a52006de80d580c890cc8bcf237bb5719b1e2a4a513e6ce6188b544d271d8"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/grid.ts",
@@ -18915,7 +18915,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/profileStore.ts",
-      "sha256": "03c19e40a2daca9ba55d6562e156e301157e9e49c39a67dd85bfaabb430adcb8"
+      "sha256": "c21425eb7e419b147ddd3520330bf7f51775876782fba0e004bec68cfd2c461a"
     },
     {
       "path": "library/ui/apps/hud/features/session/useConnectivity.ts",
@@ -19791,7 +19791,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "2bb920aa70b790d07dfb7609f48be0db536432ed75a50862163306046d33e3e5"
+      "sha256": "2cf0e2639d8ae1fcc91b10955319dc0a34d9716c8854e1d85f808d8519588967"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
