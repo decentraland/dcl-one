@@ -11,7 +11,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
-import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal } from "@dcl/one-ui";
+import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal, ShopManaText } from "@dcl/one-ui";
 import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
@@ -426,7 +426,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
             <h3 className={styles.legend} id={resalesTitle}>
               Resales stay in MANA
             </h3>
-            <p className={styles.note}>These are tokens you own, not your creations. Their listings stay as they are and buyers pay them in MANA.</p>
+            <p className={styles.note}>These are tokens you own, not your creations. Their listings stay as they are and buyers pay them in <ShopManaText network="polygon" />.</p>
             <ul className={styles.importList}>
               {resales.map((o) => {
                 const wei = parseManaWei(o.manaWei);

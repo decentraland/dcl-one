@@ -1689,6 +1689,8 @@ describe("the cart page", () => {
     // the confirmed MANA sale takes its line out of the cart, though the cart had it on Credits
     await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]), { timeout: 8000 });
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+    // and the receipt keeps where its MANA was paid
+    await waitFor(() => expect(loadReceipt()?.items).toEqual([expect.objectContaining({ name: "Hat 7", method: "mana", manaNetwork: "polygon" })]));
   }, 20_000);
 
   it("web2: an unpriced resale line asks for a wallet only when it's a legacy order", () => {

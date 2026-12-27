@@ -79,15 +79,8 @@
     overflow-wrap: anywhere;
   }
 
-  /* The mark stays with its amount, which breaks only when it is longer than the line. */
   .approval strong {
-    display: inline-block;
-    max-width: 100%;
     color: var(--dcl-text-primary);
-  }
-
-  .approval strong svg {
-    vertical-align: -0.2em;
   }
 
   /* An offer on its way, as the Ethereum send dialog draws one: what to do now under the spinner, then the steps in a

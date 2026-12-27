@@ -559,7 +559,7 @@ describe("EthereumOffer", () => {
     api.open.mockResolvedValue(450n * MANA);
     await mount();
     await type();
-    expect(await screen.findByText(/Your open offers add up to 530 MANA and you have 500/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("Your open offers add up to 530 MANA and you have 500");
     await send();
     expect(api.post).toHaveBeenCalledOnce();
   });
@@ -569,13 +569,13 @@ describe("EthereumOffer", () => {
     await mount({}, { restMs: 100 });
     const said = () => screen.queryByText("With this offer, your open offers add up to more than your MANA.");
     fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "80" } });
-    expect(await screen.findByText(/Your open offers add up to 530 MANA/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("add up to 530 MANA");
     const first = said();
     expect(first).toHaveAttribute("role", "status");
     fireEvent.change(screen.getByLabelText("Offer amount"), { target: { value: "90" } });
     expect(screen.queryByText(/Your open offers add up to/)).not.toBeInTheDocument();
     expect(said()).toBe(first);
-    expect(await screen.findByText(/Your open offers add up to 540 MANA/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("add up to 540 MANA");
     expect(said()).toBe(first);
     // One that every offer fits in takes it back.
     fireEvent.change(screen.getByLabelText("Offer amount"), { target: { value: "10" } });

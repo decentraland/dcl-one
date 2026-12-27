@@ -3,7 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
+import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
@@ -234,7 +234,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
                 onCheckedChange={setAccepted}
                 label={
                   <>
-                    The price changed from <b>{formatMana(quoted, { group: true })} MANA</b> to <b>{formatMana(price!, { group: true })} MANA</b>. Buy at the new price.
+                    The price changed from <b><ShopManaText network={manaNetwork} amount={formatMana(quoted, { group: true })} /></b> to <b><ShopManaText network={manaNetwork} amount={formatMana(price!, { group: true })} /></b>. Buy at the new price.
                   </>
                 }
               />
@@ -243,7 +243,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
           <DialogNote>
-            Paid with MANA from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
+            Paid with <ShopManaText network={manaNetwork} /> from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
           </DialogNote>
           {changed ? (
             <DialogWarning testId="purchase-changed">

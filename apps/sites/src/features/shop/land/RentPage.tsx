@@ -7,12 +7,12 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
-import { Button, CheckboxLabel, InputWebCreatorTools, Radio, Spinner } from "@dcl/one-ui";
+import { Button, CheckboxLabel, InputWebCreatorTools, Radio, ShopManaText, Spinner } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
-import { chainLabel, type ChainId } from "@shop/model/chain";
+import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -339,7 +339,7 @@ export default function RentPage(props: RentPageProps) {
                       </label>
                     ))}
                   </fieldset>
-                  <p className="shop-land-page__sub">Paid in MANA on {chainLabel(chainId)}. 2.5% of the rent goes to the DAO.</p>
+                  <p className="shop-land-page__sub">Paid in <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} /> on {chainLabel(chainId)}. 2.5% of the rent goes to the DAO.</p>
                 </>
               ) : null}
             </section>

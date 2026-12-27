@@ -77,7 +77,9 @@ describe('ShopEthereumReview over open offers', () => {
 
   it('should say that the purchase uses their authorization, and where to give it again', () => {
     const { rerender } = render(review(180n * MANA))
-    expect(screen.getByText(/open offers \(180 MANA\)/)).toHaveTextContent('in My items, under Bids')
+    const note = screen.getByText(/open offers \(/)
+    expect(note).toHaveTextContent('open offers (180 MANA). To keep')
+    expect(note).toHaveTextContent('in My items, under Bids')
     rerender(review())
     expect(screen.queryByText(/open offers/)).not.toBeInTheDocument()
   })

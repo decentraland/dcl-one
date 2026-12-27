@@ -896,7 +896,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
       const confirm = within(await screen.findByTestId("shop-remove-confirm"));
       expect(confirm.getByText("$12.50")).toBeInTheDocument();
       expect(confirm.queryByText("12.5")).toBeNull();
-      expect(confirm.getByText(HINT)).toBeInTheDocument();
+      expect(confirm.getByTestId("shop-remove-in-usd")).toHaveTextContent(HINT);
       await remove();
       expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
       expect([relayedCalls(), signatures(wallet), wallet.sent.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0]);
@@ -933,15 +933,15 @@ describe("when an email account takes its listing down on the web Shop", () => {
       const confirm = within(await screen.findByTestId("shop-remove-confirm"));
       // Only its row in the list.
       expect(await confirm.findAllByText("$12.50")).toHaveLength(1);
-      expect(confirm.queryByText(HINT)).toBeNull();
+      expect(confirm.queryByTestId("shop-remove-in-usd")).toBeNull();
       fireEvent.click(confirm.getAllByRole("radio")[1]!);
-      expect(await confirm.findByText(HINT)).toBeInTheDocument();
+      expect(await confirm.findByTestId("shop-remove-in-usd")).toHaveTextContent(HINT);
       expect(confirm.getAllByText("$12.50")).toHaveLength(2);
       fireEvent.click(confirm.getAllByRole("radio")[0]!);
-      await waitFor(() => expect(confirm.queryByText(HINT)).toBeNull());
+      await waitFor(() => expect(confirm.queryByTestId("shop-remove-in-usd")).toBeNull());
       expect(confirm.getAllByText("$12.50")).toHaveLength(1);
       fireEvent.click(confirm.getAllByRole("radio")[1]!);
-      await confirm.findByText(HINT);
+      await confirm.findByTestId("shop-remove-in-usd");
       await remove();
       expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
       expect(relayedCalls()).toEqual(["cancelSignature"]);

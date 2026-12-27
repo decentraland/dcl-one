@@ -9,7 +9,7 @@
 import { cancellationAttempt, type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, checkRemoval, inactiveListing, inProgress, RemovalCheckFailed, removeOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { GeneralVerified } from "@dcl/one-ui";
+import { GeneralVerified, ShopManaLine } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -376,7 +376,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       if (phase.kind === "inactive" || recovered) setPhase({ kind: "review" });
     }} />
   ) : null;
-  const inDollars = signed?.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">{USD_PRICE_TEXT}</DialogHint> : null;
+  const inDollars = signed?.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd"><ShopManaLine network={manaNetworkOf(token.chainId)}>{USD_PRICE_TEXT}</ShopManaLine></DialogHint> : null;
   // A signed Polygon listing can use the relay even if another choice needs a network switch.
   const canReselect = (phase.kind === "review" || phase.kind === "inactive") && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
   const blocked: Block | null = recovered

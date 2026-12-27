@@ -115,7 +115,7 @@ describe("the LAND page", () => {
     const rows = screen.getByTestId("land-attributes");
     expect(within(rows).getByText("Owner")).toBeInTheDocument();
     expect(within(rows).getByText("12, -4")).toBeInTheDocument();
-    expect(screen.getByText("LAND can only be purchased with MANA on Ethereum.")).toBeInTheDocument();
+    expect(screen.getByText(/^LAND can only be purchased with/)).toHaveTextContent("LAND can only be purchased with MANA on Ethereum.");
     expect(screen.getByRole("link", { name: /Jump In/i })).toHaveAttribute("href", "/play/?position=12,-4");
     expect(screen.getByRole("button", { name: "Copy coordinates" })).toBeInTheDocument();
   });
@@ -362,7 +362,7 @@ describe("the LAND page", () => {
     expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(line);
     expect(screen.getByTestId("token-reported")).toHaveTextContent(line);
     expect(screen.getByTestId("token-reported")).toHaveAttribute("data-tone", "warning");
-    expect(screen.queryByText("LAND can only be purchased with MANA on Ethereum.")).toBeNull();
+    expect(screen.queryByText(/^LAND can only be purchased with/)).toBeNull();
   });
 
   it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {

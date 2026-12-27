@@ -2,7 +2,7 @@
 // (about, and the most it can be), each in USD beside it when a rate is given, and the transactions it sends.
 // Confirming here is what sends them: there is no wallet pop-up after it. On the web modal with its title bar, in the
 // Buy MANA dialog's look.
-import { useState, type RefObject } from 'react'
+import { useState, type ReactNode, type RefObject } from 'react'
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
@@ -12,6 +12,7 @@ import { Modal } from '../../components/Modal/Modal'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { formatMana, type ManaWei } from '../../../shop/model/money'
 import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { ShopManaText } from './ShopManaText'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -81,12 +82,16 @@ const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register',
 function stepText(
   step: ShopEthereumStep,
   { spender, price, cap, kind: shown }: { spender: string; price: string; cap: string | null; kind: string }
-): string {
+): ReactNode {
   // "LAND" and "NAME" keep their capitals in a sentence; "Wearable" doesn't.
   const kind = shown === shown.toUpperCase() ? shown : shown.toLowerCase()
   if (step === 'approve')
     // What the authorization allows, never that it is used once: a cap above the price can leave MANA authorized.
-    return cap === null ? `Authorize MANA: lets ${spender} spend the ${price} MANA.` : `Authorize MANA: lets ${spender} spend up to ${cap} MANA.`
+    return (
+      <>
+        Authorize MANA: lets {spender} spend {cap === null ? 'the' : 'up to'} <ShopManaText network="ethereum" amount={cap ?? price} />.
+      </>
+    )
   if (step === 'register') return `Register: the ${kind} comes to your account.`
   if (step === 'cancel') return "Cancel offer: it can't be accepted any more."
   if (step === 'transfer') return `Transfer: the ${kind} goes to the other account, for good.`
@@ -170,7 +175,8 @@ export function ShopEthereumReview({
           </Alert>
         ) : moved ? (
           <Alert tone="warning" role="alert" title="The price changed">
-            It was {formatMana(quoted as ManaWei, { group: true })} MANA and it is now {shownPrice} MANA.
+            It was <ShopManaText network="ethereum" amount={formatMana(quoted as ManaWei, { group: true })} /> and it is now{' '}
+            <ShopManaText network="ethereum" amount={shownPrice} />.
             <CheckboxLabel
               className={styles.accept}
               label="Buy at the new price"
@@ -181,7 +187,7 @@ export function ShopEthereumReview({
         ) : null}
         {openOffers && !blocked ? (
           <Alert tone="info">
-            It uses the MANA you authorized for your open offers ({formatMana(openOffers as ManaWei, { group: true })} MANA). To keep them valid, authorize
+            It uses the MANA you authorized for your open offers (<ShopManaText network="ethereum" amount={formatMana(openOffers as ManaWei, { group: true })} />). To keep them valid, authorize
             them again after you buy, in My items, under Bids.
           </Alert>
         ) : null}

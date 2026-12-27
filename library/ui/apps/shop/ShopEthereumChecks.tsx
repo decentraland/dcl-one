@@ -8,6 +8,7 @@ import { Modal } from '../../components/Modal/Modal'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import { BLOCKED } from './ShopEthereumReview'
 import { shopEthereumChecks } from './shopEthereumFunds'
+import { ShopManaText } from './ShopManaText'
 import dialog from './ShopBuyManaDialog.module.css'
 
 export type ShopEthereumChecksProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly'> & {
@@ -27,7 +28,7 @@ export function ShopEthereumChecks({ subject, reported = false, funds, onContinu
     <Modal layout="titled" title="Buy on Ethereum" onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-checks">
         <p className={dialog.lead}>
-          {subject} is sold on Ethereum. Your email account pays it directly: the price in MANA on Ethereum, plus a network fee
+          {subject} is sold on Ethereum. Your email account pays it directly: the price in <ShopManaText network="ethereum" /> on Ethereum, plus a network fee
           in ETH.
         </p>
         <ShopEthereumFundsCheck

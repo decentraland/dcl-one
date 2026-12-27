@@ -24,6 +24,7 @@ import { ShopContractLink } from './ShopContractLink'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import illustrationSuccess from './assets/modal/illustration-success.png'
 import { ShopManaMark } from './ShopManaMark'
+import { ShopManaText } from './ShopManaText'
 import styles from './ShopSendOffer.module.css'
 
 export type ShopSendOfferNetwork = 'polygon' | 'ethereum'
@@ -313,8 +314,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
   } as const
   // An email account signs without being asked again, so the whole amount is always over the button.
   const takes = step.kind === 'form' && step.amount && !step.priceError ? { amount: step.amount, network: step.network } : null
-  const terms = step.kind === 'form' && (step.approval || step.beyondBalance) ? { approval: step.approval, beyond: step.beyondBalance } : null
-  const mark = step.kind === 'form' ? <ShopManaMark network={step.network} size={16} tip={false} /> : null
+  const terms = step.kind === 'form' && (step.approval || step.beyondBalance) ? { approval: step.approval, beyond: step.beyondBalance, network: step.network } : null
   const body = (
     <div className={styles.body}>
       {sending ? null : <p className={styles.lead}>Set your offer amount and expiration date for {item.whole ?? item.name}.</p>}
@@ -394,9 +394,8 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
             {takes ? (
               // It has the amount being typed, and the button reads it out: announced by itself, it would speak at every key.
               <Alert id={takesId} tone="info" role="note">
-                {takes.network === 'ethereum'
-                  ? `Up to ${takes.amount} MANA on Ethereum will leave your account only if the seller accepts your offer.`
-                  : `Up to ${takes.amount} MANA will leave your account only if the seller accepts your offer.`}
+                Up to <ShopManaText network={takes.network} amount={takes.amount} />
+                {takes.network === 'ethereum' ? ' on Ethereum' : null} will leave your account only if the seller accepts your offer.
               </Alert>
             ) : null}
             {terms ? (
@@ -406,12 +405,13 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                     Sending it also lets{' '}
                     <ShopContractLink name={terms.approval.contract.name} href={terms.approval.contract.href} /> take up to{' '}
                     <strong>
-                      {mark} {terms.approval.total} MANA
+                      <ShopManaText network={terms.network} amount={terms.approval.total} />
                     </strong>{' '}
                     on {terms.approval.chain}
                     {terms.approval.parts ? (
                       <>
-                        : {terms.approval.parts.offer} for this offer and {terms.approval.parts.others} for your other open offers. It&apos;s one
+                        : <ShopManaText network={terms.network} amount={terms.approval.parts.offer} unit="hidden" /> for this offer and{' '}
+                        <ShopManaText network={terms.network} amount={terms.approval.parts.others} unit="hidden" /> for your other open offers. It&apos;s one
                         approval for all of them, and it
                       </>
                     ) : (
@@ -430,7 +430,8 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                       </a>
                     }
                   >
-                    Your open offers add up to {terms.beyond.total} MANA and you have {terms.beyond.balance}. If one is accepted, you may need to add
+                    Your open offers add up to <ShopManaText network={terms.network} amount={terms.beyond.total} /> and you have{' '}
+                    <ShopManaText network={terms.network} amount={terms.beyond.balance} unit="hidden" />. If one is accepted, you may need to add
                     MANA for the others.
                   </Alert>
                 ) : null}

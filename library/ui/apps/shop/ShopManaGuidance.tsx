@@ -9,10 +9,11 @@ import { useId, useState } from 'react'
 
 import { Button } from '../../components/Button/Button'
 import { shortAddress } from '../../../shop/model/address'
-import { chainLabel, gasTokenSymbol } from '../../../shop/model/chain'
+import { chainLabel, gasTokenSymbol, isPolygon } from '../../../shop/model/chain'
 import { formatMana, type ManaWei } from '../../../shop/model/money'
 import type { Reason, WalletGuidance } from '../../../shop/model/payment'
 import { reasonText } from '../../../shop/payment/copy'
+import { ShopManaLine, ShopManaText } from './ShopManaText'
 import styles from './ShopManaGuidance.module.css'
 
 export type GuidanceRevalidation = {
@@ -64,6 +65,7 @@ export function ShopManaGuidance({
   const headingId = useId()
   const [confirmSwitch, setConfirmSwitch] = useState(false)
   const network = chainLabel(guidance.chainId)
+  const mark = isPolygon(guidance.chainId) ? 'polygon' : 'ethereum'
   const amount = required === null ? null : formatMana(required, { group: true })
   const switchedFrom =
     guidance.account && wallet?.account && wallet.account !== guidance.account
@@ -80,8 +82,9 @@ export function ShopManaGuidance({
       </h3>
       {reasons.length > 0 && (
         <ul className={styles.reasons}>
-          {reasons.map((r) => (
-            <li key={r}>{reasonText(r)}</li>
+          {reasons.map((r, i) => (
+            // The title names MANA as a word: the first reason takes the mark for the whole notice.
+            <li key={r}>{i === 0 ? <ShopManaLine network={mark}>{reasonText(r)}</ShopManaLine> : reasonText(r)}</li>
           ))}
         </ul>
       )}
@@ -94,9 +97,13 @@ export function ShopManaGuidance({
         <div>
           <dt>Balance needed</dt>
           <dd>
-            {amount === null
-              ? (requiredNote ?? 'The MANA price is unavailable right now.')
-              : `${amount} MANA on ${network}`}
+            {amount === null ? (
+              (requiredNote ?? 'The MANA price is unavailable right now.')
+            ) : (
+              <>
+                <ShopManaText network={mark} amount={amount} /> on {network}
+              </>
+            )}
           </dd>
         </div>
         <div>
@@ -206,8 +213,11 @@ export function ShopManaGuidance({
       )}
       {short && wallet?.manaBalance != null && (
         <p className={styles.notice} role="status">
-          Your wallet holds {formatMana(wallet.manaBalance, { group: true })} MANA on {network};
-          this purchase needs {amount} MANA.
+          {/* One box: the notice lays its children out in rows. */}
+          <span>
+            Your wallet holds <ShopManaText network={mark} amount={formatMana(wallet.manaBalance, { group: true })} /> on {network}; this purchase needs{' '}
+            <ShopManaText network={mark} amount={amount ?? undefined} />.
+          </span>
         </p>
       )}
 

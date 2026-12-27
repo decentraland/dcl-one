@@ -18,6 +18,7 @@ import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
 import { creditsCeil, creditsFloor, type ManaWei } from "@shop/model/money";
+import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import type { GuidanceRevalidation } from "../wallet/ManaGuidance";
@@ -135,6 +136,7 @@ function CartScreen() {
         const r = results[g.keyId];
         return r?.status === "confirmed" && r.txHash ? [{ hash: r.txHash, chainId: g.key.chainId, method: g.key.method }] : [];
       });
+      const paidOn = new Map(groups.map((g) => [g.keyId, g.key.chainId]));
       const state: SuccessNavState = {
         items: purchased.map((p) => ({
           name: p.name,
@@ -148,6 +150,7 @@ function CartScreen() {
           contractAddress: p.contractAddress,
           itemId: p.itemId,
           ...(p.method === "credits" && p.credits !== undefined ? { credits: p.credits } : {}),
+          ...(p.method === "mana" && paidOn.has(p.keyId) ? { manaNetwork: manaNetworkOf(paidOn.get(p.keyId)!) } : {}),
         })),
         txs,
         settled: true,

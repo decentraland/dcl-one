@@ -6,9 +6,10 @@ import { useId } from 'react'
 import { outageText, reasonText } from '../../../shop/payment/copy'
 import type { PaymentOptionView, PaymentPresentation } from '../../../shop/payment/presentation'
 import type { PaymentMethod } from '../../../shop/model/payment'
-import { chainLabel } from '../../../shop/model/chain'
+import { chainLabel, isPolygon } from '../../../shop/model/chain'
 import { creditsCeil, creditsFloor, mulCents, mulMana } from '../../../shop/model/money'
 
+import { ShopManaText } from './ShopManaText'
 import styles from './ShopPaymentChoice.module.css'
 
 function stateNote(option: PaymentOptionView): string | null {
@@ -81,6 +82,7 @@ export function ShopPaymentChoice({
   hidePrice = false
 }: PaymentChoiceProps) {
   const name = useId()
+  const mark = isPolygon(manaChainId) ? 'polygon' : 'ethereum'
   const current = selected ?? view.primary
   const hasOutage = view.options.some((o) => o.state.kind === 'unavailable')
 
@@ -89,7 +91,9 @@ export function ShopPaymentChoice({
     return (
       <div className={`${styles.root} ${styles.manaOnly}`} data-testid="payment-mana-only">
         <div className={styles.row}>
-          <span className={styles.tag}>Paid in MANA on {chainLabel(manaChainId)}</span>
+          <span className={styles.tag}>
+            Paid in <ShopManaText network={mark} /> on {chainLabel(manaChainId)}
+          </span>
           {hidePrice ? null : mana ? (
             <Price option={mana} quantity={quantity} chainId={manaChainId} />
           ) : (
@@ -130,7 +134,13 @@ export function ShopPaymentChoice({
               onChange={() => onSelect(option.method)}
             />
             <span>
-              {option.method === 'credits' ? 'Credits' : `MANA on ${chainLabel(manaChainId)}`}
+              {option.method === 'credits' ? (
+                'Credits'
+              ) : (
+                <>
+                  <ShopManaText network={mark} /> on {chainLabel(manaChainId)}
+                </>
+              )}
             </span>
             {hidePrice ? (
               <span />
