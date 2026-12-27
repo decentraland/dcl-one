@@ -1,9 +1,11 @@
+// @vitest-environment jsdom
 import { QueryClient } from "@tanstack/react-query";
 import { encodeAbiParameters } from "viem";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { ShopServices } from "@dcl/one-ui/apps/shop/checkout-services";
-import { itemPermissions, permissionQuery } from "./permissions";
+import { forgetSentPermission, keepSentPermission, sentPermission } from "./permissionSends";
+import { itemPermissions, permissionQuery, permissionSentQuery } from "./permissions";
 
 const collections = Array.from({ length: 4 }, (_, i) => ({ contract: `0x${String(i + 1).repeat(40)}`, chainId: 137 }));
 const [ONE, TWO] = [`0x${"a".repeat(40)}`, `0x${"b".repeat(40)}`];
@@ -13,7 +15,10 @@ const on = encodeAbiParameters([{ type: "bool" }], [true]);
 /** The first account's reads never answer, whatever they are told; the second's do. */
 const reader = { call: (_chain: number, _to: string, data: string) => (data.includes("a".repeat(40)) ? new Promise(() => {}) : Promise.resolve(on)) } as unknown as ShopServices["reader"];
 
-afterEach(() => void vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  localStorage.clear();
+});
 
 it.each([
   ["the page moved to another account", async (client: QueryClient) => client.cancelQueries()],
@@ -29,4 +34,26 @@ it.each([
   void client.fetchQuery(permissionQuery(permissions[0]!, TWO!, reader)).then((state) => (read = state));
   await vi.advanceTimersByTimeAsync(0);
   expect(read).toEqual({ on: true, amount: null });
+});
+
+const [FIRST, SECOND] = [`0x${"1".repeat(64)}`, `0x${"2".repeat(64)}`];
+
+it("keeps the transaction it sent while the chain can't say how it ended", async () => {
+  const permission = permissions[0]!;
+  keepSentPermission(TWO!, permission.id, FIRST!);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const down = { ...reader, receipt: () => Promise.reject(new Error("down")) } as unknown as ShopServices["reader"];
+  // On, as the page has read before it asks.
+  await client.fetchQuery(permissionQuery(permission, TWO!, down));
+  expect(await client.fetchQuery(permissionSentQuery(permission, TWO!, down))).toBe(FIRST);
+  expect(sentPermission(TWO!, permission.id)?.hash).toBe(FIRST);
+});
+
+it("forgets one transaction, never a later one", () => {
+  const { id } = permissions[0]!;
+  keepSentPermission(TWO!, id, SECOND!);
+  forgetSentPermission(TWO!, id, FIRST);
+  expect(sentPermission(TWO!, id)?.hash).toBe(SECOND);
+  forgetSentPermission(TWO!, id, SECOND);
+  expect(sentPermission(TWO!, id)).toBeNull();
 });

@@ -302,6 +302,14 @@ describe("the settings page (authorizations)", () => {
     expect(demo.relay.posts).toHaveLength(1);
   });
 
+  it("doesn't say it didn't go through when the relay may have it and the wallet isn't asked to send it instead", async () => {
+    const demo = renderSettings({ relay: "refuse" }, (d) => allow(d, 137, MARKET));
+    Object.assign(demo.relay.state, { refuseEvidence: false, refuseStatus: 429, refuseBody: { code: "rate_limited" } });
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't tell whether this was turned off.");
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
   it("links the relay's transaction when its receipt never came, and sends no other", async () => {
     const demo = renderSettings({ confirm: "none" }, (d) => {
       approve(d, 137, BOOK.collection, MARKET);

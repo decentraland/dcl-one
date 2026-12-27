@@ -158,11 +158,16 @@ function PermissionRow({ permission, account, control, onOff, title, twin = fals
           },
         },
         walletKind: wallet.host?.walletKind ?? null,
-        onRelayFailed: (e) => void (sent.current ||= mayHaveLanded(e, signed)),
+        onRelayFailed: (e) => {
+          sent.current ||= mayHaveLanded(e, signed);
+          // What fails from here on is the wallet's own transaction, not what was signed for the relay.
+          signed = false;
+        },
         review: attempts.begin(),
       });
       await readAgain();
     } catch (e) {
+      sent.current ||= mayHaveLanded(e, signed);
       if (isPendingTxError(e)) return keep((e as TxPendingError).txHash);
       if (isWrongNetworkError(e) && !sent.current) return setError({ text: `Switch your wallet to ${chainLabel(e.required)} to turn this off.`, switchTo: e.required });
       const now = await qc.fetchQuery(query).then((s) => s.on, () => null);
