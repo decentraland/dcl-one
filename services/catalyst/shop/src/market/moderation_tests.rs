@@ -319,3 +319,29 @@ async fn rows_of_a_subgraph_leave_out_open_positions_on_a_flagged_token() {
     assert_eq!(kept(View::Unknown).await, (0, rows.to_vec()));
     db.drop().await;
 }
+
+/// A wallet's NAMEs keep their prices without a query while nothing is
+/// flagged, and are listed without any while the flags cannot be read.
+#[tokio::test]
+async fn names_are_listed_without_prices_while_the_flags_cannot_be_read() {
+    let pool = PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
+    pool.close().await;
+    let names: Vec<_> = [Some("5"), None]
+        .map(|price| super::super::graph::OwnedName {
+            name: "alpha".into(),
+            contract_address: "0xNames".into(),
+            token_id: "9".into(),
+            price: price.map(str::to_owned),
+        })
+        .into();
+    let shown = async |view: View| {
+        let mut shown = names.clone();
+        with_view(view, hide_name_prices(&pool, &mut shown)).await;
+        shown
+    };
+    let nothing = View::Known(Flagged::default().into(), 1);
+    assert_eq!(shown(nothing).await, names);
+    let unpriced = shown(View::Unknown).await;
+    assert_eq!(unpriced.len(), 2);
+    assert!(unpriced.iter().all(|name| name.price.is_none()));
+}

@@ -6,9 +6,10 @@
 //! stored summaries hold every position and the check runs when one is read.
 //!
 //! Every read of a position names its table through [`shown`] (or takes
-//! [`Asset::and_shown`] beside its own clauses), and every payment asks
-//! [`refuse`]. A test (`moderation_tests.rs`) reads this crate's SQL and
-//! fails on a position table named another way.
+//! [`Asset::and_shown`] beside its own clauses), the rows of a subgraph ask
+//! [`on_flagged`], and every payment asks [`refuse`]. A test
+//! (`moderation_tests.rs`) reads this crate's SQL and fails on a position
+//! table named another way.
 //!
 //! The check costs a read nothing while there is no flag: each process keeps
 //! the flagged contracts ([`FLAGS`]), follows them through the shared cache
@@ -19,6 +20,7 @@
 //! not known, and the statement asks the table. The payment side always asks
 //! the table.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -533,45 +535,81 @@ impl Keys {
     }
 }
 
-/// `rows` that no table holds (a subgraph's) without those on a flagged token,
-/// and how many were left out. `open` names an open position's network,
-/// contract and token id, and is `None` for a finished one.
-pub(crate) async fn retain_shown<T>(
+/// Which of `rows`, that no table holds (a subgraph's), are open on a flagged
+/// token. A row is an open position's network, contract and token id, or
+/// `None` for one without.
+pub(crate) async fn on_flagged(
     pool: &PgPool,
-    rows: &mut Vec<T>,
-    open: impl Fn(&T) -> Option<(&'static str, String, String)>,
-) -> sqlx::Result<i64> {
+    rows: impl IntoIterator<Item = Option<(&'static str, String, String)>>,
+) -> sqlx::Result<HashSet<usize>> {
     let named = match view() {
-        View::Own => return Ok(0),
+        View::Own => return Ok(HashSet::new()),
         View::Known(flagged, _) => Some(flagged),
         View::Unknown => None,
     };
     let mut keys = Keys::default();
     let mut at = Vec::new();
-    for (i, row) in rows.iter().enumerate() {
-        let Some((network, contract, token)) = open(row) else {
-            continue;
-        };
-        if named
-            .as_ref()
-            .is_none_or(|named| named.contracts.contains(&contract))
+    for (i, row) in rows.into_iter().enumerate() {
+        if let Some((network, contract, token)) = row
+            && named
+                .as_ref()
+                .is_none_or(|named| named.contracts.contains(&contract))
         {
             keys.push(network, contract, Some(token), None);
             at.push(i);
         }
     }
     let flagged = keys.flagged(pool).await?;
-    let hidden: std::collections::HashSet<usize> = at
-        .into_iter()
-        .zip(flagged)
+    let rows = at.into_iter().zip(flagged);
+    Ok(rows
         .filter_map(|(i, flagged)| flagged.then_some(i))
-        .collect();
+        .collect())
+}
+
+/// `rows` without those [`on_flagged`], and how many were left out.
+pub(crate) async fn retain_shown<T>(
+    pool: &PgPool,
+    rows: &mut Vec<T>,
+    open: impl Fn(&T) -> Option<(&'static str, String, String)>,
+) -> sqlx::Result<i64> {
+    let hidden = on_flagged(pool, rows.iter().map(open)).await?;
     let mut i = 0;
     rows.retain(|_| {
         i += 1;
         !hidden.contains(&(i - 1))
     });
     Ok(super::casts::len_i64(hidden.len()))
+}
+
+/// Takes the order's price off each of a wallet's tokens from the Ethereum
+/// subgraph that is flagged, and off all of them while the flags cannot be
+/// read: the wallet holds them either way. `open` names a row's contract,
+/// token id and price.
+pub(crate) async fn hide_prices<T>(
+    pool: &PgPool,
+    rows: &mut [T],
+    open: impl for<'a> Fn(&'a mut T) -> (&'a str, &'a str, &'a mut Option<String>),
+) {
+    let priced = rows.iter_mut().map(|row| {
+        let (contract, token, price) = open(row);
+        price.as_ref()?;
+        Some(("ethereum", contract.to_lowercase(), token.to_owned()))
+    });
+    let hidden = on_flagged(pool, priced).await.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the flags could not be read; prices are left out");
+        (0..rows.len()).collect()
+    });
+    for i in hidden {
+        *open(&mut rows[i]).2 = None;
+    }
+}
+
+/// [`hide_prices`] of a wallet's NAMEs.
+pub(crate) async fn hide_name_prices(pool: &PgPool, names: &mut [super::graph::OwnedName]) {
+    hide_prices(pool, names, |name| {
+        (&name.contract_address, &name.token_id, &mut name.price)
+    })
+    .await;
 }
 
 /// Why a payment is not helped.

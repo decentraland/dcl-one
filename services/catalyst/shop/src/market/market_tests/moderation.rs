@@ -608,6 +608,90 @@ async fn each_answer_follows_the_flags(fx: &Fx) {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A node that reads LAND and NAMEs from the marketplace subgraph: a flagged
+/// token stays on every list, without its order, until the flag is cleared.
+#[tokio::test]
+async fn a_token_of_the_subgraph_stays_listed_without_its_order_while_flagged() {
+    let Some(mut fx) = Fx::new().await else {
+        return;
+    };
+    let maker = sf::address();
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET.to_lowercase();
+    let names = super::super::nft_index::DCL_REGISTRAR;
+    let token = |category: &str, contract: &str, id: &str, price: &str| {
+        json!({
+            "id": format!("{contract}-{id}"), "tokenId": id, "contractAddress": contract, "category": category,
+            "image": "", "createdAt": "1", "updatedAt": "1", "soldAt": "0", "transferredAt": "1", "name": format!("token {id}"),
+            "owner": { "address": maker }, "ens": { "subdomain": format!("name{id}") },
+            "parcel": { "x": "0", "y": id, "data": null, "estate": null },
+            "activeOrder": {
+                "id": format!("order-{id}"), "marketplaceAddress": "0xm", "category": category, "nftAddress": contract,
+                "tokenId": id, "owner": maker, "buyer": null, "price": price, "status": "open", "blockNumber": "1",
+                "expiresAt": "4102444800000", "createdAt": "1700000000", "updatedAt": "1700000000",
+            },
+        })
+    };
+    let graph = FakeGraph::new();
+    graph.set(
+        "nfts",
+        vec![
+            token("parcel", &land, "77", price::PARCEL_ORDER),
+            token("parcel", &land, "78", price::OTHER_COPY),
+            token("ens", names, "9", price::NAME_ORDER),
+            token("ens", names, "10", price::OTHER_ITEM),
+        ],
+    );
+    let mut settings = fx.state.settings.clone();
+    settings.market.indexes.nft_enabled = false;
+    settings.marketplace_subgraph_url = Some(serve_graph(graph).await);
+    fx.state = Arc::new(super::super::MarketplaceState::new(
+        fx.db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    ));
+    fx.state.test_allow_loopback.store(true, Ordering::Relaxed);
+    // Without its cursor the LAND index is not published.
+    sqlx::query("DELETE FROM land_authz.index_cursor")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let parcels = [
+        "/v1/nfts?category=parcel".to_owned(),
+        format!("/v1/nfts?contractAddress={land}&tokenId=77"),
+        format!("/v1/nfts?owner={maker}&category=parcel"),
+        format!("/lambdas/users/{maker}/lands"),
+    ];
+    let names = [
+        "/v1/nfts?category=ens".to_owned(),
+        format!("/v1/nfts?owner={maker}&category=ens"),
+        format!("/v1/users/{maker}/names"),
+        format!("/lambdas/users/{maker}/names"),
+    ];
+    let mut wrong = Vec::new();
+    for (name, [network, contract, kind, id], gone) in flags() {
+        let uris = match name {
+            "parcel" => &parcels,
+            "name" => &names,
+            _ => continue,
+        };
+        for uri in uris {
+            let before = fx.shown(uri).await;
+            fx.flag("PUT", &network, &contract, &kind, &id).await;
+            let (status, body) = fx.answer(uri).await;
+            let with = Shown::of(status, &body);
+            fx.flag("DELETE", &network, &contract, &kind, &id).await;
+            let mut kept = before.clone();
+            kept.prices.retain(|price| !gone.contains(price));
+            let listed = body.to_string().contains(&format!("\"tokenId\":\"{id}\""));
+            if kept == before || with != kept || !listed || fx.shown(uri).await != before {
+                wrong.push(format!("{uri}: {before:?} then {body}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    fx.db.drop().await;
+}
+
 /// A kept page of the catalogue is not answered past a flag another process
 /// wrote.
 #[tokio::test]

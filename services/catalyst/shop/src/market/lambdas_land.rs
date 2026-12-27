@@ -170,14 +170,6 @@ fn land_element(base: &str, land: &OwnedLand) -> Value {
     obj
 }
 
-fn lands_page(base: &str, lands: &[OwnedLand], page: JsPagination) -> Response {
-    let elements: Vec<Value> = lands[page.range(lands.len())]
-        .iter()
-        .map(|l| land_element(base, l))
-        .collect();
-    Json(json!({ "elements": elements, "totalAmount": crate::market::casts::len_i64(lands.len()), "pageNum": page.page_num, "pageSize": page.page_size })).into_response()
-}
-
 /// The owner's lands from the marketplace subgraph, paged here (the reader
 /// holds the whole holding for 30 s, so `totalAmount` is the same count the
 /// index path reports). A failed reader answers the owner's last good list,
@@ -189,7 +181,16 @@ async fn user_lands_from_reader(
     page: JsPagination,
 ) -> Response {
     match graph::owned_lands_or_stale(&state.index, owner).await {
-        Ok(lands) => lands_page(&state.settings.land_image_base_url, &lands, page),
+        Ok(lands) => {
+            let mut shown = lands[page.range(lands.len())].to_vec();
+            super::moderation::hide_prices(&state.pool, &mut shown, |land| {
+                (&land.contract_address, &land.token_id, &mut land.price)
+            })
+            .await;
+            let base = &state.settings.land_image_base_url;
+            let elements: Vec<Value> = shown.iter().map(|l| land_element(base, l)).collect();
+            Json(json!({ "elements": elements, "totalAmount": crate::market::casts::len_i64(lands.len()), "pageNum": page.page_num, "pageSize": page.page_size })).into_response()
+        }
         Err(e) => {
             tracing::warn!(owner = %owner, error = %e, "marketplace LAND reader failed");
             fetcher_error(requested)
