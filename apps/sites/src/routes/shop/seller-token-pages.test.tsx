@@ -955,6 +955,40 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(await dialog().findByRole("group", { name: "Sign your listing" })).toBeInTheDocument();
     });
 
+    const CHANGED = "The listing of Cyber Boots isn't the one you were editing. Open it again to see how it is now.";
+    const MOVES = "The Marketplace can still move your items in this collection. You can turn that off in the Shop settings.";
+    it.each<["Authorize" | "Sign listing", number, string]>([
+      ["Authorize", 0, CHANGED],
+      ["Sign listing", 1, `${CHANGED} ${MOVES}`],
+    ])("asks the wallet nothing more once the item has another owner while its listings are read: %s", async (press, sent, says) => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      let answer: (() => void) | null = null;
+      let holds = false;
+      const orders = book();
+      const slow: FakeRoute = { ...orders, reply: async (request) => (holds && (await new Promise<void>((resolve) => (answer = resolve))), orders.reply(request)) };
+      const { client } = mountShop({ path: page("105313"), who: "web3", wallet, routes: [slow, boots(wallet), publish(posted)] });
+      await sell("3");
+      await dialog().findByRole("group", { name: "Authorize the sale" });
+      if (press === "Sign listing") {
+        await authorize();
+        await dialog().findByRole("group", { name: "Sign your listing" });
+      }
+      holds = true;
+      fireEvent.click(dialog().getByRole("button", { name: press }));
+      await waitFor(() => expect(answer).not.toBeNull());
+      // The page draws it before the listings answer.
+      await act(async () => {
+        client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105313"] }, (token) => token && { ...token, owner: BOOK.reseller });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      holds = false;
+      answer!();
+      expect((await screen.findByTestId("shop-sell-changed")).textContent).toContain(says);
+      if (press === "Authorize") expect(screen.getByTestId("shop-sell-changed")).not.toHaveTextContent("can still move");
+      expect([relayed.length, wallet.signed.length, wallet.sent.length, posted.length]).toEqual([sent, sent, 0, 0]);
+    });
+
     it("leaves its step when another listing shows up meanwhile", async () => {
       const wallet = fakeWallet();
       let listed = "old-1";

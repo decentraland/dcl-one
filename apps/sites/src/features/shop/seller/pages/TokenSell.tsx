@@ -14,7 +14,7 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopContractLink, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { isShopApiError } from "@shop/api/client";
@@ -52,7 +52,7 @@ import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
-import { salePermission, staysAuthorized } from "../../market/components/saleAuthorization";
+import { salePermission, StillMoves, staysAuthorized } from "../../market/components/saleAuthorization";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
@@ -321,7 +321,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const price = typed ?? (startsAt ? formatMana(startsAt as ManaWei) : "");
   const changed = phase.kind === "changed" || (editing && (notShown || another || notRead || isAnother(listingOf(token, dead), removed)));
   const moved = useKeptScreen(keep, !editing);
-  const attempts = useReviewAttempts(changed || moved);
+  // It may be sold or sent away from somewhere else while a confirmation goes on.
+  const owner = useIsOwner(token);
+  const lost = useRef(false);
+  lost.current = !owner && !moved;
+  const attempts = useReviewAttempts(changed || moved || !owner);
   const chainId = token.chainId as ChainId;
   // Off Polygon the wallet sends the approval, and what takes a listing down, itself; a classic order's cancellation, always.
   // An email account never does: what the relay can't take, it doesn't sell.
@@ -571,7 +575,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-    } catch (error) {
+    } catch (thrown) {
+      // Its new owner ended the confirmation, as reading the token would have.
+      const error = thrown instanceof ReviewEndedError && lost.current ? new ListingChangedError() : thrown;
       // It is down: My items stops showing its price, and is read again for a listing that may be up. When an earlier attempt
       // took it down, that one did so, and what is on sale by now may be what it published. Then, or
       // when the network rejected it (most often a listing already sold or removed), the pages read the token again.
@@ -689,7 +695,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       {changed ? (
         <BlockedBody
           asset={<TokenAsset token={token} />}
-          block={{ text: <>The listing of {named} isn&apos;t the one you were editing. Open it again to see how it is now.</> }}
+          block={{ text: <>The listing of {named} isn&apos;t the one you were editing. Open it again to see how it is now.{authorized ? <> <StillMoves token={token} /></> : null}</> }}
           onClose={onClose}
           testId="shop-sell-changed"
         />
