@@ -16,7 +16,7 @@ import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import { createManaListing, resetPendingPermissionsForTests, tradeTypedData, type Trade } from "@/features/shop/market/lib/trades";
-import { createDollarListing, fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
+import { createDollarListing, fakeChain, type FakeRoute, fakeWallet, type FakeWallet, STALL } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
 import { mountShop, type Mounted } from "./market-test-harness";
 
@@ -45,7 +45,7 @@ let relayed: Hex[] = [];
 /** Runs as the relay is handed a call, before it answers. */
 let onRelay: (call: Hex) => void = () => undefined;
 /** Whether the Marketplace may already move the collection's items. */
-let approved = true;
+let approved: boolean | typeof STALL = true;
 /** How the network answers for each relayed step. */
 let network: "confirms" | "reverts" | "late" = "confirms";
 /** Moves the page's clock forward; back to the real one after each test. */
@@ -185,6 +185,13 @@ describe("when an email account sells its wearable on the web Shop", () => {
 
   describe("and the Marketplace has no permission over its collection yet", () => {
     beforeEach(() => void (approved = false));
+
+    it("should show what the permission covers while it is still being read", async () => {
+      approved = STALL;
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book()] });
+      expect(within(await review("3")).getByTestId("shop-sell-approval")).toHaveTextContent("Selling lets the Marketplace transfer your items in this collection.");
+    });
 
     it("should show what the permission covers, then grant it and list the item, with no fee and no wallet prompt", async () => {
       const { wallet, host } = emailAccount();

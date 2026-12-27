@@ -19,7 +19,7 @@ import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { bid, LEGACY_BID_ROW, MANA, nftRow } from "@/features/shop/market/fixtures";
 import { createBidTrade, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { resetCancelledOffersForTests } from "@/features/shop/market/store/cancelledOffers";
-import { fakeChain, fakeWallet, listingRow, openListings, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
+import { fakeChain, type FakeRoute, fakeWallet, type FakeWallet, listingRow, openListings, STALL } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
 import { mountShop } from "./market-test-harness";
 
@@ -39,7 +39,7 @@ let restoreChain: () => void;
 let relayed: Hex[];
 /** What the relay answers a call; `accept` and `setApprovalForAll` by name. */
 let answer: (fn: string) => Response | Promise<Response>;
-let approved: boolean;
+let approved: boolean | typeof STALL;
 /** What the bidder holds and lets the marketplace take, in MANA wei; `down`: the reads fail. */
 let funds: { balance: bigint; allowance: bigint; down?: boolean };
 const EIGHT_MANA = 8n * 10n ** 18n;
@@ -174,6 +174,12 @@ describe("when an email account accepts an offer on its wearable", () => {
     expect(taken.signature).toBe(offer.signature);
     expect([taken.sent[0]!.beneficiary.toLowerCase(), taken.sent[0]!.value]).toEqual([wallet.address.toLowerCase(), 8n * 10n ** 18n]);
     expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("should show what the permission covers while it is still being read", async () => {
+    approved = STALL;
+    await open();
+    expect(within(await review()).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting lets the Marketplace transfer your items in this collection.");
   });
 
   it("should show what the permission covers and give it first when it is missing", async () => {
