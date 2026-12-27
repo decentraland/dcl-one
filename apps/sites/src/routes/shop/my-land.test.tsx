@@ -220,6 +220,31 @@ describe("My items › LAND", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("says that no next LAND is on its way when a list already paged is opened again offline", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const rows = Array.from({ length: 160 }, (_, i) => parcelResult({ x: i, y: 1 }));
+    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(rows), importable] });
+    const skips = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip"));
+    await screen.findAllByTestId("land-card");
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(links()).toHaveLength(96));
+    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
+    await waitFor(() => expect(screen.queryByTestId("land-card")).toBeNull());
+    onlineManager.setOnline(false);
+    await act(() => m.client.invalidateQueries({ predicate: isMyLand, refetchType: "none" }));
+    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
+    await screen.findAllByTestId("land-card");
+    await waitFor(() => expect(m.client.getQueryCache().findAll({ predicate: isMyLand }).map((q) => q.state.fetchStatus)).toContain("paused"));
+    expect(screen.queryByRole("button", { name: "Loading…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    // Asked for now, it waits for that read, and comes after it.
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(links()).toHaveLength(144));
+    expect(skips()).toEqual(["0", "48", "0", "48", "96"]);
+  });
+
   it("stops saying that the next LAND failed once the list is read again by itself", async () => {
     const state = { down: false };
     const m = await bought(state);

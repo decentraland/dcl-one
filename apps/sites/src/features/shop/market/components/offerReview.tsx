@@ -2,7 +2,7 @@
 // email account on Ethereum (AcceptEthereumOffer).
 import { cardRarity, ShopCollectionBadge, ShopContractLink } from "@dcl/one-ui";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
@@ -13,9 +13,10 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { DialogButton } from "../../checkout/components/CheckoutDialog";
+import { sawRemoved } from "../../seller/components/listingCancellation";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { liveTradeId } from "../lib/dead-listings";
-import { bounded } from "../lib/tx";
+import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
 import { TokenListedError } from "../purchase/bids";
 import { hasListing, showsOnSale } from "../purchase/ownListing";
 import { ManaAmount, manaNetworkOf } from "./kit";
@@ -24,18 +25,22 @@ import { AddressLines, DialogHint, NewTabLink, SummaryRows, tokenName, TokenName
 
 /** How long the token is read again for before its removal is offered: past it, the page reads it on its own. */
 const REFRESH_MS = 4_000;
+/** How often the listings are read again while an offer waits for one to come down. */
+const LOOK_MS = 15_000;
 
 /**
  * `seller`'s own listing of `token`, removed before an offer for it is accepted. `block` says so and opens the removal, from
  * the token as the page has it or once `refuseListed` found a listing. `refuseListed` reads the listings again as an offer is
- * accepted: it throws `TokenListedError` when there is one, or the read's own error when that can't be told.
+ * accepted: it throws `TokenListedError` when there is one, or the read's own error when that can't be told. While `block` is
+ * up they are read again now and then, and as the window is looked at again: once there is none it goes away, and the owner
+ * accepts the offer anew. A read that fails keeps it.
  */
 export function useOwnListing(token: TokenRecord, seller: string | null): { block: Block | null; refuseListed(): Promise<void> } {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [found, setFound] = useState(false);
   // One with no id was never seen cancelled.
-  const dead = (id: string) => !!id && !liveTradeId(qc, id);
+  const dead = (id: string) => !!id && (!liveTradeId(qc, id) || sawRemoved(token, id));
   const at = { contractAddress: token.contractAddress, tokenId: token.tokenId };
   const readToken = () => qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
   const shown = showsOnSale(token, dead);
@@ -50,9 +55,34 @@ export function useOwnListing(token: TokenRecord, seller: string | null): { bloc
     if (shown) void readToken();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const waits = found || shown;
+  const now = useRef({ look: async () => {} });
+  now.current.look = async () => {
+    // A read that never ends would hold back every later one. Ended here, its late answer changes nothing.
+    if (!seller || (await bounded(hasListing(shopClient(), seller, token, dead), READ_TIMEOUT_MS))) return;
+    setFound(false);
+    if (shown) await bounded(readToken(), REFRESH_MS);
+  };
+  useEffect(() => {
+    if (!waits) return;
+    let reading = false;
+    const look = async () => {
+      // Nobody sees the screen: nothing is read.
+      if (reading || document.hidden) return;
+      reading = true;
+      await now.current.look().catch(() => undefined);
+      reading = false;
+    };
+    const timer = setInterval(look, LOOK_MS);
+    window.addEventListener("focus", look);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", look);
+    };
+  }, [waits]);
   return {
     block:
-      found || shown
+      waits
         ? {
             text: (
               <>
