@@ -22,6 +22,7 @@ use super::types::{NotificationItem, Subscription, normalize_details};
 use crate::identity::Address;
 use crate::rpc::profiles::Profiles;
 use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
+use crate::shared::limits::DEFAULT_MAX_BUCKETS;
 use crate::shared::notifications::UPSERT_TAIL;
 pub(crate) use crate::shared::notifications::details_flag;
 pub(super) use crate::shared::notifications::{DELIVERY_ROWS_SQL, insert_event_notifications};
@@ -210,9 +211,13 @@ static CONFIRMATIONS_TO_EMAIL: LazyLock<FleetLimiter> =
     LazyLock::new(|| FleetLimiter::new("social.email_confirmations_email", 3, HOUR));
 static CONFIRMATIONS_TO_EMAIL_DAILY: LazyLock<FleetLimiter> =
     LazyLock::new(|| FleetLimiter::new("social.email_confirmations_email_daily", 10, 24 * HOUR));
-/// The part of an email address's day that one wallet, and one client network, may ask for.
-static CONFIRMATIONS_TO_EMAIL_FROM_ONE: LazyLock<FleetLimiter> =
-    LazyLock::new(|| FleetLimiter::new("social.email_confirmations_share", 5, 24 * HOUR));
+/// The part of an email address's day that one wallet, and one client network, may ask for. A
+/// mail keeps two keys here for twice as long as its one key in the daily budget, so this holds
+/// four times as many before keys share a bucket (about 12 MB when full).
+static CONFIRMATIONS_TO_EMAIL_FROM_ONE: LazyLock<FleetLimiter> = LazyLock::new(|| {
+    FleetLimiter::new("social.email_confirmations_share", 5, 24 * HOUR)
+        .with_max_buckets(4 * DEFAULT_MAX_BUCKETS)
+});
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// The share of an email address (its hash) that `asker`, a wallet or a network, holds.
@@ -1340,6 +1345,25 @@ mod pg_tests {
                 ask_another_hour(pool, &fresh_address(), None, &to).await,
                 "requests without a known network share none"
             );
+        }
+    }
+
+    /// More mails than the daily budget takes before its keys share buckets and it refuses somebody
+    /// who never asked.
+    #[tokio::test]
+    async fn the_shares_of_13_000_mails_refuse_nobody_new() {
+        // Only the process's own buckets count without a store.
+        let pool = PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
+        pool.close().await;
+        for mail in 0..13_000 {
+            let email = Uuid::new_v4().to_string();
+            for asker in ["wallet", "network"] {
+                let share = share_key(&email, asker);
+                assert!(
+                    CONFIRMATIONS_TO_EMAIL_FROM_ONE.allow(&pool, &share).await,
+                    "mail {mail}, {asker}"
+                );
+            }
         }
     }
 
