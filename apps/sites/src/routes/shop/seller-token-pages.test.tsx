@@ -306,6 +306,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
     const confirm = within(await screen.findByTestId("shop-sell-confirm"));
     expect(confirm.getByTestId("shop-sell-until")).toHaveTextContent(last.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }));
+    expect(confirm.queryByTestId("shop-sell-contract")).toBeNull();
     fireEvent.click(confirm.getByRole("button", { name: "Sell for 2 MANA" }));
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ checks: { expiration: last.getTime() } });

@@ -200,6 +200,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
       const confirm = await review("3");
       await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling lets the Marketplace transfer your items in this collection. You can turn that off in the Shop settings. Any other listings you still have in this collection can be bought again at their prices."));
       expect(confirm).not.toHaveTextContent(/your wallet/i);
+      const contract = within(within(confirm).getByTestId("shop-sell-contract")).getByRole("link", { name: /^Decentraland Marketplace/ });
+      expect(contract).toHaveAttribute("href", expect.stringContaining(latestOffChainMarketplace(CHAIN.POLYGON).address));
       press(confirm);
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);

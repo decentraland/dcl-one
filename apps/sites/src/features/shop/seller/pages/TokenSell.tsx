@@ -11,14 +11,14 @@
 import { cancellationAttempt, CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopContractLink, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { isShopApiError } from "@shop/api/client";
-import { explorerTxUrl } from "@shop/checkout/chain/explorer";
+import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { isMyLand } from "@shop/land/my-land";
@@ -771,6 +771,14 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                 {formatDate(expiresAtMs)}
               </dd>
             </div>
+            {managed ? (
+              <div className={styles.row}>
+                <dt className={styles.label}>Marketplace</dt>
+                <dd data-testid="shop-sell-contract">
+                  <ShopContractLink name="Decentraland Marketplace" href={explorerAddressUrl(chainId, marketplace.address)} />
+                </dd>
+              </div>
+            ) : null}
           </dl>
           {managed ? (
             <>

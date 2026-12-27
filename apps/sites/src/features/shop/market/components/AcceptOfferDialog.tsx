@@ -460,7 +460,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
               The Marketplace needs your permission first. Review it and accept again.
             </Alert>
           ) : null}
-          {!notice || !marketplace || !version ? null : managed ? (
+          {!notice ? null : managed ? (
             <EmailPermissionNote action="Accepting" testId="shop-accept-approval" />
           ) : (
             <ApprovalNotice asks={notice === "asks"} />
