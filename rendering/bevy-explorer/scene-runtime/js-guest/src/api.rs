@@ -11,7 +11,7 @@
 
 use std::{cell::Cell, collections::HashMap};
 
-use prost::Message;
+use prost::{bytes::Bytes, Message};
 use prost_reflect::{
     DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor,
     ReflectMessage, Value as Pb,
@@ -108,11 +108,12 @@ impl Method {
     }
 }
 
-/// The object for a reply's bytes.
-pub fn reply<'js>(ctx: &Ctx<'js>, message: &MessageDescriptor, bytes: &[u8]) -> Result<Value<'js>> {
+/// The object for a reply's bytes, whose buffer becomes the array of a `bytes` field: a file a
+/// scene reads is held once.
+pub fn reply<'js>(ctx: &Ctx<'js>, message: &MessageDescriptor, bytes: Bytes) -> Result<Value<'js>> {
     let message = DynamicMessage::decode(message.clone(), bytes)
         .map_err(|error| Exception::throw_message(ctx, &error.to_string()))?;
-    Ok(from_message(ctx, &message)?.into_value())
+    Ok(from_message(ctx, message)?.into_value())
 }
 
 pub fn services(ctx: Ctx<'_>) -> Result<Array<'_>> {
@@ -246,37 +247,42 @@ pub fn to_bytes(item: &Value<'_>) -> Result<Vec<u8>> {
 
 // ---- message to object ----
 
-fn from_message<'js>(ctx: &Ctx<'js>, message: &DynamicMessage) -> Result<Object<'js>> {
+fn from_message<'js>(ctx: &Ctx<'js>, mut message: DynamicMessage) -> Result<Object<'js>> {
     let object = Object::new(ctx.clone())?;
     for field in message.descriptor().fields() {
-        // a field that can be absent, and is, stays undefined
-        if field.supports_presence() && !message.has_field(&field) {
-            continue;
-        }
-        object.set(
-            field.json_name(),
-            from_value(ctx, message.get_field(&field).as_ref())?,
-        )?;
+        let value = match message.take_field(&field) {
+            Some(value) => value,
+            // a field that can be absent, and is, stays undefined
+            None if field.supports_presence() => continue,
+            None => Pb::default_value_for_field(&field),
+        };
+        object.set(field.json_name(), from_value(ctx, value)?)?;
     }
     Ok(object)
 }
 
-fn from_value<'js>(ctx: &Ctx<'js>, value: &Pb) -> Result<Value<'js>> {
+fn from_value<'js>(ctx: &Ctx<'js>, value: Pb) -> Result<Value<'js>> {
     match value {
         Pb::Bool(value) => value.into_js(ctx),
         Pb::I32(value) => value.into_js(ctx),
         Pb::U32(value) => value.into_js(ctx),
-        Pb::I64(value) => (*value as f64).into_js(ctx),
-        Pb::U64(value) => (*value as f64).into_js(ctx),
-        Pb::F32(value) => (*value as f64).into_js(ctx),
+        Pb::I64(value) => (value as f64).into_js(ctx),
+        Pb::U64(value) => (value as f64).into_js(ctx),
+        Pb::F32(value) => (value as f64).into_js(ctx),
         Pb::F64(value) => value.into_js(ctx),
         Pb::EnumNumber(value) => value.into_js(ctx),
         Pb::String(value) => value.as_str().into_js(ctx),
-        Pb::Bytes(value) => TypedArray::new(ctx.clone(), value.to_vec())?.into_js(ctx),
+        Pb::Bytes(value) => {
+            // the last field still in the reply's buffer takes the buffer over, and gives back
+            // the room it does not fill; any other is copied out of it
+            let mut value = Vec::from(value);
+            value.shrink_to_fit();
+            TypedArray::new(ctx.clone(), value)?.into_js(ctx)
+        }
         Pb::Message(message) => Ok(from_message(ctx, message)?.into_value()),
         Pb::List(values) => {
             let array = Array::new(ctx.clone())?;
-            for (index, value) in values.iter().enumerate() {
+            for (index, value) in values.into_iter().enumerate() {
                 array.set(index, from_value(ctx, value)?)?;
             }
             Ok(array.into_value())
@@ -290,7 +296,7 @@ fn from_value<'js>(ctx: &Ctx<'js>, value: &Pb) -> Result<Value<'js>> {
                     MapKey::I64(key) => key.to_string(),
                     MapKey::U32(key) => key.to_string(),
                     MapKey::U64(key) => key.to_string(),
-                    MapKey::String(key) => key.clone(),
+                    MapKey::String(key) => key,
                 };
                 object.set(key, from_value(ctx, value)?)?;
             }
