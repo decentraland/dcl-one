@@ -27,9 +27,7 @@ export const USD_OFFER_TEXT = "This offer is set in dollars. You pay that value 
 
 /** A stored offer's price in dollars, as its bidder sees it. */
 export const UsdOfferPrice = ({ usdWei }: { usdWei: bigint }) => (
-  <span className="mk-usd" title={USD_OFFER_TEXT}>
-    {usdPrice(usdWei)}
-  </span>
+  <span className="mk-usd">{usdPrice(usdWei)}</span>
 );
 
 export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): ReactNode {

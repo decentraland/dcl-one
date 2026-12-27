@@ -189,7 +189,7 @@ export async function signedBySigner(trade: Trade): Promise<boolean> {
 }
 
 export async function readSignatureIndexes(
-  marketplace: ContractData,
+  marketplace: { chainId: ChainId; address: string },
   signer: string,
 ): Promise<{ contractSignatureIndex: number; signerSignatureIndex: number }> {
   const [contractIndex, signerIndex] = await Promise.all([
@@ -264,18 +264,27 @@ async function draft(
 }
 
 async function sign(provider: Eip1193Provider, signer: string, built: Awaited<ReturnType<typeof draft>>, review: ReviewToken): Promise<TradeCreation> {
+  // The draft's wait: the wallet may have moved while the signature indexes were read.
+  await signerFor(provider, signer);
   const signature = await signTypedData(provider, signer, tradeTypedData(built.trade, built.marketplace), review);
   // The wallet's wait: a confirmation ended while it asked posts nothing.
   assertReviewLive(review);
   return { ...built.trade, signature };
 }
 
+/** The wallet's account, which signs a trade or a discount. `account`, the one that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
+export async function signerFor(provider: Eip1193Provider, account: string | undefined): Promise<string> {
+  const signer = await walletAccount(provider);
+  if (account && signer !== account.toLowerCase()) throw new WalletAccountChangedError();
+  return signer;
+}
+
 export async function createManaListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; priceWei: bigint; expiresAtMs: number; fingerprint?: string },
+  opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; priceWei: bigint; expiresAtMs: number; fingerprint?: string },
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
   if (opts.priceWei <= 0n) throw new RangeError("A listing needs a positive MANA price");
-  const seller = await walletAccount(opts.provider);
+  const seller = await signerFor(opts.provider, opts.account);
   const built = await draft(
     seller,
     opts.nft.chainId,
@@ -284,32 +293,6 @@ export async function createManaListing(
     opts.expiresAtMs,
     [{ assetType: TRADE_ASSET.ERC721, contractAddress: opts.nft.contractAddress, tokenId: opts.nft.tokenId, extra: opts.fingerprint ?? "" }],
     [{ assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(opts.nft.chainId).address, amount: opts.priceWei.toString(), extra: "", beneficiary: seller }],
-    deps,
-  );
-  return sign(opts.provider, seller, built, opts.review);
-}
-
-export async function createUsdPeggedListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; fingerprint?: string },
-  deps: TradeDeps = {},
-): Promise<TradeCreation> {
-  const seller = await walletAccount(opts.provider);
-  const built = await draft(
-    seller,
-    opts.nft.chainId,
-    "public_nft_order",
-    1,
-    opts.expiresAtMs,
-    [{ assetType: TRADE_ASSET.ERC721, contractAddress: opts.nft.contractAddress, tokenId: opts.nft.tokenId, extra: opts.fingerprint ?? "" }],
-    [
-      {
-        assetType: TRADE_ASSET.USD_PEGGED_MANA,
-        contractAddress: manaToken(opts.nft.chainId).address,
-        amount: usdCentsToUsdWei(opts.usdCents),
-        extra: "",
-        beneficiary: seller,
-      },
-    ],
     deps,
   );
   return sign(opts.provider, seller, built, opts.review);
@@ -324,10 +307,10 @@ export function primaryListingUses(uses: number | undefined): number {
 }
 
 export async function createPrimaryUsdPeggedListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; item: { contractAddress: string; itemId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; uses?: number },
+  opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; item: { contractAddress: string; itemId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; uses?: number },
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
-  const creator = await walletAccount(opts.provider);
+  const creator = await signerFor(opts.provider, opts.account);
   const uses = primaryListingUses(opts.uses);
   const built = await draft(
     creator,
@@ -354,6 +337,7 @@ export async function createBidTrade(
   opts: {
     provider: Eip1193Provider;
     review: ReviewToken;
+    account?: string;
     asset: { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
     priceWei: bigint;
     expiresAtMs: number;
@@ -362,7 +346,7 @@ export async function createBidTrade(
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
   if (opts.priceWei <= 0n) throw new RangeError("A bid needs a positive MANA amount");
-  const bidder = await walletAccount(opts.provider);
+  const bidder = await signerFor(opts.provider, opts.account);
   const received: TradeReceivedAsset =
     "tokenId" in opts.asset
       ? { assetType: TRADE_ASSET.ERC721, contractAddress: opts.asset.contractAddress, tokenId: opts.asset.tokenId, extra: opts.fingerprint ?? "", beneficiary: bidder }
@@ -695,14 +679,14 @@ export async function isMarketplaceMinter(opts: { contractAddress: string; chain
 /**
  * Lets the marketplace mint the collection, unless it already can. `beforeEnable` runs once the write's own read finds
  * that it can't, before anything is signed: a screen that told the user no approval was needed throws there, so the
- * approval is never asked for on a confirmation that didn't show it.
+ * approval is never asked for on a confirmation that didn't show it. `account`: the one that confirmed it, as in `signerFor`.
  */
-export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
+export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
   if (await isMarketplaceMinter(opts)) return null;
   opts.beforeEnable?.();
   const marketplace = latestOffChainMarketplace(opts.chainId);
   const data = encodeFunctionData({ abi: COLLECTION_V2_ABI, functionName: "setMinters", args: [[marketplace.address], [true]] });
-  const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
+  const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, account: opts.account, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
   return waitForReceipt(opts.chainId, hash, "Enabling sales for this collection", opts.wait);
 }
 
@@ -734,7 +718,7 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   const { provider, trade, mode = "auto" } = opts;
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const signer = await bounded(walletAccount(provider), readTimeoutMs);
-  if (signer !== trade.signer.toLowerCase()) throw new Error("Only the account that signed this can cancel it.");
+  if (signer !== trade.signer.toLowerCase()) throw new WalletAccountChangedError();
   // Each send is that signer's, read again right before it: a wallet that moves to another account sends nothing.
   const bound = { account: signer, readTimeoutMs };
   const marketplace = tradeMarketplace(trade);
@@ -771,6 +755,9 @@ export async function acceptTrade(opts: {
   onSubmitted?: (hash: string) => void;
   /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
+  /** Both `sendCall`'s. */
+  tellsUnread?: boolean;
+  onAsk?: () => void;
 }): Promise<string> {
   // A bid is held to its row by its own caller (`purchase/bids`); a listing is sent only as a plain sale.
   if (opts.trade.type !== "bid" && !plainListing(opts.trade)) throw new ListingMismatchError();
@@ -783,6 +770,8 @@ export async function acceptTrade(opts: {
     functionName: "accept",
     args: [[onChainTrade(opts.trade, caller)]],
     ...(opts.buyer ? { account: caller, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS } : {}),
+    tellsUnread: opts.tellsUnread,
+    onAsk: opts.onAsk,
   });
   opts.onSubmitted?.(hash);
   return waitForReceipt(opts.trade.chainId, hash, "The trade", opts.wait);
@@ -863,6 +852,9 @@ export function tradePrice(trade: Pick<TradeCreation, "received" | "sent" | "typ
   if (leg.assetType === TRADE_ASSET.USD_PEGGED_MANA) return { kind: "usdPegged", usdWei: BigInt(leg.amount) };
   return { kind: "mana", wei: BigInt(leg.amount) };
 }
+
+/** The amount of `price`, in its own currency. */
+export const priceAmount = (price: { kind: "mana"; wei: bigint } | { kind: "usdPegged"; usdWei: bigint }): bigint => (price.kind === "mana" ? price.wei : price.usdWei);
 
 export function isResaleTrade(trade: Pick<TradeCreation, "sent" | "type">): boolean {
   return trade.type === "public_nft_order" || trade.sent.some((a) => a.assetType === TRADE_ASSET.ERC721);

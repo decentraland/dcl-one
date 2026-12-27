@@ -515,6 +515,13 @@ describe("an offer's cancel", () => {
     expect(check(cancel({ trade: onName }))).toBe("passed");
   });
 
+  it.each([["MANA's", MANA], ["another", OTHER]])("should cancel one priced in USD as it was signed, at %s address", (_, address) => {
+    const priced = signed({ sent: [{ ...signed().sent[0]!, assetType: 2n, contractAddress: address as Hex }] });
+    const i = cancel({ trade: priced });
+    expect(check(i)).toBe("passed");
+    expect(venueCallData(i)).toBe(encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[priced]] } as never));
+  });
+
   it("should take one that ran out: cancelling it does no harm", () => {
     expect(check(cancel({ trade: signed({ checks: { ...trade().checks, expiration: 1n } }) }))).toBe("passed");
   });
@@ -526,7 +533,8 @@ describe("an offer's cancel", () => {
     ["one with no signature", cancel({ trade: signed({ signature: "0x" }) }), "message"],
     ["a listing of the account's", cancel({ trade: trade({ signer: ACCOUNT as Hex }) }), "sent"],
     ["one that gives another token", cancel({ trade: signed({ sent: [{ ...signed().sent[0]!, contractAddress: OTHER }] }) }), "sent"],
-    ["one that gives MANA priced in USD, which no offer does", cancel({ trade: signed({ sent: [{ ...signed().sent[0]!, assetType: 2n }] }) }), "sent"],
+    ["one priced in USD that takes MANA, a listing's shape", cancel({ trade: signed({ sent: [{ ...signed().sent[0]!, assetType: 2n }], received: [{ ...signed().received[0]!, assetType: 1n, contractAddress: MANA as Hex }] }) }), "received"],
+    ["one that gives a token", cancel({ trade: signed({ sent: [{ ...signed().sent[0]!, assetType: 3n }] }) }), "sent"],
     ["one that gives two things", cancel({ trade: signed({ sent: [signed().sent[0]!, signed().sent[0]!] }) }), "sent"],
     ["one that takes nothing", cancel({ trade: signed({ received: [] }) }), "received"],
     ["one that takes no token", cancel({ trade: signed({ received: [{ ...signed().received[0]!, assetType: 4n }] }) }), "received"],

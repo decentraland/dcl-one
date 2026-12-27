@@ -72,6 +72,11 @@ export function marketplaceVersion(trade: { contract: string; chainId: number })
   return deploymentOf(trade)?.version ?? null;
 }
 
+/** The marketplace a trade names, as the Shop calls it ("Decentraland Marketplace V3"); without a version for any other contract. */
+export function marketplaceName(trade: { contract: string; chainId: number }): string {
+  return `Decentraland Marketplace ${marketplaceVersion(trade) ?? ""}`.trim();
+}
+
 /** Every off-chain marketplace version on a chain, newest first (grants on older ones stay live). */
 export function deployedOffChainMarketplaces(chainId: ChainId): ContractData[] {
   return (["v3", "v2", "v1"] as const).flatMap((v) => OFF_CHAIN_MARKETPLACES[v][chainId] ?? []);

@@ -884,7 +884,7 @@ impl VoiceDb {
                (community_id, address, is_moderator, status, sid, joined_at, status_updated_at, created_at, room_generation) \
              VALUES ($1, $2, $3, $4, NULL, $5, $5, $5, $6) \
              ON CONFLICT (community_id, address) DO UPDATE SET \
-               status = $4, status_updated_at = $5, is_moderator = $3, sid = NULL",
+               status = $4, joined_at = $5, status_updated_at = $5, is_moderator = $3, sid = NULL",
         )
         .bind(community_id)
         .bind(address)
@@ -921,6 +921,24 @@ impl VoiceDb {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Whether `address` is a member of the exact physical room.
+    pub(in crate::gatekeeper) async fn has_community_seat(
+        &self,
+        community_id: CommunityId,
+        generation: Option<Uuid>,
+        address: &Address,
+    ) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM social.community_voice_chat_users
+             WHERE community_id=$1 AND address=$2 AND room_generation IS NOT DISTINCT FROM $3)",
+        )
+        .bind(community_id)
+        .bind(address)
+        .bind(generation)
+        .fetch_one(&self.pool)
+        .await
     }
 
     /// Select the exact media target as part of removal. Even a participant

@@ -6,7 +6,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { formatDate, manaNetworkOf } from "../../market/components/kit";
-import { tradePrice } from "../../market/lib/trades";
+import { priceAmount, tradePrice } from "../../market/lib/trades";
 import { type RecoveryOrder, type SellerOrder, fetchOwnListings, fetchOwnTrade, orderKey } from "../../market/purchase/ownListing";
 
 const listingKeys = {
@@ -34,6 +34,9 @@ export function useSellerListings(token: TokenRecord, recovery?: RecoveryOrder) 
 
 const NO_ORDER: SellerOrder = { owner: "", id: "", price: "0", chainId: 0, contractAddress: "", tokenId: "", marketplaceAddress: "", tradeId: null, expiresAt: null };
 
+/** The row's own signed listing, at a price that isn't one amount of MANA or dollars. */
+export const UNREADABLE = "unreadable";
+
 function listingAmountOptions(order: SellerOrder) {
   return queryOptions({
     queryKey: listingKeys.amount(order),
@@ -45,17 +48,17 @@ function listingAmountOptions(order: SellerOrder) {
       if (!order.tradeId || !order.tokenId) return null;
       const trade = await fetchOwnTrade(order.tradeId, order.owner, { ...order, tokenId: order.tokenId }, signal);
       if (!trade || trade.contract.toLowerCase() !== order.marketplaceAddress.toLowerCase()) return null;
-      return tradePrice(trade);
+      return tradePrice(trade) ?? UNREADABLE;
     },
   });
 }
 
-/** The price a signed listing was signed at, which says its currency: null when it isn't `order`'s, or can't be told. */
+/** The price a signed listing was signed at, which says its currency: null when it isn't `order`'s, `UNREADABLE` when it is and its price can't be told. */
 export function useSignedPrice(order: SellerOrder | null) {
   return useQuery({
     ...listingAmountOptions(order ?? NO_ORDER),
     enabled: !!order?.tradeId,
-    select: (price) => (price && order && parseManaWei(order.price) === (price.kind === "mana" ? price.wei : price.usdWei) ? price : null),
+    select: (price) => (price === UNREADABLE ? price : price && order && parseManaWei(order.price) === priceAmount(price) ? price : null),
   });
 }
 
@@ -66,7 +69,7 @@ function ListingAmount({ order }: { order: SellerOrder }) {
   if (!wei) return "Price unavailable";
   if (order.tradeId) {
     if (price.isPending) return "Checking price…";
-    if (!price.data) return "Price unavailable";
+    if (!price.data || price.data === UNREADABLE) return "Price unavailable";
     if (price.data.kind === "usdPegged") return price.data.usdWei === wei ? <span title={USD_PRICE_TEXT}>{usdPrice(wei)}</span> : "Price unavailable";
     if (price.data.wei !== wei) return "Price unavailable";
   }

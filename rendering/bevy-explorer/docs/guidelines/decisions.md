@@ -73,17 +73,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
-  set elsewhere: turning Auto on (`/time --day-cycle`) skips the sky to the time the cycle has
-  reached, so Auto always means the same sky and never carries on from the hour picked.
+  override is kept for a scene. The realm's fixed time (`configurations.skybox.fixedHour` in
+  its `/about`, in seconds since midnight despite its name; a negative one means none) holds the
+  sky the same way where the scene sets no time: it locks the menu, and with the setting on a
+  time the player stops the clock at wins until the next landing on a realm that fixes one.
+  In the Unity client the realm's time cannot be overridden; here the setting covers it as it
+  covers a scene's, so that one rule says when the player may take the sky. The day cycle follows
+  UTC, a day every two hours from midnight, so that players see the same sky, in the Unity client
+  too. The clock reads it every frame instead of counting frames, which would fall behind
+  whenever a long one is cut short. A benchmark run (`--autopilot`) and the scene test runner
+  keep a cycle of their own from 10:00, so that runs compare under the same sun. The cycle keeps
+  its time while the clock is stopped or set elsewhere: turning Auto on (`/time --day-cycle`)
+  skips the sky to the time the cycle has reached, so Auto always means the same sky and never
+  carries on from the hour picked.
   `/time --resume` only runs the clock again, from the time it was left at: the scene editor's
   Play carries on from the sky its Pause held. `~system/Runtime.getWorldTime` tells every
   scene, next to the time, whether a scene holds it, the clock's speed and whether the clock
   sets the sky, so that the minimap and a scene that shows the time of day read one source. Two
   exceptions. `/time --force` beats a scene's time whatever the setting, until the next `/time`
   that sets a time or a speed: the scene editor lights a stopped scene with it. A portable's
-  time comes after the scene's, wins only over a running clock and never locks the menu: a
-  portable follows the player everywhere, so the player's own stopped time beats it.
+  time comes after the scene's and the realm's, wins only over a running clock and never locks
+  the menu: a portable follows the player everywhere, so the player's own stopped time beats it.
   `transitionMode` in scene.json is ignored. HUD and `/time` skips take the nearest
   direction; SDK `SkyboxTime` keeps its own mode. `/time` reports the effective time.
 - **Scene environment components.** Skybox cloud speed accepts finite negative values for
@@ -539,6 +549,68 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a player can quiet one without the other. A saved configuration without a streaming value
   starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
   for every other setting. A player who decreased Scene Volume sets the new slider once.
+- **Audio events count up across the engine.** unity-explorer stamps an `AudioEvent` with the
+  scene's tick. Here `timestamp` is the protocol's monotonic counter, shared by every clip and
+  audio stream (`MonotonicTimestamp<PbAudioEvent>`): a scene orders an entity's events by it, and
+  two events of one entity in the same tick, which the engine keeps apart only by their values,
+  stay distinct and in order.
+- **A clip is `MS_PLAYING` once its play has started.** unity-explorer reports a clip as playing
+  from the moment it asks for the play. Here a play that was asked for and has not started reads
+  `MS_LOADING`, or stays `MS_READY` when a ready clip is played again: kira has made no instance
+  for it yet (the clip is still decoding, or there is no output device), or on the web the page
+  has no buffer for it. `MS_PLAYING` is sent once the backend has the play. On the web the page
+  does not report a sound's end, so the engine counts each play itself, from the start it sent
+  to the page and in real time, as the page plays it: a frame the engine was long over, and the
+  time its tab was hidden, count in full, where the engine's own time holds a frame to a quarter
+  of a second. A page whose audio is suspended still reads `MS_PLAYING`. The other states are as
+  in unity-explorer.
+- **A clip that ends tells its scene, and only a write that asks to play it plays it again.**
+  When a clip that does not loop plays to its end, the engine writes the scene's `AudioSource`
+  back with `playing` false, once, as unity-explorer does and as the Animator does for a clip
+  played once. To play the clip again, the scene asks for it:
+  - it sets `playing` after it has read the end;
+  - or it asks to seek: it sends the component again unchanged with a `currentTime`, as the
+    SDK's `playSound` does, or sends another `currentTime`;
+  - or it turns `loop` on: it asks the play to go on past its end, so a play that has just
+    ended, which the scene could not have read, starts again and loops;
+  - or it names another clip.
+
+  Any other write of the clip continues the play it found: a fade, a pitch change, `loop`
+  turned off. Such a write changes that play and never starts one, so once the clip has ended
+  it keeps its other changes and the clip stays ended. `loop` turned off lets the pass that is
+  playing run to its end, and the clip ends there: on the web the engine's clock for a looping
+  play stays within its pass, as kira's position does. This holds wherever the write lands
+  around the end:
+  - in the frame the engine sees the end, or the frame after: the clip is not played again, and
+    the end is written back over the write. A scene that writes its `AudioSource` every frame
+    is told the end like any other;
+  - after the write-back, from a tick that was running when the clip ended and so could not
+    read it: the engine tells such a write by the timestamp of its own write-back and settles
+    it before applying it, with the function the Animator's report uses
+    (`settle_stale_lww_write`). `playing` is cleared, unless the write asks to seek or turns
+    `loop` on, which is kept whole and plays. A write that names another clip is kept whole,
+    and a removal stays a removal.
+
+  The engine sends the scene the result of a settled write, so both hold the same
+  `AudioSource`. The two writes carry one timestamp, and without the result the scene would
+  keep whichever has the larger bytes: the ended clip's `playing` under a play that started, the
+  ended clip's url under a new clip that plays, or an `AudioSource` it had removed.
+
+  A write that sets `playing` again with nothing else changed and no `currentTime`, made in the
+  tick during which the clip ends, reads as the scene's own unchanged component: it does not
+  play the clip, and the scene reads `playing` false in its next tick. A scene that needs every
+  such request to sound sends a `currentTime`, as `playSound` does.
+
+  On the web one case of `loop` turned on is left. The engine tells a play that is still
+  running from its own clock, as it stood a frame earlier. A write that turns `loop` on in the
+  last frame or two of a clip can find that clock short of the end when the page has already
+  played the clip out, and so can one made in the first frame after a long one, such as the
+  frame that follows a hidden tab, when the clip ended in between. The play is then kept, the
+  page does not start a sound that ended again, and the clip reads `MS_PLAYING` in silence
+  until the scene stops it, seeks or names another clip.
+
+  `/set_component` writes at the timestamp the scene's store gives it, so it reads as a write
+  made after the end and plays the clip.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote
   player's catalyst from their LiveKit metadata. We read the base-domain catalyst's lambdas:

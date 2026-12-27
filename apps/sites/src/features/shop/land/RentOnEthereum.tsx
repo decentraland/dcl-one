@@ -15,6 +15,7 @@ import type { Hex } from "viem";
 import { fetchNftResult, landData } from "@shop/land/api";
 import { landNetwork } from "@shop/land/contracts";
 import { daysByPeriod, isRentalOpen, PERIOD_LABEL, PERIOD_OPTIONS, RENTAL_MIN_PRICE_MANA, type PeriodOption } from "@shop/land/rentalTerms";
+import { reportedText } from "@shop/checkout/lib/errors";
 import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { RENTAL_COST_CEILING } from "@shop/market/lib/rentalIntent";
@@ -34,8 +35,10 @@ import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, type Block } from "
 import { useTradesOnEthereum } from "../market/emailTrading";
 import { ethereumWalletNow, holdWallet } from "../market/ethereum/capability";
 import { headBlock } from "../market/ethereum/chain";
+import { REPORTED_LINE } from "../detail/reportedToken";
 import { SendRefusedError } from "../market/ethereum/sender";
 import { rentedAssetAt } from "../market/ethereum/venue";
+import { refuseReported } from "../market/lib/reported";
 import { readContract } from "../market/lib/rpc";
 import { hasApproval } from "../market/lib/trades";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
@@ -65,6 +68,8 @@ const alreadyListed = (error: unknown) => isShopApiError(error) && error.status 
 /** Why nothing was listed. `sent`: the signed listing had been handed to the Shop, which refused it. */
 function whyNot(error: unknown, sent: boolean): string {
   if (error instanceof RentalStoppedError) return `${error.message} ${NOTHING}`;
+  const reported = reportedText(error);
+  if (reported) return `${reported} ${NOTHING}`;
   if (sent) return `${alreadyListed(error) ? ALREADY : "The Shop didn't accept the listing."} ${NOTHING}`;
   if (error instanceof SendRefusedError && error.reason === "capability") return `Your sign-in changed, or listing from this account isn't available right now. ${NOTHING}`;
   return `Try again in a moment. ${NOTHING}`;
@@ -76,6 +81,8 @@ export type RentOnEthereumProps = {
   empty: boolean;
   /** The Rentals contract still holds it, from a rental that ended. */
   held: boolean;
+  /** Reported as stolen: it can't be listed. */
+  reported?: boolean;
   client?: ShopClient;
   onClose(listed: boolean): void;
   now?: () => number;
@@ -85,7 +92,7 @@ export default function RentOnEthereum(props: RentOnEthereumProps) {
   return createPortal(<Rent {...props} />, document.body);
 }
 
-function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: RentOnEthereumProps) {
+function Rent({ asset, empty, held, reported = false, client, onClose, now = () => Date.now() }: RentOnEthereumProps) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
   const [lessor] = useState(account);
@@ -96,7 +103,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const moved = !lessor || !sameAddress(account, lessor);
-  const attempts = useReviewAttempts(moved);
+  const attempts = useReviewAttempts(moved || reported);
   const busy = stage.kind === "working";
   useLeaveHold(busy);
 
@@ -116,10 +123,11 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
         kind: "action" as const,
         chainId,
         action: { name: "allowRentals" as const, args: { owner: (lessor ?? "").toLowerCase(), collection } },
+        token: { contractAddress, tokenId },
         item: { name, kind: asset.category === "estate" ? "Estate" : "LAND", image: asset.image || undefined },
       },
     }),
-    [chainId, lessor, collection, name, asset.category, asset.image],
+    [chainId, lessor, collection, contractAddress, tokenId, name, asset.category, asset.image],
   );
 
   const terms = useMemo(() => {
@@ -144,11 +152,13 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   const editing = stage.kind === "form" || stage.kind === "allow" || stage.kind === "review";
   const block: Block | null = moved
     ? { text: <>This account isn&apos;t the one that was listing {named}. Open it again.</> }
-    : !capable
-      ? { text: NOT_NOW }
-      : empty
-        ? { text: NO_PARCELS }
-        : null;
+    : reported
+      ? { text: REPORTED_LINE }
+      : !capable
+        ? { text: NOT_NOW }
+        : empty
+          ? { text: NO_PARCELS }
+          : null;
 
   /** The LAND as the chain has it now: this account's to rent out, with nothing of it open. Answers the indexes to sign at. */
   async function look(self: string): Promise<{ nonces: [string, string, string]; mayMove: boolean }> {
@@ -191,7 +201,8 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   async function stillNeeded(): Promise<boolean> {
     try {
       const { mayMove } = await look(lessor!);
-      // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
+      if (!mayMove) await refuseReported(asset);
+      // After every read: the chosen day can start during any of them. On the chosen day the form takes a later date: back to it before the permission's fee is paid.
       if (!dateAfterToday(expiresAt, now())) {
         setStage({ kind: "form" });
         return false;
@@ -260,6 +271,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
           )
         }
         beforeAllow={stillNeeded}
+        holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
           setStage({ kind: "review" });

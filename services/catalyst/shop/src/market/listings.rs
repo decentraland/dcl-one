@@ -754,6 +754,9 @@ pub enum TradeCreationError {
     OwnershipUnverifiable(i64),
     OwnershipLookupFailed(String),
     OrderLookupUnavailable,
+    /// The trade names a token reported as stolen, or an Estate that can't be
+    /// checked for one.
+    Reported(crate::reported::Refusal),
     LegacyOrderOpen {
         marketplace: Address,
         id: B256,
@@ -792,6 +795,7 @@ pub enum TradeCreationError {
 impl std::fmt::Display for TradeCreationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Reported(refusal) => write!(f, "{refusal}"),
             Self::Expired => write!(f, "the trade has already expired"),
             Self::EffectiveAfterExpiration => {
                 write!(f, "the trade becomes effective after it expires")
@@ -1386,6 +1390,20 @@ pub async fn create_trade(
     }
     verify_sent_ownership(state, now_ms, trade).await?;
     verify_estate_fingerprint(state, trade).await?;
+    let chain = trade.chain_id.unsigned_abs();
+    crate::reported::refuse(
+        pool,
+        trade.sent.iter().chain(&trade.received).filter_map(|a| {
+            crate::reported::Token::of_asset(
+                chain,
+                i64::from(a.asset_type),
+                &a.contract_address,
+                a.token_id.as_deref(),
+            )
+        }),
+    )
+    .await
+    .map_err(TradeCreationError::Reported)?;
     if trade.trade_type == TRADE_TYPE_PUBLIC_ITEM_ORDER {
         verify_item_creator(pool, network, trade).await?;
     }
@@ -1455,10 +1473,11 @@ const CREATE_TRADE_SQL: &str = "WITH t AS (
         RETURNING id
      ), input AS MATERIALIZED (
         SELECT gen_random_uuid() AS id, t.id AS trade_id, r.*
-        FROM t, jsonb_to_recordset($11) AS r(direction text, asset_type smallint, contract_address text, beneficiary text, extra text, value text)
+        FROM t, jsonb_to_recordset($11) AS r(position int, direction text, asset_type smallint, contract_address text, beneficiary text, extra text, value text)
      ), inserted AS (
-        INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, beneficiary, extra)
-        SELECT id, trade_id, direction::shop.asset_direction_type, asset_type, contract_address, beneficiary, extra FROM input
+        INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, beneficiary, extra, created_at)
+        SELECT id, trade_id, direction::shop.asset_direction_type, asset_type, contract_address, beneficiary, extra,
+               timezone('UTC', now()) + position * interval '1 millisecond' FROM input
         RETURNING id
      ), erc721 AS (
         INSERT INTO shop.trade_assets_erc721 (asset_id, token_id) SELECT i.id, i.value FROM input i JOIN inserted USING (id) WHERE i.asset_type = 3
@@ -1511,10 +1530,12 @@ pub(crate) async fn insert_trade<'e>(
                 .as_ref()
                 .ok_or_else(|| TradeCreationError::InvalidStructure(error.to_owned()))?;
             rows.push(json!({
+                "position": rows.len(),
                 "direction": direction,
                 "asset_type": asset.asset_type,
                 "contract_address": asset.contract_address.to_lowercase(),
-                "beneficiary": asset.beneficiary.as_ref().map(|b| b.to_lowercase()),
+                // Only a received asset has a beneficiary.
+                "beneficiary": asset.beneficiary.as_ref().filter(|_| direction == "received").map(|b| b.to_lowercase()),
                 "extra": asset.extra.as_deref().filter(|e| !e.is_empty() && *e != "0x").unwrap_or(""),
                 "value": value,
             }));
@@ -1576,6 +1597,16 @@ fn creation_error_to_api(e: TradeCreationError) -> Response {
             Json(json!({"ok": false, "code": "order_lookup_unavailable", "message": message})),
         )
             .into_response(),
+        Reported(crate::reported::Refusal::Reported) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "code": "token_reported", "message": message})),
+        )
+            .into_response(),
+        Reported(crate::reported::Refusal::Unchecked) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"ok": false, "code": "reported_check_unavailable", "message": message})),
+        )
+            .into_response(),
         SignerMismatch | InvalidSignature(_) => ApiError::http(401, message).into_response(),
         NotTheOwner { .. } | NotTheCreator => ApiError::http(403, message).into_response(),
         OwnershipUnverifiable(_)
@@ -1588,7 +1619,10 @@ fn creation_error_to_api(e: TradeCreationError) -> Response {
     };
     if matches!(
         e,
-        ItemUnknown | CatalogueUnavailable(_) | OrderLookupUnavailable
+        ItemUnknown
+            | CatalogueUnavailable(_)
+            | OrderLookupUnavailable
+            | Reported(crate::reported::Refusal::Unchecked)
     ) {
         response.headers_mut().insert(
             axum::http::header::RETRY_AFTER,
@@ -2100,6 +2134,72 @@ mod tests {
                     "Trades signed on {signed_on} are no longer accepted, sign it on OffChainMarketplaceV3"
                 )
             );
+        }
+    }
+
+    /// A bid on a reported token is refused; the
+    /// same bid on another token goes on to the database.
+    #[tokio::test]
+    async fn a_trade_naming_a_reported_token_is_refused() {
+        let state = crate::market::tests::support::state_without_db();
+        let marketplace = offchain_marketplace_v3(MATIC_MAINNET).unwrap();
+        let bid = |token_id: &str| {
+            let mut trade = signed_trade();
+            std::mem::swap(&mut trade.sent, &mut trade.received);
+            trade.trade_type = TRADE_TYPE_BID.into();
+            trade.received[0].contract_address =
+                "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd".into();
+            trade.received[0].token_id = Some(token_id.into());
+            trade.received[0].beneficiary = Some(trade.signer.clone());
+            sign(&mut trade, &marketplace);
+            trade
+        };
+        for (token_id, reported) in [("359", true), ("358", false)] {
+            let trade = bid(token_id);
+            let err = create_trade(&state.pool, None, &trade, &trade.signer.clone(), 1_000)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                matches!(
+                    err,
+                    TradeCreationError::Reported(crate::reported::Refusal::Reported)
+                ),
+                reported,
+                "{token_id}: {err}"
+            );
+            if !reported {
+                assert!(matches!(err, TradeCreationError::Db(_)), "{err}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reported_token_and_an_unread_estate_answer_with_their_own_codes() {
+        use crate::reported::Refusal::{Reported, Unchecked};
+        for (refusal, status, code, retry) in [
+            (Reported, StatusCode::FORBIDDEN, "token_reported", None),
+            (
+                Unchecked,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "reported_check_unavailable",
+                Some("60"),
+            ),
+        ] {
+            let response = creation_error_to_api(TradeCreationError::Reported(refusal));
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(axum::http::header::RETRY_AFTER)
+                    .map(|v| v.to_str().unwrap()),
+                retry
+            );
+            let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], code);
+            assert_eq!(body["message"], refusal.to_string());
         }
     }
 
@@ -2695,12 +2795,13 @@ mod tests {
             );
             assert_eq!(creation_error_to_api(err).status(), StatusCode::BAD_REQUEST);
         }
-        // The current fingerprint passes, in any case, on to the database.
+        // The current fingerprint passes, in any case, on to the parcels'
+        // read, which this database can't answer.
         assert!(matches!(
             create(estate_bid(&CURRENT.to_uppercase().replace("0X", "0x")))
                 .await
                 .unwrap_err(),
-            TradeCreationError::Db(_)
+            TradeCreationError::Reported(crate::reported::Refusal::Unchecked)
         ));
         // Without an endpoint the fingerprint cannot be read: fail closed.
         let err = create_trade(&state.pool, None, &estate_bid(CURRENT), &address, 1_000)

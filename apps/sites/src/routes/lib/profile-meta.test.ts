@@ -45,11 +45,11 @@ describe("profileCard", () => {
 describe("profileMeta", () => {
   const inLocale = (locale: string) => [{ id: "root", loaderData: { locale, publicPageBase: "https://dcl.test" } }];
 
-  it("uses a language selected after the root loader ran", () => {
+  it("ignores a cookie another tab saved, following the root loader's language", () => {
     vi.stubGlobal("document", { cookie: "lang=fr" });
     try {
       const tags = profileMeta({ params: { address: A }, matches: inLocale("es") });
-      expect(tags[0]).toEqual({ title: "Profil Decentraland" });
+      expect(tags[0]).toEqual({ title: "Perfil de Decentraland" });
     } finally {
       vi.unstubAllGlobals();
     }

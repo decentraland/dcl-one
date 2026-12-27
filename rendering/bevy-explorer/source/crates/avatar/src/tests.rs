@@ -481,11 +481,26 @@ fn built_avatar(
     wearable_uses_colours: bool,
     skinned: bool,
 ) -> (App, [Handle<Mesh>; 3]) {
+    built_avatar_with_mesh_names(
+        body_uses_colours,
+        wearable_uses_colours,
+        skinned,
+        ["Body", "Hat", "Hat"],
+    )
+}
+
+fn built_avatar_with_mesh_names(
+    body_uses_colours: bool,
+    wearable_uses_colours: bool,
+    skinned: bool,
+    [body_name, hat_node, hat_name]: [&'static str; 3],
+) -> (App, [Handle<Mesh>; 3]) {
     use bevy::render::mesh::VertexAttributeValues;
 
     let mut app = app_with_avatar_scenes();
     // the scene spawner fails an instance whose component types are not registered
     app.register_type::<Mesh3d>()
+        .register_type::<MeshMaterial3d<StandardMaterial>>()
         .register_type::<SkinnedMesh>()
         .register_type::<bevy::render::view::VisibilityClass>();
     let coloured_mesh = |app: &mut App| {
@@ -520,7 +535,7 @@ fn built_avatar(
     let bystander_mesh = coloured_mesh(&mut app);
     // added through the asset server: a wearable's model is instanced only once the server
     // holds it as loaded
-    let model = |app: &mut App, name: &'static str, mesh: &Handle<Mesh>| {
+    let model = |app: &mut App, name, primitive, mesh: &Handle<Mesh>| {
         let mut scene = World::new();
         let armature = scene
             .spawn((
@@ -537,12 +552,25 @@ fn built_avatar(
                 ChildOf(armature),
             ))
             .id();
-        let mesh = scene
+        let node = scene
             .spawn((
                 Name::new(name),
-                Mesh3d(mesh.clone()),
                 Transform::default(),
+                Visibility::default(),
                 ChildOf(armature),
+            ))
+            .id();
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let mesh = scene
+            .spawn((
+                Name::new(primitive),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::default(),
+                ChildOf(node),
             ))
             .id();
         if skinned {
@@ -566,8 +594,8 @@ fn built_avatar(
             .resource::<AssetServer>()
             .add(gltf_with_scene(Some(scene)))
     };
-    let body_gltf = model(&mut app, "Body", &body_mesh);
-    let hat_gltf = model(&mut app, "Hat", &hat_mesh);
+    let body_gltf = model(&mut app, "Body", body_name, &body_mesh);
+    let hat_gltf = model(&mut app, hat_node, hat_name, &hat_mesh);
     app.update();
     for gltf in [&body_gltf, &hat_gltf] {
         assert!(app.world().resource::<AssetServer>().is_loaded(gltf));
@@ -650,6 +678,47 @@ fn body_and_hat(app: &mut App) -> [Entity; 2] {
 }
 
 #[test]
+fn a_wearable_mesh_named_like_a_bone_is_drawn_and_skinned() {
+    for names in [
+        ["Body", "Hat", "HatMesh"],
+        ["Avatar_Head", "Hat", "Avatar_Hat"],
+        ["Avatar_Head", "Avatar_Hat", "Avatar_Hat"],
+    ] {
+        let (mut app, [body, hat, _]) = built_avatar_with_mesh_names(false, false, true, names);
+        app.update();
+        let world = app.world_mut();
+        let meshes = world.resource::<Assets<Mesh>>();
+        assert!(
+            meshes
+                .get(&hat)
+                .unwrap()
+                .asset_usage
+                .contains(RenderAssetUsages::RENDER_WORLD),
+            "{} was never uploaded",
+            names[2]
+        );
+
+        let mut drawn = world.query_filtered::<
+            (&Mesh3d, &SkinnedMesh, &ChildOf, Has<AnimationTarget>),
+            With<MeshMaterial3d<SceneMaterial>>,
+        >();
+        let [body_hips, hat_hips] = [body, hat].map(|handle| {
+            let (_, skin, parent, animated) = drawn
+                .iter(world)
+                .find(|(mesh, ..)| mesh.0 == handle)
+                .expect("the mesh and its scene material survive armature cleanup");
+            assert!(!animated);
+            let parent_of = |entity| world.get::<ChildOf>(entity).unwrap().parent();
+            assert_eq!(parent_of(parent.parent()), parent_of(skin.joints[0]));
+            assert_eq!(parent_of(skin.joints[1]), skin.joints[0]);
+            skin.joints[0]
+        });
+        assert_eq!(hat_hips, body_hips);
+        assert!(world.get::<AnimationTarget>(body_hips).is_some());
+    }
+}
+
+#[test]
 fn a_built_avatars_skinned_meshes_are_culled_by_their_joints() {
     use bevy::render::{
         mesh::skinning::entity_aabb_from_skinned_mesh_bounds, view::DynamicSkinnedMeshBounds,
@@ -711,6 +780,68 @@ fn a_wearable_that_asks_for_its_vertex_colours_keeps_them() {
         vertex_colours_kept_by_a_built_avatar(true, false),
         [true, false, true]
     );
+}
+
+/// The glTF loader gives every primitive weights even when only `valid` has readable targets.
+pub(super) fn add_morph_weights(app: &mut App, valid: &str) {
+    use bevy::{
+        asset::RenderAssetTransferPriority,
+        render::mesh::morph::{MorphAttributes, MorphTargetImage},
+    };
+
+    app.register_type::<MeshMorphWeights>();
+    let world = app.world_mut();
+    let image = MorphTargetImage::new(
+        [(0..3).map(|_| MorphAttributes::new(Vec3::Y, Vec3::ZERO, Vec3::ZERO))].into_iter(),
+        3,
+        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetTransferPriority::default(),
+    )
+    .unwrap();
+    let image = world.get_resource_or_init::<Assets<Image>>().add(image.0);
+    world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+        for (_, scene) in world.resource_mut::<Assets<Scene>>().iter_mut() {
+            let scene = &mut scene.world;
+            let mut primitives = scene.query_filtered::<Entity, With<Mesh3d>>();
+            for primitive in primitives.iter(scene).collect::<Vec<_>>() {
+                let mut entity = scene.entity_mut(primitive);
+                entity.insert(MeshMorphWeights::new(vec![0.5]).unwrap());
+                if entity.get::<Name>().unwrap().as_str() == valid {
+                    let mut mesh = meshes.get(entity.get::<Mesh3d>().unwrap()).unwrap().clone();
+                    mesh.set_morph_targets(image.clone());
+                    entity.insert(Mesh3d(meshes.add(mesh)));
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn rebuilt_body_and_wearable_keep_morph_weights_only_with_targets() {
+    for valid in ["Body", "Hat"] {
+        let (mut app, _) = built_avatar(false, false, true);
+        add_morph_weights(&mut app, valid);
+        // Rebuild the same outfit with its meshes already uploaded.
+        let world = app.world_mut();
+        world
+            .query::<&mut AvatarSelection>()
+            .single_mut(world)
+            .unwrap()
+            .disable_dither = true;
+        world.run_system_once(update_render_avatar).unwrap();
+        world.run_system_once(spawn_scenes).unwrap();
+        app.update();
+        app.world_mut().run_system_once(process_avatar).unwrap();
+
+        for entity in body_and_hat(&mut app) {
+            let mesh = app.world().entity(entity);
+            assert!(mesh.contains::<SkinnedMesh>());
+            assert_eq!(
+                mesh.get::<MeshMorphWeights>().map(|w| w.weights()),
+                (mesh.get::<Name>().unwrap().as_str() == valid).then_some(&[0.5][..]),
+            );
+        }
+    }
 }
 
 #[test]

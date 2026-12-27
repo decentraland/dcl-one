@@ -128,12 +128,13 @@ export const ERC20_READS = parseAbi(["function balanceOf(address) view returns (
  * A signer for a key made now, as the in-app wallet would sign: it asks the attempt's guard first, and signs nothing when it
  * throws. `tamper` changes what it signs.
  */
-export function testSigner(tamper?: (tx: SignableTransaction) => SignableTransaction): TransactionSigner & { signed: SignableTransaction[] } {
+export function testSigner(tamper?: (tx: SignableTransaction) => SignableTransaction): TransactionSigner & { signed: SignableTransaction[]; signTypedData: ReturnType<typeof privateKeyToAccount>["signTypedData"] } {
   const key = privateKeyToAccount(generatePrivateKey());
   const signed: SignableTransaction[] = [];
   return {
     address: key.address.toLowerCase(),
     signed,
+    signTypedData: key.signTypedData,
     async signTransaction(tx, guard) {
       guard();
       signed.push(tx);

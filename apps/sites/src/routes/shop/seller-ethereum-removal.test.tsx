@@ -14,8 +14,8 @@ import { BOOK } from "@shop/payment/fixtures";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import type { EthereumPurchase } from "@/features/shop/market/ethereum/venue";
-import { createManaListing, createUsdPeggedListing, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
-import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
+import { createManaListing, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
+import { createDollarListing, fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import * as manageCache from "@/features/shop/seller/lib/manage-cache";
 import { clearPendingManaOrder, writePendingManaOrder } from "@/features/shop/mana/pendingManaOrder";
 import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -88,7 +88,7 @@ const reads = (...answers: Trade[]): FakeRoute => {
 };
 /** The parcel's listing at 12.50 dollars, signed by `wallet`. */
 async function signedInDollars(wallet: FakeWallet, over: Partial<Trade> = {}): Promise<Trade> {
-  const made = await createUsdPeggedListing({ review: reviewAttempt(), provider: Object.assign(wallet, { chainId: 1 }), nft: { contractAddress: BOOK.land, tokenId: ID, chainId: CHAIN.ETHEREUM }, usdCents: 1250, expiresAtMs: LISTED_UNTIL });
+  const made = await createDollarListing({ review: reviewAttempt(), provider: Object.assign(wallet, { chainId: 1 }), nft: { contractAddress: BOOK.land, tokenId: ID, chainId: CHAIN.ETHEREUM }, usdCents: 1250, expiresAtMs: LISTED_UNTIL });
   wallet.signed.length = 0;
   return { ...made, id: "old-1", contract: MARKET, ...over } as Trade;
 }

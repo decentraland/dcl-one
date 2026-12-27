@@ -231,7 +231,7 @@ Periodic workers report completed runs by outcome, duration, active passes and t
 | Operating-system measurements available on the host | `library/dcl-metrics/src/process.rs`, sampled when rendering the scrape | Each role |
 | Builder collection resolution, Shop profiles, Explore accounts and Socket.IO | `services/catalyst/{builder,shop,explore}/src`; the serve registry lists each declaration group | Serve |
 | Content synchronization (including `content_sync_oversized_pointer_changes_total` and `content_sync_manifest_rejections_total{reason}`), pruning and upload, storage spool and copy activity | `services/catalyst/{content,storage}/src` | Serve |
-| Worlds deployments and uploads, Social RPC and other Social operations | `services/catalyst/worlds/src/core/metrics.rs`, `services/catalyst/social/src` | Serve |
+| Worlds deployments and uploads, Social RPC and other Social operations | `services/catalyst/worlds/src/core/metrics.rs`, `services/catalyst/social/src`, `services/catalyst/shared/src/rpc/drpc/server.rs` ([Social RPC](../../services/catalyst/docs/metrics/social.md)) | Serve |
 | Gatekeeper, presence, Archipelago connector and its cached diagnostics | `services/catalyst/comms/src/{gatekeeper,presence,archipelago}` | Serve |
 | Portal chain reads and supervised jobs | `services/catalyst/chain-index/src/portal`, `services/catalyst/jobs/src/instrumentation.rs` | The serve or index process executing the work |
 | Index cursor lag, publication, mirror progress and freshness | `services/catalyst/src/index/metrics.rs` | Index |

@@ -65,6 +65,19 @@ fn db_error(error: impl Into<anyhow::Error>) -> Response {
     ApiError::internal("database error").into_response()
 }
 
+/// The 503 of an owners ranking cut by its own bound, the only one that says
+/// the store is large: My Store reads its `reason`
+/// (`library/shop/market/storeAudience.ts`).
+fn ranking_timed_out() -> Response {
+    let body = serde_json::json!({
+        "error": "Service Unavailable",
+        "message": "ranking the owners of this creator's items ran past its time bound",
+        "reason": "ranking-timeout",
+    });
+    let status = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+    (status, axum::Json(body)).into_response()
+}
+
 fn analytics_busy() -> Response {
     unavailable(Source::SalesIndex, "sales analytics is busy")
 }
@@ -204,7 +217,14 @@ pub(super) async fn top_owners(
                     .bind(nft_index::ZERO_ADDRESS)
                     .fetch_one(&mut *snap.transaction)
                     .await
-                    .map_err(db_error)?;
+                    .map_err(|error| {
+                        if crate::db::read_scope::observe(&error) {
+                            tracing::warn!("the owners ranking exceeded its statement timeout");
+                            ranking_timed_out()
+                        } else {
+                            db_error(error)
+                        }
+                    })?;
             Ok((data, total))
         },
     )
@@ -360,7 +380,8 @@ pub(crate) async fn require_metadata(
          ORDER BY sales.network",
     )
     .bind(mirror).bind(nets.iter().map(|n|n.db_name()).collect::<Vec<_>>())
-    .bind((now-super::chain_walk::READY_WINDOW).naive_utc()).bind(now.naive_utc())
+    .bind((now-super::chain_walk::READY_WINDOW).naive_utc())
+    .bind((now+super::chain_walk::MAX_CLOCK_SKEW).naive_utc())
     .fetch_all(&mut *snap.transaction).await.map_err(db_error)?;
     let mut identities = Vec::with_capacity(proofs.len());
     let mut mirror_completions = Vec::new();
@@ -434,7 +455,7 @@ async fn require_polygon_cursor(
     .bind(indexer)
     .bind(i64::try_from(start_block).map_err(|_| unavailable(source, "the Polygon index start block is out of range"))?)
     .bind((now - chain_walk::READY_WINDOW).naive_utc())
-    .bind(now.naive_utc())
+    .bind((now + chain_walk::MAX_CLOCK_SKEW).naive_utc())
     .fetch_optional(&mut *snap.transaction)
     .await
     .map_err(db_error)?

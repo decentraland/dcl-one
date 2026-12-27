@@ -2,38 +2,78 @@
 // email account on Ethereum (AcceptEthereumOffer).
 import { cardRarity, ShopCollectionBadge, ShopContractLink } from "@dcl/one-ui";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router";
 
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import type { Bid } from "@shop/market/lib/api";
 import type { ManaWei } from "@shop/model/money";
 import { SHOP_BASE } from "@shop/route-aliases";
-import { useSellerListings } from "../../seller/components/ActiveListings";
+import { shopPath } from "@shop/route-pages";
+import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { DialogButton } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { liveTradeId } from "../lib/dead-listings";
-import { isBidExpired } from "../purchase/bids";
-import { liveOrders } from "../purchase/ownListing";
+import { bounded } from "../lib/tx";
+import { TokenListedError } from "../purchase/bids";
+import { hasListing, showsOnSale } from "../purchase/ownListing";
 import { ManaAmount, manaNetworkOf } from "./kit";
 import type { TokenRecord } from "./TokenAction";
-import { AddressLines, DialogHint, NewTabLink, SummaryRows, tokenName } from "./tokenDialog";
+import { AddressLines, DialogHint, NewTabLink, SummaryRows, tokenName, TokenNameText, type Block } from "./tokenDialog";
+
+/** How long the token is read again for before its removal is offered: past it, the page reads it on its own. */
+const REFRESH_MS = 4_000;
 
 /**
- * An email account's own listing of the token, which accepting the offer doesn't remove: said whenever there is one, or it
- * can't be told that there is none.
+ * `seller`'s own listing of `token`, removed before an offer for it is accepted. `block` says so and opens the removal, from
+ * the token as the page has it or once `refuseListed` found a listing. `refuseListed` reads the listings again as an offer is
+ * accepted: it throws `TokenListedError` when there is one, or the read's own error when that can't be told.
  */
-function OwnListingNotice({ token }: { token: TokenRecord }) {
+export function useOwnListing(token: TokenRecord, seller: string | null): { block: Block | null; refuseListed(): Promise<void> } {
   const qc = useQueryClient();
-  const listings = useSellerListings(token);
-  // One this page saw cancelled is down, whatever the index still says of it; one past its date sells nothing.
-  const live = liveOrders(listings.data ?? [], (tradeId) => !liveTradeId(qc, tradeId)).filter((order) => order.expiresAt === null || !isBidExpired({ expiresAt: order.expiresAt }));
-  if (listings.isSuccess && live.length === 0) return null;
-  return (
-    <DialogHint testId="shop-accept-listed">
-      {listings.isSuccess
-        ? "This item is also for sale. Accepting the offer doesn't remove that listing: if you get this item back before it expires, it can be bought at that price."
-        : "If this item is also for sale, accepting the offer doesn't remove that listing."}
-    </DialogHint>
-  );
+  const navigate = useNavigate();
+  const [found, setFound] = useState(false);
+  // One with no id was never seen cancelled.
+  const dead = (id: string) => !!id && !liveTradeId(qc, id);
+  const at = { contractAddress: token.contractAddress, tokenId: token.tokenId };
+  const readToken = () => qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+  const shown = showsOnSale(token, dead);
+  // From when the page has it on sale, the page says when it no longer is.
+  const [before, setBefore] = useState(shown);
+  if (shown !== before) {
+    setBefore(shown);
+    setFound(false);
+  }
+  // Read again as the offer opens: a listing removed elsewhere, or that the index still had, doesn't hold it back for good.
+  useEffect(() => {
+    if (shown) void readToken();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return {
+    block:
+      found || shown
+        ? {
+            text: (
+              <>
+                <TokenNameText token={token} /> is on sale. Remove the listing to accept this offer.
+              </>
+            ),
+            action: (
+              <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", at))}>
+                Remove listing
+              </DialogButton>
+            ),
+          }
+        : null,
+    async refuseListed() {
+      if (!seller || !(await hasListing(shopClient(), seller, token, dead))) return;
+      // The removal opens on the token as the page has it: it is read again first, so it has this listing.
+      await bounded(readToken(), REFRESH_MS).catch(() => undefined);
+      setFound(true);
+      throw new TokenListedError();
+    },
+  };
 }
 
 type Props = { token: TokenRecord; bid: Bid; price: ManaWei; collectionName: string | null; contract: { name: string; address: string } | null; /** An email account accepts it. */ managed: boolean };
@@ -60,8 +100,6 @@ export function OfferReview({ token, bid, price, collectionName, contract, manag
         ]}
       />
       <DialogHint>Fees and royalties, if any, are taken from the offer amount before it reaches your {managed ? "account" : "wallet"}.</DialogHint>
-      {managed ? <OwnListingNotice token={token} /> : null}
-      {token.isOnSale && !managed ? <DialogHint>Your open listing for this item stops working once it is sold.</DialogHint> : null}
       {token.openRentalId ? <DialogHint>This LAND has an open rental listing, and accepting ends it.</DialogHint> : null}
     </>
   );

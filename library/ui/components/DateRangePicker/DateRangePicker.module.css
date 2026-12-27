@@ -4,6 +4,8 @@
   .dropdown {
     position: relative;
     display: inline-block;
+    /* Only the controls inside the dropdown draw focus rings. */
+    outline: none;
   }
 
   .trigger,

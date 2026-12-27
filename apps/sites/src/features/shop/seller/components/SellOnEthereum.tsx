@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { reportedText } from "@shop/checkout/lib/errors";
 import { fetchToken } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -33,8 +34,9 @@ import { ethereumWalletNow, holdWallet } from "../../market/ethereum/capability"
 import { SendRefusedError } from "../../market/ethereum/sender";
 import { liveTradeId } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
+import { refuseReported } from "../../market/lib/reported";
 import { createManaListing, hasApproval } from "../../market/lib/trades";
-import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type ListingRef } from "../../market/purchase/ownListing";
 import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
@@ -60,8 +62,10 @@ const NOT_NOW = "Selling from this account isn't available right now.";
 /** Why nothing was listed. `sent`: the signed listing had been handed to the Shop, which refused it. */
 function whyNot(error: unknown, sent: boolean): string {
   if (error instanceof ListingStoppedError) return `${error.message} ${NOTHING}`;
+  const reported = reportedText(error);
+  if (reported) return `${reported} ${NOTHING}`;
   if (error instanceof EstateCheckError) return `${error.why} ${NOTHING}`;
-  if (sent) return `${legacyConflict(error) ? "This item still has an on-chain listing." : "The Shop didn't accept the listing."} ${NOTHING}`;
+  if (sent) return `${legacyConflict(error) ? "This item still has an on-chain listing." : (dateRefused(error) ?? "The Shop didn't accept the listing.")} ${NOTHING}`;
   if (error instanceof SendRefusedError && error.reason === "capability") return `Your sign-in changed, or selling from this account isn't available right now. ${NOTHING}`;
   return `Try again in a moment. ${NOTHING}`;
 }
@@ -99,6 +103,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         kind: "action" as const,
         chainId,
         action: { name: "allowSales" as const, args: { owner: (seller ?? "").toLowerCase(), collection, marketplace } },
+        token: { contractAddress: token.contractAddress, tokenId: token.tokenId },
         item: { name, kind: tokenKind(token), image: token.image || undefined },
       },
     }),
@@ -134,7 +139,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
-  const invalidDate = !dateAfterToday(expiresAt, now());
+  const invalidDate = dateProblem(expiresAt, now());
   const overCeiling = amount !== null && amount > OFFERS_CEILING;
   // The permission is read again on the press, so a read that fails under the review doesn't hold it back.
   const ready = amount !== null && !overCeiling && !invalidDate && estate.ready && approval.data !== undefined;
@@ -180,8 +185,10 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   async function stillNeeded(): Promise<boolean> {
     try {
       const mayMove = await standing(seller!);
-      if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
       if (mayMove) qc.setQueryData(approvalKey, true);
+      else await refuseReported(token);
+      // After every read: the date can pass during any of them.
+      if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
       // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
       if (!dateAfterToday(expiresAt, now())) {
         setStage({ kind: "form" });
@@ -270,6 +277,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         title="Sell item"
         blocked={stopped}
         beforeAllow={stillNeeded}
+        holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
           setStage({ kind: "review" });
@@ -332,7 +340,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
                 type="date"
                 value={expiresAt}
                 min={dateInputValue(tomorrow(now()))}
-                error={expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined}
+                max={lastDateInput(now())}
+                error={invalidDate}
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>
