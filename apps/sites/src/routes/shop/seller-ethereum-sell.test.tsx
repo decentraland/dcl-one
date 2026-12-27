@@ -14,7 +14,7 @@ import { CHAIN } from "@shop/model/chain";
 
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
-import { MANA, nftRow } from "@/features/shop/market/fixtures";
+import { MANA, nftRow, SALES } from "@/features/shop/market/fixtures";
 import { tradingAllowed } from "@/features/shop/market/ethereum/defaultSender";
 import { walletHeld } from "@/features/shop/market/ethereum/capability";
 import { createOfferSigner } from "@/features/shop/market/ethereum/offerSigner";
@@ -50,10 +50,15 @@ let booked: unknown[];
 let gate: Promise<void>;
 let posted: { signer: string; checks: { uses: number; expiration: number }; sent: { tokenId: string }[]; received: { amount: string; beneficiary: string }[] }[];
 let answer: () => { status?: number; body: unknown };
+/** The latest sales of parcels, as the Shop answers them. */
+let landSales: () => { status?: number; body: unknown };
 
 const show = (over: Record<string, unknown> = {}) => {
   s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmWith: confirm, confirmFee: vi.fn(), confirmFeeWith: vi.fn(), ...over };
 };
+
+/** The latest `times` parcel sales, each at `price` whole MANA. */
+const soldAt = (price: number, times = 20, daysAgo = 1) => ({ body: { data: Array.from({ length: times }, () => ({ ...SALES[0]!, price: MANA(price), timestamp: Date.now() - daysAgo * 86_400_000 })), total: times } });
 
 /** Runs as a report is asked about. */
 let whileAsked = () => {};
@@ -72,6 +77,8 @@ function mount(contract = LAND, web3?: ReturnType<typeof fakeWallet>) {
     { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row()], total: 1 } }) },
     { method: "GET", path: /^\/v1\/orders$/, reply: async () => (await gate, { body: { data: booked, total: booked.length } }) },
     { method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => (whileAsked(), { body: { ok: true, data: { reported: stolen } } }) },
+    // The token's own page asks for that token's sales; the dialog, for the latest of every parcel.
+    { method: "GET", path: /^\/v1\/sales$/, reply: ({ url }) => (url.searchParams.get("contractAddress") === LAND && !url.searchParams.has("tokenId") ? landSales() : { body: { data: [], total: 0 } }) },
     { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }: { body?: unknown }) => (posted.push(body as never), answer()) } as never,
   ];
   return mountShop({ path: `/shop/token/${contract}/${ID}/sell`, who: web3 ? "web3" : "web2", wallet: plain, host: web3 ? {} : { identity: testIdentity(SELLER, 365 * 86_400_000), provider: () => wallet }, routes });
@@ -95,6 +102,7 @@ beforeEach(() => {
   show();
   [allowed, owner, onSale, older, unread, booked, posted] = [true, SELLER, false, false, false, [], []];
   gate = Promise.resolve();
+  landSales = () => soldAt(2_000);
   answer = () => ({ body: { ok: true, data: { ...posted.at(-1), id: "new-1", contract: MARKET } } });
   restoreChain = fakeChain({
     contracts: {
@@ -488,5 +496,133 @@ describe("when an email account sells its token on Ethereum", () => {
     const { router } = mount();
     expect(await screen.findByText("the overview")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/shop/overview");
+  });
+});
+
+describe("when the price of LAND is far below its recent sales", () => {
+  const PLAIN = "Anyone can buy it at this price, so check it before you go on.";
+  const LOW = "This price is well below recent sales";
+  const PARCEL = "Recent parcel sales are around 2,000 MANA.";
+  const warning = async () => within(await screen.findByTestId("shop-sell-confirm")).findByTestId("shop-sell-warning");
+
+  it("should say so on an email account's review, with the figure, before anything is signed", async () => {
+    mount();
+    await fill("999");
+    await waitFor(async () => expect(await warning()).toHaveTextContent(`${LOW}${PARCEL} ${PLAIN}`));
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("should count an Estate's parcels", async () => {
+    mount(ESTATE);
+    await fill("1999");
+    await waitFor(async () => expect(await warning()).toHaveTextContent(`${LOW}Recent parcel sales are around 2,000 MANA each, so about 4,000 MANA for this Estate's 2 parcels. ${PLAIN}`));
+  });
+
+  it("should say so on a browser wallet's review", async () => {
+    const wallet = fakeWallet({ chainId: 1 });
+    owner = wallet.address;
+    mount(LAND, wallet);
+    await fill("999");
+    await waitFor(async () => expect(await warning()).toHaveTextContent(`${LOW}${PARCEL} ${PLAIN}`));
+    expect(wallet.signed).toHaveLength(0);
+  });
+
+  it("should say so before the seller pays for the permission, and let the price be changed there", async () => {
+    allowed = false;
+    mount();
+    await fill("200");
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    expect(await allow.findByTestId("shop-allow-price")).toHaveTextContent(`${LOW}${PARCEL} You set 200 MANA. To change it, go back before you pay.`);
+    fireEvent.click(allow.getByRole("button", { name: "Back" }));
+    expect(await screen.findByLabelText("Price")).toHaveValue("200");
+    await fill("2000");
+    const usual = within(await screen.findByTestId("shop-allow-confirm"));
+    expect(usual.queryByTestId("shop-allow-price")).toBeNull();
+    expect(usual.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect([confirm.mock.calls.length, sign.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it("should say so before a fee that went up is confirmed, though the sales came after the permission was asked for", async () => {
+    allowed = false;
+    let arrive = () => {};
+    const late = new Promise<void>((resolve) => (arrive = resolve));
+    landSales = (() => late.then(() => soldAt(2_000))) as never;
+    mount();
+    await fill("200");
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    const fee = { likely: ETH.likelyFee, max: ETH.maxFee };
+    confirm.mockImplementationOnce(async () => (show({ review: null, send: { kind: "fee-moved", steps: [{ step: "allow", state: "waiting" }], confirmedMax: 1n, fee, ethBalance: ETH.balance } }), false));
+    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    act(() => primeRemoteFlags({ ...ON }));
+    expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-allow-price")).toBeNull();
+    arrive();
+    expect(await screen.findByTestId("shop-allow-price")).toHaveTextContent(`${LOW}${PARCEL} You set 200 MANA. To change it, cancel and start again.`);
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  });
+
+  it("should not go back while what Allow started is being checked", async () => {
+    allowed = false;
+    mount();
+    await fill("200");
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    await allow.findByTestId("shop-allow-price");
+    let checked = () => {};
+    gate = new Promise((resolve) => (checked = resolve));
+    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(allow.getByRole("button", { name: "Back" })).toBeDisabled());
+    await act(async () => checked());
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(allow.getByRole("button", { name: "Back" })).toBeEnabled();
+  });
+
+  it("should say so again on the review, once the permission is given", async () => {
+    allowed = false;
+    mount();
+    await fill("200");
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    await allow.findByTestId("shop-allow-price");
+    confirm.mockImplementationOnce(async () => ((allowed = true), show({ review: null, done: { kind: "allowed", steps: [] } }), true));
+    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    // The mocked store tells nobody: the page draws again.
+    act(() => primeRemoteFlags({ ...ON }));
+    expect(await warning()).toHaveTextContent(LOW);
+  });
+
+  it("should list it at that price all the same", async () => {
+    mount();
+    await fill("1");
+    await waitFor(async () => expect(await warning()).toHaveTextContent(LOW));
+    await press();
+    await screen.findByTestId("shop-sell-done");
+    expect(posted[0]!.received[0]!.amount).toBe(MANA(1));
+  });
+
+  it("should follow the price as it is changed", async () => {
+    mount();
+    await fill("1");
+    await waitFor(async () => expect(await warning()).toHaveTextContent(LOW));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await fill("1000");
+    expect(await warning()).toHaveTextContent(new RegExp(`^${PLAIN}$`));
+  });
+
+  it.each<[string, () => { status?: number; body: unknown }]>([
+    ["the sales can't be read", () => ({ status: 503, body: { ok: false } })],
+    ["there are too few sales", () => soldAt(2_000, 19)],
+    ["the sales are months old", () => soldAt(2_000, 20, 91)],
+  ])("should warn of nothing new, and list it, when %s", async (_, answers) => {
+    const asked = vi.fn(answers);
+    landSales = asked;
+    mount();
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await fill("1");
+    expect(await warning()).toHaveTextContent(new RegExp(`^${PLAIN}$`));
+    await press();
+    await screen.findByTestId("shop-sell-done");
+    expect(asked).toHaveBeenCalledOnce();
   });
 });

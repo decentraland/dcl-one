@@ -1,5 +1,5 @@
 import { useContext, useRef, useState, type RefObject } from "react";
-import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 
 import { Button, ProfileFriendsButton, ProfileFriendsDialog, Spinner, useProfileCopy } from "@dcl/one-ui";
@@ -7,12 +7,35 @@ import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avat
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
+import type { MemberProfile } from "@/data/lib/catalyst/social/member-profiles";
 import { emptyProfile } from "@/data/lib/catalyst/social/profile";
 import { friendProfilesQuery, friendsListQuery } from "@/data/lib/friends/queries";
 
 import { useProfile } from "./hooks";
 import { ProfileDialogNavigation, RenderMemberProfile } from "./profile-dialog";
 import { profileHref, type ProfileTab } from "./tabs";
+
+function friendAvatar(address: string, profile?: MemberProfile) {
+  return {
+    key: address,
+    name: profile?.name ?? "",
+    picture: profile?.picture ?? undefined,
+    nameColor: profile?.name
+      ? getAvatarBackgroundColor(getDisplayName(profile.name, profile.claimed, address))
+      : undefined,
+  };
+}
+
+function friendInfo(address: string, profile?: MemberProfile) {
+  const addressLabel = shortAddress(address);
+  return {
+    ...friendAvatar(address, profile),
+    href: profileHref(address),
+    name: profile?.name || addressLabel,
+    addressLabel,
+    verified: profile?.claimed === true,
+  };
+}
 
 function FriendProfile({ address, showMutual }: {
   address: string;
@@ -89,26 +112,7 @@ function ProfileFriendsList({
       } : undefined}
       mutual={Boolean(mutualOf)}
       total={list.data?.pages.at(-1)?.total ?? mutual?.count ?? count}
-      friends={
-        list.data
-          ? addresses.map((address) => {
-              const addressLabel = shortAddress(address);
-              const profile = profiles[address];
-              return {
-                key: address,
-                href: profileHref(address),
-                name: profile?.name || addressLabel,
-                addressLabel,
-                picture: profile?.picture ?? undefined,
-                // Colored as the member's own profile colors it, once their name is known.
-                nameColor: profile?.name
-                  ? getAvatarBackgroundColor(getDisplayName(profile.name, profile.claimed, address))
-                  : undefined,
-                verified: profile?.claimed === true,
-              };
-            })
-          : undefined
-      }
+      friends={list.data ? addresses.map((address) => friendInfo(address, profiles[address])) : undefined}
       pending={list.isPending}
       failed={list.isError && !list.data}
       showMore={list.hasNextPage}
@@ -128,17 +132,20 @@ function ProfileFriendsList({
 export function ProfileFriendsAction({
   identity,
   count,
+  preview = [],
   mutualOf,
   fallbackFocusRef,
 }: {
   identity: AuthIdentity;
   count?: number;
+  preview?: string[];
   mutualOf?: string;
   fallbackFocusRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const dialog = useContext(ProfileDialogNavigation);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [openCount, setOpenCount] = useState<number | null>(null);
+  const profiles = useQuery(friendProfilesQuery(identity, preview));
   const showButton = count !== undefined && (!mutualOf || count > 0);
 
   return (
@@ -146,6 +153,7 @@ export function ProfileFriendsAction({
       {showButton ? (
         <ProfileFriendsButton
           mutual={Boolean(mutualOf)}
+          avatars={preview.map((address) => friendAvatar(address, profiles.data?.[address]))}
           count={count}
           triggerRef={triggerRef}
           onOpen={() => dialog && mutualOf ? dialog.showMutual(mutualOf, count) : setOpenCount(count)}

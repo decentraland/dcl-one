@@ -170,7 +170,36 @@ async fn top_owners_and_item_picks_use_local_rows() {
     assert_eq!(get_json(&app, &base).await, (StatusCode::OK, body));
     let (status, busy) = get_json(&app, &format!("/v1/owners/top?creator={ALICE}")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{busy}");
+    assert_eq!(busy["source"], "sales-index");
+    assert_eq!(busy.get("reason"), None, "{busy}");
     drop(owner_slot);
+    // My Store tells the ranking out of time from every other 503, a read
+    // before it out of time included (`library/shop/market/storeAudience.ts`).
+    for (table, first, reason) in [
+        ("sale_asset", 7, Some("ranking-timeout")),
+        ("mirror_state", 8, None),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE shop.{table} RENAME TO {table}_away;
+             CREATE FUNCTION shop.out_of_time() RETURNS boolean LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'out of time' USING ERRCODE = '57014'; END;
+             $$;
+             CREATE VIEW shop.{table} AS SELECT * FROM shop.{table}_away WHERE shop.out_of_time();"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let (status, late) = get_json(&app, &format!("{base}&first={first}")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{table}: {late}");
+        assert_eq!(late["reason"].as_str(), reason, "{table}: {late}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP VIEW shop.{table}; DROP FUNCTION shop.out_of_time();
+             ALTER TABLE shop.{table}_away RENAME TO {table};"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
     sqlx::query("DELETE FROM shop.mirror_state WHERE mirror='items' AND network='matic'")
         .execute(pool)
         .await

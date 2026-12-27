@@ -942,6 +942,10 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_USAGE_START_BLOCK")]
     pub credits_usage_start_block: Option<u64>,
 
+    /// First block under exclusive custody of the Polygon CreditsManager.
+    #[arg(long, env = "CREDITS_MANAGER_HANDOVER_BLOCK")]
+    pub credits_manager_handover_block: Option<u64>,
+
     #[arg(long, env = "CREDITS_USAGE_INDEX_INTERVAL_SECS", default_value_t = 30)]
     pub credits_usage_index_interval_secs: u64,
 

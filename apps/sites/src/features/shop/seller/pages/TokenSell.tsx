@@ -64,6 +64,7 @@ import { dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } 
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
+import { SellPriceWarning, useBelowRecentSales } from "../components/SellPriceWarning";
 import { ActiveListings, UNREADABLE, useSellerListings, useSignedPrice } from "../components/ActiveListings";
 import { SellOnEthereum } from "../components/SellOnEthereum";
 import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
@@ -365,6 +366,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const amount = useMemo(() => parseTypedMana(price), [price]);
+  const low = useBelowRecentSales(token.contractAddress, amount, estate.parcels);
   const expiresAtMs = dateInputMs(expiresAt);
   /** Whether the listing's date is still ahead, in the whole seconds the Marketplace holds. */
   const dateOpen = () => dateAhead(expiresAtMs, now());
@@ -745,10 +747,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           </dl>
           {managed ? (
             <>
-              <DialogWarning testId="shop-sell-warning">
-                Anyone can buy it at this price, so check it before you go on.
+              <SellPriceWarning low={low}>
                 {replaces ? " The current listing is taken down first, and then the new one is listed." : ""}
-              </DialogWarning>
+              </SellPriceWarning>
               {needed ? (
                 <Alert tone="warning" role="alert" data-testid="shop-sell-approval-needed">
                   The Marketplace needs your permission first. Review it and sell again.
@@ -757,12 +758,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
               {notice ? <SellApprovalNotice chainId={chainId} contract={marketplace.address} asks={notice === "asks"} /> : null}
             </>
           ) : (
-            <DialogWarning testId="shop-sell-warning">
-              Anyone can buy it at this price, so check it before you go on.
+            <SellPriceWarning low={low}>
               {" Your wallet may first ask to let the Marketplace sell items of this whole collection."}
               {replaces ? " Then it takes the current listing down and signs the new one." : ""}
               {pays ? ` Your wallet pays the network fee on ${chainLabel(chainId)}.` : ""}
-            </DialogWarning>
+            </SellPriceWarning>
           )}
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => setPhase({ kind: "form" })}>

@@ -310,6 +310,18 @@ describe("when the offer's MANA is authorized in a step of its own", () => {
     expect(screen.getByRole('group', { name: 'Authorize MANA' })).toHaveFocus()
   })
 
+  it('should let the dialog close while the step only reads, with its button held', () => {
+    const onClose = vi.fn()
+    const step = authorize({ busy: 'Checking your MANA authorization…', reading: true })
+    render(<ShopSendOffer item={ITEM} step={step} onClose={onClose} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/^Checking your MANA authorization…$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    expect(step.onNext).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
   it('should go on to Sign in the same dialog, with the focus, and say that the authorization stays', () => {
     const { rerender } = render(<ShopSendOffer item={ITEM} step={authorize()} onClose={() => {}} />)
     const dialog = screen.getByRole('dialog', { name: 'Complete your offer' })

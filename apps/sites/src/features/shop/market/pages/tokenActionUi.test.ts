@@ -55,6 +55,7 @@ describe("the last day an offer or a listing may end on", () => {
     // A year of six digits sorts before this one as text.
     ["202610-01-01", "Choose a date less than a year from today."],
     ["10000-01-01", "Choose a date less than a year from today."],
+    ["275760-09-13", "Choose a date less than a year from today."],
   ])("should say of %j: %s", (day, says) => {
     expect(dateProblem(day, new Date(2026, 11, 27, 12).getTime())).toBe(says);
   });

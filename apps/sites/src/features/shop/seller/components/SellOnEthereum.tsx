@@ -21,7 +21,7 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { AllowMarketplace } from "../../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../../market/components/kit";
@@ -41,6 +41,7 @@ import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type List
 import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
 import { dateAhead, emailTradingNow } from "../lib/resaleAuthority";
+import { LowPriceBeforeFee, SellPriceWarning, useBelowRecentSales } from "./SellPriceWarning";
 import styles from "../pages/TokenSell.module.css";
 
 const DAY = 86_400_000;
@@ -137,6 +138,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     retry: false,
   }).data;
   const amount = useMemo(() => parseTypedMana(price), [price]);
+  const low = useBelowRecentSales(token.contractAddress, amount, estate.parcels);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
   const invalidDate = dateProblem(expiresAt, now());
@@ -276,6 +278,9 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         reviewed={allow}
         title="Sell item"
         blocked={stopped}
+        warning={low === null || amount === null ? null : <LowPriceBeforeFee low={low} price={amount} />}
+        feeWarning={low === null || amount === null ? null : <LowPriceBeforeFee low={low} price={amount} cancels />}
+        onBack={low === null ? undefined : () => setStage({ kind: "form" })}
         beforeAllow={stillNeeded}
         holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
@@ -378,7 +383,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               </dd>
             </div>
           </dl>
-          <DialogWarning testId="shop-sell-warning">Anyone can buy it at this price, so check it before you go on.</DialogWarning>
+          <SellPriceWarning low={low} />
           <DialogHint>Fees and royalties, if any, are taken from the price before it reaches your account.</DialogHint>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>

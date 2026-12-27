@@ -2,7 +2,7 @@
 // How accepting an offer and cancelling one of one's own end, each with what can be done next.
 import "../../test-setup";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter, useLocation } from "react-router";
@@ -23,7 +23,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { markListingCancelled } from "../lib/dead-listings";
 import { createBidTrade, resetPendingPermissionsForTests, TRADE_ASSET, tradeTypedData, type Trade } from "../lib/trades";
-import { WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { READ_TIMEOUT_MS, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { acceptBid, bidPrice, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
 import { fakeChain, fakeShop, fakeWallet, legacyBidStub, listingRow, noWait, openListings, type ContractStub } from "../testing";
@@ -667,6 +667,92 @@ describe("AcceptOfferDialog", () => {
       await accept();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(1);
+    });
+
+    describe("and the listing it found comes down somewhere else", () => {
+      const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 20)));
+      const quarter = async () => {
+        await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+        await settle();
+      };
+      let reads = 0;
+      /** The offer once accepting it found a listing, and a clock that only moves when told. */
+      const waiting = async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        onTestFinished(() => void vi.useRealTimers());
+        const opened = await review();
+        reads = 0;
+        listings = () => (reads++, [signed(opened.wallet.address)]);
+        await accept();
+        expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+        reads = 0;
+        return opened;
+      };
+
+      it.each<[string, () => Promise<void>]>([
+        ["after a while", quarter],
+        ["when the window is looked at again", () => { fireEvent.focus(window); return settle(); }],
+      ])("should go back to the review %s, and accept nothing by itself", async (_, look) => {
+        const { wallet, locked } = await waiting();
+        await look();
+        expect([reads, screen.getByTestId("shop-accept-blocked").textContent]).toEqual([1, expect.stringContaining(LISTED)]);
+        listings = () => { reads++; throw new Error("down"); };
+        await look();
+        expect([reads, screen.getByTestId("shop-accept-blocked").textContent]).toEqual([2, expect.stringContaining(LISTED)]);
+        listings = () => (reads++, []);
+        await look();
+        expect(screen.queryByTestId("shop-accept-blocked")).toBeNull();
+        expect(screen.getByTestId("shop-accept-confirm")).toBeInTheDocument();
+        await look();
+        expect([reads, posts, wallet.sent.length, wallet.signed.length, locked()]).toEqual([3, 0, 0, 0, false]);
+        await accept();
+        expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      });
+
+      it("should read again after a read that never ended, whose late answer changes nothing", async () => {
+        await waiting();
+        const real = globalThis.setTimeout;
+        const short = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...rest: unknown[]) => real(run, ms === READ_TIMEOUT_MS ? 5 : ms, ...rest)) as typeof setTimeout);
+        onTestFinished(() => short.mockRestore());
+        let late: (rows: unknown[]) => void = () => {};
+        listings = () => (reads++, new Promise<unknown[]>((resolve) => (late = resolve)) as never);
+        await quarter();
+        late([]);
+        await settle();
+        expect([reads, screen.getByTestId("shop-accept-blocked").textContent]).toEqual([1, expect.stringContaining(LISTED)]);
+        listings = () => (reads++, []);
+        fireEvent.focus(window);
+        await settle();
+        expect(reads).toBe(2);
+        expect(screen.getByTestId("shop-accept-confirm")).toBeInTheDocument();
+      });
+
+      it("should read nothing while nobody sees the page, nor once it is closed", async () => {
+        await waiting();
+        const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+        onTestFinished(() => hidden.mockRestore());
+        await quarter();
+        expect(reads).toBe(0);
+        hidden.mockReturnValue(false);
+        cleanup();
+        await quarter();
+        fireEvent.focus(window);
+        await settle();
+        expect(reads).toBe(0);
+      });
+
+      it("should read its token again when its page still has it on sale and its listings no longer do", async () => {
+        const client = newClient();
+        const again = vi.spyOn(client, "invalidateQueries");
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        onTestFinished(() => void vi.useRealTimers());
+        await review({}, fakeWallet(), 8, { onSale: { price: MANA(9), tradeId: "own-1" }, client });
+        await screen.findByTestId("shop-accept-blocked");
+        again.mockClear();
+        await quarter();
+        expect(again).toHaveBeenCalledWith({ queryKey: ["token", BOOK.collection, "105312"] });
+        expect(screen.getByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      });
     });
 
     it("should stop at once when its page reads it as on sale while the permission is given, and say so", async () => {

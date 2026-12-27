@@ -27,8 +27,8 @@ use super::http::{
 use super::profiles::ProfileInfo;
 use super::thumbnail::{StoreThumbnailError, store_thumbnail, validate_thumbnail};
 use super::write_support::{
-    ClientCommunityWriteAuthority, Refusal, acquire_membership, load_client_standing, map_db,
-    parse_community_id, parse_form, refuse,
+    ClientCommunityWriteAuthority, Refusal, acquire_membership, finish_in_task,
+    load_client_standing, map_db, parse_community_id, parse_form, refuse,
 };
 use super::{SharedState, queries, signed_path, validate};
 use crate::notifications::community::{Audience, CommunityEvent, notify};
@@ -925,24 +925,31 @@ pub async fn update_community(
     let privacy = privacy.filter(|new| current.is_some_and(|c| c.1 != *new));
     // `open_community` stores this change, after every other one.
     let becomes_public = privacy == Some(false);
-    let edited_at: Option<chrono::NaiveDateTime> = try_resp!(map_db(
-        sqlx::query_scalar(
-            "UPDATE social.communities SET \
-                name = COALESCE($2, name), \
-                description = COALESCE($3, description), \
-                private = COALESCE($4, private), \
-                unlisted = COALESCE($5, unlisted), \
-                updated_at = timezone('UTC', now()) \
-              WHERE id = $1 RETURNING updated_at",
-        )
-        .bind(uuid)
-        .bind(name.as_deref())
-        .bind(description.as_deref())
-        .bind(privacy.filter(|_| !becomes_public))
-        .bind(visibility)
-        .fetch_optional(&state.pool)
-        .await
-    ));
+    let edit = sqlx::query_scalar(
+        "UPDATE social.communities SET \
+            name = COALESCE($2, name), \
+            description = COALESCE($3, description), \
+            private = COALESCE($4, private), \
+            unlisted = COALESCE($5, unlisted), \
+            updated_at = timezone('UTC', now()) \
+          WHERE id = $1 RETURNING updated_at",
+    )
+    .bind(uuid)
+    .bind(name.clone())
+    .bind(description.clone())
+    .bind(privacy.filter(|_| !becomes_public))
+    .bind(visibility);
+    let editing = state.clone();
+    let edited = finish_in_task(async move {
+        let edited = edit.fetch_optional(&editing.pool).await;
+        if edited.is_ok() && privacy == Some(true) {
+            // The edit's answer does not wait for the guests to leave.
+            crate::shared::task::spawn(async move { editing.call_follows_privacy(uuid).await });
+        }
+        edited
+    })
+    .await;
+    let edited_at: Option<chrono::NaiveDateTime> = try_resp!(map_db(edited));
     // A rename broadcast starts after the first committed UPDATE, before the
     // separately fallible thumbnail, places and request-acceptance stages.
     let mut stored_signal = None;
@@ -1312,7 +1319,7 @@ pub async fn delete_community(
         .fetch_one(&state.pool)
         .await
     ));
-    state.community_closed_to_worlds(uuid);
+    state.community_closed(uuid);
     // upstream `broadcastCommunityDeleted`: the owner hears of a moderator's
     // removal, every other member of the deletion
     let metadata = json!({

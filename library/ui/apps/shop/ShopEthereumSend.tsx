@@ -132,6 +132,8 @@ export type ShopEthereumSendProps = {
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
   onBuyEth?: () => void
+  /** `fee-moved` only: what else to know before confirming the new fee. */
+  warning?: ReactNode
   /** ETH bought by card is on its way: that button says View status. */
   ethOnItsWay?: boolean
   /** `fee-moved` only: the listing isn't the one that was confirmed, so the new fee can't be. The screen says so. */
@@ -448,6 +450,7 @@ function Body({
   state,
   txUrl,
   onConfirmFee,
+  warning,
   busy,
   onBuyEth,
   ethOnItsWay,
@@ -544,6 +547,7 @@ function Body({
             You need more ETH for the new fee.
           </Alert>
         ) : null}
+        {warning}
         <div className={dialog.action}>
           {/* Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog. */}
           <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || reported || undefined}>
