@@ -201,7 +201,7 @@ function OnlineFriend({ ctx, friend }: { ctx: LobbyWidgetContext; friend: Friend
   return (
     <FriendCard
       name={name}
-      walletTag={f.claimed ? null : `#${f.address.slice(-4)}`}
+      walletTag={f.claimed || f.name.trim() === '' ? null : `#${f.address.slice(-4)}`}
       verified={f.claimed === true}
       color={userColor(f.address, name, f.claimed, f.nameColor)}
       picture={f.picture ?? null}

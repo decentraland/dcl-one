@@ -137,7 +137,7 @@ export function setProfileRequester(fn: (address: string, extras: boolean, reque
   request = fn
 }
 
-/** `ask: false` only listens: the engine is not asked about an address the store has no full copy of. */
+/** `ask: false` does not ask the engine on subscribing; a later `profileChanged` still reads the profile. */
 export function subscribeProfile(key: string, cb: () => void, ask = true): () => void {
   let set = listeners.get(key)
   if (set == null) {

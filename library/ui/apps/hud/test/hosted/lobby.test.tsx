@@ -373,6 +373,7 @@ describe('lobby widgets', () => {
     expect(screen.getByRole('button', { name: "Mojito's profile" })).toBeInTheDocument()
     expect(container.querySelector('img[src="https://example.invalid/face.png"]')).not.toBeNull()
     expect(screen.getByRole('button', { name: "0x0000…00f2's profile" })).toBeInTheDocument()
+    expect(screen.queryByText('#00f2')).toBeNull()
   })
 
   it('shows a named friend as the profile store has them, without a request for their profile', async () => {
