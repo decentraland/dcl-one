@@ -2590,12 +2590,8 @@ async fn upstream_connection_refused_refunds_the_slot() {
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind throwaway port");
-    let refused = format!("http://{}", listener.local_addr().expect("addr"));
-    drop(listener);
-    let app = upstream_app(&pool, &refused, Duration::from_secs(5));
+    let closed = crate::shared::test_http::ClosedPort::take().await;
+    let app = upstream_app(&pool, &closed.url(), Duration::from_secs(5));
     let buyer = unique_address();
     let (status, text) = post_with_auth(
         &app,
