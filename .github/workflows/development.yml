@@ -112,12 +112,23 @@ jobs:
         # Each shard builds its assigned integration tests and runs the binaries selected by recorded times.
         # One shard also runs the provisioned Archipelago tests (CATALYST_TEST_PROVISIONED_SHARD).
         shard: [1, 2, 3]
+        include:
+          - {os: ubuntu-26.04, shard: 4}
+          - {os: ubuntu-26.04, shard: 5}
+          - {os: ubuntu-26.04, shard: 6}
+          - {os: ubuntu-26.04, shard: 7}
+          - {os: ubuntu-26.04, shard: 8}
+          - {os: ubuntu-26.04, shard: 9}
+          - {os: ubuntu-26.04, shard: 10}
+          - {os: ubuntu-26.04, shard: 11}
+          - {os: ubuntu-26.04, shard: 12}
     runs-on: ${{ matrix.os == 'ubuntu-26.04' && (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04')
       || matrix.os == 'macos-15' && (vars.RUNNER_MACOS || 'macos-15')
       || matrix.os }}
     timeout-minutes: 100
     env:
-      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3
+      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.os == 'ubuntu-26.04' && 12 || 3 }}
+      CATALYST_TEST_JOBS: ${{ matrix.os == 'ubuntu-26.04' && '2' || '' }}
       CATALYST_TEST_PROVISIONED_SHARD: '1'
       # The doc-tests run in one shard (tooling/catalyst-test.sh).
       CATALYST_TEST_DOC_SHARD: '2'
@@ -492,7 +503,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}
+        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","sites-unit-2","sites-unit-3","play","play-unit"]') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
@@ -530,7 +541,7 @@ jobs:
           nix develop --command pnpm --dir apps/sites install --frozen-lockfile
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
-        if: matrix.app == 'play'
+        if: matrix.app == 'play-unit'
         timeout-minutes: 20
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
@@ -539,9 +550,9 @@ jobs:
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
-        if: matrix.app == 'sites'
+        if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || matrix.app == 'sites-unit-3'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/sites test
+        run: nix develop --command pnpm --dir apps/sites test --maxWorkers=2 --shard=${{ matrix.app == 'sites' && '1/3' || matrix.app == 'sites-unit-2' && '2/3' || '3/3' }}
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
@@ -557,7 +568,7 @@ jobs:
         timeout-minutes: 15
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play typecheck
       - name: Check Sites types and generated artifacts
-        if: ${{ !cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure') }}
+        if: ${{ !cancelled() && (matrix.app == 'sites' || matrix.app == 'contracts') && (success() || steps.play-types.outcome == 'failure') }}
         timeout-minutes: 15
         run: |
           nix develop --command pnpm --dir apps/sites typecheck

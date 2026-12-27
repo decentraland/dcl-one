@@ -126,8 +126,16 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             # Both platforms on main; PRs add macOS with the ci:macos label.
             self.assertRegex(job, r'os: (\[ubuntu-26\.04, macos-15\]|.*"ubuntu-26\.04", "macos-15")')
         # The shards cover every test executable: the matrix lists 1 to n and the script gets i/n.
+        # The common axis runs once on each selected OS. Extra Linux entries must
+        # neither repeat the provisioned shards nor leave a gap in the schedule.
         self.assertIn('        shard: [1, 2, 3]\n', rust)
-        self.assertIn('      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3\n', rust)
+        self.assertEqual(rust.count('        include:\n'), 1)
+        matrix = re.search(r'(?ms)^      matrix:\n(.*?)(?=^    [^ #]|\Z)', rust).group(1)
+        extra = matrix.split('        include:\n', 1)[1].strip().splitlines()
+        extra = [line.strip() for line in extra if line.strip() and not line.lstrip().startswith('#')]
+        self.assertEqual(extra, [f'- {{os: ubuntu-26.04, shard: {i}}}' for i in range(4, 13)])
+        self.assertIn("      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.os == 'ubuntu-26.04' && 12 || 3 }}\n", rust)
+        self.assertIn("      CATALYST_TEST_JOBS: ${{ matrix.os == 'ubuntu-26.04' && '2' || '' }}\n", rust)
         # One of those shards runs the provisioned Archipelago tests; tooling/dev-regressions.py reads the setting.
         self.assertIn("      CATALYST_TEST_PROVISIONED_SHARD: '1'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_PROVISIONED_SHARD:'), 1)
@@ -183,7 +191,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn('run: nix develop --command pnpm --dir apps/sites test\n', original)
+        self.assertIn("run: nix develop --command pnpm --dir apps/sites test --maxWorkers=2 --shard=${{ matrix.app == 'sites' && '1/3' || matrix.app == 'sites-unit-2' && '2/3' || '3/3' }}\n", original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -751,23 +759,26 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}""", web)
+        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","sites-unit-2","sites-unit-3","play","play-unit"]') }}""", web)
         self.assertIn("    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}", web.splitlines())
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         self.assertNotIn('needs.changes.outputs.web-units', ''.join(steps))
-        for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
-                             ('sites', 'sites test'),
+        for app, command in [('play-unit', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
+                             ('sites', "sites test --maxWorkers=2 --shard=${{ matrix.app == 'sites' && '1/3' || matrix.app == 'sites-unit-2' && '2/3' || '3/3' }}"),
                              ('play', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
-            self.assertIn(f"if: matrix.app == '{app}'\n", step)
+            if app == 'sites':
+                self.assertIn("if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || matrix.app == 'sites-unit-3'\n", step)
+            else:
+                self.assertIn(f"if: matrix.app == '{app}'\n", step)
         play = next(step for step in steps if 'pnpm --dir apps/bevy-explorer/src/play typecheck\n' in step)
         self.assertIn('id: play-types', play)
         self.assertIn("if: matrix.app == 'play' || matrix.app == 'contracts'\n", play)
         contracts = next(step for step in steps if 'pnpm --dir apps/sites typecheck\n' in step)
         self.assertLess(steps.index(play), steps.index(contracts))
-        self.assertIn("!cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure')", contracts)
+        self.assertIn("!cancelled() && (matrix.app == 'sites' || matrix.app == 'contracts') && (success() || steps.play-types.outcome == 'failure')", contracts)
         self.assertIn('typecheck:scripts', contracts)
         self.assertIn('gen:schemas:check', contracts)
         save = next(step for step in steps if step.startswith('name: Save the pnpm store from main'))

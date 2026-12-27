@@ -109,6 +109,10 @@ raw_rows = [line.rstrip("\n").split("\t", 2) for line in sys.stdin]
 rows = []
 for row in raw_rows:
     count = slices_of.get((row[0], row[1]), 1)
+    # The twelve Linux shards split Shop into eight parts.
+    # The three macOS shards keep the split recorded in the table.
+    if total == 12 and (row[0], row[1]) == ("shop/src/lib.rs", "lib") and count == 2:
+        count = 8
     if total > 1 and count > 1:
         if re.search("/sockets_[^/]*$", row[2]) is not None:
             sys.exit(f"catalyst-test: socket test binary cannot be sliced: {row[0]}")
