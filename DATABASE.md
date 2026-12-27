@@ -2323,17 +2323,19 @@ to the owner its scene metadata names
 ([decision](docs/adr/2026-11-21-community-genesis-place-owner.md)).
 
 Whether a World scene names a file is read by index, for a deleted photo's hashes
-(the rule is with the Camera upload routes below) and for the files an expired World
-upload leaves, which are checked under the store lock: `world_scenes_file_hashes_idx` and
-`retired_world_scenes_file_hashes_idx`, GIN with `jsonb_path_ops` on
-`jsonb_path_query_array(entity, '$.content[*].hash')`, asked with `@>` one hash at
-a time. A query must spell the expression the same way to use them. The path is
-lax: it skips what a document does not have, so no document fails an insert or
-the build. `fastupdate` is off: with entries in a pending list the planner reads
-every document instead. Each scene insert therefore writes its hashes to the
-index at once, and a redeployment writes two lists, since the replaced row moves
-to `worlds.retired_world_scenes`. The median time to the commit, without and with
-the indexes, on a local PostgreSQL 18 without disk flushes and with 2,906 made-up
+(the rule is with the Camera upload routes below) and for the files an expired
+World upload leaves, which are checked under the store lock:
+`world_scenes_file_hashes_idx` and `retired_world_scenes_file_hashes_idx`, GIN
+with `jsonb_path_ops` on `jsonb_path_query_array(entity, '$.content[*].hash')`,
+asked with `@>` one hash at a time. The index only answers candidates, so a scene
+is read again for each hash it matches: the upload check takes every file a scene
+names from one read. A query must spell the expression the same way to use them.
+The path is lax: it skips what a document does not have, so no document fails an
+insert or the build. `fastupdate` is off: with entries in a pending list the
+planner reads every document instead. Each scene insert therefore writes its
+hashes to the index at once, and a redeployment writes two lists, since the
+replaced row moves to `worlds.retired_world_scenes`. The median time to the commit,
+without and with the indexes, on a local PostgreSQL 18 without disk flushes and with 2,906 made-up
 scenes (229,768 files):
 
 | Files in the scene | Insert | Redeployment |

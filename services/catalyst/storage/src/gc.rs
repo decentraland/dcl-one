@@ -1254,12 +1254,34 @@ fn pictures_sql() -> String {
         .join(" UNION ALL ")
 }
 
+/// A scene's file hashes, as the indexes on the [`SCENE_FILE_TABLES`] spell them.
+const SCENE_HASHES: &str = "jsonb_path_query_array(entity, '$.content[*].hash')";
+
 /// One lookup per key in each of the [`SCENE_FILE_TABLES`].
 fn scene_probes() -> impl Iterator<Item = String> {
     SCENE_FILE_TABLES.iter().map(|table| {
         format!(
             "SELECT key FROM unnest($1::text[]) key WHERE EXISTS (SELECT 1 FROM {table} \
-             WHERE jsonb_path_query_array(entity, '$.content[*].hash') @> to_jsonb(ARRAY[key]))"
+             WHERE {SCENE_HASHES} @> to_jsonb(ARRAY[key]))"
+        )
+    })
+}
+
+/// [`scene_probes`] with each scene read once: a key's scene answers for every key it names, and
+/// those are not looked up again. The index only answers candidates, so a lookup reads the whole
+/// scene: 200 keys of one 5 MB scene took 1.6 s.
+fn scene_walks() -> impl Iterator<Item = String> {
+    SCENE_FILE_TABLES.iter().map(|table| {
+        format!(
+            "(WITH RECURSIVE walk(n, named) AS (SELECT 0, '{{}}'::text[] UNION ALL \
+                SELECT n + 1, CASE WHEN ($1::text[])[n + 1] = ANY(named) THEN named ELSE named || ARRAY( \
+                  SELECT unnest(($1::text[])[n + 1] || ARRAY( \
+                    SELECT e #>> '{{}}' FROM jsonb_array_elements({SCENE_HASHES}) e \
+                    WHERE jsonb_typeof(e) = 'string' AND e #>> '{{}}' IN (SELECT unnest($1::text[])))) \
+                  FROM (SELECT entity FROM {table} \
+                    WHERE {SCENE_HASHES} @> to_jsonb(ARRAY[($1::text[])[n + 1]]) LIMIT 1) scene) END \
+                FROM walk WHERE n < cardinality($1::text[])) \
+              SELECT unnest(named) FROM walk WHERE n = cardinality($1::text[]))"
         )
     })
 }
@@ -1375,7 +1397,7 @@ async fn scene_rows_by_index(
     keys: &[String],
     pending: bool,
 ) -> Result<HashSet<String>, GcError> {
-    let mut parts: Vec<String> = scene_probes().collect();
+    let mut parts: Vec<String> = scene_walks().collect();
     if pending {
         parts.push(format!(
             "SELECT e ->> 'hash' FROM worlds.pending_scenes s {SCENE_FILES_AMONG}"
@@ -2264,6 +2286,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(setting, "on", "the caller's setting is put back");
+    }
+
+    /// The files of one scene cost one read of it, however many are asked for.
+    #[tokio::test]
+    async fn a_scene_is_read_once_for_all_the_files_it_names() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO worlds.worlds (name) VALUES ('large.dcl.eth');
+             INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size)
+             SELECT 'large.dcl.eth', 's' || s, '[]', jsonb_build_object('content', (SELECT jsonb_agg(
+                 jsonb_build_object('file', f, 'hash', 's' || s || 'f' || f)) FROM generate_series(1, 400) f)),
+                 '0x1', '{\"0,0\"}', 1 FROM generate_series(1, 3) s;",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let named: HashSet<String> = (1..=100)
+            .map(|f| format!("s1f{f}"))
+            .chain((1..=99).map(|f| format!("s2f{f}")))
+            .collect();
+        let mut keys: Vec<String> = named.iter().cloned().collect();
+        keys.push("absent".to_string());
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(
+            scene_rows_by_index(&mut tx, &keys, false).await.unwrap(),
+            named
+        );
+        let reads: i64 = sqlx::query_scalar(
+            "SELECT idx_tup_fetch FROM pg_stat_xact_user_tables \
+             WHERE schemaname = 'worlds' AND relname = 'world_scenes'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(reads, 2, "one read of each scene that names a key");
     }
 
     /// Each column keeps one tree's copies: the Builder's upload records and draft hashes the
