@@ -116,7 +116,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     expect(screen.getByText("Step 1 of 2 · Authorize")).toBeInTheDocument();
     const step = screen.getByRole("group", { name: "Authorize the sale" });
-    expect(step).toHaveTextContent("on Ethereum to transfer your parcels when you sell them. Nothing is sold yet: you only pay the network fee.");
+    expect(step).toHaveTextContent("on Ethereum to transfer your parcels when you sell them. Parcel 1,2 isn't sold yet: you only pay the network fee.");
     expect(step).toHaveTextContent("It covers every parcel in your account, now and later. You can't turn it off from the Shop yet. Any other parcel listings you still have can be bought again at their prices.");
     expect(screen.getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", expect.stringContaining(MARKET.toLowerCase()));
     expect(screen.queryByRole("link", { name: /Settings/ })).toBeNull();
@@ -130,7 +130,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     // Authorizing sells nothing: the sale is confirmed apart.
     expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
     expect(screen.getByText("Step 2 of 2 · Accept")).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: "Accept the offer" })).toHaveTextContent(/Authorized\. Confirm to sell .+ for [\d,.]+ MANA\.It stays authorized even if you don't accept this offer\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Accept the offer" })).toHaveTextContent(/Authorized\. Confirm to sell .+ for [\d,.]+ MANA\. This action can't be undone\.It stays authorized even if you don't accept this offer\. You can't turn it off from the Shop yet\.$/);
     expect(did.confirm).toHaveBeenCalledOnce();
   });
 
@@ -387,7 +387,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     type("7");
     expect(accept).toBeDisabled();
     type("8");
-    expect(screen.getByText("Fees and royalties, if any, are taken from the offer amount before it reaches your account.")).toBeInTheDocument();
+    expect(screen.getByText("Fees and royalties, if any, are taken from the offer amount.")).toBeInTheDocument();
     fireEvent.click(accept);
     await waitFor(() => expect(did.confirm).toHaveBeenCalledOnce());
   });

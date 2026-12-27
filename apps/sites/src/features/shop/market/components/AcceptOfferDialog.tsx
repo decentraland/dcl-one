@@ -454,7 +454,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         <DialogBody testId="shop-accept-confirm">
           <DialogLead>Review the offer before accepting. This action can&apos;t be undone.</DialogLead>
           <TokenAsset token={token} />
-          <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={contract} managed={managed} />
+          <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={contract} />
           {needed ? (
             <Alert tone="warning" role="alert" data-testid="shop-accept-approval-needed">
               The Marketplace needs your permission first. Review it and accept again.

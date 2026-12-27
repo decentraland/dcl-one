@@ -329,7 +329,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
           settingsHref={null}
           at="action"
           title="Accept the offer"
-          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for {formatMana(price, { group: true })} MANA.</>}
+          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for {formatMana(price, { group: true })} MANA. This action can&apos;t be undone.</>}
           unless="accept this offer"
         />
       ) : null}
@@ -340,7 +340,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
             <TokenAsset token={token} />
           </>
         )}
-        <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={{ name: "Decentraland Marketplace", address: reviewed.purchase.action.args.marketplace }} managed />
+        <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={{ name: "Decentraland Marketplace", address: reviewed.purchase.action.args.marketplace }} />
         {fee}
         {view.review?.replaces ? <DialogHint testId="shop-accept-replaces">An earlier sale or transfer of this item hasn&apos;t shown up on the network. Accepting this offer replaces it, but the earlier one could still go through instead.</DialogHint> : null}
         <InputWebCreatorTools

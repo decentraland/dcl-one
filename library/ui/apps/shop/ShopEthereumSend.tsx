@@ -206,18 +206,18 @@ const TITLE = {
     complete: 'Listing removed'
   },
   allow: {
-    sending: 'Allowing the marketplace',
+    sending: 'Authorizing the marketplace',
     'fee-moved': 'The network fee went up',
-    failed: "The marketplace wasn't allowed",
+    failed: "The marketplace wasn't authorized",
     unconfirmed: 'Not confirmed yet',
-    complete: 'Marketplace allowed'
+    complete: 'Marketplace authorized'
   },
   'allow-rentals': {
-    sending: 'Allowing the Rentals contract',
+    sending: 'Authorizing the Rentals contract',
     'fee-moved': 'The network fee went up',
-    failed: "The Rentals contract wasn't allowed",
+    failed: "The Rentals contract wasn't authorized",
     unconfirmed: 'Not confirmed yet',
-    complete: 'Rentals contract allowed'
+    complete: 'Rentals contract authorized'
   },
   accept: {
     sending: 'Accepting the offer',
@@ -238,9 +238,9 @@ const TITLE = {
 /** What is sent, inside a sentence. */
 const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the permission', 'allow-rentals': 'the permission', accept: 'your acceptance', 'take-back': 'the claim' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace allowed', 'allow-rentals': 'Rentals contract allowed', accept: 'Offer accepted', 'take-back': 'Claimed back' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Allowing the marketplace', 'allow-rentals': 'Allowing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Permission turned down', 'allow-rentals': 'Permission turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace authorized', 'allow-rentals': 'Rentals contract authorized', accept: 'Offer accepted', 'take-back': 'Claimed back' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Authorizing the marketplace', 'allow-rentals': 'Authorizing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Authorization turned down', 'allow-rentals': 'Authorization turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent

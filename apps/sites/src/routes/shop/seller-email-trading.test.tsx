@@ -216,6 +216,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
       mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish()] });
       const confirm = await review("3");
       await waitFor(() => expect(within(confirm).queryByTestId("shop-sell-approval")).toBeNull());
+      // The contract is named whether or not the permission is still missing.
+      expect(within(confirm).getByTestId("shop-sell-contract")).toHaveTextContent("Decentraland Marketplace");
       approved = false;
       press(confirm);
       expect(await screen.findByTestId("shop-sell-approval-needed")).toHaveTextContent("The Marketplace needs your permission first. Review it and sell again.");

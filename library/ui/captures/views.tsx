@@ -864,6 +864,7 @@ const inSteps = (
   </Modal>
 )
 const MARKETPLACE = { name: 'Decentraland Marketplace', href: TX }
+const RENTALS = { name: 'Decentraland Rentals contract', href: TX }
 const BUY_STEPS = { label: "Your purchase's steps", action: 'Buy', settingsHref: '#settings' }
 const SELL_STEPS = { label: "Your sale's steps", action: 'Accept', settingsHref: '#settings' }
 
@@ -936,6 +937,48 @@ const SHOP_STEPS: readonly CaptureView[] = [
         ...SELL_STEPS,
         at: 'authorize',
         permission: { of: 'collection', contract: MARKETPLACE, chain: 'Ethereum', networkFee: true }
+      })
+  },
+  {
+    id: 'shop/steps/accept-authorize-no-settings',
+    title:
+      "Accepting an offer on Ethereum from an account that can't turn a permission off yet: the step names the item",
+    shows: [
+      'Authorize the sale',
+      "Green Hoodie isn't sold yet",
+      "You can't turn it off from the Shop yet."
+    ],
+    render: () =>
+      inSteps('Accept offer', 'Authorize', {
+        ...SELL_STEPS,
+        settingsHref: null,
+        at: 'authorize',
+        permission: {
+          of: 'collection',
+          item: <strong>Green Hoodie</strong>,
+          contract: MARKETPLACE,
+          chain: 'Ethereum',
+          networkFee: true
+        }
+      })
+  },
+  {
+    id: 'shop/steps/rent-authorize',
+    title: 'Putting a parcel up for rent: authorizing the Rentals contract',
+    shows: ['Authorize the rental', 'Nothing is rented yet: you only pay the network fee.'],
+    render: () =>
+      inSteps('List for rent', 'Authorize', {
+        label: "The rental's steps",
+        action: 'Sign',
+        settingsHref: null,
+        at: 'authorize',
+        permission: {
+          of: 'rentals',
+          rents: 'parcel',
+          contract: RENTALS,
+          chain: 'Ethereum',
+          networkFee: true
+        }
       })
   },
   {
