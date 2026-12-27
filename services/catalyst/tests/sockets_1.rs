@@ -15,6 +15,9 @@ mod archipelago;
 mod db;
 #[path = "support/gate.rs"]
 mod gate;
+#[cfg(all(unix, feature = "test-support"))]
+#[path = "support/held_port.rs"]
+mod held_port;
 #[path = "support/lost_commit.rs"]
 mod lost_commit;
 

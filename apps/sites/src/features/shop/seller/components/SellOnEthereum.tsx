@@ -36,7 +36,7 @@ import { liveTradeId } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { refuseReported } from "../../market/lib/reported";
 import { createManaListing, hasApproval } from "../../market/lib/trades";
-import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type ListingRef } from "../../market/purchase/ownListing";
 import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
@@ -65,7 +65,7 @@ function whyNot(error: unknown, sent: boolean): string {
   const reported = reportedText(error);
   if (reported) return `${reported} ${NOTHING}`;
   if (error instanceof EstateCheckError) return `${error.why} ${NOTHING}`;
-  if (sent) return `${legacyConflict(error) ? "This item still has an on-chain listing." : "The Shop didn't accept the listing."} ${NOTHING}`;
+  if (sent) return `${legacyConflict(error) ? "This item still has an on-chain listing." : (dateRefused(error) ?? "The Shop didn't accept the listing.")} ${NOTHING}`;
   if (error instanceof SendRefusedError && error.reason === "capability") return `Your sign-in changed, or selling from this account isn't available right now. ${NOTHING}`;
   return `Try again in a moment. ${NOTHING}`;
 }
@@ -139,7 +139,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
-  const invalidDate = !dateAfterToday(expiresAt, now());
+  const invalidDate = dateProblem(expiresAt, now());
   const overCeiling = amount !== null && amount > OFFERS_CEILING;
   // The permission is read again on the press, so a read that fails under the review doesn't hold it back.
   const ready = amount !== null && !overCeiling && !invalidDate && estate.ready && approval.data !== undefined;
@@ -340,7 +340,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
                 type="date"
                 value={expiresAt}
                 min={dateInputValue(tomorrow(now()))}
-                error={expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined}
+                max={lastDateInput(now())}
+                error={invalidDate}
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>

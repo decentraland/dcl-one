@@ -48,8 +48,6 @@ pub const LAND_INDEX_UNREADY_MSG: &str =
     "could not determine authority: backing store land-authz-index unavailable";
 pub const PLACE_LOOKUP_UNAVAILABLE_MSG: &str =
     "the place catalog is unavailable, so this request cannot be bound to its room";
-const PLACE_MISMATCH_MSG: &str =
-    "place_id does not match the realm and parcel this request is signed for";
 pub const NOT_OWNER_OR_ADMIN_MSG: &str = "signer is not an owner or admin of this scene";
 
 const LEASE_AUTHORIZATIONS_TTL: Duration = Duration::from_secs(300);
@@ -58,11 +56,8 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[path = "scene_lookup.rs"]
 mod lookup;
-#[cfg(test)]
-use lookup::listing_key_candidate;
 pub use lookup::{
-    NO_ADMINS, PlaceInfo, PlaceLookup, realm_name_from_metadata, resolve_listing_place_id,
-    resolve_world_scene_id, try_load_place_info,
+    NO_ADMINS, PlaceInfo, PlaceLookup, realm_name_from_metadata, try_load_place_info,
 };
 pub(crate) use lookup::{
     meta_str, participant_room, require_genesis_deployment, resolve_adapter_room, signed_realm_url,
@@ -78,15 +73,11 @@ pub use policy::{
 };
 #[path = "scene_effects.rs"]
 mod effects;
-pub use effects::{RoomContext, add_admin, add_ban, remove_admin, remove_ban, resolve_rooms};
+pub use effects::{add_admin, add_ban, remove_admin, remove_ban};
 pub(crate) use effects::{kick, live_world_rooms, readmit_world_rooms_in_inventory};
 #[cfg(test)]
 pub(crate) use effects::{readmit_until_settled, readmit_world_rooms};
 
-#[cfg(test)]
-use effects::{RoomPlan, context_matches_place, plan};
-#[cfg(test)]
-pub(crate) use lookup::test_support;
 #[cfg(test)]
 use policy::{parse_xy, try_fetch_land_operators};
 
@@ -176,176 +167,21 @@ mod tests {
         assert_eq!(parse_xy(""), None);
     }
 
-    fn ctx(realm: Option<&str>, scene: Option<&str>) -> RoomContext {
-        RoomContext {
-            place_id: "place-1".into(),
-            realm_name: realm.map(str::to_string),
-            scene_id: scene.map(str::to_string),
-            parcel: None,
-        }
-    }
-
-    fn ctx_at(realm: Option<&str>, parcel: Option<&str>) -> RoomContext {
-        RoomContext {
-            parcel: parcel.map(str::to_string),
-            ..ctx(realm, Some("bafkreiabc"))
-        }
-    }
-
-    fn genesis_place(positions: &[&str]) -> PlaceInfo {
-        PlaceInfo {
-            world: false,
-            world_name: None,
-            positions: positions.iter().map(|p| p.to_string()).collect(),
-            base_position: positions.first().map(|p| p.to_string()),
-        }
-    }
-
-    fn world_place(name: &str) -> PlaceInfo {
-        PlaceInfo {
-            world: true,
-            world_name: Some(name.into()),
-            positions: vec!["0,0".into()],
-            base_position: Some("0,0".into()),
-        }
-    }
-
     #[test]
-    fn the_room_plan_matches_upstream_get_room_name() {
-        assert_eq!(
-            plan(&ctx(Some("main"), Some("bafkreiabc"))),
-            RoomPlan::Scene("scene:main:bafkreiabc".into())
-        );
-        assert_eq!(
-            plan(&ctx(Some("foo.dcl.eth"), Some("bafkreiabc"))),
-            RoomPlan::World {
-                world: "foo.dcl.eth".into(),
-                scene_id: Some("bafkreiabc".into())
-            }
-        );
-        assert_eq!(
-            plan(&ctx(Some("foo.dcl.eth"), None)),
-            RoomPlan::World {
-                world: "foo.dcl.eth".into(),
-                scene_id: None
-            }
-        );
-        for realm in ["localpreview", "preview", "LocalPreview", "PREVIEW"] {
+    fn the_signed_realm_name_is_the_flat_one_or_the_nested_one() {
+        for (metadata, realm) in [
+            (json!({ "realmName": "main" }), Some("main")),
+            (
+                json!({ "realm": { "serverName": "bar.eth" } }),
+                Some("bar.eth"),
+            ),
+            (json!({ "sceneId": "bafkreiabc" }), None),
+        ] {
             assert_eq!(
-                plan(&ctx(Some(realm), Some("b64-scene"))),
-                RoomPlan::Scene(format!("scene:{realm}:b64-scene"))
+                realm_name_from_metadata(&metadata, "main").as_deref(),
+                realm
             );
         }
-        assert_eq!(plan(&ctx(Some("main"), None)), RoomPlan::Skip);
-        assert_eq!(plan(&ctx(None, Some("bafkreiabc"))), RoomPlan::FromPlace);
-        assert_eq!(plan(&ctx(None, None)), RoomPlan::FromPlace);
-    }
-
-    #[test]
-    fn a_context_must_stand_on_the_authorized_place() {
-        assert!(context_matches_place(
-            &ctx_at(Some("Foo.dcl.eth"), None),
-            &world_place("foo.dcl.eth")
-        ));
-        assert!(!context_matches_place(
-            &ctx_at(Some("other.dcl.eth"), None),
-            &world_place("foo.dcl.eth")
-        ));
-        assert!(!context_matches_place(
-            &ctx_at(Some("foo.dcl.eth"), Some("10,20")),
-            &genesis_place(&["10,20"])
-        ));
-        assert!(context_matches_place(
-            &ctx_at(Some("main"), Some("10,21")),
-            &genesis_place(&["10,20", "10,21"])
-        ));
-        assert!(!context_matches_place(
-            &ctx_at(Some("main"), Some("99,99")),
-            &genesis_place(&["10,20", "10,21"])
-        ));
-        assert!(!context_matches_place(
-            &ctx_at(Some("main"), None),
-            &genesis_place(&["10,20"])
-        ));
-        assert!(!context_matches_place(
-            &ctx_at(Some("main"), Some("0,0")),
-            &world_place("foo.dcl.eth")
-        ));
-        assert!(context_matches_place(
-            &ctx_at(None, None),
-            &genesis_place(&["10,20"])
-        ));
-    }
-
-    #[test]
-    fn context_reads_the_realm_and_scene_upstream_signs_over() {
-        let flat = RoomContext::from_metadata(
-            &json!({ "realmName": "main", "sceneId": "bafkreiabc" }),
-            "place-1",
-            "main",
-        );
-        assert_eq!(plan(&flat), RoomPlan::Scene("scene:main:bafkreiabc".into()));
-        let nested = RoomContext::from_metadata(
-            &json!({ "realm": { "serverName": "main" }, "sceneId": "bafkreiabc" }),
-            "place-1",
-            "main",
-        );
-        assert_eq!(
-            plan(&nested),
-            RoomPlan::Scene("scene:main:bafkreiabc".into())
-        );
-        assert_eq!(
-            plan(&RoomContext::from_metadata(&json!({}), "place-1", "main")),
-            RoomPlan::FromPlace
-        );
-        let with_parcel = RoomContext::from_metadata(
-            &json!({ "realmName": "main", "sceneId": "bafkreiabc", "parcel": "10,20" }),
-            "place-1",
-            "main",
-        );
-        assert_eq!(with_parcel.parcel.as_deref(), Some("10,20"));
-    }
-
-    #[test]
-    fn listing_key_from_metadata() {
-        assert_eq!(
-            listing_key_candidate(
-                &json!({ "realmName": "foo.dcl.eth", "sceneId": "bafkreiabc" }),
-                "main"
-            )
-            .as_deref(),
-            Some("bafkreiabc")
-        );
-        assert_eq!(
-            listing_key_candidate(
-                &json!({ "realmName": "foo.dcl.eth", "sceneId": "foo.dcl.eth" }),
-                "main"
-            )
-            .as_deref(),
-            Some("foo.dcl.eth")
-        );
-        assert_eq!(
-            listing_key_candidate(&json!({ "realmName": "foo.dcl.eth" }), "main").as_deref(),
-            Some("foo.dcl.eth")
-        );
-        assert_eq!(
-            listing_key_candidate(&json!({ "realm": { "serverName": "bar.eth" } }), "main")
-                .as_deref(),
-            Some("bar.eth")
-        );
-        assert_eq!(
-            listing_key_candidate(
-                &json!({ "realmName": "main", "sceneId": "bafkreixyz" }),
-                "main"
-            )
-            .as_deref(),
-            Some("bafkreixyz")
-        );
-        assert_eq!(listing_key_candidate(&json!({}), "main"), None);
-        assert_eq!(
-            listing_key_candidate(&json!({ "realmName": "main" }), "main"),
-            None
-        );
     }
 
     /// A world published here signs its stripped `/about` realm name (or an
@@ -362,17 +198,6 @@ mod tests {
             realm_name_from_metadata(&stripped, "main").as_deref(),
             Some("foo.dcl.eth")
         );
-        assert_eq!(
-            listing_key_candidate(&stripped, "main").as_deref(),
-            Some("bafkreiabc")
-        );
-        assert_eq!(
-            plan(&RoomContext::from_metadata(&stripped, "place-1", "main")),
-            RoomPlan::World {
-                world: "foo.dcl.eth".into(),
-                scene_id: Some("bafkreiabc".into()),
-            }
-        );
         let unity = json!({
             "realm": { "serverName": "foo", "hostname": "worlds-content-server.node.example" },
         });
@@ -388,10 +213,6 @@ mod tests {
         assert_eq!(
             realm_name_from_metadata(&genesis, "main").as_deref(),
             Some("main")
-        );
-        assert_eq!(
-            plan(&RoomContext::from_metadata(&genesis, "place-1", "main")),
-            RoomPlan::Scene("scene:main:bafkreiabc".into())
         );
         let signed_world = json!({
             "realmName": "bar.dcl.eth",

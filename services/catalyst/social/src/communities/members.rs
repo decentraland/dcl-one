@@ -617,30 +617,30 @@ pub async fn add_member(
     ));
     let gate: Option<(bool, bool, bool, bool, Option<uuid::Uuid>)> = try_resp!(map_db(
         sqlx::query_as(
-            "WITH c AS (SELECT active, private FROM social.communities WHERE id = $1), \
+            "WITH c AS (SELECT active AND NOT suspended AS open, private FROM social.communities WHERE id = $1), \
                   b AS (SELECT COALESCE(bool_or(active), FALSE) AS banned FROM social.community_bans \
                         WHERE community_id = $1 AND banned_address = $2), \
                   ins AS (INSERT INTO social.community_members (community_id, member_address, role) \
                           SELECT $1, $2, 'member' FROM c, b \
-                          WHERE c.active AND NOT c.private AND NOT b.banned \
+                          WHERE c.open AND NOT c.private AND NOT b.banned \
                           ON CONFLICT (community_id, member_address) DO NOTHING RETURNING community_id), \
                   requests AS (DELETE FROM social.community_requests \
                                WHERE community_id = $1 AND member_address = $2 \
                                  AND EXISTS (SELECT 1 FROM ins) RETURNING id) \
-             SELECT c.active, c.private, b.banned, EXISTS (SELECT 1 FROM ins), (SELECT id FROM requests LIMIT 1) FROM c, b",
+             SELECT c.open, c.private, b.banned, EXISTS (SELECT 1 FROM ins), (SELECT id FROM requests LIMIT 1) FROM c, b",
         )
         .bind(uuid)
         .bind(&signer)
         .fetch_optional(&mut *tx)
         .await
     ));
-    let Some((active, private, banned, inserted, request_id)) = gate else {
+    let Some((open, private, banned, inserted, request_id)) = gate else {
         return err_json(
             StatusCode::NOT_FOUND,
             format!("Community not found: {uuid}"),
         );
     };
-    if !active {
+    if !open {
         return CommError::not_found(format!("Community not found: {uuid}")).into_response();
     }
     if private {

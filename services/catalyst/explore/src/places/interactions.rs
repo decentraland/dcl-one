@@ -55,14 +55,16 @@ use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use super::PlaceRow;
-use super::voting_power::MIN_USER_ACTIVITY;
+use super::voting_power::{self, MIN_USER_ACTIVITY};
 use crate::SharedState;
 use crate::auth::normalize_eth_address;
 use crate::casts;
 use crate::fed;
+use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::errors::{ApiData, ApiError};
 use crate::shared::task;
 use crate::validate::{self, Flavour, ObjectSchema, UPDATE_FAVORITES_BODY, UPDATE_LIKE_BODY};
@@ -584,28 +586,45 @@ pub async fn set_like_power(
     voted_at: NaiveDateTime,
     user_activity: f64,
 ) -> Result<(), ApiError> {
+    store_like_power(pool, entity_id, user, voted_at, user_activity, false).await?;
+    Ok(())
+}
+
+/// [`set_like_power`], which `only_unscored` keeps from a vote that has its
+/// power by then. Whether it weighed the vote.
+async fn store_like_power(
+    pool: &PgPool,
+    entity_id: &str,
+    user: &str,
+    voted_at: NaiveDateTime,
+    user_activity: f64,
+    only_unscored: bool,
+) -> Result<bool, ApiError> {
     let mut tx = pool.begin().await?;
     lock_counts(&mut tx, entity_id).await?;
     let weighed = sqlx::query(
-        r#"UPDATE explore.user_likes SET user_activity = GREATEST(user_activity, $4, 0) WHERE "user" = $1 AND entity_id = $2 AND updated_at = $3"#,
+        r#"UPDATE explore.user_likes SET user_activity = GREATEST(user_activity, $4, 0) WHERE "user" = $1 AND entity_id = $2 AND updated_at = $3 AND (user_activity = $5 OR NOT $6)"#,
     )
     .bind(user.to_lowercase())
     .bind(entity_id)
     .bind(voted_at)
     .bind(user_activity)
+    .bind(UNSCORED)
+    .bind(only_unscored)
     .execute(&mut *tx)
     .await?
-    .rows_affected();
-    if weighed > 0 && user_activity >= MIN_USER_ACTIVITY {
+    .rows_affected()
+        > 0;
+    if weighed && user_activity >= MIN_USER_ACTIVITY {
         recount(&mut tx, entity_id).await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(weighed)
 }
 
 /// Asks Snapshot for the power of a vote that has none and stores it. It runs
 /// to its end when the caller leaves. A vote Snapshot gives no answer for stays
-/// without power, and only a repeat of the vote asks again.
+/// without power until it is repeated or [`score_waiting_votes`] asks again.
 async fn score_like(
     state: &SharedState,
     entity_id: &str,
@@ -621,10 +640,142 @@ async fn score_like(
             return;
         };
         if let Err(error) = set_like_power(&state.pool, &entity_id, &user, voted_at, power).await {
-            tracing::warn!(%error, entity_id, "a vote has no voting power until it is repeated");
+            tracing::warn!(%error, entity_id, "a vote has no voting power until it is scored again");
         }
     });
     let _ = scored.await;
+}
+
+/// How often the votes without voting power are read, the wait while a backlog
+/// shrinks (at most 50 requests a minute), and the longest wait after passes in
+/// which Snapshot scored nobody.
+const SCORING_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const SCORING_BACKLOG_INTERVAL: Duration = Duration::from_secs(2 * 60);
+const SCORING_MAX_BACKOFF: Duration = Duration::from_secs(60 * 60);
+/// The votes one pass takes, and the voters asked for at the same time.
+const SCORING_VOTES: i64 = 100;
+const SCORING_VOTERS_AT_ONCE: usize = 4;
+/// The request that cast a younger vote may still be scoring it.
+const SCORING_MIN_AGE: Duration = Duration::from_secs(60);
+
+#[derive(sqlx::FromRow)]
+struct WaitingVote {
+    user: String,
+    entity_id: String,
+    updated_at: NaiveDateTime,
+}
+
+/// Registers the leased job that scores the votes left without voting power.
+/// A node that records no votes, or has no score API to ask, runs none.
+pub(crate) fn spawn_scoring(state: &SharedState, jobs: &Jobs) {
+    if !state.settings.user_writes_enabled || state.voting_power.endpoint().is_none() {
+        return;
+    }
+    let cfg = PeriodicCfg::every(SCORING_INTERVAL).with_error_backoff(SCORING_MAX_BACKOFF);
+    let (pool, voting_power) = (state.pool.clone(), state.voting_power.clone());
+    let asked = Arc::new(tokio::sync::Mutex::new(String::new()));
+    jobs.register_delivery_with_delay("place-vote-power", cfg, move |ctx| {
+        let (pool, voting_power, asked) = (pool.clone(), voting_power.clone(), asked.clone());
+        async move {
+            let mut asked = asked.lock().await;
+            // Each vote is stored on its own, so a pass may end at any point.
+            let pass = ctx
+                .interruptible(score_waiting_votes(
+                    &pool,
+                    &voting_power,
+                    &mut asked,
+                    SCORING_VOTES,
+                ))
+                .await??;
+            ctx.progress(format!("{} votes scored", pass.scored));
+            Ok(pass.next_delay())
+        }
+    });
+}
+
+#[derive(Debug, PartialEq)]
+struct ScoringPass {
+    scored: u64,
+    /// The pass read as many votes as it may, so more can wait.
+    full: bool,
+}
+
+impl ScoringPass {
+    /// Only a pass that scored a vote shortens the wait: votes Snapshot never
+    /// answers for do not keep the job busy.
+    fn next_delay(&self) -> Duration {
+        if self.full && self.scored > 0 {
+            SCORING_BACKLOG_INTERVAL
+        } else {
+            SCORING_INTERVAL
+        }
+    }
+}
+
+/// One pass over at most `limit` votes without voting power, in voter order
+/// from the one after `asked`, the last voter a pass asked for, and around: a
+/// voter Snapshot never answers for holds nobody back. Each voter is asked for
+/// once. The pass ends when Snapshot answers for none of the voters asked for
+/// together, and fails when it answered for nobody.
+async fn score_waiting_votes(
+    pool: &PgPool,
+    voting_power: &voting_power::Client,
+    asked: &mut String,
+    limit: i64,
+) -> anyhow::Result<ScoringPass> {
+    let votes: Vec<WaitingVote> = sqlx::query_as(
+        r#"SELECT "user", entity_id, updated_at FROM explore.user_likes
+           WHERE user_activity = $1 AND updated_at < $2
+           ORDER BY "user" <= $3, "user", entity_id LIMIT $4"#,
+    )
+    .bind(UNSCORED)
+    .bind(now() - SCORING_MIN_AGE)
+    .bind(&*asked)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let voters: Vec<&[WaitingVote]> = votes.chunk_by(|a, b| a.user == b.user).collect();
+    let (mut answered, mut scored) = (false, 0);
+    for together in voters.chunks(SCORING_VOTERS_AT_ONCE) {
+        let powers = futures::future::join_all(
+            together
+                .iter()
+                .map(|votes| voting_power.fetch_score(&votes[0].user)),
+        )
+        .await;
+        if let Some(last) = together.last() {
+            asked.clone_from(&last[0].user);
+        }
+        if powers.iter().all(Option::is_none) {
+            break;
+        }
+        answered = true;
+        for (votes, power) in together.iter().zip(powers) {
+            let Some(power) = power else { continue };
+            for vote in *votes {
+                scored += u64::from(
+                    store_like_power(
+                        pool,
+                        &vote.entity_id,
+                        &vote.user,
+                        vote.updated_at,
+                        power,
+                        true,
+                    )
+                    .await?,
+                );
+            }
+        }
+    }
+    anyhow::ensure!(
+        answered || votes.is_empty(),
+        "Snapshot answered for no voter; {} votes read wait for their voting power",
+        votes.len()
+    );
+    Ok(ScoringPass {
+        scored,
+        full: i64::try_from(votes.len()) == Ok(limit),
+    })
 }
 
 // ── the lookups ────────────────────────────────────────────────────────────
@@ -1757,7 +1908,7 @@ mod tests {
     }
 
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use alloy::signers::local::PrivateKeySigner;
     use axum::body::Body;
@@ -2090,6 +2241,187 @@ mod tests {
                 (0, Some(500.0), Some(1.0)),
             ]
         );
+    }
+
+    /// A client of a score API that answers `scores`, null for a NaN one.
+    async fn score_client(
+        scores: impl IntoIterator<Item = (String, f64)>,
+    ) -> (voting_power::Client, Arc<Mutex<ScoreStub>>) {
+        let stub = Arc::new(Mutex::new(ScoreStub {
+            scores: scores.into_iter().collect(),
+            ..ScoreStub::default()
+        }));
+        let client = voting_power::Client::new(Some(score_api(stub.clone()).await))
+            .with_http(Outbound::for_tests());
+        (client, stub)
+    }
+
+    /// The votes on `entity` as the job reads them after `SCORING_MIN_AGE`.
+    async fn age_votes(pool: &PgPool, entity: &str) {
+        sqlx::query("UPDATE explore.user_likes SET updated_at = updated_at - interval '2 minutes' WHERE entity_id = $1")
+            .bind(entity)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// Votes whose score request failed take their power from the job: one
+    /// request for all of a voter's votes, none for a vote just cast or one
+    /// that has its power, and the entity's rates follow.
+    #[tokio::test]
+    async fn votes_left_without_voting_power_are_scored_later() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (app, stub) = scored_app(&pool).await;
+        let voter = lower(&wallet());
+        let [first, second, young, powerless] = [(); 4].map(|()| uuid::Uuid::new_v4().to_string());
+        stub.lock().unwrap().broken = true;
+        for place in [&first, &second, &young] {
+            seed_mirrored(&pool, place, (0, 0), (0, 0)).await;
+            let path = format!("/api/places/{place}/likes");
+            let body = Some(json!({ "like": place != &second }));
+            let (status, body) = call(&app, "PATCH", &path, body, true).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        vote(&pool, &powerless, &format!("0x{:0>40}", "a1"), true, 0.0).await;
+        for place in [&first, &second, &powerless] {
+            age_votes(&pool, place).await;
+        }
+
+        let (client, stub) = score_client([(voter.clone(), 500.0)]).await;
+        let mut asked = String::new();
+        for (scored, requests) in [(2, 1), (0, 1)] {
+            let pass = score_waiting_votes(&pool, &client, &mut asked, SCORING_VOTES).await;
+            let full = false;
+            assert_eq!(pass.unwrap(), ScoringPass { scored, full });
+            assert_eq!(stub.lock().unwrap().calls.len(), requests);
+        }
+        for (place, power, rate) in [
+            (&first, 500.0, Some(1.0)),
+            (&second, 500.0, Some(0.0)),
+            (&young, UNSCORED, None),
+        ] {
+            assert_eq!(like_activity(&pool, &voter, place).await, Some(power));
+            assert_eq!(counts_row(&pool, place).await.3, rate);
+        }
+    }
+
+    /// The job weighs only the vote it read: one flipped, withdrawn or scored
+    /// while its request was out keeps what it has.
+    #[tokio::test]
+    async fn a_late_score_leaves_a_vote_that_changed_meanwhile() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let voter = lower(&wallet());
+        let entities = ["flipped", "scored", "waiting", "withdrawn"];
+        for entity in entities {
+            set_like(&pool, entity, &voter, Some(true)).await.unwrap();
+            age_votes(&pool, entity).await;
+        }
+        let (client, stub) = score_client([(voter.clone(), 500.0)]).await;
+        let held = Arc::new(tokio::sync::Semaphore::new(0));
+        stub.lock().unwrap().held = Some(held.clone());
+        let mut asked_last = String::new();
+        let pass = score_waiting_votes(&pool, &client, &mut asked_last, SCORING_VOTES);
+        let meanwhile = async {
+            asked(&stub, 1).await;
+            set_like(&pool, "flipped", &voter, Some(false))
+                .await
+                .unwrap();
+            let repeated = set_like(&pool, "scored", &voter, Some(true)).await.unwrap();
+            set_like_power(&pool, "scored", &voter, repeated.unwrap(), 50.0)
+                .await
+                .unwrap();
+            set_like(&pool, "withdrawn", &voter, None).await.unwrap();
+            held.close();
+        };
+        assert_eq!(tokio::join!(pass, meanwhile).0.unwrap().scored, 1);
+        let mut powers = Vec::new();
+        for entity in entities {
+            powers.push(like_activity(&pool, &voter, entity).await);
+        }
+        assert_eq!(powers, [Some(UNSCORED), Some(50.0), Some(500.0), None]);
+    }
+
+    /// A pass stops at the first voters asked for together that get no answer,
+    /// and the next one starts after them.
+    #[tokio::test]
+    async fn voters_without_an_answer_hold_nobody_back() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let voters: Vec<String> = (1..=SCORING_VOTERS_AT_ONCE + 1)
+            .map(|n| format!("0x{n:040x}"))
+            .collect();
+        for voter in &voters {
+            set_like(&pool, "world.dcl.eth", voter, Some(true))
+                .await
+                .unwrap();
+        }
+        age_votes(&pool, "world.dcl.eth").await;
+        let last = voters.last().unwrap();
+        let (client, stub) = score_client(
+            voters
+                .iter()
+                .map(|v| (v.clone(), if v == last { 500.0 } else { f64::NAN })),
+        )
+        .await;
+        let mut asked = String::new();
+        let failed = score_waiting_votes(&pool, &client, &mut asked, SCORING_VOTES).await;
+        assert!(failed.unwrap_err().to_string().contains("no voter"));
+        assert_eq!(stub.lock().unwrap().calls.len(), SCORING_VOTERS_AT_ONCE);
+        assert_eq!(
+            like_activity(&pool, last, "world.dcl.eth").await,
+            Some(UNSCORED)
+        );
+
+        let pass = score_waiting_votes(&pool, &client, &mut asked, 1).await;
+        let (scored, full) = (1, true);
+        assert_eq!(pass.unwrap(), ScoringPass { scored, full });
+        assert_eq!(
+            like_activity(&pool, last, "world.dcl.eth").await,
+            Some(500.0)
+        );
+    }
+
+    /// The next pass comes sooner only while full passes score votes.
+    #[test]
+    fn a_backlog_that_shrinks_is_read_again_sooner() {
+        for (scored, full, delay) in [
+            (100, true, SCORING_BACKLOG_INTERVAL),
+            (1, true, SCORING_BACKLOG_INTERVAL),
+            (0, true, SCORING_INTERVAL),
+            (99, false, SCORING_INTERVAL),
+        ] {
+            assert_eq!(ScoringPass { scored, full }.next_delay(), delay);
+        }
+    }
+
+    /// Only a node that records votes and has a score API to ask scores them.
+    #[tokio::test]
+    async fn the_scoring_job_needs_user_writes_and_a_score_api() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        for (user_writes_enabled, endpoint, runs) in [
+            (true, "https://score.example/", true),
+            (true, "", false),
+            (false, "https://score.example/", false),
+        ] {
+            let settings = Settings {
+                user_writes_enabled,
+                snapshot_score_url: Some(endpoint.into()),
+                ..Settings::for_tests()
+            };
+            let state = Arc::new(ExploreState::new(pool.clone(), settings, None));
+            let jobs = Jobs::new();
+            state.spawn_jobs(&jobs, Outbound::for_tests());
+            let names = jobs.delivery_names();
+            assert_eq!(names.iter().any(|name| name == "place-vote-power"), runs);
+            jobs.shutdown(Duration::from_secs(2)).await;
+        }
     }
 
     /// A request that changes no fact leaves the entity's counts as they are.

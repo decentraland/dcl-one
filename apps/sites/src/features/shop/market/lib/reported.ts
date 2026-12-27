@@ -17,7 +17,7 @@ export class ReportedTokenError extends Error {
   /** This purchase's own MANA approval had gone out by then, and stands. */
   readonly approvalSent: boolean;
   constructor({ approvalSent = false }: { approvalSent?: boolean } = {}) {
-    super(approvalSent ? "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings." : ERROR_COPY.reported);
+    super(approvalSent ? "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings." : ERROR_COPY.reported);
     this.approvalSent = approvalSent;
   }
 }

@@ -136,6 +136,12 @@ describe("when an email account sells its token on Ethereum", () => {
     fireEvent.change(date, { target: { value: dateInputValue(Date.now()) } });
     expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    const last = (date as HTMLInputElement).max;
+    fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
+    expect(screen.getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(date, { target: { value: last } });
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
     fireEvent.change(date, { target: { value: chosen } });
     await fill();
     await press();
@@ -313,12 +319,16 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(posted).toHaveLength(1);
   });
 
-  it("should say the Shop refused it, and let it be tried again", async () => {
-    answer = () => ({ status: 400, body: { ok: false, message: "no" } });
+  it.each([
+    ["no", "The Shop didn't accept the listing. Nothing was listed."],
+    ["the trade must expire within 365 days", "Choose a date less than a year from today. Nothing was listed."],
+  ])("should say the Shop refused it, and let it be tried again: %s", async (message, said) => {
+    answer = () => ({ status: 400, body: { ok: false, message } });
     mount();
     await fill();
     await press();
-    expect(await screen.findByText(/The Shop didn.t accept the listing\. Nothing was listed\./)).toBeInTheDocument();
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" })).toBeEnabled();
   });
 
   it("should send a token already on sale to its removal first", async () => {

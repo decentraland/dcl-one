@@ -96,9 +96,9 @@ impl QuoteRates {
 }
 
 /// The Shop's MANA/USD as the rule's rates, exact, never a float: the
-/// marketplace's feed where it is wired (`feed_rate::current` to show a
-/// price, `feed_rate::current_for_purchase` for a line priced in USD; no
-/// current answer is no rate, and that line says its price is unavailable),
+/// marketplace's feed where it is wired (`feed_rate::current_rates`: one to
+/// show a price, one for a line priced in USD; no current answer is no rate,
+/// and that line says its price is unavailable),
 /// else the newest price snapshot within its freshness budget for both.
 pub async fn mana_usd_rates(pool: &sqlx::PgPool) -> Result<QuoteRates, sqlx::Error> {
     if let Some((display, purchase)) = super::feed_rate::current_rates() {
