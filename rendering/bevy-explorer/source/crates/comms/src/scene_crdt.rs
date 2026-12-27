@@ -19,18 +19,21 @@ const DELETE_COMPONENT_NETWORK: u32 = 6;
 const DELETE_ENTITY_NETWORK: u32 = 7;
 const AUTHORITATIVE_PUT_COMPONENT: u32 = 8;
 
+/// Whether a scene message holds changes for the authoritative server's scene to judge: it answers
+/// a change it refuses, so the server hands them on whole. A client does not: an SDK that syncs
+/// without a server takes them from any peer.
+pub(crate) fn is_for_the_servers_scene(payload: &[u8]) -> bool {
+    payload.first() == Some(&AUTH_CRDT_BATCH)
+}
+
 /// Filters SDK CRDT traffic inside a binary scene message. Other binary tags are opaque.
 /// A malformed CRDT envelope or record drops the whole packet.
 pub(crate) fn filter_scene_crdt(payload: &[u8], trusted: bool) -> Option<Cow<'_, [u8]>> {
-    let tag = payload.first().copied();
-    let body_offset = match tag {
+    let body_offset = match payload.first().copied() {
         Some(CRDT_BATCH | AUTH_CRDT_BATCH | AUTH_CRDT_CORRECTION | AUTH_CRDT_STATE_RESPONSE) => 1,
         Some(CRDT_STATE_RESPONSE) => 2 + usize::from(*payload.get(1)?),
         _ => return Some(Cow::Borrowed(payload)),
     };
-    // the server's scene judges what a client changes, and answers a change it refuses; clients
-    // take these from the server alone
-    let trusted = trusted || tag == Some(AUTH_CRDT_BATCH);
     let mut remaining = payload.get(body_offset..)?;
     let mut filtered = None;
     let mut copy_start = 0;
@@ -242,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn a_video_a_client_changes_is_left_to_the_authoritative_servers_scene() {
+    fn changes_for_an_authoritative_servers_scene_are_filtered() {
         let normal = record(5, &[1, ORDINARY_COMPONENT, 1, 2, 2], b"ok");
         let video = record(5, &[1, SceneComponentId::VIDEO_PLAYER.0, 1, 2, 0], b"");
         let local = record(
@@ -251,10 +254,10 @@ mod tests {
             b"",
         );
         let payload = packet(&[7], &[&normal, &video, &local]);
-        for trusted in [false, true] {
+        for (trusted, allowed) in [(true, &[&*normal, &*video][..]), (false, &[&*normal])] {
             assert_eq!(
                 filter_scene_crdt(&payload, trusted).unwrap().as_ref(),
-                packet(&[7], &[&normal, &video])
+                packet(&[7], allowed)
             );
         }
     }
