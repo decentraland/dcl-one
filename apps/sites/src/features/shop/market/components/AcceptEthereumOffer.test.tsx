@@ -6,7 +6,7 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown, wallet: null as unknown, reported: false, trade: null as unknown, listed: null as unknown, rival: null as { hash: string; earlierTransfer: boolean } | null, asked: [] as unknown[], funding: null as unknown }));
 vi.mock("../ethereum/resolve", async (original) => ({ ...(await original<object>()), rivalOf: async (_chain: number, _account: string, records: unknown[], purchase: string) => ((s.asked = [records, purchase]), s.rival) }));
@@ -204,6 +204,25 @@ describe("when an email account accepts an offer on Ethereum", () => {
       open(await offer());
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
       expect([names(), did.confirm.mock.calls.length]).toEqual([[], 0]);
+    });
+
+    it.each<[string, Record<string, unknown>, () => Promise<unknown>]>([
+      ["the permission", NEEDED, () => screen.findByRole("button", { name: "Allow" })],
+      ["the review", { acceptOffer: { kind: "live" } }, () => screen.findByTestId("shop-accept-confirm")],
+    ])("should go on to %s once the listing it found as it opened comes down somewhere else", async (_, states, next) => {
+      s.listed = () => [signed];
+      s.states = states;
+      open(await offer());
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      const said: string[] = [];
+      const watch = new MutationObserver(() => said.push(document.body.textContent ?? ""));
+      watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+      onTestFinished(() => watch.disconnect());
+      s.listed = () => [];
+      fireEvent.focus(window);
+      expect(await next()).toBeInTheDocument();
+      expect(said.filter((text) => text.includes("We couldn't check this offer"))).toEqual([]);
+      expect(did.confirm).not.toHaveBeenCalled();
     });
 
     it("should ask for no permission once it was listed with the dialog open", async () => {
