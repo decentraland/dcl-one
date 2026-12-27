@@ -1340,22 +1340,25 @@ async fn rows_among(
     Ok(found)
 }
 
-/// The scene content lists' part of [`rows_among`]: a scan of every world scene (and pending
-/// upload) row at most `max_age` transactions old, served by no index. The keys are unnested
+/// The files a scene (`s.entity`) lists, `e`, that are among the keys `$1`. The keys are unnested
 /// because a cached generic plan of `= ANY` compares every file with every key.
+const SCENE_FILES_AMONG: &str = "CROSS JOIN LATERAL jsonb_array_elements( \
+      CASE WHEN jsonb_typeof(s.entity -> 'content') = 'array' THEN s.entity -> 'content' ELSE '[]'::jsonb END) e \
+    WHERE e ->> 'hash' IN (SELECT unnest($1))";
+
+/// The scene content lists' part of [`rows_among`]: a scan of every world scene (and pending
+/// upload) row at most `max_age` transactions old, served by no index.
 async fn scene_rows_among(
     conn: &mut sqlx::PgConnection,
     keys: &[String],
     pending: bool,
     max_age: i64,
 ) -> Result<HashSet<String>, GcError> {
-    let rows: Vec<String> = sqlx::query_scalar(
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT e ->> 'hash' FROM (SELECT entity FROM worlds.world_scenes WHERE age(xmin) <= $3 \
            UNION ALL SELECT entity FROM worlds.retired_world_scenes WHERE age(xmin) <= $3 \
-           UNION ALL SELECT entity FROM worlds.pending_scenes WHERE $2 AND age(xmin) <= $3) s \
-         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.entity -> 'content') = 'array' THEN s.entity -> 'content' ELSE '[]'::jsonb END) e \
-         WHERE e ->> 'hash' IN (SELECT unnest($1))",
-    )
+           UNION ALL SELECT entity FROM worlds.pending_scenes WHERE $2 AND age(xmin) <= $3) s {SCENE_FILES_AMONG}"
+    )))
     .bind(keys)
     .bind(pending)
     .bind(max_age)
@@ -1374,12 +1377,9 @@ async fn scene_rows_by_index(
 ) -> Result<HashSet<String>, GcError> {
     let mut parts: Vec<String> = scene_probes().collect();
     if pending {
-        parts.push(
-            "SELECT e ->> 'hash' FROM worlds.pending_scenes s CROSS JOIN LATERAL jsonb_array_elements( \
-               CASE WHEN jsonb_typeof(s.entity -> 'content') = 'array' THEN s.entity -> 'content' ELSE '[]'::jsonb END) e \
-             WHERE e ->> 'hash' IN (SELECT unnest($1))"
-                .to_string(),
-        );
+        parts.push(format!(
+            "SELECT e ->> 'hash' FROM worlds.pending_scenes s {SCENE_FILES_AMONG}"
+        ));
     }
     // The planner leaves out what reading a document costs: under some 1,500 scenes it reads
     // every one again for each key.
