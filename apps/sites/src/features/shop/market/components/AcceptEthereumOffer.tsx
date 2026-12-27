@@ -14,6 +14,7 @@ import type { ShopEthereumRefusal } from "@dcl/one-ui";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import type { Bid } from "@shop/market/lib/api";
+import { ERC721_ABI } from "@shop/market/lib/contracts";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { isEthereumChain, type EthereumChainId } from "@shop/market/lib/sendIntent";
 import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/money";
@@ -23,12 +24,12 @@ import { useResource } from "../../land/useResource";
 import { REPORTED_LINE } from "../../detail/reportedToken";
 import { useTradesOnEthereum } from "../emailTrading";
 import { ethereumWalletNow } from "../ethereum/capability";
-import { headBlock } from "../ethereum/chain";
+import { callAt, headAtLeast, headBlock, onceBlockIsThere } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
-import { pageRecords, recordsOf } from "../ethereum/records";
-import { rivalOf } from "../ethereum/resolve";
+import { pageRecords, recordsOf, unresolved, type SendRecord } from "../ethereum/records";
+import { resolveRecords, rivalOf } from "../ethereum/resolve";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
-import { purchaseKey, venueState } from "../ethereum/venue";
+import { acceptancesOf, purchaseKey, venueState } from "../ethereum/venue";
 import { tokenReported } from "../lib/reported";
 import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
 import { acceptablePrice, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, prepareAcceptance, TokenListedError } from "../purchase/bids";
@@ -49,28 +50,82 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Another offer on the token was accepted from this browser, and may still go through. */
 class TokenTakenError extends Error {}
 
+/**
+ * What became of the acceptances of offers for a token that this browser keeps, when the one on screen can't be told apart
+ * from them: `out`, one may still go through; `sold`, one did, and the token left the account; `over`, neither, and
+ * something was sent.
+ */
+type Earlier = { kind: "out" | "sold" | "over"; txUrl: string | null };
+
+/** The offer can't be accepted (`cause`), and offers for the token were accepted from this browser. */
+class AcceptedEarlierError extends Error {
+  constructor(
+    readonly earlier: Earlier,
+    override readonly cause: unknown,
+  ) {
+    super("an offer for the token was accepted from this browser");
+  }
+}
+
+/** `Earlier` for the token, as the chain says it now; null when this browser keeps no acceptance of it. */
+async function earlierOf(token: TokenRecord, account: string, env?: EthereumPurchaseEnv): Promise<Earlier | null> {
+  const chainId = token.chainId as EthereumChainId;
+  const mine = (records: readonly SendRecord[]) => acceptancesOf(records, chainId, token.contractAddress, token.tokenId).filter((r) => r.outcome !== "refused");
+  const kept = (env?.records ?? pageRecords).show(account);
+  if (mine(kept).length === 0) return null;
+  const sent = mine(await resolveRecords(chainId, account, kept, Date.now()));
+  const out = sent.find(unresolved);
+  if (out) return { kind: "out", txUrl: explorerTxUrl(chainId, out.hash) };
+  const sold = sent.find((r) => r.outcome === "success");
+  // The token may have come back since: only its owner now says that it was sold. Read no earlier than the sale.
+  if (sold && (await ownerSince(chainId, token, BigInt(sold.block ?? 0))) !== account.toLowerCase()) return { kind: "sold", txUrl: explorerTxUrl(chainId, sold.hash) };
+  return { kind: "over", txUrl: null };
+}
+
+async function ownerSince(chainId: EthereumChainId, token: TokenRecord, floor: bigint): Promise<string> {
+  const block = await headAtLeast(chainId, floor, pause);
+  if (block === null) throw new Error("no node has the block of the sale yet");
+  const owner = await onceBlockIsThere(() => callAt(chainId, block, { address: token.contractAddress, abi: ERC721_ABI, functionName: "ownerOf", args: [BigInt(token.tokenId)] }), pause);
+  return String(owner).toLowerCase();
+}
+
 /** The acceptances read on this page, by account and offer: one that was sent is followed even once its offer can't be read. */
 const readHere = new Map<string, Pick<Read, "accept" | "allow">>();
 
-const wasSent = (account: string, read: Pick<Read, "accept">, chainId: EthereumChainId, env?: EthereumPurchaseEnv) =>
-  persistedEthereumSend(account, read.accept.purchase, chainId, env?.records)?.some((record) => record.outcome === undefined || record.outcome === "success") ?? false;
+const wasSent = (account: string, accept: Read["accept"], chainId: EthereumChainId, env?: EthereumPurchaseEnv) =>
+  persistedEthereumSend(account, accept.purchase, chainId, env?.records)?.some((record) => record.outcome === undefined || record.outcome === "success") ?? false;
 
 /**
  * The offer as signed, matched to `bid`, with what the chain says of it and of the permission it needs, at one block, and
  * whether its token is on sale (`refuseListed`, which throws then).
  */
 async function readOffer(bid: Bid, token: TokenRecord, account: string, refuseListed: () => Promise<void>, env?: EthereumPurchaseEnv): Promise<Read> {
+  const refused = async (cause: unknown) => {
+    const earlier = await bounded(earlierOf(token, account, env), READ_TIMEOUT_MS);
+    return earlier && new AcceptedEarlierError(earlier, cause);
+  };
+  const read = await readNow(bid, token, account, refuseListed, env).catch(async (error: unknown) => {
+    throw (settled(error) && (await refused(error))) || error;
+  });
+  const earlier = read.ended && (await refused(read.ended.cause));
+  if (earlier) throw earlier;
+  return read;
+}
+
+async function readNow(bid: Bid, token: TokenRecord, account: string, refuseListed: () => Promise<void>, env?: EthereumPurchaseEnv): Promise<Read> {
   const chainId = token.chainId as EthereumChainId;
   const key = `${account.toLowerCase()}|${tokenKey(token)}|${offerKey(bid)}`;
   // One this browser sent already is followed to its end, whatever became of the offer since: it may have expired meanwhile.
   const earlier = readHere.get(key);
-  if (earlier && wasSent(account, earlier, chainId, env)) return { ...earlier, allowed: true, ended: null };
-  const { accept, allow } = await bounded(prepareAcceptance(bid, token, account), READ_TIMEOUT_MS);
+  if (earlier && wasSent(account, earlier.accept, chainId, env)) return { ...earlier, allowed: true, ended: null };
   const item = { name: tokenName(token), kind: tokenKind(token), image: token.image || undefined };
-  const read = { accept: { purchase: { kind: "action" as const, chainId, action: accept, item } }, allow: { purchase: { kind: "action" as const, chainId, action: allow, token: { contractAddress: token.contractAddress, tokenId: token.tokenId }, item } } };
+  const sendOf = (action: Read["accept"]["purchase"]["action"]): Read["accept"] => ({ purchase: { kind: "action", chainId, action, item } });
+  // The same after a reload: the record is looked for before the offer is refused, for its date for one.
+  let sent = false;
+  const { accept, allow } = await bounded(prepareAcceptance(bid, token, account, (action) => (sent = wasSent(account, sendOf(action), chainId, env))), READ_TIMEOUT_MS);
+  const read = { accept: sendOf(accept), allow: { purchase: { kind: "action" as const, chainId, action: allow, token: { contractAddress: token.contractAddress, tokenId: token.tokenId }, item } } };
   readHere.set(key, read);
-  // The same after a reload, once it is read.
-  if (wasSent(account, read, chainId, env)) return { ...read, allowed: true, ended: null };
+  if (sent) return { ...read, allowed: true, ended: null };
   // Another offer's acceptance, or a transfer, may still take the token: this one would revert then, its fee paid.
   const rival = await rivalOf(chainId, account, (env?.records ?? pageRecords).show(account), purchaseKey(read.accept.purchase, chainId), Date.now());
   if (rival?.earlierTransfer) return { ...read, allowed: false, ended: null, behind: { txUrl: explorerTxUrl(chainId, rival.hash) } };
@@ -119,18 +174,22 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   );
   if (offer && !offer.ended && (offer.allowed || allowed)) return <Accept token={token} bid={bid} reported={reported} reviewed={offer.accept} authorized={allowed || asked.current} moved={account !== openedAs} capable={capable} onClose={onClose} env={env} />;
   if (offer?.behind) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
+  const earlier = read.status === "error" && read.error instanceof AcceptedEarlierError ? earlierBlock(read.error.earlier) : null;
   const block: Block | null =
-    account !== openedAs || !owner
-      ? { text: <>This account isn&apos;t the one that was accepting the offer for {named}. Open the offer again.</> }
-      : reported
-        ? { text: REPORTED_LINE }
-        : !capable
-          ? { text: <>Accepting offers from this account isn&apos;t available right now.</> }
-          : read.status === "error" && settled(read.error)
-            ? { text: whyNot(read.error) }
-            : offer?.ended
-              ? { text: ENDED[offer.ended.cause ?? ""] ?? <>This offer can&apos;t be accepted right now. Nothing was sent.</> }
-              : (listed ?? (read.status === "error" && !cleared ? { text: whyNot(read.error), action: again } : null));
+    // Before whose token it is: once its sale went through it is somebody else's.
+    earlier && account === openedAs
+      ? earlier
+      : account !== openedAs || (!owner && !(read.status === "loading" && !offer))
+        ? { text: <>This account isn&apos;t the one that was accepting the offer for {named}. Open the offer again.</> }
+        : reported
+          ? { text: REPORTED_LINE }
+          : !capable
+            ? { text: <>Accepting offers from this account isn&apos;t available right now.</> }
+            : read.status === "error" && settled(read.error)
+              ? { text: whyNot(read.error) }
+              : offer?.ended
+                ? { text: endedText(offer.ended.cause) }
+                : (listed ?? (read.status === "error" && !cleared ? { text: whyNot(read.error), action: again } : null));
   // As it is once the seller allows it: an offer that ended meanwhile, or a token put on sale, is read again, and says why, and
   // nothing is paid for it.
   const stillNeeded = async () => {
@@ -152,20 +211,40 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
 
 const UNREAD = "We couldn't check this offer. Try again in a moment.";
 
-const ENDED: Partial<Record<string, ReactNode>> = {
-  "offer-ended": "This offer is no longer available. Nothing was sent.",
-  "bidder-short": "The buyer can't pay this offer right now. Nothing was sent.",
-  moved: "This isn't in your account anymore. Nothing was sent.",
-  reported: REPORTED_LINE,
+const ENDED: Partial<Record<string, string>> = {
+  "offer-ended": "This offer is no longer available.",
+  "bidder-short": "The buyer can't pay this offer right now.",
+  moved: "This isn't in your account anymore.",
 };
 
-/** Whether reading it again would say the same. */
-const settled = (error: unknown): boolean => error instanceof OfferClosedError || error instanceof OfferConditionsError || error instanceof OfferMismatchError;
+/** `text`, and that nothing was sent unless an acceptance of an offer for the token was (`sent`). */
+const refusal = (text: string, sent: boolean) => (sent ? text : `${text} Nothing was sent.`);
 
-function whyNot(error: unknown): ReactNode {
-  if (error instanceof OfferClosedError) return ENDED["offer-ended"];
+const endedText = (cause: string | null, sent = false): ReactNode => (cause === "reported" ? REPORTED_LINE : refusal(ENDED[cause ?? ""] ?? "This offer can't be accepted right now.", sent));
+
+/** An acceptance that may still go through, or that did, takes the place of why this offer can't be accepted. */
+function earlierBlock({ kind, txUrl }: Earlier): Block | null {
+  if (kind === "over") return null;
+  return {
+    text: kind === "out" ? "You accepted an offer for this item, and it may still go through. Check the transaction to see how it ends." : "You already accepted an offer for this item, and it went through.",
+    informs: kind === "sold",
+    closeLabel: "Close",
+    action: txUrl ? (
+      <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
+        View transaction
+      </DialogLinkButton>
+    ) : undefined,
+  };
+}
+
+/** Whether reading it again would say the same. */
+const settled = (error: unknown): boolean => error instanceof AcceptedEarlierError || error instanceof OfferClosedError || error instanceof OfferConditionsError || error instanceof OfferMismatchError;
+
+function whyNot(error: unknown, sent = false): ReactNode {
+  if (error instanceof AcceptedEarlierError) return error.cause instanceof Error ? whyNot(error.cause, true) : endedText(error.cause as string | null, true);
+  if (error instanceof OfferClosedError) return endedText("offer-ended", sent);
   if (error instanceof OfferConditionsError) return "This offer has conditions the Shop can't meet, so it can't be accepted here.";
-  if (error instanceof OfferMismatchError) return "This offer changed since this page loaded, or can't be checked, so it can't be accepted. Nothing was sent.";
+  if (error instanceof OfferMismatchError) return refusal("This offer changed since this page loaded, or can't be checked, so it can't be accepted.", sent);
   if (error instanceof TokenTakenError) return "You accepted another offer for this item, and it may still go through. Check how it ends first.";
   if (error instanceof OfferNotYetEffectiveError) return "This offer isn't in effect yet. Try again in a few minutes.";
   return UNREAD;

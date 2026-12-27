@@ -689,6 +689,14 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
   });
 
+  it("should not say that nothing was sent once an acceptance of an offer for the token was", async () => {
+    s.states = { acceptOffer: { kind: "ended", cause: "bidder-short" } };
+    const failed = { purchase: `1:action:acceptOffer:${MARKET.toLowerCase()}:${LAND.toLowerCase()}:7:0x${"cd".repeat(32)}`, hash: "0x1", outcome: "reverted", sentAt: 1 };
+    open(await offer(), { records: { show: () => [failed] } } as never);
+    expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("The buyer can't pay this offer right now.");
+    expect(screen.queryByText(/Nothing was sent/)).toBeNull();
+  });
+
   it("should follow one this browser sent, whatever the chain says of the offer since", async () => {
     s.sent = [{ outcome: undefined }];
     s.states = { acceptOffer: { kind: "ended", cause: "offer-ended" } };
