@@ -13,11 +13,8 @@
 use std::time::Duration;
 
 use bevy::{
-    animation::AnimationTarget,
-    app::Animation,
-    platform::collections::HashSet,
-    prelude::*,
-    scene::{InstanceId, SceneSpawner},
+    animation::AnimationTarget, app::Animation, platform::collections::HashSet, prelude::*,
+    scene::SceneSpawner,
 };
 use common::sets::SceneSets;
 
@@ -69,14 +66,10 @@ fn animate_whole(
     unread: &Query<&UnreadBones>,
     now: Duration,
 ) {
+    // (bones of a model that was replaced are gone, and stay so)
     for (bone, target) in unread.get(model).iter().flat_map(|unread| &unread.0) {
         commands.entity(*bone).try_insert(*target);
     }
-    settle(commands, model, now);
-}
-
-/// Every bone of the model is in the evaluation: look for the unread ones later.
-fn settle(commands: &mut Commands, model: Entity, now: Duration) {
     commands
         .entity(model)
         .try_insert(SettlesAt(now + SETTLE))
@@ -95,21 +88,18 @@ fn animate_changed_models(
         let Ok(ready) = models.get(model) else {
             continue;
         };
-        // the new model of a container has bones of its own, all of them animated
-        if ready.is_changed() {
-            settle(&mut commands, model, time.elapsed());
-            continue;
-        }
         animate_whole(&mut commands, model, &unread, time.elapsed());
-        if unread.contains(model) {
-            commands.run_system_cached_with(take_missed_pose, (model, ready.0));
+        // (the player of a new model starts over)
+        if let (false, Ok(UnreadBones(missed))) = (ready.is_changed(), unread.get(model)) {
+            let bones: Vec<_> = missed.iter().map(|(bone, _)| *bone).collect();
+            commands.run_system_cached_with(take_missed_pose, (model, bones));
         }
     }
 }
 
 /// The player is still as the last frame left it, so its pose is the one the bones missed.
 fn take_missed_pose(
-    In((model, instance)): In<(Entity, InstanceId)>,
+    In((model, bones)): In<(Entity, Vec<Entity>)>,
     players: Query<(&AnimationPlayer, &AnimationGraphHandle)>,
     mut poser: ModelPoser,
 ) {
@@ -119,7 +109,7 @@ fn take_missed_pose(
     let playing = player
         .playing_animations()
         .map(|(node, clip)| (*node, clip.seek_time(), clip.weight()));
-    poser.pose(model, instance, &graph.0, playing);
+    poser.pose(model, bones, &graph.0, playing);
 }
 
 fn animate_read_models(

@@ -897,8 +897,8 @@ fn a_server_poses_a_bone_again_in_the_frame_something_reads_it() {
 #[test]
 fn a_model_that_replaces_one_at_rest_on_a_server_is_animated_as_its_own() {
     let (mut app, _, _, container, replaced) = settled_server_model();
-    let rested = height(&app, replaced);
     let bone = load_model(&mut app, container);
+    app.world_mut().despawn(replaced);
     assert!(moves(&mut app, bone), "it has not settled");
     updates(&mut app, 15);
     assert!(!moves(&mut app, bone), "nothing reads its bone");
@@ -906,7 +906,54 @@ fn a_model_that_replaces_one_at_rest_on_a_server_is_animated_as_its_own() {
     add_collider::<CtCollider>(&mut app, bone);
     app.update();
     assert!(moves(&mut app, bone));
-    assert_eq!(height(&app, replaced), rested);
+}
+
+#[test]
+fn a_model_that_is_ready_after_its_containers_second_is_up_can_be_read_later() {
+    let (mut app, _, _, container) = server_fixture();
+    let replaced = load_model(&mut app, container);
+    app.update();
+    // a source that takes longer to load than a model animates whole
+    let bone = load_model(&mut app, container);
+    app.world_mut().despawn(replaced);
+    let GltfReady(instance) = app
+        .world_mut()
+        .entity_mut(container)
+        .take::<GltfReady>()
+        .unwrap();
+    updates(&mut app, 15);
+
+    // models become ready after `Update`, so its bones rest before the change is seen
+    let mut ready = Some(GltfReady(instance));
+    app.add_systems(SpawnScene, move |mut commands: Commands| {
+        if let Some(ready) = ready.take() {
+            commands.entity(container).insert(ready);
+        }
+    });
+    updates(&mut app, 2);
+    add_link(&mut app, bone);
+    app.update();
+    assert!(moves(&mut app, bone));
+}
+
+#[test]
+fn a_linked_bone_stays_as_its_scene_puts_it_when_its_clip_is_stopped() {
+    let mut stopped = playing("swim");
+    stopped.playing = Some(false);
+    let stopped = PbAnimator {
+        states: vec![stopped],
+    };
+    let put = Transform::from_scale(Vec3::splat(9.0));
+    for (mut app, root, id, container) in [scene_fixture(), server_fixture()] {
+        let bone = load_model(&mut app, container);
+        add_link(&mut app, bone);
+        send_animator(&mut app, root, id, Some(&swim_animator()));
+        updates(&mut app, 15);
+        app.world_mut().entity_mut(bone).insert(put);
+        send_animator(&mut app, root, id, Some(&stopped));
+        app.update();
+        assert_eq!(scale(&app, bone), 9.0);
+    }
 }
 
 #[test]

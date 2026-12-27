@@ -183,19 +183,18 @@ fn settle_stale_animator_writes(
 /// Poses one model at once, outside the frame's evaluation of all of them.
 #[derive(SystemParam)]
 struct ModelPoser<'w, 's> {
-    scenes: Res<'w, SceneSpawner>,
     graphs: Res<'w, Assets<AnimationGraph>>,
     clips: Res<'w, Assets<AnimationClip>>,
     bones: Query<'w, 's, (&'static AnimationTarget, AnimationEntityMut<'static>)>,
 }
 
 impl ModelPoser<'_, '_> {
-    /// Gives the bones of `player` in `instance` the pose of `playing`: clips of the graph's root,
-    /// each with its time and weight. A property that none of them keys keeps its value.
+    /// Gives those of `bones` that `player` animates the pose of `playing`: clips of the graph's
+    /// root, each with its time and weight. A property that none of them keys keeps its value.
     fn pose(
         &mut self,
         player: Entity,
-        instance: InstanceId,
+        bones: Vec<Entity>,
         graph: &Handle<AnimationGraph>,
         playing: impl IntoIterator<Item = (AnimationNodeIndex, f32, f32)>,
     ) {
@@ -213,7 +212,7 @@ impl ModelPoser<'_, '_> {
         // an evaluator blends first what was applied last, and bevy blends by ascending node
         playing.sort_unstable_by_key(|(node, ..)| Reverse(*node));
 
-        for entity in self.scenes.iter_instance_entities(instance) {
+        for entity in bones {
             let Ok((target, mut properties)) = self.bones.get_mut(entity) else {
                 continue;
             };
@@ -266,9 +265,11 @@ fn sample_default_pose(
         Handle<AnimationGraph>,
         AnimationNodeIndex,
     )>,
+    scenes: Res<SceneSpawner>,
     mut poser: ModelPoser,
 ) {
-    poser.pose(player, instance, &graph, [(node, 0.0, 1.0)]);
+    let bones = scenes.iter_instance_entities(instance).collect();
+    poser.pose(player, bones, &graph, [(node, 0.0, 1.0)]);
 }
 
 fn update_animations(
