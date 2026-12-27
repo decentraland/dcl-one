@@ -22263,7 +22263,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "sha256": "165fec579dafd22a0fd91082f7db50c5cd1d8a74ec2fc0c9deac85d2ed66c346"
+      "sha256": "6b78515d0348dbeaa3094fa1eadb903f65d420f916896cff926115b4309e0e38"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileError.tsx",
@@ -22307,7 +22307,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
-      "sha256": "e12cf1b56af3dcede45bbe645b081ef5b233d0a246480966427d2c1be2c56ec9"
+      "sha256": "ee03a5a8689d6ba37d20f95f5a4a7892b79ab17117c1f8e0fb05d5be1984c7bf"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
@@ -87754,6 +87754,21 @@
     {
       "from": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "test:composes"
     },
     {

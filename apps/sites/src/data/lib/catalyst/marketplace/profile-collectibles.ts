@@ -107,7 +107,7 @@ const CreationRowSchema = CatalogItemSchema.pick({
   // Optional, like every field the card does not show: an unknown supply is not sold out.
   available: z.number().nullish().transform((v) => v ?? null),
   creator: z.unknown().optional(),
-  // Only the worn items read it, for their order and the token worn.
+  // Matches owned tokens to creators and worn items to their order and token.
   urn: z.string().nullish(),
   // The Shop's item catalogue keeps no resale listings: its rows leave the cheapest one out, which is not the same
   // as a catalogue saying there is none (null).

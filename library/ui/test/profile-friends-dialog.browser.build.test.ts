@@ -4,6 +4,18 @@ import { productionBrowser } from './production-browser.helpers'
 
 const browser = productionBrowser('test/consumer/profile-friends-dialog.tsx')
 
+it('shows a 28px wallet pattern on the mutual friends button', async () => {
+  await browser.session.navigate(browser.origin + '?mutual')
+  const size = await browser.evaluate<number[]>(`(async () => {
+    for (let i = 0; i < 120 && !document.querySelector('main button'); i++) await new Promise(requestAnimationFrame);
+    const pattern = document.querySelector('main button [data-fallback="blockie"]');
+    if (!pattern) return [];
+    const {width, height} = pattern.getBoundingClientRect();
+    return [width, height];
+  })()`)
+  expect(size).toEqual([28, 28])
+})
+
 describe('when loading more Profile friends on scroll fails', () => {
   it.each([
     { width: 1440, height: 631, mutual: true },
