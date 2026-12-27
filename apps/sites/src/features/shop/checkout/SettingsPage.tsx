@@ -5,7 +5,7 @@
 // The permissions the account gave Decentraland's contracts that are on now, each with a button that turns it off. None is
 // turned on here: each purchase, offer, sale or rental asks for the one it needs.
 import { Alert, Button, cardRarity, CopyFeedback, GeneralCheck, GeneralCopy, ProfilePic, ShopCategoryLandsIcon, ShopCategoryNamesIcon, ShopCollectionBadge, ShopContractLink, ShopManaMark, useShopQuery } from "@dcl/one-ui";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ThirdwebError } from "@/data/lib/auth/thirdweb";
@@ -228,6 +228,8 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
   }
 
   async function turnOff() {
+    // The reads before it would wait for the connection, and the wallet open by itself when it is back.
+    if (!onlineManager.isOnline()) return setError({ text: sent.current ? UNKNOWN : "That didn't go through. Try again." });
     setBusy(true);
     setError(null);
     // Another tab may have sent it since this one looked.
@@ -303,7 +305,7 @@ function usePermissions(account: string | null) {
   const held = useQuery({
     queryKey: ["shop-held-collections", account],
     enabled: !!account,
-    // As the permissions themselves: a wallet's window that closes doesn't check them all again.
+    // A wallet's window that closes doesn't read them all again.
     refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       const { rows, truncated } = await readPages(async (page) => {
@@ -317,7 +319,7 @@ function usePermissions(account: string | null) {
   const sold = useQuery({
     queryKey: ["shop-sold-collections", account],
     enabled: !!account,
-    // As the permissions themselves: a wallet's window that closes doesn't check them all again.
+    // A wallet's window that closes doesn't read them all again.
     refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       const read = (type: "order" | "bid") => fetchSellerSales({ seller: account!, type }, { cap: SALES_TO_SCAN, signal, sleep: defaultSleep }, services.client);

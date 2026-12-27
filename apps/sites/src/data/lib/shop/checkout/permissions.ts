@@ -99,8 +99,9 @@ export const permissionQuery = (permission: Permission, account: string, reader:
       return state;
     },
     staleTime: 0,
-    // An account of many collections would ask about each again whenever its wallet's window closes.
-    refetchOnWindowFocus: false,
+    // Back in the window, only one that was on: another tab may have turned it off. An account of many collections would
+    // ask about each again whenever its wallet's window closes.
+    refetchOnWindowFocus: ({ state }) => !!state.data?.on,
   });
 
 /**

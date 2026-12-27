@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -16,7 +16,7 @@ import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
 
-function renderSettings(s: Partial<DemoScenario> = {}, before?: (demo: ReturnType<typeof createDemo>) => void) {
+function renderSettings(s: Partial<DemoScenario> = {}, before?: (demo: ReturnType<typeof createDemo>) => void, first?: ReactNode) {
   const demo = createDemo({
     session: "web3",
     handlers: { nfts: () => ({ data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }] }), sales: () => ({ data: [], total: 0 }) },
@@ -25,10 +25,18 @@ function renderSettings(s: Partial<DemoScenario> = {}, before?: (demo: ReturnTyp
   before?.(demo);
   render(
     <DemoShell demo={demo} path="/shop/settings">
+      {first}
       <SettingsPage />
     </DemoShell>,
   );
   return demo;
+}
+
+/** The demo's queries aren't read again when the window gets the focus; the site's are, unless they say otherwise. */
+function FocusRefetches() {
+  const client = useQueryClient();
+  client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, refetchOnWindowFocus: true } });
+  return null;
 }
 
 const MARKET = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
@@ -491,6 +499,48 @@ describe("the settings page (authorizations)", () => {
     expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
     await waitFor(() => expect(screen.queryByText(OFFLINE)).toBeNull());
     expect(screen.queryByText("Checking your permissions…")).toBeNull();
+  });
+
+  it("sends nothing when pressed offline, nor once it is back, and can be pressed again then", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = renderSettings({}, (d) => allow(d, 137, MARKET));
+    const button = await turnOff(/Marketplace V3 on Polygon/i);
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+    onlineManager.setOnline(false);
+    await press(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("That didn't go through. Try again.");
+    expect(button).toBeEnabled();
+    await act(async () => onlineManager.setOnline(true));
+    await act(async () => new Promise((done) => setTimeout(done, 100)));
+    expect([demo.relay.posts, demo.wallet.sent]).toEqual([[], []]);
+    await press(button);
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+  });
+
+  it("back in the window, reads again the permissions that were on and no others", async () => {
+    onTestFinished(() => focusManager.setFocused(undefined));
+    const read: string[] = [];
+    let lists = 0;
+    const list = () => (lists++, { data: [], total: 0 });
+    const demo = renderSettings({ handlers: { nfts: list, sales: list } }, (d) => {
+      allow(d, 137, MARKET);
+      const reader = d.services.reader!;
+      const call = reader.call.bind(reader);
+      reader.call = async (...args) => (read.push(JSON.stringify(args)), call(...args));
+    }, <FocusRefetches />);
+    await turnOff(/Marketplace V3 on Polygon/i);
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+    read.length = lists = 0;
+    // Turned off in another tab.
+    allow(demo, 137, MARKET, 0n);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(read).toEqual([expect.stringContaining(MARKET.slice(2))]);
+    expect(lists).toBe(0);
   });
 
   it("says it is checking, never that nothing is on, while one read as off before is read again", async () => {
