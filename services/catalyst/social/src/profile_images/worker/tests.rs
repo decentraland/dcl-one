@@ -1114,11 +1114,13 @@ async fn a_worker_stopped_mid_run_gives_its_jobs_back_uncounted_and_the_next_dra
             ("queued".to_string(), 0, false, Some(STOPPED.to_string())),
             "{e}"
         );
+        // By the later of the two clocks, as a claim reads it.
         let due: bool = sqlx::query_scalar(
-            "SELECT next_attempt_at <= timezone('UTC', now()) FROM social.profile_image_jobs \
-             WHERE entity_id = $1",
+            "SELECT next_attempt_at <= GREATEST($2, timezone('UTC', now())) \
+             FROM social.profile_image_jobs WHERE entity_id = $1",
         )
         .bind(e)
+        .bind(jobs::now())
         .fetch_one(&f.pool)
         .await
         .unwrap();
