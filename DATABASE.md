@@ -17945,7 +17945,7 @@ Every statement in the fold's transaction is planned for its own bound (`plan_ca
 
 ### The LAND list's rights by operator
 
-`/lambdas/users/{address}/lands-access` lists the account-wide rights that name a wallet as operator, revoked ones included, with one probe of `land_authz.account_right_operator_idx (operator, kind)`. The index therefore holds every right, not only the approved ones. It is in `schema_migrate::CONCURRENT_INDEXES`, so an existing database gets this definition without a step. With 188,312 rights, 28,437 of them revoked, the statement reads 7 buffers; over an index of the approved rights alone it read 4,283, the whole table's primary key. A fold of 1,000 events writes 2 to 4% more WAL records.
+`/lambdas/users/{address}/lands-access` lists the account-wide rights that name a wallet as operator, revoked ones included, with one probe of `land_authz.account_right_operator_idx (operator, kind)`. The index therefore holds every right, not only the approved ones. It is in `schema_migrate::CONCURRENT_INDEXES`, so `catalyst schema migrate` rebuilds it on an existing database without a step. Run it explicitly: `schema status` compares an index by name and validity, so with nothing else pending it reports no work, and `tooling/schema_rollout.py --expand` then does not migrate. With 188,312 rights, 28,437 of them revoked, the statement reads 7 buffers; over an index of the approved rights alone it read 4,283, the whole table's primary key. A fold of 1,000 events writes 2 to 4% more WAL records.
 
 ### The LAND on-sale offers: the LAND page's recently listed, cheapest and newest reads
 
