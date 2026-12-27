@@ -270,6 +270,8 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(screen.getByTestId("resale-status").textContent).toContain("Not for Sale");
     expect(screen.getByTestId("item-price").closest(".shop-pay__row")?.textContent).toContain("Resale price");
     expect(screen.getByTestId("resale-mana")).toHaveAttribute("aria-description", "A resale is paid in MANA, Decentraland's currency, on Polygon.");
+    // The item's offer here is one owner's copy: no cart, as on that copy's own page.
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
     expect(screen.getByTestId("view-resellers").textContent).toBe("View all resellers");
     expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
     // View all resellers scrolls to the resellers' list, under the Shop's pinned bars rather than behind them.
@@ -885,11 +887,11 @@ describe("the token route (one existing copy)", () => {
     polygon.unmount();
     invalidateShopQueries();
     page({ chainId: 1, network: "ETHEREUM" });
-    // On sale on Ethereum, never "Not for Sale": the price, Buy opening what it takes, and no cart (that needs a web3 wallet).
+    // On sale on Ethereum, never "Not for Sale": the price, Buy opening what it takes, and no cart (a resale is bought from its page).
     const buy = await screen.findByTestId("cta-buy-guide");
     expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
     expect(screen.queryByTestId("cta-buy")).toBeNull();
-    expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
     fireEvent.click(buy);
     expect(screen.getByTestId("buy-guide").textContent).toContain("MANA on Ethereum");
   });
@@ -1020,6 +1022,9 @@ describe("the token route (one existing copy)", () => {
     expect(buy).toHaveTextContent("Buy with MANA");
     expect(screen.getByTestId("item-price")).toHaveTextContent("MANA");
     expect(screen.queryByTestId("pay-credits")).toBeNull();
+    // A single copy, which can sell while it waits: it is bought or offered on here, never kept in a cart.
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
+    expect(screen.queryByTestId("bar-add-to-cart")).toBeNull();
     // What the buyer needs is told once the account is known, never for a wallet that isn't there.
     expect(screen.queryByText("This purchase is paid in MANA")).toBeNull();
     fireEvent.click(buy);
@@ -1033,6 +1038,9 @@ describe("the token route (one existing copy)", () => {
     tokenPage({ session: "web3", offers: { kind: "resale" } });
     expect(await screen.findByTestId("cta-buy")).toHaveTextContent("Buy with MANA");
     expect(screen.queryByTestId("pay-credits")).toBeNull();
+    expect(screen.getByTestId("cta-make-offer")).toBeTruthy();
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
+    expect(screen.queryByTestId("bar-add-to-cart")).toBeNull();
   });
 
   it("with the NFT index down, the token page shows the failed read with its retry, and sells the resale once the index answers", async () => {
@@ -2072,7 +2080,7 @@ describe("the purchase is bound to the displayed listing's network", () => {
     expect(outcome).toEqual({ status: "stale", lineId: line.id, detail: "settles elsewhere" });
   });
 
-  it("a token whose NFT row is on Ethereum and whose card from the navigation is Polygon's same token: the heading, the preview's URN, the cart label and the quote are all the Ethereum token's", async () => {
+  it("a token whose NFT row is on Ethereum and whose card from the navigation is Polygon's same token: the heading, the preview's URN, the purchase's label and the quote are all the Ethereum token's", async () => {
     onTestFinished(marketplaceOn());
     const row = catalogFixtures.tokenNft();
     const ethereumUrn = `urn:decentraland:ethereum:collections-v1:${COLLECTION}:resolved-boots`;
@@ -2090,7 +2098,9 @@ describe("the purchase is bound to the displayed listing's network", () => {
     purchasePage({ pathname: `/shop/token/${COLLECTION}/${TOKEN_ID}`, state: { item: polygonCard } }, client, source);
     expect(await screen.findByRole("heading", { level: 1, name: /Resolved Ethereum Boots/ })).toBeTruthy();
     expect(screen.queryByText(/Other Polygon Hat/)).toBeNull();
-    fireEvent.click(await screen.findByTestId("cta-add-to-cart"));
+    const buy = await screen.findByTestId("cta-buy");
+    await waitFor(() => expect(buy).toBeEnabled());
+    fireEvent.click(buy);
     await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
     const line = shopCart.getSnapshot().lines[0]!;
     expect(line.display.name).toBe("Resolved Ethereum Boots");

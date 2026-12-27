@@ -911,7 +911,7 @@ export default function ItemDetail() {
   const makeOffer =
     showActivity && marketplace && !owns && !reported && (openOffer || picksCopy) ? (
       <div className="shop-pdp__make-offer">
-        <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
+        <Button variant="text" size="lg" startIcon={<GeneralEdit size={20} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
         </Button>
         {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
@@ -1190,7 +1190,6 @@ export default function ItemDetail() {
                   creditsBalance={creditsBalance}
                   cardPurchases={creditsQ.data ? decodeCardPurchases(creditsQ.data.cardPurchases) : undefined}
                   manaBalance={manaBalance}
-                  inCart={!!cartLine && isTokenRoute}
                   atStockCap={atStockCap}
                   canAdd={!!cartInput}
                   stock={resaleOffer ? null : stock}
@@ -1201,7 +1200,7 @@ export default function ItemDetail() {
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
                   onEthereum={onEthereum.offered ? onEthereum : null}
-                  onAddToCart={onAddToCart}
+                  onAddToCart={isTokenRoute || isResale(current) ? undefined : onAddToCart}
                   onBuyNow={inPlace && liveBuyLine ? () => setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey }) : undefined}
                 />
                 {isTokenRoute ? makeOffer : null}
