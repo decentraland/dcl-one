@@ -1495,6 +1495,54 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     db.drop().await;
 }
 
+/// A failed read of the base wearables is an error of the backpack and of the
+/// catalogue, and is not kept: the next request lists them again.
+#[tokio::test]
+async fn a_failed_base_wearables_read_is_an_error_the_next_request_recovers_from() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "basewearables-failed",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    let eyes = "urn:decentraland:off-chain:base-avatars:eyes_00";
+    let metadata = json!({ "id": eyes, "name": "Eyes", "data": { "category": "eyes", "representations": [] } });
+    deploy(&db.pool, "bafyeyes", "wearable", eyes, metadata, &[]).await;
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings::for_tests(),
+    ));
+    let backpack = format!("/explorer/{OWNER}/wearables?collectionType=base-wearable");
+    let catalogue = "/lambdas/collections/wearables?collectionType=base-wearable";
+    let rename = async |sql: &'static str| sqlx::query(sql).execute(&db.pool).await.unwrap();
+
+    rename("ALTER TABLE content.active_pointers RENAME TO active_pointers_away").await;
+    assert_eq!(
+        get(&state, &backpack).await,
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") })
+        )
+    );
+    assert_eq!(
+        get(&state, catalogue).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    rename("ALTER TABLE content.active_pointers_away RENAME TO active_pointers").await;
+    let (status, body) = get(&state, &backpack).await;
+    assert_eq!((status, &body["totalAmount"]), (StatusCode::OK, &json!(1)));
+    assert_eq!(body["elements"][0]["urn"], eyes);
+    let (status, body) = get(&state, catalogue).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["wearables"][0]["id"], eyes);
+    db.drop().await;
+}
+
 /// Before the indexes and the items mirror exist, the routes the old lambdas
 /// answered from the subgraphs answer from them here: the catalogue's on-chain
 /// leg from the collections subgraphs, the name holder and the owner's lands

@@ -669,6 +669,19 @@ Presence and place maintenance:
   lease records, would weigh that moment twice in the day's averages. A pass
   cancelled after its snapshot skips the daily rollup and the retention sweep.
   Workload: one keyed `FOR SHARE` read per snapshot.
+- `place-vote-power` does not use the fence. A pass takes at most 100 rows of
+  `explore.user_likes` with `user_activity = -1`, older than a minute, in voter
+  order from the last voter asked for, and asks Snapshot once for each voter.
+  Each vote is stored in a transaction of its own that locks the entity's
+  `explore.place_interaction_counts` row first, as the vote routes do, and
+  writes only a row still at -1 with the `updated_at` the pass read: a vote
+  flipped, withdrawn or scored meanwhile, by a second worker too, keeps what
+  it has.
+  Workload: one sequential scan every ten minutes, or every two while full
+  passes score votes. It took 3 to 5 ms on a copy with 58,942 votes (8.6 MB)
+  and 13 to 20 ms on 300,000, up to 15,176 of them waiting. The table has no
+  index for it: a partial one made the two writes of a vote take 32 µs instead
+  of 22 µs.
 - `comms-place-removal` does not use the fence. Each removal's cleanup
   locks its `explore.place_removal_pending` row and commits `cleaned_at` with
   the revocations. Two workers can attempt the same notice before either moves
@@ -2173,6 +2186,15 @@ existing synchronous postcommit access revocation and other effects, which still
 finish before the response. Cleanup retains its independent store lock and
 expiry rules. See the
 [session ownership decision](docs/adr/2026-11-16-worlds-partial-upload-session.md).
+
+A content partial batch holds its entity's session advisory lock on a pool
+connection of its own from its accounting through its publication, and its
+statements take further connections. So a process gives these sessions at most
+`max(1, PG_POOL_SIZE / 4)` connections (`WriteDeployer::partial_sessions`), and
+other batches wait their turn, at most 30 s because they keep their memory and
+disk reserved, and then answer the 503 with `Retry-After` of a busy entity. That
+wait does not count towards the 30 s a batch waits for its entity's lock, and a
+batch that waits for the lock gives its place back meanwhile.
 
 Partial (multi-request) world publishes stage in `worlds.pending_scenes` and
 `worlds.pending_scene_files`, with no world row until the completing batch's
@@ -5666,19 +5688,22 @@ Each producer queues durable work or publishes a range and signals its topic.
 One [notification dispatcher](docs/adr/2026-12-15-notification-wakes.md)
 per eligible server handles all the sources and channels below. These are
 handler and lease names. Only `notification-dispatch` appears in the job
-registry for up to 30 handlers. Per-handler metrics keep the original
+registry for up to 31 handlers. Per-handler metrics keep the original
 names. The dispatcher checks each handler's lease, eligibility and deadline
 independently. Timers cover missed signals, older producers and future
 deadlines. An API-only replica does not start a dispatcher.
 
-Five handlers run on deadlines alone. Credits writers schedule
+Six handlers run on deadlines alone. Credits writers schedule
 `credits-daily-summary` every five minutes. Social
 writers register `badges-presence-sweep` even when occupancy checks are
 disabled, so expiry and pruning continue. The badge processor registers
 `badges-recount` every five minutes when enabled. An enabled broadcast
 horizon adds `notification-broadcast-retention` hourly. Camera registers
 `camera-photo-ranking` to recover incomplete photo events from older writers
-every minute by default, including on a clean start. These handlers use independent
+every minute by default, including on a clean start. A server with
+`DATA_WRITES_ENABLED` and `SNAPSHOT_SCORE_URL` registers `place-vote-power`
+every ten minutes, or every two while a backlog shrinks, to score the votes a
+failed request left without voting power. These handlers use independent
 leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
@@ -6566,10 +6591,23 @@ analytics, commits the ban, and removes its requests. A later failure preserves
 completed stages; voice eviction, member-status publication and the ban
 notification follow successful request removal. These are separate statements
 on the existing pool, with no transaction around external delivery. Updating a
-community commits its fields before thumbnail and place changes. Place removal
-and insertion commit separately. Changing privacy to public then accepts
-non-banned join requests in its own transaction: membership insertion and request
-deletion roll back together on failure, while the earlier privacy change stays.
+community commits its fields before thumbnail and place changes. A change to
+public comes last, in one transaction with the acceptance of non-banned join
+requests: privacy, membership insertion and request deletion roll back together
+on failure, and a repeated update does them again. That transaction takes the
+membership lock, locks the community row and writes only when `updated_at` is
+still the one the update's first statement stored: after a later edit it answers
+409, after a suspension or deletion 404, and accepts nobody. An update that sends
+the privacy it read writes none, so a change made meanwhile stays. A signed
+update to public takes the same locks, answers the same 404 and accepts the
+requests too, but stores all its fields in that one transaction: it has no
+earlier statement, so it compares no `updated_at` and answers no 409. The
+accepted members' notifications and statuses follow in a task of its own, after
+the answer, for at most 8 communities and 4 members of each at a time. One read
+by key before each turn leaves out who is no longer a member and everyone of a
+closed community; a member who is not online is told alone, without a read of
+the roster. A new request reads the community's privacy and the ban again under
+the membership lock.
 The atomic join-and-remove-requests operation remains separate from these
 workflows. Trigger-injected regressions cover one affected member, like and
 request, plus place replacement; they do not measure concurrent cutover or
@@ -6937,14 +6975,14 @@ at most three matching member addresses per community; no index or storage was
 added. The legacy best-effort friendship-status wrapper remains available to
 its existing consumers outside these community reads.
 
-Member-request summaries read the pending request page and its total before any
-community lookup. An empty raw page returns immediately. A nonempty page adds
-one community-summary query bounded to its community IDs, followed by the
-existing relationship read even if every community is inactive or bans the
-caller. Voice and profile enrichment operate on surviving summaries. Results
-follow the saved raw request order, and total/page metadata still describe all
-pending requests; visibility filtering can leave a page empty. These statements
-use the same pool without a transaction or a repeated read of request rows.
+Member-request summaries read the page and its total in one statement, which
+joins each pending request of the wallet to its community and probes the ban of
+that pair by primary key: a community that is inactive or suspended or bans the
+wallet is in neither. An empty page past the first offset counts again, and an
+empty page returns at once. A nonempty page adds one community-summary query
+bounded to its community IDs, then the relationship read; voice and profile
+enrichment follow. Results keep the order of the page. These statements use the
+same pool without a transaction.
 
 Signed V1 member and ban rows retain `lastFriendshipAction` and `actingUser`
 from the existing latest-action query, including SQL null when no action exists.
@@ -15422,8 +15460,7 @@ consumes it by shared SQL: at most 100 due rows a pass on
 cannot replay it, `attempts` and `retry_at` advanced with capped backoff, and
 a cleaned row deleted, and the place's `place_removal_state` row with it once
 neither catalogue holds the place and no pending row for it remains. Its context lookups read
-`explore.place_indexed`, joined to `content.active_pointers` and
-`content.deployments` for shared-scene rooms, by primary key or world name.
+`explore.place_indexed` by primary key or world name.
 Its cleanup ends the stream keys of the removed place ("Scene stream keys").
 Neither table has an FK: queue rows outlive catalogue deletion.
 
@@ -17981,6 +18018,10 @@ Until a rebuild is published, `folded_block` stays NULL, so each pass rebuilds a
 An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
 
 Every statement in the fold's transaction is planned for its own bound (`plan_cache_mode = force_custom_plan`). A generic plan cannot see `since` and scans the log. See [LAND fold statistics](METRICS.md#land-fold-statistics-2026-12-07).
+
+### The LAND list's rights by operator
+
+`/lambdas/users/{address}/lands-access` lists the account-wide rights that name a wallet as operator, revoked ones included, with one probe of `land_authz.account_right_operator_idx (operator, kind)`. The index therefore holds every right, not only the approved ones. It is in `schema_migrate::CONCURRENT_INDEXES`, so `catalyst schema migrate` rebuilds it on an existing database without a step. Run it explicitly: `schema status` compares an index by name and validity, so with nothing else pending it reports no work, and `tooling/schema_rollout.py --expand` then does not migrate. With 188,312 rights, 28,437 of them revoked, the statement reads 7 buffers; over an index of the approved rights alone it read 4,283, the whole table's primary key. A fold of 1,000 events writes 2 to 4% more WAL records.
 
 ### The LAND on-sale offers: the LAND page's recently listed, cheapest and newest reads
 

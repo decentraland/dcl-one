@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::shared::image_type::image_type;
 use crate::shared::routing::get;
 use anyhow::Context as _;
 use axum::Router;
@@ -71,23 +72,6 @@ pub fn valid_file(file: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-/// The image type the bytes are, among the four the events service accepted.
-pub fn sniff(body: &[u8]) -> Option<&'static str> {
-    if body.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if body.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("image/jpeg")
-    } else if body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if body.get(..4) == Some(b"RIFF".as_slice())
-        && body.get(8..12) == Some(b"WEBP".as_slice())
-    {
-        Some("image/webp")
-    } else {
-        None
-    }
 }
 
 /// Recognize AVIF from a complete leading ISO-BMFF file-type box. The
@@ -244,7 +228,7 @@ pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Ser
             state.posters.remember_miss(key.clone());
             return Ok(Served::Miss);
         };
-        let content_type = sniff(&body)
+        let content_type = image_type(&body)
             .or_else(|| avif_file_type(&body).then_some("image/avif"))
             .with_context(|| format!("{} is not a poster image", mirror::shown(&url)))?;
         let body = Bytes::from(body);
@@ -452,16 +436,5 @@ mod tests {
         ] {
             assert!(!valid_file(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn only_the_four_upload_formats_pass() {
-        assert_eq!(sniff(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
-        assert_eq!(sniff(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
-        assert_eq!(sniff(b"GIF89a..."), Some("image/gif"));
-        assert_eq!(sniff(b"RIFF\x00\x00\x00\x00WEBPVP8 "), Some("image/webp"));
-        assert_eq!(sniff(b"<svg xmlns=...>"), None);
-        assert_eq!(sniff(b"<html>"), None);
-        assert_eq!(sniff(b"\0\0\0\x10ftypavif\0\0\0\0"), None);
     }
 }

@@ -759,6 +759,9 @@ enum LocalValidation {
 
 pub struct WriteDeployer {
     pool: PgPool,
+    /// The connections partial batches may keep for their entity's lock:
+    /// a quarter of the pool, at least one ([`super::partial_deployments`]).
+    partial_sessions: Arc<Semaphore>,
     storage: Arc<Storage>,
     /// The shared EIP-1654 validator (`shared::eip1654_budget::cached_budgeted_validator`);
     /// `None` without `ETH_RPC_URL`: a contract-wallet link is undecidable.
@@ -809,8 +812,12 @@ impl WriteDeployer {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
         validator: LocalValidation,
     ) -> Self {
+        let partial_sessions = (pool.options().get_max_connections() / 4).max(1);
         Self {
             pool,
+            partial_sessions: Arc::new(Semaphore::new(crate::shared::casts::to_usize(
+                partial_sessions.into(),
+            ))),
             storage,
             eip1654,
             land_authz: None,
@@ -905,6 +912,10 @@ impl WriteDeployer {
 
     pub(crate) fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    pub(crate) fn partial_sessions(&self) -> &Arc<Semaphore> {
+        &self.partial_sessions
     }
 
     pub(crate) fn storage(&self) -> &Arc<Storage> {

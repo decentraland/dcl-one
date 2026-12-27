@@ -8,7 +8,7 @@ import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
-import { QueryClient, QueryClientContext, QueryClientProvider, type UseInfiniteQueryResult } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientContext, QueryClientProvider, useQueryClient, type Query, type QueryKey, type UseInfiniteQueryResult } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
@@ -160,37 +160,52 @@ const SOURCE_TEXT: Record<string, string> = {
 
 type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage" | "refetch">;
 
+/** The lists whose next page was asked for while their pages were read again: the press stays with its list, shown or not, until that read ends. */
+const pressed = new WeakSet<Query>();
+
 /**
- * The next page of `list`: whether it is on its way, whether it failed (the list keeps what it shows, with the failure after
- * it), and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would take that read's
- * place. When their last read failed they are read again first, as a page after them would count them as just read. Called
- * beside the query, so that both are of the same render.
+ * The next page of the list under `queryKey`: whether it is on its way, whether it failed (the list keeps what it shows, with
+ * the failure after it), and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would
+ * take that read's place. When their last read failed they are read again first, as a page after them would count them as just
+ * read. Called beside the query, so that both are of the same render.
  */
-export function useNextPage(list: string, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
-  const [step, setStep] = useState<"none" | "asked" | "reread" | "next" | "failed">("none");
-  // What was asked of another list ends with it.
+export function useNextPage(queryKey: QueryKey, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
+  const client = useQueryClient();
+  const list = client.getQueryCache().get(hashKey(queryKey)) as Query;
+  const [step, setStep] = useState<"none" | "asked" | "reread" | "failed">(() => (pressed.has(list) ? "asked" : "none"));
+  // Another list has its own press, or none.
   const [shown, setShown] = useState(list);
   if (shown !== list) {
     setShown(list);
-    setStep("none");
+    setStep(pressed.has(list) ? "asked" : "none");
   }
   // Once the list is read again by itself, that failure is over: another one is not of a page asked for.
   if (step === "failed" && !isRefetchError) setStep("none");
+  // One asked for offline waits for a connection in the list's own query, which isn't fetching then. It is told by the query, so
+  // it is still on its way when another list was shown meanwhile, or none.
+  const waits = fetchStatus === "paused" && client.getQueryState(queryKey)?.fetchMeta?.fetchMore?.direction === "forward";
   // Decided once drawn, not in the press: a read that has just begun may not be on the page yet. One paused offline hasn't ended.
   useEffect(() => {
     if (step === "none" || step === "failed" || fetchStatus !== "idle") return;
-    // The page asked for has ended. By this render its request had begun, or waited for a connection.
-    if (step === "next") setStep("none");
-    else if (!isRefetchError) {
-      setStep("next");
+    if (!isRefetchError) {
+      // Its request says the rest: it has begun, or waits for a connection, by the next render.
+      setStep("none");
+      pressed.delete(list);
       void fetchNextPage();
     } else if (step === "asked") {
       setStep("reread");
       void refetch();
-    } else setStep("failed");
-  }, [step, fetchStatus, isRefetchError, fetchNextPage, refetch]);
-  const loading = step === "asked" || step === "reread" || (step === "next" && fetchStatus !== "idle") || isFetchingNextPage;
-  return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load: () => setStep("asked") };
+    } else {
+      setStep("failed");
+      pressed.delete(list);
+    }
+  }, [step, list, fetchStatus, isRefetchError, fetchNextPage, refetch]);
+  const loading = step === "asked" || step === "reread" || waits || isFetchingNextPage;
+  const load = () => {
+    pressed.add(list);
+    setStep("asked");
+  };
+  return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load };
 }
 
 /** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */

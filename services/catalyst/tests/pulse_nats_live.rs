@@ -7,6 +7,7 @@
 //! discovery subjects carry archipelago's shapes. The tracker's publish decisions are asserted
 //! against the in-process fake instead, which needs no broker at all.
 use crate::gate;
+use crate::held_port::HeldPort;
 use crate::nats_broker;
 use std::sync::Arc;
 use std::time::Duration;
@@ -354,12 +355,8 @@ async fn private_control_position_subscription_recovers_when_broker_starts_later
     let Some(binary) = gate::require_env("PULSE_NATS_SERVER_BIN") else {
         return;
     };
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let url = format!("nats://127.0.0.1:{port}");
+    let port = HeldPort::new().await;
+    let url = format!("nats://127.0.0.1:{}", port.number);
     let feed = NatsClusterFeed::spawn(NatsFeedOptions {
         url: url.clone(),
         discovery_interval_ms: 0,
@@ -368,7 +365,7 @@ async fn private_control_position_subscription_recovers_when_broker_starts_later
     feed.enable_control_positions("test-audience").unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let _broker = nats_broker::Broker::start(&binary, Some(port));
+    let _broker = nats_broker::Broker::start(&binary, Some(port.number));
     let client = async_nats::connect(url).await.unwrap();
     let update = catalyst::comms::protocol::bus::control_position::ControlPosition {
         audience: "test-audience".into(),

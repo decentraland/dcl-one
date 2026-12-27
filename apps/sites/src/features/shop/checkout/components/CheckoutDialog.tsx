@@ -45,6 +45,7 @@ import styles from "./CheckoutDialog.module.css";
 const TEXT = {
   balance: "My Credits Balance:",
   manaBalance: "My MANA Balance:",
+  titledManaBalance: "MANA balance:",
   insufficient: "Insufficient Funds.",
   needToBuy: "You will need to buy",
   toPurchaseOne: "to purchase this item.",
@@ -209,7 +210,7 @@ export function DialogShell(props: {
         </>
       }
       titleIcon={props.titleIcon}
-      subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
+      subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} titled={props.titled} /> : undefined}
       className={[styles.shell, props.titled ? styles.titled : null, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
       closeButton={!props.busy}
@@ -242,14 +243,17 @@ export type DialogMana = { network: "ethereum" | "polygon" };
  */
 export type DialogBalance = { credits: number | null } | ({ mana: ManaWei | null } & DialogMana);
 
-/** The balance line under the title: the Credits, or the MANA on `mana`'s network for a purchase paid only in MANA. */
-export function DialogBalanceLine({ balance, testId }: { balance: DialogBalance; testId: string }) {
+/**
+ * The balance line under the title: the Credits, or the MANA on `mana`'s network for a purchase paid only in MANA. `titled`:
+ * under the web modal's title, where the offer dialogs draw the MANA with a larger mark.
+ */
+export function DialogBalanceLine({ balance, testId, titled = false }: { balance: DialogBalance; testId: string; titled?: boolean }) {
   return (
     <span className={styles.balance} data-testid={`${testId}-balance`}>
-      <span>{"mana" in balance ? TEXT.manaBalance : TEXT.balance}</span>
+      <span>{"mana" in balance ? (titled ? TEXT.titledManaBalance : TEXT.manaBalance) : TEXT.balance}</span>
       {"mana" in balance ? (
         <>
-          <ShopManaMark network={balance.network} size={12} className={styles.balanceIco} />
+          <ShopManaMark network={balance.network} size={titled ? 16 : 12} className={titled ? styles.balanceMark : styles.balanceIco} />
           <span className={styles.balanceValue}>{balance.mana === null ? "—" : formatMana(balance.mana, { group: true })}</span>
         </>
       ) : balance.credits === null ? (

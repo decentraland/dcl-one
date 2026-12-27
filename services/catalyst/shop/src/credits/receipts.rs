@@ -46,12 +46,11 @@ use sqlx::PgPool;
 
 use crate::email::{self, BODY, CONTENT_WIDTH, FONT, HEADING, RUBY};
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::markup::escape_html;
 use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::shared::now_utc;
 use crate::subscriptions::AvailabilityMailer;
-use crate::subscriptions::delivery::{
-    LEASE, Outcome, PassSummary, RenderedEmail, escape_html, outcome_after,
-};
+use crate::subscriptions::delivery::{LEASE, Outcome, PassSummary, RenderedEmail, outcome_after};
 
 use super::metrics;
 use super::stripe::StripeClient;
