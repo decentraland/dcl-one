@@ -63,20 +63,24 @@ const keep = (purchase: string, over: Partial<SendRecord> = {}) =>
 /** Two days later, on a page that has just loaded. `owner`: whose token the page says it is. */
 function reopen(bid: Bid, owner = SELLER) {
   vi.setSystemTime(Date.now() + 2 * DAY);
-  const host = {
-    identity: { signer: SELLER, ephemeral: { address: `0x${"00".repeat(19)}01`, privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
+  const hostOf = (signer: string) => ({
+    identity: { signer, ephemeral: { address: `0x${"00".repeat(19)}01`, privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
     walletKind: "managed",
     provider: () => null,
-  } as unknown as ShopWalletHost;
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  }) as unknown as ShopWalletHost;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const env = { records: stored() } as never;
+  const page = (signer: string) => (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ShopWalletProvider host={host}>
-          <AcceptEthereumOffer token={{ ...token, owner } as never} bid={bid} onClose={() => {}} env={{ records: stored() } as never} />
+        <ShopWalletProvider host={hostOf(signer)}>
+          <AcceptEthereumOffer token={{ ...token, owner } as never} bid={bid} onClose={() => {}} env={env} />
         </ShopWalletProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(page(SELLER));
+  return { signInAs: (signer: string) => rerender(page(signer)) };
 }
 
 beforeEach(() => {
@@ -109,6 +113,17 @@ describe("when the page is reloaded after an acceptance was sent and its offer e
     const { bid } = await offer();
     reopen(bid);
     expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("This offer is no longer available. Nothing was sent.");
+    expect(s.followed).toEqual([]);
+  });
+
+  it.each([
+    ["the network turned down", "reverted", "This offer is no longer available."],
+    ["the wallet never sent", "refused", "This offer is no longer available. Nothing was sent."],
+  ] as const)("should refuse the offer, not follow an acceptance %s", async (_, outcome, says) => {
+    const { bid, key } = await offer();
+    keep(key, { outcome, settledAt: Date.now() });
+    reopen(bid);
+    expect((await screen.findByTestId("shop-accept-blocked")).textContent).toContain(`${says}Close`);
     expect(s.followed).toEqual([]);
   });
 });
@@ -170,6 +185,17 @@ describe("when the page is reloaded after an acceptance was sent and the node ha
     chain(BUYER);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/it went through/)).toBeInTheDocument();
+  });
+
+  it("should say nothing of it to another account that signs in meanwhile", async () => {
+    const { bid, key } = await offer(true);
+    keep(key);
+    chain(SELLER, { pending: new Set([HASH]) });
+    const { signInAs } = reopen(bid);
+    await screen.findByText(/it may still go through/);
+    signInAs(BUYER);
+    expect(await screen.findByText(/^This account isn't the one that was accepting the offer/)).toBeInTheDocument();
+    expect(screen.queryByText(/may still go through/)).toBeNull();
   });
 
   it("should not take the acceptance of another token's offer for it", async () => {
