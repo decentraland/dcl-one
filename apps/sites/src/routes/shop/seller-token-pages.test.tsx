@@ -73,6 +73,20 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, market: (
   });
 }
 
+/** An offer for `row`'s token, opened by its owner on the page `on` is. */
+function openOffer(row: Parameters<typeof toMyAsset>[0], on: Pick<ReturnType<typeof mountShop>, "client" | "host">) {
+  const { owner, tokenId } = row.nft;
+  render(
+    <QueryClientProvider client={on.client}>
+      <MemoryRouter>
+        <ShopWalletProvider host={on.host}>
+          <AcceptOfferDialog token={{ ...toMyAsset(row), owner }} bid={{ ...RECEIVED_BIDS[0]!, tokenId, seller: owner }} onClose={vi.fn()} />
+        </ShopWalletProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
 function pendingRemoval() {
   const hash = `0x${"e".repeat(64)}`;
   const now = Date.now();
@@ -713,11 +727,12 @@ describe("List a token for sale: a resale, MANA only", () => {
     let orders: NonNullable<typeof row.order>[] = [order];
     const read = vi.fn(() => ({ body: { data: orders, total: orders.length } }));
     pendingRemoval();
-    const { client } = mountShop({ path: page("105312"), who: "web3", wallet, routes: [
+    const { client, host } = mountShop({ path: page("105312"), who: "web3", wallet, routes: [
       nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: read }, publish(posted),
     ] });
     await sell("3");
     await screen.findByTestId("shop-sell-pending");
+    expect(liveTradeId(client, order.id)).toBe(order.id);
     orders = result === "moved" ? [{ ...order, marketplaceAddress: earlierPolygon }] : [];
     read.mockClear();
     await act(() => client.invalidateQueries({ queryKey: ["private", wallet.address.toLowerCase(), "shop", "seller-listings"] }));
@@ -729,6 +744,9 @@ describe("List a token for sale: a resale, MANA only", () => {
     await act(() => vi.advanceTimersByTimeAsync(5000));
     expect(screen.getByTestId("shop-sell")).toHaveTextContent(result === "reverted" ? "The network rejected it." : "The old listing was removed.");
     expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([1, 0, 0, 0]);
+    // The index still has it on sale: an offer goes by what the network said.
+    openOffer(row, { client, host });
+    expect(await screen.findByTestId(result === "reverted" ? "shop-accept-blocked" : "shop-accept-confirm")).toBeInTheDocument();
   });
 
   it("explains a late cancellation revert during a price change without publishing", async () => {
@@ -754,13 +772,15 @@ describe("List a token for sale: a resale, MANA only", () => {
     onTestFinished(() => void vi.useRealTimers());
     relayOk = false;
     refusal = () => Promise.reject(new TypeError("no response"));
-    mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+    const on = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
     await sell("3");
     await screen.findByTestId("shop-sell-unknown");
     setChain({ contracts: { [MARKET]: { abi: parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]), answer: () => true } } });
     await act(() => vi.advanceTimersByTimeAsync(5000));
     expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("The old listing was removed.");
     expect([relayed.length, signatures(wallet), posted.length]).toEqual([1, ["MetaTransaction"], 0]);
+    openOffer(jacket(wallet), on);
+    expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
   });
 
   it("asks before paying the fee of the cancellation when the relay sent nothing, then goes on to the new listing", async () => {
@@ -1883,15 +1903,7 @@ describe("Remove from sale", () => {
     await remove();
     await waitFor(() => expect(screen.getByTestId("shop-remove")).toHaveTextContent(said));
     const asked = [wallet.sent.length, wallet.signed.length, relayed.length];
-    render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <ShopWalletProvider host={host}>
-            <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={{ ...RECEIVED_BIDS[0]!, tokenId: "105313", seller: wallet.address }} onClose={vi.fn()} />
-          </ShopWalletProvider>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    openOffer(row, { client, host });
     const offer = within(await screen.findByTestId("shop-accept-blocked"));
     expect(offer.getByText(/is on sale/)).toHaveTextContent("Cyber Boots is on sale. Remove the listing to accept this offer.");
     expect(offer.getByRole("button", { name: "Remove listing" })).toBeInTheDocument();
@@ -1908,7 +1920,7 @@ describe("Remove from sale", () => {
     const unknown = result === "unknown";
     if (unknown) wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
     else pendingRemoval();
-    const { client } = mountShop({ path: page("105313"), who: "web3", wallet, routes: [
+    const { client, host } = mountShop({ path: page("105313"), who: "web3", wallet, routes: [
       nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: read },
     ] });
     await remove();
@@ -1927,6 +1939,8 @@ describe("Remove from sale", () => {
     const expected = unknown ? "This listing is no longer active." : result === "reverted" ? "The network rejected it." : "This listing was removed.";
     expect(screen.getByTestId("shop-remove")).toHaveTextContent(expected);
     expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([unknown ? 0 : 1, 0, 0]);
+    openOffer(row, { client, host });
+    expect(await screen.findByTestId(result === "reverted" ? "shop-accept-blocked" : "shop-accept-confirm")).toBeInTheDocument();
   });
 
   async function missingSignedRetry() {
