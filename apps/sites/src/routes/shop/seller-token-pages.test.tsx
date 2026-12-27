@@ -1179,6 +1179,30 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect([relayedCalls(), wallet.sent.length, posted.length]).toEqual([calls, 0, 0]);
     });
 
+    it("says that the earlier listing was removed when the item left the account after that", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const ask = wallet.request.bind(wallet);
+      let answer: (() => void) | null = null;
+      // The wallet takes its time over the new listing, once the earlier one is down.
+      wallet.request = async (request) => {
+        if (request.method === "eth_signTypedData_v4" && relayedCalls().includes("cancelSignature")) await new Promise<void>((resolve) => (answer = resolve));
+        return ask(request);
+      };
+      const { client } = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+      await sell("3");
+      await authorize();
+      await signIt();
+      await waitFor(() => expect(answer).not.toBeNull());
+      await act(async () => {
+        client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      answer!();
+      expect((await dialog().findByRole("alert")).textContent).toBe(`Nothing was listed. Neon Jacket isn't in this account anymore. The earlier listing was removed. ${STAYS}`);
+      expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll", "cancelSignature"], 0]);
+    });
+
     it("a listing that changes while the permission is confirmed isn't taken down, and nothing is listed", async () => {
       const wallet = fakeWallet();
       const posted: unknown[] = [];
