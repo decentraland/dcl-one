@@ -1006,10 +1006,131 @@ async fn live_usage_index_over_the_production_manager() {
     db.drop().await;
 }
 
+/// A credit is signed from the last published fold while a pass reads past it. The purchase
+/// that pass has read and not settled still holds its price, so the wallet is offered only what
+/// is left, and the same is left once the purchase has settled.
+#[tokio::test]
+async fn a_credit_is_signed_while_a_pass_is_reading_and_an_unsettled_purchase_stays_held() {
+    let Some(db) = OwnDatabase::create("usage_mid_pass").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let chain_id: i64 = 137;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "100").await;
+    let pledge = salt();
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    authorization(&pool, &pledge, &wallet.address, 600, "authorized", later).await;
+    let used = credit_used_log(
+        &contract,
+        1_500,
+        0,
+        &wallet.address,
+        &pledge,
+        10u128.pow(19),
+        10u128.pow(19),
+    );
+    let (index, chain) = stub_index(&pool, chain_id, &contract, vec![used]).await;
+    chain.lock().unwrap().finalized = 1_400;
+    assert!(index.run_pass(None, true).await.unwrap().published);
+
+    let mut settings = Settings::parse(RawSettings {
+        writes_enabled: true,
+        credits_onchain_authorize_enabled: true,
+        credits_signer_key: Some(
+            "0x4c0883a69102937d6231471b5dbb6204fe512961708279f2e3e8a5d4b8e3e3e3".into(),
+        ),
+        credits_manager_contract: Some(contract.clone()),
+        mana_price_max_staleness_secs: 3600,
+        ..RawSettings::default()
+    })
+    .unwrap();
+    settings.usage = usage_settings("http://127.0.0.1:9/", chain_id, &contract, 50);
+    let collection = "0xeede64bfaf8055492aa500846ec7c6e6a9f533d5";
+    let market = super::tests::FakeMarket::default()
+        .with_item(collection, "1", "2000000000000000000", true)
+        .with_item(collection, "3", "6000000000000000000", true)
+        .with_item(collection, "5", "10000000000000000000", true)
+        .with_mana_usd("0.5");
+    let lane = app(Arc::new(
+        State::with_sources(
+            pool.clone(),
+            Outbound::for_tests(),
+            settings,
+            Arc::new(market),
+            None,
+        )
+        .with_gate(Arc::new(super::settlement::FixedGate(Ok(())))),
+    ));
+    let authorize = |item: &'static str, cents: i64| {
+        let (lane, wallet) = (&lane, &wallet);
+        async move {
+            call(
+                lane,
+                wallet,
+                "post",
+                "/credits/credits/authorize",
+                &[],
+                Some(json!({ "usdPriceCents": cents, "contractAddress": collection, "itemId": item })),
+            )
+            .await
+        }
+    };
+
+    // The pass stops on its request budget past the use: read, not settled.
+    chain.lock().unwrap().finalized = 9_990;
+    chain.lock().unwrap().head = 10_000;
+    let budget = super::usage::Settings {
+        requests_per_pass: 1,
+        ..index.settings.clone()
+    };
+    let bounded = super::usage::UsageIndex::new(
+        Credits::new(pool.clone()).with_usage_index(chain_id),
+        Outbound::for_tests(),
+        budget,
+    );
+    let out = bounded.run_pass(None, true).await.unwrap();
+    assert!(out.paused && !out.published, "{out:?}");
+    let cursor = super::usage::cursor(&pool, chain_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        cursor.last_block >= 1_500 && cursor.folded_block == Some(1_400),
+        "{cursor:?}"
+    );
+    assert_eq!(auth_status(&pool, &pledge).await, "authorized");
+
+    // 100 credits less the 60 the unsettled use holds.
+    let (status, v) = authorize("5", 500).await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{v}");
+    let (status, v) = authorize("1", 100).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    // The rest of the catch-up settles the use: 40 left, 10 of them held.
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published && out.consumed == 1, "{out:?}");
+    assert!(balance_is(&pool, &wallet.address, "40").await);
+    let (status, v) = authorize("5", 500).await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{v}");
+    let (status, v) = authorize("3", 300).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let held: String = sqlx::query_scalar(
+        "SELECT sum(usd_cents)::text FROM credits.authorizations WHERE address = $1 AND status = 'authorized'",
+    )
+    .bind(&wallet.address)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(held, "400", "never more than the balance");
+    db.drop().await;
+}
+
 /// The job's pass (`UsageIndex::gated_pass`) folds into the ledger, so it writes only while
 /// OPS_WRITES_ENABLED is on: with the switch off it indexes the log and neither folds nor
-/// publishes, and the authorize lane stays closed; the switch on folds the same usage and
-/// publishes.
+/// publishes, so the authorize lane does not open on it; the switch on folds the same usage
+/// and publishes.
 #[tokio::test]
 async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
     use crate::shared::writes::PassGate;

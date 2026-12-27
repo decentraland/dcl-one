@@ -827,15 +827,11 @@ mod recovery_contract_tests {
             .await
     }
 
-    async fn refused_url() -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
-    }
-
     #[tokio::test]
     async fn a_removal_is_not_sent_only_when_the_connector_failed() {
         let http = RemovalHttp::new().unwrap();
-        let refused = refused_url().await;
+        let closed = crate::test_http::ClosedPort::take().await;
+        let refused = closed.url();
         for url in [refused.as_str(), "http://livekit.invalid"] {
             assert!(
                 matches!(
@@ -871,7 +867,8 @@ mod recovery_contract_tests {
         use tokio::io::AsyncReadExt;
         let http = RemovalHttp::new().unwrap();
         let removal = "/twirp/livekit.RoomService/RemoveParticipant";
-        let refused = refused_url().await;
+        let closed = crate::test_http::ClosedPort::take().await;
+        let refused = closed.url();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let reset = format!("http://{}", listener.local_addr().unwrap());

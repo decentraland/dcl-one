@@ -35,8 +35,8 @@
 //! - the publish: `folded_block = last_block = target` with the target's
 //!   chain time, only when the finalized head moved at most
 //!   [`HEAD_LAG_BLOCKS`] during the pass and no stop block holds the index
-//!   short. Readers trust it through [`index_ready`]: folded at the last
-//!   indexed block, at most [`READY_WINDOW`] ago.
+//!   short. Readers trust it through [`index_ready`]: folded at most
+//!   [`READY_WINDOW`] ago, whatever a later pass has read since.
 //!
 //! Consumers: `POST /credits/authorize` mints a pledge only while the index
 //! is ready (503 envelope naming this source otherwise), and the expiry
@@ -89,6 +89,9 @@ pub const START_BLOCK_AMOY: u64 = 20_612_932;
 
 /// How old a published fold may be before the authorize lane closes again.
 pub const READY_WINDOW: ChronoDuration = ChronoDuration::minutes(10);
+/// How far ahead of a reader's clock `folded_at`, stamped by the replica that
+/// holds the job, may be and still count.
+const CLOCK_SKEW: ChronoDuration = ChronoDuration::minutes(1);
 /// The longest wait after a failed pass: the lane reopens this soon after an RPC outage.
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(60);
 /// Publish only when the finalized head moved at most this far during the
@@ -688,15 +691,19 @@ pub async fn mark_folded<'e>(
     Ok(updated.rows_affected() == 1)
 }
 
-/// The readiness rule: the last indexed block is folded, and recently.
+/// The readiness rule: a fold published at most [`READY_WINDOW`] ago. A pass
+/// that has read past it and not settled yet, or failed there, does not close
+/// the lane: a signed credit holds its price until its purchase settles or the
+/// fold passes its expiry, so a purchase read and not settled still counts.
 pub fn index_ready(cursor: &Cursor, now: DateTime<Utc>) -> bool {
-    let Some(folded_at) = cursor.folded_at else {
+    let folded = cursor
+        .folded_block
+        .is_some_and(|block| block <= cursor.last_block);
+    let Some(folded_at) = cursor.folded_at.filter(|_| folded) else {
         return false;
     };
     let age = now.naive_utc().signed_duration_since(folded_at);
-    cursor.folded_block == Some(cursor.last_block)
-        && age >= ChronoDuration::zero()
-        && age <= READY_WINDOW
+    age >= -CLOCK_SKEW && age <= READY_WINDOW
 }
 
 /// Appends `usages` (`ON CONFLICT DO NOTHING`); returns the rows written.
@@ -1003,9 +1010,9 @@ impl UsageIndex {
     /// One pass: replay if asked, catch up to the finalized block under the
     /// request budget, fold the new usages, publish when still at the head.
     /// With `fold_enabled` false (`OPS_WRITES_ENABLED` off: the fold debits
-    /// the ledger) the pass indexes the log
-    /// and stops before the fold, so nothing is published and the authorize
-    /// lane stays closed.
+    /// the ledger) the pass indexes the log and stops before the fold, so
+    /// nothing is published and the authorize lane closes once the last fold
+    /// is [`READY_WINDOW`] old (the write gate refuses it at once).
     pub(super) async fn run_pass(
         &self,
         ctx: Option<&JobContext>,
@@ -1399,7 +1406,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn index_readiness_requires_a_complete_recent_fold() {
+    fn index_readiness_requires_a_recent_fold() {
         let now = Utc::now();
         let row = |last: i64, folded: Option<i64>, at: Option<DateTime<Utc>>| Cursor {
             chain_id: CHAIN_POLYGON,
@@ -1412,15 +1419,29 @@ mod unit_tests {
             updated_at: now.naive_utc(),
         };
         assert!(!index_ready(&row(100, None, None), now));
-        assert!(!index_ready(&row(101, Some(100), Some(now)), now));
+        assert!(
+            index_ready(&row(101, Some(100), Some(now)), now),
+            "a pass has read past the fold"
+        );
+        assert!(
+            !index_ready(&row(99, Some(100), Some(now)), now),
+            "a replay stands under the fold"
+        );
         assert!(!index_ready(
             &row(100, Some(100), Some(now - ChronoDuration::minutes(11))),
             now
         ));
         assert!(!index_ready(
-            &row(100, Some(100), Some(now + ChronoDuration::seconds(1))),
+            &row(100, Some(100), Some(now + ChronoDuration::minutes(2))),
             now
         ));
+        assert!(
+            index_ready(
+                &row(100, Some(100), Some(now + ChronoDuration::seconds(30))),
+                now
+            ),
+            "stamped by a clock a little ahead"
+        );
         assert!(index_ready(
             &row(100, Some(100), Some(now - ChronoDuration::minutes(2))),
             now

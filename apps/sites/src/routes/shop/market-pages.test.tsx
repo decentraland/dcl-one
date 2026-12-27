@@ -18,7 +18,7 @@ import { resetArchivedBidsForTests } from "@/features/shop/market/store/archived
 import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import type { Bid } from "@shop/market/lib/api";
-import { fakeChain, fakeWallet, legacyBidStub, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import { PENDING, STALL, fakeChain, fakeWallet, legacyBidStub, openListings, type FakeRoute } from "@/features/shop/market/testing";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { mountShop, testIdentity } from "./market-test-harness";
 import { resetUnconfirmedApprovalsForTests } from "@/features/shop/market/lib/mana";
@@ -1154,7 +1154,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
   const catalogued = { id: "c7", itemId: "7", contractAddress: BOOK.collection, name: "Glow Visor", thumbnail: "", category: "wearable", rarity: "rare", network: "MATIC", chainId: 137, isOnSale: false, price: "0", available: 0, creator: BOOK.creator };
 
   /** A web2 account, whose in-app signer asks nothing: what the dialog lets through is what is signed. Or `who` else. */
-  function mount(opts: { who?: "web3"; path?: string; tokens?: FakeRoute; items?: FakeRoute; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint | (() => bigint); pending?: () => boolean; marketplace?: null; bids?: FakeRoute } = {}) {
+  function mount(opts: { who?: "web3"; path?: string; tokens?: FakeRoute; items?: FakeRoute; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint | (() => bigint); pending?: () => boolean; marketplace?: null; bids?: FakeRoute; refuses?: string } = {}) {
     const wallet = fakeWallet();
     chain({ balance: opts.balance, allowance: opts.allowance, pending: opts.pending });
     const posted: Array<{ sent: Array<{ amount: string }> }> = [];
@@ -1169,7 +1169,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         opts.tokens ?? tokenOf(listed),
         opts.items ?? { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [catalogued], total: 1 } }) },
         opts.bids ?? { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) },
-        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => { posted.push(body as never); return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-9", contract: MARKET } } }; } },
+        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => { if (opts.refuses) return { status: 400, body: { ok: false, message: opts.refuses } }; posted.push(body as never); return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-9", contract: MARKET } } }; } },
       ],
     });
     const untouched = () => {
@@ -1564,6 +1564,15 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(send()).toBeDisabled();
     m.untouched();
     expect(date()).toHaveAttribute("min", local(1));
+    const last = date().getAttribute("max")!;
+    expect([local(363), local(364)]).toContain(last);
+    fireEvent.change(date(), { target: { value: local(366) } });
+    expect(screen.getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect(send()).toBeDisabled();
+    fireEvent.submit(form());
+    m.untouched();
+    fireEvent.change(date(), { target: { value: last } });
+    expect(send()).toBeEnabled();
     fireEvent.change(date(), { target: { value: local(1) } });
     expect(send()).toBeEnabled();
     fireEvent.click(send());
@@ -2112,6 +2121,15 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(m.posted).toHaveLength(1);
       });
 
+      it("goes back to the form, with its date, when the Shop refuses it for ending too late", async () => {
+        const m = await authorized({ refuses: "the trade must expire within 365 days" });
+        press("Sign offer");
+        expect(await screen.findByText("Choose a date less than a year from today. The offer wasn't sent.")).toBeInTheDocument();
+        expect(screen.getByLabelText("Expiration date")).toBeInTheDocument();
+        expect(screen.queryByText(/must expire within/)).toBeNull();
+        expect(m.posted).toHaveLength(0);
+      });
+
       it("goes back to the form when its date passes while the balance is read to sign it", async () => {
         let late = false;
         const m = await authorized({ balance: () => (late && void vi.setSystemTime(FIXTURE_NOW + 400 * 86_400_000), 1000n * WHOLE) });
@@ -2265,7 +2283,7 @@ describe("Accept a bid", () => {
       path: `/shop/token/${BOOK.collection}/105312/bids`,
       who: "web3",
       wallet,
-      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }],
+      routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }],
     });
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
@@ -2291,7 +2309,7 @@ describe("Accept a bid", () => {
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
     const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
-      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
     open();
     if (ended === "shop-accept-unknown") wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
     // The network's answer is waited for minutes: the clock moves past that wait at once.
@@ -2325,7 +2343,7 @@ describe("Accept a bid", () => {
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
     const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
-      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
     open();
     fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
@@ -2353,7 +2371,7 @@ describe("Accept a bid", () => {
     chain();
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
-    const open = () => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+    const open = () => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
     open();
     wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
@@ -2379,7 +2397,7 @@ describe("Accept a bid", () => {
       path: `/shop/token/${BOOK.collection}/105312/bids${linked ? `?bid=${bid.id}` : ""}`,
       who: "web3",
       wallet,
-      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => (read++, { body: { ok: true, data: { results: [bid], total: 1 } } }) },
+      routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => (read++, { body: { ok: true, data: { results: [bid], total: 1 } } }) },
         { method: "GET", path: /^\/v1\/trades\/t-gone$/, reply: () => ({ status: 404, body: { ok: false, message: "Trade not found" } }) }],
     });
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
@@ -2687,6 +2705,7 @@ describe("Accept a bid", () => {
       wallet,
       routes: [
         { ...tokens, reply: (req) => (down ? (failed++, { status: 500, body: { ok: false, message: "down" } }) : tokens.reply(req)) },
+        openListings(),
         { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) },
       ],
     });

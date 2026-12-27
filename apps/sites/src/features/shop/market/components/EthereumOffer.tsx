@@ -30,7 +30,7 @@ import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseVie
 import type { EthereumPurchase } from "../ethereum/venue";
 import { refuseReported } from "../lib/reported";
 import { createBidTrade, fetchTrade, postTrade, type TradeCreation } from "../lib/trades";
-import { dateAfterToday, dateInputMs, dateInputValue } from "../pages/tokenActionUi";
+import { dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../pages/tokenActionUi";
 import { bidPrice, bidUsd, DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
 import { OfferRefusedError, OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
 import { readOpenOffers } from "../purchase/offerAllowance";
@@ -66,7 +66,7 @@ function useRested<T>(value: T, ms: number): T {
 function failureText(error: unknown): string {
   if (error instanceof OfferStoppedError || error instanceof TurnTakenError) return error.message;
   // The node's own refusal says what is wrong with the offer.
-  if (error instanceof OfferRefusedError) return error.status === 409 ? "You already have an offer on this. Nothing else was sent." : `${error.message} The offer wasn't sent.`;
+  if (error instanceof OfferRefusedError) return error.status === 409 ? "You already have an offer on this. Nothing else was sent." : `${dateRefused(error) ?? error.message} The offer wasn't sent.`;
   // The approval may have gone out before these, so it is the offer that wasn't sent, never "nothing".
   if (error instanceof EstateCheckError) return `${error.why} The offer wasn't sent${error.later ? "; try again in a moment" : ""}.`;
   // The sign-in or the switch changed: maybe before the wallet signed, maybe after, so only what wasn't sent is certain.
@@ -109,7 +109,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const rested = useRested(amount, restMs);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !dateAfterToday(expiresAt, now());
+  const invalidDate = dateProblem(expiresAt, now());
   const existing = mine.data?.results[0] ?? null;
   const existingUsd = existing && bidUsd(existing);
   // Cancelled on the chain, while the node still lists it: it takes no other offer on this until it knows.
@@ -329,8 +329,9 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 priceError: amount === null ? typedManaProblem(price) : undefined,
                 expiresAt,
                 minExpiresAt: dateInputValue(tomorrow(now())),
+                maxExpiresAt: lastDateInput(now()),
                 onExpiresAt: setExpiresAt,
-                expiresAtError: expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined,
+                expiresAtError: invalidDate,
                 expiryNote: EXPIRY_NOTE,
                 ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh() },
                 status: (

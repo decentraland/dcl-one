@@ -12862,14 +12862,6 @@ mod supervisor {
             .is_some_and(|c| c.folded_block == Some(c.last_block) && c.last_block >= 0)
     }
 
-    /// A URL whose connections are refused.
-    async fn refusing_endpoint() -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        format!("http://{addr}/")
-    }
-
     /// A URL that accepts connections and never answers.
     async fn hanging_endpoint() -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -13299,6 +13291,7 @@ mod supervisor {
                 }) as Arc<dyn ChainIndex>
             })
         };
+        let closed = crate::shared::test_http::ClosedPort::take().await;
         let projections = vec![
             projection(
                 "mana-transfers-index",
@@ -13309,7 +13302,7 @@ mod supervisor {
             projection(
                 "trade-events-index",
                 ChainNet::Matic,
-                &refusing_endpoint().await,
+                &closed.url(),
                 Arc::new(|| {
                     Arc::new(TradeEventsIndex {
                         net: ChainNet::Matic,

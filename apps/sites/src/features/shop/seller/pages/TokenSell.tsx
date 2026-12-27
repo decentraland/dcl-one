@@ -60,7 +60,7 @@ import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { refuseReported } from "../../market/lib/reported";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
-import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
@@ -185,7 +185,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     if (legacyConflict(error)) return failed("This item still has an on-chain listing.", false, recoveryOrder(error.body, token));
     return failed("The Shop couldn't check for on-chain listings. Try again in a minute.");
   }
-  if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
+  if (step === "publish") return listingRefused(error) ? failed(dateRefused(error) ?? "The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash, stillOn };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn, relayed: error.relayed };
   const throttle = relayThrottleText(error);
@@ -368,7 +368,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const expiresAtMs = dateInputMs(expiresAt);
   /** Whether the listing's date is still ahead, in the whole seconds the Marketplace holds. */
   const dateOpen = () => dateAhead(expiresAtMs, now());
-  const invalidDate = !dateAfterToday(expiresAt, now());
+  const invalidDate = dateProblem(expiresAt, now());
   const ready = book.isSuccess && !preparing && amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
@@ -515,6 +515,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           down = true;
           cancelledOrder = { id: order.id, marketplaceAddress: order.marketplaceAddress };
           setRemoval(cancelledOrder);
+          markListingCancelled(qc, order.id);
         }
       }
       go("sign");
@@ -698,7 +699,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                 type="date"
                 value={expiresAt}
                 min={dateInputValue(tomorrow(now()))}
-                error={expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined}
+                max={lastDateInput(now())}
+                error={invalidDate}
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>

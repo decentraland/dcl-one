@@ -52,6 +52,7 @@ fn camel(fact: MissingFact) -> &'static str {
         MissingFact::CollectionItem => "shop-collection-items",
         MissingFact::NameRegistry => "shop-name-registry",
         MissingFact::ManaUsdRate => "mana-usd-rate",
+        MissingFact::ChainEndpoint => "chain-endpoint",
     }
 }
 
