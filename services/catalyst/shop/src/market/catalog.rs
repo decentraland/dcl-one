@@ -2072,11 +2072,11 @@ struct CatalogScope {
     nets: Vec<ChainNet>,
     reads_book: bool,
     /// The legacy listings come from the Account listing rows
-    /// (`shop.account_listing_token`), not `shop.legacy_order`: a `/v1` read
-    /// of the mainnet catalogue while they serve it
+    /// (`shop.account_listing_token`), not `shop.legacy_order`: a read of the
+    /// mainnet catalogue while they serve it
     /// (`account_listing::catalog_mode`).
     projected: bool,
-    /// A `/v1` read of the book the rows would have served, by the reason
+    /// A read of the book the rows would have served, by the reason
     /// they don't (`account_listing::catalog_mode`). Each page fetch that
     /// reads the book counts it (`catalyst_account_listing_exact_reads_total`);
     /// a page the cache answers reads nothing and counts nothing.
@@ -2388,6 +2388,8 @@ fn projected_fold_sql() -> String {
 /// Rows are aggregated per catalogue key first, then each group resolves
 /// its item as `build_legacy_orders_cte` resolves an order's: Polygon by the
 /// key's item id, Ethereum by the collection URN and the key's wearable id.
+/// Both steps are materialized: a prepared statement's general plan would
+/// otherwise join the collections again for each item of a short page.
 fn build_projected_orders_cte(
     b: &mut Builder,
     f: &CatalogFilters,
@@ -2444,7 +2446,7 @@ fn build_projected_orders_cte(
                    max(q.legacy_created_at) AS latest
             FROM ({source}) q
             GROUP BY 1, 2, 3
-        ), legacy_orders AS ("
+        ), legacy_orders AS MATERIALIZED ("
     ));
     let (eth, matic) = (ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id());
     for (idx, &net) in books.nets.iter().enumerate() {
@@ -3423,9 +3425,11 @@ fn catalog_limit(b: &mut Builder, f: &CatalogFilters) {
 }
 
 /// Whether a V2 page ranks what is on sale before it reads the page's rows
-/// ([`build_v2_sale_candidates`]).
+/// ([`build_v2_sale_candidates`]): only over the book. The Account listing
+/// rows are read whole in less.
 fn ranks_v2_sales(f: &CatalogFilters, scope: &CatalogScope) -> bool {
     scope.reads_book
+        && !scope.projected
         && scope.nets.contains(&ChainNet::Matic)
         && f.is_on_sale == Some(true)
         && f.can_rank_listings()
@@ -3920,18 +3924,17 @@ async fn fetch_page_answering(
     Ok((rows.iter().map(row_to_item).collect(), total))
 }
 
-/// A `/v1` read of the mainnet catalogue's legacy listings takes them from
+/// A read of the mainnet catalogue's legacy listings takes them from
 /// the Account listing rows while those serve with this binary's shape
 /// (`account_listing::catalog_mode`), on the read's snapshot. Otherwise it
-/// reads the book, and each page fetch counts the reason. `/v2`, a testnet
+/// reads the book, and each page fetch counts the reason. A testnet
 /// catalogue and a read without the book never ask.
 async fn project_listings(
     read: &mut CatalogueRead,
     scope: &mut CatalogScope,
-    is_v2: bool,
 ) -> Result<(), Response> {
     use super::account_listing::{Mode, catalog_mode};
-    if is_v2 || !scope.reads_book || scope.catalogue != Catalogue::Mainnet {
+    if !scope.reads_book || scope.catalogue != Catalogue::Mainnet {
         return Ok(());
     }
     match catalog_mode(&mut read.tx, read.now)
@@ -4034,7 +4037,7 @@ async fn catalog_scope(
         }
     }
     scope.reads_book = book && collections.len() == scope.nets.len();
-    project_listings(read, &mut scope, is_v2).await?;
+    project_listings(read, &mut scope).await?;
     if is_v2 {
         scope.v3_mints = collections;
         if !f.only_minting {

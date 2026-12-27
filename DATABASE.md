@@ -13030,8 +13030,8 @@ builder (`market::items::build_items_query`).
   - JIT is off for a v2 page's statements (`SET LOCAL jit = off`). The
     planner prices the legs' live parts although they rarely run, which is
     enough for PostgreSQL to compile the statement on every request.
-  - Nested loops stay on: the legacy book, read in the page's statement,
-    looks up the owner of each order's token.
+  - Nested loops stay on: the legacy book, when the page's statement reads
+    it, looks up the owner of each order's token.
   - No order is read when no item passes the request's item filters
     (`catalog.items`).
   - A page that names contracts, items or URNs reads its orders in its own
@@ -13157,11 +13157,11 @@ gets complete listing fields in the same snapshot.
 
 For shallow v2 on-sale pages sorted by `newest` or `recently_sold` that
 include Polygon and have no item, contract, URN, price or listing-type
-filter, the reader shares the off-chain orders between ranking and page
-details. A store mint, an eligible off-chain mint or an off-chain resale
-already puts the item on sale. Other Polygon items need one verified
-legacy order. For each such item the reader probes
-`legacy_order_polygon_item_expiry_idx` by contract, item ID and expiry.
+filter, while the legacy listings come from the book, the reader shares the
+off-chain orders between ranking and page details. A store mint, an eligible
+off-chain mint or an off-chain resale already puts the item on sale. Other
+Polygon items need one verified legacy order. For each such item the reader
+probes `legacy_order_polygon_item_expiry_idx` by contract, item ID and expiry.
 The partial index includes open Polygon orders and derives the item ID
 with the same integer division by 2^216 as the NFT fold. An order can
 remain open after expiry. The lookup skips those entries before reading
@@ -13176,23 +13176,26 @@ and the item's first listing for `newest`, and the item's sale time for
 `recently_sold`. The reader counts all qualifying items before pagination
 and fetches complete legacy listing values for the page keys.
 
-**V1 legacy listings from the Account listing rows.** On mainnet, while the
+**Legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
 the Account on-sale rows under
 [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)),
-a v1 read takes its legacy listings from `shop.account_listing_token`
-instead of `shop.legacy_order`. The price prefix, the listing rank and the
-full book do not run then.
+a v1 or v2 read takes its legacy listings from `shop.account_listing_token`
+instead of `shop.legacy_order`. The price prefix, the listing rank, the v2
+sale rank and the full book do not run then.
 - **The source.** A row stands for its seller's latest legacy order on the
   token (`shop.nft_order`), as on `/v1/nfts`: its expiry, price and creation
-  time. The book holds every live order. So a token with live orders on two
-  marketplaces counts twice from the book and once from the rows. On the dev
-  database each side matches the other: every live open `nft_order` row is
-  an open `legacy_order` row with the same token, price, seller, expiry and
-  creation time, and the reverse (1,226 Ethereum and 71,650 Polygon orders).
-  No token there had two live orders.
-- **Mode changes.** The same request can count such a token once while the
-  rows serve and twice while the book answers: before a build, during a
+  time. The book also keeps at most one open order per token, the newest
+  (`legacy_orders`). The two differ for one kind of token: listed on one
+  marketplace, then on the network's other one, and then the older order
+  ended. Its latest order event ended an order, so the rows hold no listing
+  for it, and the book still lists the newer order. Only Polygon has two
+  marketplaces. On the dev database each side matches the other: every live
+  open `nft_order` row is an open `legacy_order` row with the same token,
+  price, seller, expiry and creation time, and the reverse (1,226 Ethereum and
+  71,650 Polygon orders).
+- **Mode changes.** The same request can leave such a token out while the
+  rows serve and list it while the book answers: before a build, during a
   rebuild, while a network is recomputed, or while older rows are reshaped.
   A cached page keeps the source it was read from until its entry expires
   (`MARKETPLACE_CATALOG_CACHE_TTL_SECS`, 30 s by default) or the book's fold
@@ -13206,7 +13209,7 @@ full book do not run then.
 
   Items resolve as from the book: the key's item ID on Polygon, and the
   collection URN with the key's wearable ID on Ethereum v1.
-- **A page that sorts or filters on listings** runs one probe:
+- **A v1 page that sorts or filters on listings** runs one probe:
   - one sequential scan of the table, aggregated per catalogue key and
     joined to the items;
   - the contracts that owe a refold or wait on a backfill come from one list
@@ -13223,6 +13226,8 @@ full book do not run then.
   in memory. The page statement then binds the window's keys and their
   listing values, and reads items and collections for those rows only. Both
   statements run on the catalogue's REPEATABLE READ snapshot.
+- **A v2 page that sorts or filters on listings** reads the rows in its page
+  statement: the same scan and joins, beside the bound off-chain orders.
 - **An item-ordered page** (no listing sort and no listing filter) reads its
   items' rows only: Polygon's through `account_listing_token_item`, and
   Ethereum's by contract through `account_listing_token_key`.
@@ -17216,7 +17221,7 @@ measured window, its parts and the exact reader's latency during it are in
   - `signers`, on every seller's page only: more signers with an index bump than `LISTED_SIGNER_CAP` (10,000) on either network, or, past `LISTED_SIGNER_LOOKUP` (16), a network's list of them not strictly increasing;
   - `rows_version`, on the catalogue only: the built rows are of an older shape.
 
-  The `page` label is `account` (an owner's), `listed` (every seller's, a category's included) or `catalog` (a v1 catalogue page fetch that read the legacy book; a cached page counts nothing). Each is also logged at debug level, with its latency.
+  The `page` label is `account` (an owner's), `listed` (every seller's, a category's included) or `catalog` (a catalogue page fetch that read the legacy book; a cached page counts nothing). Each is also logged at debug level, with its latency.
 - Info logs cover:
   - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
   - a build's start, enumeration, pages and end;
