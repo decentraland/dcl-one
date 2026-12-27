@@ -306,11 +306,14 @@ async fn preview_socket(
 mod tests {
     use super::*;
 
-    /// Whether each of `frames` frames finds `PreviewMode` changed, once the system has run.
-    fn changes(server: Option<&str>, frames: usize) -> (Vec<bool>, bool) {
-        #[derive(Resource, Default)]
-        struct Seen(Vec<bool>);
+    #[derive(Resource, Default)]
+    struct Seen(Vec<bool>);
 
+    const REALM: &str = "http://127.0.0.1:1";
+    const OTHER_REALM: &str = "http://127.0.0.1:2";
+
+    /// A player in `REALM`, and the preview server there is, if any.
+    fn app(server: Option<&str>) -> App {
         let mut app = App::new();
         app.add_plugins(TaskPoolPlugin::default())
             .add_event::<PreviewCommand>()
@@ -322,7 +325,7 @@ mod tests {
                 ..default()
             })
             .insert_resource(CurrentRealm {
-                address: "http://127.0.0.1:1".to_owned(),
+                address: REALM.to_owned(),
                 ..default()
             })
             .add_systems(
@@ -335,25 +338,35 @@ mod tests {
                 )
                     .chain(),
             );
-        for _ in 0..frames {
+        app
+    }
+
+    /// Whether each of the next three frames finds `PreviewMode` changed, once the system has
+    /// run, and the flag after them.
+    fn changes(app: &mut App) -> (Vec<bool>, bool) {
+        for _ in 0..3 {
             app.update();
         }
-        let is_preview = app.world().resource::<PreviewMode>().is_preview;
         (
             std::mem::take(&mut app.world_mut().resource_mut::<Seen>().0),
-            is_preview,
+            app.world().resource::<PreviewMode>().is_preview,
         )
     }
 
     #[test]
     fn preview_mode_changes_only_when_the_preview_starts_or_ends() {
-        // no preview server, and a player who is in the preview's own realm
-        assert_eq!(changes(None, 3), (vec![true, false, false], false));
-        let local = "http://127.0.0.1:1";
-        assert_eq!(changes(Some(local), 3), (vec![true, false, false], true));
-        // the preview's server while the player is in another realm: the first frame ends it
-        let other = "http://127.0.0.1:2";
-        assert_eq!(changes(Some(other), 3), (vec![true, false, false], false));
+        let once = |is_preview| (vec![true, false, false], is_preview);
+        // the first frame finds it inserted
+        assert_eq!(changes(&mut app(None)), once(false));
+        assert_eq!(changes(&mut app(Some(OTHER_REALM))), once(false));
+        let mut app = app(Some(REALM));
+        assert_eq!(changes(&mut app), once(true));
+
+        // the player leaves the preview's realm, and comes back
+        for (address, is_preview) in [(OTHER_REALM, false), (REALM, true)] {
+            app.world_mut().resource_mut::<CurrentRealm>().address = address.to_owned();
+            assert_eq!(changes(&mut app), once(is_preview), "{address}");
+        }
     }
 
     fn frame(state: &str, replay: bool) -> String {
