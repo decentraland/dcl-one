@@ -65,7 +65,7 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, refuseLi
   // One this browser sent already is followed to its end, whatever became of the offer since: it may have expired meanwhile.
   const earlier = readHere.get(key);
   if (earlier && wasSent(account, earlier, chainId, env)) return { ...earlier, allowed: true, ended: null };
-  const { accept, allow } = await prepareAcceptance(bid, token, account);
+  const { accept, allow } = await bounded(prepareAcceptance(bid, token, account), READ_TIMEOUT_MS);
   const item = { name: tokenName(token), kind: tokenKind(token), image: token.image || undefined };
   const read = { accept: { purchase: { kind: "action" as const, chainId, action: accept, item } }, allow: { purchase: { kind: "action" as const, chainId, action: allow, token: { contractAddress: token.contractAddress, tokenId: token.tokenId }, item } } };
   readHere.set(key, read);
@@ -77,7 +77,7 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, refuseLi
   if (rival) throw new TokenTakenError();
   const offer = await venueState({ kind: "action", action: accept }, account, chainId, await headBlock(chainId), pause);
   if (offer.kind === "ended") return { ...read, allowed: false, ended: { cause: offer.cause } };
-  await refuseListed();
+  await bounded(refuseListed(), READ_TIMEOUT_MS);
   if (offer.kind === "live") return { ...read, allowed: true, ended: null };
   // Its permission is asked for only when it is all the offer lacks.
   if (offer.kind === "unknown" && offer.needs === "permission") {
