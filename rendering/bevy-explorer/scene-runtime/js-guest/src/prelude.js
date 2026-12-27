@@ -624,7 +624,7 @@
     let scene = {};
 
     async function start() {
-        const wrapped = dcl.evaluate(`(function (exports, require, module) {${dcl.source()}\n})`, 'scene.js');
+        const wrapped = dcl.evaluateScene();
         const module = { exports: {} };
         wrapped.call(module.exports, module.exports, require, module);
         scene = module.exports;

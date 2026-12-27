@@ -3028,6 +3028,54 @@ mod tests {
         assert!(logged("caught: RangeError"), "{logs:#?}");
     }
 
+    // The script is in the guest's memory once while the interpreter reads it, beside the text the
+    // interpreter keeps of its functions. A stack still counts the script's own lines, and a script
+    // that ends in a comment still ends.
+    #[test]
+    #[cfg_attr(
+        not(feature = "embed-scene-runtime"),
+        ignore = "needs the scene runtime built: see scene-runtime/README.md"
+    )]
+    fn a_scenes_script_is_held_once_while_it_is_read() {
+        prepare_runtime_files();
+        const SCRIPT: usize = 24 << 20;
+        let start = "const first = new Error('here').stack; /*";
+        let end = r#"*/
+            const { crdtSendToRenderer } = require('~system/EngineApi');
+            module.exports.onStart = async function () {
+                console.log(first);
+                console.log(new Error('here').stack);
+            };
+            module.exports.onUpdate = async function () {
+                const start = Date.now();
+                while (Date.now() - start < 30) {}
+                await crdtSendToRenderer({ data: new Uint8Array(0) });
+            };
+            // the end"#;
+        let source = format!("{start}{}{end}", "x".repeat(SCRIPT));
+        let scene_js = SceneJsFile(std::sync::Arc::new(source));
+        let played = play_against(
+            Engine::default(),
+            run_in_container(Code::Interpreter(interpreter().unwrap()), scene_js),
+            200,
+        );
+
+        for line in ["scene.js:1:", "scene.js:5:"] {
+            assert!(
+                played.logs.iter().any(|log| log.contains(line)),
+                "{line} {:#?}",
+                played.logs
+            );
+        }
+        let last = played.stats.last().expect("no report in six seconds");
+        assert!(
+            last.heap_used < 3 * SCRIPT as u64,
+            "{} MiB held for a script of {} MiB",
+            last.heap_used >> 20,
+            SCRIPT >> 20
+        );
+    }
+
     // A script that fills the guest's memory is refused more, as an error it can catch, and
     // the scene goes on: it does not take the process, or another scene, with it.
     #[test]

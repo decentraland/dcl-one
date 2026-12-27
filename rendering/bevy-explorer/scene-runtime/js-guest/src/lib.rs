@@ -301,6 +301,28 @@ fn deliver(ctx: &Ctx<'_>, handle: i32, kind: u32, payload: &[u8]) -> bool {
     true
 }
 
+/// The scene's script as the function of a module: `(exports, require, module)`. The script is
+/// held once while the interpreter reads it, in a buffer with room for the function's own text
+/// and the end the interpreter wants.
+fn evaluate_scene<'js>(ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+    // on the script's first line, so a line number in a stack is the script's own
+    const OPEN: &str = "(function (exports, require, module) {";
+    const CLOSE: &str = "\n})";
+    let len = unsafe { source_take(std::ptr::null_mut(), 0) } as usize;
+    let mut text = Vec::with_capacity(OPEN.len() + len + CLOSE.len() + 1);
+    text.extend_from_slice(OPEN.as_bytes());
+    text.resize(OPEN.len() + len, 0);
+    unsafe { source_take(text[OPEN.len()..].as_mut_ptr(), len) };
+    text.extend_from_slice(CLOSE.as_bytes());
+    if std::str::from_utf8(&text).is_err() {
+        text = String::from_utf8_lossy(&text).into_owned().into_bytes();
+    }
+    let mut options = EvalOptions::default();
+    options.strict = false;
+    options.filename = Some("scene.js".to_owned());
+    ctx.eval_with_options(text, options)
+}
+
 fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     let dcl = Object::new(ctx.clone())?;
 
@@ -400,14 +422,7 @@ fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
             )
         })?,
     )?;
-    dcl.set(
-        "source",
-        Function::new(ctx.clone(), || {
-            let mut source = vec![0u8; unsafe { source_take(std::ptr::null_mut(), 0) } as usize];
-            unsafe { source_take(source.as_mut_ptr(), source.len()) };
-            String::from_utf8_lossy(&source).into_owned()
-        })?,
-    )?;
+    dcl.set("evaluateScene", Function::new(ctx.clone(), evaluate_scene)?)?;
     dcl.set(
         "evaluate",
         Function::new(
