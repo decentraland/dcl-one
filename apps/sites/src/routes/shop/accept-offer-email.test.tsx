@@ -180,7 +180,9 @@ describe("when an email account accepts an offer on its wearable", () => {
     approved = false;
     const { wallet } = await open();
     const confirm = await review();
-    await waitFor(() => expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting it first lets it transfer all your items in this collection until you revoke that permission in the Shop settings. If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices."));
+    await waitFor(() => expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting lets the Marketplace transfer your items in this collection. You can turn that off in the Shop settings. Any other listings you still have in this collection can be bought again at their prices."));
+    const settings = within(confirm).getByRole("link", { name: /Shop settings/ });
+    expect([settings.getAttribute("href"), settings.getAttribute("target")]).toEqual(["/shop/settings", "_blank"]);
     press(confirm);
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect([relayedCalls(), wallet.sent.length]).toEqual([["setApprovalForAll", "accept"], 0]);

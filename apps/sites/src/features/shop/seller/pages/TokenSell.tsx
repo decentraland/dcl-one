@@ -11,19 +11,19 @@
 import { cancellationAttempt, CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopContractLink, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { isShopApiError } from "@shop/api/client";
-import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
+import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { isMyLand } from "@shop/land/my-land";
 import { fetchToken } from "@shop/market/lib/api";
-import { latestOffChainMarketplace, marketplaceForTrade, marketplaceName } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
@@ -50,13 +50,14 @@ import {
 import { useManaRate } from "../../credits/hooks";
 import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
+import { EmailPermissionNote } from "../../market/components/EmailPermissionNote";
 import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { salePermission, StillMoves, staysAuthorized, TokenMovedError } from "../../market/components/saleAuthorization";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading, useTradesOnEthereum } from "../../market/emailTrading";
+import { emailTradingStopped, inAppFailureText, useEmailTrading, useTradesOnEthereum } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
@@ -220,26 +221,6 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
 }
 
 /**
- * What selling asks of an email account first when the Marketplace can't move the collection's items yet: a permission
- * that covers the whole collection until it is revoked in the settings. `asks`: it is missing, so it will be asked for.
- * Otherwise it may be: the permission couldn't be read.
- */
-function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; contract: string; asks: boolean }) {
-  const name = marketplaceName({ contract, chainId });
-  return (
-    <DialogHint testId="shop-sell-approval">
-      Selling uses <ShopContractLink name={name} href={explorerAddressUrl(chainId, contract)} /> on {chainLabel(chainId)}.{" "}
-      {asks ? (
-        <>Selling first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
-      ) : (
-        <>If you haven&apos;t approved it, selling first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
-      )}{" "}
-      {OLDER_LISTINGS_TEXT}
-    </DialogHint>
-  );
-}
-
-/**
  * Why this account can't list the token now; null when it can. `sendsItself`: its wallet sends a step, so it needs the
  * network. `managed`: an email account's in-app wallet signs, where the web Shop lets it sell this token. `stopped`: an
  * email account that the web Shop doesn't let sell it now (`emailTradingStopped`).
@@ -352,8 +333,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   });
   /** Listing found the permission missing after the review said nothing of it, so it asked for nothing. */
   const [needed, setNeeded] = useState(false);
-  // Held, the review says nothing of it. Missing, it says it will be asked for. Unread, or a read that failed, that it may.
-  const notice = !managed ? null : needed ? "asks" : approval.isError ? "may" : approval.data === false ? "asks" : approval.data === true ? null : "may";
+  // Held, the review says nothing of it. Missing or unread, it says what selling lets the Marketplace do.
+  const notice = managed && (needed || approval.isError || approval.data !== true);
   const manage = () => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }));
   const unread = unpriced || (replacesSigned && prepared.kind === "unread");
   const bookBlock: Block | null = book.isError || unread ? {
@@ -463,7 +444,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             chainId,
             contract: token.contractAddress,
             tokenId: BigInt(token.tokenId),
-            disclosed: notice !== null,
+            disclosed: notice,
             current: reviewed?.reviewed ?? null,
             next: { priceWei: amount, expiresAtMs },
           },
@@ -504,7 +485,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
       const permission = bound({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
       await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
-        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk, onAsk: () => go("approve"), shown: resale ? notice !== null : at === "authorize", given: authorized }),
+        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk, onAsk: () => go("approve"), shown: resale ? notice : at === "authorize", given: authorized }),
       );
       if (at === "authorize") {
         setAuthorized(true);
@@ -801,7 +782,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                   The Marketplace needs your permission first. Review it and sell again.
                 </Alert>
               ) : null}
-              {notice ? <SellApprovalNotice chainId={chainId} contract={marketplace.address} asks={notice === "asks"} /> : null}
+              {notice ? <EmailPermissionNote action="Selling" testId="shop-sell-approval" /> : null}
             </>
           ) : (
             <SellPriceWarning low={low}>

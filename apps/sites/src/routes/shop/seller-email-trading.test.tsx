@@ -191,7 +191,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       const posted: unknown[] = [];
       mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish(posted)] });
       const confirm = await review("3");
-      await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling first lets it transfer all your items in this collection until you revoke that permission in the Shop settings. If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices."));
+      await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling lets the Marketplace transfer your items in this collection. You can turn that off in the Shop settings. Any other listings you still have in this collection can be bought again at their prices."));
       expect(confirm).not.toHaveTextContent(/your wallet/i);
       press(confirm);
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
@@ -210,7 +210,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       approved = false;
       press(confirm);
       expect(await screen.findByTestId("shop-sell-approval-needed")).toHaveTextContent("The Marketplace needs your permission first. Review it and sell again.");
-      expect(screen.getByTestId("shop-sell-approval")).toHaveTextContent("Selling first lets it transfer all your items");
+      expect(screen.getByTestId("shop-sell-approval")).toHaveTextContent("Selling lets the Marketplace transfer your items");
       expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
       press(screen.getByTestId("shop-sell-confirm"));
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
@@ -422,7 +422,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     relayOk = false;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     const confirm = await review("3");
-    expect(await within(confirm).findByTestId("shop-sell-approval")).toHaveTextContent("If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices.");
+    expect(await within(confirm).findByTestId("shop-sell-approval")).toHaveTextContent("Any other listings you still have in this collection can be bought again at their prices.");
     press(confirm);
     expect(await dialog().findByRole("alert")).toHaveTextContent("The step with no network fee isn't available right now. Neon Jacket is still for sale at its current price.");
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
@@ -611,7 +611,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const row = jacket(wallet, onSale);
     mountShop({ path: page, who: "web2", wallet, host, routes: [report, nfts(row), book(row), ...(onSale ? [await oldTrade(wallet)] : []), publish()] });
     const confirm = await review("3");
-    await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling first lets it"));
+    await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling lets the Marketplace"));
     pressed = true;
     press(confirm);
     expect(await dialog().findByRole("alert")).toHaveTextContent(`This item was reported as stolen, so this can't be completed. ${left}`);
