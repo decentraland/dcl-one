@@ -1268,22 +1268,29 @@ fn scene_probes() -> impl Iterator<Item = String> {
 }
 
 /// [`scene_probes`] with each scene read once: a key's scene answers for every key it names, and
-/// those are not looked up again. The index only answers candidates, so a lookup reads the whole
-/// scene: 200 keys of one 5 MB scene took 1.6 s.
-fn scene_walks() -> impl Iterator<Item = String> {
-    SCENE_FILE_TABLES.iter().map(|table| {
+/// those are not looked up again in either table. The index only answers candidates, so a lookup
+/// reads the whole scene: 200 keys of one 5 MB scene took 1.6 s. `named` holds a key once, as
+/// every step stores it whole. `IS TRUE` keeps the keys left a hashed subplan: as a join, the
+/// planner may compare them with a scene's files pair by pair.
+fn scene_walk() -> String {
+    let scenes = SCENE_FILE_TABLES.map(|table| {
         format!(
-            "(WITH RECURSIVE walk(n, named) AS (SELECT 0, '{{}}'::text[] UNION ALL \
-                SELECT n + 1, CASE WHEN ($1::text[])[n + 1] = ANY(named) THEN named ELSE named || ARRAY( \
-                  SELECT unnest(($1::text[])[n + 1] || ARRAY( \
-                    SELECT DISTINCT e #>> '{{}}' FROM jsonb_array_elements({SCENE_HASHES}) e \
-                    WHERE jsonb_typeof(e) = 'string' AND e #>> '{{}}' IN (SELECT unnest($1::text[])))) \
-                  FROM (SELECT entity FROM {table} \
-                    WHERE {SCENE_HASHES} @> to_jsonb(ARRAY[($1::text[])[n + 1]]) LIMIT 1) scene) END \
-                FROM walk WHERE n < cardinality($1::text[])) \
-              SELECT unnest(named) FROM walk WHERE n = cardinality($1::text[]))"
+            "(SELECT entity FROM {table} \
+              WHERE {SCENE_HASHES} @> to_jsonb(ARRAY[($1::text[])[n + 1]]) LIMIT 1)"
         )
-    })
+    });
+    format!(
+        "(WITH RECURSIVE walk(n, named) AS (SELECT 0, '{{}}'::text[] UNION ALL \
+            SELECT n + 1, CASE WHEN ($1::text[])[n + 1] = ANY(named) THEN named ELSE named || ARRAY( \
+              SELECT unnest(ARRAY( \
+                SELECT DISTINCT e #>> '{{}}' FROM jsonb_array_elements({SCENE_HASHES}) e \
+                WHERE jsonb_typeof(e) = 'string' AND (e #>> '{{}}' IN ( \
+                  SELECT unnest($1::text[]) EXCEPT SELECT unnest(named))) IS TRUE)) \
+              FROM ({} LIMIT 1) scene) END \
+            FROM walk WHERE n < cardinality($1::text[])) \
+          SELECT unnest(named) FROM walk WHERE n = cardinality($1::text[]))",
+        scenes.join(" UNION ALL ")
+    )
 }
 
 async fn references_among(
@@ -1397,7 +1404,7 @@ async fn scene_rows_by_index(
     keys: &[String],
     pending: bool,
 ) -> Result<HashSet<String>, GcError> {
-    let mut parts: Vec<String> = scene_walks().collect();
+    let mut parts = vec![scene_walk()];
     if pending {
         parts.push(format!(
             "SELECT e ->> 'hash' FROM worlds.pending_scenes s {SCENE_FILES_AMONG}"
@@ -2288,7 +2295,8 @@ mod tests {
         assert_eq!(setting, "on", "the caller's setting is put back");
     }
 
-    /// The files of one scene cost one read of it, however many are asked for.
+    /// The files of one scene cost one read of it, however many are asked for and even when it is
+    /// also retired, and each is answered once.
     #[tokio::test]
     async fn a_scene_is_read_once_for_all_the_files_it_names() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
@@ -2299,32 +2307,49 @@ mod tests {
             "INSERT INTO worlds.worlds (name) VALUES ('large.dcl.eth');
              INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size)
              SELECT 'large.dcl.eth', 's' || s, '[]', jsonb_build_object('content', (SELECT jsonb_agg(
-                 jsonb_build_object('file', f, 'hash', 's' || s || 'f' || f)) FROM generate_series(1, 400) f)),
-                 '0x1', '{\"0,0\"}', 1 FROM generate_series(1, 3) s;",
+                 jsonb_build_object('file', f, 'hash', CASE WHEN f > 390 THEN 'both' ELSE 's' || s || 'f' || f END))
+                 FROM generate_series(1, 400) f)), '0x1', '{\"0,0\"}', 1 FROM generate_series(1, 4) s;
+             INSERT INTO worlds.retired_world_scenes (world_name, entity_id, entity, parcels)
+             SELECT world_name, entity_id, entity, parcels FROM worlds.world_scenes;
+             DELETE FROM worlds.world_scenes WHERE entity_id = 's4';",
         )
         .execute(&mut *tx)
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        let named: HashSet<String> = (1..=100)
+        let named: Vec<String> = (1..=97)
             .map(|f| format!("s1f{f}"))
-            .chain((1..=99).map(|f| format!("s2f{f}")))
+            .chain((1..=98).map(|f| format!("s2f{f}")))
+            .chain(["s4f1", "s4f2", "both"].map(String::from))
             .collect();
-        let mut keys: Vec<String> = named.iter().cloned().collect();
-        keys.push("absent".to_string());
+        let keys = [&["absent".to_string()], &named[..]].concat();
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(
             scene_rows_by_index(&mut tx, &keys, false).await.unwrap(),
-            named
+            named.iter().cloned().collect()
         );
-        let reads: i64 = sqlx::query_scalar(
-            "SELECT idx_tup_fetch FROM pg_stat_xact_user_tables \
-             WHERE schemaname = 'worlds' AND relname = 'world_scenes'",
+        let reads: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT relname::text, idx_tup_fetch FROM pg_stat_xact_user_tables \
+             WHERE schemaname = 'worlds' AND relname IN ('world_scenes', 'retired_world_scenes') \
+             ORDER BY relname DESC",
         )
-        .fetch_one(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .unwrap();
-        assert_eq!(reads, 2, "one read of each scene that names a key");
+        assert_eq!(
+            reads,
+            [
+                ("world_scenes".to_string(), 2),
+                ("retired_world_scenes".to_string(), 1)
+            ],
+            "one read of each scene that names a key"
+        );
+        let answers: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(scene_walk()))
+            .bind(&keys)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(answers.len(), named.len(), "each file is answered once");
     }
 
     /// Each column keeps one tree's copies: the Builder's upload records and draft hashes the
