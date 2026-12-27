@@ -19,7 +19,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use uuid::Uuid;
 
 use super::context::{Context, VoiceSettings};
-use super::db::{Db, FEW_LISTED};
+use super::db::{
+    Db, FEW_COMMUNITIES, FEW_LISTED, VoiceCommunity, VoiceGate, VoiceParty, VoicePlace,
+};
 use super::drpc::client::{RpcClient, RpcClientModule, ServiceClient};
 use super::drpc::service_module_definition::ProcedureContext;
 use super::drpc::stream_protocol::Generator;
@@ -1216,6 +1218,65 @@ async fn drop_community(pool: &PgPool, id: Uuid) {
         .await;
 }
 
+#[test]
+fn a_voice_gate_places_a_wallet_by_the_community_its_ban_and_its_role() {
+    let community = |private, suspended| {
+        Some(VoiceCommunity {
+            name: "c".into(),
+            private,
+            unlisted: false,
+            suspended,
+        })
+    };
+    let within = |role: &str| VoicePlace::In(role.into());
+    for (community, role, banned, expected) in [
+        (None, Some("owner"), false, VoicePlace::Closed),
+        (
+            community(false, true),
+            Some("owner"),
+            false,
+            VoicePlace::Closed,
+        ),
+        (community(false, false), None, true, VoicePlace::Out),
+        (community(true, false), Some("owner"), true, VoicePlace::Out),
+        (community(true, false), None, false, VoicePlace::Out),
+        (
+            community(true, false),
+            Some("unknown"),
+            false,
+            VoicePlace::Out,
+        ),
+        (
+            community(true, false),
+            Some("member"),
+            false,
+            within("member"),
+        ),
+        (
+            community(false, false),
+            Some("moderator"),
+            false,
+            within("moderator"),
+        ),
+        (
+            community(false, false),
+            Some("unknown"),
+            false,
+            within("none"),
+        ),
+        (community(false, false), None, false, within("none")),
+    ] {
+        let case = format!("{community:?} {role:?} {banned}");
+        let role = role.map(str::to_owned);
+        let gate = VoiceGate {
+            community,
+            a: VoiceParty { role, banned },
+            b: VoiceParty::default(),
+        };
+        assert_eq!(gate.place(), expected, "{case}");
+    }
+}
+
 #[tokio::test]
 async fn community_voice_gate_ignores_members_of_a_soft_deleted_community() {
     let Some(pool) = scratch_pool().await else {
@@ -1260,46 +1321,58 @@ async fn connectivity_replay_members_pages_exclude_self_and_cover_multiple_commu
         return;
     };
     let db = Db::new(pool.clone());
-    let me = addr("rp0");
-    let first = seed_community(&pool, true, &me, "member").await;
-    let second = seed_community(&pool, true, &me, "member").await;
-    let mut expected = std::collections::BTreeSet::new();
-    for index in 0..300 {
-        let member = addr(&format!("rp{index}"));
-        let community = if index % 2 == 0 { first } else { second };
-        sqlx::query("INSERT INTO social.community_members (community_id,member_address,role) VALUES ($1,$2,'member')")
-            .bind(community).bind(&member).execute(&pool).await.unwrap();
-        if index % 10 != 0 {
-            expected.insert((community, member));
+    // A short list is looked up in each of a few communities; for more, from the list.
+    for communities in [2, FEW_COMMUNITIES + 1] {
+        let me = addr("rp0");
+        let mut own = Vec::new();
+        for _ in 0..communities {
+            own.push(seed_community(&pool, true, &me, "member").await);
         }
-    }
-    // Listed alone, and beside so many others that the list is hashed.
-    let listed = expected.iter().map(|(_, member)| member.clone());
-    let others = (0..FEW_LISTED).map(|index| addr(&format!("ot{index}")));
-    let few: Vec<_> = listed.chain([me.clone()]).collect();
-    let many: Vec<_> = few.iter().cloned().chain(others).collect();
-    for among in [few, many] {
-        let mut cursor = None;
-        let mut actual = std::collections::BTreeSet::new();
-        let mut sizes = Vec::new();
-        loop {
-            let page = db
-                .connectivity_members_page(&me, cursor.take(), Some(&among))
-                .await
-                .unwrap();
-            if page.is_empty() {
-                break;
+        let inactive = seed_community(&pool, false, &me, "member").await;
+        let elsewhere = seed_community(&pool, true, &addr("rpx"), "member").await;
+        let mut expected = std::collections::BTreeSet::new();
+        for index in 0..300 {
+            let member = addr(&format!("rp{index}"));
+            let community = own[index % communities];
+            for id in [community, inactive, elsewhere] {
+                sqlx::query("INSERT INTO social.community_members (community_id,member_address,role) VALUES ($1,$2,'member')")
+                    .bind(id).bind(&member).execute(&pool).await.unwrap();
             }
-            assert!(page.is_sorted() && page.iter().all(|(_, member)| member != &me));
-            cursor = page.last().cloned();
-            sizes.push(page.len());
-            actual.extend(page);
+            if index % 10 != 0 {
+                expected.insert((community, member));
+            }
         }
-        assert_eq!(sizes, vec![256, 14]);
-        assert_eq!(actual, expected);
+        // Listed alone, and beside so many others that the list is hashed.
+        let listed = expected.iter().map(|(_, member)| member.clone());
+        let others = (0..FEW_LISTED).map(|index| addr(&format!("ot{index}")));
+        // A wallet listed twice is one co-member.
+        let twice = listed.clone().take(20);
+        let few: Vec<_> = listed.chain(twice).chain([me.clone()]).collect();
+        let many: Vec<_> = few.iter().cloned().chain(others).collect();
+        for among in [few, many] {
+            let mut cursor = None;
+            let mut actual = std::collections::BTreeSet::new();
+            let mut sizes = Vec::new();
+            loop {
+                let page = db
+                    .connectivity_members_page(&me, cursor.take(), Some(&among))
+                    .await
+                    .unwrap();
+                if page.is_empty() {
+                    break;
+                }
+                assert!(page.is_sorted() && page.iter().all(|(_, member)| member != &me));
+                cursor = page.last().cloned();
+                sizes.push(page.len());
+                actual.extend(page);
+            }
+            assert_eq!(sizes, [256, 14], "{communities} communities");
+            assert_eq!(actual, expected, "{communities} communities");
+        }
+        for id in own.into_iter().chain([inactive, elsewhere]) {
+            drop_community(&pool, id).await;
+        }
     }
-    drop_community(&pool, first).await;
-    drop_community(&pool, second).await;
 }
 
 /// A deactivated mirrored community keeps its local members, inert: none of

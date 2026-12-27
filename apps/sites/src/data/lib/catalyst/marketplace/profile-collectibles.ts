@@ -11,6 +11,7 @@ import { tryQuoteCreditItems } from "./credit-quotes";
 import { cardPayment, type CardPayment, type CardSaleFacts } from "./index";
 import { dataTotalOf } from "../envelope";
 import { CatalogItemSchema, NftSchema, OrderSchema } from "../generated-schemas/market";
+import { asAddress } from "../social/member-profiles";
 import { warnInvalid } from "../warn";
 
 /** What a profile's Creations tab filters by: the catalogue's top-level category. */
@@ -35,6 +36,7 @@ export type CollectibleTraits = {
 
 /** One item a wallet created, as the Creations tab shows it. */
 export type ProfileCreation = {
+  creator?: string;
   id: string;
   contractAddress: string;
   itemId: string;
@@ -64,6 +66,7 @@ export const CREATIONS_QUOTES_TIMEOUT_MS = 1_000;
 
 /** One token a wallet owns, as the Assets tab shows it. */
 export type ProfileAsset = {
+  urn?: string;
   id: string;
   contractAddress: string;
   tokenId: string;
@@ -103,6 +106,7 @@ const CreationRowSchema = CatalogItemSchema.pick({
   data: z.record(z.string(), z.unknown()).nullish(),
   // Optional, like every field the card does not show: an unknown supply is not sold out.
   available: z.number().nullish().transform((v) => v ?? null),
+  creator: z.unknown().optional(),
   // Only the worn items read it, for their order and the token worn.
   urn: z.string().nullish(),
   // The Shop's item catalogue keeps no resale listings: its rows leave the cheapest one out, which is not the same
@@ -120,6 +124,7 @@ const AssetRowSchema = z.object({
     image: true,
     network: true,
   }).extend({
+    urn: z.string().nullish().catch(undefined),
     // Most LAND has no name; a missing one gets the catalogue's fallback, not a dropped row.
     name: z.string().nullish(),
     data: z.record(z.string(), z.unknown()).nullish(),
@@ -196,6 +201,7 @@ function toCreation(raw: unknown): ParsedCreation | null {
   const item = row.data;
   const card = {
     id: item.id,
+    creator: asAddress(item.creator) ?? undefined,
     contractAddress: item.contractAddress.toLowerCase(),
     itemId: item.itemId,
     urn: item.urn ? urnKey(item.urn) : undefined,
@@ -267,6 +273,7 @@ function toAsset(raw: unknown): ProfileAsset | null {
   const category = nft.category.toLowerCase();
   return {
     id: nft.id,
+    urn: (category === "wearable" || category === "emote") && nft.urn ? urnKey(nft.urn) : undefined,
     contractAddress: nft.contractAddress.toLowerCase(),
     tokenId: nft.tokenId,
     category,
@@ -304,23 +311,18 @@ function itemsPath(): string {
   return shopEndpointPath(ENDPOINTS.catalogItems, {});
 }
 
-/**
- * The item catalogue's cards for the collectibles an avatar wears, in the order worn. One read per
- * network, each naming its item URNs; an item the catalogue does not know is left out. When one
- * network's read fails, the other network's cards are still returned; the read fails only when no
- * network it asked answered.
- */
-export async function fetchWornCollectibles(urns: readonly string[], opts: GetOptions = {}): Promise<ProfileCreation[]> {
+async function catalogByUrn(urns: readonly string[], opts: GetOptions) {
   const path = itemsPath();
-  const byNetwork = (network: "matic" | "ethereum") => urns.filter((urn) => urnKey(urn).split(":")[2] === network);
+  // The catalog groups each testnet with its parent network but matches the full item URN.
+  const byNetwork = (...chains: string[]) => urns.filter((urn) => chains.includes(urnKey(urn).split(":")[2]));
   const read = async (network: "MATIC" | "ETHEREUM", wanted: string[]): Promise<ParsedCreation[]> => {
     const query = new URLSearchParams({ network, first: String(wanted.length) });
     for (const urn of wanted) query.append("urn", urn);
     return collect(requirePage(await getJSON<unknown>(`${path}?${query}`, opts), path).data, toCreation);
   };
   const reads: Promise<ParsedCreation[]>[] = [];
-  const matic = byNetwork("matic");
-  const ethereum = byNetwork("ethereum");
+  const matic = byNetwork("matic", "amoy");
+  const ethereum = byNetwork("ethereum", "sepolia");
   if (matic.length > 0) reads.push(read("MATIC", matic));
   if (ethereum.length > 0) reads.push(read("ETHEREUM", ethereum));
   const results = await Promise.allSettled(reads);
@@ -328,11 +330,29 @@ export async function fetchWornCollectibles(urns: readonly string[], opts: GetOp
   opts.signal?.throwIfAborted();
   const failed = results.find((result) => result.status === "rejected");
   if (failed && results.every((result) => result.status === "rejected")) throw failed.reason;
+  return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+}
+
+/** Owned tokens do not name the item creator. Look up the items without quoting their prices. */
+export async function fetchAssetCreators(urns: readonly string[], opts: GetOptions = {}): Promise<Record<string, string>> {
+  const rows = await catalogByUrn([...new Set(urns)], opts);
+  const creators: Record<string, string> = {};
+  for (const { card } of rows) {
+    if (card.urn && card.creator && urns.includes(card.urn)) creators[card.urn] = card.creator;
+  }
+  return creators;
+}
+
+/**
+ * The item catalogue's cards for the collectibles an avatar wears, in the order worn. One read per
+ * network, each naming its item URNs; an item the catalogue does not know is left out. When one
+ * network's read fails, the other network's cards are still returned; the read fails only when no
+ * network it asked answered.
+ */
+export async function fetchWornCollectibles(urns: readonly string[], opts: GetOptions = {}): Promise<ProfileCreation[]> {
   const order = new Map(urns.map((urn, index) => [urnKey(urn), index]));
   const position = (row: ParsedCreation) => (row.card.urn ? order.get(row.card.urn) : undefined) ?? urns.length;
-  const rows = results
-    .flatMap((result) => (result.status === "fulfilled" ? result.value : []))
-    .sort((a, b) => position(a) - position(b));
+  const rows = (await catalogByUrn(urns, opts)).sort((a, b) => position(a) - position(b));
   return pricedCreations(rows, opts.signal);
 }
 

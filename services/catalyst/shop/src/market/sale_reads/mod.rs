@@ -65,6 +65,19 @@ fn db_error(error: impl Into<anyhow::Error>) -> Response {
     ApiError::internal("database error").into_response()
 }
 
+/// The 503 of an owners ranking cut by its own bound, the only one that says
+/// the store is large: My Store reads its `reason`
+/// (`library/shop/market/storeAudience.ts`).
+fn ranking_timed_out() -> Response {
+    let body = serde_json::json!({
+        "error": "Service Unavailable",
+        "message": "ranking the owners of this creator's items ran past its time bound",
+        "reason": "ranking-timeout",
+    });
+    let status = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+    (status, axum::Json(body)).into_response()
+}
+
 fn analytics_busy() -> Response {
     unavailable(Source::SalesIndex, "sales analytics is busy")
 }
@@ -204,7 +217,14 @@ pub(super) async fn top_owners(
                     .bind(nft_index::ZERO_ADDRESS)
                     .fetch_one(&mut *snap.transaction)
                     .await
-                    .map_err(db_error)?;
+                    .map_err(|error| {
+                        if crate::db::read_scope::observe(&error) {
+                            tracing::warn!("the owners ranking exceeded its statement timeout");
+                            ranking_timed_out()
+                        } else {
+                            db_error(error)
+                        }
+                    })?;
             Ok((data, total))
         },
     )

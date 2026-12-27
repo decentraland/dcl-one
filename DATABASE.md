@@ -6853,6 +6853,25 @@ reads its own row for that exact generation (one primary-key probe) and removes
 a participant without one.
 Credentials are answered only after the row commits, so a member who was not
 kicked, or who joined the chat again, has it.
+Social's membership, role, privacy and closing changes reach a live call after
+their own commit, through `VoiceEviction`; the client and the signed routes do it
+in a task that outlives the request. A role change, and an exit from a public
+community, updates one seat's `is_moderator` through an index and writes nothing
+when it already matches, so the seat keeps its `webhook_version`; with a seat it
+reads the stored role once more. An exit and a ban first read the community's
+seats by primary key prefix, and ask LiveKit nothing without one. An exit then
+reads the community, ban and role in one statement of primary-key probes, and a
+change to private reads the seats and then, in one statement, which of them have
+no member row while the community is still private.
+A start and a join read their community, ban and role again in one statement after
+the seat is stored. A step that fails, in the database or in LiveKit, is repeated
+after 2, 10 and 30 seconds, in at most 64 tasks per process. A repeat decides on
+what is stored by then: a role change sets the stored role, and a removal takes
+the participant out when the wallet has no seat, and the seat too when it has one
+and still may not be in the call. A participant or a room that is gone by then
+counts as removed.
+Voice expiry also retires the room of a community that is inactive or
+suspended, with one primary-key probe of `social.communities` for each call.
 A generated intent stores its UUID in `room_id` and original community or call
 ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
 outside a transaction and successful completion removes only its own revision.
@@ -7641,6 +7660,29 @@ past-deadline rows before serving the old application.
 A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
+
+## Credits manager handover
+
+The CreditUsed job writes one `credits.usage_index_cursor` row per chain.
+Every new on-chain authorization reads the same row by primary key.
+Its chain, contract and initial block must describe the same log that
+settles those authorizations. A fresh fold alone cannot prove this.
+
+For the Polygon manager that requires a handover, only a new cursor may
+record `handover_block`. The first insert fixes the acknowledged start.
+Competing starts cannot overwrite the winner. A replay may clear the fold
+marker and rewind as far as the acknowledged block. It cannot replace the
+manager or change the start. Readiness requires a full fold through at least
+that block. The check adds no index or extra lookup to the cursor read. A nonempty
+revocation pass for this manager also verifies the cursor binding once by chain before sending.
+A queued row alone never authorizes a transfer of signing authority.
+
+Step `0150_credits_manager_handover` adds a nullable bigint with no default
+or backfill. This takes an ACCESS EXCLUSIVE lock on the small cursor table
+without rewriting rows. Unmarked cursors continue to serve their existing
+configuration. Never infer a handover from a pre-existing cursor or reset
+a database to grant authority. The credits-server import excludes this
+node-owned table.
 
 ## Credits grant keys and purchase history
 
@@ -9521,6 +9563,18 @@ WHERE indexrelid IN ('shop.idx_trades_type_expires'::regclass, 'shop.idx_trade_a
 
 Drop an invalid one with `DROP INDEX CONCURRENTLY` and its schema-qualified
 name, then build it again.
+
+## Trade expiration on writes
+
+`POST /v1/trades` accepts NFT listings and bids expiring at
+most 730 days after the server checks the request. The limit includes the
+last millisecond, even for trades that become effective later. Primary
+item orders (`public_item_order`) have no upper limit. They still require
+a collection item and its creator's signature. The check runs before
+insertion and adds no database reads. Existing rows,
+the upstream mirror and the marketplace-server import keep their original
+expirations. A signature issued elsewhere remains visible under the usual
+read rules until it expires or is closed.
 
 ## Trades mirror status counts
 
@@ -13322,6 +13376,17 @@ its current check (a mirror pass, or none):
     otherwise the blocks still ahead of the cursor; a pass whose index is
     not published leaves it as it was) and
     `badges_processor_cursor_lag{source}` for the badge sales logs.
+  - An off-chain trade of a token without a row in `shop.nft` also waits, on
+    either network, until the nft index is published over the trade
+    (`sale_notices::TokenWait`): a walk that starts again, or is behind, says
+    nothing of the token. A token of a listed collection the index has no
+    `shop.nft_contract` row for, or still owes a backfill or its refold, waits
+    for that too. Neither waits past a day after the trade: it is then passed
+    without a notice and the sales after it follow, so an nft index that is
+    not published delays them by a day at most. A LAND or Estate token, which
+    `land_authz` describes, never waits for it, and nothing does where no nft
+    index has a cursor on that chain. Only a page with such a token reads the
+    cursor and the watched contracts, by key.
   - A sale's description, its collection membership and its wait come from
     one snapshot (the royalty notices' from the statement that joins the
     items).

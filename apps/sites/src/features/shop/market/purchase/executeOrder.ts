@@ -161,7 +161,7 @@ export async function executeLegacyOrder(opts: {
   const price = BigInt(opts.order.price);
   opts.onPhase?.("checking");
   const buyer = await buyerOf(opts);
-  const refuseEnded = () => refuseEndedOrder({ chainId, marketplace: venue, contractAddress, tokenId, price }, opts.wait?.readTimeoutMs);
+  const refuseEnded = () => refuseEndedOrder({ chainId, marketplace: venue, contractAddress, tokenId, price, fingerprint: opts.fingerprint }, opts.wait?.readTimeoutMs);
   const approval = await ensureManaAllowance({
     provider: opts.provider,
     review: opts.review,

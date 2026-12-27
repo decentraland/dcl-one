@@ -49,6 +49,28 @@ reconcile refunds before routing clients and Apple notifications to Shop.
 Sandbox requires an isolated test ledger on Amoy. Production requires
 Polygon. Never promote a sandbox database into production.
 
+### One issuer per manager
+
+The Polygon `CreditsManager` can move between issuers without changing
+the contract. Stop issuance and withdraw signing and revocation access
+from the outgoing service before acknowledging the transfer. With the
+same keys, a second issuer could authorize against the same balance.
+The network cannot tell whether an off-chain signer has stopped.
+
+To acknowledge exclusive custody, set `CREDITS_MANAGER_HANDOVER_BLOCK`
+and an explicit `CREDITS_USAGE_START_BLOCK` to the same positive block.
+Use chain 137 and the Polygon registry's `CreditsManager` as
+`CREDITS_MANAGER_CONTRACT`. This is an operational fence. It cannot detect
+an old service restarting with a copy of the keys. Keep the outgoing
+service disabled. Use a fresh usage cursor and let it publish a full fold
+before issuing. Other managers cannot use this acknowledgement. The
+separate test deployment retains its own manager.
+
+A handover does not enable writes or relax the live checks. Keep secondary
+sales disabled and remove permissions for pass-through NAME executors
+before issuance. Preserve the relay's typed domain and manager routes.
+A new issuer must use the contract's existing signing domain.
+
 ### New secondary sales pay the seller in MANA
 
 The payment rule refuses a credit spend on an existing token with

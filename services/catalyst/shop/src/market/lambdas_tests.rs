@@ -1543,6 +1543,132 @@ async fn a_failed_base_wearables_read_is_an_error_the_next_request_recovers_from
     db.drop().await;
 }
 
+/// A provider's items that could not be read, on the first page or on a later
+/// one, are an error of the routes that list them, and the backpack leaves that
+/// provider out. The failure is remembered briefly, never as "no items".
+#[tokio::test]
+async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    seed_third_party_registry(&db.pool).await;
+    let rpc = serve_rpc().await;
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings {
+            polygon_rpc_url: Some(rpc.clone()),
+            market: MarketSettings {
+                trade_rpc_urls: RpcEndpoints::from_env(Some(&format!("137={rpc}"))),
+                indexes: super::chain_walk::IndexSettings {
+                    third_party_registry_enabled: true,
+                    ..super::chain_walk::IndexSettings::default()
+                },
+                ..MarketSettings::default()
+            },
+            ..Settings::for_tests()
+        },
+    ));
+    state
+        .test_allow_loopback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    // One item past the first page, whose metadata can be made unreadable.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+             entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+         SELECT '{OWNER}', 'v3', 'wearable', 'bafymore' || n, '{{\"v\":{{}}}}', to_timestamp(1700000000), \
+             ARRAY['{TP_PROVIDER}:c1:more-' || lpad(n::text, 4, '0')], timezone('UTC', now()), '[]' \
+         FROM generate_series(1, 1000) n; \
+         INSERT INTO content.active_pointers (pointer, entity_id, entity_type) \
+         SELECT entity_pointers[1], entity_id, entity_type FROM content.deployments WHERE entity_id LIKE 'bafymore%'"
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let of_owner = format!("/lambdas/users/{OWNER}/third-party-wearables");
+    let linked = format!("/explorer/{OWNER}/wearables?collectionType=third-party");
+    let backpack = format!("{linked}&collectionType=base-wearable");
+    let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
+    let urns = |body: &Value| -> Vec<String> {
+        let elements = body["elements"].as_array().unwrap();
+        elements
+            .iter()
+            .map(|e| e["urn"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let failed = (
+        StatusCode::BAD_GATEWAY,
+        json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") }),
+    );
+    let cut = super::nft_reads::timed_out().into_body();
+    let cut = axum::body::to_bytes(cut, usize::MAX).await.unwrap();
+    let cut = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        serde_json::from_slice(&cut).unwrap(),
+    );
+    let (status, body) = get(&state, &backpack).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let whole = urns(&body);
+    assert!(whole.len() > 1 && whole.iter().any(|urn| urn == TP_URN));
+
+    run(
+        "CREATE FUNCTION content.cut() RETURNS boolean LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'cut' USING ERRCODE = '57014'; END $$",
+    )
+    .await;
+    for (page, unread, fail, repair) in [
+        (
+            "first",
+            &failed,
+            "ALTER TABLE content.active_pointers RENAME TO active_pointers_away",
+            "ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
+        ),
+        (
+            "first, cut by the time bound",
+            &cut,
+            "ALTER TABLE content.active_pointers RENAME TO active_pointers_away; \
+             CREATE VIEW content.active_pointers AS SELECT * FROM content.active_pointers_away WHERE content.cut()",
+            "DROP VIEW content.active_pointers; \
+             ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
+        ),
+        (
+            "later",
+            &failed,
+            r#"UPDATE content.deployments SET entity_metadata = '{"v":1e999}' WHERE entity_id = 'bafymore1000'"#,
+            r#"UPDATE content.deployments SET entity_metadata = '{"v":{}}' WHERE entity_id = 'bafymore1000'"#,
+        ),
+    ] {
+        state.third_party.forget_items();
+        state.explorer_cache.clear();
+        run(fail).await;
+        assert_eq!(get(&state, &of_owner).await, *unread, "{page}");
+        let (status, body) = get(&state, &linked).await;
+        assert_eq!((status, urns(&body)), (StatusCode::OK, vec![]), "{page}");
+        if page == "later" {
+            let (status, body) = get(&state, &backpack).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let others: Vec<_> = whole.iter().filter(|urn| *urn != TP_URN).cloned().collect();
+            assert_eq!(urns(&body), others);
+        }
+
+        run(repair).await;
+        assert_eq!(
+            get(&state, &of_owner).await,
+            *unread,
+            "{page}: a burst does not repeat the read"
+        );
+        state.third_party.forget_failures();
+        state.explorer_cache.clear();
+        for route in [&of_owner, &linked] {
+            let (status, body) = get(&state, route).await;
+            assert_eq!(status, StatusCode::OK, "{page}: {body}");
+            assert_eq!(urns(&body), [TP_URN], "{page}");
+        }
+    }
+    db.drop().await;
+}
+
 /// Before the indexes and the items mirror exist, the routes the old lambdas
 /// answered from the subgraphs answer from them here: the catalogue's on-chain
 /// leg from the collections subgraphs, the name holder and the owner's lands

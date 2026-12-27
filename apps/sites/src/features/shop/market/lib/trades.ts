@@ -298,32 +298,6 @@ export async function createManaListing(
   return sign(opts.provider, seller, built, opts.review);
 }
 
-export async function createUsdPeggedListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; fingerprint?: string },
-  deps: TradeDeps = {},
-): Promise<TradeCreation> {
-  const seller = await walletAccount(opts.provider);
-  const built = await draft(
-    seller,
-    opts.nft.chainId,
-    "public_nft_order",
-    1,
-    opts.expiresAtMs,
-    [{ assetType: TRADE_ASSET.ERC721, contractAddress: opts.nft.contractAddress, tokenId: opts.nft.tokenId, extra: opts.fingerprint ?? "" }],
-    [
-      {
-        assetType: TRADE_ASSET.USD_PEGGED_MANA,
-        contractAddress: manaToken(opts.nft.chainId).address,
-        amount: usdCentsToUsdWei(opts.usdCents),
-        extra: "",
-        beneficiary: seller,
-      },
-    ],
-    deps,
-  );
-  return sign(opts.provider, seller, built, opts.review);
-}
-
 /**
  * The uses a primary listing is signed with: at least one, whole. The listing's builder signs this and its confirmation
  * points confirm it, so a screen's count of units left (none, or a fraction from an API) can't differ from the order.

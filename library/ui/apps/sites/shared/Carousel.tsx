@@ -64,7 +64,7 @@ function Carousel<T>({
   const root = useRef<HTMLDivElement | null>(null)
   const activeSlide = useRef<HTMLDivElement | null>(null)
   const keepFocus = useRef<'slide' | 'control' | false>(false)
-  const pressedArrow = useRef<HTMLButtonElement | null>(null)
+  const pressedArrow = useRef<{ arrow: HTMLButtonElement; id: number } | null>(null)
   const drag = useRef<{ x: number; y: number } | null>(null)
   const dragged = useRef(false)
   const clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -226,12 +226,27 @@ function Carousel<T>({
     event.preventDefault()
     event.stopPropagation()
   }
+  useEffect(() => {
+    // A release outside the button never reaches its click handler.
+    const finish = (event: globalThis.PointerEvent) => {
+      const press = pressedArrow.current
+      if (!press || event.pointerId !== press.id) return
+      if (event.type === 'pointerup' && event.composedPath().includes(press.arrow)) return
+      pressedArrow.current = null
+      if (document.activeElement === press.arrow) setFocusPauses(false)
+    }
+    document.addEventListener('pointerup', finish, true)
+    document.addEventListener('pointercancel', finish, true)
+    return () => {
+      document.removeEventListener('pointerup', finish, true)
+      document.removeEventListener('pointercancel', finish, true)
+    }
+  }, [])
+
   const arrowInput = {
     onPointerDown(event: PointerEvent<HTMLButtonElement>) {
-      pressedArrow.current = event.button === 0 ? event.currentTarget : null
-    },
-    onPointerCancel() {
-      pressedArrow.current = null
+      if (event.button === 0)
+        pressedArrow.current = { arrow: event.currentTarget, id: event.pointerId }
     },
     onKeyDown() {
       pressedArrow.current = null
@@ -240,10 +255,17 @@ function Carousel<T>({
   }
   const onArrowClick = (event: MouseEvent<HTMLButtonElement>, offset: number) => {
     const arrow = event.currentTarget
-    const source = pressedWith(event, pressedArrow.current === arrow)
+    const source = pressedWith(event, pressedArrow.current?.arrow === arrow)
     pressedArrow.current = null
     // A click can change the input method without changing which arrow has focus.
-    if (document.activeElement === arrow) setFocusPauses(source === 'keyboard')
+    if (source === 'keyboard') {
+      // The outgoing slide becomes inert. Keep focus on a control that can resume rotation on blur.
+      const focused = document.activeElement
+      if (!root.current?.contains(focused) || activeSlide.current?.contains(focused)) {
+        arrow.focus({ preventScroll: true })
+      }
+      setFocusPauses(true)
+    } else if (document.activeElement === arrow) setFocusPauses(false)
     move(offset)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

@@ -21,7 +21,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { CHAIN, isPolygon, type ChainId } from "@shop/model/chain";
 import { friendlyError } from "@shop/checkout/lib/errors";
 import { inAppFailureText } from "../emailTrading";
-import { fakeChain, fakeWallet, noWait, type FakeWallet } from "../testing";
+import { createDollarListing, fakeChain, fakeWallet, noWait, type FakeWallet } from "../testing";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
@@ -35,7 +35,6 @@ import {
   createBidTrade,
   createManaListing,
   createPrimaryUsdPeggedListing,
-  createUsdPeggedListing,
   ApprovalNotShownError,
   ensureApproval,
   resetPendingPermissionsForTests,
@@ -147,7 +146,7 @@ describe("signing listings and bids", () => {
 
   it("a USD-pegged resale stays a resale: seller beneficiary, never a treasury, MANA-only for buyers", async () => {
     const wallet = fakeWallet();
-    const trade = await createUsdPeggedListing(
+    const trade = await createDollarListing(
       { review: reviewAttempt(), provider: wallet, nft: { contractAddress: COLLECTION, tokenId: "42", chainId: CHAIN.POLYGON }, usdCents: 150, expiresAtMs: NOW + 1000 },
       deps,
     );
@@ -372,7 +371,7 @@ describe("a listing as the Shop shows and buys it", () => {
   it("is one token or item for one price in its network's MANA, or in USD paid in it", async () => {
     const mana = await listed();
     expect(plainListing(mana)).toEqual({ sold: mana.sent[0], price: mana.received[0] });
-    const usd = await createUsdPeggedListing({ review: reviewAttempt(), provider: fakeWallet(), nft: { ...TOKEN, chainId: CHAIN.POLYGON }, usdCents: 250, expiresAtMs: NOW + 1000 }, deps);
+    const usd = await createDollarListing({ review: reviewAttempt(), provider: fakeWallet(), nft: { ...TOKEN, chainId: CHAIN.POLYGON }, usdCents: 250, expiresAtMs: NOW + 1000 }, deps);
     expect(plainListing(usd)?.price).toBe(usd.received[0]);
     expect(tradePrice(usd)).toEqual({ kind: "usdPegged", usdWei: 25n * 10n ** 17n });
     const primary = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: fakeWallet(), item: { contractAddress: COLLECTION, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 250, expiresAtMs: NOW + 1000 }, deps);

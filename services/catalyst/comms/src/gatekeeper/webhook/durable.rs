@@ -4183,6 +4183,87 @@ mod tests {
             .bind(&leave.id).fetch_one(&pool).await.unwrap());
     }
 
+    /// The last moderator leaves while another member's role changes.
+    #[tokio::test]
+    async fn a_role_change_during_the_last_moderators_leave_decides_whether_the_call_goes_on() {
+        const MEMBER: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        for promoted in [true, false] {
+            let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+                return;
+            };
+            let state = state(pool.clone());
+            let room = community(&pool).await;
+            let id = crate::rooms::community_id_from_room_name(&room).unwrap();
+            sqlx::query("INSERT INTO social.community_voice_chat_users(community_id,address,is_moderator,status) VALUES($1,$2,false,'connected')")
+                .bind(id).bind(MEMBER).execute(&pool).await.unwrap();
+            let deadline = crate::casts::unix_secs() + 300;
+            let at = chrono::Utc::now().timestamp_millis();
+            let join = event("moderator-join", &room, "PA_moderator", true, at, 0);
+            admit(&state, &join, deadline).await.unwrap();
+            let leave = event("moderator-leave", &room, "PA_moderator", false, at + 1, 1);
+            admit(&state, &leave, deadline).await.unwrap();
+            let receipt = claim(&pool, &leave.id).await.unwrap().unwrap();
+            // Demoting a member who does not moderate writes no seat.
+            assert_eq!(
+                state
+                    .voice_db
+                    .set_community_moderator(id, MEMBER, promoted)
+                    .await
+                    .unwrap(),
+                Some((room.clone(), false))
+            );
+            // Without a LiveKit server the authorized delete fails after its attempt is stored.
+            let applied = crate::gatekeeper::voice::apply_webhook_plan(&state, &receipt).await;
+            assert_eq!(applied.is_ok(), promoted);
+            let superseded: bool = sqlx::query_scalar("SELECT superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_delete'")
+                .bind(&leave.id).fetch_one(&pool).await.unwrap();
+            assert_eq!(superseded, promoted);
+            let seats: Vec<(String, bool, String)> = sqlx::query_as(
+                "SELECT address,is_moderator,status FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address",
+            )
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                seats
+                    .iter()
+                    .map(|(address, moderator, status)| (
+                        address.as_str(),
+                        *moderator,
+                        status.as_str()
+                    ))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        true,
+                        "disconnected"
+                    ),
+                    (MEMBER, promoted, "connected"),
+                ],
+                "the member who left is not present"
+            );
+            if !promoted {
+                continue;
+            }
+            // The promoted member is now the last moderator: their leave ends the call.
+            let of_member = |id: &str, joined: bool, at: i64| {
+                let mut raw = raw_event(id, &room, "PA_member", joined, at, 1);
+                *raw.pointer_mut("/participant/identity").unwrap() = MEMBER.into();
+                ValidatedEvent::parse(&raw).unwrap()
+            };
+            admit(&state, &of_member("member-join", true, at + 2), deadline)
+                .await
+                .unwrap();
+            let last = of_member("member-leave", false, at + 3);
+            admit(&state, &last, deadline).await.unwrap();
+            let plan: Value = sqlx::query_scalar("SELECT payload FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_plan'")
+                .bind(&last.id).fetch_one(&pool).await.unwrap();
+            assert_eq!(plan.get("delete_rows"), Some(&true.into()), "{plan}");
+        }
+    }
+
     #[tokio::test]
     async fn opaque_sid_and_host_clock_order_cannot_select_the_current_session() {
         for older_first in [true, false] {

@@ -164,6 +164,14 @@ export async function fetchOwnListings(client: ShopClient, seller: string, token
   return await stillOpen(recovery, seller, token) ? [recovery, ...others] : others;
 }
 
+/** Whether the page has `token` on sale, but for a listing it saw cancelled (`dead`, by its id), which the index may still list for a while. */
+export const showsOnSale = (token: Pick<MyAsset, "isOnSale" | "listing">, dead: (id: string) => boolean): boolean => token.isOnSale && !(token.listing && dead(token.listing.tradeId ?? token.listing.orderId));
+
+/** Whether `seller` has `token` on sale, read now, leaving out what this page saw cancelled (`dead`, by its id). Throws when that can't be told. */
+export async function hasListing(client: ShopClient, seller: string, token: ListedToken, dead: (id: string) => boolean): Promise<boolean> {
+  return (await fetchOwnListings(client, seller, token)).some((order) => !dead(order.tradeId || order.id));
+}
+
 export function sameOrder(a: SellerOrder, b: SellerOrder): boolean {
   return orderKey(a) === orderKey(b) && a.price === b.price && a.expiresAt === b.expiresAt;
 }

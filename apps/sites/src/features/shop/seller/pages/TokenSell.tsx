@@ -60,10 +60,11 @@ import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { refuseReported } from "../../market/lib/reported";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
-import { dateAfterToday, dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
+import { SellPriceWarning, useBelowRecentSales } from "../components/SellPriceWarning";
 import { ActiveListings, UNREADABLE, useSellerListings, useSignedPrice } from "../components/ActiveListings";
 import { SellOnEthereum } from "../components/SellOnEthereum";
 import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
@@ -185,7 +186,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     if (legacyConflict(error)) return failed("This item still has an on-chain listing.", false, recoveryOrder(error.body, token));
     return failed("The Shop couldn't check for on-chain listings. Try again in a minute.");
   }
-  if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
+  if (step === "publish") return listingRefused(error) ? failed(dateRefused(error) ?? "The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash, stillOn };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn, relayed: error.relayed };
   const throttle = relayThrottleText(error);
@@ -365,10 +366,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const amount = useMemo(() => parseTypedMana(price), [price]);
+  const low = useBelowRecentSales(token.contractAddress, amount, estate.parcels);
   const expiresAtMs = dateInputMs(expiresAt);
   /** Whether the listing's date is still ahead, in the whole seconds the Marketplace holds. */
   const dateOpen = () => dateAhead(expiresAtMs, now());
-  const invalidDate = !dateAfterToday(expiresAt, now());
+  const invalidDate = dateProblem(expiresAt, now());
   const ready = book.isSuccess && !preparing && amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
@@ -515,6 +517,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           down = true;
           cancelledOrder = { id: order.id, marketplaceAddress: order.marketplaceAddress };
           setRemoval(cancelledOrder);
+          markListingCancelled(qc, order.id);
         }
       }
       go("sign");
@@ -698,7 +701,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                 type="date"
                 value={expiresAt}
                 min={dateInputValue(tomorrow(now()))}
-                error={expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined}
+                max={lastDateInput(now())}
+                error={invalidDate}
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>
@@ -743,10 +747,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           </dl>
           {managed ? (
             <>
-              <DialogWarning testId="shop-sell-warning">
-                Anyone can buy it at this price, so check it before you go on.
+              <SellPriceWarning low={low}>
                 {replaces ? " The current listing is taken down first, and then the new one is listed." : ""}
-              </DialogWarning>
+              </SellPriceWarning>
               {needed ? (
                 <Alert tone="warning" role="alert" data-testid="shop-sell-approval-needed">
                   The Marketplace needs your permission first. Review it and sell again.
@@ -755,12 +758,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
               {notice ? <SellApprovalNotice chainId={chainId} contract={marketplace.address} asks={notice === "asks"} /> : null}
             </>
           ) : (
-            <DialogWarning testId="shop-sell-warning">
-              Anyone can buy it at this price, so check it before you go on.
+            <SellPriceWarning low={low}>
               {" Your wallet may first ask to let the Marketplace sell items of this whole collection."}
               {replaces ? " Then it takes the current listing down and signs the new one." : ""}
               {pays ? ` Your wallet pays the network fee on ${chainLabel(chainId)}.` : ""}
-            </DialogWarning>
+            </SellPriceWarning>
           )}
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => setPhase({ kind: "form" })}>

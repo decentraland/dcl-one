@@ -114,12 +114,13 @@ use community::community_status;
 pub(super) use community::community_voice_action;
 pub use community::{
     BulkCommunityStatusBody, CommunityVoiceChatBody, CommunityVoiceChatStatusResponse,
-    EndCommunityVoiceChatBody, MuteSpeakerBody, check_user_community_status,
+    EndCommunityVoiceChatBody, MuteSpeakerBody, RoleChange, check_user_community_status,
     community_demote_speaker, community_kick_player, community_mute_speaker,
     community_promote_speaker, community_reject_speak_request, community_request_to_speak,
     community_voice_chat_active, community_voice_chat_bulk_status,
     community_voice_chat_create_or_join, community_voice_chat_end, community_voice_chat_status,
-    community_voice_credentials_for, kick_from_community_room,
+    community_voice_credentials_for, kick_from_community_room, repeat_community_kick,
+    set_community_role,
 };
 pub(super) use community::{merge_metadata, patch, set_speaker};
 mod lifecycle;

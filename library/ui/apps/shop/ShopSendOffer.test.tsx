@@ -33,6 +33,12 @@ describe('when the offer dialog shows its form', () => {
     expect(screen.getByLabelText('Offer amount')).toHaveAttribute('inputmode', 'decimal')
     expect(screen.getByLabelText('Expiration date')).toHaveAttribute('type', 'date')
     expect(screen.getByLabelText('Expiration date')).toHaveAttribute('min', '2026-12-15')
+    expect(screen.getByLabelText('Expiration date')).not.toHaveAttribute('max')
+  })
+
+  it('should stop its date picker at the last day the page gives', () => {
+    render(<ShopSendOffer item={ITEM} step={form({ maxExpiresAt: '2027-12-14' })} onClose={() => {}} />)
+    expect(screen.getByLabelText('Expiration date')).toHaveAttribute('max', '2027-12-14')
   })
 
   it('should say what the offer is for when the name alone does not', () => {
@@ -302,6 +308,18 @@ describe("when the offer's MANA is authorized in a step of its own", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
     expect(step.onNext).not.toHaveBeenCalled()
     expect(screen.getByRole('group', { name: 'Authorize MANA' })).toHaveFocus()
+  })
+
+  it('should let the dialog close while the step only reads, with its button held', () => {
+    const onClose = vi.fn()
+    const step = authorize({ busy: 'Checking your MANA authorization…', reading: true })
+    render(<ShopSendOffer item={ITEM} step={step} onClose={onClose} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/^Checking your MANA authorization…$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    expect(step.onNext).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
+    expect(onClose).toHaveBeenCalledTimes(2)
   })
 
   it('should go on to Sign in the same dialog, with the focus, and say that the authorization stays', () => {

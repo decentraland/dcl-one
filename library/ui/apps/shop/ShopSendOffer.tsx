@@ -97,6 +97,8 @@ export type ShopSendOfferStep =
       expiresAt: string
       /** The first day the expiration may be, `YYYY-MM-DD`. */
       minExpiresAt: string
+      /** The last day it may be, `YYYY-MM-DD`; left out when there is none. */
+      maxExpiresAt?: string
       onExpiresAt: (value: string) => void
       expiresAtError?: string
       /** Under the fields: how long the offer lasts and what ending it sooner takes. */
@@ -126,6 +128,8 @@ export type ShopSendOfferStep =
       settingsHref: string
       /** The step is under way: what the wallet waits for, or what is being done. The dialog can't be closed meanwhile. */
       busy?: string
+      /** What is being done is only a read, with nothing at the wallet: the dialog can still be closed. */
+      reading?: boolean
       /** The step's failure, over its button. */
       status?: ReactNode
       onNext: () => void
@@ -277,13 +281,14 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
     ) : undefined
   if (step.kind === 'complete') {
     const waiting = step.busy !== undefined
+    const closes = !waiting || step.reading === true
     return (
       <Modal
         layout="titled"
         title="Complete your offer"
         subtitle={subtitle}
-        dismissible={!waiting}
-        closeButton={!waiting}
+        dismissible={closes}
+        closeButton={closes}
         closeOnBackdrop={false}
         onClose={onClose}
         actions={
@@ -373,6 +378,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 type="date"
                 value={step.expiresAt}
                 min={step.minExpiresAt}
+                max={step.maxExpiresAt}
                 error={step.expiresAtError}
                 onChange={(event) => step.onExpiresAt(event.target.value)}
               />

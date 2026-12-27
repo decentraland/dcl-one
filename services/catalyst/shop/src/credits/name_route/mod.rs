@@ -385,6 +385,9 @@ impl NameRoutes {
 
     /// As [`Self::from_settings`], over `quotes`.
     pub fn configured(settings: &super::Settings, quotes: Arc<dyn across::Quotes>) -> Availability {
+        if !settings.writes_enabled {
+            return Availability::Off("NAME routes are off on a read-only node".into());
+        }
         let route = &settings.name_route;
         let Some(recovery) = route.recovery else {
             return Availability::Off(
@@ -416,7 +419,8 @@ impl NameRoutes {
                 "NAME routes are off: CREDITS_MANAGER_CONTRACT is unset".into(),
             );
         };
-        if let Some(why) = super::settlement::shared_manager(manager) {
+        if let Some(why) = super::settlement::shared_manager(manager, settings.usage.handover_block)
+        {
             return Availability::Off(format!("NAME routes are off: {why}"));
         }
         let Some(executor) = registry_executor(chain_id, manager) else {
@@ -651,6 +655,13 @@ pub async fn issue(
         return Err(RouteError::ContractWallet);
     }
 
+    if state.usage.settings.handover_block.is_some()
+        && state.usage.ready_at(chrono::Utc::now()).await.is_none()
+    {
+        return Err(RouteError::Unavailable(
+            "the CreditUsed index is not ready".into(),
+        ));
+    }
     let gate = match state
         .gate
         .check(routes.manager, routes.credits_signer.signer())
