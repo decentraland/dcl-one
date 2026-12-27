@@ -1115,14 +1115,14 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 493,
+          "line": 492,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": []
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 512,
+          "line": 511,
           "kind": "histogram",
           "scope": "production_file_inline_test_possible",
           "labels": []
@@ -1140,7 +1140,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 492,
+          "line": 491,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1149,7 +1149,7 @@
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 501,
+          "line": 500,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1158,7 +1158,7 @@
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 508,
+          "line": 507,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1167,7 +1167,7 @@
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 514,
+          "line": 513,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1176,7 +1176,7 @@
         },
         {
           "path": "services/catalyst/social/src/communities/compliance.rs",
-          "line": 517,
+          "line": 516,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [

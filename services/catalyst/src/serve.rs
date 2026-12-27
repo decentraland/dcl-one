@@ -1054,13 +1054,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         broker_reconcile_interval: Duration::from_millis(
             config.economy.broker_reconcile_interval_ms,
         ),
-        mana_usd_aggregator: Config::non_empty(&config.economy.mana_usd_aggregator_address)
-            .map(|s| s.trim().parse())
-            .transpose()
-            .context("MANA_USD_AGGREGATOR_ADDRESS")?
-            .unwrap_or(shop::evm::oracle::MANA_USD_AGGREGATOR_POLYGON),
-        usd_pegged_oracle_max_age_secs: config.economy.usd_pegged_oracle_max_age_secs,
-        usd_pegged_slippage_bps: config.economy.usd_pegged_slippage_bps,
         data_writes_enabled: config.writes.data_writes_enabled,
         ops_writes_enabled: config.ops.ops_writes_enabled,
     };
@@ -1615,6 +1608,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         )));
     // The Registry's world manifest of a world held here comes from the worlds core.
     explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
+    explore
+        .places
+        .set_world_names(Arc::new(adapters::WorldsNames(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
     social
         .communities
@@ -2457,6 +2453,64 @@ mod registry_mount_tests {
                 assert_eq!(manifest["total"], 5, "{path}");
             }
         }
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
+    /// Places leaves out the Worlds whose names the worlds core refuses: a
+    /// name of the list, in any case, and a configured one.
+    #[tokio::test]
+    async fn places_shows_only_the_worlds_whose_names_the_worlds_core_allows() {
+        use crate::worlds::{core, policy};
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let files = std::env::temp_dir().join(format!("catalyst-names-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let policy =
+            policy::Policy::new(pool.clone(), policy::PersonalWorldsPolicy::disabled(), None)
+                .with_name_deny_list(Arc::new(core::names::NameDenyList::new(
+                    "configured.dcl.eth",
+                )));
+        let core = Arc::new(core::CoreState::new(
+            pool.clone(),
+            storage,
+            Arc::new(policy),
+            core::Settings::for_tests(None),
+            None,
+        ));
+        let listed = core::names::BANNED_NAMES_LIST;
+        crate::explore::api::lists::set_local(&pool, listed, "harbour", true)
+            .await
+            .unwrap();
+        for name in ["Harbour.dcl.eth", "configured.dcl.eth", "meadow.dcl.eth"] {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, raw) VALUES (lower($1), '0,0', $2)",
+            )
+            .bind(name)
+            .bind(json!({"world": true, "world_name": name}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let explore = Arc::new(crate::explore::ExploreState::new(
+            pool.clone(),
+            crate::explore::Settings::for_tests(),
+            None,
+        ));
+        explore
+            .places
+            .set_world_names(Arc::new(super::adapters::WorldsNames(core)));
+        let request = Request::get("/api/world_names")
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::explore::router(explore)
+            .oneshot(request)
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["data"], json!(["meadow.dcl.eth"]), "{body}");
         let _ = std::fs::remove_dir_all(&files);
     }
 

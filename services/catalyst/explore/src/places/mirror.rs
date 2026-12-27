@@ -1058,11 +1058,8 @@ mod tests {
             .unwrap_err();
         assert!(retryable_page_error(&timeout), "{timeout:#}");
 
-        let refused_port = {
-            let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            taken.local_addr().unwrap().port()
-        };
-        let connect = fetch_page_once(&client, &format!("http://127.0.0.1:{refused_port}/"))
+        let closed = crate::shared::test_http::ClosedPort::take().await;
+        let connect = fetch_page_once(&client, &format!("{}/", closed.url()))
             .await
             .unwrap_err();
         assert!(retryable_page_error(&connect), "{connect:#}");

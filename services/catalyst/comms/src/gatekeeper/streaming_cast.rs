@@ -91,7 +91,7 @@ use super::super::auth::{
     SCENE_SIGNER, SignedFetch, device_identifier, verify_signed_fetch, verify_viewer_signed_fetch,
 };
 use super::super::errors::{ApiError, forbidden, service_unavailable, unauthorized};
-use super::super::livekit::{AccessToken, VideoGrants};
+use super::super::livekit::{AccessToken, RoomServiceError, VideoGrants};
 use super::super::{CommsState, SharedState};
 use super::{
     Context, FOUR_DAYS_MS, KeyTarget, NOT_AUTHORIZED_TO_STREAM_MSG, active_access, issue_access,
@@ -601,6 +601,11 @@ pub(crate) async fn presenter_grants_on(
         })
         .cloned()
         .collect())
+}
+
+/// The room where the viewers of a credential's Cast link watch its broadcast.
+fn audience_room(access: Uuid) -> String {
+    format!("cast-view:{access}")
 }
 
 /// The credential a publisher identity names, wherever it joins:
@@ -1627,7 +1632,7 @@ pub async fn watcher_token(
     {
         return Err(service_unavailable("Cast playback unavailable"));
     }
-    let room = format!("cast-view:{}", access.id);
+    let room = audience_room(access.id);
     let identity = watcher_identity(&state.livekit.api_secret, &room, watcher);
     let attributes = vec![(WATCHER_WALLET_ATTRIBUTE, watcher.as_str().to_owned())];
     let token = mint(
@@ -2021,6 +2026,22 @@ pub async fn publisher_credential_current(
         // Untagged: kept while the room still streams, as before tagging.
         (None, active) => active.is_some(),
     })
+}
+
+/// Whether somebody watches the broadcast of the publisher `identity` through its Cast link:
+/// anyone but the relay in the audience room of its credential.
+pub async fn has_link_viewers(
+    state: &CommsState,
+    identity: &str,
+) -> Result<bool, RoomServiceError> {
+    let Some(access) = tagged_access(identity) else {
+        return Ok(false);
+    };
+    let present = state
+        .room_service()
+        .listed_identities(&audience_room(access))
+        .await?;
+    Ok(present.iter().any(|id| id != relay::PUBLISHER))
 }
 
 pub async fn refuse_revoked_publisher(

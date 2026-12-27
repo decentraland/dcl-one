@@ -323,7 +323,8 @@ async fn closed_communities_refuse_new_requests_and_auto_accept() {
 }
 
 /// A suspended community is in neither its members' lists nor the invites a
-/// host can send, and no total counts it.
+/// host can send, nor in a wallet's own requests and invites, and no total
+/// counts it.
 #[tokio::test]
 async fn a_suspended_community_leaves_the_member_and_invite_lists() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
@@ -356,5 +357,68 @@ async fn a_suspended_community_leaves_the_member_and_invite_lists() {
     assert_eq!(listed["data"]["total"], 1, "{listed}");
     assert_eq!(past["data"]["total"], 1, "{past}");
     assert_eq!(ids(&invites["data"]), [open.to_string()]);
+
+    for kind in ["request_to_join", "invite"] {
+        let asker = wallet();
+        let asked = rig.request(open, &asker, kind).await;
+        rig.request(suspended, &asker, kind).await;
+        for (page, listed) in [("limit=1", vec![asked.to_string()]), ("offset=1", vec![])] {
+            let path = format!("/v2/members/{}/requests?type={kind}&{page}", asker.address);
+            let (_, asking) = hit(&rig.app, Case::new("get", &path).signed(&asker).await).await;
+            assert_eq!(ids(&asking["data"]["results"]), listed, "{page}");
+            assert_eq!(asking["data"]["total"], 1, "{page}: {asking}");
+        }
+    }
+    rig.finish();
+}
+
+/// A deleted or suspended community takes nobody in directly, and a suspended
+/// one shows its owner no requests, as it shows no bans.
+#[tokio::test]
+async fn closed_communities_take_no_members_and_list_no_requests() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    for (closing, listed) in [
+        (
+            "UPDATE social.communities SET active = FALSE WHERE id = $1",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "UPDATE social.communities SET suspended = TRUE, suspended_at = now(), suspended_by = 'op' WHERE id = $1",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (owner, joiner) = (wallet(), wallet());
+        let community = rig.community(&owner, false).await;
+        let invite = rig.request(community, &joiner, "invite").await;
+        sqlx::query(closing)
+            .bind(community)
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+
+        let path = format!("/v1/communities/{community}/members");
+        let (status, body) = hit(&rig.app, Case::new("post", &path).signed(&joiner).await).await;
+        let missing = format!("Community not found: {community}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{closing}: {body}");
+        assert_eq!(body["message"], missing.as_str(), "{closing}");
+        assert_eq!(rig.role_of(community, &joiner).await, None, "{closing}");
+        let kept: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM social.community_requests WHERE community_id = $1")
+                .bind(community)
+                .fetch_all(&rig.pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, [invite], "{closing}");
+
+        for version in ["v1", "v2"] {
+            let path = format!("/{version}/communities/{community}/requests");
+            let (status, body) = hit(&rig.app, Case::new("get", &path).signed(&owner).await).await;
+            assert_eq!(status, listed, "{closing}: {body}");
+            let (status, body) = hit(&rig.app, Case::new("get", &path).signed(&joiner).await).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{closing}: {body}");
+        }
+    }
     rig.finish();
 }

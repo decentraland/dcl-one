@@ -3103,6 +3103,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "economy.relay_recovery_due_idx",
     "economy.relay_requests_call_idx",
     "economy.relay_requests_expiry_idx",
+    "land_authz.account_right_operator_idx",
     "shop.broker_activity_released_idx",
     "shop.broker_activity_buy_idx",
     "shop.legacy_order_polygon_item_expiry_idx",

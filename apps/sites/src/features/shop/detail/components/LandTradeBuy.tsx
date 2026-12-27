@@ -4,7 +4,6 @@
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
-import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
@@ -30,18 +29,18 @@ import {
   DialogWarning,
   ErrorBody,
   PendingBody,
-  ProcessingBody,
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
-import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
+import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
+import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 
 type LandTradeBuyProps = {
   name: string;
@@ -72,17 +71,10 @@ type LandTradeBuyProps = {
 /** `note`: what was still confirming before the purchase did, so Buy has one step less. */
 type Phase =
   | { kind: "review"; note?: string }
-  | { kind: "working"; step: OrderPhase }
+  | PurchaseUnderWay
   | { kind: "success"; txHash: string }
   | Extract<PurchaseFailure, { kind: "error" }>
   | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
-
-const STEP_TEXT: Record<OrderPhase, string> = {
-  clearing: CLEARING_FIRST,
-  approving: "Allow the marketplace to use your MANA in your wallet…",
-  confirming: "Confirm the purchase in your wallet…",
-  pending: "Waiting for the transaction to confirm…",
-};
 
 /** A plain listing's price in MANA (`plainListing`): null for a USD-pegged one and for a trade of any other shape. */
 export function tradeManaPrice(trade: Trade): ManaWei | null {
@@ -158,7 +150,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
 
   async function buy() {
     if (!ready || !provider || busy || !current || !wallet.account || price === null) return;
-    setPhase({ kind: "working", step: "approving" });
+    setPhase(purchaseOf({ name, price, chainId, spender: current.contract }));
     let sent: string | null = null;
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: land ?? current.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721) ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
     try {
@@ -168,7 +160,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         review: attempts.begin(),
         trade: current,
         token: land,
-        onPhase: (step) => setPhase({ kind: "working", step }),
+        onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {
           sent = h;
         },
@@ -186,6 +178,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   }
 
   const item: CartLineDisplay = display ?? { name };
+  const frame = phase.kind === "working" ? purchaseFrame(phase) : null;
   const balance: DialogBalance = { mana: mana.data == null ? null : (mana.data as ManaWei), network: manaNetwork };
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
   useTxWatch(
@@ -204,7 +197,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   // Failures and a moved price are announced as alerts where they are drawn.
   const status =
     phase.kind === "working"
-      ? STEP_TEXT[phase.step]
+      ? purchaseStatus(phase)
       : confirming
         ? stillPending(confirming)
           : phase.kind === "success"
@@ -219,14 +212,15 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
     <DialogShell
-      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : (frame?.title ?? "Buy Item")}
       titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
+      titled={frame?.titled}
       balance={balance}
       testId="land-trade-buy"
       busy={busy}
       onClose={close}
-      tall={busy}
+      tall={busy && !frame?.titled}
       phase={phase.kind}
       status={status}
     >
@@ -279,7 +273,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         </DialogBody>
       ) : null}
 
-      {phase.kind === "working" ? <ProcessingBody text={STEP_TEXT[phase.step]} /> : null}
+      {phase.kind === "working" ? <ManaPurchaseSteps purchase={phase} /> : null}
 
       {confirming ? (
         <PendingBody text={stillPending(confirming)} testId="order-pending" checking>

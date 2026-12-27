@@ -477,6 +477,12 @@ describe("EthereumOffer", () => {
     fireEvent.change(date, { target: { value: dateInputValue(NOW) } });
     expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+    const last = (date as HTMLInputElement).max;
+    fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
+    expect(screen.getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+    fireEvent.change(date, { target: { value: last } });
+    expect(sendButton()).toBeEnabled();
     const chosen = dateInputValue(NOW + 2 * 86_400_000);
     fireEvent.change(date, { target: { value: chosen } });
     await send();
@@ -587,12 +593,15 @@ describe("EthereumOffer", () => {
     expect(await screen.findByLabelText("Offer amount")).toBeInTheDocument();
   });
 
-  it("should say what the node refused", async () => {
-    api.post.mockRejectedValue(new ShopApiError("The offer is too low.", 400, "/v1/trades"));
+  it.each([
+    ["The offer is too low.", "The offer is too low. The offer wasn't sent."],
+    ["the trade must expire within 365 days", "Choose a date less than a year from today. The offer wasn't sent."],
+  ])("should say why the node refused it: %s", async (message, said) => {
+    api.post.mockRejectedValue(new ShopApiError(message, 400, "/v1/trades"));
     await mount();
     await type();
     await send();
-    expect(await screen.findByText("The offer is too low. The offer wasn't sent.")).toBeInTheDocument();
+    expect(await screen.findByText(said)).toBeInTheDocument();
   });
 
   it("should wait for another purchase or offer on its way", async () => {

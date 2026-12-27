@@ -746,7 +746,11 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         };
 
-        for pending in [0, 1] {
+        // The first check must not wait its minute, and the second has a minute to arrive.
+        for (pending, checks, sleep) in [
+            (0, 3, Duration::from_secs(60)),
+            (1, 6_000, Duration::from_millis(10)),
+        ] {
             let calls = Arc::new(AtomicUsize::new(0));
             let observed = calls.clone();
             let app = axum::Router::new().route("/api/v1/relayers/rid/transactions/tx", axum::routing::get(move || {
@@ -767,15 +771,11 @@ mod tests {
                 "rid",
                 "key",
                 "fast",
-                3,
-                if pending == 0 {
-                    Duration::from_secs(60)
-                } else {
-                    Duration::from_millis(10)
-                },
+                checks,
+                sleep,
             );
             let result = tokio::time::timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 relayer.wait_for_broadcast("tx", None, None),
             )
             .await

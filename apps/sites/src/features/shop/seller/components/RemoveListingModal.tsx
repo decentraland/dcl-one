@@ -285,6 +285,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       } else {
         if (!order) throw new ListingGoneError();
         txHash = await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait }), answered), retry);
+        markListingCancelled(qc, listing.id);
       }
 
       // Show the receipt immediately. A lagging index cannot keep the dialog busy or prove all sales are gone.

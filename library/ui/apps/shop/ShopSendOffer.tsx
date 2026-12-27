@@ -97,6 +97,8 @@ export type ShopSendOfferStep =
       expiresAt: string
       /** The first day the expiration may be, `YYYY-MM-DD`. */
       minExpiresAt: string
+      /** The last day it may be, `YYYY-MM-DD`; left out when there is none. */
+      maxExpiresAt?: string
       onExpiresAt: (value: string) => void
       expiresAtError?: string
       /** Under the fields: how long the offer lasts and what ending it sooner takes. */
@@ -373,6 +375,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 type="date"
                 value={step.expiresAt}
                 min={step.minExpiresAt}
+                max={step.maxExpiresAt}
                 error={step.expiresAtError}
                 onChange={(event) => step.onExpiresAt(event.target.value)}
               />

@@ -1,5 +1,6 @@
 //! Community federation mutations.
 
+use super::super::write_support::Refusal;
 use super::*;
 
 pub(super) async fn create(ctx: &Ctx<'_>) -> Response {
@@ -168,9 +169,32 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
             return error.into_response();
         }
     }
-    let signature_hash = signed.signature_hash();
-    let applied: sqlx::Result<()> = async {
-        let mut tx = ctx.state.pool.begin().await?;
+    let (state, label) = (ctx.state.clone(), id.to_owned());
+    // A change to public accepts the requests to join, as the REST update does,
+    // and in a task as there: a request that ends early leaves nobody untold.
+    let applied: sqlx::Result<Result<_, Response>> = crate::shared::task::spawn_with(async move {
+        let m = &signed.message;
+        let signature_hash = signed.signature_hash();
+        let mut guard = match m.private {
+            Some(false) => Some(super::super::write_support::acquire_membership(&state.pool, community).await?),
+            _ => None,
+        };
+        let mut tx = match guard.as_mut() {
+            Some(guard) => guard.begin().await?,
+            None => state.pool.begin().await?,
+        };
+        let mut opens = false;
+        if m.private == Some(false) {
+            if let Err(refused) =
+                super::super::requests::lock_open_community(&mut tx, community).await
+            {
+                return Ok(Err(*refused));
+            }
+            opens = sqlx::query_scalar("SELECT private FROM social.communities WHERE id = $1")
+                .bind(community)
+                .fetch_one(&mut *tx)
+                .await?;
+        }
         sqlx::query(
             "UPDATE social.communities SET name = COALESCE($2, name), description = COALESCE($3, description), \
                private = COALESCE($4, private), unlisted = COALESCE($5, unlisted), updated_at = timezone('UTC', now()) WHERE id = $1",
@@ -182,11 +206,28 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
         .bind(m.unlisted)
         .execute(&mut *tx)
         .await?;
+        let accepted = if opens {
+            super::super::communities::accept_requests_to_join(&mut tx, community).await?
+        } else {
+            Vec::new()
+        };
         record(&mut tx, &signature_hash, &m.community_id, community, &signer, signed.signed_at, &payload(m), &Entry { kind: "update", ..Default::default() }).await?;
-        tx.commit().await
+        tx.commit().await?;
+        if !accepted.is_empty() {
+            crate::shared::task::spawn(async move {
+                super::super::communities::community_opened(&state, community, &label, &accepted)
+                    .await;
+            });
+        }
+        Ok(Ok(signature_hash))
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::WorkerCrashed));
+    match applied {
+        Ok(Ok(signature_hash)) => ok(signature_hash),
+        Ok(Err(refused)) => refused,
+        Err(e) => db_err(e),
     }
-    .await;
-    applied.map(|_| ok(signature_hash)).unwrap_or_else(db_err)
 }
 
 pub(super) async fn delete(ctx: &Ctx<'_>, id: &str) -> Response {
@@ -221,9 +262,9 @@ pub(super) async fn delete(ctx: &Ctx<'_>, id: &str) -> Response {
 }
 
 /// Logs a role action and projects it into the member row unless a newer
-/// one on the same member was logged first. `None` refuses a grant to a
-/// banned member: under the membership lock the REST writers take, a ban
-/// committed after the handler's pre-check is still seen.
+/// one on the same member was logged first. Under the membership lock the REST
+/// writers take, a join reads its community again and a grant the ban, so
+/// what was committed after the handler's pre-check is still seen.
 #[allow(
     clippy::too_many_arguments,
     reason = "the role change needs the signed message, its parties and the extra write"
@@ -237,12 +278,24 @@ async fn apply_role_action<T: TypedMessage>(
     member: &Address,
     role: &'static str,
     extra: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<()>,
-) -> sqlx::Result<Option<String>> {
+) -> sqlx::Result<Result<String, Refusal>> {
     let signature_hash = signed.signature_hash();
     let mut removed = false;
     let grants = matches!(role, "member" | "mod" | "owner");
     let mut guard = super::super::write_support::acquire_membership(&state.pool, community).await?;
     let mut tx = guard.begin().await?;
+    if T::PRIMARY_TYPE == "CommunityJoin" {
+        let private = sqlx::query_scalar(
+            "SELECT private FROM social.communities \
+              WHERE id = $1 AND active AND NOT suspended FOR UPDATE",
+        )
+        .bind(community)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Err(refused) = joins_directly(community, private) {
+            return Ok(Err(refused));
+        }
+    }
     if grants
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM social.community_bans \
@@ -253,7 +306,10 @@ async fn apply_role_action<T: TypedMessage>(
         .fetch_one(&mut *tx)
         .await?
     {
-        return Ok(None);
+        return Ok(Err(Box::new(err_json(
+            StatusCode::FORBIDDEN,
+            "banned from community",
+        ))));
     }
     if T::PRIMARY_TYPE == "CommunityJoin"
         && sqlx::query_scalar::<_, bool>(
@@ -268,7 +324,7 @@ async fn apply_role_action<T: TypedMessage>(
         // create a newer role action that can suppress a real role update.
         // Preflight already consumed the nonce, so replay still fails.
         tx.commit().await?;
-        return Ok(Some(signature_hash));
+        return Ok(Ok(signature_hash));
     }
     let fresh = record(
         &mut tx,
@@ -331,15 +387,32 @@ async fn apply_role_action<T: TypedMessage>(
     if removed {
         state.member_removed_from_worlds(community, member);
     }
-    Ok(Some(signature_hash))
+    Ok(Ok(signature_hash))
 }
 
-/// A role action that grants membership answers 403 when its member is banned.
-fn role_action_reply(result: sqlx::Result<Option<String>>) -> Response {
+fn role_action_reply(result: sqlx::Result<Result<String, Refusal>>) -> Response {
     match result {
-        Ok(Some(signature_hash)) => ok(signature_hash),
-        Ok(None) => err_json(StatusCode::FORBIDDEN, "banned from community"),
+        Ok(Ok(signature_hash)) => ok(signature_hash),
+        Ok(Err(refused)) => *refused,
         Err(e) => db_err(e),
+    }
+}
+
+/// Only an open public community takes a direct join. `private` is
+/// `queries::is_private`'s answer.
+fn joins_directly(id: impl std::fmt::Display, private: Option<bool>) -> Result<(), Refusal> {
+    match private {
+        None => Err(Box::new(err_json(
+            StatusCode::NOT_FOUND,
+            "community not found",
+        ))),
+        Some(true) => Err(Box::new(err_json(
+            StatusCode::UNAUTHORIZED,
+            format!(
+                "Cannot join private community {id} directly; a join request or invite is required"
+            ),
+        ))),
+        Some(false) => Ok(()),
     }
 }
 
@@ -356,16 +429,11 @@ pub(super) async fn join(ctx: &Ctx<'_>, id: &str) -> Response {
         Err(r) => return *r,
     };
     match super::super::queries::is_private(&ctx.state.pool, community).await {
-        Ok(None) => return err_json(StatusCode::NOT_FOUND, "community not found"),
-        Ok(Some(true)) => {
-            return err_json(
-                StatusCode::UNAUTHORIZED,
-                format!(
-                    "Cannot join private community {id} directly; a join request or invite is required"
-                ),
-            );
+        Ok(private) => {
+            if let Err(refused) = joins_directly(id, private) {
+                return *refused;
+            }
         }
-        Ok(Some(false)) => {}
         Err(e) => return db_err(e),
     }
     match is_banned(ctx.state, community, &signer).await {
@@ -531,7 +599,7 @@ pub(super) async fn ban(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
     })
     .await;
     match result {
-        Ok(Some(sig)) => {
+        Ok(Ok(sig)) => {
             ctx.state
                 .evict_from_private_community_voice(community, &target)
                 .await;

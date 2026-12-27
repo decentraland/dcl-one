@@ -34,12 +34,6 @@ pub const NEW_ROW_PRIVATE_MESSAGES_PRIVACY: &str = "only_friends";
 pub const DEFAULT_BLOCKED_USERS_MESSAGES_VISIBILITY: &str = "show_messages";
 pub const DEFAULT_SHOW_SITUATION_REACTIONS: &str = "show";
 
-/// Liveness of a presence row that never confirmed / lost its connection
-/// (the comms gatekeeper's `VOICE_CHAT_CONNECTION_INTERRUPTED_TTL` and
-/// `VOICE_CHAT_INITIAL_CONNECTION_TTL` defaults).
-pub const VOICE_CONNECTION_INTERRUPTED_TTL_MS: i64 = 300_000;
-pub const VOICE_INITIAL_CONNECTION_TTL_MS: i64 = 300_000;
-
 #[derive(Clone)]
 pub struct Db {
     pool: PgPool,
@@ -48,9 +42,13 @@ pub struct Db {
     voice_due: Arc<AtomicI64>,
 }
 
-/// The most wallets a page of co-members looks up one by one (`Db::connectivity_members_page`);
-/// past about this many, reading the co-members is faster.
+/// The most listed wallets a page of co-members looks up by index
+/// (`Db::connectivity_members_page`); past about this many, reading the co-members is faster.
 pub(super) const FEW_LISTED: usize = 500;
+
+/// The most communities a wallet is in for that lookup to go through each of them; past about
+/// this many, finding all communities of the listed wallets is faster.
+pub(super) const FEW_COMMUNITIES: usize = 4;
 
 /// The counterparty of `$1` in the pair: the requester on the received list,
 /// the requested party on the sent list (upstream `getReceivedFriendshipRequests`
@@ -112,16 +110,6 @@ fn friends_from() -> String {
 /// The pair probe on the expressions of `friendships_unordered_pair_uidx`.
 const PAIR_COND: &str = "LEAST(address_requester, address_requested) = LEAST($1, $2) \
      AND GREATEST(address_requester, address_requested) = GREATEST($1, $2)";
-
-/// The comms gatekeeper's "connected" predicate over a presence row `p`,
-/// with the bind names of `now`, the interrupted TTL and the initial TTL.
-fn presence_live_cond(now: &str, interrupted_ttl: &str, initial_ttl: &str) -> String {
-    format!(
-        "(p.status = 'connected' \
-         OR (p.status = 'connection_interrupted' AND p.status_updated_at > {now} - ({interrupted_ttl} * interval '1 millisecond')) \
-         OR (p.status = 'not_connected' AND p.joined_at > {now} - ({initial_ttl} * interval '1 millisecond')))"
-    )
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -887,34 +875,6 @@ impl Db {
             .collect())
     }
 
-    pub async fn are_users_being_called_or_calling_someone(
-        &self,
-        addresses: &[String],
-        _expiration_ms: i64,
-    ) -> Result<bool, DbError> {
-        let normalized: Vec<String> = addresses.iter().map(|a| a.to_lowercase()).collect();
-        let busy: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM social.private_voice_chats \
-             WHERE (caller_address = ANY($1) OR callee_address = ANY($1)) \
-               AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=private_voice_chats.id))",
-        )
-        .bind(&normalized)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(busy)
-    }
-
-    pub async fn friendship_is_active(&self, a: &str, b: &str) -> Result<Option<bool>, DbError> {
-        let row: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT is_active FROM social.friendships WHERE {PAIR_COND} LIMIT 1"
-        )))
-        .bind(a.to_lowercase())
-        .bind(b.to_lowercase())
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row)
-    }
-
     /// One read for every gate of `start_private_voice_chat`: blocks, both
     /// privacy settings, the friendship, the busy probe and the four presence
     /// probes the old service asked the gatekeeper for.
@@ -953,37 +913,6 @@ impl Db {
         })
     }
 
-    /// The comms gatekeeper's `/users/{address}/voice-chat-status`: live
-    /// presence in a private call room.
-    pub async fn is_user_in_private_voice_chat(&self, address: &str) -> Result<bool, DbError> {
-        let found: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.address = $1 AND {})",
-            presence_live_cond("$2", "$3", "$4")
-        )))
-        .bind(address.to_lowercase())
-        .bind(now_naive())
-        .bind(VOICE_CONNECTION_INTERRUPTED_TTL_MS)
-        .bind(VOICE_INITIAL_CONNECTION_TTL_MS)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(found)
-    }
-
-    /// The gatekeeper's `/users/{address}/community-voice-chat-status`.
-    pub async fn is_user_in_community_voice_chat(&self, address: &str) -> Result<bool, DbError> {
-        let found: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM social.community_voice_chat_users p WHERE p.address = $1 AND {})",
-            presence_live_cond("$2", "$3", "$4")
-        )))
-        .bind(address.to_lowercase())
-        .bind(now_naive())
-        .bind(VOICE_CONNECTION_INTERRUPTED_TTL_MS)
-        .bind(VOICE_INITIAL_CONNECTION_TTL_MS)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(found)
-    }
-
     pub async fn get_private_voice_chat(
         &self,
         call_id: Uuid,
@@ -1007,21 +936,6 @@ impl Db {
         )))
         .bind(callee.to_lowercase())
         .bind(expiration_ms)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.as_ref().map(voice_row))
-    }
-
-    /// The pending call this address is on, on either side.
-    pub async fn get_private_voice_chat_of_user(
-        &self,
-        address: &str,
-    ) -> Result<Option<PrivateVoiceChatRow>, DbError> {
-        let row = sqlx::query(
-            "SELECT id, caller_address, callee_address FROM social.private_voice_chats \
-             WHERE (caller_address = $1 OR callee_address = $1) AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=private_voice_chats.id) ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(address.to_lowercase())
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.as_ref().map(voice_row))
@@ -1144,9 +1058,10 @@ impl Db {
 
     /// The co-members of `address`, of them only those in `among` when given. The
     /// membership PK (community_id, member_address) is the stable two-column cursor.
-    /// `= ANY` would prepare `among` again for each community, so up to [`FEW_LISTED`] are looked
-    /// up by index, and more are hashed once and tested as the co-members are read in order
-    /// (`IS TRUE` keeps that a filter: the planner would make it a join).
+    /// Up to [`FEW_LISTED`] are looked up by index. `= ANY` prepares the list again for each
+    /// community it is looked up in, so above [`FEW_COMMUNITIES`] the lookup starts from the list;
+    /// one half of the UNION runs. A longer list is hashed once and tested as the co-members are
+    /// read in order. `IS TRUE` keeps both tests a filter: the planner would make them a join.
     pub async fn connectivity_members_page(
         &self,
         address: &str,
@@ -1154,19 +1069,41 @@ impl Db {
         among: Option<&[String]>,
     ) -> Result<Vec<(Uuid, String)>, DbError> {
         let (community, member) = after.unwrap_or((Uuid::nil(), String::new()));
-        let among_condition = match among.map(<[String]>::len) {
-            None => "",
-            Some(0..=FEW_LISTED) => "AND m.member_address IN (SELECT unnest($4::text[]))",
-            Some(_) => "AND (m.member_address IN (SELECT unnest($4::text[]))) IS TRUE",
+        let query = if among.is_some_and(|among| among.len() <= FEW_LISTED) {
+            format!(
+                "WITH own AS MATERIALIZED ( \
+                   SELECT community_id FROM social.community_members WHERE member_address = $1 \
+                 ), found AS ( \
+                   SELECT m.community_id, m.member_address \
+                   FROM own JOIN social.community_members m USING (community_id) \
+                   WHERE m.member_address = ANY($4) \
+                     AND (SELECT count(*) FROM own) <= {FEW_COMMUNITIES} \
+                   UNION ALL \
+                   SELECT m.community_id, m.member_address FROM social.community_members m \
+                   WHERE m.member_address = ANY($4) \
+                     AND (SELECT count(*) FROM own) > {FEW_COMMUNITIES} \
+                     AND (m.community_id IN (SELECT community_id FROM own)) IS TRUE \
+                 ) \
+                 SELECT f.community_id, f.member_address FROM found f \
+                 JOIN social.communities c ON c.id = f.community_id AND c.active \
+                 WHERE f.member_address <> $1 \
+                   AND (f.community_id, f.member_address) > ($2, $3) \
+                 ORDER BY f.community_id, f.member_address LIMIT 256"
+            )
+        } else {
+            let among_condition = among.map_or(
+                "",
+                |_| "AND (m.member_address IN (SELECT unnest($4::text[]))) IS TRUE",
+            );
+            format!(
+                "SELECT m.community_id, m.member_address FROM social.community_members m \
+                 JOIN social.communities c ON c.id = m.community_id AND c.active \
+                 JOIN social.community_members own ON own.community_id = m.community_id AND own.member_address = $1 \
+                 WHERE m.member_address <> $1 {among_condition} \
+                   AND (m.community_id, m.member_address) > ($2, $3) \
+                 ORDER BY m.community_id, m.member_address LIMIT 256"
+            )
         };
-        let query = format!(
-            "SELECT m.community_id, m.member_address FROM social.community_members m \
-             JOIN social.communities c ON c.id = m.community_id AND c.active \
-             JOIN social.community_members own ON own.community_id = m.community_id AND own.member_address = $1 \
-             WHERE m.member_address <> $1 {among_condition} \
-               AND (m.community_id, m.member_address) > ($2, $3) \
-             ORDER BY m.community_id, m.member_address LIMIT 256"
-        );
         let mut query = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(address.to_lowercase())
             .bind(community)
@@ -1227,34 +1164,6 @@ impl Db {
                 banned: row.get("banned_b"),
             },
         })
-    }
-
-    /// `(community_id, member_address)` for every other member of every
-    /// active community this address belongs to (the presence fan-out); an
-    /// inactive one's members (a deactivated mirrored community keeps them)
-    /// are inert.
-    pub async fn community_co_members(
-        &self,
-        address: &str,
-    ) -> Result<Vec<(String, String)>, DbError> {
-        let rows = sqlx::query(
-            "SELECT m.community_id, m.member_address FROM social.community_members m \
-             JOIN social.communities c ON c.id = m.community_id AND c.active \
-             WHERE m.member_address <> $1 \
-               AND m.community_id IN (SELECT community_id FROM social.community_members WHERE member_address = $1)",
-        )
-        .bind(address.to_lowercase())
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                (
-                    r.get::<Uuid, _>("community_id").to_string(),
-                    r.get::<String, _>("member_address"),
-                )
-            })
-            .collect())
     }
 }
 
