@@ -1,19 +1,19 @@
 import { useEffect, useState } from "react";
-import { parseAbi } from "viem";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { orderMarketplaces } from "@shop/market/lib/contracts";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { pageLocks } from "@web-core/web-lock";
 import { DialogButton, DialogLinkButton } from "../../checkout/components/CheckoutDialog";
 import type { Block } from "../../market/components/tokenDialog";
 import { lookAtReceipt, useTxWatch } from "../../market/components/useTxWatch";
 import { readContract } from "../../market/lib/rpc";
-import { tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
+import { CANCELLED_SIGNATURES_ABI, tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
 import { onChainTrade } from "../../market/lib/trades";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS } from "../../market/lib/tx";
 import { verifyOwnTrade, orderGone, type ListingRef } from "../../market/purchase/ownListing";
 import {
-  canRetryCancellation, type CancellationAttempt, CancellationBusy, CancellationUnavailable, onCancellationUnlock, settleCancellation, useCancellationAttempt, withCancellation,
+  canRetryCancellation, type CancellationAttempt, cancellationAttempt, CancellationBusy, CancellationUnavailable, endedCancellation, onCancellationUnlock, settleCancellation, useCancellationAttempt, withCancellation,
 } from "../../market/store/cancellationAttempts";
 
 type Token = { owner: string; chainId: number; contractAddress: string; tokenId: string };
@@ -24,6 +24,12 @@ export function cancellationTarget(token: Token, listing: ListingRef, market?: s
   const lock = [token.chainId, token.owner.toLowerCase(), token.contractAddress.toLowerCase(), token.tokenId].join(":");
   const key = JSON.stringify([lock, listing.kind, listing.kind === "order" ? market?.toLowerCase() : null, listing.id]);
   return { key, lock, listing, market };
+}
+
+/** Whether this browser knows the listing with that id came down: here, in another tab or before a reload. The index may still have it. */
+export function sawRemoved(token: Token, id: string): boolean {
+  const targets = [cancellationTarget(token, { kind: "trade", id }), ...orderMarketplaces(token.chainId).map((market) => cancellationTarget(token, { kind: "order", id }, market))];
+  return targets.some(({ key }) => endedCancellation(cancellationAttempt(key)));
 }
 
 export const inProgress = "A request to remove this listing may still be in progress. Check My items before trying again.";
@@ -55,8 +61,6 @@ export const inactiveListing = "This listing is no longer active. Check My items
 
 export class RemovalCheckFailed extends Error {}
 
-const cancelled = parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]);
-
 async function ended(token: Token, { listing, market }: Target) {
   if (listing.kind === "order") {
     if (!market) throw new RemovalCheckFailed();
@@ -66,7 +70,7 @@ async function ended(token: Token, { listing, market }: Target) {
   if (!trade) throw new RemovalCheckFailed();
   const keys = tradeSignatureKeys(onChainTrade(trade, token.owner) as unknown as OnChainTrade, trade.contract, token.chainId);
   const reads = await Promise.allSettled(keys.map((key) => readContract({
-    chainId: token.chainId as ChainId, address: trade.contract, abi: cancelled, functionName: "cancelledSignatures", args: [key],
+    chainId: token.chainId as ChainId, address: trade.contract, abi: CANCELLED_SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key],
   })));
   if (reads.some((read) => read.status === "fulfilled" && read.value === true)) return true;
   // Polling can wait for another read. A retry needs a definite negative for every key.

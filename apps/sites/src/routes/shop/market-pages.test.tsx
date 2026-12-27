@@ -387,6 +387,42 @@ describe("My items", () => {
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
 
+  it("asks once for the next page asked for offline when the list is filtered otherwise meanwhile", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const pages: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/nfts$/,
+      reply: ({ url }) => {
+        const skip = Number(url.searchParams.get("skip"));
+        const name = url.searchParams.get("isOnSale") === null ? "any" : "kept";
+        return { body: { data: Array.from({ length: 48 }, (_, i) => nftRow({ tokenId: `${skip + i}`, name: `${name} ${skip + i}` })), total: 200 } };
+      },
+    };
+    const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [pages, importable(0)] });
+    const asked = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts") && r.url.searchParams.get("isOnSale") === null).map((r) => r.url.searchParams.get("skip"));
+    const pause = () => act(() => new Promise((done) => setTimeout(done, 100)));
+    const filter = async (status: string, first: string) => {
+      fireEvent.click(screen.getByRole("radio", { name: status }));
+      await screen.findByText(first);
+      await pause();
+    };
+    await screen.findByText("any 0");
+    await filter("Not for Sale", "kept 0");
+    await filter("All", "any 0");
+    const before = asked().length;
+    onlineManager.setOnline(false);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    await filter("Not for Sale", "kept 0");
+    await filter("All", "any 0");
+    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText("any 48")).toBeInTheDocument();
+    await pause();
+    expect(asked().slice(before)).toEqual(["48"]);
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
   it("keeps the items it shows when the next page can't be read, and asks for that page again", async () => {
     let down = true;
     const more: FakeRoute = {
@@ -1775,7 +1811,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. Your authorization for 180 MANA stays.")).toBeInTheDocument();
+        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The authorization stays.")).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.posted).toHaveLength(0);
         // Reported as the user's own decline, not as an unknown failure.
@@ -1854,7 +1890,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["Authorize", "MetaTransaction", /declined|cancelled|rejected/i, 0],
-        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. Your authorization for 180 MANA stays.", 1],
+        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. The authorization stays.", 1],
       ] as const)("stays on its step when the wallet declines %s, and goes on with the next press", async (step, primaryType, says, out) => {
         const m = await start();
         const request = m.wallet.request.bind(m.wallet);
@@ -1966,6 +2002,18 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
       };
 
+      it("stays on its step, for the new amounts, when the open offers changed while it confirms", async () => {
+        let open: number[] = [100];
+        const m = await confirming({ bids: { ...others(100), reply: (request) => others(...open).reply(request) } });
+        open = [100, 50];
+        press("Authorize");
+        expect(await within(complete()).findByText(`${CONFIRMING} The offer wasn't sent.`)).toBeInTheDocument();
+        expect(complete()).toHaveTextContent("Up to 230 MANA: 80 for this offer and 150 for your other open offers.");
+        expect(screen.queryByText(/nothing was sent/i)).toBeNull();
+        expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
+        expect([relayed.length, m.posted.length]).toEqual([1, 0]);
+      });
+
       it("stays on its step when the press that checks it can't read the balance, and never says that nothing was sent", async () => {
         let down = false;
         const m = await confirming({
@@ -2037,6 +2085,112 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         act(() => onlineManager.setOnline(true));
         await waitFor(() => expect(within(complete()).queryByText("Checking your MANA authorization…")).toBeNull());
         expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("stays on its step when the press that checks it can't read the open offers", async () => {
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        state.down = true;
+        press("Authorize");
+        await waitFor(() => expect(m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.status)).toEqual(["error"]));
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
+        expect(screen.queryByText(/couldn't check your other offers/)).toBeNull();
+        expect(screen.queryByLabelText("Offer amount")).toBeNull();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("keeps the form once it is back, whatever a later read says", async () => {
+        let held: bigint | null = 1000n;
+        const m = await confirming({
+          balance: () => {
+            if (held === null) throw new Error("no answer");
+            return held * WHOLE;
+          },
+        });
+        const reads = async (next: bigint | null) => {
+          held = next;
+          await act(() => m.client.refetchQueries({ queryKey: ["mana-balance"] }));
+          await act(() => vi.advanceTimersByTimeAsync(20));
+        };
+        await reads(50n);
+        expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+        for (const next of [null, 1000n]) {
+          await reads(next);
+          expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+          expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();
+        }
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("counts one found confirmed by a read as authorized: Sign offer keeps its step when it can't read the balance", async () => {
+        let [mined, down] = [false, false];
+        const m = await confirming({
+          pending: () => !mined,
+          allowance: () => (mined ? granted() : 0n),
+          balance: () => {
+            if (down) throw new Error("no answer");
+            return 1000n * WHOLE;
+          },
+        });
+        mined = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await screen.findByRole("button", { name: "Sign offer" });
+        down = true;
+        for (const _ of [1, 2]) {
+          press("Sign offer");
+          expect(await within(complete()).findByText("We couldn't check your MANA balance. The offer wasn't sent.")).toBeInTheDocument();
+          await act(() => vi.advanceTimersByTimeAsync(20));
+          expect(screen.getByRole("button", { name: "Sign offer" })).toBeEnabled();
+        }
+        down = false;
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["MetaTransaction", "Trade"]);
+      });
+
+      it("is over once another one is asked for: the form comes back when that one is declined and what it covers can't be read", async () => {
+        let mined = false;
+        const state = { down: false };
+        // It got in, and what it allowed was taken back.
+        const m = await confirming({ pending: () => !mined, bids: failTerms(state) });
+        mined = true;
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+          if (args.method === "eth_signTypedData_v4") throw Object.assign(new Error("declined"), { code: 4001 });
+          return request(args);
+        });
+        press("Authorize");
+        expect(await within(complete()).findByText(/declined|cancelled|rejected/i)).toBeInTheDocument();
+        state.down = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
+        expect(relayed).toHaveLength(1);
+      });
+
+      const close = () => within(complete()).queryByRole("button", { name: "Close" });
+
+      it("can't be closed once Authorize may ask the wallet", async () => {
+        let stalls = false;
+        await confirming({ balance: () => (stalls ? STALL : 1000n * WHOLE) });
+        expect(close()).toBeEnabled();
+        stalls = true;
+        press("Authorize");
+        expect(await within(complete()).findByText("Checking your MANA balance…")).toBeInTheDocument();
+        expect(close()).toBeNull();
+      });
+
+      it("can be closed while it is only read again, as offline that may take long", async () => {
+        onTestFinished(() => onlineManager.setOnline(true));
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        await unreadTerms(m, state);
+        onlineManager.setOnline(false);
+        press("Authorize");
+        await within(complete()).findByText("Checking your MANA authorization…");
+        fireEvent.click(close()!);
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull());
         expect(relayed).toHaveLength(1);
       });
 
