@@ -9486,10 +9486,12 @@ name, then build it again.
 
 ## Trade expiration on writes
 
-`POST /v1/trades` accepts item orders, NFT listings and bids expiring at
+`POST /v1/trades` accepts NFT listings and bids expiring at
 most 365 days after the server checks the request. The limit includes the
-last millisecond, even for trades that become effective later. The check
-runs before any trade insert and adds no database reads. Existing rows,
+last millisecond, even for trades that become effective later. Primary
+item orders (`public_item_order`) have no upper limit. They still require
+a collection item and its creator's signature. The check runs before
+insertion and adds no database reads. Existing rows,
 the upstream mirror and the marketplace-server import keep their original
 expirations. A signature issued elsewhere remains visible under the usual
 read rules until it expires or is closed.

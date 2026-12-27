@@ -1,7 +1,7 @@
 //! `POST /v1/trades`: a wallet-signed off-chain listing or bid accepted as
 //! local authority (`shop.trades`, `mirrored_from` NULL) behind
-//! `DATA_WRITES_ENABLED`. New trades must expire within 365 days and use
-//! the current marketplace. The signed-fetch chain must carry
+//! `DATA_WRITES_ENABLED`. New NFT listings and bids must expire within
+//! 365 days. Trades use the current marketplace. The signed-fetch chain must carry
 //! `signer` dcl:marketplace|dcl:builder and intent `dcl:create-trade`, the
 //! recovered address must be the trade's signer, the EIP-712 signature must
 //! verify against the chain's current off-chain marketplace (v3; one that
@@ -1353,7 +1353,9 @@ pub async fn create_trade(
     if trade.checks.expiration < now_ms {
         return Err(TradeCreationError::Expired);
     }
-    if trade.checks.expiration > now_ms.saturating_add(MAX_TRADE_EXPIRATION_MS) {
+    if trade.trade_type != TRADE_TYPE_PUBLIC_ITEM_ORDER
+        && trade.checks.expiration > now_ms.saturating_add(MAX_TRADE_EXPIRATION_MS)
+    {
         return Err(TradeCreationError::ExpirationTooFar);
     }
     if trade.checks.expiration < trade.checks.effective {

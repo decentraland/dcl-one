@@ -4189,30 +4189,18 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
     cleanup_mirror(&pool, &[contract, contract_of(&t, 8)]).await;
 }
 
-/// What a signed session says it signs with (`walletKind` in its metadata) grants no write
-/// authority. The web Shop's email accounts sign their resale listings with `web2`, a browser
-/// wallet with `web3`. The route decides the same signed resale listing the same with that field
-/// absent, `web2` or `web3`: the same answer, the same stored row, and the same refusal, at the
-/// ownership check, of a token another wallet holds, with nothing stored. Only payment reads
-/// the field: a quote's options, and a Credits part's MANA rest
-/// (`mana::quote::tests::a_signed_identity_is_an_account_unless_its_metadata_names_a_wallet`).
-#[tokio::test]
-async fn a_resale_listing_is_decided_the_same_whatever_wallet_kind_its_session_names() {
-    use crate::outfits::testkit::{signed_headers_with, wallet_of};
-    use alloy::signers::SignerSync;
-    use alloy::signers::local::PrivateKeySigner;
+// Token 42 belongs to the current seller, token 43 to another wallet.
+// No older marketplace holds an order for either.
+async fn resale_state(
+    collection: &str,
+    owners: Arc<std::sync::Mutex<alloy_primitives::Address>>,
+) -> Option<(SharedState, tokio::task::JoinHandle<()>)> {
     use alloy_primitives::{Address, U256};
     use alloy_sol_types::SolValue;
     use axum::routing::post;
 
     const HOLDER: Address = Address::repeat_byte(9);
-    let t = tag();
-    let collection = contract_of(&t, 12);
-    // The chain: token 42 is the current seller's, token 43 another wallet's, and no older
-    // Marketplace holds an order for either.
-    let seller_now = Arc::new(std::sync::Mutex::new(Address::ZERO));
-    let owners = seller_now.clone();
-    let token_contract = collection.clone();
+    let token_contract = collection.to_owned();
     let rpc = axum::Router::new().route(
         "/",
         post(move |axum::Json(req): axum::Json<Value>| {
@@ -4254,10 +4242,32 @@ async fn a_resale_listing_is_decided_the_same_whatever_wallet_kind_its_session_n
     .await
     else {
         server.abort();
-        return;
+        return None;
     };
     state.test_allow_loopback.store(true, Ordering::Relaxed);
     state.set_marketplace_features(true);
+    Some((state, server))
+}
+
+/// What a signed session says it signs with (`walletKind` in its metadata) grants no write
+/// authority. The web Shop's email accounts sign their resale listings with `web2`, a browser
+/// wallet with `web3`. The route decides the same signed resale listing the same with that field
+/// absent, `web2` or `web3`: the same answer, the same stored row, and the same refusal, at the
+/// ownership check, of a token another wallet holds, with nothing stored. Only payment reads
+/// the field: a quote's options, and a Credits part's MANA rest
+/// (`mana::quote::tests::a_signed_identity_is_an_account_unless_its_metadata_names_a_wallet`).
+#[tokio::test]
+async fn a_resale_listing_is_decided_the_same_whatever_wallet_kind_its_session_names() {
+    use crate::outfits::testkit::{signed_headers_with, wallet_of};
+    use alloy::signers::SignerSync;
+    use alloy::signers::local::PrivateKeySigner;
+    use alloy_primitives::Address;
+
+    let collection = contract_of(&tag(), 12);
+    let seller_now = Arc::new(std::sync::Mutex::new(Address::ZERO));
+    let Some((state, server)) = resale_state(&collection, seller_now.clone()).await else {
+        return;
+    };
     let pool = state.pool.clone();
     super::trade_events::tests::publish_cursors(&pool).await;
     let marketplace = listings::offchain_marketplace_v3(137).unwrap();
@@ -4427,38 +4437,81 @@ async fn a_stored_dollar_bid_is_read_by_its_bidder_alone() {
     }
 }
 
+// Create uses January 1, 2100 for a primary sale with no chosen end date.
+const CREATE_NO_EXPIRATION: i64 = 4_102_444_800_000;
+
 #[tokio::test]
-async fn listings_and_bids_expire_at_most_365_days_from_admission() {
+async fn only_the_creator_can_list_an_item_with_no_chosen_end_date() {
     let Some(state) = state_with_db(Settings::for_tests()).await else {
         return;
     };
     let pool = &state.pool;
-    let contract = contract_of(&tag(), 4);
     let signer = listings::test_support::signer().address().to_checksum(None);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    let own = contract_of(&tag(), 4);
+    let other = contract_of(&tag(), 5);
+    for (contract, creator) in [(&own, signer.as_str()), (&other, WALLET_A)] {
+        seed_item_row(pool, contract, "1", creator).await;
+        let mut order = listings::test_support::parse(&item_order_json(&signer, contract));
+        order.checks.expiration = CREATE_NO_EXPIRATION;
+        listings::test_support::sign(&mut order, &marketplace);
+        let result = listings::create_trade(pool, None, &order, &signer, *NOW_MS).await;
+        if contract == &own {
+            delete_trade(pool, &result.unwrap()).await;
+        } else {
+            assert!(matches!(
+                result,
+                Err(listings::TradeCreationError::NotTheCreator)
+            ));
+        }
+    }
+    cleanup_mirror(pool, &[own, other]).await;
+}
+
+#[tokio::test]
+async fn nft_listings_and_bids_expire_at_most_365_days_from_admission() {
+    let contract = contract_of(&tag(), 4);
+    let address = listings::test_support::signer().address();
+    let owner = Arc::new(std::sync::Mutex::new(address));
+    let Some((state, server)) = resale_state(&contract, owner).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let signer = address.to_checksum(None);
     let marketplace = listings::offchain_marketplace_v3(137).unwrap();
     seed_item_row(pool, &contract, "1", &signer).await;
 
-    for body in [
-        item_order_json(&signer, &contract),
-        item_bid_json(&signer, &contract, "1"),
-    ] {
-        let mut trade = listings::test_support::parse(&body);
-        // The effective date cannot move the deadline. The two expiries
-        // differ by one millisecond even when their signed seconds agree.
+    let mut nft =
+        listings::test_support::parse(&listings::test_support::trade_json_on(&signer, "0x00", 137));
+    nft.sent[0].contract_address = contract.clone();
+    let bid = listings::test_support::parse(&item_bid_json(&signer, &contract, "1"));
+    for mut trade in [nft, bid] {
+        // A later effective date cannot move the deadline.
         trade.checks.effective = *NOW_MS + 60_000;
-        trade.checks.expiration = *NOW_MS + 31_536_000_001;
+        for expiration in [CREATE_NO_EXPIRATION, *NOW_MS + 31_536_000_001] {
+            trade.checks.expiration = expiration;
+            listings::test_support::sign(&mut trade, &marketplace);
+            assert!(matches!(
+                listings::create_trade(pool, Some(&state), &trade, &signer, *NOW_MS).await,
+                Err(listings::TradeCreationError::ExpirationTooFar)
+            ));
+        }
+        trade.checks.expiration = *NOW_MS + 31_536_000_000;
         listings::test_support::sign(&mut trade, &marketplace);
-        assert!(matches!(
-            listings::create_trade(pool, None, &trade, &signer, *NOW_MS).await,
-            Err(listings::TradeCreationError::ExpirationTooFar)
-        ));
-        trade.checks.expiration -= 1;
-        listings::test_support::sign(&mut trade, &marketplace);
-        let id = listings::create_trade(pool, None, &trade, &signer, *NOW_MS)
+        let id = listings::create_trade(pool, Some(&state), &trade, &signer, *NOW_MS)
             .await
             .unwrap();
         delete_trade(pool, &id).await;
+
+        trade.trade_type = listings::TRADE_TYPE_PUBLIC_ITEM_ORDER.into();
+        trade.checks.expiration = CREATE_NO_EXPIRATION;
+        listings::test_support::sign(&mut trade, &marketplace);
+        assert!(matches!(
+            listings::create_trade(pool, Some(&state), &trade, &signer, *NOW_MS).await,
+            Err(listings::TradeCreationError::InvalidStructure(_))
+        ));
     }
+    server.abort();
     cleanup_mirror(pool, &[contract]).await;
 }
 
