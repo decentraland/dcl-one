@@ -70,7 +70,7 @@ fn connect_preview_server(
     mut textures: EventWriter<PreviewTextureOptimization>,
 ) {
     let Some(server) = preview.server.as_ref() else {
-        preview.is_preview = false;
+        set_is_preview(&mut preview, false);
         return;
     };
 
@@ -81,7 +81,7 @@ fn connect_preview_server(
     if &current_realm.address != server
         && current_realm.about_url.strip_suffix("/about") != Some(server)
     {
-        preview.is_preview = false;
+        set_is_preview(&mut preview, false);
         return;
     }
 
@@ -110,7 +110,15 @@ fn connect_preview_server(
         textures.write(PreviewTextureOptimization(status));
     }
 
-    preview.is_preview = true;
+    set_is_preview(&mut preview, true);
+}
+
+/// Marks `PreviewMode` changed only when the flag is: its readers rebuild what depends on it.
+fn set_is_preview(preview: &mut ResMut<PreviewMode>, is_preview: bool) {
+    preview
+        .reborrow()
+        .map_unchanged(|preview| &mut preview.is_preview)
+        .set_if_neq(is_preview);
 }
 
 /// Hands each texture import status to every `GetTextureOptimizationStream` subscriber (the HUD's
@@ -297,6 +305,56 @@ async fn preview_socket(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether each of `frames` frames finds `PreviewMode` changed, once the system has run.
+    fn changes(server: Option<&str>, frames: usize) -> (Vec<bool>, bool) {
+        #[derive(Resource, Default)]
+        struct Seen(Vec<bool>);
+
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default())
+            .add_event::<PreviewCommand>()
+            .add_event::<PreviewTextureOptimization>()
+            .init_resource::<Seen>()
+            .insert_resource(PreviewMode {
+                server: server.map(str::to_owned),
+                is_preview: server.is_some(),
+                ..default()
+            })
+            .insert_resource(CurrentRealm {
+                address: "http://127.0.0.1:1".to_owned(),
+                ..default()
+            })
+            .add_systems(
+                Update,
+                (
+                    connect_preview_server,
+                    |preview: Res<PreviewMode>, mut seen: ResMut<Seen>| {
+                        seen.0.push(preview.is_changed())
+                    },
+                )
+                    .chain(),
+            );
+        for _ in 0..frames {
+            app.update();
+        }
+        let is_preview = app.world().resource::<PreviewMode>().is_preview;
+        (
+            std::mem::take(&mut app.world_mut().resource_mut::<Seen>().0),
+            is_preview,
+        )
+    }
+
+    #[test]
+    fn preview_mode_changes_only_when_the_preview_starts_or_ends() {
+        // no preview server, and a player who is in the preview's own realm
+        assert_eq!(changes(None, 3), (vec![true, false, false], false));
+        let local = "http://127.0.0.1:1";
+        assert_eq!(changes(Some(local), 3), (vec![true, false, false], true));
+        // the preview's server while the player is in another realm: the first frame ends it
+        let other = "http://127.0.0.1:2";
+        assert_eq!(changes(Some(other), 3), (vec![true, false, false], false));
+    }
 
     fn frame(state: &str, replay: bool) -> String {
         json!({
