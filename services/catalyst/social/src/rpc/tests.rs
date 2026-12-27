@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use uuid::Uuid;
 
 use super::context::{Context, VoiceSettings};
-use super::db::Db;
+use super::db::{Db, FEW_LISTED};
 use super::drpc::client::{RpcClient, RpcClientModule, ServiceClient};
 use super::drpc::service_module_definition::ProcedureContext;
 use super::drpc::stream_protocol::Generator;
@@ -722,14 +722,6 @@ async fn expired_pending_call_stays_busy_until_the_sweep() {
         .await
         .unwrap();
     backdate(&db, stale_id, EXPIRATION_MS + 3_600_000).await;
-    assert!(
-        db.are_users_being_called_or_calling_someone(
-            &[caller.clone(), callee.clone()],
-            EXPIRATION_MS
-        )
-        .await
-        .unwrap()
-    );
     let preflight = db
         .private_voice_preflight(&caller, &callee, EXPIRATION_MS, Default::default())
         .await
@@ -779,18 +771,17 @@ async fn live_call_still_blocks_symmetrically() {
         .seed_pending_private_call(&caller, &callee)
         .await
         .unwrap();
-    for probe in [
-        vec![caller.clone()],
-        vec![callee.clone()],
-        vec![other.clone(), caller.clone()],
-        vec![callee.clone(), other.clone()],
+    for (from, to) in [
+        (&caller, &callee),
+        (&callee, &caller),
+        (&other, &caller),
+        (&callee, &other),
     ] {
-        assert!(
-            db.are_users_being_called_or_calling_someone(&probe, EXPIRATION_MS)
-                .await
-                .unwrap(),
-            "a live call must block (probe={probe:?})"
-        );
+        let preflight = db
+            .private_voice_preflight(from, to, EXPIRATION_MS, Default::default())
+            .await
+            .unwrap();
+        assert!(preflight.busy, "a live call must block ({from} to {to})");
     }
     let outcome = VoiceDb::new(db.pool().clone(), Default::default())
         .create_pending_private_call(&other, &callee, EXPIRATION_MS)
@@ -1278,28 +1269,35 @@ async fn connectivity_replay_members_pages_exclude_self_and_cover_multiple_commu
         let community = if index % 2 == 0 { first } else { second };
         sqlx::query("INSERT INTO social.community_members (community_id,member_address,role) VALUES ($1,$2,'member')")
             .bind(community).bind(&member).execute(&pool).await.unwrap();
-        expected.insert((community, member));
-    }
-    let among: Vec<String> = expected.iter().map(|(_, m)| m.clone()).collect();
-    let mut cursor = None;
-    let mut actual = std::collections::BTreeSet::new();
-    let mut sizes = Vec::new();
-    loop {
-        let page = db
-            .connectivity_members_page(&me, cursor.take(), Some(&among))
-            .await
-            .unwrap();
-        if page.is_empty() {
-            break;
+        if index % 10 != 0 {
+            expected.insert((community, member));
         }
-        assert!(page.iter().all(|(_, member)| member != &me));
-        assert!(page.len() <= 256);
-        cursor = page.last().cloned();
-        sizes.push(page.len());
-        actual.extend(page);
     }
-    assert_eq!(sizes, vec![256, 44]);
-    assert_eq!(actual, expected);
+    // Listed alone, and beside so many others that the list is hashed.
+    let listed = expected.iter().map(|(_, member)| member.clone());
+    let others = (0..FEW_LISTED).map(|index| addr(&format!("ot{index}")));
+    let few: Vec<_> = listed.chain([me.clone()]).collect();
+    let many: Vec<_> = few.iter().cloned().chain(others).collect();
+    for among in [few, many] {
+        let mut cursor = None;
+        let mut actual = std::collections::BTreeSet::new();
+        let mut sizes = Vec::new();
+        loop {
+            let page = db
+                .connectivity_members_page(&me, cursor.take(), Some(&among))
+                .await
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            assert!(page.is_sorted() && page.iter().all(|(_, member)| member != &me));
+            cursor = page.last().cloned();
+            sizes.push(page.len());
+            actual.extend(page);
+        }
+        assert_eq!(sizes, vec![256, 14]);
+        assert_eq!(actual, expected);
+    }
     drop_community(&pool, first).await;
     drop_community(&pool, second).await;
 }
@@ -1329,8 +1327,8 @@ async fn an_inactive_community_fans_out_to_no_co_member() {
             .unwrap();
     }
     assert_eq!(
-        db.community_co_members(&me).await.unwrap(),
-        [(live.to_string(), here.clone())],
+        db.connectivity_members_page(&me, None, None).await.unwrap(),
+        [(live, here.clone())],
         "only the active community fans out"
     );
     drop_community(&pool, live).await;

@@ -582,12 +582,10 @@ pub struct EconomyConfig {
     pub usd_pegged_slippage_bps: u64,
 }
 
-/// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
+/// Shop covers Credits (Stripe, maintenance and authorization signing), the
 /// shop-server fold and the CreditUsed index.
 #[derive(Args, Clone)]
 pub struct ShopConfig {
-    // credits (the old catalyrst-credits): the operator bearer, Stripe,
-    // hCaptcha, the maintenance tick and the on-chain authorize signer.
     /// The credits operator bearer (or `_FILE`); unset refuses the admin routes.
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
@@ -621,17 +619,6 @@ pub struct ShopConfig {
     /// refused either way.
     #[arg(long, env = "CREDITS_ADMIN_WRITES_REQUIRE_BOUND_BODY", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_admin_writes_require_bound_body: bool,
-
-    /// The hCaptcha secret (or `_FILE`); unset skips the token check.
-    #[arg(long, env = "CREDITS_CAPTCHA_SECRET", hide_env_values = true)]
-    pub credits_captcha_secret: Option<String>,
-
-    #[arg(
-        long,
-        env = "CREDITS_CAPTCHA_VERIFY_URL",
-        default_value = "https://hcaptcha.com/siteverify"
-    )]
-    pub credits_captcha_verify_url: String,
 
     /// Shop event dispatch. Shadow measures coverage without posting.
     #[arg(long, env = "SHOP_SLACK_MODE", default_value = "off", value_parser = ["off","shadow","live"])]
@@ -726,7 +713,7 @@ pub struct ShopConfig {
     #[arg(long, env = "CHECKOUT_FULFILLMENT_MODE", default_value = "primary")]
     pub checkout_fulfillment_mode: String,
 
-    /// The interval of the credits maintenance tick (authorization expiry, captcha cleanup) and
+    /// The interval of the credits maintenance tick (authorization and record expiry) and
     /// of the settlement job.
     #[arg(long, env = "CHECKOUT_WORKER_INTERVAL_SECS", default_value_t = 30)]
     pub checkout_worker_interval_secs: u64,
@@ -807,11 +794,6 @@ pub struct ShopConfig {
     /// then open with OPS_WRITES_ENABLED, the credits switch, instead of DATA_WRITES_ENABLED.
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_mode: bool,
-
-    /// Stop the photo goal scan after every Camera publisher (including repair) has
-    /// been upgraded to write receipts in a Credits trial. Keep false during rollout.
-    #[arg(long, env = "CREDITS_TRIAL_PHOTO_SCAN_DISABLED", default_value_t = false, action = clap::ArgAction::Set)]
-    pub credits_trial_photo_scan_disabled: bool,
 
     /// The trial's buyers, comma-separated addresses (or `_FILE`): unless CREDITS_TRIAL_ALL_BUYERS,
     /// the root signer of a request's auth chain must be one of them. Empty or unset under
@@ -1178,21 +1160,15 @@ mod tests {
         let c = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         assert!(
             c.shop.catalyrst_credits_admin_token.is_none()
-                && c.shop.credits_captcha_secret.is_none()
                 && c.shop.stripe_secret_key.is_none()
                 && c.shop.stripe_webhook_secret.is_none()
         );
         assert_eq!(
             (
-                c.shop.credits_captcha_verify_url.as_str(),
                 c.shop.stripe_api_base.as_str(),
                 c.shop.credits_currency.as_str()
             ),
-            (
-                "https://hcaptcha.com/siteverify",
-                "https://api.stripe.com",
-                "usd"
-            )
+            ("https://api.stripe.com", "usd")
         );
         // two defaults moved on purpose: 300 s staled the lane for part of every poll cycle;
         // "secondary" was the forbidden fulfilment (credits buying resale listings, SHOP.md)

@@ -18,6 +18,7 @@ import { useNavigate } from "react-router";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { isMyLand } from "@shop/land/my-land";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
@@ -50,7 +51,7 @@ import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listing
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { cancelTrade, onChainTrade, TradeNotFoundError, tradePrice, type CancelMode } from "../../market/lib/trades";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
-import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../../market/lib/tx";
+import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
@@ -111,8 +112,6 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>Removing it with no network fee isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof MetaTransactionError) return { kind: "pays", replacement };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
-  // An email account has no other account to switch to.
-  if (error instanceof WalletAccountChangedError && !relaysOnly) return { kind: "error", retry: true, message: <>{WALLET_ON_ANOTHER_ACCOUNT} {stillOnSale}</> };
   // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee.
   if (isTxReverted(error)) return rejectedRemoval(token);
   if (error instanceof ListingGoneError || error instanceof TradeNotFoundError) return { kind: "error", retry: false, message: "This listing is already gone." };
@@ -295,6 +294,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
       }
       void qc.invalidateQueries({ queryKey: ["my-assets", account] });
+      void qc.invalidateQueries({ predicate: isMyLand });
       void qc.invalidateQueries({ queryKey: ["owned-token", token.contractAddress, token.tokenId] });
       void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
       if (order) {

@@ -2,6 +2,9 @@
 // depends on the code alone. Add a view where a screen or a state is built, beside the flow it belongs to.
 import type { ReactNode } from 'react'
 import {
+  Button,
+  Modal,
+  ShopAuthorizeSteps,
   ShopBuyManaDialog,
   ShopApproveOffers,
   ShopOffersUnauthorized,
@@ -14,6 +17,7 @@ import {
   ShopManaAmount,
   ShopSendOffer,
   type ShopEthereumFunds,
+  type ShopAuthorizeStepsProps,
   type ShopEthereumItem,
   type ShopSendOfferStep
 } from '@dcl/one-ui'
@@ -79,6 +83,23 @@ const SHOP_ETHEREUM: CaptureView[] = [
     render: () => (
       <ShopEthereumChecks
         subject={SUBJECT}
+        funds={funds(15_000n * MANA, micro(500))}
+        onContinue={noop}
+        onBuyMana={noop}
+        onBuyEth={noop}
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/ethereum/checks-reported',
+    title: 'Checks: the token was reported as stolen',
+    shows: ['This item was reported as stolen', "It can't be bought, sold or rented here."],
+    render: () => (
+      <ShopEthereumChecks
+        subject={SUBJECT}
+        reported
         funds={funds(15_000n * MANA, micro(500))}
         onContinue={noop}
         onBuyMana={noop}
@@ -611,8 +632,76 @@ const held = (mana: bigint, eth: bigint) => ({
   onRetry: noop
 })
 
-/** An offer on Ethereum by an email account, from its own address. */
+const COMPLETES = {
+  kind: 'complete' as const,
+  settingsHref: '#settings',
+  onNext: noop
+}
+const OFFERS_PERMISSION = {
+  contract: { name: 'Decentraland Marketplace', href: TX },
+  chain: 'Polygon',
+  total: '180',
+  parts: { offer: '120', others: '60' }
+}
+
+/** A wallet's offer in two steps, then an email account's on Ethereum, from its own address. */
 const SHOP_OFFERS: readonly CaptureView[] = [
+  {
+    id: 'shop/offers/authorize',
+    title: "A wallet's offer: authorizing its MANA, the first step",
+    shows: ['Complete your offer', 'Authorize MANA', 'Only what your offers need'],
+    render: () => (
+      <ShopSendOffer
+        item={OFFERED_ESTATE}
+        balance="4,250"
+        step={{ ...COMPLETES, at: 'authorize', approval: OFFERS_PERMISSION }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/authorizing',
+    title: "A wallet's offer: its MANA being authorized",
+    shows: ['Authorize 180 MANA in your wallet'],
+    render: () => (
+      <ShopSendOffer
+        item={OFFERED_ESTATE}
+        balance="4,250"
+        step={{
+          ...COMPLETES,
+          at: 'authorize',
+          approval: OFFERS_PERMISSION,
+          busy: 'Authorize 180 MANA in your wallet, then wait for Polygon to confirm it.'
+        }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/sign',
+    title: "A wallet's offer: signing it, the second step",
+    shows: ['Sign your offer', 'Sign to place your offer of 120 MANA'],
+    render: () => (
+      <ShopSendOffer
+        item={OFFERED_ESTATE}
+        balance="4,250"
+        step={{ ...COMPLETES, at: 'sign', amount: '120' }}
+        onClose={noop}
+      />
+    )
+  },
+  {
+    id: 'shop/offers/sent',
+    title: "A wallet's offer, sent",
+    shows: ['Offer sent!', 'You can track your offer in My offers'],
+    render: () => (
+      <ShopSendOffer
+        item={OFFERED_ESTATE}
+        step={{ kind: 'sent', myOffers: { href: '#offers' }, onContinue: noop }}
+        onClose={noop}
+      />
+    )
+  },
   {
     id: 'shop/offers/ethereum-pays',
     title: 'An offer on Ethereum: the MANA and the fee it needs',
@@ -746,4 +835,111 @@ const SHOP_OFFERS: readonly CaptureView[] = [
   }
 ]
 
-export const CAPTURE_VIEWS: readonly CaptureView[] = [...SHOP_ETHEREUM, ...SHOP_OFFERS]
+/** The two steps in the dialog that asks for the action, over its one button, which loads while the step is under way. */
+const inSteps = (
+  title: string,
+  button: string,
+  steps: ShopAuthorizeStepsProps,
+  balance?: string
+) => (
+  <Modal
+    layout="titled"
+    title={title}
+    subtitle={balance && `MANA balance: ${balance}`}
+    closeButton={steps.busy === undefined}
+    onClose={noop}
+    actions={
+      <Button
+        size="xl"
+        viewport="responsive"
+        style={{ width: '100%' }}
+        loading={steps.busy !== undefined}
+        onClick={noop}
+      >
+        {button}
+      </Button>
+    }
+  >
+    <ShopAuthorizeSteps {...steps} />
+  </Modal>
+)
+const MARKETPLACE = { name: 'Decentraland Marketplace', href: TX }
+const BUY_STEPS = { label: "Your purchase's steps", action: 'Buy', settingsHref: '#settings' }
+const SELL_STEPS = { label: "Your sale's steps", action: 'Accept', settingsHref: '#settings' }
+
+/** Authorize, then the action: a purchase with MANA, which one press takes through both, and an offer accepted. */
+const SHOP_STEPS: readonly CaptureView[] = [
+  {
+    id: 'shop/steps/buy-authorizing',
+    title: 'Buying with MANA: the wallet asked to authorize it, the first step',
+    shows: ['Complete your purchase', 'Authorize MANA', 'Authorize 3,500 MANA in your wallet'],
+    render: () =>
+      inSteps(
+        'Complete your purchase',
+        'Authorize',
+        {
+          ...BUY_STEPS,
+          at: 'authorize',
+          permission: {
+            of: 'mana',
+            for: 'purchase',
+            total: '3,500',
+            contract: MARKETPLACE,
+            chain: 'Ethereum',
+            networkFee: true
+          },
+          busy: 'Authorize 3,500 MANA in your wallet, then wait for Ethereum to confirm it. The purchase comes next.'
+        },
+        '5,000'
+      )
+  },
+  {
+    id: 'shop/steps/buying',
+    title: 'Buying with MANA: the wallet asked for the purchase, the second step',
+    shows: ['Buy Parcel 12,-4', 'MANA authorized', 'Confirm the purchase in your wallet'],
+    render: () =>
+      inSteps(
+        'Complete your purchase',
+        'Buy',
+        {
+          ...BUY_STEPS,
+          at: 'action',
+          title: 'Buy Parcel 12,-4',
+          lead: 'MANA authorized. Confirm to buy Parcel 12,-4 for 3,500 MANA.',
+          unless: 'buy',
+          busy: 'Confirm the purchase in your wallet.'
+        },
+        '5,000'
+      )
+  },
+  {
+    id: 'shop/steps/accept-authorize',
+    title: "Accepting an offer: authorizing the collection's items, the first step",
+    shows: ['Authorize the sale', 'Only the first time for this collection'],
+    render: () =>
+      inSteps('Accept offer', 'Authorize', {
+        ...SELL_STEPS,
+        at: 'authorize',
+        permission: { of: 'collection', contract: MARKETPLACE, chain: 'Polygon' }
+      })
+  },
+  {
+    id: 'shop/steps/accept',
+    title: 'Accepting an offer: the second step',
+    shows: ['Accept the offer', "even if you don't accept this offer"],
+    render: () =>
+      inSteps('Accept offer', 'Accept offer', {
+        ...SELL_STEPS,
+        at: 'action',
+        title: 'Accept the offer',
+        lead: 'Authorized. Confirm to sell Green Hoodie for 10 MANA.',
+        unless: 'accept this offer'
+      })
+  }
+]
+
+export const CAPTURE_VIEWS: readonly CaptureView[] = [
+  ...SHOP_ETHEREUM,
+  ...SHOP_OFFERS,
+  ...SHOP_STEPS
+]

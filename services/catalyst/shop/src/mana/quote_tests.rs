@@ -24,6 +24,11 @@ struct Endpoint {
     unnamed: AtomicBool,
     /// Never answers anything else.
     silent: AtomicBool,
+    /// How many of the next requests of each method end in HTTP 500, or of
+    /// every method for "".
+    failing: parking_lot::Mutex<HashMap<String, usize>>,
+    /// Takes a second to fail.
+    slow: AtomicBool,
 }
 
 impl Endpoint {
@@ -38,11 +43,29 @@ impl Endpoint {
             })
             .count()
     }
+
+    /// Whether this request of `method` ends in HTTP 500.
+    fn fails(&self, method: &str) -> bool {
+        let mut failing = self.failing.lock();
+        ["", method].into_iter().any(|m| {
+            failing.get_mut(m).is_some_and(|left| {
+                let fails = *left > 0;
+                *left = left.saturating_sub(1);
+                fails
+            })
+        })
+    }
 }
 
-async fn answer(State(node): State<Arc<Endpoint>>, Json(request): Json<Value>) -> Json<Value> {
+async fn answer(State(node): State<Arc<Endpoint>>, Json(request): Json<Value>) -> Response {
     let method = request["method"].as_str().unwrap().to_string();
     node.asked.lock().push(method.clone());
+    if node.fails(&method) {
+        if node.slow.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let quiet = if method == "eth_chainId" {
         &node.unnamed
     } else {
@@ -59,7 +82,7 @@ async fn answer(State(node): State<Arc<Endpoint>>, Json(request): Json<Value>) -
         "eth_call" => format!("0x{:064x}", 5_000_000_000_000_000_000u64),
         other => panic!("unexpected {other}"),
     };
-    Json(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+    Json(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })).into_response()
 }
 
 /// A node with ten store mints of 1 MANA at 0.5 USD, reading `chain_id`
@@ -138,6 +161,15 @@ async fn land_resale(state: &SharedState) -> Value {
 
 /// The answers of `lines` to a wallet, their chain reads ending at one deadline.
 async fn answers_in_time(state: &SharedState, lines: Vec<Value>) -> Vec<OfferAnswer> {
+    answers_within(state, lines, Duration::from_secs(2)).await
+}
+
+/// The answers of `lines` to a wallet whose chain reads have `time` together.
+async fn answers_within(
+    state: &SharedState,
+    lines: Vec<Value>,
+    time: Duration,
+) -> Vec<OfferAnswer> {
     let lines: Vec<LineRequest> = lines
         .into_iter()
         .map(|line| serde_json::from_value(line).unwrap())
@@ -146,7 +178,7 @@ async fn answers_in_time(state: &SharedState, lines: Vec<Value>) -> Vec<OfferAns
         wallet: EvmAddress::parse(CREATOR).unwrap(),
     };
     let rates = mana_usd_rates(&state.pool).await.unwrap();
-    let reads = Arc::new(Reads::until(Instant::now() + Duration::from_secs(2)));
+    let reads = Arc::new(Reads::until(Instant::now() + time));
     let asked = Instant::now();
     let answers = quote_lines(state, session, &lines, &rates, 0, &reads).await;
     assert!(asked.elapsed() < Duration::from_secs(5));
@@ -267,6 +299,94 @@ async fn an_endpoint_that_stops_answering_leaves_the_credits_quotes() {
         assert_eq!((mana.balances, mana.gas.source), (None, "static"));
         assert!(mana.gas.detail.unwrap().contains("unavailable"));
     }
+}
+
+/// A read that fails once leaves only the line that sent it without its fact:
+/// the lines that wait for it or come later share the answer of a second one.
+#[tokio::test]
+async fn a_read_that_failed_once_is_sent_again_for_the_other_lines() {
+    // The reads of ten lines are 14; a line that cannot tell the chain makes
+    // none of them, its gas estimate included.
+    for (method, count) in [
+        ("eth_chainId", 13),
+        ("eth_gasPrice", 15),
+        ("eth_getBalance", 15),
+        ("eth_call", 15),
+    ] {
+        let Some((state, node)) = node(137).await else {
+            return;
+        };
+        node.failing.lock().insert(method.into(), 1);
+        let offers = offers(&state, (0..10).map(mint).collect()).await;
+        let whole = offers
+            .iter()
+            .filter(|offer| {
+                offer["quotes"].as_array().unwrap().len() == 2
+                    && offer["mana"]["gas"]["feeWei"].is_string()
+                    && offer["mana"]["balances"].is_object()
+            })
+            .count();
+        assert_eq!(whole, 9, "{method}: {offers:?}");
+        assert_eq!(node.count(""), count, "{method}: {:?}", node.asked);
+        let named = if method == "eth_chainId" { 2 } else { 1 };
+        assert_eq!(node.count("eth_chainId"), named, "{method}");
+    }
+}
+
+/// An endpoint that fails every read is asked one read more in all.
+#[tokio::test]
+async fn an_endpoint_that_is_down_is_asked_one_read_more() {
+    let Some((state, node)) = node(137).await else {
+        return;
+    };
+    let lines = || (0..10).map(mint).collect();
+    node.failing.lock().insert(String::new(), usize::MAX);
+    for offer in offers(&state, lines()).await {
+        assert_eq!(offer["quotes"].as_array().unwrap().len(), 1, "{offer}");
+    }
+    assert_eq!((node.count("eth_chainId"), node.count("")), (2, 0));
+
+    // It says its chain, and then fails the ten lines' 14 reads.
+    node.failing.lock().clear();
+    offers(&state, vec![mint(0)]).await;
+    node.asked.lock().clear();
+    node.failing.lock().insert(String::new(), usize::MAX);
+    for offer in offers(&state, lines()).await {
+        assert_eq!(offer["quotes"].as_array().unwrap().len(), 2, "{offer}");
+        assert!(offer["mana"]["balances"].is_null(), "{offer}");
+    }
+    assert_eq!(node.count(""), 15, "{:?}", node.asked);
+}
+
+/// A read that took a second to fail is not sent again: the lines wait no
+/// longer for an endpoint that is down and slow to say so.
+#[tokio::test]
+async fn a_read_that_failed_slowly_is_not_sent_again() {
+    let Some((state, node)) = node(137).await else {
+        return;
+    };
+    node.slow.store(true, Ordering::SeqCst);
+    node.failing.lock().insert("eth_chainId".into(), 1);
+    for offer in offers(&state, (0..10).map(mint).collect()).await {
+        assert_eq!(offer["quotes"].as_array().unwrap().len(), 1, "{offer}");
+    }
+    assert_eq!((node.count("eth_chainId"), node.count("")), (1, 0));
+}
+
+/// A read sent again to an endpoint that stopped answering doesn't wait for the
+/// request's deadline.
+#[tokio::test]
+async fn a_read_sent_again_has_a_second() {
+    let Some((state, node)) = node(137).await else {
+        return;
+    };
+    node.failing.lock().insert("eth_chainId".into(), 1);
+    node.unnamed.store(true, Ordering::SeqCst);
+    // `answers_within` ends within 5 s.
+    let answers =
+        answers_within(&state, (0..10).map(mint).collect(), Duration::from_secs(60)).await;
+    assert_eq!(answers.len(), 10);
+    assert_eq!(node.count("eth_chainId"), 2);
 }
 
 /// The error of the only line, which has no offer.

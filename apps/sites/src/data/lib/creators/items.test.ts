@@ -120,6 +120,18 @@ describe('getItemMetadata', () => {
     expect(getItemMetadata(emote)).toBe('1:e:Pirate Hat:Yarr:dance:BaseMale:0')
   })
 
+  it('marks the sound of an emote with an .ogg file', () => {
+    const emote = makeItem({
+      type: ItemType.EMOTE,
+      contents: { 'emote.glb': 'Qm', 'sound.ogg': 'Qms' },
+      data: {
+        category: 'dance',
+        representations: [{ bodyShapes: [MALE], mainFile: 'emote.glb', contents: ['emote.glb', 'sound.ogg'] }]
+      }
+    })
+    expect(getItemMetadata(emote)).toBe('1:e:Pirate Hat:Yarr:dance:BaseMale:0:s')
+  })
+
   it('throws when the item has no category', () => {
     expect(() => getItemMetadata(makeItem({ data: { representations: [] } }))).toThrow(/category/)
   })

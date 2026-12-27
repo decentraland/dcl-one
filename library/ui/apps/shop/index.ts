@@ -99,6 +99,8 @@ export {
 export { ShopFittingRoom } from './ShopFittingRoom'
 
 export { ShopLandCard } from './ShopPropertyCards'
+export { ShopLandTabs, ShopNoOwnedLand, ShopOwnedLands, ShopRentedLands } from './ShopMyLand'
+export type { ShopLandTab, ShopRentedLand, ShopRentedLandStep } from './ShopMyLand'
 export type { ShopLandAerialShot } from './ShopLandAerial'
 export { ShopNameCard } from './ui/ShopNameCard'
 export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'
@@ -184,6 +186,7 @@ export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSug
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
 export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
+export { ShopAuthorizeSteps, type ShopAuthorizeStepsProps, type ShopPermission } from './ShopAuthorizeSteps'
 export { ShopContractLink, type ShopContractLinkProps } from './ShopContractLink'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
 export { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'

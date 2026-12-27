@@ -6913,6 +6913,46 @@ async fn a_registry_switch_ranks_the_new_registries() {
     db.drop().await;
 }
 
+/// The rights naming a wallet as operator, revoked ones too, are read by
+/// index: among 20,000 rights of other wallets, a few pages.
+#[tokio::test]
+async fn an_operators_rights_are_read_by_index() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    sqlx::query(
+        "INSERT INTO land_authz.account_right (token_address, account, operator, kind, is_approved, updated_block, updated_log) \
+         SELECT $1, '0x' || lpad(to_hex(g), 40, '0'), \
+                CASE WHEN g <= 2 THEN $2 ELSE '0x' || lpad(to_hex(g % 9000), 40, 'f') END, \
+                'approved_for_all', g % 6 <> 1, g, 0 \
+         FROM generate_series(1, 20000) g",
+    )
+    .bind(LAND)
+    .bind(ALICE)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("VACUUM ANALYZE land_authz.account_right")
+        .execute(pool)
+        .await
+        .unwrap();
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}",
+        crate::lands_access::operator_authorizations_sql()
+    )))
+    .bind(ALICE)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let root = &plan[0]["Plan"];
+    let read = |name: &str| root[name].as_u64().unwrap();
+    assert_eq!(root["Actual Rows"].as_f64(), Some(2.0), "{plan}");
+    let pages = read("Shared Hit Blocks") + read("Shared Read Blocks");
+    assert!(pages <= 20, "{pages} pages: {plan}");
+    db.drop().await;
+}
+
 /// The Creator Hub's LAND list over a published index: each list filtered as
 /// the land-manager subgraph filtered it, estates with their parcels and
 /// data, the grantors' land per registry, the current authorizations, and

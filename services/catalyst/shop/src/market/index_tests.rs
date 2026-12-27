@@ -2295,6 +2295,59 @@ async fn an_unverifiable_v3_bid_is_not_reported() {
     db.drop().await;
 }
 
+/// A bid that was accepted on the chain shows as sold, also when an operator
+/// cancelled it on this node; one still open there shows as cancelled.
+#[tokio::test]
+async fn a_cancelled_bid_accepted_on_the_chain_is_sold() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    trade_events::tests::publish_cursors(&db.pool).await;
+    let mut want = Vec::new();
+    for (token, chain, status) in [
+        ("1", "open", "cancelled"),
+        ("2", "sold", "sold"),
+        ("3", "cancelled", "cancelled"),
+    ] {
+        let (id, _) = seed_trade(
+            &db.pool,
+            "bid",
+            ALICE,
+            "0x00000000000000000000000000000000000000aa",
+            1,
+            0,
+            (1, "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "1000"),
+            (3, "0x00000000000000000000000000000000000000c1", token),
+        )
+        .await;
+        sqlx::query("INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block) VALUES ($1::uuid, 'matic', $2, 10)")
+            .bind(&id)
+            .bind(chain)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        want.push((id, status.to_string()));
+    }
+    sqlx::query(
+        "INSERT INTO shop.trade_cancellations (target_hashed_signature, kind, signer) \
+         SELECT hashed_signature, 'operator', 'operator:admin-token' FROM shop.trades",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut rows: Vec<(String, String)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(super::bids::test_trades_bids_sql()))
+            .bind(chrono::Utc::now().naive_utc())
+            .bind(None::<chrono::NaiveDateTime>)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    rows.sort();
+    want.sort();
+    assert_eq!(rows, want);
+    db.drop().await;
+}
+
 /// `/v1/bids` reads a stored bid only in the shape a bid is created with:
 /// one price asset in MANA (the chain's token, in any letter case, or
 /// USD-pegged MANA) for one asset.

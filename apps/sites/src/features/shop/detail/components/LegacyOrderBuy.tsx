@@ -16,7 +16,7 @@ import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -47,6 +47,7 @@ import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stil
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
 import type { LegacyOrderRef } from "@shop/detail/api";
 
@@ -70,6 +71,8 @@ export type LegacyOrderBuyProps = {
   reader?: ChainReader;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
+  /** The token was reported as stolen: nothing more is asked for either. */
+  reported?: boolean;
   /** How often a purchase still confirming is looked at; tests shorten it. */
   watchMs?: number;
 };
@@ -89,7 +92,7 @@ const STEP_TEXT: Record<OrderPhase, string> = {
   pending: "Waiting for the transaction to confirm…",
 };
 
-export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed = false, watchMs }: LegacyOrderBuyProps) {
+export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed: listingChanged = false, reported = false, watchMs }: LegacyOrderBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -97,6 +100,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the listing, and when the dialog goes. The approval and the sale each read it right before the wallet is asked.
+  const changed = listingChanged || reported;
+  const reportedNow = useRef(reported);
+  reportedNow.current = reported;
   const attempts = useReviewAttempts(changed);
   // An Estate is bought bound to the composition the page shows: its registry fingerprint, read with its parcels.
   const estate = useEstateAsShown({ contractAddress, tokenId, parcels, reader });
@@ -136,6 +142,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     try {
       const hash = await executeLegacyOrder({
         provider,
+        account: wallet.account,
         review: attempts.begin(),
         order: { contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
@@ -147,7 +154,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       });
       bought(hash);
     } catch (e) {
-      const failure = purchaseFailure(e, sent);
+      const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
@@ -226,7 +233,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           </DialogNote>
           {changed ? (
             <DialogWarning testId="purchase-changed">
-              This listing changed. Close and review it again.
+              {purchaseStopped(reported)}
             </DialogWarning>
           ) : null}
           {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
@@ -270,7 +277,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed ? undefined : () => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

@@ -42,9 +42,11 @@ use axum::Json;
 use axum::body::to_bytes;
 use axum::extract::{FromRequestParts, Query};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tracing::Instrument as _;
 
 use super::api::AdminEnvelope;
 use super::auth::AdminSession;
@@ -176,6 +178,21 @@ pub(crate) async fn finish(state: &SharedState, call: Call<'_>, answer: Response
         .result(result);
     audit::record_after(&state.pool, &entry).await;
     resp
+}
+
+/// Runs a call in a task of its own and waits for it: when the page goes away
+/// meanwhile, a write still does all its steps, its record included. Nothing
+/// waits for the task once the page has gone, so a process that stops then can
+/// still cut it short.
+pub(super) async fn finish_in_task(request: axum::extract::Request, next: Next) -> Response {
+    let call = next.run(request).in_current_span();
+    match crate::shared::task::spawn_with(call).await {
+        Ok(answer) => answer,
+        Err(e) => match e.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+    }
 }
 
 /// A write the domain's switch refuses: the domain's own 503, enveloped,
@@ -617,22 +634,6 @@ pub(super) fn routes() -> axum::Router<SharedState> {
             post(super::explore::identity_revoke),
         )
         .route(
-            "/admin/api/explorer-api/config-list",
-            post(super::explore::config_list),
-        )
-        .route(
-            "/admin/api/explorer-api/config-get",
-            post(super::explore::config_get),
-        )
-        .route(
-            "/admin/api/explorer-api/config-set",
-            post(super::explore::config_set),
-        )
-        .route(
-            "/admin/api/explorer-api/config-delete",
-            post(super::explore::config_delete),
-        )
-        .route(
             "/admin/api/places/reports",
             post(super::explore::places_reports),
         )
@@ -740,10 +741,6 @@ pub const CONSOLE_ROUTES: &[&str] = &[
     "/admin/api/explorer-api/challenge-revoke",
     "/admin/api/explorer-api/identities-list",
     "/admin/api/explorer-api/identity-revoke",
-    "/admin/api/explorer-api/config-list",
-    "/admin/api/explorer-api/config-get",
-    "/admin/api/explorer-api/config-set",
-    "/admin/api/explorer-api/config-delete",
     "/admin/api/places/reports",
     "/admin/api/places/report-resolve",
     "/admin/api/places/place-disable",

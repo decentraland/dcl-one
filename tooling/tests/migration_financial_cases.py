@@ -483,7 +483,12 @@ class FinancialMigrationCases:
         self.credits_load(db, 'studio_operator', [row(op1)])
         self.assertEqual(self.sql(db, operators).split(), [op1, node_op])
         # The node removed op1: a later run does not add it back.
+        forget = migrate.forget_missing_rows(['credits.studio_operators'])[0]
+        self.sql(db, forget)
+        self.assertEqual(self.count(db, 'dcl_migration.credit_studio_operator_loaded'), 1)
         self.sql(db, f"DELETE FROM credits.studio_operators WHERE address = '{op1}';\n")
+        self.assertEqual(self.sql(db, f'BEGIN;\n{forget}\nSELECT count(*) FROM dcl_migration.credit_studio_operator_loaded;\n'
+                                      'ROLLBACK;\n').split()[-2], '0')
         self.credits_load(db, 'studio_operator', [row(op1)])
         self.assertEqual(self.sql(db, operators).split(), [node_op])
         # An empty upstream set while imported operators are recorded is refused, unless allowed.

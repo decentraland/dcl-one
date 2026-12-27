@@ -600,6 +600,25 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(screen.getByTestId("shop-sell")).not.toHaveTextContent("still for sale");
   });
 
+  it.each([
+    ["a first sale", false, "Nothing was listed."],
+    ["a new price", true, "Neon Jacket is still for sale at its current price."],
+  ])("should say that the token was reported as stolen, and offer no other try, on %s", async (_, onSale, left) => {
+    approved = false;
+    let pressed = false;
+    const report: FakeRoute = { method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: pressed } } }) };
+    const { wallet, host } = emailAccount();
+    const row = jacket(wallet, onSale);
+    mountShop({ path: page, who: "web2", wallet, host, routes: [report, nfts(row), book(row), ...(onSale ? [await oldTrade(wallet)] : []), publish()] });
+    const confirm = await review("3");
+    await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling first lets it"));
+    pressed = true;
+    press(confirm);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`This item was reported as stolen, so this can't be completed. ${left}`);
+    expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("should keep a browser wallet's own words when it refuses to sign", async () => {
     const wallet = fakeWallet();
     const old = await oldTrade(wallet);

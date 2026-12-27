@@ -582,7 +582,7 @@ fn social_cards(n: &mut usize) -> String {
                         Field(
                             "broadcastId",
                             "Broadcast id",
-                            Input::Text("optional idempotency key"),
+                            Input::Text("made when blank"),
                         ),
                     ],
                 )
@@ -838,27 +838,6 @@ fn worlds_cards(n: &mut usize) -> String {
                     "/admin/api/explorer-api/challenge-revoke",
                     "Revoke request",
                     &[Field("id", "Request or identity id", Input::Text("uuid"))],
-                )
-            },
-            Form {
-                confirm: "Set this runtime config key?",
-                extras: &[
-                    Extra("Get", "/admin/api/explorer-api/config-get", "key", ""),
-                    Extra(
-                        "Delete",
-                        "/admin/api/explorer-api/config-delete",
-                        "key",
-                        "Delete this key?",
-                    ),
-                    Extra("List", "/admin/api/explorer-api/config-list", "", ""),
-                ],
-                ..form(
-                    "/admin/api/explorer-api/config-set",
-                    "Set config",
-                    &[
-                        Field("key", "Key", Input::Text("key")),
-                        Field("value", "Value", Input::Text("value")),
-                    ],
                 )
             },
             Form {

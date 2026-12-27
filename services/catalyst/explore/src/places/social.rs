@@ -302,7 +302,8 @@ pub async fn inject_place_metadata(
     let base = state.settings.places_base_url.as_str();
 
     let place = if is_uuid(id) {
-        state.places.find_by_id_for(id, None).await.ok().flatten()
+        let row = state.places.find_by_id_for(id, None).await.ok().flatten();
+        state.places.unless_refused(row).await.ok().flatten()
     } else if let Some(canonical) = canonical_position(position, ",") {
         place_at(&state, &canonical).await
     } else {
@@ -330,7 +331,11 @@ pub async fn inject_world_metadata(
     let base = state.settings.places_base_url.as_str();
 
     let world = if !world_id.is_empty() {
-        match state.places.find_world_by_id_for(&world_id, None).await {
+        let shown = async {
+            let row = state.places.find_world_by_id_for(&world_id, None).await?;
+            state.places.unless_refused(row).await
+        };
+        match shown.await {
             Ok(world) => world,
             Err(error) => {
                 tracing::warn!(%error, world_id, "world lookup failed; serving the generic card");

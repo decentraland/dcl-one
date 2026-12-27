@@ -41,7 +41,7 @@ import {
 } from "../lib/import";
 import { cancellationMayBeSent, cancellationNotSent, cancellationPending, forgetSettled, oldListingDown, seenDown, settleMoving, useMovingListings, watchDown, type MovingListing } from "../lib/movingListings";
 import { reportShopFailure } from "../../market/lib/failureReport";
-import { WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../../market/lib/tx";
+import { WalletAccountChangedError } from "../../market/lib/tx";
 import styles from "./SellerForms.module.css";
 
 /** An email account is asked nothing: its in-app signer signs each step as it comes. */
@@ -81,8 +81,7 @@ const ENDED_ROW = "Your sign-in changed before this listing was moved, so nothin
 function rowFailureText(e: unknown, inApp: boolean, mayBeSent: boolean): string {
   const cause = e instanceof GaslessCancelFailedError ? e.original : e;
   if (inApp && mayBeSent) return UNSURE_ROW;
-  if (cause instanceof ReviewEndedError) return ENDED_ROW;
-  if (cause instanceof WalletAccountChangedError) return inApp ? ENDED_ROW : WALLET_ON_ANOTHER_ACCOUNT;
+  if (cause instanceof ReviewEndedError || (inApp && cause instanceof WalletAccountChangedError)) return ENDED_ROW;
   if (inApp && relayRefused(cause)) return relayLimitText(cause) ?? UNSENT_ROW;
   return writeFailureText(cause);
 }

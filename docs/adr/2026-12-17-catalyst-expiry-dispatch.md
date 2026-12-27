@@ -14,11 +14,10 @@ The serving process registers the following handlers with its existing
 | `worlds-scene-eviction` | 1 hour | Delete expired retired scenes in batches of 1,000 |
 | `private-voice-chat-expiry` | Configured tick | Expire unanswered calls and notify both parties |
 | `auth-api-identity-sweep` | 30 seconds | Sweep expired auth requests, relays and deletion attempts |
-| `credits-room-goal-retention` | 1 minute | Remove old room goal events |
 | `builder-validation-requests` | 10 minutes | Settle overdue requests and remove old results and signatures |
 | `profile-image-jobs-retention` | 1 hour | Remove stale profile rendering jobs |
 | `client-events-purge` | 1 hour | Enforce client event retention |
-| `credits-fulfillment-maintenance` | Configured interval | Expire stale authorizations, enqueue alerts and purge old challenges, notifications and routes |
+| `credits-fulfillment-maintenance` | Configured interval | Expire stale authorizations, enqueue alerts and purge old notifications and routes |
 
 The index process starts its own `expiry-dispatch`. It also schedules
 retryable SQL maintenance that resumes from committed state. The minute

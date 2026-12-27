@@ -10,6 +10,7 @@ import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
+import { myLandKey } from "@shop/land/my-land";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
@@ -595,7 +596,12 @@ describe("List a token for sale: a resale, MANA only", () => {
 
   it("reports only the removal when it fails after the old listing went down, and doesn't take it down again", async () => {
     const wallet = fakeWallet();
-    mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+    const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+    const list = ["my-assets", wallet.address, "wearables"];
+    const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
+    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    const others = [myLandKey(wallet.address, "owned"), ["owned-token", BOOK.collection, "105312"], ["secondary-sale-state", "x"]];
+    for (const queryKey of others) m.client.setQueryData(queryKey, queryKey[0] === "private" ? { pages: [], pageParams: [] } : {});
     let asked = 0;
     const ask = wallet.request.bind(wallet);
     wallet.request = async (request: { method: string; params?: unknown }) => {
@@ -604,11 +610,40 @@ describe("List a token for sale: a resale, MANA only", () => {
       return ask(request as never);
     };
     await sell("3");
+    // My items stops showing the old price, which is no longer on sale.
+    await waitFor(() => expect(m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale).toBe(false));
+    // Another listing of it may be up, or the new one after all: each is read again.
+    expect([list, ...others].map((queryKey) => m.client.getQueryState(queryKey)?.isInvalidated)).toEqual([true, true, true, true]);
     expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. The earlier listing was removed. Check My items for any other listings of Neon Jacket.");
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
     await sell("3");
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
     expect(relayed).toHaveLength(1);
+  });
+
+  it("leaves what is on sale by then to the lists, when another try fails after the old listing went down", async () => {
+    const wallet = fakeWallet();
+    const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+    const list = ["my-assets", wallet.address, "wearables"];
+    const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
+    const onSale = () => m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale;
+    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    let asked = 0;
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (request: { method: string; params?: unknown }) => {
+      // The cancellation is signed; the listing never is.
+      if (request.method === "eth_signTypedData_v4" && ++asked >= 2) throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+      return ask(request as never);
+    };
+    await sell("3");
+    await waitFor(() => expect(onSale()).toBe(false));
+    fireEvent.click(await dialog().findByRole("button", { name: "Try again" }));
+    // The list is read again meanwhile, with a listing on sale.
+    m.client.setQueryData(list, { pages: [{ items: [{ ...shown, listing: { ...shown.listing, tradeId: "t2" } }], total: 1 }], pageParams: [0] });
+    await sell("3");
+    await waitFor(() => expect(asked).toBe(3));
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The earlier listing was removed.");
+    expect([onSale(), m.client.getQueryState(list)?.isInvalidated]).toEqual([true, true]);
   });
 
   it("keeps the price it started with, never typed again, for another try after the old listing went down", async () => {
@@ -858,6 +893,24 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(dialog().queryByRole("button", { name: status === 409 ? "Try again" : "Manage listings" })).toBeNull();
       expect(relayedCalls()).toEqual(["setApprovalForAll", "cancelSignature"]);
       expect(reply).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["at once: nothing is asked", 0, []],
+      ["once the permission went out: its listing isn't taken down", 1, ["setApprovalForAll"]],
+    ] as const)("stops on a token reported as stolen %s", async (_, asked, calls) => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const report: FakeRoute = { method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: selling && relayed.length >= asked } } }) };
+      let selling = false;
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [report, publish(posted)]) });
+      await price("3");
+      fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+      await screen.findByTestId("shop-sell-warning");
+      selling = true;
+      fireEvent.click(dialog().getByRole("button", { name: "Sell for 3 MANA" }));
+      expect(await dialog().findByRole("alert")).toHaveTextContent("This item was reported as stolen, so this can't be completed.");
+      expect([relayedCalls(), wallet.sent.length, posted.length]).toEqual([calls, 0, 0]);
     });
 
     it("a listing that changes while the permission is confirmed isn't taken down, and nothing is listed", async () => {

@@ -1495,6 +1495,54 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     db.drop().await;
 }
 
+/// A failed read of the base wearables is an error of the backpack and of the
+/// catalogue, and is not kept: the next request lists them again.
+#[tokio::test]
+async fn a_failed_base_wearables_read_is_an_error_the_next_request_recovers_from() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "basewearables-failed",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    let eyes = "urn:decentraland:off-chain:base-avatars:eyes_00";
+    let metadata = json!({ "id": eyes, "name": "Eyes", "data": { "category": "eyes", "representations": [] } });
+    deploy(&db.pool, "bafyeyes", "wearable", eyes, metadata, &[]).await;
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings::for_tests(),
+    ));
+    let backpack = format!("/explorer/{OWNER}/wearables?collectionType=base-wearable");
+    let catalogue = "/lambdas/collections/wearables?collectionType=base-wearable";
+    let rename = async |sql: &'static str| sqlx::query(sql).execute(&db.pool).await.unwrap();
+
+    rename("ALTER TABLE content.active_pointers RENAME TO active_pointers_away").await;
+    assert_eq!(
+        get(&state, &backpack).await,
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") })
+        )
+    );
+    assert_eq!(
+        get(&state, catalogue).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    rename("ALTER TABLE content.active_pointers_away RENAME TO active_pointers").await;
+    let (status, body) = get(&state, &backpack).await;
+    assert_eq!((status, &body["totalAmount"]), (StatusCode::OK, &json!(1)));
+    assert_eq!(body["elements"][0]["urn"], eyes);
+    let (status, body) = get(&state, catalogue).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["wearables"][0]["id"], eyes);
+    db.drop().await;
+}
+
 /// Before the indexes and the items mirror exist, the routes the old lambdas
 /// answered from the subgraphs answer from them here: the catalogue's on-chain
 /// leg from the collections subgraphs, the name holder and the owner's lands
@@ -3373,6 +3421,13 @@ async fn ownership_memos_follow_the_index_publication() {
             assert!(holds_hat(&body), "{uri}: {body}");
         }
     }
+    // Each memo counts what it keeps against its bound.
+    let held = [
+        state.profile_cache.bytes(),
+        state.by_owner_cache.bytes(),
+        state.explorer_cache.bytes(),
+    ];
+    assert!(held.iter().all(|bytes| *bytes > 500), "{held:?}");
 
     // A rewind withdraws the Polygon publication: no warm answer is served.
     set_nft_cursor(&db.pool, "matic", None).await;
@@ -3415,6 +3470,115 @@ async fn ownership_memos_follow_the_index_publication() {
         assert!(
             !holds_hat(&body),
             "{uri}: an old-branch answer came back: {body}"
+        );
+    }
+    db.drop().await;
+}
+
+/// One backpack entry answers every page and form of its query. It shares the
+/// base wearables with the others, so a wallet with nothing else holds less
+/// than one of them, and so does what is not an address.
+#[tokio::test]
+async fn a_backpack_entry_answers_every_page_and_form_of_its_query() {
+    let Some(OwnershipFixture {
+        db, walking, hat, ..
+    }) = ownership_fixture().await
+    else {
+        return;
+    };
+    for network in ["ethereum", "matic"] {
+        set_nft_cursor(&db.pool, network, Some(0)).await;
+    }
+    let representation =
+        json!({ "bodyShapes": ["BaseMale"], "mainFile": "m.glb", "contents": ["m.glb"] });
+    let entity = |id: &str, urn: &str, name: &str, category: &str| {
+        json!({ "id": id, "version": "v3", "type": "wearable", "timestamp": 1_700_000_000_000i64,
+            "pointers": [urn.to_lowercase()],
+            "content": [{ "file": "image.png", "hash": "bafyimg" }, { "file": "m.glb", "hash": "bafyglb" },
+                { "file": "thumbnail.png", "hash": "bafythumb" }],
+            "metadata": { "id": urn, "name": name, "thumbnail": "thumbnail.png", "image": "image.png",
+                "data": { "category": category, "representations": [representation] } } })
+    };
+    let base = |id: &str, part: &str, name: &str, category: &str| {
+        let urn = format!("urn:decentraland:off-chain:base-avatars:{part}");
+        json!({ "type": "base-wearable", "urn": urn, "name": name, "category": category, "amount": 1,
+            "individualData": [{ "id": urn }], "entity": entity(id, &urn, name, category) })
+    };
+    let female = base("bafyfemale", "BaseFemale", "Female", "body_shape");
+    let eyes = base("bafyeyes", "eyes_00", "Eyes", "eyes");
+    let copy =
+        json!({ "id": format!("{hat}:10"), "tokenId": "10", "transferredAt": "5", "price": "5" });
+    let owned = json!({ "type": "on-chain", "urn": hat, "name": "Hat", "category": "hat", "rarity": "epic",
+        "itemType": "wearable_v2", "amount": 1, "individualData": [copy],
+        "entity": entity("bafyhat", &hat, "Hat", "hat") });
+    let trimmed = |full: &Value| {
+        json!({ "id": full["entity"]["id"], "thumbnail": "bafythumb", "individualData": full["individualData"],
+            "metadata": { "id": full["urn"], "name": full["name"], "isSmart": false,
+                "data": { "category": full["category"], "representations": [{ "bodyShapes": ["BaseMale"] }] } } })
+    };
+    let state = &walking;
+    let backpack = async |address: &str, query: &str| {
+        let (status, body) = get(state, &format!("/explorer/{address}/wearables?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        body
+    };
+    for (query, elements, page, size) in [
+        ("", json!([owned, female, eyes]), 1, 100),
+        ("pageSize=1&pageNum=2", json!([female]), 2, 1),
+        ("pageSize=2&pageNum=3", json!([]), 3, 2),
+        (
+            "trimmed=true&pageSize=1",
+            json!([{ "entity": trimmed(&owned) }]),
+            1,
+            1,
+        ),
+        (
+            "trimmed=1&includeAmount=1&pageSize=2&pageNum=2",
+            json!([{ "entity": trimmed(&eyes), "amount": 1 }]),
+            2,
+            2,
+        ),
+    ] {
+        let want =
+            json!({ "elements": elements, "totalAmount": 3, "pageNum": page, "pageSize": size });
+        assert_eq!(backpack(OWNER, query).await, want, "{query}");
+    }
+    // Every order is read from that entry too.
+    for (query, elements) in [
+        ("orderBy=rarity&direction=ASC", [&eyes, &female, &owned]),
+        ("orderBy=name", [&eyes, &female, &owned]),
+        ("orderBy=name&direction=DESC", [&owned, &female, &eyes]),
+        ("orderBy=date", [&owned, &female, &eyes]),
+        ("orderBy=date&direction=ASC", [&female, &eyes, &owned]),
+    ] {
+        let body = backpack(OWNER, query).await;
+        assert_eq!(body["elements"], json!(elements), "{query}");
+    }
+    assert_eq!(state.explorer_cache.len(), 1);
+
+    // Each filter has its own entry, also one that is empty or holds a comma.
+    for (query, total) in [
+        ("category=", 0),
+        ("category=eyes&category=hat", 2),
+        ("category=eyes,hat", 0),
+        ("", 3),
+    ] {
+        let body = backpack(OWNER, query).await;
+        assert_eq!(body["totalAmount"], json!(total), "{query}");
+    }
+
+    let only_base =
+        json!({ "elements": [female, eyes], "totalAmount": 2, "pageNum": 1, "pageSize": 100 });
+    for address in [
+        "0xbbbb000000000000000000000000000000000009",
+        "not-an-address",
+    ] {
+        let before = state.explorer_cache.bytes();
+        assert_eq!(backpack(address, "").await, only_base);
+        let held = state.explorer_cache.bytes() - before;
+        assert!(
+            held > 0 && held < crate::shared::cache::json_bytes(&eyes),
+            "{address}: {held}"
         );
     }
     db.drop().await;

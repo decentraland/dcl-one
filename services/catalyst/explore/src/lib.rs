@@ -328,6 +328,8 @@ pub struct ExploreState {
     pub voting_power: places::voting_power::Client,
     /// The content read-through event profiles fall back to; `None` reads this node's alone.
     pub read_through: Option<Arc<content::read_through::ReadThrough>>,
+    /// The last answer of `GET /federation/places/snapshot`.
+    pub fed_snapshot: fed::SnapshotCache,
 }
 
 pub type SharedState = Arc<ExploreState>;
@@ -374,6 +376,7 @@ impl ExploreState {
             storage: None,
             cors: Arc::new(cors::Policy::upstream()),
             read_through: None,
+            fed_snapshot: fed::SnapshotCache::new(fed::SNAPSHOT_MAX_AGE),
         }
     }
 
