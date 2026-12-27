@@ -925,10 +925,6 @@ pub async fn update_community(
     let privacy = privacy.filter(|new| current.is_some_and(|c| c.1 != *new));
     // `open_community` stores this change, after every other one.
     let becomes_public = privacy == Some(false);
-    let private_slot = match privacy {
-        Some(true) => Some(super::write_support::effect_slot().await),
-        _ => None,
-    };
     let edited_at: Option<chrono::NaiveDateTime> = try_resp!(map_db(
         sqlx::query_scalar(
             "UPDATE social.communities SET \
@@ -947,12 +943,9 @@ pub async fn update_community(
         .fetch_optional(&state.pool)
         .await
     ));
-    if let Some(slot) = private_slot {
+    if privacy == Some(true) {
         let state = state.clone();
-        crate::shared::task::spawn(async move {
-            let _slot = slot;
-            state.call_follows_privacy(uuid).await;
-        });
+        crate::shared::task::spawn(async move { state.call_follows_privacy(uuid).await });
     }
     // A rename broadcast starts after the first committed UPDATE, before the
     // separately fallible thumbnail, places and request-acceptance stages.

@@ -31,7 +31,7 @@ use super::standing::{
     load_standing_pair_from_database,
 };
 use super::write_support::{
-    MembershipGuard, acquire_membership, effect_slot, finish_in_task, load_client_standing,
+    MembershipGuard, acquire_membership, finish_in_task, load_client_standing,
     load_client_standing_pair, map_db, parse_community_id, refusal_response,
 };
 use super::{SharedState, queries, signed_path};
@@ -735,8 +735,7 @@ pub async fn remove_member(
             );
         }
     }
-    let slot = effect_slot().await;
-    finish_in_task(slot, delete_member(state, id, uuid, signer, target)).await
+    finish_in_task(delete_member(state, id, uuid, signer, target)).await
 }
 
 /// Deletes the member and tells everyone it concerns. A repeated kick finds no
@@ -876,8 +875,7 @@ pub async fn update_member_role(
             ),
         );
     }
-    let slot = effect_slot().await;
-    finish_in_task(slot, assign_role(state, uuid, target, new_role)).await
+    finish_in_task(assign_role(state, uuid, target, new_role)).await
 }
 
 async fn assign_role(
@@ -939,11 +937,12 @@ async fn transfer_ownership(
         return CommError::bad_request(format!("The user {target} doesn't have any names"))
             .into_response();
     }
-    let slot = effect_slot().await;
-    finish_in_task(
-        slot,
-        store_transfer(state.clone(), uuid, signer.clone(), target.clone()),
-    )
+    finish_in_task(store_transfer(
+        state.clone(),
+        uuid,
+        signer.clone(),
+        target.clone(),
+    ))
     .await
 }
 
@@ -1047,9 +1046,8 @@ pub async fn ban_member(
             return CommError::bad_request("Invalid member address".to_string()).into_response();
         }
     };
-    let slot = effect_slot().await;
     let guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
-    finish_in_task(slot, store_ban(state, guard, id, uuid, signer, target)).await
+    finish_in_task(store_ban(state, guard, id, uuid, signer, target)).await
 }
 
 async fn store_ban(

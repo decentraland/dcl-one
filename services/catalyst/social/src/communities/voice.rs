@@ -18,7 +18,6 @@ use super::dto::{ActiveCommunityVoiceChat, ActiveVoiceChatsData};
 use super::http::{CommError, EnvelopeData};
 use super::places::{destinations_of, positions_and_worlds};
 use super::standing::load_standing_from_database;
-use super::write_support::EFFECT_SLOTS;
 use super::{SharedState, queries, signed_path};
 
 /// Wallets removed at a time from one call.
@@ -31,6 +30,9 @@ const REPEATS: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(30),
 ];
 
+/// Closed communities whose calls are being ended. One more is left to the expiry job.
+static ENDING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+
 /// Community changes whose removals wait for a repeat. One more has none.
 static REPEATING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
 
@@ -40,7 +42,7 @@ impl super::State {
     /// A leave or kick takes the seat in a private community. Anyone may
     /// listen to a public one, so there a moderator stops moderating and speaking.
     pub(super) async fn call_follows_exit(&self, community: CommunityId, wallet: &Address) {
-        if self.voice.get().is_none() {
+        if !self.may_have_call(community).await {
             return;
         }
         match queries::is_private(&self.pool, community).await {
@@ -58,7 +60,7 @@ impl super::State {
 
     /// A banned wallet has no seat, in a public community either.
     pub(super) async fn call_follows_ban(&self, community: CommunityId, wallet: &Address) {
-        if !self.call_seats(community).await.is_empty() {
+        if self.may_have_call(community).await {
             self.remove_from_call(community, vec![wallet.to_string()])
                 .await;
         }
@@ -104,7 +106,7 @@ impl super::State {
 
     /// A community that becomes private keeps only its members in the call.
     pub(super) async fn call_follows_privacy(&self, community: CommunityId) {
-        let seats = self.call_seats(community).await;
+        let seats = self.call_seats(community).await.unwrap_or_default();
         if seats.is_empty() {
             return;
         }
@@ -129,8 +131,11 @@ impl super::State {
     /// Ends the call of a closed community in a task of its own. The voice
     /// expiry job ends a call this one misses.
     pub(super) fn end_call(&self, community: CommunityId) {
-        let (Some(voice), Ok(slot)) = (self.voice.get().cloned(), EFFECT_SLOTS.try_acquire())
-        else {
+        let Some(voice) = self.voice.get().cloned() else {
+            return;
+        };
+        let Ok(slot) = ENDING.try_acquire() else {
+            tracing::warn!(%community, "too many calls are ending, this one is left to the expiry job");
             return;
         };
         crate::shared::task::spawn(async move {
@@ -141,14 +146,26 @@ impl super::State {
         });
     }
 
-    async fn call_seats(&self, community: CommunityId) -> Vec<String> {
+    /// False when nobody has a seat, so the change asks LiveKit nothing. A
+    /// failed lookup is no proof of that.
+    async fn may_have_call(&self, community: CommunityId) -> bool {
+        self.call_seats(community)
+            .await
+            .is_none_or(|seats| !seats.is_empty())
+    }
+
+    /// The wallets with a seat, `None` when the lookup failed.
+    async fn call_seats(&self, community: CommunityId) -> Option<Vec<String>> {
         let Some(voice) = self.voice.get() else {
-            return Vec::new();
+            return Some(Vec::new());
         };
-        voice.seats(community).await.unwrap_or_else(|error| {
-            tracing::warn!(error, %community, "seat lookup for the voice call failed");
-            Vec::new()
-        })
+        voice
+            .seats(community)
+            .await
+            .inspect_err(
+                |error| tracing::warn!(error, %community, "seat lookup for the voice call failed"),
+            )
+            .ok()
     }
 
     async fn remove_from_call(&self, community: CommunityId, wallets: Vec<String>) {

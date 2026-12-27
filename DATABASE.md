@@ -6855,11 +6855,12 @@ Credentials are answered only after the row commits, so a member who was not
 kicked, or who joined the chat again, has it.
 Social's membership, role, privacy and closing changes reach a live call after
 their own commit, through `VoiceEviction`; the client and the signed routes do it
-in at most 64 tasks per process. A role change, and an exit from a public
+in a task that outlives the request. A role change, and an exit from a public
 community, updates one seat's `is_moderator` through an index and writes nothing
 when it already matches, so the seat keeps its `webhook_version`; with a seat it
-reads the stored role once more. A ban and a change to private first read the
-community's seats by primary key prefix. A join reads its community, ban and role
+reads the stored role once more. An exit, a ban and a change to private first read
+the community's seats by primary key prefix, and ask LiveKit nothing without one.
+A join reads its community, ban and role
 again in one statement after its seat is stored. A removal that LiveKit does not
 confirm is repeated after 2, 10 and 30 seconds, in at most 64 tasks per process;
 each repeat first reads the community's seats and stops when the wallet has one

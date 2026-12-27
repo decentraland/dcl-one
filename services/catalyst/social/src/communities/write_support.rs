@@ -101,24 +101,11 @@ pub(super) async fn acquire_membership(
     .map_err(|_| sqlx::Error::PoolTimedOut)?
 }
 
-/// Bounds the changes whose effects still run. A handler takes a slot before
-/// it writes and before it takes a connection.
-pub(super) static EFFECT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
-
-pub(super) async fn effect_slot() -> tokio::sync::SemaphorePermit<'static> {
-    EFFECT_SLOTS.acquire().await.expect("the slots stay open")
-}
-
 /// Runs a write and its effects in a task of its own and waits for it, so a
 /// request that ends early leaves neither half done.
 pub(super) async fn finish_in_task<T: Send + 'static>(
-    slot: tokio::sync::SemaphorePermit<'static>,
     work: impl Future<Output = T> + Send + 'static,
 ) -> T {
-    let work = async move {
-        let _slot = slot;
-        work.await
-    };
     match crate::shared::task::spawn_with(work.in_current_span()).await {
         Ok(answer) => answer,
         Err(e) => match e.try_into_panic() {

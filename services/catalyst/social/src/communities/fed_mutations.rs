@@ -1,6 +1,6 @@
 //! Community federation mutations.
 
-use super::super::write_support::{Refusal, effect_slot, finish_in_task};
+use super::super::write_support::{Refusal, finish_in_task};
 use super::*;
 
 pub(super) async fn create(ctx: &Ctx<'_>) -> Response {
@@ -170,14 +170,9 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
         }
     }
     let (state, label) = (ctx.state.clone(), id.to_owned());
-    let private_slot = match m.private {
-        Some(true) => Some(effect_slot().await),
-        _ => None,
-    };
     // A change to public accepts the requests to join, as the REST update does,
     // and in a task as there: a request that ends early leaves nobody untold.
     let applied: sqlx::Result<Result<_, Response>> = crate::shared::task::spawn_with(async move {
-        let _slot = private_slot;
         let m = &signed.message;
         let signature_hash = signed.signature_hash();
         let mut guard = match m.private {
@@ -219,7 +214,8 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
         record(&mut tx, &signature_hash, &m.community_id, community, &signer, signed.signed_at, &payload(m), &Entry { kind: "update", ..Default::default() }).await?;
         tx.commit().await?;
         if m.private == Some(true) {
-            state.call_follows_privacy(community).await;
+            let state = state.clone();
+            crate::shared::task::spawn(async move { state.call_follows_privacy(community).await });
         }
         if !accepted.is_empty() {
             crate::shared::task::spawn(async move {
@@ -494,7 +490,7 @@ pub(super) async fn leave(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
         Err(refusal) => return own_detail(&refusal),
     }
     let state = ctx.state.clone();
-    finish_in_task(effect_slot().await, async move {
+    finish_in_task(async move {
         let result = apply_role_action(
             &state,
             &signed,
@@ -555,7 +551,7 @@ pub(super) async fn role(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
         );
     }
     let state = ctx.state.clone();
-    finish_in_task(effect_slot().await, async move {
+    finish_in_task(async move {
         let result = apply_role_action(
             &state,
             &signed,
@@ -603,7 +599,7 @@ pub(super) async fn ban(ctx: &Ctx<'_>, id: &str, address: &str) -> Response {
     let (reason, banned_by) = (m.reason.clone(), signer.clone());
     let banned = target.clone();
     let state = ctx.state.clone();
-    finish_in_task(effect_slot().await, async move {
+    finish_in_task(async move {
     let result = apply_role_action(&state, &signed, &signed.message.community_id, community, &signer, &target, "banned", async move |tx: &mut PgConnection| {
         sqlx::query("DELETE FROM social.community_requests WHERE community_id = $1 AND member_address = $2 AND status = 'pending'").bind(community).bind(&banned).execute(&mut *tx).await?;
         sqlx::query(

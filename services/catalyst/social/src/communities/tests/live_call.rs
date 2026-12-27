@@ -498,17 +498,19 @@ async fn closing_a_community_ends_its_call() {
     rig.finish();
 }
 
-/// Reports each removal and holds it until the test lets it go.
+/// Only `live` has a call. Reports each removal and holds it until the test lets it go.
 struct HeldVoice {
+    live: CommunityId,
     reached: tokio::sync::Semaphore,
     release: tokio::sync::Semaphore,
     removed: tokio::sync::Semaphore,
 }
 
 impl HeldVoice {
-    fn new() -> Self {
+    fn new(live: CommunityId) -> Self {
         let none = || tokio::sync::Semaphore::new(0);
         Self {
+            live,
             reached: none(),
             release: none(),
             removed: none(),
@@ -529,6 +531,13 @@ impl super::super::VoiceEviction for HeldVoice {
             Ok(())
         })
     }
+    fn seats(
+        &self,
+        community: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        let seats = (community == self.live).then(|| wallet().address.to_string());
+        Box::pin(async { Ok(seats.into_iter().collect()) })
+    }
 }
 
 #[tokio::test]
@@ -536,10 +545,10 @@ async fn a_kick_whose_request_ends_early_still_tells_the_member() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    let voice = Arc::new(HeldVoice::new());
-    rig.state.set_voice_eviction(voice.clone());
     let (owner, kicked) = (wallet(), wallet());
     let id = rig.community(&owner, true).await;
+    let voice = Arc::new(HeldVoice::new(id));
+    rig.state.set_voice_eviction(voice.clone());
     rig.member(id, &kicked, "member").await;
     let path = format!("/v1/communities/{id}/members/{}", kicked.address);
     let case = Case::new("delete", path).signed(&owner).await;
@@ -563,6 +572,45 @@ async fn a_kick_whose_request_ends_early_still_tells_the_member() {
     tokio::time::timeout(wait, told)
         .await
         .expect("the notice follows the removal");
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_leave_waits_for_no_other_communitys_call() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, member) = (wallet(), wallet());
+    let (live, quiet) = (
+        rig.community(&owner, true).await,
+        rig.community(&owner, true).await,
+    );
+    rig.member(quiet, &member, "member").await;
+    let voice = Arc::new(HeldVoice::new(live));
+    rig.state.set_voice_eviction(voice.clone());
+    let wait = std::time::Duration::from_secs(30);
+    let mut held = tokio::task::JoinSet::new();
+    for _ in 0..80 {
+        let path = format!("/v1/communities/{live}/members/{}", wallet().address);
+        let (app, case) = (
+            rig.app.clone(),
+            Case::new("delete", path).signed(&owner).await,
+        );
+        held.spawn(async move { hit(&app, case).await });
+    }
+    tokio::time::timeout(wait, voice.reached.acquire_many(80))
+        .await
+        .expect("every kick reaches the call")
+        .unwrap()
+        .forget();
+    let path = format!("/v1/communities/{quiet}/members/{}", member.address);
+    let leave = member_request(&rig, "delete", &member, path);
+    let status = tokio::time::timeout(wait, leave)
+        .await
+        .expect("a community without a call asks nothing of LiveKit");
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    voice.release.add_permits(80);
+    held.join_all().await;
     rig.finish();
 }
 
@@ -638,7 +686,8 @@ async fn a_signed_change_reaches_the_call_once_it_applies() {
         unlisted: None,
     };
     send_signed(&rig, "patch", base.clone(), &owner, update, 0).await;
-    assert!(seats(&rig, id).await.is_empty(), "no seat is a member's");
+    // no seat is a member's
+    eventually_seated(&rig, id, &[]).await;
     rig.finish();
 }
 
@@ -647,10 +696,10 @@ async fn a_signed_leave_whose_request_ends_early_still_frees_the_seat() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    let voice = Arc::new(HeldVoice::new());
-    rig.state.set_voice_eviction(voice.clone());
     let (owner, member) = (wallet(), wallet());
     let id = rig.community(&owner, true).await;
+    let voice = Arc::new(HeldVoice::new(id));
+    rig.state.set_voice_eviction(voice.clone());
     rig.member(id, &member, "member").await;
     let path = format!("/v1/communities/{id}/members/{}", member.address);
     let leave = CommunityLeave {
