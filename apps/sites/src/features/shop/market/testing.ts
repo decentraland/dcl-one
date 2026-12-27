@@ -123,6 +123,8 @@ export function fakeChain(opts: {
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
   /** The token's chain, when `code` is only that chain's. */
   chainId?: ChainId;
+  /** The newest block's time, in seconds; without it nobody answers what time it is. */
+  time?: number;
 }): () => void {
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const sender = opts.sender ?? "0x00000000000000000000000000000000000000aa";
@@ -158,6 +160,7 @@ export function fakeChain(opts: {
       return nonce === undefined ? null : { hash, from: sender, nonce: `0x${nonce.toString(16)}` };
     }
     if (method === "eth_blockNumber") return "0x64";
+    if (method === "eth_getBlockByNumber" && opts.time !== undefined) return { timestamp: `0x${opts.time.toString(16)}` };
     const tag = (params as [string, string])[1];
     if (method === "eth_getTransactionCount" && opts.counts && (tag === "latest" || tag === "pending")) return `0x${opts.counts[tag].toString(16)}`;
     if (method === "eth_getTransactionCount" && opts.mined) return `0x${opts.mined(Number((params as [string, string])[1])).toString(16)}`;

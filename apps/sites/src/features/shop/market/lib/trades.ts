@@ -189,7 +189,7 @@ export async function signedBySigner(trade: Trade): Promise<boolean> {
 }
 
 export async function readSignatureIndexes(
-  marketplace: ContractData,
+  marketplace: { chainId: ChainId; address: string },
   signer: string,
 ): Promise<{ contractSignatureIndex: number; signerSignatureIndex: number }> {
   const [contractIndex, signerIndex] = await Promise.all([
@@ -781,8 +781,9 @@ export async function acceptTrade(opts: {
   onSubmitted?: (hash: string) => void;
   /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
-  /** `sendCall`'s. */
+  /** Both `sendCall`'s. */
   tellsUnread?: boolean;
+  onAsk?: () => void;
 }): Promise<string> {
   // A bid is held to its row by its own caller (`purchase/bids`); a listing is sent only as a plain sale.
   if (opts.trade.type !== "bid" && !plainListing(opts.trade)) throw new ListingMismatchError();
@@ -796,6 +797,7 @@ export async function acceptTrade(opts: {
     args: [[onChainTrade(opts.trade, caller)]],
     ...(opts.buyer ? { account: caller, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS } : {}),
     tellsUnread: opts.tellsUnread,
+    onAsk: opts.onAsk,
   });
   opts.onSubmitted?.(hash);
   return waitForReceipt(opts.trade.chainId, hash, "The trade", opts.wait);

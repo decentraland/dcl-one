@@ -2818,7 +2818,7 @@ async fn confirmed_remove_survives_changed_authority_and_does_not_repeat_rpc() {
     assert!(h.delivered().is_empty());
     *h.gateway.remove_pause.lock() = None;
     h.subscriber
-        .reconcile_current(WALLET, SESSION_B, false, None)
+        .reconcile_current(WALLET, SESSION_B, false)
         .await;
     assert_eq!(h.gateway.removals().len(), 1);
     assert_eq!(h.gateway.minted().len(), 1);
@@ -2856,7 +2856,7 @@ async fn definite_missing_room_creates_once_then_revalidates_and_removes_with_fr
         .lock()
         .push_back(GatewayError::RoomMissing);
     h.subscriber
-        .reconcile_current(WALLET, SESSION_B, false, None)
+        .reconcile_current(WALLET, SESSION_B, false)
         .await;
     let calls = h.gateway.removals();
     assert_eq!(calls.len(), 2);
@@ -2875,12 +2875,12 @@ async fn definite_rejections_are_bounded_and_do_not_become_unknown_receipts() {
         .lock()
         .extend([GatewayError::DefiniteRejection; 3]);
     h.subscriber
-        .reconcile_current(WALLET, SESSION_B, false, None)
+        .reconcile_current(WALLET, SESSION_B, false)
         .await;
     assert_eq!(h.gateway.removals().len(), 3);
     assert!(h.gateway.minted().is_empty());
     h.subscriber
-        .reconcile_current(WALLET, SESSION_B, false, None)
+        .reconcile_current(WALLET, SESSION_B, false)
         .await;
     assert_eq!(h.gateway.removals().len(), 4);
     assert_eq!(h.gateway.minted().len(), 1);
@@ -2893,11 +2893,8 @@ async fn a_backward_wall_clock_during_floor_wait_never_advertises_future_credent
     let floor = h.subscriber.admission_now_ms() / 1000 + 2;
     h.source.lock().get_mut(WALLET).unwrap().token_not_before = Some(floor);
     let subscriber = h.subscriber.clone();
-    let work = tokio::spawn(async move {
-        subscriber
-            .reconcile_current(WALLET, SESSION_A, false, None)
-            .await
-    });
+    let work =
+        tokio::spawn(async move { subscriber.reconcile_current(WALLET, SESSION_A, false).await });
     while h.lookups().len() < 3 {
         tokio::task::yield_now().await;
     }
@@ -2920,11 +2917,8 @@ async fn a_backward_wall_clock_during_mint_discards_the_signed_candidate() {
     let pause = Arc::new(Notify::new());
     *h.gateway.mint_pause.lock() = Some(pause.clone());
     let subscriber = h.subscriber.clone();
-    let work = tokio::spawn(async move {
-        subscriber
-            .reconcile_current(WALLET, SESSION_A, false, None)
-            .await
-    });
+    let work =
+        tokio::spawn(async move { subscriber.reconcile_current(WALLET, SESSION_A, false).await });
     h.gateway.mint_entered.notified().await;
     {
         let mut clock = h.subscriber.test_clock.lock();
@@ -2944,11 +2938,8 @@ async fn positively_settled_late_removal_gets_a_fresh_cutoff_but_unknown_does_no
     let pause = Arc::new(Notify::new());
     *h.gateway.remove_pause.lock() = Some(pause.clone());
     let subscriber = h.subscriber.clone();
-    let work = tokio::spawn(async move {
-        subscriber
-            .reconcile_current(WALLET, SESSION_B, true, None)
-            .await
-    });
+    let work =
+        tokio::spawn(async move { subscriber.reconcile_current(WALLET, SESSION_B, true).await });
     h.gateway.remove_entered.notified().await;
     tokio::time::advance(Duration::from_secs(8)).await;
     *h.gateway.remove_pause.lock() = None;
@@ -3015,11 +3006,10 @@ async fn settled_cleanup_obeys_conservative_allowance_boundary() {
         let pause = Arc::new(Notify::new());
         *h.gateway.remove_pause.lock() = Some(pause.clone());
         let subscriber = h.subscriber.clone();
-        let work = tokio::spawn(async move {
-            subscriber
-                .reconcile_current(WALLET, SESSION_B, true, None)
-                .await
-        });
+        let work =
+            tokio::spawn(
+                async move { subscriber.reconcile_current(WALLET, SESSION_B, true).await },
+            );
         h.gateway.remove_entered.notified().await;
         let original = h.gateway.removals()[0].revoke_before.unwrap() as u64;
         let target = (original * 1000 - 1000) as i64 + offset_ms;

@@ -1125,8 +1125,8 @@ pub fn unscored_votes(config: &Config) -> anyhow::Result<Option<&'static str>> {
              by the voter's Snapshot voting power, but SNAPSHOT_SCORE_URL is empty: every local \
              favorite and like would be stored with 0 voting power and none would weigh in \
              like_rate or like_score. Unset it to ask https://score.snapshot.org/, or set it to \
-             another score API that answers: a placeholder URL starts, but every vote it fails \
-             to score is again stored with 0. Turning DATA_WRITES_ENABLED off also starts the \
+             another score API that answers: a placeholder URL starts, but a vote it fails to \
+             score weighs nothing. Turning DATA_WRITES_ENABLED off also starts the \
              node, but it is the whole data-plane write switch: it also closes RSVPs, signed \
              trades and rentals, among others (DATA_WRITES_ENABLED in `catalyst serve --help` \
              lists them)"

@@ -104,9 +104,8 @@ CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
 -- projections of `ledger` (signed sum per bucket) written in the SAME
 -- transaction as the ledger row, under `SELECT ... FOR UPDATE` on this row
 -- (the wallet lock every spend, grant, refund, revoke and authorization
--- takes); the reconciler asserts the equality and records any drift as an
--- explicit adjustment ledger row rather than tolerating it. Earned credits
--- no longer expire (old migration 0017), so no expiry column.
+-- takes); the reconciler checks the equality and reports any drift. Earned
+-- credits no longer expire (old migration 0017), so no expiry column.
 CREATE TABLE credits.wallets (
     address text NOT NULL,
     has_started_program boolean NOT NULL DEFAULT true,

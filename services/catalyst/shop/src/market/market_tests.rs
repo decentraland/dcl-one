@@ -4830,7 +4830,10 @@ async fn a_stored_malformed_token_id_does_not_break_the_bid_or_listing_reads() {
 
 #[tokio::test]
 async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
-    use super::items::{CatalogItemsParams, ItemFilters, ServedItems, build_items_query};
+    use super::items::{
+        CatalogItemsParams, ItemFilters, ItemOffers, ServedItems, build_items_query,
+        build_items_query_over, read_item_winners,
+    };
     use super::shop::ShopSortBy;
 
     let Some(own) = super::tests::support::OwnDb::create("catalogue_id_pages").await else {
@@ -4900,8 +4903,17 @@ async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
         .map(|id| format!("{contract}-{id}"))
         .to_vec();
     let now = chrono::Utc::now().naive_utc();
+    // The full page takes the orders read once, so the two reads stay independent.
+    let mut conn = pool.acquire().await.unwrap();
+    let winners = read_item_winners(&mut conn, "1", now, None).await.unwrap();
+    drop(conn);
     let rows = async |filter: &ItemFilters, catalog: &CatalogItemsParams, count: bool| {
-        let (sql, args) = build_items_query(
+        let offers = if filter.ids.is_empty() {
+            ItemOffers::Winners(&winners)
+        } else {
+            ItemOffers::PerItem
+        };
+        let (sql, args) = build_items_query_over(
             filter,
             &ServedItems::mainnets(),
             Some("1"),
@@ -4909,6 +4921,7 @@ async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
             now,
             None,
             count,
+            offers,
         );
         sqlx::query_scalar_with::<_, Value, _>(
             sqlx::AssertSqlSafe(format!("SELECT to_jsonb(result) FROM ({sql}) result")),

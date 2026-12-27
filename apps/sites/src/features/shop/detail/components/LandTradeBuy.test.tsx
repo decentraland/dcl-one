@@ -12,7 +12,7 @@ import { createDemo, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
-import { buyTradeWithMana } from "../../market/purchase/executeOrder";
+import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { myLandKey } from "@shop/land/my-land";
@@ -387,7 +387,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await press(user, screen.getByTestId("order-buy"));
     // Buy and Close are gone while the wallet asks: the focus they held is the dialog's.
-    await screen.findByText("Allow the marketplace to use your MANA in your wallet…", { selector: "div" });
+    await screen.findByText("Checking your MANA authorization…", { selector: "div" });
     expect(document.activeElement).toBe(dialog);
     await tabsStayInside(user, dialog);
 
@@ -421,8 +421,8 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     await tabsStayInside(user, dialog);
   });
 
-  it("each step is announced as it comes: the wallet's two asks, then the purchase done", async () => {
-    let step!: (step: "approving" | "confirming" | "pending") => void;
+  it("each step is announced as it comes when the MANA is already authorized, then the purchase done", async () => {
+    let step!: (step: OrderPhase) => void;
     const wallet = held<string>();
     vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
       step = opts.onPhase!;
@@ -434,13 +434,56 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(status).toHaveTextContent(/^$/);
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Allow the marketplace to use your MANA in your wallet…"));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Checking your MANA authorization…"));
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
     await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
+  });
+
+  it("shows both steps once the MANA has to be authorized, and goes from Authorize to Buy by itself", async () => {
+    let step!: (step: OrderPhase) => void;
+    const wallet = held<string>();
+    vi.mocked(buyTradeWithMana).mockClear();
+    vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
+      step = opts.onPhase!;
+      return wallet.promise;
+    });
+    const dialog = open();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(screen.queryByRole("group", { name: "Authorize MANA" })).toBeNull();
+
+    act(() => step("approving"));
+    const authorize = screen.getByRole("group", { name: "Authorize MANA" });
+    // The same dialog, with the steps' own title and one button that waits: nothing in it can be pressed.
+    expect(screen.getByRole("dialog", { name: "Complete your purchase — Parcel 1,2" })).toBe(dialog);
+    expect(within(dialog).getAllByRole("button")).toEqual([within(dialog).getByRole("button", { name: /Authorize/ })]);
+    expect(within(dialog).getByRole("button", { name: /Authorize/ })).toHaveAttribute("aria-disabled", "true");
+    expect(authorize).toHaveFocus();
+    expect(dialog).toHaveTextContent(/MANA balance:/);
+    const ASKS = "Authorize 1 MANA in your wallet, then wait for Polygon to confirm it. The purchase comes next.";
+    const says = within(authorize).getByRole("status");
+    expect(says).toHaveTextContent(ASKS);
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent(ASKS));
+
+    act(() => step("confirming"));
+    const buying = screen.getByRole("group", { name: "Buy Parcel 1,2" });
+    expect(buying).toHaveTextContent("MANA authorized. Now confirm the purchase in your wallet: Parcel 1,2 for 1 MANA.");
+    expect(within(dialog).getByRole("button", { name: /Buy/ })).toHaveAttribute("aria-disabled", "true");
+    // The steps' own message reads out the ones after the first, so the dialog's region doesn't say them again.
+    expect(within(buying).getByRole("status")).toBe(says);
+    expect(says).toHaveTextContent(/^Confirm the purchase in your wallet… Waiting for your wallet…$/);
+    expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent(ASKS);
+
+    act(() => step("pending"));
+    expect(says).toHaveTextContent(/^Waiting for the transaction to confirm…$/);
+    expect(buying).toHaveTextContent("MANA authorized. Your purchase was sent: Parcel 1,2 for 1 MANA.");
+    await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect(buyTradeWithMana).toHaveBeenCalledOnce();
   });
 
   it("an approval still confirming and a sale still confirming are announced apart", async () => {
@@ -568,7 +611,7 @@ describe("LandTradeBuy as it closes", () => {
 describe("LandTradeBuy on a trade that changes", () => {
   it.each([
     ["before the approval", "This purchase changed or was closed before this step, so nothing more was sent."],
-    ["after the approval went out", "Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
+    ["after the approval went out", "Your MANA authorization went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
   ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Cancel alone", async (_when, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
@@ -593,7 +636,7 @@ describe("LandTradeBuy on a trade that changes", () => {
 
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
-    ["after the approval went out", true, "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings."],
+    ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
   ])("reported while the wallet asks (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
@@ -612,7 +655,7 @@ describe("LandTradeBuy on a trade that changes", () => {
 
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
-    ["after the approval went out", true, "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings."],
+    ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
   ])("found reported by the purchase itself (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new ReportedTokenError({ approvalSent }));

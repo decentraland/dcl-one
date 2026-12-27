@@ -30,6 +30,7 @@ use axum::routing::get;
 
 use super::{SharedState, auth, session};
 use crate::content::SyncState;
+use crate::shared::markup::escape_html as esc;
 
 const TEMPLATE: &str = include_str!("console.html");
 
@@ -76,21 +77,6 @@ pub(super) fn routes() -> axum::Router<SharedState> {
     axum::Router::new()
         .route("/admin", get(index))
         .route("/admin/{family}", get(family))
-}
-
-fn esc(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => o.push_str("&amp;"),
-            '<' => o.push_str("&lt;"),
-            '>' => o.push_str("&gt;"),
-            '"' => o.push_str("&quot;"),
-            '\'' => o.push_str("&#39;"),
-            _ => o.push(c),
-        }
-    }
-    o
 }
 
 fn human(n: u64) -> String {

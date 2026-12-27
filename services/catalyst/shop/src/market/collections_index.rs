@@ -11747,7 +11747,8 @@ mod tests {
     /// An endpoint that answers every request, slowly and without batches,
     /// still gets the confirmation done, of positives and of negatives: the
     /// network calls stop short of the deadline so what they read is saved,
-    /// and a round that settled nothing is halved for the next attempt.
+    /// and a round that settled nothing is halved for the next attempt. Its
+    /// replies take their time on a paused clock ([`on_replies`]).
     #[tokio::test]
     async fn a_slow_healthy_endpoint_still_makes_progress() {
         let fixture = curation_fixture();
@@ -11793,13 +11794,16 @@ mod tests {
                 .store(128, std::sync::atomic::Ordering::SeqCst);
             let mut passes = Vec::new();
             for _ in 0..5 {
-                let done = repair_within(
-                    &pool,
-                    &rpc_url,
-                    &graph_url,
-                    1000,
-                    usize::MAX,
-                    std::time::Duration::from_millis(480),
+                let done = on_replies(
+                    &[&chain.due],
+                    repair_within(
+                        &pool,
+                        &rpc_url,
+                        &graph_url,
+                        1000,
+                        usize::MAX,
+                        std::time::Duration::from_millis(480),
+                    ),
                 )
                 .await;
                 passes.push(done.confirmed + done.negatives);

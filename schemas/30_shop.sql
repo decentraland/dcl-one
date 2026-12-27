@@ -17812,9 +17812,8 @@ CREATE TABLE shop.item_notify_requests (
     CONSTRAINT item_notify_requests_status_known CHECK (status IN ('pending', 'notified', 'unsubscribed'))
 );
 
--- The fan-out's keyset page: WHERE contract_address = $1 AND item_id = $2
--- AND status = 'pending' AND id > $after ORDER BY id LIMIT 100; and the
--- availability watcher's distinct pending items.
+-- The fan-out's pending requests of one item, and the availability watcher's
+-- distinct pending items.
 CREATE INDEX item_notify_requests_pending_idx ON shop.item_notify_requests (contract_address, item_id, id) WHERE status = 'pending';
 
 -- The per-mailbox cap on new requests (case and +tag folded):
