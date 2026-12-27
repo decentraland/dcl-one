@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
+import { orderMarketplaces } from "@shop/market/lib/contracts";
+import { ContractName, getContract } from "@/data/lib/creators/chain/contracts";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
+import { keepSentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
@@ -39,6 +42,8 @@ describe("the settings page (authorizations)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.useRealTimers();
+    localStorage.clear();
     delete window.__DCL_PUBLIC__;
   });
 
@@ -106,11 +111,13 @@ describe("the settings page (authorizations)", () => {
   it("lists every contract that may spend the account's MANA, on both networks", async () => {
     const [polygon, ethereum] = [requireContracts(CHAIN.POLYGON), requireContracts(CHAIN.ETHEREUM)];
     const spenders = [
-      ...[polygon.collectionStore!, polygon.creditsManager!, polygon.legacyMarketplace!, polygon.bids!, ...polygon.offChainMarketplaces].map(({ address }) => [137, address] as const),
+      ...[polygon.collectionStore!, polygon.creditsManager!, polygon.bids!, ...polygon.offChainMarketplaces].map(({ address }) => [137, address] as const),
       ...[ethereum.legacyMarketplace!, ethereum.bids!, ethereum.rentals!, ...ethereum.offChainMarketplaces].map(({ address }) => [1, address] as const),
+      ...orderMarketplaces(137).map((address) => [137, address] as const),
+      [137, getContract(ContractName.CollectionManager, 137).address] as const,
       [1, LAND.nameController] as const,
     ];
-    expect(spenders).toHaveLength(14);
+    expect(spenders).toHaveLength(16);
     renderSettings({}, (demo) => spenders.forEach(([chain, spender]) => allow(demo, chain, spender)));
     await waitFor(() => expect(rows()).toHaveLength(spenders.length));
     const linked = screen.getAllByTestId("authorization").map((row) => {
@@ -168,19 +175,182 @@ describe("the settings page (authorizations)", () => {
     expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
   });
 
-  it("doesn't say it was declined, nor that it is still on, when the wallet fails otherwise", async () => {
-    renderSettings({}, (d) => {
-      allow(d, 137, MARKET);
+  it.each([
+    ["had no ETH for it, so nothing went out", "insufficient funds for gas", "That didn't go through. Try again."],
+    ["failed in a way that doesn't tell whether it went out", "Internal error", "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check."],
+  ])("doesn't say it was declined, nor that it is still on, when the wallet %s", async (_, message, said) => {
+    renderSettings({ walletChainId: 1 }, (d) => {
+      allow(d, 1, requireContracts(CHAIN.ETHEREUM).bids!.address);
       const provider = d.host.provider!()!;
       const request = provider.request.bind(provider);
-      // Neither the relay's signature nor the wallet's own transaction, which it tries next.
-      provider.request = (asked) => (["eth_signTypedData_v4", "eth_sendTransaction"].includes(asked.method) ? Promise.reject(new Error("The wallet could not sign")) : request(asked));
+      provider.request = (asked) => (asked.method === "eth_sendTransaction" ? Promise.reject(new Error(message)) : request(asked));
+    });
+    await press(await turnOff(/Decentraland Offers on Ethereum/));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(said);
+    expect(alert).not.toHaveTextContent(/declined|still on/);
+    expect(screen.queryByText(/^Turned off/)).toBeNull();
+  });
+
+  it("lists the first Polygon marketplace's permission over a collection", async () => {
+    renderSettings({}, (demo) => approve(demo, 137, BOOK.collection, orderMarketplaces(137)[1]!));
+    expect(await turnOff(/Original Decentraland Marketplace \(first version\) on Polygon/)).toBeEnabled();
+    expect(rows()[0]).toContain("when a listing on the first version of the original Marketplace sells it.");
+  });
+
+  describe("once the wallet sent one on Ethereum", () => {
+    const BIDS = requireContracts(CHAIN.ETHEREUM).bids!.address;
+    const BUTTON = /Decentraland Offers on Ethereum/;
+    const UNKNOWN = "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
+    /** Pressed, and the wait for its receipt runs out. `chain` still knows the transaction unless told otherwise. */
+    async function pending() {
+      const demo = renderSettings({ walletChainId: 1 }, (d) => {
+        allow(d, 1, BIDS);
+        d.chain.transactionSender = async () => ({ from: BOOK.buyer, nonce: 7n, chainId: 1 });
+        d.chain.minedTransactionCount = async () => 7n;
+      });
+      await press(await turnOff(BUTTON));
+      await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
+      vi.setSystemTime(Date.now() + 3_600_000);
+      expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+      return demo;
+    }
+    const again = (demo: ReturnType<typeof createDemo>) => {
+      cleanup();
+      return render(<DemoShell demo={demo} path="/shop/settings"><SettingsPage /></DemoShell>);
+    };
+
+    it("and no receipt came, links it and sends no other, a reload included, until it is mined", async () => {
+      const demo = await pending();
+      const hash = [...demo.chain.transactions.keys()].at(-1)!;
+      expect(screen.getByRole("link", { name: /^View transaction/ })).toHaveAttribute("href", expect.stringContaining(hash));
+      expect(await turnOff(BUTTON)).toBeDisabled();
+      again(demo);
+      expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+      expect(await turnOff(BUTTON)).toBeDisabled();
+      allow(demo, 1, BIDS, 0n);
+      demo.chain.receipts.set(hash, "success");
+      again(demo);
+      expect(await screen.findByText("Nothing is on for your MANA or the items you have.")).toBeInTheDocument();
+      expect(localStorage).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(1);
+    });
+
+    it.each([
+      ["it failed", (demo: ReturnType<typeof createDemo>) => void demo.chain.receipts.set([...demo.chain.transactions.keys()].at(-1)!, "reverted")],
+      ["another took its place", (demo: ReturnType<typeof createDemo>) => void (demo.chain.minedTransactionCount = async () => 8n)],
+    ])("can be turned off again once %s", async (_, end) => {
+      const demo = await pending();
+      end(demo);
+      again(demo);
+      await waitFor(async () => expect(await turnOff(BUTTON)).toBeEnabled());
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("sends nothing when another tab already did", async () => {
+      const demo = renderSettings({ walletChainId: 1 }, (d) => {
+        allow(d, 1, BIDS);
+        d.chain.transactionSender = async () => ({ from: BOOK.buyer, nonce: 7n, chainId: 1 });
+        d.chain.minedTransactionCount = async () => 7n;
+      });
+      const button = await turnOff(BUTTON);
+      keepSentPermission(BOOK.buyer, `mana:1:${BIDS.toLowerCase()}`, `0x${"ab".repeat(32)}`);
+      await press(button);
+      expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
+
+    it("doesn't offer it again when it went through and the permission can't be read after", async () => {
+      const demo = renderSettings({ walletChainId: 1 }, (d) => {
+        allow(d, 1, BIDS);
+        const { reader } = d.services;
+        const call = reader!.call.bind(reader);
+        reader!.call = async (...args) => {
+          if (d.wallet.sent.length) throw new Error("down");
+          return call(...args);
+        };
+      });
+      await press(await turnOff(BUTTON));
+      await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
+      demo.chain.receipts.set([...demo.chain.transactions.keys()].at(-1)!, "success");
+      expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+      expect(await turnOff(BUTTON)).toBeDisabled();
+    });
+  });
+
+  it.each([
+    ["the relay may have it", "down", false],
+    ["the chain can't be read", "refuse", true],
+  ] as const)("doesn't say it is still on when the wallet's own transaction is declined and %s", async (_, relay, unread) => {
+    const demo = renderSettings({ relay }, (d) => {
+      allow(d, 137, MARKET);
+      let declined = false;
+      const provider = d.host.provider!()!;
+      const request = provider.request.bind(provider);
+      provider.request = (asked) => (asked.method === "eth_sendTransaction" ? ((declined = true), Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 }))) : request(asked));
+      const { reader } = d.services;
+      const call = reader!.call.bind(reader);
+      reader!.call = async (...args) => {
+        if (unread && declined) throw new Error("down");
+        return call(...args);
+      };
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("That didn't go through. Try again.");
-    expect(alert).not.toHaveTextContent(/declined|still on/);
-    expect(screen.queryByText(/^Turned off/)).toBeNull();
+    expect(alert).toHaveTextContent("We couldn't tell whether this was turned off.");
+    expect(alert).not.toHaveTextContent("still on");
+    expect(demo.relay.posts).toHaveLength(1);
+  });
+
+  it("links the relay's transaction when its receipt never came, and sends no other", async () => {
+    const demo = renderSettings({ confirm: "none" }, (d) => {
+      approve(d, 137, BOOK.collection, MARKET);
+      d.chain.transactionSender = async () => ({ from: MARKET, nonce: 7n, chainId: 137 });
+      d.chain.minedTransactionCount = async () => 7n;
+    });
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
+    // Until the wait for its receipt has begun, then run out.
+    const link = await waitFor(() => {
+      vi.setSystemTime(Date.now() + 3_600_000);
+      return screen.getByRole("link", { name: /^View transaction/ });
+    }, { timeout: 8000 });
+    expect(link).toBeInTheDocument();
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeDisabled();
+    expect(screen.queryByText(/still on/)).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
+  it("says it is still on when the relay proved it sent nothing and the wallet's own transaction is declined", async () => {
+    renderSettings({ relay: "refuse" }, (d) => {
+      allow(d, 137, MARKET);
+      const provider = d.host.provider!()!;
+      const request = provider.request.bind(provider);
+      provider.request = (asked) => (asked.method === "eth_sendTransaction" ? Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })) : request(asked));
+    });
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    expect(await screen.findByRole("alert")).toHaveTextContent("You declined it in your wallet. It's still on.");
+  });
+
+  it("tells collections of the same name apart by their address, in the row and in its button", async () => {
+    const [first, second, other] = ["11", "22", "33"].map((byte) => `0x${byte.repeat(20)}`) as [string, string, string];
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
+      const contractAddress = new URL(String(url), "https://node.test").searchParams.get("contractAddress");
+      return new Response(JSON.stringify({ data: [{ contractAddress, name: contractAddress === other ? "Solo" : "Neon Nights", creator: BOOK.reseller, chainId: 137, network: "MATIC" }], total: 1 }), { headers: { "content-type": "application/json" } });
+    }));
+    renderSettings(
+      { handlers: { nfts: () => ({ data: [first, second, other].map((contractAddress) => ({ nft: { contractAddress, chainId: 137 } })) }), sales: () => ({ data: [], total: 0 }) } },
+      (d) => {
+        for (const contract of [first, second, other]) approve(d, 137, contract, MARKET);
+      },
+    );
+    for (const [contract, short] of [[first, "0x1111"], [second, "0x2222"]] as const) {
+      const button = await turnOff(new RegExp(`^Turn off All your items in Neon Nights \\(${short}.*Marketplace V3`));
+      const link = within(button.closest("li")!).getByRole("link", { name: new RegExp(`^${short}`) });
+      expect(link).toHaveAttribute("href", expect.stringContaining(contract));
+    }
+    const solo = await turnOff(/^Turn off All your items in Solo, /);
+    expect(solo.closest("li")).not.toHaveTextContent("0x3333");
   });
 
   it("an Ethereum one needs the wallet on Ethereum: it asks to switch, never switches by itself", async () => {

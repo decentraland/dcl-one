@@ -12,14 +12,15 @@ import { ThirdwebError } from "@/data/lib/auth/thirdweb";
 import { signedInAs } from "@/data/lib/auth/typed-data";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import { itemPermissions, manaPermissions, permissionQuery, type Permission } from "@/data/lib/shop/checkout/permissions";
+import { collectionNameQuery, itemPermissions, manaPermissions, permissionQuery, permissionSentQuery, type Permission } from "@/data/lib/shop/checkout/permissions";
+import { keepSentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
-import { isRevertedTxError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { isPendingTxError, isRevertedTxError, type TxPendingError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { setAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { readPages } from "@shop/api/pages";
-import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { provedNotSent } from "@shop/checkout/chain/metatx";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
@@ -28,7 +29,7 @@ import { fetchSellerSales } from "@shop/market/sales";
 import { shortAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
-import { useCollectionName } from "../discovery/components/filterNames";
+import { walletRefused } from "../market/lib/tx";
 import { MarketSignIn } from "../seller/pages/SellerSignIn";
 import accessibility from "../ShopAccessibility.module.css";
 import { holderName, limitText, permissionText, propertyName } from "./permissionText";
@@ -45,6 +46,7 @@ const SALES_TO_SCAN = 1000;
  */
 type Control = "wallet" | "relay" | "none";
 
+const UNKNOWN = "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
 const SIGN_IN_AGAIN = "Sign in again to turn this off. It's still on.";
 
 /** Whether a revocation that failed with `e` may still land. A confirmation that ended is read right before the relay is asked: nothing was handed over. One the network rejected may still land: its nonce isn't spent, or another one ran at it. */
@@ -52,19 +54,15 @@ const mayHaveLanded = (e: unknown, signed: boolean) => signed && !provedNotSent(
 
 /** Why an email account's permission wasn't turned off. `sent`: this press, or one before it, may have reached the relay. */
 function revokeFailure(e: unknown, sent: boolean, signedIn: boolean): string {
-  if (sent) return "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
+  if (sent) return UNKNOWN;
   if (!signedIn) return SIGN_IN_AGAIN;
   return `${relayLimitText(e) ?? "We couldn't turn this off right now. Try again later."} It's still on.`;
 }
 
 type RowProps = { permission: Permission; account: string; control: Control; onOff: (name: string) => void };
 
-function CollectionRow(props: RowProps) {
-  const name = useCollectionName(props.permission.contractAddress);
-  return <PermissionRow {...props} title={`All your items in ${name}`} />;
-}
-
-function PermissionRow({ permission, account, control, onOff, title }: RowProps & { title: string }) {
+/** `twin`: another collection here has the same name, so its address tells them apart. */
+function PermissionRow({ permission, account, control, onOff, title, twin = false }: RowProps & { title: string; twin?: boolean }) {
   const services = useShopServices();
   const wallet = useShopWallet();
   const qc = useQueryClient();
@@ -75,9 +73,13 @@ function PermissionRow({ permission, account, control, onOff, title }: RowProps 
   /** A press whose outcome is unknown: it may still land, so no later failure says the permission is on. */
   const sent = useRef(false);
   const query = permissionQuery(permission, account, services.reader);
+  const sentQuery = permissionSentQuery(permission, account, services.reader);
+  /** On its way, whoever sent it: nothing else is sent for this permission until the chain says how it ended. */
+  const { data: onItsWay = null } = useQuery(sentQuery);
   const network = chainLabel(permission.chainId);
   const holder = holderName(permission);
   const text = permissionText(permission);
+  const named = `${twin ? `${title} (${shortAddress(permission.contractAddress)})` : title}, ${holder} on ${network}`;
 
   const settings = () => ({
     auth: permission,
@@ -87,6 +89,17 @@ function PermissionRow({ permission, account, control, onOff, title }: RowProps 
     relayerUrl: services.relayerUrl,
     fetchImpl: services.fetchImpl,
   });
+
+  function keep(hash: string) {
+    keepSentPermission(account, permission.id, hash);
+    qc.setQueryData(sentQuery.queryKey, hash);
+  }
+
+  /** What the chain says once it was turned off; a read that fails leaves that unknown. */
+  async function readAgain() {
+    await qc.invalidateQueries({ queryKey: query.queryKey });
+    if (qc.getQueryState(query.queryKey)?.status === "error") setError({ text: UNKNOWN });
+  }
 
   /** An email account's: only through the relay, and only under the sign-in that pressed it. */
   async function turnOffByRelay() {
@@ -112,8 +125,10 @@ function PermissionRow({ permission, account, control, onOff, title }: RowProps 
         relayOnly: true,
         review: liveWhile(attempts.begin(), signedIn),
       });
+      return await readAgain();
     } catch (e) {
       sent.current ||= mayHaveLanded(e, signed);
+      if (isPendingTxError(e)) return keep((e as TxPendingError).txHash);
       // Rejected by the network, the chain says whether it is still on now; unread, that is unknown as for any other.
       const now = isRevertedTxError(e) ? await qc.fetchQuery(query).then((s) => s.on, () => null) : null;
       // Off already, as when another one got there first: its row goes, with nothing to say.
@@ -125,35 +140,73 @@ function PermissionRow({ permission, account, control, onOff, title }: RowProps 
 
   async function turnOffByWallet() {
     const provider = wallet.host?.provider?.() ?? null;
-    if (!provider) return setError({ text: "Connect your wallet again to turn this off. It's still on." });
+    if (!provider) return setError({ text: sent.current ? UNKNOWN : "Connect your wallet again to turn this off. It's still on." });
+    let signed = false;
     try {
-      await setAuthorization({ ...settings(), provider, walletKind: wallet.host?.walletKind ?? null, review: attempts.begin() });
-      await qc.invalidateQueries({ queryKey: query.queryKey });
+      await setAuthorization({
+        ...settings(),
+        provider: {
+          async request(asked) {
+            const sends = asked.method === "eth_sendTransaction";
+            const answer = await provider.request(asked).catch((e: unknown) => {
+              sent.current ||= sends && !walletRefused(e);
+              throw e;
+            });
+            signed ||= asked.method === "eth_signTypedData_v4";
+            if (sends) keep(answer as string);
+            return answer;
+          },
+        },
+        walletKind: wallet.host?.walletKind ?? null,
+        onRelayFailed: (e) => void (sent.current ||= mayHaveLanded(e, signed)),
+        review: attempts.begin(),
+      });
+      await readAgain();
     } catch (e) {
-      if (isWrongNetworkError(e)) setError({ text: `Switch your wallet to ${chainLabel(e.required)} to turn this off.`, switchTo: e.required });
-      else setError({ text: isRejection(e) ? "You declined it in your wallet. It's still on." : friendlyError(e, "That didn't go through. Try again.") });
+      if (isPendingTxError(e)) return keep((e as TxPendingError).txHash);
+      if (isWrongNetworkError(e) && !sent.current) return setError({ text: `Switch your wallet to ${chainLabel(e.required)} to turn this off.`, switchTo: e.required });
+      const now = await qc.fetchQuery(query).then((s) => s.on, () => null);
+      // Off already: its row goes, with nothing to say.
+      if (now === false) return;
+      const declined = isRejection(e);
+      setError({ text: sent.current || (declined && now === null) ? UNKNOWN : declined ? "You declined it in your wallet. It's still on." : friendlyError(e, "That didn't go through. Try again.") });
     }
   }
 
   async function turnOff() {
     setBusy(true);
     setError(null);
-    await (control === "relay" ? turnOffByRelay() : turnOffByWallet());
+    // Another tab may have sent it since this one looked.
+    if (!(await qc.fetchQuery(sentQuery)) && qc.getQueryData(query.queryKey)?.on !== false) {
+      await (control === "relay" ? turnOffByRelay() : turnOffByWallet());
+      // One that ended is let go, once the permission was read after it.
+      await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
+    }
     setBusy(false);
-    if (qc.getQueryData(query.queryKey)?.on === false) onOff(`${title}, ${holder} on ${network}`);
+    if (qc.getQueryData(query.queryKey)?.on === false) onOff(named);
   }
 
+  const txUrl = onItsWay ? explorerTxUrl(permission.chainId, onItsWay) : null;
   return (
     <li className={styles.permission} data-testid="authorization">
       <div className={styles.about}>
         <h3 className={styles.name}>{title}</h3>
+        {twin ? (
+          <p className={styles.text}>
+            Collection <ShopContractLink name={shortAddress(permission.contractAddress)} href={explorerAddressUrl(permission.chainId, permission.contractAddress)} />
+          </p>
+        ) : null}
         <p className={styles.text}>
           <ShopContractLink name={holder} href={explorerAddressUrl(permission.chainId, permission.spenderAddress)} /> on {network}
         </p>
         <p className={styles.text}>{text.what}</p>
         {control === "none" ? null : <p className={styles.text}>If you turn it off, {text.off}</p>}
         {control === "wallet" && permission.chainId !== settlementChainId() ? <p className={styles.text}>Turning it off has an Ethereum network fee, paid in ETH.</p> : null}
-        {error ? (
+        {onItsWay && !busy ? (
+          <Alert className={styles.failed} tone="error" action={txUrl ? <ShopContractLink name="View transaction" href={txUrl} /> : undefined}>
+            {UNKNOWN}
+          </Alert>
+        ) : error ? (
           <Alert
             className={styles.failed}
             tone="error"
@@ -173,12 +226,12 @@ function PermissionRow({ permission, account, control, onOff, title }: RowProps 
         {control === "none" ? (
           <p className={styles.status}>An email account can&apos;t turn this off here.</p>
         ) : (
-          <Button variant="secondary" size="sm" loading={busy} disabled={busy} aria-label={`Turn off ${title}, ${holder} on ${network}`} onClick={() => void turnOff()}>
+          <Button variant="secondary" size="sm" loading={busy} disabled={busy || onItsWay !== null} aria-label={`Turn off ${named}`} onClick={() => void turnOff()}>
             Turn off
           </Button>
         )}
         <p className={styles.progress} role="status">
-          {busy ? (control === "relay" ? "Turning it off…" : "Confirm it in your wallet") : null}
+          {busy ? (control === "relay" || onItsWay ? "Turning it off…" : "Confirm it in your wallet") : null}
         </p>
       </div>
     </li>
@@ -222,10 +275,15 @@ function usePermissions(account: string | null) {
     const state = states[i]?.data;
     return state?.on ? [{ permission, state }] : [];
   });
+  // The names of the collections with a permission on: two can share one.
+  const collections = [...new Set(on.filter(({ permission, state }) => state.amount === null && !propertyName(permission)).map(({ permission }) => permission.contractAddress))];
+  const read = useQueries({ queries: collections.map(collectionNameQuery) });
+  const names = new Map(collections.map((contract, i) => [contract, read[i]?.data || shortAddress(contract)]));
   const failed = [held, sold, ...states].filter((q) => q.isError && q.data === undefined);
   return {
     mana: on.filter(({ state }) => state.amount !== null),
     items: on.filter(({ state }) => state.amount === null),
+    names,
     checking: held.isLoading || sold.isLoading || states.some((q) => q.isLoading),
     failed: failed.length > 0,
     /** The account has more items or sales than the page reads. */
@@ -240,7 +298,7 @@ function SettingsScreen() {
   const kind = wallet.host?.walletKind ?? null;
   const pol = settlementChainId();
   const controlOf = ({ chainId }: Permission): Control => (showsWalletConfirmations(kind) ? "wallet" : kind === "managed" && chainId === pol ? "relay" : "none");
-  const { mana, items, checking, failed, cut, retry } = usePermissions(account);
+  const { mana, items, names, checking, failed, cut, retry } = usePermissions(account);
   const intro = useRef<HTMLParagraphElement>(null);
   const [turnedOff, setTurnedOff] = useState("");
 
@@ -321,7 +379,10 @@ function SettingsScreen() {
                   const row = { permission, account, control: controlOf(permission), onOff };
                   const property = propertyName(permission);
                   const key = `${account}:${permission.id}`;
-                  return property ? <PermissionRow key={key} {...row} title={`All your ${property}`} /> : <CollectionRow key={key} {...row} />;
+                  if (property) return <PermissionRow key={key} {...row} title={`All your ${property}`} />;
+                  const name = names.get(permission.contractAddress) ?? shortAddress(permission.contractAddress);
+                  const twin = [...names.values()].filter((other) => other.trim().toLowerCase() === name.trim().toLowerCase()).length > 1;
+                  return <PermissionRow key={key} {...row} title={`All your items in ${name}`} twin={twin} />;
                 })}
               </ul>
             </section>

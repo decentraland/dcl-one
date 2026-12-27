@@ -16,6 +16,8 @@ const TEXT: Record<Exclude<PermissionUse, SellUse>, Text> = {
   },
   "old-market": { what: "Pays for listings and offers made on an earlier version of the Marketplace.", off: "offers you still have open there can't be accepted." },
   "original-market": { what: "Pays for listings made on the original Marketplace.", off: "buying one of those listings asks for it again." },
+  "first-market": { what: "Pays for listings made on the first version of the original Marketplace.", off: "you can't buy one of those listings until it's on again." },
+  publish: { what: "Pays the fee when you publish a collection.", off: "your next publication asks for it again." },
   "old-offers": { what: "Pays for offers you made on the original Marketplace.", off: "offers you still have open there can't be accepted. You can make a new offer instead." },
   credits: { what: "Pays the MANA part when you buy with Credits and MANA.", off: "your next purchase asks only for the MANA it needs." },
   rent: { what: "Pays for LAND you rent.", off: "your next rental asks for it again." },
@@ -24,7 +26,15 @@ const TEXT: Record<Exclude<PermissionUse, SellUse>, Text> = {
   "rent-out": { what: "Holds what you put up for rent while someone rents it.", off: "what you have listed for rent can't be rented until it's on again. The exception is anything you haven't claimed back from a rental that ended. Rentals already running aren't affected." },
 };
 
-type SellUse = "sell" | "old-sell" | "original-sell";
+type SellUse = "sell" | "old-sell" | "original-sell" | "first-sell";
+
+const SOLD_BY: Record<Exclude<SellUse, "sell">, string> = {
+  "old-sell": "a listing or an offer from an earlier version of the Marketplace",
+  "original-sell": "a listing on the original Marketplace",
+  "first-sell": "a listing on the first version of the original Marketplace",
+};
+
+const isSell = (use: PermissionUse): use is SellUse => use === "sell" || use in SOLD_BY;
 
 /** A marketplace's permission to move what the account sells: of a collection, or all its LAND, Estates or NAMEs. */
 function sellText(use: SellUse, property: string | null): Text {
@@ -35,13 +45,12 @@ function sellText(use: SellUse, property: string | null): Text {
     return { what: `${moves} when you sell ${it}.`, off: `your ${property ? `${property} on sale` : "items on sale in this collection"} can't be bought, but ${their} listings aren't removed. If you sell ${property ?? "from this collection"} again, they can be bought again at those prices.` };
   }
   // Selling again asks for the current marketplace's permission, never for one of these.
-  const by = use === "old-sell" ? "a listing or an offer from an earlier version of the Marketplace" : "a listing on the original Marketplace";
-  return { what: `${moves} when ${by} sells ${it}.`, off: `your ${property ?? "items"} on sale there can't be bought, but ${their} listings aren't removed. If you allow it again, they can be bought again at those prices.` };
+  return { what: `${moves} when ${SOLD_BY[use]} sells ${it}.`, off: `your ${property ?? "items"} on sale there can't be bought, but ${their} listings aren't removed. If you allow it again, they can be bought again at those prices.` };
 }
 
 export function permissionText(permission: Permission): Text {
   const { use } = permission;
-  return use === "sell" || use === "old-sell" || use === "original-sell" ? sellText(use, propertyName(permission)) : TEXT[use];
+  return isSell(use) ? sellText(use, propertyName(permission)) : TEXT[use];
 }
 
 /** Who holds a permission, as the page names it. */
@@ -57,6 +66,11 @@ export function holderName({ use, chainId, spenderAddress }: Permission): string
     case "original-market":
     case "original-sell":
       return "Original Decentraland Marketplace";
+    case "first-market":
+    case "first-sell":
+      return "Original Decentraland Marketplace (first version)";
+    case "publish":
+      return "Decentraland Collection Manager";
     case "old-offers":
       return "Decentraland Offers";
     case "credits":

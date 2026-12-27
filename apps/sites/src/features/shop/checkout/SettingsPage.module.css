@@ -6,7 +6,7 @@
   width: 100%;
   max-width: 1127px;
   margin: 0 auto;
-  padding: var(--dcl-space-16) var(--dcl-space-16) 48px;
+  padding: var(--dcl-space-16) var(--dcl-space-16) var(--dcl-space-48);
   font-family: var(--shop-sans, inherit);
   color: var(--shop-soft-white, #fcfcfc);
 }
@@ -56,7 +56,7 @@
 }
 
 .group {
-  margin-bottom: 32px;
+  margin-bottom: var(--dcl-space-32);
 }
 
 .groupTitle {

@@ -375,6 +375,9 @@ describe("the settings page of an email account", () => {
     expect(alert).toHaveTextContent("We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.");
     expect(alert).not.toHaveTextContent("still on");
     expect(demo.methods).not.toContain("eth_sendTransaction");
+    // One whose hash is known is looked for again before another is sent.
+    expect(await sellingButton()).toHaveProperty("disabled", how === "unconfirmed");
+    expect(screen.queryAllByRole("link", { name: /^View transaction/ })).toHaveLength(how === "unconfirmed" ? 1 : 0);
   });
 
   it("says it is still on when the network rejected it and the chain still has it, though it may land later", async () => {
