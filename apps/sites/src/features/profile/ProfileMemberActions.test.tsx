@@ -517,6 +517,8 @@ describe("friends counters", () => {
     await waitFor(() => expect(pictures()).toHaveLength(3));
     if (switchSigner) {
       const signer = "0x" + "6".repeat(40);
+      client.setQueryData(friendsKeys.blocking(signer), { blocked: [], blockedBy: [] });
+      client.setQueryData(friendsKeys.mutualPreview(signer, OTHER), { addresses: next, total: 3 });
       auth.state = { identity: { ...identity, signer }, isConnected: true, address: signer };
       view.rerender(<QueryClientProvider client={client}><ProfileMemberActions address={OTHER} name="Bob" /></QueryClientProvider>);
     } else {

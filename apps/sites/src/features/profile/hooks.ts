@@ -64,24 +64,33 @@ function uniqueBatches<T extends { queryKey: readonly unknown[] }>(queries: T[])
   return [...new Map(queries.map((query) => [hashKey(query.queryKey), query])).values()];
 }
 
-/** Keep only rows still requested while a changed batch loads or fails. A successful omission clears a row. */
-function useBatchRows<T>(keys: readonly (readonly string[])[], results: readonly { data?: Record<string, T> }[]) {
-  const [previous, setPrevious] = useState(() => new Map<string, T>());
-  const rows = new Map<string, T>();
-  const answered = new Set<string>();
+/** A cached page can be older than another page with the same item. Keep the newest
+ * successful answer per visible key, including omissions, even if a refresh fails. */
+function useBatchRows<T>(
+  keys: readonly (readonly string[])[],
+  results: readonly { data?: Record<string, T>; dataUpdatedAt: number }[],
+) {
+  type Row = { value: T | undefined; updatedAt: number };
+  const [previous, setPrevious] = useState(() => new Map<string, Row>());
+  const latest = new Map<string, Row>();
   keys.forEach((batch, index) => {
-    const { data } = results[index];
+    const { data, dataUpdatedAt } = results[index];
     for (const key of batch) {
-      if (!data && answered.has(key)) continue;
-      if (data) answered.add(key);
-      const row = data ? data[key] : previous.get(key);
-      if (row !== undefined) rows.set(key, row);
-      else rows.delete(key);
+      const known = latest.get(key) ?? previous.get(key);
+      if (data && (!known || dataUpdatedAt > known.updatedAt)) {
+        latest.set(key, { value: data[key], updatedAt: dataUpdatedAt });
+      } else if (known) {
+        latest.set(key, known);
+      }
     }
   });
-  if (rows.size !== previous.size || [...rows].some(([key, value]) => previous.get(key) !== value)) {
-    setPrevious(rows);
+  const rows = new Map<string, T>();
+  let changed = latest.size !== previous.size;
+  for (const [key, row] of latest) {
+    if (row !== previous.get(key)) changed = true;
+    if (row.value !== undefined) rows.set(key, row.value);
   }
+  if (changed) setPrevious(latest);
   return rows;
 }
 

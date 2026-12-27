@@ -616,6 +616,50 @@ describe("ProfileAssetsScreen", () => {
     expect(within(card("Power Up 1")).getByText("Anna")).toBeTruthy();
   });
 
+  it.each([true, false])("ignores older cached omissions during a failed refresh (overlapping pages: %s)", async (overlap) => {
+    const first = page([asset(1, { urn: "u" }), asset(2, { urn: "v" })]);
+    const shifted = page([asset(3, { urn: "u" }), asset(4, { urn: "w" })]);
+    net.fetchProfileAssets.mockResolvedValue(first);
+    net.creators.mockResolvedValueOnce({ u: A });
+    net.profiles.mockResolvedValue({ [A]: { name: "Anna" } });
+    const { client } = show();
+    await screen.findByText("Anna");
+    let fail!: (reason: Error) => void;
+    net.creators.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const key = profileKeys.assetCreators(["u", "w"]);
+    client.setQueryData(key, {}, { updatedAt: 1 });
+    act(() => {
+      client.setQueryData(profileKeys.assets(A, null), {
+        pages: overlap ? [first, shifted] : [shifted],
+        pageParams: overlap ? [0, 24] : [0],
+      });
+    });
+    await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe("fetching"));
+    expect(within(card("Power Up 3")).getByText("Anna")).toBeTruthy();
+    fail(new Error("503"));
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+    expect(screen.getAllByText("Anna")).toHaveLength(overlap ? 2 : 1);
+  });
+
+  it("keeps a newer member name when a cached profile batch refresh fails", async () => {
+    const second = "0x" + "2".repeat(40);
+    net.fetchProfileAssets.mockResolvedValue(page([asset(1, { urn: "u" })]));
+    net.creators.mockResolvedValueOnce({ u: A }).mockResolvedValueOnce({ u: A, v: second });
+    net.profiles.mockResolvedValueOnce({ [A]: { name: "Anna" } }).mockRejectedValueOnce(new Error("503"));
+    const { client } = show();
+    await screen.findByText("Anna");
+    const key = profileKeys.placeOwners([A, second]);
+    client.setQueryData(key, { [A]: { name: "Old" } }, { updatedAt: 1 });
+    act(() => {
+      client.setQueryData(profileKeys.assets(A, null), {
+        pages: [page([asset(1, { urn: "u" }), asset(2, { urn: "v" })])],
+        pageParams: [0],
+      });
+    });
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+    expect(within(card("Power Up 1")).getByText("Anna")).toBeTruthy();
+  });
+
   it("clears a creator omitted from a successful catalog refresh", async () => {
     net.fetchProfileAssets.mockResolvedValue(page([asset(1, { urn: "first" })]));
     net.creators.mockResolvedValueOnce({ first: A }).mockResolvedValueOnce({});
