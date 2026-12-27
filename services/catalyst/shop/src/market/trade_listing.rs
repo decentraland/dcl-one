@@ -111,10 +111,11 @@ fn served_chain(net: ChainNet) -> i64 {
 /// The (network, trade) pairs the journal entries of `owed` name (a relation
 /// with `network`, `kind`, `trade_id`, `asset_id`, `contract_address`,
 /// `token_id`): its trade ids; the trades of its legs, by their current parent
-/// and by the legs projected earlier; and the trades whose sent ERC-721 is one
-/// of its `shop.nft` keys, now or in the legs projected earlier. The readers
-/// and the drain map entries to trades with this one statement, each on its
-/// own snapshot.
+/// and by the legs projected earlier; and the trades whose projected legs send
+/// one of its `shop.nft` keys. `shop.nft` never decides whether a trade has a
+/// leg ([`super::catalog::listing_legs_select_sql`]), and a trade not
+/// projected yet has an entry of its own. The readers and the drain map
+/// entries to trades with this one statement, each on its own snapshot.
 fn owed_trades_sql(owed: &str) -> String {
     format!(
         "SELECT d.network, d.trade_id FROM {owed} d WHERE d.kind = 'trade'
@@ -129,12 +130,6 @@ fn owed_trades_sql(owed: &str) -> String {
          SELECT d.network, l.trade_id FROM {owed} d
          JOIN shop.trade_listing_legs l ON l.network_key = d.network AND l.received_asset_id = d.asset_id
          WHERE d.kind = 'asset'
-         UNION
-         SELECT d.network, a.trade_id FROM {owed} d
-         JOIN shop.trade_assets_erc721 e ON e.token_id = d.token_id::text
-         JOIN shop.trade_assets a ON a.id = e.asset_id AND a.direction = 'sent'
-              AND a.contract_address = d.contract_address
-         WHERE d.kind = 'nft'
          UNION
          SELECT d.network, l.trade_id FROM {owed} d
          JOIN shop.trade_listing_legs l ON l.network_key = d.network
