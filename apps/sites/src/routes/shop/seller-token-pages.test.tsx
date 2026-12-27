@@ -3,8 +3,9 @@ import "@/features/shop/test-setup";
 import { cancellationTarget, useRemovalBlock } from "@/features/shop/seller/components/listingCancellation";
 import { withCancellation } from "@/features/shop/market/store/cancellationAttempts";
 import { signedMarket, emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
-import { onlineManager } from "@tanstack/react-query";
-import { act, renderHook, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -13,15 +14,17 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { myLandKey } from "@shop/land/my-land";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
-import { MANA, nftRow } from "@/features/shop/market/fixtures";
+import { MANA, nftRow, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
+import { AcceptOfferDialog } from "@/features/shop/market/components/AcceptOfferDialog";
+import { toMyAsset } from "@shop/market/lib/api";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { liveTradeId } from "@/features/shop/market/lib/dead-listings";
 import { TRADE_ASSET, createManaListing, ensureApproval, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
 import { createDollarListing, fakeChain, fakeWallet, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
-import { markListingCancelled } from "@/features/shop/market/lib/dead-listings";
+import { liveTradeId, markListingCancelled } from "@/features/shop/market/lib/dead-listings";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
@@ -1863,6 +1866,34 @@ describe("Remove from sale", () => {
     const signed = { ...previous, id: "sale-b", tradeId: "sale-b", marketplaceAddress: MARKET, price: MANA(price) };
     return { row, previous, signed };
   }
+
+  it.each<[string, string, (wallet: ReturnType<typeof fakeWallet>) => void]>([
+    ["the network hasn't confirmed", "hasn't confirmed it yet", () => void pendingRemoval()],
+    ["may have gone out", "We couldn't tell", (wallet) => wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."))],
+    ["the network rejected", "The network rejected it.", () => setChain({ reverted: new Set(["0x" + "1".padStart(64, "0")]) })],
+    ["the wallet declined", "You cancelled the request in your wallet.", (wallet) => wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }))],
+  ])("keeps an offer waiting for an on-chain listing whose removal %s", async (_what, said, set) => {
+    const wallet = fakeWallet();
+    const { row, previous } = overlapping(wallet, 2);
+    set(wallet);
+    const { client, host } = mountShop({ path: page("105313"), who: "web3", wallet, routes: [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [previous], total: 1 } }) }] });
+    await remove();
+    await waitFor(() => expect(screen.getByTestId("shop-remove")).toHaveTextContent(said));
+    const asked = [wallet.sent.length, wallet.signed.length, relayed.length];
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ShopWalletProvider host={host}>
+            <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={{ ...RECEIVED_BIDS[0]!, tokenId: "105313", seller: wallet.address }} onClose={vi.fn()} />
+          </ShopWalletProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const offer = within(await screen.findByTestId("shop-accept-blocked"));
+    expect(offer.getByText(/is on sale/)).toHaveTextContent("Cyber Boots is on sale. Remove the listing to accept this offer.");
+    expect(offer.getByRole("button", { name: "Remove listing" })).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual(asked);
+  });
 
   it.each(["removed", "replaced", "reverted", "unknown"])("follows the submitted removal when the only row refreshes (%s)", async (result) => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
