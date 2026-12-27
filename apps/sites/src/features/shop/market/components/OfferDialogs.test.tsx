@@ -717,13 +717,12 @@ describe("AcceptOfferDialog", () => {
   });
 
   describe("the permission its marketplace asks for", () => {
-    const ASKS = "Your wallet will first ask you to let it transfer all your tokens in this collection until you revoke that permission.";
-    const MAY = "If you haven't approved it, you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.";
-    /** The notice on screen now, naming the marketplace's version and its contract. */
+    const ASKS = "Your wallet will first ask you to let the Marketplace transfer all your items in this collection until you revoke that permission.";
+    const MAY = "If you haven't approved it, your wallet will ask you to let the Marketplace transfer all your items in this collection until you revoke that permission.";
+    /** The notice on screen now, under the offer's link to the marketplace it is about. */
     const notice = () => {
       const said = screen.getByTestId("shop-accept-approval");
-      expect(said).toHaveTextContent(/^This offer uses Decentraland Marketplace V\d+ on Polygon\. /);
-      expect(within(said).getByRole("link").getAttribute("href")?.toLowerCase()).toContain(MARKET.toLowerCase());
+      expect(screen.getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" }).getAttribute("href")?.toLowerCase()).toContain(MARKET.toLowerCase());
       return said;
     };
     const typeTheAmount = async () => userEvent.type(await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" }), "8");
