@@ -2178,7 +2178,8 @@ A content partial batch holds its entity's session advisory lock on a pool
 connection of its own from its accounting through its publication, and its
 statements take further connections. So a process gives these sessions at most
 `max(1, PG_POOL_SIZE / 4)` connections (`WriteDeployer::partial_sessions`), and
-other batches wait their turn, bounded by the request's processing timeout. That
+other batches wait their turn, at most 30 s because they keep their memory and
+disk reserved, and then answer the 503 with `Retry-After` of a busy entity. That
 wait does not count towards the 30 s a batch waits for its entity's lock, and a
 batch that waits for the lock gives its place back meanwhile.
 

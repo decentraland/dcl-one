@@ -2320,29 +2320,36 @@ async fn a_dropped_entity_lock_is_freed() {
     assert_eq!(sessions.available_permits(), 1);
 }
 
-/// The wait for a lock another batch holds ends after its time with no session or connection
-/// kept, and the time spent waiting for a session does not count.
+/// The wait for a lock another batch holds, and the wait for a session, each end after their time
+/// with nothing kept, and the second does not count for the first.
 #[tokio::test]
 async fn a_wait_for_a_session_does_not_shorten_the_wait_for_the_lock() {
     require_test_db!(Some(node) = Node::new("lock-session", Limits::default()).await);
     let pool = &node.state.pool;
     let sessions = Arc::new(Semaphore::new(1));
-    let wait = Duration::from_millis(200);
+    let short = Duration::from_millis(100);
     let id = format!("lock-session-{}", uuid::Uuid::new_v4());
 
     let busy = EntityLock::try_acquire(pool, &id).await.unwrap().unwrap();
-    let refused = EntityLock::acquire(pool, &sessions, &id, wait)
+    let refused = EntityLock::acquire(pool, &sessions, &id, short)
         .await
         .unwrap();
     assert!(refused.is_none(), "another session holds the lock");
     assert_eq!(sessions.available_permits(), 1);
 
     let session = Arc::clone(&sessions).acquire_owned().await.unwrap();
+    let free = format!("{id}-free");
+    let refused = EntityLock::acquire(pool, &sessions, &free, short)
+        .await
+        .unwrap();
+    assert!(refused.is_none(), "no session came");
+
+    let wait = Duration::from_secs(2);
     let (taken, ()) = tokio::join!(EntityLock::acquire(pool, &sessions, &id, wait), async {
-        // The lock is still busy when the session comes, three times the wait later.
-        tokio::time::sleep(wait * 3).await;
+        tokio::time::sleep(wait / 2).await;
         drop(session);
-        tokio::time::sleep(wait / 4).await;
+        // The lock is free only after `wait` has passed since the start.
+        tokio::time::sleep(wait * 3 / 4).await;
         busy.release().await;
     });
     taken
@@ -2388,8 +2395,9 @@ async fn many_uploads_at_once_leave_connections_for_other_requests() {
     }));
     let checked = async {
         // Until the sessions there are wait for the lock, each with its second connection.
-        for _ in 0..100 {
-            let waiting: i64 = sqlx::query_scalar(
+        let mut waiting: i64 = 0;
+        for _ in 0..500 {
+            waiting = sqlx::query_scalar(
                 "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
                    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
             )
@@ -2409,13 +2417,18 @@ async fn many_uploads_at_once_leave_connections_for_other_requests() {
         .execute(&mut budget)
         .await
         .unwrap();
-        other.is_ok_and(|answer| answer.is_ok())
+        (waiting, other.is_ok_and(|answer| answer.is_ok()))
     };
-    let (answers, other_answered) = tokio::join!(uploads, checked);
+    let (answers, (waiting, other_answered)) = tokio::join!(uploads, checked);
     for (scene, (status, _, body)) in scenes.iter().zip(answers) {
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         assert_eq!(body, json!({"missing": [scene.files[1].0]}));
     }
+    assert_eq!(
+        waiting,
+        i64::from(POOL / 4),
+        "a quarter of the pool holds sessions"
+    );
     assert!(other_answered, "another request waited for a connection");
 }
 
