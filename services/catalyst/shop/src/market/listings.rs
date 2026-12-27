@@ -1473,10 +1473,11 @@ const CREATE_TRADE_SQL: &str = "WITH t AS (
         RETURNING id
      ), input AS MATERIALIZED (
         SELECT gen_random_uuid() AS id, t.id AS trade_id, r.*
-        FROM t, jsonb_to_recordset($11) AS r(direction text, asset_type smallint, contract_address text, beneficiary text, extra text, value text)
+        FROM t, jsonb_to_recordset($11) AS r(position int, direction text, asset_type smallint, contract_address text, beneficiary text, extra text, value text)
      ), inserted AS (
-        INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, beneficiary, extra)
-        SELECT id, trade_id, direction::shop.asset_direction_type, asset_type, contract_address, beneficiary, extra FROM input
+        INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, beneficiary, extra, created_at)
+        SELECT id, trade_id, direction::shop.asset_direction_type, asset_type, contract_address, beneficiary, extra,
+               timezone('UTC', now()) + position * interval '1 millisecond' FROM input
         RETURNING id
      ), erc721 AS (
         INSERT INTO shop.trade_assets_erc721 (asset_id, token_id) SELECT i.id, i.value FROM input i JOIN inserted USING (id) WHERE i.asset_type = 3
@@ -1529,6 +1530,7 @@ pub(crate) async fn insert_trade<'e>(
                 .as_ref()
                 .ok_or_else(|| TradeCreationError::InvalidStructure(error.to_owned()))?;
             rows.push(json!({
+                "position": rows.len(),
                 "direction": direction,
                 "asset_type": asset.asset_type,
                 "contract_address": asset.contract_address.to_lowercase(),

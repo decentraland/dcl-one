@@ -1054,13 +1054,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         broker_reconcile_interval: Duration::from_millis(
             config.economy.broker_reconcile_interval_ms,
         ),
-        mana_usd_aggregator: Config::non_empty(&config.economy.mana_usd_aggregator_address)
-            .map(|s| s.trim().parse())
-            .transpose()
-            .context("MANA_USD_AGGREGATOR_ADDRESS")?
-            .unwrap_or(shop::evm::oracle::MANA_USD_AGGREGATOR_POLYGON),
-        usd_pegged_oracle_max_age_secs: config.economy.usd_pegged_oracle_max_age_secs,
-        usd_pegged_slippage_bps: config.economy.usd_pegged_slippage_bps,
         data_writes_enabled: config.writes.data_writes_enabled,
         ops_writes_enabled: config.ops.ops_writes_enabled,
     };

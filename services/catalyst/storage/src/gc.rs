@@ -1370,8 +1370,8 @@ pub const UNLINK_BATCH: usize = 200;
 /// lock about 2 s. Each hold re-checks at most twice what the one before settled.
 pub const UNLINK_HOLD: Duration = Duration::from_millis(250);
 
-/// The pause an expired-upload cleanup takes before a batch's next hold. Another taker of the
-/// exclusive side tries at least every [`EXCLUSIVE_RETRY_MAX`], so it finds the lock free once.
+/// The pause a cleanup takes before its next hold. Another taker of the exclusive side tries at
+/// least every [`EXCLUSIVE_RETRY_MAX`], so it finds the lock free once.
 pub const HOLD_GAP: Duration = Duration::from_millis(75);
 
 /// Whether the stored file `id` was last written at least `min_age` before
@@ -1644,7 +1644,8 @@ pub async fn collect(
             return Err(GcError::EmptyReferenceSet);
         }
         if !options.dry_run {
-            unlink_collected(pool, pins, &orphans, &scan, options.min_age, &mut report).await?;
+            let (age, gap) = (options.min_age, HOLD_GAP);
+            unlink_collected(pool, pins, &orphans, &scan, age, gap, &mut report).await?;
         }
     }
     tracing::info!(?report, "blob store collection finished");
@@ -1652,16 +1653,18 @@ pub async fn collect(
 }
 
 /// Unlinks from `pins.storage`'s tree each candidate its catalog still does not name and still
-/// aged, under the exclusive store lock.
+/// aged, under the exclusive store lock, pausing `gap` between two holds.
 async fn unlink_collected(
     pool: &PgPool,
     pins: Pins<'_>,
     orphans: &[String],
     scan: &SceneScan,
     min_age: Duration,
+    gap: Duration,
     report: &mut GcReport,
 ) -> Result<(), GcError> {
     let scenes = catalog(pins.storage.namespace())?.scenes;
+    let mut held_before = false;
     for batch in orphans.chunks(CHUNK) {
         let (unlocked, fence) = if scenes {
             // Catch up from the walk before locking. Take the batch fence first so
@@ -1684,6 +1687,9 @@ async fn unlink_collected(
         }
         let (mut rest, mut size) = (&survivors[..], UNLINK_BATCH);
         while !rest.is_empty() {
+            if std::mem::replace(&mut held_before, true) {
+                tokio::time::sleep(gap).await;
+            }
             let held = &rest[..rest.len().min(size)];
             let done = unlink_held(pool, pins, held, fence, min_age, UNLINK_HOLD, report).await?;
             rest = &rest[done..];
@@ -3033,6 +3039,55 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The exclusive store lock is free while a collection pauses between two holds.
+    #[tokio::test]
+    async fn a_collection_leaves_the_store_lock_free_between_its_holds() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("gc-gap-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let mut keys = Vec::new();
+        for n in 0..=UNLINK_BATCH {
+            keys.push(put_aged(&storage, &n.to_le_bytes()).await);
+        }
+        let scan = scan_scenes(&pool, &keys).await.unwrap();
+        let (pins, age) = (Pins::new(&storage, &[]), MIN_ORPHAN_AGE);
+        let left = async || {
+            let mut left = 0;
+            for key in &keys {
+                left += usize::from(storage.exist(key).await.unwrap());
+            }
+            left
+        };
+        let taker = async {
+            while storage.exist(&keys[0]).await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let lock = lock_store_exclusive_uncounted(&pool, Duration::from_secs(5)).await;
+            lock.unwrap().rollback().await.unwrap();
+            let kept = left().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(left().await, kept, "a hold began during the pause");
+            kept
+        };
+        let (mut first, gap) = (GcReport::default(), Duration::from_secs(3600));
+        let kept = tokio::select! {
+            done = unlink_collected(&pool, pins, &keys, &scan, age, gap, &mut first) => {
+                panic!("no pause between the holds: {done:?}")
+            }
+            kept = taker => kept,
+        };
+        assert!(kept > 0);
+
+        let (mut rest, gap) = (GcReport::default(), Duration::ZERO);
+        unlink_collected(&pool, pins, &keys, &scan, age, gap, &mut rest)
+            .await
+            .unwrap();
+        assert_eq!((rest.removed, left().await), (kept, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A candidate stored again after the walk is young again under the lock and stays.
     #[tokio::test]
     async fn a_candidate_stored_again_since_the_walk_stays() {
@@ -3056,7 +3111,8 @@ mod tests {
         let mut report = GcReport::default();
         let pins = Pins::new(&storage, &[]);
         let scan = scan_scenes(&pool, &keys).await.unwrap();
-        unlink_collected(&pool, pins, &keys, &scan, MIN_ORPHAN_AGE, &mut report)
+        let (age, gap) = (MIN_ORPHAN_AGE, HOLD_GAP);
+        unlink_collected(&pool, pins, &keys, &scan, age, gap, &mut report)
             .await
             .unwrap();
         assert_eq!((report.removed, report.refreshed), (1, 1));
@@ -3135,6 +3191,7 @@ mod tests {
                 .await
                 .unwrap(),
             Duration::ZERO,
+            HOLD_GAP,
             &mut report,
         )
         .await

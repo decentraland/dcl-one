@@ -77,10 +77,11 @@ const LEG_COLUMNS: &str = "trade_id, sent_asset_id, received_asset_id, network, 
 /// Whether reads use the listing legs: `TRADE_LISTING_LEGS_READS` (`on`,
 /// `true`, `yes`, `1`; `off`, `false`, `no`, `0`; any case), read once at
 /// startup, so a change needs a restart. Off by default: the item-keyed
-/// feeds' plans over the legs are not yet within their bounds. Off, every
-/// read is today's live `unified_trades`; the drain keeps the legs either
-/// way. On in tests, which compare both paths, unless a test sets
-/// [`test_support::reads_on`] on its thread.
+/// feeds' plans over the legs are not yet within their bounds. Off, reads are
+/// today's live `unified_trades`, except two that take the legs whatever this
+/// says: a `/v2/catalog` page that names no contract or URN, and the item
+/// offers' keys. The drain keeps the legs either way. On in tests, which compare both paths, unless a
+/// test sets [`test_support::reads_on`] on its thread.
 pub fn reads_enabled() -> bool {
     #[cfg(test)]
     if let Some(on) = test_support::READS.with(std::cell::Cell::get) {

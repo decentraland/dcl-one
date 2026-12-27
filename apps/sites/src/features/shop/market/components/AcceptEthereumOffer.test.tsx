@@ -5,10 +5,10 @@
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown, wallet: null as unknown, reported: false, rival: null as { hash: string; earlierTransfer: boolean } | null, asked: [] as unknown[], funding: null as unknown }));
+const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown, wallet: null as unknown, reported: false, listed: null as unknown, rival: null as { hash: string; earlierTransfer: boolean } | null, asked: [] as unknown[], funding: null as unknown }));
 vi.mock("../ethereum/resolve", async (original) => ({ ...(await original<object>()), rivalOf: async (_chain: number, _account: string, records: unknown[], purchase: string) => ((s.asked = [records, purchase]), s.rival) }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.on, holdWallet: () => {}, ethereumWalletNow: () => s.wallet }));
 vi.mock("../emailTrading", async (original) => ({ ...(await original<object>()), useTradesOnEthereum: () => s.on }));
@@ -33,11 +33,12 @@ import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
+import { markListingCancelled } from "../lib/dead-listings";
 import { createBidTrade, type Trade } from "../lib/trades";
 import { OfferMismatchError, prepareAcceptance } from "../purchase/bids";
 import { isOfferAcceptLocked, reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
-import { fakeChain, fakeShop, fakeWallet } from "../testing";
-import { ERC20_ABI, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { fakeChain, fakeShop, fakeWallet, listingRow, openListings } from "../testing";
+import { ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { AcceptEthereumOffer } from "./AcceptEthereumOffer";
 
@@ -60,24 +61,32 @@ async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Part
   const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: LAND, chainId: CHAIN.ETHEREUM, tokenId: "7" }, priceWei: BigInt(MANA(8)), expiresAtMs });
   restore();
   const stored = over({ ...trade, id: row.tradeId ?? "t-1", contract: MARKET });
-  setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-\d$/, reply: () => ({ body: { ok: true, data: stored } }) }, { method: "GET", path: /^\/v1\/reported-tokens\/1\/0x[0-9a-f]{40}\/7$/, reply: () => ({ body: { ok: true, data: { reported: s.reported } } }) }], { signer: SELLER }).client);
+  setShopClient(fakeShop([openListings(() => (s.listed as () => unknown[])()), { method: "GET", path: /^\/v1\/trades\/t-\d$/, reply: () => ({ body: { ok: true, data: stored } }) }, { method: "GET", path: /^\/v1\/reported-tokens\/1\/0x[0-9a-f]{40}\/7$/, reply: () => ({ body: { ok: true, data: { reported: s.reported } } }) }], { signer: SELLER }).client);
   return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, seller: SELLER, price: MANA(8), contractAddress: LAND, tokenId: "7", chainId: CHAIN.ETHEREUM, expiresAt: expiresAtMs, fingerprint: "0x", ...row } as Bid;
 }
+/** The page the browser is on. */
+function Where() {
+  return <output data-testid="where">{useLocation().pathname}</output>;
+}
+/** The sale, waiting for its new fee to be confirmed. */
+const FEE_MOVED = { review: null, send: { kind: "fee-moved", confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: ETH.balance, steps: [{ step: "accept", state: "waiting" }] } };
 /** Whether the page the dialog is on reads the token as reported. */
 let told = false;
-function open(bid: Bid, env?: EthereumPurchaseEnv, over?: object) {
+function open(bid: Bid, env?: EthereumPurchaseEnv, over?: object, /** The signed listings this page saw cancelled. */ removed: string[] = []) {
   const host: ShopWalletHost = {
     identity: { signer: SELLER, ephemeral: { address: `0x${"00".repeat(19)}01`, privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
     walletKind: "managed",
     provider: () => null,
   } as never;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  for (const id of removed) markListingCancelled(client, id);
   const onClose = vi.fn();
   const page = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ShopWalletProvider host={host}>
           <AcceptEthereumOffer token={token(over)} bid={bid} reported={told} onClose={onClose} env={env} />
+          <Where />
         </ShopWalletProvider>
       </MemoryRouter>
     </QueryClientProvider>
@@ -94,7 +103,7 @@ const type = (amount: string) => fireEvent.change(screen.getByLabelText(/Enter t
 
 beforeEach(() => {
   did = { refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) };
-  Object.assign(s, { on: true, seen: [], sent: null, wallet: null, reported: false, states: { acceptOffer: { kind: "live" } }, rival: null, asked: [], views: { allowSales: view(), acceptOffer: view() } });
+  Object.assign(s, { on: true, seen: [], sent: null, wallet: null, reported: false, listed: () => [], states: { acceptOffer: { kind: "live" } }, rival: null, asked: [], views: { allowSales: view(), acceptOffer: view() } });
   resetCancelledOffersForTests();
   told = false;
 });
@@ -160,10 +169,158 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(await screen.findByTestId("shop-allow-older")).toHaveTextContent(text);
   });
 
-  it("should say what stays of the token's own listing, also when it can't be read", async () => {
-    open(await offer());
-    expect(await screen.findByTestId("shop-accept-listed")).toHaveTextContent("If this item is also for sale, accepting the offer doesn't remove that listing.");
-    expect(screen.getByText("Fees and royalties, if any, are taken from the offer amount before it reaches your account.")).toBeInTheDocument();
+  describe("and its token is on sale", () => {
+    const LISTED = "Parcel 1,2 is on sale. Remove the listing to accept this offer.";
+    const at = { contractAddress: LAND, tokenId: "7", chainId: CHAIN.ETHEREUM };
+    const signed = listingRow(at, SELLER, { marketplaceAddress: MARKET });
+    const older = listingRow(at, SELLER, { marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address, tradeId: null });
+    const NEEDED = { acceptOffer: { kind: "unknown", needs: "permission" } };
+    const accept = async () => {
+      await screen.findByTestId("shop-accept-confirm");
+      type("8");
+      fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    };
+
+    it.each<[string, string | null]>([
+      ["a signed one", "own-1"],
+      ["one on the marketplace's contract", null],
+    ])("should offer to remove its listing, and ask for no permission or sale: %s", async (_, tradeId) => {
+      s.states = NEEDED;
+      open(await offer(), undefined, { isOnSale: true, listing: { tradeId } });
+      const blocked = await screen.findByTestId("shop-accept-blocked");
+      expect(blocked).toHaveTextContent(LISTED);
+      fireEvent.click(within(blocked).getByRole("button", { name: "Remove listing" }));
+      expect(screen.getByTestId("where")).toHaveTextContent(`/shop/token/${LAND.toLowerCase()}/7/cancel`);
+      expect([names(), did.confirm.mock.calls.length]).toEqual([[], 0]);
+    });
+
+    it.each<[string, unknown]>([
+      ["a signed one", signed],
+      ["one on the marketplace's contract", older],
+    ])("should find one its page doesn't have yet before any step: %s", async (_, listing) => {
+      s.listed = () => [listing];
+      s.states = NEEDED;
+      open(await offer());
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      expect([names(), did.confirm.mock.calls.length]).toEqual([[], 0]);
+    });
+
+    it("should ask for no permission once it was listed with the dialog open", async () => {
+      s.states = NEEDED;
+      open(await offer());
+      const allow = await screen.findByRole("button", { name: "Allow" });
+      s.listed = () => [signed];
+      fireEvent.click(allow);
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      expect(did.confirm).not.toHaveBeenCalled();
+    });
+
+    it("should send no sale once it was listed with the review open, and let the token go", async () => {
+      open(await offer());
+      await screen.findByTestId("shop-accept-confirm");
+      s.listed = () => [signed];
+      await accept();
+      const blocked = await screen.findByTestId("shop-accept-blocked");
+      expect(blocked).toHaveTextContent(LISTED);
+      expect(within(blocked).getByRole("button", { name: "Remove listing" })).toBeInTheDocument();
+      expect(did.confirm).not.toHaveBeenCalled();
+      await waitFor(() => expect(isOfferAcceptLocked(KEY)).toBe(false));
+    });
+
+    it("should pay no new fee once it was listed while the fee waited", async () => {
+      s.views.acceptOffer = view(FEE_MOVED);
+      open(await offer());
+      const confirm = await screen.findByRole("button", { name: "Confirm the new fee" });
+      s.listed = () => [signed];
+      fireEvent.click(confirm);
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      expect(did.confirmFee).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Record<string, unknown>, string]>([
+      ["the sale", {}, "Accept offer"],
+      ["its new fee", FEE_MOVED, "Confirm the new fee"],
+    ])("should send nothing when its listings can't be read again for %s, and offer to try again", async (_, over, press) => {
+      s.views.acceptOffer = view(over);
+      open(await offer());
+      await screen.findByRole("button", { name: press });
+      if (press === "Accept offer") type("8");
+      s.listed = () => Promise.reject(new Error("down"));
+      fireEvent.click(screen.getByRole("button", { name: press }));
+      const blocked = await screen.findByTestId("shop-accept-blocked");
+      expect(blocked).toHaveTextContent("We couldn't check this offer. Try again in a moment.");
+      expect([did.confirm.mock.calls.length, did.confirmFee.mock.calls.length]).toEqual([0, 0]);
+      s.listed = () => [];
+      fireEvent.click(within(blocked).getByRole("button", { name: "Try again" }));
+      if (press === "Accept offer") type("8");
+      fireEvent.click(screen.getByRole("button", { name: press }));
+      await waitFor(() => expect(press === "Accept offer" ? did.confirm : did.confirmFee).toHaveBeenCalledOnce());
+    });
+
+    it("should ask for no step while its listings can't be read as it opens, and offer to try again", async () => {
+      s.states = NEEDED;
+      s.listed = () => Promise.reject(new Error("down"));
+      open(await offer());
+      const blocked = await screen.findByTestId("shop-accept-blocked");
+      expect(blocked).toHaveTextContent("We couldn't check this offer. Try again in a moment.");
+      expect(names()).toEqual([]);
+      s.listed = () => [];
+      fireEvent.click(within(blocked).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Allow" })).toBeInTheDocument();
+    });
+
+    it("should send nothing once its dialog closed while its listings were read", async () => {
+      const page = open(await offer());
+      await screen.findByTestId("shop-accept-confirm");
+      let answer: (rows: unknown[]) => void = () => {};
+      s.listed = () => new Promise<unknown[]>((resolve) => (answer = resolve));
+      await accept();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Accept offer" })).toBeDisabled());
+      page.unmount();
+      answer([]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(did.confirm).not.toHaveBeenCalled();
+      expect(isOfferAcceptLocked(KEY)).toBe(false);
+    });
+
+    it("should send nothing once its page reads the token as reported while its listings were read", async () => {
+      const page = open(await offer());
+      await screen.findByTestId("shop-accept-confirm");
+      let answer: (rows: unknown[]) => void = () => {};
+      s.listed = () => new Promise<unknown[]>((resolve) => (answer = resolve));
+      await accept();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Accept offer" })).toBeDisabled());
+      told = true;
+      page.again();
+      answer([]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(did.confirm).not.toHaveBeenCalled();
+    });
+
+    it("should send with the wallet and the review of the press", async () => {
+      const pressed = { wallet: "pressed" };
+      const shown = view();
+      s.wallet = pressed;
+      s.views.acceptOffer = shown;
+      const page = open(await offer());
+      await screen.findByTestId("shop-accept-confirm");
+      let answer: (rows: unknown[]) => void = () => {};
+      s.listed = () => new Promise<unknown[]>((resolve) => (answer = resolve));
+      await accept();
+      s.wallet = { wallet: "later" };
+      s.views.acceptOffer = view({ review: { fee: { likely: 9n, max: 9n }, steps: [] } });
+      page.again();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      answer([]);
+      await waitFor(() => expect(did.confirm).toHaveBeenCalledExactlyOnceWith(pressed, shown.review, expect.any(Function), expect.any(Function)));
+    });
+
+    it("should be accepted once its listing was removed on this page, which the index may still have", async () => {
+      s.listed = () => [signed];
+      open(await offer(), undefined, { isOnSale: true, listing: { tradeId: "own-1" } }, ["own-1"]);
+      await accept();
+      await waitFor(() => expect(did.confirm).toHaveBeenCalledOnce());
+    });
   });
 
   it("should go straight to the sale with the permission given, and confirm it only at the exact amount", async () => {
@@ -176,8 +333,9 @@ describe("when an email account accepts an offer on Ethereum", () => {
     type("7");
     expect(accept).toBeDisabled();
     type("8");
+    expect(screen.getByText("Fees and royalties, if any, are taken from the offer amount before it reaches your account.")).toBeInTheDocument();
     fireEvent.click(accept);
-    expect(did.confirm).toHaveBeenCalledOnce();
+    await waitFor(() => expect(did.confirm).toHaveBeenCalledOnce());
   });
 
   it("should say it was sold, and offer no other offer on it from this page", async () => {
@@ -502,7 +660,8 @@ describe("when an email account accepts an offer on Ethereum", () => {
       type("8");
       fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
     } else fireEvent.click(await screen.findByRole("button", { name: "Confirm the new fee" }));
-    const holds = did[which].mock.calls[0]![0] as () => boolean;
+    await waitFor(() => expect(did[which]).toHaveBeenCalledOnce());
+    const holds = did[which].mock.calls[0]!.at(-1) as () => boolean;
     expect(holds()).toBe(true);
     told = true;
     again();

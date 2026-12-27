@@ -15,8 +15,8 @@ import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, deployedO
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
-import { createManaListing, createUsdPeggedListing, resetPendingPermissionsForTests, tradeTypedData, type Trade } from "@/features/shop/market/lib/trades";
-import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
+import { createManaListing, resetPendingPermissionsForTests, tradeTypedData, type Trade } from "@/features/shop/market/lib/trades";
+import { createDollarListing, fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
 import { mountShop, type Mounted } from "./market-test-harness";
 
@@ -877,7 +877,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
       return row;
     };
     const signedInDollars = async (wallet: FakeWallet, over: object = {}): Promise<Trade> => {
-      const made = await createUsdPeggedListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, usdCents: 1250, expiresAtMs: LISTED_UNTIL });
+      const made = await createDollarListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, usdCents: 1250, expiresAtMs: LISTED_UNTIL });
       wallet.signed.length = 0;
       return { ...made, id: "old-1", contract: MARKET, ...over } as Trade;
     };

@@ -285,6 +285,10 @@ async fn an_endpoint_that_stops_answering_leaves_the_credits_quotes() {
             "{offer:?}"
         );
         assert_eq!(offer.mana, None);
+        assert_eq!(
+            json!(offer.unavailable),
+            json!([{ "method": "mana", "missing": "chainEndpoint" }])
+        );
         assert_eq!(offer.settlement.len(), 1);
         assert_eq!(offer.eligibility.allowed.len(), 2, "MANA stays on screen");
     }
