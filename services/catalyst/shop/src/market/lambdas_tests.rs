@@ -1543,6 +1543,57 @@ async fn a_failed_base_wearables_read_is_an_error_the_next_request_recovers_from
     db.drop().await;
 }
 
+/// A failed read of a provider's items is an error of the routes that list
+/// them, the backpack's among them, and is not kept: the next request lists
+/// them.
+#[tokio::test]
+async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    seed_third_party_registry(&db.pool).await;
+    let rpc = serve_rpc().await;
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings {
+            polygon_rpc_url: Some(rpc.clone()),
+            market: MarketSettings {
+                trade_rpc_urls: RpcEndpoints::from_env(Some(&format!("137={rpc}"))),
+                indexes: super::chain_walk::IndexSettings {
+                    third_party_registry_enabled: true,
+                    ..super::chain_walk::IndexSettings::default()
+                },
+                ..MarketSettings::default()
+            },
+            ..Settings::for_tests()
+        },
+    ));
+    state
+        .test_allow_loopback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let of_owner = format!("/lambdas/users/{OWNER}/third-party-wearables");
+    let backpack = format!("/explorer/{OWNER}/wearables?collectionType=third-party");
+    let rename = async |sql: &'static str| sqlx::query(sql).execute(&db.pool).await.unwrap();
+
+    rename("ALTER TABLE content.active_pointers RENAME TO active_pointers_away").await;
+    let unread = (
+        StatusCode::BAD_GATEWAY,
+        json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") }),
+    );
+    assert_eq!(get(&state, &of_owner).await, unread);
+    assert_eq!(get(&state, &backpack).await, unread);
+
+    rename("ALTER TABLE content.active_pointers_away RENAME TO active_pointers").await;
+    for route in [&of_owner, &backpack] {
+        let (status, body) = get(&state, route).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["elements"][0]["urn"], TP_URN, "{body}");
+    }
+    db.drop().await;
+}
+
 /// Before the indexes and the items mirror exist, the routes the old lambdas
 /// answered from the subgraphs answer from them here: the catalogue's on-chain
 /// leg from the collections subgraphs, the name holder and the owner's lands

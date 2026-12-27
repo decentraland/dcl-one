@@ -1018,8 +1018,9 @@ pub(super) fn collection_provider(id: &str) -> Option<&str> {
 /// provider has is `ThirdPartyNotFound`, as the old lambdas threw; a registry
 /// index that cannot answer is the index's own failure, never an empty list.
 /// A contract that could not be read fails the fetch or is left out, per
-/// `on_failure`. An `owner` that is not an Ethereum address holds nothing
-/// (lamb2 takes any `:address`) and no holdings reader is asked.
+/// `on_failure`; a failed read of a provider's items always fails it. An
+/// `owner` that is not an Ethereum address holds nothing (lamb2 takes any
+/// `:address`) and no holdings reader is asked.
 pub async fn fetch_all_third_party_wearables(
     state: &MarketplaceState,
     owner: &str,
@@ -1066,13 +1067,13 @@ pub async fn fetch_all_third_party_wearables(
                 .map(|p| p.id.as_str())
                 .collect();
             (
-                collection_entity_lists(state, hit.into_iter()).await,
+                collection_entity_lists(state, hit.into_iter()).await?,
                 holdings,
             )
         }
         None => {
             let lists =
-                collection_entity_lists(state, providers.iter().map(|p| p.id.as_str())).await;
+                collection_entity_lists(state, providers.iter().map(|p| p.id.as_str())).await?;
             let mut candidates = candidates_from_mappings(lists.iter().flat_map(|l| l.iter()));
             candidates.retain(|(network, contract), _| {
                 contracts_by_network
@@ -1190,10 +1191,12 @@ fn elements_from(lists: &[Arc<Vec<Value>>], owned_nft_urns: &[String]) -> Vec<Tp
         .collect()
 }
 
+/// The providers' items, each list kept for [`COLLECTION_ENTITIES_TTL`]. A
+/// failed read is logged and is an error, never an empty list, and is not kept.
 async fn collection_entity_lists<'a>(
     state: &MarketplaceState,
     providers: impl Iterator<Item = &'a str>,
-) -> Vec<Arc<Vec<Value>>> {
+) -> Result<Vec<Arc<Vec<Value>>>, FetchFailure> {
     futures::future::join_all(providers.map(|id| {
         let id = id.to_string();
         async move {
@@ -1201,13 +1204,22 @@ async fn collection_entity_lists<'a>(
                 .third_party
                 .collection_entities
                 .get_or_fetch_shared(id.clone(), || async {
-                    Ok::<_, ()>(Arc::new(fetch_collection_entities(state, &id).await))
+                    fetch_collection_entities(state, &id)
+                        .await
+                        .map(Arc::new)
+                        .map_err(|e| {
+                            crate::db::read_scope::observe(&e);
+                            tracing::warn!(provider = %id, error = %e, "third-party items read failed");
+                            format!("the items of {id}: {e}")
+                        })
                 })
                 .await
-                .unwrap_or_default()
         }
     }))
     .await
+    .into_iter()
+    .collect::<Result<_, _>>()
+    .map_err(FetchFailure::Fetch)
 }
 
 fn has_mappings(entity: &Value) -> bool {
@@ -1220,15 +1232,15 @@ fn has_mappings(entity: &Value) -> bool {
 
 /// The provider's active entities that carry mappings, 1,000 per page in
 /// pointer order.
-async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str) -> Vec<Value> {
+async fn fetch_collection_entities(
+    state: &MarketplaceState,
+    collection_id: &str,
+) -> Result<Vec<Value>, sqlx::Error> {
     const PAGE: i64 = 1000;
     const PAGE_CONCURRENCY: usize = 4;
     use futures::stream::StreamExt;
     // A page is short by its own length; its denylisted entities leave it after.
-    let Ok(mut first) = active_entity_docs_by_prefix(&state.pool, collection_id, 0, PAGE).await
-    else {
-        return Vec::new();
-    };
+    let mut first = active_entity_docs_by_prefix(&state.pool, collection_id, 0, PAGE).await?;
     let short = crate::market::casts::len_i64(first.entities.len()) < PAGE;
     retain_non_denylisted(&mut first.entities, &state.denylist);
     let mut out: Vec<Value> = first
@@ -1238,16 +1250,14 @@ async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str
         .filter(has_mappings)
         .collect();
     if short || first.total <= PAGE {
-        return out;
+        return Ok(out);
     }
     let rest = (PAGE..first.total)
         .step_by(crate::market::casts::page(PAGE))
         .map(|offset| active_entity_docs_by_prefix(&state.pool, collection_id, offset, PAGE));
     let mut pages = futures::stream::iter(rest).buffered(PAGE_CONCURRENCY);
     while let Some(page) = pages.next().await {
-        let Ok(mut page) = page else {
-            break;
-        };
+        let mut page = page?;
         let short = crate::market::casts::len_i64(page.entities.len()) < PAGE;
         retain_non_denylisted(&mut page.entities, &state.denylist);
         out.extend(
@@ -1260,7 +1270,7 @@ async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 fn tpw_passes_filter(e: &TpwElement, categories: &[String], name: &Option<String>) -> bool {
