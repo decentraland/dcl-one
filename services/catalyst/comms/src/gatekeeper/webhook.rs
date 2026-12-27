@@ -201,7 +201,9 @@ impl ValidatedEvent {
                         })
                         .flatten()
                         .and_then(|wallet| crate::Address::parse(wallet.as_str()?).ok()),
-                    moderates: joined_as_moderator(&room, event.get("participant")),
+                    moderates: (name == "participant_joined")
+                        .then(|| joined_as_moderator(&room, event.get("participant")))
+                        .flatten(),
                     sid,
                     current_key: identity_key(&room, &identity),
                     room,
@@ -1038,6 +1040,24 @@ mod tests {
         );
         assert_eq!(reason, DisconnectReason::ClientInitiated);
         assert_eq!(participant.room, "");
+    }
+
+    #[test]
+    fn only_a_voice_join_keeps_whether_its_token_moderates() {
+        let room = format!("voice-chat-community-{}", uuid::Uuid::new_v4());
+        for (kind, room, expected) in [
+            ("participant_joined", room.as_str(), Some(true)),
+            ("participant_left", room.as_str(), None),
+            ("participant_joined", "world-test.dcl.eth", None),
+        ] {
+            let event = ValidatedEvent::parse(&serde_json::json!({
+                "id": "id", "event": kind, "createdAt": 100, "room": {"name": room},
+                "participant": {"sid": "sid", "identity": "wallet", "metadata": r#"{"role":"owner"}"#},
+            }))
+            .unwrap();
+            let moderates = event.participant().unwrap().moderates;
+            assert_eq!(moderates, expected, "{kind} {room}");
+        }
     }
 
     #[test]

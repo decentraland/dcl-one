@@ -102,9 +102,10 @@ metadata; it does not own identity lifecycle.
 The join webhook of a player in a Genesis scene room reads the current bans and
 removes a banned wallet (`streaming::cast::refuse_on_join`), also when the room's
 metadata could not be written. World rooms are covered by the access sweep.
-In a community voice room it removes a wallet without a seat, and gives one whose
-role changed since its token the stored role (`voice::follow_stored_role`). A late
-join of an earlier session changes no role.
+In a community voice room it removes a wallet without a seat. When the seat
+moderates and the role of the token does not, or the reverse, the participant gets
+the stored role (`voice::follow_stored_role`); between owner and moderator nothing
+is compared. A late join of an earlier session changes no role.
 
 Scene admin grants (`social.scene_admins`) use the same place: the world scene's
 UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
