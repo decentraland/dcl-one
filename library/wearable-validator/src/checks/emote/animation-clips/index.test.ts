@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { manifest, validate, type Result } from "../../../index.js";
 import { of, runChecks } from "#test/helpers/emote.js";
-import { syntheticGlb } from "#test/helpers/synthetic.js";
+import { syntheticGlb, syntheticZip } from "#test/helpers/synthetic.js";
 
 describe("animation-clips (E-02)", () => {
   it("errors when there are more clips than allowed", async () => {
@@ -48,16 +48,17 @@ describe("animation-clips (E-02)", () => {
   });
 
   // a start clip and one outcome, which both avatars play their own clip of
-  async function runSocial(clips: string[]): Promise<Result> {
-    const model = await syntheticGlb({ animations: clips.map((name) => ({ name, seconds: 1 })) });
-    const emoteDataADR74 = {
-      category: "greetings",
-      loop: false,
-      startAnimation: { loop: true, Armature: { animation: "Five_Start" } },
-      randomizeOutcomes: false,
-      outcomes: [{ title: "Five", loop: false, clips: { Armature: { animation: "Five_Avatar" }, Armature_Other: { animation: "Five_Other" } } }]
-    };
-    return validate({ files: new Map([["model.glb", model]]), metadata: { name: "High five", emoteDataADR74 } }, { checks: ["animation-clips"] });
+  const social = (otherClips: Record<string, unknown> = {}) => ({
+    category: "greetings",
+    loop: false,
+    startAnimation: { loop: true, Armature: { animation: "Five_Start" } },
+    randomizeOutcomes: false,
+    outcomes: [{ title: "Five", loop: false, clips: { Armature: { animation: "Five_Avatar" }, Armature_Other: { animation: "Five_Other" }, ...otherClips } }]
+  });
+  const modelWith = (clips: string[]) => syntheticGlb({ animations: clips.map((name) => ({ name, seconds: 1 })) });
+
+  async function runSocial(clips: string[], emoteDataADR74 = social()): Promise<Result> {
+    return validate({ files: new Map([["model.glb", await modelWith(clips)]]), metadata: { name: "High five", emoteDataADR74 } }, { checks: ["animation-clips"] });
   }
 
   it("passes a social emote whose metadata names every clip", async () => {
@@ -71,6 +72,36 @@ describe("animation-clips (E-02)", () => {
     assert.equal(errors.length, 1);
     assert.match(errors[0].message, /"Take_001"/);
   });
+
+  it("errors when a social emote's clips share a name", async () => {
+    const result = await runSocial(["Five_Start", "Five_Avatar", "Five_Other", "Five_Avatar", "Five_Avatar"]);
+    const errors = of(result, "animation-clips");
+    assert.equal(errors.length, 1);
+    assert.deepEqual(errors[0].data, { clips: ["Five_Avatar"] });
+  });
+
+  it("errors on a clip named under a key that is not one of the emote's armatures", async () => {
+    const clips = ["Five_Start", "Five_Avatar", "Five_Other", "Five_Prop"];
+    assert.equal((await runSocial(clips, social({ Armature_Prop: { animation: "Five_Prop" } }))).checks[0].status, "passed");
+    const inOutcome = social({ Whatever: { animation: "Five_Prop" } });
+    const inStart = { ...social(), startAnimation: { loop: true, Armature: { animation: "Five_Start" }, Armature_Other: { animation: "Five_Prop" } } };
+    for (const emoteData of [inOutcome, inStart]) {
+      const errors = of(await runSocial(clips, emoteData), "animation-clips");
+      assert.equal(errors.length, 1);
+      assert.match(errors[0].message, /"Five_Prop"/);
+    }
+  });
+
+  for (const [shape, embedded] of [["beside its name", { name: "High five", ...social() }], ["under emoteDataADR74", { name: "High five", emoteDataADR74: social() }]] as const) {
+    it(`reads the clips that an emote.json names ${shape}`, async () => {
+      const checks = ["animation-clips", "social-outcomes"];
+      const zip = async (clips: string[]): Promise<Uint8Array> => syntheticZip({ kind: "emote", manifest: embedded, glb: await modelWith(clips) });
+      const passed = await validate(await zip(["Five_Start", "Five_Avatar", "Five_Other"]), { checks });
+      assert.deepEqual(passed.checks.map((row) => [row.check, row.status]), checks.map((check) => [check, "passed"]));
+      const missing = await validate(await zip(["Five_Start", "Five_Avatar"]), { checks });
+      assert.deepEqual(missing.findings.map((f) => [f.check, f.where]), [["social-outcomes", "Five_Other"]]);
+    });
+  }
 
   it("passes a matching _Avatar/_Prop pair", async () => {
     const result = await runChecks(

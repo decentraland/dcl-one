@@ -19,10 +19,10 @@ function socialClips({ emoteData }: CheckContext["item"]): Set<string> | null {
 export const animationClips: CheckDefinition = {
   ...meta,
   title: "Animation clips",
-  describe: "one avatar clip plus an optional prop clip; _Avatar/_Prop suffixes and equal lengths when both exist; a social emote has the clips its metadata names",
-  explanation: "An emote has one avatar animation — plus one prop animation of the same length if it uses a prop — named with the _Avatar/_Prop convention. A social emote has the animations its start and outcomes use.",
-  fix: "Keep exactly one avatar action (plus one prop action of the same length if the emote has a prop) and name them Name_Avatar / Name_Prop. In a social emote, keep only the clips its start animation and outcomes use.",
-  details: "Counts the clips: more than the allowed set fails; a two-clip emote must be the _Avatar/_Prop pair with matching lengths (within one frame). In a social emote, a clip that neither the start animation nor an outcome names fails.",
+  describe: "one avatar clip plus an optional prop clip; _Avatar/_Prop suffixes and equal lengths when both exist; a social emote has the clips its metadata names, each name once",
+  explanation: "An emote has one avatar animation — plus one prop animation of the same length if it uses a prop — named with the _Avatar/_Prop convention. A social emote has the animations its start and outcomes use, each with its own name.",
+  fix: "Keep exactly one avatar action (plus one prop action of the same length if the emote has a prop) and name them Name_Avatar / Name_Prop. In a social emote, keep only the clips its start animation and outcomes use, and give each one its own name.",
+  details: "Counts the clips: more than the allowed set fails; a two-clip emote must be the _Avatar/_Prop pair with matching lengths (within one frame). In a social emote, a clip that neither the start animation nor an outcome names fails, and so does a name that more than one clip has.",
   appliesTo: emoteOnly,
   measure: (ctx) => {
     const names = ctx.models.flatMap((m) => m.doc.getRoot().listAnimations().map((a) => a.getName() || "(unnamed)"));
@@ -53,6 +53,23 @@ export const animationClips: CheckDefinition = {
               "error",
               `Neither the start animation nor an outcome uses ${listSome(unused.map((name) => `"${name}"`))}. Remove the extra clips, or use them in the start animation or an outcome.`,
               { where: model.mainFile, data: { clips: unused } }
+            )
+          );
+        }
+        const seen = new Set<string>();
+        const repeated = new Set<string>();
+        for (const name of names) {
+          if (seen.has(name) && social.has(name)) repeated.add(name);
+          seen.add(name);
+        }
+        if (repeated.size > 0) {
+          const clips = [...repeated];
+          findings.push(
+            finding(
+              meta,
+              "error",
+              `More than one clip is named ${listSome(clips.map((name) => `"${name}"`))}. The start animation and the outcomes pick a clip by its name: rename or remove the repeated clips.`,
+              { where: model.mainFile, data: { clips } }
             )
           );
         }

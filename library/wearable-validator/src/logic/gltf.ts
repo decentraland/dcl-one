@@ -1,4 +1,4 @@
-import { Document, WebIO, type GLTF, type Node, type Primitive } from "@gltf-transform/core";
+import { Accessor, Document, WebIO, type GLTF, type Node, type Primitive, type Skin } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { manifest } from "../manifest/index.js";
 
@@ -259,36 +259,92 @@ function primitiveTriangles(prim: Primitive, markStripFan: (m: boolean) => void)
   return 0; // points/lines contribute no triangles
 }
 
-/** Rest-pose world AABB of node-transformed POSITION min/max; colliders excluded. */
+/** The model has more skinned vertices than `computeAabb` places one by one (`skinDeformation.maxVertices`). */
+export class TooManyVerticesError extends Error {}
+
+/** Rest-pose world AABB of the meshes; colliders excluded. */
 export function computeAabb(doc: Document): { width: number; height: number; depth: number } | null {
-  let min = [Infinity, Infinity, Infinity];
-  let max = [-Infinity, -Infinity, -Infinity];
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
   let any = false;
+  const add = (point: number[]): void => {
+    for (let i = 0; i < 3; i++) {
+      if (point[i] < min[i]) min[i] = point[i];
+      if (point[i] > max[i]) max[i] = point[i];
+    }
+    any = true;
+  };
   const colliders = colliderNodes(doc);
   const worlds = worldMatrices(doc);
+  const jointsOf = new Map<Skin, number[][]>();
+  const { maxVertices } = manifest.skinDeformation;
+  let skinnedVertices = 0;
   for (const node of doc.getRoot().listNodes()) {
     const mesh = node.getMesh();
     if (!mesh || colliders.has(node)) continue;
     const world = worlds.get(node)!;
+    const skin = node.getSkin();
     for (const prim of mesh.listPrimitives()) {
       const pos = prim.getAttribute("POSITION");
       if (!pos) continue;
+      // a quantizer keeps a skinned mesh's scale and offset in its inverse bind matrices, not on its node
+      if (skin && skin.listJoints().length > 0 && pos.getComponentType() !== Accessor.ComponentType.FLOAT) {
+        skinnedVertices += pos.getCount();
+        if (skinnedVertices > maxVertices) throw new TooManyVerticesError(`More than ${maxVertices} skinned vertices.`);
+        const joints = jointsOf.get(skin) ?? jointMatrices(skin, worlds);
+        jointsOf.set(skin, joints);
+        eachSkinnedVertex(prim, pos, joints, add);
+        continue;
+      }
       // KHR_mesh_quantization stores normalized integers: decode them to the values the vertices stand for
       const pMin = pos.getMinNormalized([0, 0, 0]);
       const pMax = pos.getMaxNormalized([0, 0, 0]);
       // transform the 8 AABB corners — exact for affine transforms
-      for (const x of [pMin[0], pMax[0]]) for (const y of [pMin[1], pMax[1]]) for (const z of [pMin[2], pMax[2]]) {
-        const c = transformPoint(world, [x, y, z]);
-        for (let i = 0; i < 3; i++) {
-          if (c[i] < min[i]) min[i] = c[i];
-          if (c[i] > max[i]) max[i] = c[i];
-        }
-        any = true;
-      }
+      for (const x of [pMin[0], pMax[0]]) for (const y of [pMin[1], pMax[1]]) for (const z of [pMin[2], pMax[2]]) add(transformPoint(world, [x, y, z]));
     }
   }
   if (!any) return null;
   return { width: max[0] - min[0], height: max[1] - min[1], depth: max[2] - min[2] };
+}
+
+/** Where each joint of a skin puts its vertices in the rest pose: joint world matrix × inverse bind matrix. */
+function jointMatrices(skin: Skin, worlds: Map<Node, number[]>): number[][] {
+  const inverseBind = skin.getInverseBindMatrices();
+  const stored = inverseBind?.getType() === "MAT4" ? inverseBind.getCount() : 0;
+  return skin.listJoints().map((joint, index) => {
+    const world = worlds.get(joint)!;
+    // a joint with no matrix, or an unreadable one, is bound at the origin, as in a skin without matrices
+    const matrix = index < stored ? multiply(world, inverseBind!.getElement(index, [])) : world;
+    return matrix.every((value) => Number.isFinite(value)) ? matrix : world;
+  });
+}
+
+/** Visits each vertex where its joints put it, by weight. One without weight follows the first joint: its stored numbers are not metres. */
+function eachSkinnedVertex(prim: Primitive, position: Accessor, joints: number[][], visit: (point: number[]) => void): void {
+  const sets = [0, 1].flatMap((set) => {
+    const joint = prim.getAttribute(`JOINTS_${set}`);
+    const weight = prim.getAttribute(`WEIGHTS_${set}`);
+    return joint && weight ? [{ joint, weight }] : [];
+  });
+  const stored: [number, number, number] = [0, 0, 0];
+  const indices = [0, 0, 0, 0];
+  const weights = [0, 0, 0, 0];
+  for (let v = 0; v < position.getCount(); v++) {
+    position.getElement(v, stored);
+    const drawn = [0, 0, 0];
+    let total = 0;
+    for (const { joint, weight } of sets) {
+      joint.getElement(v, indices);
+      weight.getElement(v, weights);
+      for (let c = 0; c < 4; c++) {
+        if (!(weights[c] > 0) || !(indices[c] in joints)) continue;
+        const point = transformPoint(joints[indices[c]], stored);
+        for (let i = 0; i < 3; i++) drawn[i] += weights[c] * point[i];
+        total += weights[c];
+      }
+    }
+    visit(total > 0 ? drawn.map((value) => value / total) : transformPoint(joints[0], stored));
+  }
 }
 
 export function transformPoint(m: readonly number[], p: [number, number, number]): [number, number, number] {

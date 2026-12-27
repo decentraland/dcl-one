@@ -1,4 +1,5 @@
 /** Keyframe/skeleton helpers shared by the emote checks — sampler access, clip length, node parents, and the emote-only gate. */
+import { ArmatureId } from "@dcl/schemas";
 import type { Animation, AnimationChannel, AnimationSampler, Node } from "@gltf-transform/core";
 import type { CheckContext } from "../types.js";
 
@@ -6,17 +7,25 @@ export function emoteOnly(ctx: CheckContext): true | string {
   return ctx.itemType === "emote" ? true : "emote-only check — this item is a wearable";
 }
 
-/** The clips a social emote's start animation names: one `{ animation }` for each armature. */
+/** The clips a social emote's start animation names: the avatar's own, and its prop's. */
 export function startClips(startAnimation: unknown): string[] {
-  if (!startAnimation || typeof startAnimation !== "object") return [];
-  return Object.values(startAnimation).flatMap((clip: unknown) =>
-    clip && typeof clip === "object" && "animation" in clip && typeof clip.animation === "string" ? [clip.animation] : []
-  );
+  return armatureClips(startAnimation, [ArmatureId.Armature, ArmatureId.Armature_Prop]);
 }
 
-/** The clips one outcome of a social emote names, held by armature under `clips`. */
+/** The clips one outcome of a social emote names under `clips`: both avatars', and the prop's. */
 export function outcomeClips(outcome: unknown): string[] {
-  return outcome && typeof outcome === "object" && "clips" in outcome ? startClips(outcome.clips) : [];
+  const clips = outcome && typeof outcome === "object" && "clips" in outcome ? outcome.clips : undefined;
+  return armatureClips(clips, [ArmatureId.Armature, ArmatureId.Armature_Prop, ArmatureId.Armature_Other]);
+}
+
+/** The `{ animation }` of each of these armatures: nothing plays a clip held under another key. */
+function armatureClips(clips: unknown, armatures: ArmatureId[]): string[] {
+  if (!clips || typeof clips !== "object") return [];
+  const held = clips as Partial<Record<ArmatureId, unknown>>;
+  return armatures.flatMap((armature) => {
+    const clip = held[armature];
+    return clip && typeof clip === "object" && "animation" in clip && typeof clip.animation === "string" ? [clip.animation] : [];
+  });
 }
 
 export interface ChannelKeys {
