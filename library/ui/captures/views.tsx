@@ -896,7 +896,11 @@ const SHOP_STEPS: readonly CaptureView[] = [
   {
     id: 'shop/steps/buying',
     title: 'Buying with MANA: the wallet asked for the purchase, the second step',
-    shows: ['Buy Parcel 12,-4', 'Now confirm the purchase in your wallet', 'Waiting for your wallet…'],
+    shows: [
+      'Buy Parcel 12,-4',
+      'Now confirm the purchase in your wallet',
+      'Waiting for your wallet…'
+    ],
     render: () =>
       inSteps(
         'Complete your purchase',
