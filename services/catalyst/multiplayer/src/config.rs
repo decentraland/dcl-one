@@ -70,10 +70,9 @@ pub struct Cli {
     #[arg(long, env = "MULTIPLAYER_SCENE_THREADS", default_value_t = 2, value_parser = clap::value_parser!(u16).range(1..=16))]
     pub scene_threads: u16,
 
-    /// The engine's `--compute-threads`: its parallel task pool. Without it the engine sizes the
-    /// pool from the node's core count (half, 2..=8), which the pod's uncapped CPU does not bound,
-    /// so on a many-core node a one-scene pod spins up to eight pool workers that wake and contend.
-    /// One scene per pod needs one.
+    /// The engine's `--compute-threads`: its parallel task pool. Without it the engine gives this
+    /// pool every core Bevy's IO and async pools leave, with no maximum, so with no CPU limit it
+    /// follows the node's core count: 56 threads on a 64-core node. One scene per pod needs one.
     #[arg(long, env = "MULTIPLAYER_COMPUTE_THREADS", default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=16))]
     pub compute_threads: u16,
 
