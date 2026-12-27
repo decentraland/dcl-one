@@ -1005,7 +1005,27 @@ mod scene_log_budget_tests {
         scene.send(GlobalCrdtStateUpdate::Missed);
         assert!(scene.tick(0.0).1);
         assert!(!scene.tick(0.9).1);
-        assert!(scene.tick(1.1).1);
+        // the most a tick adds to the scene's time, so a slow scene asks on each tick
+        assert!(scene.tick(MAX_SCENE_DT).1);
+    }
+
+    // Emotes come with the engine's reply to a tick, not with the global updates.
+    #[test]
+    fn a_player_known_only_by_an_emote_is_removed_by_a_snapshot() {
+        use dcl_component::{DclReader, SceneComponentId};
+        let (left, here) = (player(32, 0), player(33, 0));
+        let mut scene = GlobalReader::new(4);
+        for id in [left, here] {
+            let mut state = scene.state.borrow_mut();
+            let appended = &mut state.borrow_mut::<RendererStore>().0.go;
+            let emotes = appended
+                .entry(SceneComponentId::AVATAR_EMOTE_COMMAND)
+                .or_default();
+            emotes.append(id, &mut DclReader::new(&[1]));
+        }
+        scene.send(GlobalCrdtStateUpdate::Missed);
+        scene.send(snapshot(&[gone(left), put(here, 1)]));
+        assert_eq!(scene.tick(0.0).0, [gone(left), put(here, 1)]);
     }
 
     // Engine-initiated deletes reach the stores only via the census (the scene never sends a

@@ -121,7 +121,7 @@ impl GlobalUpdates {
         let Self::Incomplete { asked } = self else {
             return false;
         };
-        let due = asked.is_none_or(|at| now - at > SNAPSHOT_RETRY_SECONDS);
+        let due = asked.is_none_or(|at| now - at >= SNAPSHOT_RETRY_SECONDS);
         if due {
             *asked = Some(now);
         }
@@ -137,8 +137,11 @@ struct HeldPlayers(BTreeSet<(u16, u16)>);
 impl HeldPlayers {
     fn of(held: &CrdtStore) -> Self {
         let entities = held.lww.values().flat_map(|state| state.last_write.keys());
+        // (one who only made an emote has nothing but that)
+        let with_appends = held.go.values().flat_map(|state| state.0.keys());
         Self(
             entities
+                .chain(with_appends)
                 .filter(|entity| SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&entity.id))
                 .map(|entity| (entity.id, entity.generation))
                 .collect(),
