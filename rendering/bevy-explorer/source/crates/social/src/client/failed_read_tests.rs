@@ -2,7 +2,7 @@
 
 use std::{
     net::{TcpListener, TcpStream},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
 use bevy::{ecs::system::RunSystemOnce, prelude::*, tasks::IoTaskPool};
@@ -11,6 +11,7 @@ use dcl_rpc::{
     rpc_protocol::RemoteError,
     server::RpcServer,
     service_module_definition::ServiceModuleDefinition,
+    stream_protocol::{Generator, GeneratorYielder},
     transports::{Transport, TransportError, TransportMessage},
 };
 use system_bridge::SystemApi;
@@ -29,7 +30,15 @@ const SENT: &str = "GetSentFriendshipRequests";
 const BLOCKS: &str = "GetBlockingStatus";
 const SETTINGS: &str = "GetSocialSettings";
 
-/// The service's encoded answer to each read. A read that is not here answers an RPC error.
+/// The updates without which a connection ends.
+const UPDATES: [&str; 3] = [
+    "SubscribeToFriendshipUpdates",
+    "SubscribeToFriendConnectivityUpdates",
+    "SubscribeToBlockUpdates",
+];
+
+/// The service's encoded answer to each read. A read that is not here answers an RPC error, and
+/// so does a subscription.
 type Answers = HashMap<&'static str, Vec<u8>>;
 
 /// One length-delimited field of an encoded message.
@@ -53,6 +62,21 @@ fn all_answers() -> Answers {
     ])
 }
 
+/// What the service does to a connection that has sent it this many messages.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    Close(usize),
+    AnswerNoMore(usize),
+}
+
+#[derive(Default)]
+struct Service {
+    answers: Mutex<Answers>,
+    fault: Mutex<Option<Fault>>,
+    /// Keeps the updates' streams open.
+    updates: Mutex<Vec<GeneratorYielder<Vec<u8>>>>,
+}
+
 /// The service's end of a socket. [`pump`] moves its messages.
 struct ServerSocket {
     received: tokio::sync::Mutex<UnboundedReceiver<Vec<u8>>>,
@@ -74,8 +98,9 @@ impl Transport for ServerSocket {
     async fn close(&self) {}
 }
 
-/// Carries messages both ways until the client closes the socket.
+/// Carries messages both ways until the client closes the socket, or the service's fault.
 fn pump(
+    service: &Service,
     mut socket: tungstenite::WebSocket<TcpStream>,
     received: UnboundedSender<Vec<u8>>,
     mut to_send: UnboundedReceiver<Vec<u8>>,
@@ -84,14 +109,25 @@ fn pump(
     // a read with nothing to read ends soon, to let the answers out
     let turn = Some(Duration::from_millis(1));
     socket.get_ref().set_read_timeout(turn).unwrap();
+    let mut messages = 0;
     loop {
+        let fault = *service.fault.lock().unwrap();
+        if matches!(fault, Some(Fault::Close(after)) if messages >= after) {
+            let _ = socket.close(None);
+            return;
+        }
         while let Ok(message) = to_send.try_recv() {
             if socket.send(tungstenite::Message::Binary(message)).is_err() {
                 return;
             }
         }
         match socket.read() {
-            Ok(tungstenite::Message::Binary(message)) => received.send(message).unwrap(),
+            Ok(tungstenite::Message::Binary(message)) => {
+                messages += 1;
+                if !matches!(fault, Some(Fault::AnswerNoMore(after)) if messages >= after) {
+                    received.send(message).unwrap();
+                }
+            }
             Ok(_) => (),
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), WouldBlock | TimedOut) => (),
             Err(_) => return,
@@ -99,24 +135,51 @@ fn pump(
     }
 }
 
-/// Points the client at a service of these answers. It serves one connection at a time, so the
-/// next one also shows that the client closed the one before.
-fn start_service(answers: Arc<Mutex<Answers>>) {
+fn not_read() -> RemoteError {
+    RemoteError {
+        error_code: 500,
+        ..Default::default()
+    }
+}
+
+/// The service that the tests share, because the client's address of it can be set only once. A
+/// test holds it until it ends.
+fn service() -> MutexGuard<'static, Arc<Service>> {
+    static SERVICE: LazyLock<Mutex<Arc<Service>>> = LazyLock::new(|| start_service().into());
+    let service = SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
+    *service.answers.lock().unwrap() = all_answers();
+    *service.fault.lock().unwrap() = None;
+    service
+}
+
+/// Points the client at a service. It serves one connection at a time, so the next one also shows
+/// that the client closed the one before.
+fn start_service() -> Arc<Service> {
+    let service = Arc::new(Service::default());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     base_domain::set_services([(base_domain::Service::SocialRpc, url.as_str())]).unwrap();
 
-    let mut server = RpcServer::create(answers);
+    let mut server = RpcServer::create(service.clone());
     server.set_module_registrator_handler(|port| {
-        let mut service = ServiceModuleDefinition::<Arc<Mutex<Answers>>>::new();
+        let mut service = ServiceModuleDefinition::<Arc<Service>>::new();
         for read in [FRIENDS, RECEIVED, SENT, BLOCKS, SETTINGS] {
             service.add_unary(read, move |_, context| {
-                let answer = context.server_context.lock().unwrap().get(read).cloned();
+                let answers = context.server_context.answers.lock().unwrap();
+                let answer = answers.get(read).cloned();
+                Box::pin(async move { answer.ok_or_else(not_read) })
+            });
+        }
+        for updates in UPDATES {
+            service.add_server_streams(updates, move |_, context| {
                 Box::pin(async move {
-                    answer.ok_or(RemoteError {
-                        error_code: 500,
-                        ..Default::default()
-                    })
+                    let service = &context.server_context;
+                    if !service.answers.lock().unwrap().contains_key(updates) {
+                        return Err(not_read());
+                    }
+                    let (updates, yielder) = Generator::create();
+                    service.updates.lock().unwrap().push(yielder);
+                    Ok(updates)
                 })
             });
         }
@@ -124,6 +187,7 @@ fn start_service(answers: Arc<Mutex<Answers>>) {
     });
     let sockets = server.get_server_events_sender();
     std::thread::spawn(move || SocialRuntime::new().block_on(server.run()));
+    let of_the_sockets = service.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut socket = tungstenite::accept(stream.unwrap()).unwrap();
@@ -136,10 +200,14 @@ fn start_service(answers: Arc<Mutex<Answers>>) {
                 to_send: to_send_sx,
             };
             assert!(sockets.send_attach_transport(Arc::new(transport)).is_ok());
-            pump(socket, received_sx, to_send_rx);
+            pump(&of_the_sockets, socket, received_sx, to_send_rx);
         }
     });
+    service
 }
+
+/// How long a test waits for a connection that has to end by itself.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A handler and the ends of its channels that its connections use.
 struct Client {
@@ -182,13 +250,32 @@ impl Client {
         }
     }
 
-    /// Runs a connection and applies what it brought. The service has no update streams, so every
+    /// Runs a connection and applies what it brought. Without the updates' streams every
     /// connection ends by itself.
     fn connect_once(&mut self, runtime: &SocialRuntime, wallet: &wallet::Wallet) {
-        let connection =
-            run_one_connection(wallet, &mut self.actions, &mut self.queries, &self.updates);
-        assert!(runtime.block_on(connection).is_err());
+        self.connect(runtime, wallet, CONNECT_LIMIT);
         self.handler.update();
+    }
+
+    /// Runs a connection until it ends, and says whether it was ever connected.
+    fn connect(
+        &mut self,
+        runtime: &SocialRuntime,
+        wallet: &wallet::Wallet,
+        limit: Duration,
+    ) -> bool {
+        let connected_at = OnceLock::new();
+        let connection = run_one_connection(
+            wallet,
+            &mut self.actions,
+            &mut self.queries,
+            &self.updates,
+            &connected_at,
+            limit,
+        );
+        let ended = runtime.block_on(async_std::future::timeout(PATIENCE, connection));
+        assert!(ended.expect("the connection does not end").is_err());
+        connected_at.get().is_some()
     }
 }
 
@@ -198,8 +285,8 @@ fn address(address: &str) -> Address {
 
 #[test]
 fn a_failed_read_at_connect_does_not_clear_the_blocks_or_the_requests() {
-    let answers = Arc::new(Mutex::new(all_answers()));
-    start_service(answers.clone());
+    let service = service();
+    let answers = &service.answers;
     let runtime = SocialRuntime::new();
     let mut wallet = wallet::Wallet::default();
     wallet.finalize_as_guest();
@@ -275,6 +362,59 @@ fn a_failed_read_at_connect_does_not_clear_the_blocks_or_the_requests() {
     assert!(next.handler.has_snapshot);
     assert!(next.handler.sent_requests.contains_key(&requester));
     assert!(next.handler.blocked.contains(&address(BLOCKED)));
+}
+
+#[test]
+fn a_connection_that_is_cut_while_connecting_ends_and_the_next_one_works() {
+    let service = service();
+    let runtime = SocialRuntime::new();
+    let mut wallet = wallet::Wallet::default();
+    wallet.finalize_as_guest();
+
+    // The third message asks for the friends.
+    for (fault, limit) in [
+        (Fault::Close(3), CONNECT_LIMIT),
+        (Fault::AnswerNoMore(3), Duration::from_millis(500)),
+    ] {
+        let mut client = Client::new();
+        *service.fault.lock().unwrap() = Some(fault);
+        assert!(!client.connect(&runtime, &wallet, limit), "{fault:?}");
+        client.handler.update();
+        assert!(!client.handler.has_snapshot, "{fault:?}");
+
+        *service.fault.lock().unwrap() = None;
+        client.connect_once(&runtime, &wallet);
+        assert!(client.handler.friends.contains_key(&address(FRIEND)));
+    }
+}
+
+#[test]
+fn a_connected_client_stays_after_the_connect_limit_until_the_socket_closes() {
+    let service = service();
+    let subscriptions = UPDATES.map(|updates| (updates, vec![]));
+    service.answers.lock().unwrap().extend(subscriptions);
+    let runtime = SocialRuntime::new();
+    let mut wallet = wallet::Wallet::default();
+    wallet.finalize_as_guest();
+    let mut client = Client::new();
+    let connected_at = OnceLock::new();
+    let limit = Duration::from_secs(1);
+    let mut connection = Box::pin(run_one_connection(
+        &wallet,
+        &mut client.actions,
+        &mut client.queries,
+        &client.updates,
+        &connected_at,
+        limit,
+    ));
+
+    let ended = runtime.block_on(async_std::future::timeout(2 * limit, &mut connection));
+    assert!(ended.is_err(), "{ended:?}");
+    assert!(connected_at.get().is_some());
+
+    *service.fault.lock().unwrap() = Some(Fault::Close(0));
+    let ended = runtime.block_on(async_std::future::timeout(PATIENCE, connection));
+    assert!(ended.expect("the connection does not end").is_err());
 }
 
 /// A list kept over a failed read can hold a request that ended meanwhile.
@@ -357,4 +497,16 @@ fn reconnect_waits_stray_a_fifth_from_the_backoff_and_vary() {
     assert!(waits.iter().all(|wait| bounds.contains(wait)), "{waits:?}");
     assert!(waits.iter().any(|wait| *wait < Duration::from_secs(27)));
     assert!(waits.iter().any(|wait| *wait > Duration::from_secs(33)));
+}
+
+#[test]
+fn the_backoff_starts_over_only_after_a_minute_of_being_connected() {
+    let backoff = Duration::from_secs(16);
+    for (connected, expected) in [
+        (None, backoff),
+        (Some(Duration::from_secs(59)), backoff),
+        (Some(Duration::from_secs(61)), INITIAL_BACKOFF),
+    ] {
+        assert_eq!(backoff_after(backoff, connected), expected, "{connected:?}");
+    }
 }

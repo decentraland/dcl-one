@@ -25,6 +25,7 @@ use dcl_rpc::{
     transports::web_sockets::{Message, WebSocket, WebSocketTransport},
 };
 use futures_util::{pin_mut, select, FutureExt};
+use std::sync::OnceLock;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use web_time::Duration;
 
@@ -668,9 +669,28 @@ fn social_url() -> String {
 
 const PAGE_SIZE: i32 = 100;
 
+/// How long a connection may take until its reads and subscriptions are answered. The service gives
+/// each query 70 s (10 s to get a database connection and 60 s to run) and answers the friends and
+/// both request lists also when it could not read the profiles, so three slow reads in a row can
+/// still make a connection.
+const CONNECT_LIMIT: Duration = Duration::from_secs(300);
+const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+
 /// `backoff`, spread so that clients that lost the server together do not come back together.
 fn reconnect_delay(backoff: Duration) -> Duration {
     backoff.mul_f64(random_jitter())
+}
+
+/// The backoff after a connection that stayed connected this long, if it got there. It starts over
+/// once one has lasted long enough to be considered healthy. The time it took to connect does not
+/// count: one that ran into the connect limit is not healthy.
+fn backoff_after(backoff: Duration, connected: Option<Duration>) -> Duration {
+    let healthy = Duration::from_secs(60);
+    if connected.is_some_and(|connected| connected > healthy) {
+        INITIAL_BACKOFF
+    } else {
+        backoff
+    }
 }
 
 /// The friendship requests of an answer by address, or `None` when the server could not read them.
@@ -699,13 +719,21 @@ async fn social_socket_handler_inner(
     mut query_rx: UnboundedReceiver<SocialQuery>,
     response_sx: UnboundedSender<FriendData>,
 ) -> Result<(), anyhow::Error> {
-    let initial_backoff = Duration::from_secs(1);
     let max_backoff = Duration::from_secs(30);
-    let mut backoff = initial_backoff;
+    let mut backoff = INITIAL_BACKOFF;
 
     loop {
         let start = web_time::Instant::now();
-        let result = run_one_connection(&wallet, &mut rx, &mut query_rx, &response_sx).await;
+        let connected_at = OnceLock::new();
+        let result = run_one_connection(
+            &wallet,
+            &mut rx,
+            &mut query_rx,
+            &response_sx,
+            &connected_at,
+            CONNECT_LIMIT,
+        )
+        .await;
         let lasted = start.elapsed();
         match &result {
             Ok(()) => info!("[social] connection closed after {lasted:?}"),
@@ -723,11 +751,7 @@ async fn social_socket_handler_inner(
             return Ok(());
         }
 
-        // Reset backoff once a connection has lasted long enough to be considered healthy.
-        if lasted > Duration::from_secs(60) {
-            backoff = initial_backoff;
-        }
-
+        backoff = backoff_after(backoff, connected_at.get().map(|at| at.elapsed()));
         let delay = reconnect_delay(backoff);
         info!("[social] reconnecting in {delay:?}...");
         async_std::task::sleep(delay).await;
@@ -746,22 +770,56 @@ async fn social_auth_headers(
     wallet::sign_request("get", &signed_uri, wallet, "{}".to_owned()).await
 }
 
+/// Runs a connection until it ends, which it also does when it is not connected within
+/// `connect_limit`.
 async fn run_one_connection(
     wallet: &wallet::Wallet,
     rx: &mut UnboundedReceiver<UpsertFriendshipRequest>,
     query_rx: &mut UnboundedReceiver<SocialQuery>,
     response_sx: &UnboundedSender<FriendData>,
+    connected_at: &OnceLock<web_time::Instant>,
+    connect_limit: Duration,
 ) -> Result<(), anyhow::Error> {
-    // Connect WebSocket
-    info!("[social] Connecting to social service at {}", social_url());
-    let (ws, ws_closed) = PlatformRpcWebSocket::connect(&social_url())
-        .await
-        .map_err(dbgerr)?;
-    info!(
-        "[social] Successfully connected to social service at {}",
-        social_url()
-    );
+    let connection = async {
+        // Connect WebSocket
+        info!("[social] Connecting to social service at {}", social_url());
+        let (ws, ws_closed) = PlatformRpcWebSocket::connect(&social_url())
+            .await
+            .map_err(dbgerr)?;
+        info!(
+            "[social] Successfully connected to social service at {}",
+            social_url()
+        );
+        // Watch for the underlying websocket closing. dcl-rpc's dispatcher does not surface
+        // transport closure to its waiting calls or its per-subscription channels, so without
+        // this they would hang forever after a server-side disconnect.
+        tokio::select! {
+            r = serve_connection(ws, wallet, rx, query_rx, response_sx, connected_at) => r,
+            _ = ws_closed.wait() => Err(anyhow!("[social] websocket transport closed")),
+        }
+    };
+    let not_connected = async {
+        async_std::task::sleep(connect_limit).await;
+        if connected_at.get().is_some() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        r = connection => r,
+        _ = not_connected => Err(anyhow!("[social] not connected after {connect_limit:?}")),
+    }
+}
 
+/// Signs in on an open socket, reads what the handler starts from, and carries updates and
+/// requests until one of them fails. Sets `connected_at` when all is read and subscribed.
+async fn serve_connection(
+    ws: std::sync::Arc<PlatformRpcWebSocket>,
+    wallet: &wallet::Wallet,
+    rx: &mut UnboundedReceiver<UpsertFriendshipRequest>,
+    query_rx: &mut UnboundedReceiver<SocialQuery>,
+    response_sx: &UnboundedSender<FriendData>,
+    connected_at: &OnceLock<web_time::Instant>,
+) -> Result<(), anyhow::Error> {
     // V2 auth: send signed headers as first WS message
     let uri: http::Uri = social_url().parse().map_err(dbgerr)?;
     let signed_headers = social_auth_headers(wallet, &uri).await.map_err(dbgerr)?;
@@ -1018,6 +1076,8 @@ async fn run_one_connection(
             Err(_) => (),
         }
     }
+
+    let _ = connected_at.set(web_time::Instant::now());
 
     // Outbound: send friendship actions + handle queries
     let response_sx_write = response_sx.clone();
@@ -1539,16 +1599,7 @@ async fn run_one_connection(
     }
     .fuse();
 
-    // Watch for the underlying websocket closing. dcl-rpc's dispatcher does not
-    // surface transport closure to its per-subscription channels, so without this
-    // the read futures would hang forever after a server-side disconnect.
-    let f_ws_closed = async move {
-        ws_closed.wait().await;
-        Err(anyhow!("[social] websocket transport closed"))
-    }
-    .fuse();
-
-    // Run until a stream breaks, the keepalive fails, or the websocket closes
+    // Run until a stream breaks or the keepalive fails
     pin_mut!(
         f_service_read,
         f_service_write,
@@ -1557,8 +1608,7 @@ async fn run_one_connection(
         f_block_read,
         f_private_voice_read,
         f_community_voice_read,
-        f_keepalive,
-        f_ws_closed
+        f_keepalive
     );
     select! {
         r = f_service_read => r,
@@ -1569,7 +1619,6 @@ async fn run_one_connection(
         r = f_private_voice_read => r,
         r = f_community_voice_read => r,
         r = f_keepalive => r,
-        r = f_ws_closed => r,
     }
 }
 
