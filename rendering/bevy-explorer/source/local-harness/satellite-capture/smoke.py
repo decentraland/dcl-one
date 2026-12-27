@@ -85,7 +85,11 @@ def main():
     thread = Thread(target=server.serve_forever)
     thread.start()
     try:
-        run(binary, root, job("empty"), "empty")
+        empty = run(binary, root, job("empty"), "empty")
+        with Image.open(empty / "128,120.jpg") as tile:
+            # A tree's crown covers the west edge of the empty land. The ground is orange, its leaves green.
+            red, green, blue = tile.resize((1, 1), box=(50, 250, 230, 410)).getpixel((0, 0))
+            assert green > red + 25 and green > blue + 25, ("tree missing from empty land", (red, green, blue))
         original = run(binary, root, job("original"), "original")
         attached = run(binary, root, job("attached"), "attached")
         for row in (120, 121):
