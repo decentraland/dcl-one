@@ -769,7 +769,7 @@ export default function ItemDetail() {
   // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the
   // item is gone while the listing couldn't be read. Nor can an empty listing while the metadata, which alone would name
   // the item then, couldn't.
-  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? (current.name ? null : metaQ.error) ?? null);
+  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? (current.name || listingQ.isLoading ? null : metaQ.error) ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   const stillResolving = (isTokenRoute ? tokenQ.isLoading : listingQ.isLoading || metaQ.isLoading) && !current.name;
   const notFound = !validContract || (!current.name && !stillResolving && !identityError);

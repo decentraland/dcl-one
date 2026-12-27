@@ -239,10 +239,15 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       const st = storage();
       let lines = loadLines(next);
       if (s.account === null && next !== null && s.lines.length > 0) {
-        const have = new Set(lines.map((l) => l.id));
-        // The seen offer stays so a price that moved during the sign-in is shown as a change; it was quoted for a visitor, so
-        // it is never recent enough to stand in for this account's own (`seenRecently`).
-        lines = [...lines, ...s.lines.filter((l) => !have.has(l.id)).map((l) => ({ ...l, method: null, seen: l.seen && { ...l.seen, quotedAt: 0 } }))];
+        // The seen offer stays, on a line the account had saved too, so a price that moved during the sign-in is shown as a
+        // change; it was quoted for a visitor, so it is never recent enough to stand in for this account's own (`seenRecently`).
+        const visited = new Map(s.lines.map((l) => [l.id, { ...l, method: null, seen: l.seen && { ...l.seen, quotedAt: 0 } }]));
+        lines = lines.map((l) => {
+          const seen = visited.get(l.id)?.seen;
+          visited.delete(l.id);
+          return seen ? { ...l, seen } : l;
+        });
+        lines = [...lines, ...visited.values()];
         try {
           st?.removeItem(cartKey(null));
         } catch {

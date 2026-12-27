@@ -13,7 +13,7 @@ import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
-import { lineRule, useCheckout } from "./useCheckout";
+import { cartContents, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
 import { batchAuthorization, createFakeLocks, creatorTrade, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
@@ -22,19 +22,25 @@ import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
 import { preloaded, preloads, SIGNED_OUT } from "../cart/pictures.test-helper";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
-import { takeTopUpReturn } from "../credits/returns";
-import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
+import { stashCartTopUp, takePressedCart, takeTopUpReturn } from "../credits/returns";
 import { stashResumeIntent } from "@web-core/shop-auth-return";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { setShopClient } from "@play/shop/api";
 import { fakeShop, type FakeRoute } from "../market/testing";
 import { shopFavorites } from "../market/store/favorites";
 
-function renderCart(s: DemoScenario, tweak?: (demo: ReturnType<typeof createDemo>) => void) {
+/** The buyer pressed Checkout on this cart, as it is now, and left for a top-up that was credited: the state it comes back with. */
+function backFromTopUp({ cart }: Pick<ReturnType<typeof createDemo>, "cart">) {
+  stashCartTopUp({ cart: cartContents(cart.getSnapshot().lines), account: BOOK.buyer });
+  onTestFinished(() => sessionStorage.clear());
+  return { resumeCheckout: true };
+}
+
+function renderCart(s: DemoScenario, tweak?: (demo: ReturnType<typeof createDemo>) => void, toppedUp = false) {
   const demo = createDemo(s);
   tweak?.(demo);
   const view = render(
-    <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p>, "/shop/credits": <p>CREDITS PAGE</p> }}>
+    <DemoShell demo={demo} state={toppedUp ? backFromTopUp(demo) : undefined} routes={{ "/shop/success": <p>SUCCESS PAGE</p>, "/shop/credits": <p>CREDITS PAGE</p> }}>
       <CartPage />
     </DemoShell>,
   );
@@ -714,16 +720,14 @@ describe("the cart page", () => {
     await waitFor(() => expect(screen.queryByText(/can't be bought with your account/)).toBeNull());
   });
 
-  describe("a sign-in taken from the cart, resumed on an email account that can't buy all of it", () => {
+  describe("a top-up taken from the cart, resumed on an email account that can't buy all of it", () => {
     const resumed = (wei?: bigint) => {
-      sessionStorage.setItem(RESUME_CART_KEY, "1");
-      onTestFinished(() => sessionStorage.removeItem(RESUME_CART_KEY));
       onTestFinished(marketplaceOn());
       const demo = createDemo({ session: "web2", lines: MIXED });
       if (wei !== undefined) demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
       render(
         <ShopManaHeldContext.Provider value={wei !== undefined}>
-          <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+          <DemoShell demo={demo} state={backFromTopUp(demo)} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
             <CartPage />
           </DemoShell>
         </ShopManaHeldContext.Provider>,
@@ -758,14 +762,13 @@ describe("the cart page", () => {
 
   describe("a checkout resumed on an email account holding MANA never buys part of the cart without asking for the rest", () => {
     const cartOf = (lines: DemoScenario["lines"], resolvers?: DemoScenario["resolvers"]) => {
-      sessionStorage.setItem(RESUME_CART_KEY, "1");
-      onTestFinished(() => sessionStorage.clear());
       onTestFinished(marketplaceOn());
       const demo = createDemo({ session: "web2", lines: lines!.map((l) => ({ ...l, unseen: true })), resolvers });
+      const state = backFromTopUp(demo);
       demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
       const page = (held: boolean | null) => (
         <ShopManaHeldContext.Provider value={held}>
-          <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+          <DemoShell demo={demo} state={state} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
             <CartPage />
           </DemoShell>
         </ShopManaHeldContext.Provider>
@@ -844,10 +847,7 @@ describe("the cart page", () => {
     ["the buyer's own listing", MIXED![1]!, { trade: async () => ({ ...resaleTrade(), signer: BOOK.buyer }) }],
   ])("a checkout resumed with a browser wallet buys nothing beside %s", async (_line, line, resolvers) => {
     onTestFinished(marketplaceOn());
-    sessionStorage.setItem(RESUME_CART_KEY, "1");
-    onTestFinished(() => sessionStorage.clear());
-    const { demo } = renderCart({ session: "web3", lines: [MIXED![0]!, line], resolvers });
-    await waitFor(() => expect(sessionStorage.getItem(RESUME_CART_KEY)).toBeNull());
+    const { demo } = renderCart({ session: "web3", lines: [MIXED![0]!, line], resolvers }, undefined, true);
     await waitFor(() => expect(confirmButton()).toBeEnabled());
     await act(() => new Promise((r) => setTimeout(r, 600)));
     expect(demo.relay.posts).toHaveLength(0);
@@ -857,21 +857,21 @@ describe("the cart page", () => {
 
   describe("a checkout resumed on the same cart buys it with no press", () => {
     const HAT: DemoScenario["lines"] = [MIXED![0]!];
-    const hatInCart = () => `${createDemo({ session: "web2", lines: HAT }).lines[0]!.id}x1`;
     afterEach(() => sessionStorage.clear());
 
     it.each([
-      ["a sign-in", () => stashResumeIntent({ type: "cart-checkout", cart: hatInCart() })],
-      ["a top-up", () => sessionStorage.setItem(RESUME_CART_KEY, "1")],
-    ])("after %s", async (_from, armed) => {
-      armed();
-      const { demo } = renderCart({ session: "web2", lines: HAT });
+      ["a sign-in", false],
+      ["a top-up", true],
+    ])("after %s", async (_from, toppedUp) => {
+      const { demo } = renderCart({ session: "web2", lines: HAT }, (d) => {
+        if (!toppedUp) stashResumeIntent({ type: "cart-checkout", cart: cartContents(d.cart.getSnapshot().lines) });
+      }, toppedUp);
       await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
       expect(demo.relay.posts).toHaveLength(1);
     });
 
     /** Checkout pressed signed out on the hat, then a sign-in to an account whose cart holds `saved`, and `hats` of that hat. */
-    const signInWith = async (saved: DemoScenario["lines"], hats = 0, { offers, visitorOffers, unseen }: { offers?: DemoScenario["offers"]; visitorOffers?: DemoScenario["offers"]; unseen?: boolean } = {}) => {
+    const signInWith = async (saved: DemoScenario["lines"], hats = 0, { offers, visitorOffers, unseen, savedMethod }: { savedMethod?: CartLine["method"]; offers?: DemoScenario["offers"]; visitorOffers?: DemoScenario["offers"]; unseen?: boolean } = {}) => {
       const demo = createDemo({ session: "web2", lines: [...HAT!.map((l) => ({ ...l, unseen })), ...saved!], offers });
       const priced = createDemo({ session: "signedOut", lines: HAT, offers: visitorOffers });
       const { cart } = demo;
@@ -879,6 +879,10 @@ describe("the cart page", () => {
       cart.clear();
       for (const line of own) cart.add(line);
       if (hats > 0) cart.add({ ...hat!, quantity: hats });
+      if (savedMethod) {
+        cart.setMethod(hat!.id, savedMethod);
+        demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+      }
       cart.scopeTo(null);
       cart.add(hat!);
       const out = render(
@@ -893,9 +897,11 @@ describe("the cart page", () => {
       out.unmount();
       cart.scopeTo(BOOK.buyer);
       render(
-        <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
-          <CartPage />
-        </DemoShell>,
+        <ShopManaHeldContext.Provider value={!!savedMethod}>
+          <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+            <CartPage />
+          </DemoShell>
+        </ShopManaHeldContext.Provider>,
       );
       return demo;
     };
@@ -913,15 +919,37 @@ describe("the cart page", () => {
       await waitFor(() => expect(state()).toEqual({ creditsAdded: 50 }));
     });
 
-    it("still buys the cart that the top-up's way back named", async () => {
-      const demo = createDemo({ session: "web2", lines: HAT });
+    it.each<[string, (demo: ReturnType<typeof createDemo>) => unknown, DemoScenario["lines"]?]>([
+      ["on a cart that another tab added to", (demo) => {
+        const boots = demo.lines[1]!;
+        demo.cart.remove(boots.id);
+        const state = backFromTopUp(demo);
+        demo.cart.add(boots);
+        return state;
+      }, [...HAT!, { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Boots" }]],
+      ["on a cart where another tab raised the quantity", (demo) => {
+        const state = backFromTopUp(demo);
+        demo.cart.setQuantity(demo.lines[0]!.id, 2);
+        return state;
+      }],
+      ["on a cart another account pressed Checkout on", (demo) => {
+        stashCartTopUp({ cart: cartContents(demo.cart.getSnapshot().lines), account: BOOK.reseller });
+        return { resumeCheckout: true };
+      }],
+      ["that says nothing of the cart", () => ({ resumeCheckout: true })],
+      ["the buyer walked away from, on a later visit", (demo) => void backFromTopUp(demo)],
+    ])("but not after a top-up %s", async (_what, leave, lines = HAT) => {
+      const demo = createDemo({ session: "web2", lines });
       render(
-        <DemoShell demo={demo} state={{ resumeCheckout: true, creditsAdded: 50 }} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+        <DemoShell demo={demo} state={leave(demo)} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
           <CartPage />
         </DemoShell>,
       );
-      await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
-      expect(demo.relay.posts).toHaveLength(1);
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(confirmButton()).toBeEnabled();
+      expect(takePressedCart(BOOK.buyer)).toBeNull();
     });
 
     it("pressed signed out, with nothing saved in the account's cart", async () => {
@@ -963,7 +991,7 @@ describe("the cart page", () => {
       await waitFor(() => expect(result.current.review.kind).toBe(checking ? "checking" : "current"));
       act(() => result.current.stashForTopUp());
       expect(!!demo.cart.getSnapshot().lines[0]!.seen).toBe(!checking);
-      expect(sessionStorage.getItem(RESUME_CART_KEY)).toBe(checking ? null : "1");
+      expect(takePressedCart(BOOK.buyer)).toBe(checking ? null : cartContents(demo.cart.getSnapshot().lines));
       expect(!!takeTopUpReturn()?.confirmAgain).toBe(checking);
     });
 
@@ -981,8 +1009,7 @@ describe("the cart page", () => {
     });
 
     it("but not after a top-up, when accepting a price that moved meanwhile", async () => {
-      sessionStorage.setItem(RESUME_CART_KEY, "1");
-      const { demo } = renderCart({ session: "web2", lines: HAT, offers: "repriced" });
+      const { demo } = renderCart({ session: "web2", lines: HAT, offers: "repriced" }, undefined, true);
       fireEvent.click(await screen.findByRole("button", { name: "Accept the changes" }));
       await waitFor(() => expect(confirmButton()).toBeEnabled());
       await act(() => new Promise((r) => setTimeout(r, 300)));
@@ -1008,6 +1035,21 @@ describe("the cart page", () => {
       expect(demo.relay.posts).toHaveLength(0);
     });
 
+    it("but not with the same line saved in the account's cart to pay in MANA", async () => {
+      const demo = await signInWith([], 1, { savedMethod: "mana" });
+      await waitFor(() => expect(screen.getByTestId("pay-with-mana")).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+    });
+
+    it("but not at a price that moved during the sign-in on a line the account had saved with none", async () => {
+      const demo = await signInWith([], 1, { offers: "repriced", unseen: true });
+      await screen.findByRole("button", { name: "Accept the changes" });
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+    });
+
     it("armed from the first render, before the account's cart takes in the lines added signed out", async () => {
       const demo = createDemo({ session: "web2", lines: HAT });
       const { cart } = demo;
@@ -1017,6 +1059,7 @@ describe("the cart page", () => {
       cart.add(line);
       // Adopting a line clears its way to pay, so the two carts are not the same to the resume.
       cart.setMethod(line.id, "credits");
+      backFromTopUp(demo);
       renderHook(() => useCheckout({ autoConfirm: true }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
       await act(async () => cart.scopeTo(BOOK.buyer));
       await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
@@ -1176,28 +1219,23 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("authorize-step-action")).toBeNull();
   });
 
-  it("a rail pressed while a sign-in resume is armed starts one checkout, not two", async () => {
-    sessionStorage.setItem(RESUME_CART_KEY, "1");
+  it("a rail pressed while a resume is armed starts one checkout, not two", async () => {
     let settled = 0;
-    try {
-      renderCart({
-        session: "web3",
-        lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }],
-        balanceCents: 30,
-        resolvers: {
-          trade: async () => {
-            settled++;
-            return creatorTrade();
-          },
+    renderCart({
+      session: "web3",
+      lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }],
+      balanceCents: 30,
+      resolvers: {
+        trade: async () => {
+          settled++;
+          return creatorTrade();
         },
-      }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n));
-      await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
-      expect(await screen.findByTestId("authorize-step-action")).toBeTruthy();
-      await walletSettled();
-      expect(settled).toBe(1);
-    } finally {
-      sessionStorage.removeItem(RESUME_CART_KEY);
-    }
+      },
+    }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n), true);
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    expect(await screen.findByTestId("authorize-step-action")).toBeTruthy();
+    await walletSettled();
+    expect(settled).toBe(1);
   });
 
   it("the MANA rail on lines already on MANA pays at once: the MANA total is the one on screen", async () => {
@@ -1248,6 +1286,7 @@ describe("the cart page", () => {
     const held = async (setup: (demo: ReturnType<typeof createDemo>) => void, reason: RegExp) => {
       const demo = createDemo({ session: "web2", lines: [bundle], resolvers: { trade: async () => whole } });
       setup(demo);
+      backFromTopUp(demo);
       const { result } = renderHook(() => useCheckout({ autoConfirm: true }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
       await waitFor(() => expect(result.current.blockers.some((b) => reason.test(b))).toBe(true));
       expect(result.current.canConfirm).toBe(false);
@@ -1286,6 +1325,7 @@ describe("the cart page", () => {
     const withMana = async (wei: bigint, autoConfirm: boolean) => {
       const demo = createDemo({ session: "web2", lines, resolvers: { trade: async () => whole } });
       demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
+      if (autoConfirm) backFromTopUp(demo);
       const { result } = renderHook(() => useCheckout({ autoConfirm }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
       await waitFor(() => expect(result.current.manaBalance).toBe(wei));
       await waitFor(() => expect(result.current.partition?.groups.filter((g) => g.key.method === "mana")).toHaveLength(2));
@@ -1391,6 +1431,7 @@ describe("the cart page", () => {
       },
     });
     demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n);
+    backFromTopUp(demo);
     renderHook(() => useCheckout({ autoConfirm: true }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
     await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]));
     expect(demo.cart.getSnapshot().checkout).toBeNull();
@@ -1799,7 +1840,7 @@ describe("the cart page", () => {
     const dialog = await screen.findByTestId("cart-checkout");
     await act(async () => fireEvent.click(within(dialog).getByTestId("cart-checkout-topup")));
     expect(await within(dialog).findByRole("alert")).toBeTruthy();
-    expect(sessionStorage.getItem(RESUME_CART_KEY)).toBeNull();
+    expect(takePressedCart(BOOK.buyer)).toBeNull();
     expect(takeTopUpReturn()).toBeNull();
   });
 

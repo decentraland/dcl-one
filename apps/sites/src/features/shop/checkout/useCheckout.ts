@@ -19,13 +19,13 @@ import { assetKindOf } from "@shop/discovery/cardPrice";
 import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
 import { manaRelayed, shownManaBalance, useBalance, useManaBalance } from "../credits/hooks";
-import { bindTopUpReturn, stashTopUpReturn } from "../credits/returns";
+import { bindTopUpReturn, stashCartTopUp, takePressedCart } from "../credits/returns";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { grantDirect, type DirectGrantLeg } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
-import { RESUME_CART_KEY, reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
+import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
@@ -235,8 +235,8 @@ const NONE: string[] = [];
 const RESUME_WITHIN_MS = 60_000;
 const RUNNING = "Purchase in progress…";
 
-/** What a cart holds, whatever the order and the way to pay: a sign-in clears each adopted line's method. */
-const cartContents = (lines: readonly CartLine[]) => lines.map((l) => `${l.id}x${l.quantity}`).sort().join(",");
+/** What a cart holds, whatever the order: each line, how many of it, and whether the buyer chose MANA for it. */
+export const cartContents = (lines: readonly CartLine[]) => lines.map((l) => `${l.id}x${l.quantity}${l.method === "mana" ? ":mana" : ""}`).sort().join(",");
 
 export function lineRule(line: CartLine, session: Session): Eligibility {
   const kind = line.listing.rentalId ? "rental" : assetKindOf(line.display.category ?? "");
@@ -253,6 +253,7 @@ function inProgress(state: PurchaseState | null): boolean {
 export function useCheckout(
   opts: {
     onComplete?(purchased: PurchasedLine[], results: Record<string, GroupResult>, groups: Pick<CartGroup, "keyId" | "key">[]): void;
+    /** Back from a top-up whose Credits arrived: the checkout goes on, if the cart is the one it left. */
     autoConfirm?: boolean;
     /** False for a checkout that is not the cart's (Buy now's one-line one): it never takes the cart's resume hand-off. */
     claimsCartResume?: boolean;
@@ -925,25 +926,23 @@ export function useCheckout(
     }
   }, [checkout, deps, services.cart, qc, finish]);
 
-  const [autoConfirm, setAutoConfirm] = useState(!!opts.autoConfirm);
-  // The cart Checkout was pressed on before the sign-in. The account's own saved lines join it then, and those were never
-  // on that screen: with any of them in the cart, the buyer presses Checkout again.
+  const [autoConfirm, setAutoConfirm] = useState(false);
+  // This visit's alone, kept from its first render: the page clears it from the history entry before the account may be known.
+  const toppedUp = useRef(!!opts.autoConfirm);
+  // The cart Checkout was pressed on before the sign-in or the top-up. The account's own saved lines, or another tab's, may
+  // join it meanwhile, and those were never on that screen: with any of them in the cart, the buyer presses Checkout again.
   const pressedCart = useRef<string | null>(null);
   const claimsCartResume = opts.claimsCartResume !== false;
   useEffect(() => {
     // The cart's hand-off (a sign-in or a top-up taken from the cart) belongs to the cart's checkout alone: a
     // checkout of its own, as Buy now's, would otherwise consume it and pay a basket the cart never confirmed.
     if (!account || !claimsCartResume) return;
-    let flagged = false;
-    try {
-      flagged = sessionStorage.getItem(RESUME_CART_KEY) !== null;
-      if (flagged) sessionStorage.removeItem(RESUME_CART_KEY);
-    } catch {
-      flagged = false;
-    }
-    const signedIn = takeResumeIntent("cart-checkout");
-    pressedCart.current = signedIn?.cart ?? null;
-    if (signedIn || flagged) setAutoConfirm(true);
+    // Taken even when nothing was credited: a top-up the buyer walked away from never pays the cart later.
+    const topUpCart = takePressedCart(account);
+    const pressed = takeResumeIntent("cart-checkout")?.cart ?? (toppedUp.current ? topUpCart : null);
+    if (pressed === null) return;
+    pressedCart.current = pressed;
+    setAutoConfirm(true);
   }, [account, claimsCartResume]);
   // A checkout whose every group is confirmed, found with its lines still in the cart (a reload between the last
   // confirmation and the lines' removal): the purchase is done, so it finishes as a run does, its lines receipted and
@@ -973,7 +972,7 @@ export function useCheckout(
     }
     resumedCart.current ??= cartIdentity;
     if (resumedCart.current === null) return;
-    if (resumedCart.current !== cartIdentity || (pressedCart.current !== null && pressedCart.current !== cartContents(allLines))) {
+    if (resumedCart.current !== cartIdentity || pressedCart.current !== cartContents(allLines)) {
       setAutoConfirm(false);
       return;
     }
@@ -1044,13 +1043,7 @@ export function useCheckout(
     dismissTopUp: () => setTopUp(null),
     bindTopUp: bindTopUpReturn,
     stashForTopUp: () => {
-      const kept = keepShownPrices();
-      stashTopUpReturn("/shop/cart", undefined, undefined, !kept);
-      if (!kept) return;
-      try {
-        sessionStorage.setItem(RESUME_CART_KEY, "1");
-      } catch {
-      }
+      stashCartTopUp(keepShownPrices() && account ? { cart: cartContents(allLines), account } : null);
     },
   };
 }

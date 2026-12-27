@@ -746,6 +746,27 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       await waitFor(() => expect(asked).toEqual(only("ETHEREUM")));
     });
 
+    it("should keep loading, with no error, while the listing is still being read and the item's own row couldn't be", async () => {
+      onTestFinished(marketplaceOn());
+      let answer: (listing: unknown) => void = () => {};
+      let failed = false;
+      itemPage({
+        session: "web3",
+        overrides: {
+          "/v3/catalog/unified": (url: URL) => (url.searchParams.get("listingType") === "secondary" ? { data: [], total: 0 } : new Promise((resolve) => (answer = resolve))),
+          "/v1/items": () => {
+            failed = true;
+            throw new Error("down");
+          },
+        },
+      });
+      await waitFor(() => expect(failed).toBe(true));
+      await act(() => new Promise((r) => setTimeout(r, 100)));
+      expect(screen.queryByTestId("item-error")).toBeNull();
+      await act(async () => answer({ data: [catalogFixtures.PRIMARY_WEARABLE], total: 1 }));
+      expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.PRIMARY_WEARABLE.name);
+    });
+
     it.each(["MATIC", "ETHEREUM"] as const)("should be the token's on its page (%s)", async (network) => {
       onTestFinished(marketplaceOn());
       const row = catalogFixtures.tokenNft();
