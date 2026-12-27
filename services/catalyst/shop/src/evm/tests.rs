@@ -43,9 +43,13 @@ use super::abi::executeMetaTransactionCall;
 
 use super::admin::RelayerControl;
 
+use super::chain::ChainError;
+
 use super::errors::ApiError;
 
 use super::meta_tx::{MetaTxStruct, meta_tx_digest};
+
+use super::rpc::RpcError;
 
 use super::transaction::{MetaTxSender, TransactionComponent};
 
@@ -3341,6 +3345,38 @@ async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
         assert_eq!(body["ok"], false, "{body}");
         assert_eq!(body["not_sent"], true, "{body}");
         assert_eq!(rows, 0, "the slot is released");
+    }
+}
+
+#[test]
+fn an_error_about_the_node_is_never_about_the_call() {
+    let of = |code, message: &str| {
+        ChainError::from(RpcError::Response {
+            code,
+            message: message.to_owned(),
+        })
+    };
+    for (code, message) in [
+        (-32005, "daily request count exceeded"),
+        (429, "Your app has exceeded its capacity"),
+        (-32000, "Too Many Requests"),
+        (-32603, "service unavailable"),
+    ] {
+        assert_eq!(of(code, message), ChainError::Transport(message.to_owned()));
+    }
+    for (code, message) in [
+        (-32000, "gas required exceeds allowance (30000000)"),
+        (-32602, "invalid argument 0"),
+    ] {
+        let error = of(code, message);
+        assert!(matches!(error, ChainError::Response(_)), "{error:?}");
+    }
+    // The target's own words, whatever they say.
+    for (code, message) in [
+        (3, "too many requests"),
+        (-32000, "execution reverted: rate limit"),
+    ] {
+        assert_eq!(of(code, message), ChainError::Revert(message.to_owned()));
     }
 }
 

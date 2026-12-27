@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::abi::getNonceCall;
 use super::rpc::{Rpc, RpcError, decode_hex, parse_quantity_u64, parse_quantity_u128};
+use crate::chain_index::rpc::is_endpoint_error;
 use crate::http::Outbound;
 use crate::shared::cache::TtlMap;
 
@@ -120,10 +121,11 @@ impl From<RpcError> for ChainError {
         }
         match e {
             RpcError::Transport(message) => ChainError::Transport(message),
-            RpcError::Response {
-                code: LIMIT_EXCEEDED,
-                message,
-            } => ChainError::Transport(message),
+            RpcError::Response { code, message }
+                if code == LIMIT_EXCEEDED || is_endpoint_error(code, &message) =>
+            {
+                ChainError::Transport(message)
+            }
             response @ RpcError::Response { .. } => ChainError::Response(response.to_string()),
         }
     }
