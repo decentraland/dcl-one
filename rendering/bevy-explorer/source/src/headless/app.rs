@@ -4,7 +4,6 @@
 use avatar::AvatarCorePlugin;
 use bevy::{
     diagnostic::{DiagnosticsPlugin, FrameCountPlugin},
-    gizmos::GizmoPlugin,
     gltf::GltfPlugin,
     input::InputPlugin,
     prelude::*,
@@ -186,8 +185,10 @@ pub fn assemble(
         .init_asset::<Image>()
         .register_asset_loader(StubImageLoader);
 
-    app.add_plugins(MaterialPlugin::<StandardMaterial>::default())
-        .add_plugins(GizmoPlugin)
+    // the models' materials, which nothing draws, and the gizmos that a scene's raycasts name
+    app.init_asset::<StandardMaterial>()
+        .init_asset::<GizmoAsset>()
+        .init_gizmo_group::<DefaultGizmoConfigGroup>()
         .add_plugins(UtilsPlugin)
         .add_plugins(SceneRunnerPlugin)
         // the render-free part of the avatar stack: foreign avatar bevy transforms (without

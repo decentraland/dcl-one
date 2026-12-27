@@ -37,8 +37,8 @@ use std::{
 };
 
 #[cfg(feature = "ipfs_debug")]
+use common::structs::NoRenderApp;
 use common::structs::SceneJsFile;
-use common::util::ReportErr;
 use common::util::UrlLoopbackExt;
 use futures_io::{AsyncRead, AsyncSeek};
 use web_time::{Duration, Instant};
@@ -739,9 +739,12 @@ impl Plugin for IpfsIoPlugin {
         app.add_systems(PostUpdate, ipfs_diagnostics);
         app.add_systems(Update, apply_max_downloads);
 
+        // the overlay needs a window: without one nothing keeps a log for it
         #[cfg(feature = "ipfs_debug")]
-        app.add_plugins(ipfs_debug::IpfsDebugPlugin)
-            .insert_resource(IpfsDebugReceiver(debug_overlay_receiver));
+        if !app.world().contains_resource::<NoRenderApp>() {
+            app.add_plugins(ipfs_debug::IpfsDebugPlugin)
+                .insert_resource(IpfsDebugReceiver(debug_overlay_receiver));
+        }
     }
 
     fn finish(&self, app: &mut App) {
@@ -2800,14 +2803,13 @@ impl<'a> IpfsIoReadState<'a> {
     #[cfg(feature = "ipfs_debug")]
     fn send(&self, length: usize, status: IpfsDebugStatus) {
         let duration = web_time::Instant::now() - self.start;
-        self.sender
-            .send(IpfsDebug {
-                path: self.path.to_path_buf(),
-                status,
-                duration,
-                length,
-            })
-            .report();
+        // fails where there is no overlay to receive it
+        let _ = self.sender.send(IpfsDebug {
+            path: self.path.to_path_buf(),
+            status,
+            duration,
+            length,
+        });
     }
 
     fn send_success(&self, length: usize) {

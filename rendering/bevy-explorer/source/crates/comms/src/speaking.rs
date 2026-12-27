@@ -14,8 +14,11 @@ pub struct SpeakingPlugin;
 
 impl Plugin for SpeakingPlugin {
     fn build(&self, _app: &mut App) {
+        // only name tags read it, and a scene server draws none
         #[cfg(feature = "livekit")]
-        _app.add_systems(Update, livekit::mark_speaking_players);
+        if !common::structs::server_mode() {
+            _app.add_systems(Update, livekit::mark_speaking_players);
+        }
     }
 }
 
