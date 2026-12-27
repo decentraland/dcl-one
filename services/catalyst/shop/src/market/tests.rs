@@ -2160,7 +2160,8 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     let distant = chrono::Utc::now() + chrono::Duration::days(800);
     heads[0]["expires_at"] = json!(distant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     heads[0]["checks"]["expiration"] = json!(distant.timestamp_millis());
-    let path = format!("/v1/trades/{}", heads[0]["id"].as_str().unwrap());
+    let id = uuid::Uuid::parse_str(heads[0]["id"].as_str().unwrap()).unwrap();
+    let path = format!("/v1/trades/{id}");
     let up = FakeUpstream::new(heads, Some(100), false);
     let upstream = serve_fake(up.clone()).await;
     let jobs = crate::jobs::Jobs::new();
@@ -2250,6 +2251,17 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
         crate::http::Outbound::for_tests(),
         settings,
     ));
+    let stored: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT expires_at FROM shop.trades WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored.and_utc().timestamp_millis(),
+        distant.timestamp_millis()
+    );
+
     let (status, body) = get_json(router(visible.clone()), &path).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(

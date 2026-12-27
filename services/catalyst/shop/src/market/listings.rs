@@ -1,7 +1,7 @@
 //! `POST /v1/trades`: a wallet-signed off-chain listing or bid accepted as
 //! local authority (`shop.trades`, `mirrored_from` NULL) behind
 //! `DATA_WRITES_ENABLED`. New NFT listings and bids must expire within
-//! 730 days. Trades use the current marketplace. The signed-fetch chain must carry
+//! 730 days. New trades must use the current marketplace. The signed-fetch chain must carry
 //! `signer` dcl:marketplace|dcl:builder and intent `dcl:create-trade`, the
 //! recovered address must be the trade's signer, the EIP-712 signature must
 //! verify against the chain's current off-chain marketplace (v3; one that
