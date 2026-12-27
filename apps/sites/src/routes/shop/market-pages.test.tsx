@@ -1811,7 +1811,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. Your authorization for 180 MANA stays.")).toBeInTheDocument();
+        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The authorization stays.")).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.posted).toHaveLength(0);
         // Reported as the user's own decline, not as an unknown failure.
@@ -1890,7 +1890,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["Authorize", "MetaTransaction", /declined|cancelled|rejected/i, 0],
-        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. Your authorization for 180 MANA stays.", 1],
+        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. The authorization stays.", 1],
       ] as const)("stays on its step when the wallet declines %s, and goes on with the next press", async (step, primaryType, says, out) => {
         const m = await start();
         const request = m.wallet.request.bind(m.wallet);
@@ -2001,6 +2001,18 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.status)).toEqual(["error"]);
         expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
       };
+
+      it("stays on its step, for the new amounts, when the open offers changed while it confirms", async () => {
+        let open: number[] = [100];
+        const m = await confirming({ bids: { ...others(100), reply: (request) => others(...open).reply(request) } });
+        open = [100, 50];
+        press("Authorize");
+        expect(await within(complete()).findByText(`${CONFIRMING} The offer wasn't sent.`)).toBeInTheDocument();
+        expect(complete()).toHaveTextContent("Up to 230 MANA: 80 for this offer and 150 for your other open offers.");
+        expect(screen.queryByText(/nothing was sent/i)).toBeNull();
+        expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
+        expect([relayed.length, m.posted.length]).toEqual([1, 0]);
+      });
 
       it("stays on its step when the press that checks it can't read the balance, and never says that nothing was sent", async () => {
         let down = false;

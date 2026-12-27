@@ -86,7 +86,7 @@ function sendingSteps({ phase, approves }: Sending, contract: { name: string; hr
  * `authorized`: what was authorized for it in the first step, once it was. `pending`: why an authorization that went out for
  * it may still be confirming, whatever a later press ended in; null when none is.
  */
-type Completing = { warned: boolean; authorized: { terms: OfferTerms | null; mana: string } | null; pending: unknown };
+type Completing = { warned: boolean; authorized: { terms: OfferTerms | null } | null; pending: unknown };
 
 /** What an offer is made on: the token or the item, and what the dialog shows of it. */
 export type BidSubject = {
@@ -242,7 +242,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   // Once the form is back it stays: the steps start with Send offer, never by themselves.
   if (completing && at === null) setCompleting(null);
   // Authorized by what was read, as one still confirming is once it gets in: from here on the same as authorized by its press.
-  if (completing && at === "sign" && !completing.authorized && !write.busy && needed !== null) setCompleting({ ...completing, authorized: { terms: offers, mana: formatMana(needed, { group: true }) }, pending: null });
+  if (completing && at === "sign" && !completing.authorized && !write.busy && needed !== null) setCompleting({ ...completing, authorized: { terms: offers }, pending: null });
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
@@ -324,12 +324,15 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         // The amounts on screen are read again before the buyer is told they changed.
         if (e instanceof OfferTermsChangedError) {
           await (relayed ? qc.fetchQuery({ ...termsRead, staleTime: 0 }) : qc.fetchQuery({ ...allowanceRead, staleTime: 0 })).catch(() => {});
-          throw inForm(authorized ? new Error("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.", { cause: e }) : e);
+          // The one sent before is still on its way: its step stays, now for the amounts just read.
+          if (pending !== null && account && approvalPending(chainId, account, marketplace)) throw new Error(`${checkAgain(chainId, pending).message} ${unsent}`, { cause: pending });
+          throw inForm(went ? new Error("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.", { cause: e }) : e);
         }
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
         if (!(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: relayed ? termsRead.queryKey : allowanceRead.queryKey });
-        const stays = authorized?.mana ?? (phases.includes("approving") && phases.at(-1) === "signing" ? mana : null);
-        if (declined(e) && stays !== null) throw new Error(`You declined the offer in your wallet, so it wasn't sent. Your authorization for ${stays} MANA stays.`, { cause: e });
+        // How much stays isn't said: an earlier authorization may have got in with more than this offer needs.
+        const stays = authorized !== null || (phases.includes("approving") && phases.at(-1) === "signing");
+        if (declined(e) && stays) throw new Error("You declined the offer in your wallet, so it wasn't sent. The authorization stays.", { cause: e });
         if (part === "authorize") {
           // Whatever stopped this press, the one sent before is over only when its record is.
           const out = isTxPending(e) ? e : account && approvalPending(chainId, account, marketplace) ? pending : null;
@@ -365,7 +368,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         if (!done || part !== "authorize" || approves === null || mana === null) return;
         permit.reset();
         // The offer goes out on the terms it was authorized for: reading them again could still give what there was before.
-        setCompleting({ warned, authorized: { terms: shown, mana }, pending: null });
+        setCompleting({ warned, authorized: { terms: shown }, pending: null });
         void qc.invalidateQueries({ queryKey: relayed ? termsRead.queryKey : allowanceRead.queryKey });
       })
       .finally(() => {
