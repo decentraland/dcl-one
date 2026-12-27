@@ -196,6 +196,11 @@ fn manager_handover_requires_an_explicit_matching_block_and_manager() {
     let settings = Settings::parse(raw.clone()).unwrap();
     assert!(!settings.writes_enabled && !settings.credits_onchain_authorize_enabled);
     assert_eq!(settings.usage.handover_block, Some(1000));
+    let trial = Settings::parse(RawSettings {
+        trial_mode: true,
+        ..raw.clone()
+    });
+    assert!(trial.is_err_and(|e| e.to_string().contains("outside trial mode")));
     assert!(shared_manager(HANDOVER_MANAGER, settings.usage.handover_block).is_none());
     assert!(shared_manager(HANDOVER_MANAGER, None).is_some());
     assert!(shared_manager(DCL_ONE_POLYGON_MANAGER, None).is_none());
@@ -262,6 +267,15 @@ async fn manager_handover_binds_the_first_cursor_and_only_a_full_matching_fold_i
     };
     let first = at(1000);
     let second = at(1001);
+    let other = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let wrong = super::usage::Settings {
+        contract: Some(other.clone()),
+        ..first.clone()
+    };
+    assert!(ensure_cursor(pool, &first, &other).await.is_err());
+    assert!(ensure_cursor(pool, &wrong, &manager).await.is_err());
+    assert!(ensure_cursor(pool, &wrong, &other).await.is_err());
+    assert!(cursor(pool, 137).await.unwrap().is_none());
     let (a, b) = tokio::join!(
         ensure_cursor(pool, &first, &manager),
         ensure_cursor(pool, &second, &manager)
@@ -299,7 +313,6 @@ async fn manager_handover_binds_the_first_cursor_and_only_a_full_matching_fold_i
             .await
             .unwrap()
     );
-    let other = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
     assert!(
         !begin_replay(pool, &old, &other, old.start_block)
             .await
