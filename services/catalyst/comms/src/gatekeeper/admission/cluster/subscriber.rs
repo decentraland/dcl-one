@@ -539,11 +539,11 @@ impl ClusterSubscriber {
 
     /// Queues one message's work, taking its place in the wallet's lane before returning, so the
     /// order this is called in is the order the work runs in.
-    fn spawn_scoped<F>(self: &Arc<Self>, owner: Arc<WorkOwner>, wallet: String, work: F) -> bool
+    fn spawn_scoped<F>(self: &Arc<Self>, owner: Arc<WorkOwner>, wallet: String, work: F)
     where
         F: FnOnce(Arc<Self>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
     {
-        self.spawn_class(owner, wallet, work, false)
+        self.spawn_class(owner, wallet, work, false);
     }
 
     fn spawn_class<F>(
@@ -552,8 +552,7 @@ impl ClusterSubscriber {
         wallet: String,
         work: F,
         maintenance: bool,
-    ) -> bool
-    where
+    ) where
         F: FnOnce(Arc<Self>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
     {
         self.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -579,10 +578,10 @@ impl ClusterSubscriber {
                 wallet_queue::MaintenanceClass::Cold
             };
             self.queue
-                .enqueue_maintenance_class(owner, &wallet, queued, done, retained, class)
+                .enqueue_maintenance_class(owner, &wallet, queued, done, retained, class);
         } else {
             self.queue
-                .enqueue_scoped_with_credit(owner, &wallet, queued, done, retained)
+                .enqueue_scoped_with_credit(owner, &wallet, queued, done, retained);
         }
     }
 
