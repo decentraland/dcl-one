@@ -1306,14 +1306,12 @@ class IntegrationTargetTests(unittest.TestCase):
         mains = {f"tests/{path.parent.name}/main.rs" for path in tests.glob("*/main.rs")}
         self.assertLessEqual(mains, set(self.targets.values()), "every tests/<dir>/main.rs is a [[test]] target")
 
-    def test_each_shard_of_three_takes_one_group_of_each_kind(self):
-        # The recorded times cut the shards; the node_* and sockets_* groups still fall in three shards.
+    def test_recorded_shards_cover_every_target_and_spread_serial_groups(self):
         table = (ROOT / "tooling/catalyst-test-durations.tsv").read_text()
         entries = [line.split("\t") for line in table.splitlines() if line.strip() and not line.startswith("#")]
         slice_counts = {(fields[0], fields[1]): int(fields[3]) for fields in entries if len(fields) == 4}
         rows = {(fields[0], fields[1]) for fields in entries} | {(path, "test") for path in self.targets.values()}
-        rows = [(source, kind, f"/deps/{index}-{Path(source).stem}") for index, (source, kind) in enumerate(sorted(rows))]
-        shards = [cut_shard(rows, f"{index}/3", table)[1] for index in (1, 2, 3)]
+        rows = [(source, kind, f"/deps/{Path(source).stem}-{index}") for index, (source, kind) in enumerate(sorted(rows))]
         expected = []
         for source, kind, path in rows:
             count = slice_counts.get((source, kind), 1)
@@ -1321,10 +1319,17 @@ class IntegrationTargetTests(unittest.TestCase):
                 expected.extend(f"{path}\tslice={part}/{count}" for part in range(1, count + 1))
             else:
                 expected.append(path)
-        self.assertEqual(sorted(sum(shards, [])), sorted(expected))
-        for kind in ("node_", "sockets_"):
-            places = [index for index, shard in enumerate(shards) for path in shard if f"-{kind}" in path]
-            self.assertEqual(sorted(places), [0, 1, 2], f"{kind}* groups must fall in three shards")
+        for total in (3, 4):
+            with self.subTest(shards=total):
+                results = [cut_shard(rows, f"{i}/{total}", table) for i in range(1, total + 1)]
+                self.assertEqual([code for code, _, _ in results], [0] * total)
+                shards = [files for _, files, _ in results]
+                self.assertEqual(sorted(sum(shards, [])), sorted(expected))
+                for kind in ("node_", "sockets_"):
+                    places = [i for i, files in enumerate(shards)
+                              for path in files if Path(path).name.startswith(kind)]
+                    self.assertEqual(len(places), 3)
+                    self.assertEqual(len(set(places)), 3, kind)
 
     def test_every_recorded_time_names_a_test_target(self):
         # A stale line would only be ignored, so every line names a real target once.

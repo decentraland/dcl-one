@@ -185,13 +185,18 @@ class TargetPlanTests(unittest.TestCase):
             self.assertEqual(compile_inventory(), {"first", "second", "third", "gated"})
 
     def test_sliced_binary_runs_every_test_once_across_real_cargo_shards(self):
+        for total, slices in ((3, 6), (4, 3)):
+            with self.subTest(shards=total, slices=slices):
+                self.check_sliced_binary(total, slices)
+
+    def check_sliced_binary(self, total, slices):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             tooling = root / "tooling"
             tooling.mkdir()
             for name in ("catalyst-test.sh", "catalyst-test-targets.py", "catalyst-test-binary.sh"):
                 shutil.copy2(ROOT / "tooling" / name, tooling / name)
-            (tooling / "catalyst-test-durations.tsv").write_text("src/lib.rs\tlib\t300\t6\n")
+            (tooling / "catalyst-test-durations.tsv").write_text(f"src/lib.rs\tlib\t300\t{slices}\n")
             workspace = root / "services/catalyst"
             (workspace / "src").mkdir(parents=True)
             (workspace / "Cargo.toml").write_text(
@@ -215,7 +220,8 @@ class TargetPlanTests(unittest.TestCase):
             subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=workspace, check=True)
 
             outputs = []
-            for shard in ("1/3", "2/3", "3/3"):
+            for index in range(1, total + 1):
+                shard = f"{index}/{total}"
                 res = subprocess.run(
                     [tooling / "catalyst-test.sh", "--workspace"],
                     env={
@@ -232,5 +238,5 @@ class TargetPlanTests(unittest.TestCase):
             ran = sorted(p.name for p in marker_dir.iterdir())
             self.assertEqual(ran, expected)
             combined = "\n".join(outputs)
-            for part in range(1, 7):
-                self.assertIn(f"[{part}/6]: ok.", combined)
+            for part in range(1, slices + 1):
+                self.assertEqual(combined.count(f"[{part}/{slices}]: ok."), 1)
