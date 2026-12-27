@@ -36,16 +36,16 @@ describe('when a permission is still missing', () => {
     render(<ShopAuthorizeSteps {...authorize(collection)} />)
     const step = screen.getByRole('group', { name: 'Authorize the sale' })
     expect(step).toHaveTextContent('First, authorize the Decentraland Marketplace on Polygon to transfer your items of this collection when you sell them.')
-    expect(screen.getByRole('status')).toHaveTextContent('Only the first time for this collectionIt covers every item of this collection in your account, until you turn it off in Settings.')
+    expect(screen.getByRole('status')).toHaveTextContent('Only the first time for this collectionIt covers every item of this collection in your account, until you turn it off in Settings. Any other listings you still have in this collection can be bought again at their prices.')
     expect(screen.getByRole('link', { name: 'Settings (opens in a new tab)' })).toHaveAttribute('href', '/shop/settings')
     expect(step).not.toHaveTextContent('MANA')
     expect(step).not.toHaveTextContent('fee')
   })
 
   it.each([
-    ['parcel', 'to transfer your parcels when you sell them.', 'Only the first time for your parcelsIt covers every parcel in your account, until you turn it off in Settings.'],
-    ['estate', 'to transfer your Estates when you sell them.', 'Only the first time for your EstatesIt covers every Estate in your account, until you turn it off in Settings.'],
-    ['name', 'to transfer your NAMEs when you sell them.', 'Only the first time for your NAMEsIt covers every NAME in your account, until you turn it off in Settings.']
+    ['parcel', 'to transfer your parcels when you sell them.', 'Only the first time for your parcelsIt covers every parcel in your account, until you turn it off in Settings. Any other parcel listings you still have can be bought again at their prices.'],
+    ['estate', 'to transfer your Estates when you sell them.', 'Only the first time for your EstatesIt covers every Estate in your account, until you turn it off in Settings. Any other Estate listings you still have can be bought again at their prices.'],
+    ['name', 'to transfer your NAMEs when you sell them.', 'Only the first time for your NAMEsIt covers every NAME in your account, until you turn it off in Settings. Any other NAME listings you still have can be bought again at their prices.']
   ] as const)('should name what it sells, not a collection, for a %s', (sells, lead, covers) => {
     render(<ShopAuthorizeSteps {...authorize({ ...collection, sells })} />)
     expect(screen.getByRole('group', { name: 'Authorize the sale' })).toHaveTextContent(lead)

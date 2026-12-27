@@ -142,7 +142,10 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
         </Alert>
       ) : props.permission.of === 'collection' ? (
         <Alert tone="info" title={only}>
-          It covers every {SOLD[props.permission.sells ?? 'collection'].one} in your account, until you turn it off in {settings}.
+          It covers every {SOLD[props.permission.sells ?? 'collection'].one} in your account, until you turn it off in {settings}.{' '}
+          {props.permission.sells
+            ? `Any other ${SOLD[props.permission.sells].one} listings you still have can be bought again at their prices.`
+            : 'Any other listings you still have in this collection can be bought again at their prices.'}
         </Alert>
       ) : (
         <Alert tone="info" title={only}>
