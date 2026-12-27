@@ -966,7 +966,7 @@ describe("bids are MANA only", () => {
   it("sends nothing of a legacy bid when only its permission is asked for: accepting it is its one request", async () => {
     const wallet = fakeWallet();
     restore = fakeChain({ contracts: legacyBidStub(LEGACY_BID_ROW) });
-    const offer = { review: reviewAttempt(), provider: wallet, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: { ...LEGACY_BID_ROW, tokenId: LEGACY_BID_ROW.tokenId! }, wait: noWait };
+    const offer = { review: reviewAttempt(), checkToken: offSale, provider: wallet, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: { ...LEGACY_BID_ROW, tokenId: LEGACY_BID_ROW.tokenId! }, wait: noWait };
     await expect(authorizeAcceptance(offer)).rejects.toBeInstanceOf(OfferMismatchError);
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
     // The same offer goes through once it is accepted.
