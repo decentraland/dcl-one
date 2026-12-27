@@ -285,8 +285,22 @@ pub fn encode_batch(msgs: &[CrdtMessage]) -> Vec<u8> {
     out
 }
 
-/// Decode a batch received from client `index` and keep only the messages the
-/// client is allowed to write.
+/// Largest generation a client message may carry past the next live
+/// generation of its entity number, enforced by
+/// [`CrdtEngine::filter_client_generations`]. The next live generation is one
+/// past the highest removal the engine has recorded, and deletes in the same
+/// batch do not move it, so one batch climbs a number by at most one lead. On
+/// the relay path the engine records each kept delete, so a client can still
+/// walk a number towards `u16::MAX - 1` at one lead per frame; this slows that
+/// walk but does not stop it. Real clients are never affected: `@dcl/ecs`
+/// reuses a freed number at `version + 1`, at most once per tick.
+pub const MAX_CLIENT_GENERATION_LEAD: u16 = 256;
+
+/// Decode a batch received from the client whose assigned entity range is
+/// `[start, start + size)` and keep only the messages the client is allowed to
+/// write: drop any message whose entity number is outside that range or whose
+/// generation is `u16::MAX` (which would permanently brick the entity number
+/// once tombstoned).
 ///
 /// `start`/`size` describe a range of entity **NUMBERS** (see the module docs),
 /// so the filter compares `entity_number(id)`, not the packed id. Comparing the
@@ -299,7 +313,7 @@ pub fn decode_client_batch(body: &[u8], start: u32, size: u32) -> Vec<CrdtMessag
         .into_iter()
         .filter(|m| {
             let number = entity_number(m.entity()) as u32;
-            number >= start && number < end
+            number >= start && number < end && entity_generation(m.entity()) < u16::MAX
         })
         .collect()
 }
@@ -440,6 +454,24 @@ impl CrdtEngine {
     /// Highest generation recorded removed for this entity number, if any.
     pub fn removed_generation(&self, number: u16) -> Option<u16> {
         self.deleted.get(&number).copied()
+    }
+
+    /// Drop client messages at generation `u16::MAX` or more than
+    /// [`MAX_CLIENT_GENERATION_LEAD`] past the next live generation of their
+    /// entity number, one past this engine's recorded removal. Deletes in the
+    /// same batch do not move it, so one batch climbs a number by at most one
+    /// lead.
+    pub fn filter_client_generations(&self, msgs: Vec<CrdtMessage>) -> Vec<CrdtMessage> {
+        msgs.into_iter()
+            .filter(|m| {
+                let generation = entity_generation(m.entity());
+                let next_live = self
+                    .removed_generation(entity_number(m.entity()))
+                    .map_or(0, |r| r.saturating_add(1));
+                generation != u16::MAX
+                    && generation <= next_live.saturating_add(MAX_CLIENT_GENERATION_LEAD)
+            })
+            .collect()
     }
 
     pub fn apply(&mut self, msg: &CrdtMessage) -> ApplyResult {
@@ -1267,5 +1299,67 @@ mod tests {
         assert_eq!(e.apply(&append(3, 2, &[1])), ApplyResult::Applied);
         assert_eq!(e.appended(3, 2), vec![vec![1]]);
         assert_eq!(e.payload_bytes(), 7);
+    }
+
+    #[test]
+    fn one_batch_climbs_a_number_by_at_most_one_lead() {
+        let e = CrdtEngine::new();
+        let n = 1100u16;
+        // Sequential deletes, each of the generation the one before freed.
+        let chain: Vec<_> = (0..=1000u16)
+            .map(|generation| CrdtMessage::DeleteEntity {
+                entity: pack_entity(n, generation),
+            })
+            .collect();
+        let kept = usize::from(MAX_CLIENT_GENERATION_LEAD) + 1;
+        assert_eq!(
+            e.filter_client_generations(chain.clone()),
+            chain[..kept].to_vec()
+        );
+    }
+
+    #[test]
+    fn a_number_reused_within_one_batch_is_kept() {
+        let e = CrdtEngine::new();
+        let n = 1100u16;
+        let mut batch = Vec::new();
+        for generation in 0..4u16 {
+            batch.push(put(pack_entity(n, generation), 1, 1, b"a"));
+            batch.push(CrdtMessage::DeleteEntity {
+                entity: pack_entity(n, generation),
+            });
+        }
+        assert_eq!(e.filter_client_generations(batch.clone()), batch);
+    }
+
+    #[test]
+    fn the_generation_lead_counts_from_the_recorded_removal() {
+        let mut e = CrdtEngine::new();
+        let n = 1100u16;
+        e.apply(&CrdtMessage::DeleteEntity {
+            entity: pack_entity(n, 10),
+        });
+        let edge = put(pack_entity(n, 11 + MAX_CLIENT_GENERATION_LEAD), 1, 1, b"a");
+        let past = put(pack_entity(n, 12 + MAX_CLIENT_GENERATION_LEAD), 1, 1, b"b");
+        assert_eq!(
+            e.filter_client_generations(vec![edge.clone(), past]),
+            vec![edge]
+        );
+    }
+
+    #[test]
+    fn a_stale_delete_does_not_lower_the_generation_baseline() {
+        let mut e = CrdtEngine::new();
+        let n = 1100u16;
+        e.apply(&CrdtMessage::DeleteEntity {
+            entity: pack_entity(n, 300),
+        });
+        let batch = vec![
+            CrdtMessage::DeleteEntity {
+                entity: pack_entity(n, 5),
+            },
+            put(pack_entity(n, 301), 1, 1, b"a"),
+        ];
+        assert_eq!(e.filter_client_generations(batch.clone()), batch);
     }
 }

@@ -376,6 +376,15 @@ pub struct WorldsConfig {
     #[arg(long, env = "JS_UPDATE_FAILURE_CAP", default_value_t = 30)]
     pub js_update_failure_cap: usize,
 
+    #[arg(long, env = "JS_COMMANDS_PER_TICK", default_value_t = 256)]
+    pub js_commands_per_tick: usize,
+
+    #[arg(long, env = "JS_COMMAND_DRAIN_MS", default_value_t = 10)]
+    pub js_command_drain_ms: u64,
+
+    #[arg(long, env = "JS_GET_HEADERS_PER_TICK", default_value_t = 32)]
+    pub js_get_headers_per_tick: usize,
+
     #[arg(long, env = "CLIENT_OUTBOUND_MAX", default_value_t = 1024)]
     pub client_outbound_max: usize,
 
@@ -1124,6 +1133,14 @@ mod tests {
                 c.worlds.js_update_failure_cap
             ),
             (384, 250, 2000, 30)
+        );
+        assert_eq!(
+            (
+                c.worlds.js_commands_per_tick,
+                c.worlds.js_command_drain_ms,
+                c.worlds.js_get_headers_per_tick
+            ),
+            (256, 10, 32)
         );
         assert_eq!(
             (
