@@ -111,13 +111,13 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos') && '["ubuntu-26.04"]' || '["ubuntu-26.04", "macos-15"]') }}
         # Each shard builds its assigned integration tests and runs the binaries selected by recorded times.
         # One shard also runs the provisioned Archipelago tests (CATALYST_TEST_PROVISIONED_SHARD).
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     runs-on: ${{ matrix.os == 'ubuntu-26.04' && (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04')
       || matrix.os == 'macos-15' && (vars.RUNNER_MACOS || 'macos-15')
       || matrix.os }}
     timeout-minutes: 100
     env:
-      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3
+      CATALYST_TEST_SHARD: ${{ matrix.shard }}/4
       CATALYST_TEST_PROVISIONED_SHARD: '1'
       # The doc-tests run in one shard (tooling/catalyst-test.sh).
       CATALYST_TEST_DOC_SHARD: '2'

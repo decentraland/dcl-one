@@ -442,8 +442,10 @@ def validate_auth_stress_workflow(workflow):
     jobs = re.findall(r"^  rust:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S)
     require(len(jobs) == 1, "auth stress requires the Rust job")
     steps = re.findall(r"^      - name: Run provisioned auth stress\n(.*?)(?=^      - |\Z)", jobs[0], re.M | re.S)
-    require(jobs[0].count("        shard: [1, 2, 3]\n") == 1,
+    require(jobs[0].count("        shard: [1, 2, 3, 4]\n") == 1,
             "auth stress requires exactly one provisioned shard in the Rust matrix")
+    require(jobs[0].count("      CATALYST_TEST_SHARD: ${{ matrix.shard }}/4\n") == 1,
+            "the Rust shard denominator must match the four matrix entries")
     expected = '''        if: matrix.shard == 2
         run: |
           source tooling/catalyst-test-resources.sh

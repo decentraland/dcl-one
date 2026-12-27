@@ -420,7 +420,7 @@ every scratch database a test drops forces a checkpoint. The flag has no effect
 on a cluster created without it, so it never weakens a stack that holds data.
 Locally, set it only for a checkout whose `.cache/dev/postgres` does not exist yet.
 
-The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
+The Rust tests run in four shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
 targets plus the required inventory checks. It skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
@@ -451,15 +451,16 @@ manifest, the library crates they compile, the schema, the protocol, the API
 contract, the toolchain, the dev shell and the test tooling) or a path that a
 Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
-always run the Rust tests. The Rust tests run in three shards. Each shard sorts
+always run the Rust tests. Three of the four shards each run a different slice
+of the Shop library tests. Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
-recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
+recorded in `tooling/catalyst-test-durations.tsv`, so all four use the same list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to
 the shard it lengthens least, with the `node_*` and `sockets_*` groups spread
 across the shards, and each shard starts its longest binaries first. The scheduler
 charges at least one second for each parallel test binary so that even tests
 recorded at zero seconds share the linking work across shards. A binary
-without a recorded time keeps its place in the byte-order cut (every third from
+without a recorded time keeps its place in the byte-order cut (every fourth from
 the shard's own). Refresh the times from a recent `main` run (the `finished in`
 of each binary's summary line on Linux) when binaries are added or change much.
 Two more labels work the same way: `ci:desktop` builds the Creator Hub desktop

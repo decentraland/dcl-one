@@ -126,8 +126,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             # Both platforms on main; PRs add macOS with the ci:macos label.
             self.assertRegex(job, r'os: (\[ubuntu-26\.04, macos-15\]|.*"ubuntu-26\.04", "macos-15")')
         # The shards cover every test executable: the matrix lists 1 to n and the script gets i/n.
-        self.assertIn('        shard: [1, 2, 3]\n', rust)
-        self.assertIn('      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3\n', rust)
+        self.assertIn('        shard: [1, 2, 3, 4]\n', rust)
+        self.assertIn('      CATALYST_TEST_SHARD: ${{ matrix.shard }}/4\n', rust)
         # One of those shards runs the provisioned Archipelago tests; tooling/dev-regressions.py reads the setting.
         self.assertIn("      CATALYST_TEST_PROVISIONED_SHARD: '1'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_PROVISIONED_SHARD:'), 1)
