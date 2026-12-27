@@ -722,6 +722,8 @@ describe("AcceptOfferDialog", () => {
     /** The notice on screen now, under the offer's link to the marketplace it is about. */
     const notice = () => {
       const said = screen.getByTestId("shop-accept-approval");
+      // It isn't read aloud as it appears.
+      expect(said).toHaveAttribute("role", "note");
       expect(screen.getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" }).getAttribute("href")?.toLowerCase()).toContain(MARKET.toLowerCase());
       return said;
     };

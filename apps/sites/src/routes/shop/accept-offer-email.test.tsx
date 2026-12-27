@@ -179,7 +179,10 @@ describe("when an email account accepts an offer on its wearable", () => {
   it("should show what the permission covers while it is still being read", async () => {
     approved = STALL;
     await open();
-    expect(within(await review()).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting lets the Marketplace transfer your items in this collection.");
+    const note = within(await review()).getByTestId("shop-accept-approval");
+    expect(note).toHaveTextContent("Accepting lets the Marketplace transfer your items in this collection.");
+    // It isn't read aloud as it appears.
+    expect(note).toHaveAttribute("role", "note");
   });
 
   it("should show what the permission covers and give it first when it is missing", async () => {
