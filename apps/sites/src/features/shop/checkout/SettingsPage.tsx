@@ -13,7 +13,7 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { collectionNameQuery, itemPermissions, manaPermissions, permissionQuery, permissionSentQuery, type Permission } from "@/data/lib/shop/checkout/permissions";
-import { keepSentPermission } from "@/data/lib/shop/checkout/permissionSends";
+import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { shopReads } from "@/data/lib/shop/reads";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { isPendingTxError, isRevertedTxError, type TxPendingError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
@@ -139,6 +139,11 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
     qc.setQueryData(sentQuery.queryKey, hash);
   }
 
+  /** One whose receipt never came. The wallet's was kept as it was sent, and another tab may have sent a later one since: that one stays. */
+  function keepPending({ txHash }: TxPendingError) {
+    if (!sentPermission(account, permission.id)) keep(txHash);
+  }
+
   /** What the chain says once it was turned off; a read that fails leaves that unknown. */
   async function readAgain() {
     await qc.invalidateQueries({ queryKey: query.queryKey });
@@ -172,7 +177,7 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
       return await readAgain();
     } catch (e) {
       sent.current ||= mayHaveLanded(e, signed);
-      if (isPendingTxError(e)) return keep((e as TxPendingError).txHash);
+      if (isPendingTxError(e)) return keepPending(e as TxPendingError);
       // Rejected by the network, the chain says whether it is still on now; unread, that is unknown as for any other.
       const now = isRevertedTxError(e) ? await qc.fetchQuery(query).then((s) => s.on, () => null) : null;
       // Off already, as when another one got there first: its row goes, with nothing to say.
@@ -212,7 +217,7 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
       await readAgain();
     } catch (e) {
       sent.current ||= mayHaveLanded(e, signed);
-      if (isPendingTxError(e)) return keep((e as TxPendingError).txHash);
+      if (isPendingTxError(e)) return keepPending(e as TxPendingError);
       if (isWrongNetworkError(e) && !sent.current) return setError({ text: `Switch your wallet to ${chainLabel(e.required)} to turn this off.`, switchTo: e.required });
       const now = await qc.fetchQuery(query).then((s) => s.on, () => null);
       // Off already: its row goes, with nothing to say.
@@ -331,11 +336,12 @@ function usePermissions(account: string | null) {
   const collections = [...new Set(on.filter(({ permission, state }) => state.amount === null && !propertyName(permission)).map(({ permission }) => permission.contractAddress))];
   const read = useQueries({ queries: collections.map(collectionNameQuery) });
   const names = new Map(collections.map((contract, i) => [contract, read[i]?.data || shortAddress(contract)]));
-  const failed = [held, sold, ...states].filter((q) => q.isError && q.data === undefined);
+  // What an earlier read said may have changed since. A permission it read as on is listed, so none is missing for it.
+  const failed = [...[held, sold].filter((q) => q.isError), ...states.filter((q) => q.isError && !q.data?.on)];
   return {
     on,
     names,
-    checking: held.isLoading || sold.isLoading || states.some((q) => q.isLoading),
+    checking: held.isLoading || sold.isLoading || states.some((q) => q.isLoading) || failed.some((q) => q.isFetching),
     failed: failed.length > 0,
     /** The account has more items or sales than the page reads. */
     cut: !!held.data?.cut || !!sold.data?.cut,

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LAND_NETWORKS } from "@shop/land/contracts";
@@ -9,7 +10,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { orderMarketplaces } from "@shop/market/lib/contracts";
 import { ContractName, getContract } from "@/data/lib/creators/chain/contracts";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
-import { keepSentPermission } from "@/data/lib/shop/checkout/permissionSends";
+import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
@@ -295,6 +296,24 @@ describe("the settings page (authorizations)", () => {
       expect(demo.wallet.sent).toHaveLength(0);
     });
 
+    it("keeps the one another tab sent since, when this one's wait for its receipt runs out", async () => {
+      const id = `mana:1:${BIDS.toLowerCase()}`;
+      const later = `0x${"ab".repeat(32)}`;
+      const demo = renderSettings({ walletChainId: 1 }, (d) => {
+        allow(d, 1, BIDS);
+        d.chain.transactionSender = async () => ({ from: BOOK.buyer, nonce: 7n, chainId: 1 });
+        d.chain.minedTransactionCount = async () => 7n;
+      });
+      await press(await turnOff(BUTTON));
+      await waitFor(() => expect(sentPermission(BOOK.buyer, id)?.hash).toBe([...demo.chain.transactions.keys()].at(-1)));
+      keepSentPermission(BOOK.buyer, id, later);
+      vi.setSystemTime(Date.now() + 3_600_000);
+      await waitFor(() => expect(screen.getByRole("link", { name: /^View transaction/ })).toHaveAttribute("href", expect.stringContaining(later)));
+      expect(sentPermission(BOOK.buyer, id)?.hash).toBe(later);
+      expect(await turnOff(BUTTON)).toBeDisabled();
+      expect(demo.wallet.sent).toHaveLength(1);
+    });
+
     it("doesn't offer it again when it went through and the permission can't be read after", async () => {
       const demo = renderSettings({ walletChainId: 1 }, (d) => {
         allow(d, 1, BIDS);
@@ -414,6 +433,32 @@ describe("the settings page (authorizations)", () => {
     const demo = renderSettings({}, (d) => allow(d, 137, built, 10n ** 18n));
     await press(await turnOff(/^Turn off Up to 1 MANA, Decentraland Credits on Polygon/));
     await waitFor(() => expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: built, amount: 0n }]));
+  });
+
+  it("says so too when one read as off before can't be read again, and lists it once it is read as on", async () => {
+    let down = false;
+    const demo = createDemo({ session: "web3", handlers: { nfts: () => ({ data: [], total: 0 }), sales: () => ({ data: [], total: 0 }) } });
+    const reader = demo.services.reader!;
+    const call = reader.call.bind(reader);
+    reader.call = async (...args) => {
+      if (down && JSON.stringify(args).includes(MARKET.slice(2))) throw new Error("down");
+      return call(...args);
+    };
+    const shell = (page: ReactNode) => <DemoShell demo={demo} path="/shop/settings">{page}</DemoShell>;
+    const { rerender } = render(shell(<SettingsPage />));
+    const nothing = "Nothing is on for your MANA or the items you have.";
+    expect(await screen.findByText(nothing)).toBeInTheDocument();
+    // Turned on elsewhere, and the page opened again with what it read before.
+    allow(demo, 137, MARKET);
+    down = true;
+    rerender(shell(null));
+    rerender(shell(<SettingsPage />));
+    expect(await screen.findByText(/We couldn't check all your permissions/)).toBeInTheDocument();
+    expect(screen.queryByText(nothing)).toBeNull();
+    down = false;
+    await press(screen.getByRole("button", { name: "Try again" }));
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(screen.queryByText(/We couldn't check/)).toBeNull();
   });
 
   it("says when one can't be read, never that it is off, and reads it again when asked", async () => {
