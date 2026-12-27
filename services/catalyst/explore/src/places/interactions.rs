@@ -646,9 +646,11 @@ async fn score_like(
     let _ = scored.await;
 }
 
-/// How often the votes without voting power are read, and the longest wait
-/// after passes in which Snapshot scored nobody.
+/// How often the votes without voting power are read, the wait while a backlog
+/// shrinks (at most 50 requests a minute), and the longest wait after passes in
+/// which Snapshot scored nobody.
 const SCORING_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const SCORING_BACKLOG_INTERVAL: Duration = Duration::from_secs(2 * 60);
 const SCORING_MAX_BACKOFF: Duration = Duration::from_secs(60 * 60);
 /// The votes one pass takes, and the voters asked for at the same time.
 const SCORING_VOTES: i64 = 100;
@@ -672,12 +674,12 @@ pub(crate) fn spawn_scoring(state: &SharedState, jobs: &Jobs) {
     let cfg = PeriodicCfg::every(SCORING_INTERVAL).with_error_backoff(SCORING_MAX_BACKOFF);
     let (pool, voting_power) = (state.pool.clone(), state.voting_power.clone());
     let asked = Arc::new(tokio::sync::Mutex::new(String::new()));
-    jobs.register_delivery("place-vote-power", cfg, move |ctx| {
+    jobs.register_delivery_with_delay("place-vote-power", cfg, move |ctx| {
         let (pool, voting_power, asked) = (pool.clone(), voting_power.clone(), asked.clone());
         async move {
             let mut asked = asked.lock().await;
             // Each vote is stored on its own, so a pass may end at any point.
-            let scored = ctx
+            let pass = ctx
                 .interruptible(score_waiting_votes(
                     &pool,
                     &voting_power,
@@ -685,23 +687,42 @@ pub(crate) fn spawn_scoring(state: &SharedState, jobs: &Jobs) {
                     SCORING_VOTES,
                 ))
                 .await??;
-            ctx.progress(format!("{scored} votes scored"));
-            Ok(())
+            ctx.progress(format!("{} votes scored", pass.scored));
+            Ok(pass.next_delay())
         }
     });
+}
+
+#[derive(Debug, PartialEq)]
+struct ScoringPass {
+    scored: u64,
+    /// The pass read as many votes as it may, so more can wait.
+    full: bool,
+}
+
+impl ScoringPass {
+    /// Only a pass that scored a vote shortens the wait: votes Snapshot never
+    /// answers for do not keep the job busy.
+    fn next_delay(&self) -> Duration {
+        if self.full && self.scored > 0 {
+            SCORING_BACKLOG_INTERVAL
+        } else {
+            SCORING_INTERVAL
+        }
+    }
 }
 
 /// One pass over at most `limit` votes without voting power, in voter order
 /// from the one after `asked`, the last voter a pass asked for, and around: a
 /// voter Snapshot never answers for holds nobody back. Each voter is asked for
 /// once. The pass ends when Snapshot answers for none of the voters asked for
-/// together, and fails when it answered for nobody. The votes scored.
+/// together, and fails when it answered for nobody.
 async fn score_waiting_votes(
     pool: &PgPool,
     voting_power: &voting_power::Client,
     asked: &mut String,
     limit: i64,
-) -> anyhow::Result<u64> {
+) -> anyhow::Result<ScoringPass> {
     let votes: Vec<WaitingVote> = sqlx::query_as(
         r#"SELECT "user", entity_id, updated_at FROM explore.user_likes
            WHERE user_activity = $1 AND updated_at < $2
@@ -751,7 +772,10 @@ async fn score_waiting_votes(
         "Snapshot answered for no voter; {} votes read wait for their voting power",
         votes.len()
     );
-    Ok(scored)
+    Ok(ScoringPass {
+        scored,
+        full: i64::try_from(votes.len()) == Ok(limit),
+    })
 }
 
 // ── the lookups ────────────────────────────────────────────────────────────
@@ -2269,7 +2293,8 @@ mod tests {
         let mut asked = String::new();
         for (scored, requests) in [(2, 1), (0, 1)] {
             let pass = score_waiting_votes(&pool, &client, &mut asked, SCORING_VOTES).await;
-            assert_eq!(pass.unwrap(), scored);
+            let full = false;
+            assert_eq!(pass.unwrap(), ScoringPass { scored, full });
             assert_eq!(stub.lock().unwrap().calls.len(), requests);
         }
         for (place, power, rate) in [
@@ -2312,7 +2337,7 @@ mod tests {
             set_like(&pool, "withdrawn", &voter, None).await.unwrap();
             held.close();
         };
-        assert_eq!(tokio::join!(pass, meanwhile).0.unwrap(), 1);
+        assert_eq!(tokio::join!(pass, meanwhile).0.unwrap().scored, 1);
         let mut powers = Vec::new();
         for entity in entities {
             powers.push(like_activity(&pool, &voter, entity).await);
@@ -2353,11 +2378,25 @@ mod tests {
         );
 
         let pass = score_waiting_votes(&pool, &client, &mut asked, 1).await;
-        assert_eq!(pass.unwrap(), 1);
+        let (scored, full) = (1, true);
+        assert_eq!(pass.unwrap(), ScoringPass { scored, full });
         assert_eq!(
             like_activity(&pool, last, "world.dcl.eth").await,
             Some(500.0)
         );
+    }
+
+    /// The next pass comes sooner only while full passes score votes.
+    #[test]
+    fn a_backlog_that_shrinks_is_read_again_sooner() {
+        for (scored, full, delay) in [
+            (100, true, SCORING_BACKLOG_INTERVAL),
+            (1, true, SCORING_BACKLOG_INTERVAL),
+            (0, true, SCORING_INTERVAL),
+            (99, false, SCORING_INTERVAL),
+        ] {
+            assert_eq!(ScoringPass { scored, full }.next_delay(), delay);
+        }
     }
 
     /// Only a node that records votes and has a score API to ask scores them.

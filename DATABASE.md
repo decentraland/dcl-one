@@ -677,10 +677,11 @@ Presence and place maintenance:
   writes only a row still at -1 with the `updated_at` the pass read: a vote
   flipped, withdrawn or scored meanwhile, by a second worker too, keeps what
   it has.
-  Workload: one sequential scan every ten minutes. It took 3 to 5 ms on a copy
-  with 58,942 votes (8.6 MB) and 13 to 20 ms on 300,000, up to 15,176 of them
-  waiting. The table has no index for it: a partial one made the two writes of
-  a vote take 32 µs instead of 22 µs.
+  Workload: one sequential scan every ten minutes, or every two while full
+  passes score votes. It took 3 to 5 ms on a copy with 58,942 votes (8.6 MB)
+  and 13 to 20 ms on 300,000, up to 15,176 of them waiting. The table has no
+  index for it: a partial one made the two writes of a vote take 32 µs instead
+  of 22 µs.
 - `comms-place-removal` does not use the fence. Each removal's cleanup
   locks its `explore.place_removal_pending` row and commits `cleaned_at` with
   the revocations. Two workers can attempt the same notice before either moves
@@ -5692,9 +5693,9 @@ horizon adds `notification-broadcast-retention` hourly. Camera registers
 `camera-photo-ranking` to recover incomplete photo events from older writers
 every minute by default, including on a clean start. A server with
 `DATA_WRITES_ENABLED` and `SNAPSHOT_SCORE_URL` registers `place-vote-power`
-every ten minutes to score the votes a failed request left without voting
-power. These handlers use independent leases and retries. They need no wake
-subscription.
+every ten minutes, or every two while a backlog shrinks, to score the votes a
+failed request left without voting power. These handlers use independent
+leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
 |---|---|---|
