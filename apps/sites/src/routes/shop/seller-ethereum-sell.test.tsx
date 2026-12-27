@@ -20,7 +20,8 @@ import { walletHeld } from "@/features/shop/market/ethereum/capability";
 import { createOfferSigner } from "@/features/shop/market/ethereum/offerSigner";
 import { fakeChain, fakeWallet, TEST_KEY, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
-import { dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
+import { formatDate } from "@/features/shop/market/components/kit";
+import { dateInputMs, dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
 
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[] }));
 vi.mock("@/features/shop/market/ethereum/useEthereumPurchase", async (original) => ({
@@ -146,7 +147,7 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     const last = (date as HTMLInputElement).max;
     fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
-    expect(screen.getByText("Choose a date less than two years from today.")).toBeInTheDocument();
+    expect(screen.getByText(`Choose a date up to ${formatDate(dateInputMs(last))}.`)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.change(date, { target: { value: last } });
     expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
@@ -327,9 +328,9 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(posted).toHaveLength(1);
   });
 
-  it.each([
+  it.each<[string, string | RegExp]>([
     ["no", "The Shop didn't accept the listing. Nothing was listed."],
-    ["the trade must expire within 730 days", "Choose a date less than two years from today. Nothing was listed."],
+    ["the trade must expire within 730 days", /^Choose a date up to \w{3} \d{1,2}, \d{4}\. Nothing was listed\.$/],
   ])("should say the Shop refused it, and let it be tried again: %s", async (message, said) => {
     answer = () => ({ status: 400, body: { ok: false, message } });
     mount();

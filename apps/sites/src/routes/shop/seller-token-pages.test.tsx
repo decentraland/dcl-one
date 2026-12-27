@@ -21,7 +21,8 @@ import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { TRADE_ASSET, createManaListing, ensureApproval, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
-import { dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
+import { formatDate } from "@/features/shop/market/components/kit";
+import { dateInputMs, dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
 import { createDollarListing, fakeChain, fakeWallet, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { liveTradeId, markListingCancelled } from "@/features/shop/market/lib/dead-listings";
@@ -266,10 +267,10 @@ describe("List a token for sale: a resale, MANA only", () => {
     const date = dialog().getByLabelText<HTMLInputElement>("Expiration date");
     const last = date.max;
     fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
-    expect(dialog().getByText("Choose a date less than two years from today.")).toBeInTheDocument();
+    expect(dialog().getByText(`Choose a date up to ${formatDate(dateInputMs(last))}.`)).toBeInTheDocument();
     expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.change(date, { target: { value: last } });
-    expect(dialog().queryByText("Choose a date less than two years from today.")).toBeNull();
+    expect(dialog().queryByText(/^Choose a date/)).toBeNull();
     expect(dialog().getByRole("button", { name: "Continue" })).toBeEnabled();
   });
 
@@ -1249,10 +1250,10 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect([call.functionName, call.args![1]]).toEqual(["cancelOrder", 105313n]);
   });
 
-  it.each<[number, string | undefined, string, string?]>([
+  it.each<[number, string | undefined, string | RegExp, string?]>([
     [409, "legacy_order_open", "This item still has an on-chain listing."],
     [503, "order_lookup_unavailable", "Try again in a minute"],
-    [400, undefined, "Choose a date less than two years from today.", "the trade must expire within 730 days"],
+    [400, undefined, /Choose a date up to \w{3} \d{1,2}, \d{4}\./, "the trade must expire within 730 days"],
   ])("a %i %s refuses publication without retrying the signed listing", async (status, code, advice, message = "refused") => {
     const wallet = fakeWallet();
     const reply = vi.fn(() => ({ status, body: { ok: false, code, message } }));

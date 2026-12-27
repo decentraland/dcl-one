@@ -10,6 +10,8 @@ import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
 import { formatMana } from "@shop/model/money";
+import { formatDate } from "@/features/shop/market/components/kit";
+import { dateInputMs } from "@/features/shop/market/pages/tokenActionUi";
 import { bidPrice } from "@/features/shop/market/purchase/bids";
 import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "@/features/shop/market/store/cancelledOffers";
 import { BOOK, RATE } from "@shop/payment/fixtures";
@@ -1603,7 +1605,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     const last = date().getAttribute("max")!;
     expect([local(728), local(729)]).toContain(last);
     fireEvent.change(date(), { target: { value: local(731) } });
-    expect(screen.getByText("Choose a date less than two years from today.")).toBeInTheDocument();
+    expect(screen.getByText(`Choose a date up to ${formatDate(dateInputMs(last))}.`)).toBeInTheDocument();
     expect(send()).toBeDisabled();
     fireEvent.submit(form());
     m.untouched();
@@ -2278,7 +2280,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       it("goes back to the form, with its date, when the Shop refuses it for ending too late", async () => {
         const m = await authorized({ refuses: "the trade must expire within 730 days" });
         press("Sign offer");
-        expect(await screen.findByText("Choose a date less than two years from today. The offer wasn't sent.")).toBeInTheDocument();
+        expect(await screen.findByText(/^Choose a date up to \w{3} \d{1,2}, \d{4}\. The offer wasn't sent\.$/)).toBeInTheDocument();
         expect(screen.getByLabelText("Expiration date")).toBeInTheDocument();
         expect(screen.queryByText(/must expire within/)).toBeNull();
         expect(m.posted).toHaveLength(0);
