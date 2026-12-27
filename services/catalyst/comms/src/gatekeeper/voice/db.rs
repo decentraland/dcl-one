@@ -995,6 +995,25 @@ impl VoiceDb {
         Ok(crate::rooms::community_room(community_id, generation))
     }
 
+    /// The community's room while `address` has no seat in it. Without any seat it is the name a
+    /// next call may have again.
+    pub(super) async fn community_room_without(
+        &self,
+        community_id: CommunityId,
+        address: &str,
+    ) -> sqlx::Result<Option<String>> {
+        let call: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+            "SELECT room_generation, bool_or(address=$2) FROM social.community_voice_chat_users
+             WHERE community_id=$1 GROUP BY room_generation LIMIT 1",
+        )
+        .bind(community_id)
+        .bind(address)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (generation, seated) = call.unwrap_or_default();
+        Ok((!seated).then(|| crate::rooms::community_room(community_id, generation)))
+    }
+
     pub async fn community_users_in_room(
         &self,
         community_id: CommunityId,

@@ -222,6 +222,14 @@ pub trait VoiceEviction: Send + Sync {
         community_id: CommunityId,
         target: &'a str,
     ) -> futures::future::BoxFuture<'a, Result<(), String>>;
+    /// Repeats an [`Self::evict`] that failed, unless the wallet has a seat again.
+    fn evict_again<'a>(
+        &'a self,
+        _community_id: CommunityId,
+        _target: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     /// The wallets with a seat; none without a call.
     fn seats(
         &self,
@@ -264,6 +272,25 @@ impl VoiceEviction for crate::comms::gatekeeper::CommsState {
                 return Err("LiveKit is not configured".to_string());
             }
             crate::comms::gatekeeper::voice::kick_from_community_room(
+                self,
+                community_id,
+                &target.to_lowercase(),
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))
+        })
+    }
+    fn evict_again<'a>(
+        &'a self,
+        community_id: CommunityId,
+        target: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            // Without LiveKit nobody is connected.
+            if !self.livekit.configured {
+                return Ok(());
+            }
+            crate::comms::gatekeeper::voice::repeat_community_kick(
                 self,
                 community_id,
                 &target.to_lowercase(),

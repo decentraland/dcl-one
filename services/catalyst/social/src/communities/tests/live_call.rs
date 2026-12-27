@@ -5,7 +5,7 @@ use crate::comms::gatekeeper::{self, CommsState};
 use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
 use crate::communities::fed::{CommunityBan, CommunityLeave, CommunityRoleUpdate, CommunityUpdate};
 use crate::fed::{TypedMessage, domains, test_support::sign};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Every room call the LiveKit server got: its method and body.
 type RoomCalls = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
@@ -14,6 +14,8 @@ struct Media {
     calls: RoomCalls,
     /// Set, the server does not say who a participant is.
     unreadable: Arc<AtomicBool>,
+    /// The server refuses this many removals.
+    refusals: Arc<AtomicUsize>,
     gatekeeper: Arc<CommsState>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -24,7 +26,9 @@ impl Media {
     async fn attach(rig: &Rig) -> Self {
         let calls = RoomCalls::default();
         let unreadable = Arc::new(AtomicBool::new(false));
+        let refusals = Arc::new(AtomicUsize::new(0));
         let (recorded, refuses) = (calls.clone(), unreadable.clone());
+        let left = refusals.clone();
         let router = axum::Router::new().route(
             "/twirp/livekit.RoomService/{method}",
             axum::routing::post(
@@ -32,8 +36,12 @@ impl Media {
                       axum::Json(body): axum::Json<Value>| async move {
                     let read = method == "GetParticipant";
                     let known = json!({"identity": body["identity"], "metadata": r#"{"name":"kept","isSpeaker":true}"#});
+                    let refused = method == "RemoveParticipant"
+                        && left
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                            .is_ok();
                     recorded.lock().unwrap().push((method, body));
-                    if read && refuses.load(Ordering::SeqCst) {
+                    if refused || read && refuses.load(Ordering::SeqCst) {
                         return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({})));
                     }
                     (StatusCode::OK, axum::Json(if read { known } else { json!({}) }))
@@ -59,6 +67,7 @@ impl Media {
         Self {
             calls,
             unreadable,
+            refusals,
             gatekeeper,
             server,
         }
@@ -397,6 +406,68 @@ async fn a_community_that_becomes_private_keeps_only_its_members_in_the_call() {
     tokio::time::timeout(std::time::Duration::from_secs(10), removed)
         .await
         .expect("both guests leave the room");
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_removal_that_livekit_refuses_is_repeated_after_the_answer() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, banned) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.voice(id, &owner, "connected", true).await;
+    rig.voice(id, &banned, "connected", false).await;
+    media.refusals.store(1, Ordering::SeqCst);
+    let bans = format!("/v1/communities/{id}/members/{}/bans", banned.address);
+    let status = member_request(&rig, "post", &owner, bans).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(media.removed(), [banned.address.to_string()]);
+    let twice = [banned.address.to_string(), banned.address.to_string()];
+    assert!(crate::shared::test_wait::until(async || media.removed() == twice).await);
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_repeated_removal_leaves_a_wallet_that_has_a_seat_again() {
+    use super::super::VoiceEviction;
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, out, back) = (wallet(), wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.voice(id, &owner, "connected", true).await;
+    for w in [&out, &back] {
+        rig.voice(id, w, "connected", false).await;
+    }
+    media.refusals.store(2, Ordering::SeqCst);
+    for w in [&out, &back] {
+        let refused = media.gatekeeper.evict(id, w.address.as_str()).await;
+        assert!(refused.is_err());
+    }
+    assert_eq!(seats(&rig, id).await, seated(&[(&owner, true)]));
+    rig.voice(id, &back, "not_connected", false).await;
+    let first = std::mem::take(&mut *media.calls.lock().unwrap()).swap_remove(0);
+    for w in [&out, &back] {
+        let repeated = media.gatekeeper.evict_again(id, w.address.as_str()).await;
+        assert_eq!(repeated, Ok(()));
+    }
+    assert_eq!(first.1["identity"], out.address.as_str());
+    assert_eq!(*media.calls.lock().unwrap(), [first], "from the same room");
+    // without a seat left, the next call may have the same room
+    sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id = $1")
+        .bind(id)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let repeated = media.gatekeeper.evict_again(id, out.address.as_str()).await;
+    assert_eq!(repeated, Ok(()));
+    let calls = media.calls.lock().unwrap();
+    assert_eq!((calls.len(), &calls[1]), (2, &calls[0]));
     rig.finish();
 }
 

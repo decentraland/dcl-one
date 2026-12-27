@@ -549,6 +549,23 @@ pub async fn kick_from_community_room(
     kick_room(state, &room, target).await
 }
 
+/// Repeats a removal of [`kick_from_community_room`] that LiveKit did not confirm. A wallet that
+/// has a seat again stays; a participant or a room that is gone counts as removed.
+pub async fn repeat_community_kick(
+    state: &CommsState,
+    community_id: CommunityId,
+    target: &str,
+) -> Result<(), ApiError> {
+    match state
+        .voice_db
+        .community_room_without(community_id, target)
+        .await?
+    {
+        Some(room) => kick_room(state, &room, target).await,
+        None => Ok(()),
+    }
+}
+
 pub(super) async fn kick_room(
     state: &CommsState,
     room: &str,

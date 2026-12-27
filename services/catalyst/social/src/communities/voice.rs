@@ -21,8 +21,18 @@ use super::standing::load_standing_from_database;
 use super::write_support::EFFECT_SLOTS;
 use super::{SharedState, queries, signed_path};
 
-/// Guests removed at a time from the call of a community that becomes private.
-const GUEST_REMOVALS: usize = 4;
+/// Wallets removed at a time from one call.
+const REMOVALS: usize = 4;
+
+/// The waits before each repeat of a removal that LiveKit did not confirm.
+const REPEATS: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(10),
+    std::time::Duration::from_secs(30),
+];
+
+/// Community changes whose removals wait for a repeat. One more has none.
+static REPEATING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
 
 /// Each of these runs after its change is committed. A failure is logged and
 /// never fails the community request.
@@ -34,7 +44,10 @@ impl super::State {
             return;
         }
         match queries::is_private(&self.pool, community).await {
-            Ok(Some(true)) => self.remove_from_call(community, wallet.as_str()).await,
+            Ok(Some(true)) => {
+                self.remove_from_call(community, vec![wallet.to_string()])
+                    .await
+            }
             Ok(Some(false)) => self.call_follows_role(community, wallet, "none").await,
             Ok(None) => {}
             Err(e) => {
@@ -46,7 +59,8 @@ impl super::State {
     /// A banned wallet has no seat, in a public community either.
     pub(super) async fn call_follows_ban(&self, community: CommunityId, wallet: &Address) {
         if !self.call_seats(community).await.is_empty() {
-            self.remove_from_call(community, wallet.as_str()).await;
+            self.remove_from_call(community, vec![wallet.to_string()])
+                .await;
         }
     }
 
@@ -109,11 +123,7 @@ impl super::State {
                 return;
             }
         };
-        futures::stream::iter(&guests)
-            .for_each_concurrent(GUEST_REMOVALS, |guest| {
-                self.remove_from_call(community, guest)
-            })
-            .await;
+        self.remove_from_call(community, guests).await;
     }
 
     /// Ends the call of a closed community in a task of its own. The voice
@@ -141,18 +151,73 @@ impl super::State {
         })
     }
 
-    async fn remove_from_call(&self, community: CommunityId, wallet: &str) {
+    async fn remove_from_call(&self, community: CommunityId, wallets: Vec<String>) {
         let Some(voice) = self.voice.get() else {
-            tracing::warn!(%community, wallet, "no voice transport attached, the voice seat stays");
+            tracing::warn!(%community, ?wallets, "no voice transport attached, the voice seats stay");
             return;
         };
-        match voice.evict(community, wallet).await {
-            Ok(()) => tracing::info!(%community, wallet, "removed a wallet from the voice call"),
-            Err(error) => {
-                tracing::warn!(error, %community, wallet, "failed to remove a wallet from the voice call")
-            }
+        let failed = removals(voice.as_ref(), community, wallets, false).await;
+        if !failed.is_empty() {
+            repeat_removals(voice.clone(), community, failed);
         }
     }
+}
+
+/// Takes the wallets out of a call and answers those LiveKit did not confirm.
+async fn removals(
+    voice: &dyn super::VoiceEviction,
+    community: CommunityId,
+    wallets: Vec<String>,
+    repeat: bool,
+) -> Vec<String> {
+    futures::stream::iter(wallets)
+        .map(|wallet| async move {
+            let removal = if repeat {
+                voice.evict_again(community, &wallet)
+            } else {
+                voice.evict(community, &wallet)
+            };
+            match removal.await {
+                Ok(()) => {
+                    if !repeat {
+                        tracing::info!(%community, wallet, "removed a wallet from the voice call");
+                    }
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(error, %community, wallet, repeat, "failed to remove a wallet from the voice call");
+                    Some(wallet)
+                }
+            }
+        })
+        .buffer_unordered(REMOVALS)
+        .filter_map(std::future::ready)
+        .collect()
+        .await
+}
+
+/// Repeats the failed removals of one community change in a task of its own. A
+/// process that stops loses them.
+fn repeat_removals(
+    voice: std::sync::Arc<dyn super::VoiceEviction>,
+    community: CommunityId,
+    mut wallets: Vec<String>,
+) {
+    let Ok(slot) = REPEATING.try_acquire() else {
+        tracing::warn!(%community, ?wallets, "too many removals wait, these are not repeated");
+        return;
+    };
+    crate::shared::task::spawn(async move {
+        let _slot = slot;
+        for wait in REPEATS {
+            tokio::time::sleep(wait).await;
+            wallets = removals(voice.as_ref(), community, wallets, true).await;
+            if wallets.is_empty() {
+                return;
+            }
+        }
+        tracing::warn!(%community, ?wallets, "wallets without a seat stay in the voice call");
+    });
 }
 
 /// What a community voice STARTED update carries beyond the name (upstream
@@ -302,4 +367,65 @@ pub async fn get_active_voice_chats(
             total,
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::time::Instant;
+
+    /// Fails the first repeats of each wallet and records when each came.
+    struct Failing {
+        failures: usize,
+        repeats: Mutex<Vec<(String, u64)>>,
+        start: Instant,
+    }
+
+    impl super::super::VoiceEviction for Failing {
+        fn evict<'a>(
+            &'a self,
+            _: CommunityId,
+            _: &'a str,
+        ) -> futures::future::BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { unreachable!("a repeat reads the seat first") })
+        }
+        fn evict_again<'a>(
+            &'a self,
+            _: CommunityId,
+            target: &'a str,
+        ) -> futures::future::BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                let mut repeats = self.repeats.lock().unwrap();
+                repeats.push((target.to_owned(), self.start.elapsed().as_secs()));
+                let tries = repeats.iter().filter(|(w, _)| w == target).count();
+                // the second wallet never fails
+                if target == "0xb" || tries > self.failures {
+                    return Ok(());
+                }
+                Err("LiveKit does not answer".into())
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_removal_is_repeated_until_it_works_and_at_most_three_times() {
+        for (failures, expected) in [(0, vec![2]), (1, vec![2, 12]), (9, vec![2, 12, 42])] {
+            let voice = std::sync::Arc::new(Failing {
+                failures,
+                repeats: Mutex::default(),
+                start: Instant::now(),
+            });
+            let wallets = vec!["0xa".to_owned(), "0xb".to_owned()];
+            repeat_removals(voice.clone(), CommunityId::new(), wallets);
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            let repeats = voice.repeats.lock().unwrap();
+            let of = |wallet| -> Vec<u64> {
+                let own = repeats.iter().filter(|(w, _)| w == wallet);
+                own.map(|(_, at)| *at).collect()
+            };
+            assert_eq!(of("0xa"), expected);
+            assert_eq!(of("0xb"), [2], "who is out is not tried again");
+        }
+    }
 }
