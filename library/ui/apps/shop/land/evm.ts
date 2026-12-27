@@ -57,7 +57,9 @@ let rpcId = 0;
 /** The relay's network names (src/ops/rpc: `POST /rpc/{network}`). */
 const RPC_NETWORK: Record<number, string> = { 1: "mainnet", 11155111: "sepolia", 137: "polygon", 80002: "amoy" };
 
-/** The waits before a read answered 429 is sent again, when the answer names none the page can read. */
+/** JSON-RPC's "limit exceeded" (EIP-1474): the relay, or the node behind it, takes no more requests for now. */
+const LIMIT_EXCEEDED = -32005;
+/** The waits before a read refused for load is sent again, when the answer names none the page can read. */
 const BUSY_WAITS_MS = [500, 1_000, 2_000];
 /** The longest of them, whatever the answer asks: a page's read has about ten seconds in all. */
 const MAX_BUSY_WAIT_MS = 2_000;
@@ -83,19 +85,26 @@ export function rpcReader(chainId: number, opts: { base?: string; fetchImpl?: ty
         body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
         signal,
       });
-      if (!res.ok) {
+      const asked = askedWait(res);
+      let refused: boolean;
+      let failure: string;
+      if (res.ok) {
+        const body = (await res.json()) as RpcResponse;
+        if (!body.error) return body.result;
+        refused = body.error.code === LIMIT_EXCEEDED;
+        failure = body.error.message ?? "The chain read failed";
+      } else {
         // The unread body is released, not left holding the connection; a stream that already failed can't
         // be, and that mustn't replace the status.
         void res.body?.cancel().catch(() => {});
-        const wait = res.status === 429 ? BUSY_WAITS_MS[busy] : undefined;
-        if (wait === undefined) throw new Error(`The chain reader answered ${res.status}`);
-        // Aborted meanwhile, it rejects as the request would.
-        await defaultSleep(Math.min(askedWait(res) || wait, MAX_BUSY_WAIT_MS), signal).catch(() => signal?.throwIfAborted());
-        continue;
+        // A 503 that names a wait is the relay full; any other is an outage.
+        refused = res.status === 429 || (res.status === 503 && !Number.isNaN(asked));
+        failure = `The chain reader answered ${res.status}`;
       }
-      const body = (await res.json()) as RpcResponse;
-      if (body.error) throw new Error(body.error.message ?? "The chain read failed");
-      return body.result;
+      const wait = refused ? BUSY_WAITS_MS[busy] : undefined;
+      if (wait === undefined) throw new Error(failure);
+      // Aborted meanwhile, it rejects as the request would.
+      await defaultSleep(Math.min(asked || wait, MAX_BUSY_WAIT_MS), signal).catch(() => signal?.throwIfAborted());
     }
   }
   return {

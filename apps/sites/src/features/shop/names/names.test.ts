@@ -771,7 +771,7 @@ describe("an error answer from a read", () => {
   });
 });
 
-describe("when the relay answers a read with 429", () => {
+describe("when the relay is too busy for a read", () => {
   const ADDRESS = "0x0000000000000000000000000000000000000001";
   let answers: Response[];
   let released: number;
@@ -862,6 +862,49 @@ describe("when the relay answers a read with 429", () => {
       await failed;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe.each([
+    ["503 with a wait, full as a whole", () => new Response(null, { status: 503, headers: { "Retry-After": "1" } }), 1_000],
+    ["JSON-RPC's limit exceeded, for the node behind it", () => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "The relay is busy; retry in a moment" } }), 500],
+  ])("and it answers %s", (_, full, wait) => {
+    beforeEach(() => {
+      answers = [full(), served()];
+    });
+
+    it(`should try again after ${wait} ms`, async () => {
+      const answer = read();
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBe("0x2a");
+    });
+  });
+
+  describe("and the node behind it stays full", () => {
+    beforeEach(() => {
+      answers = Array.from({ length: 9 }, () => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "The relay is busy; retry in a moment" } }));
+    });
+
+    it("should fail with its message after three more tries", async () => {
+      const failed = expect(read()).rejects.toThrow("The relay is busy");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe("and an error about the call answers the next try", () => {
+    beforeEach(() => {
+      answers = [busy(), Response.json({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted" } }), served()];
+    });
+
+    it("should fail with that error", async () => {
+      const failed = expect(read()).rejects.toThrow("execution reverted");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
     });
   });
 
