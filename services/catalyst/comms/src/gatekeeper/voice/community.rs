@@ -501,24 +501,18 @@ pub async fn set_community_role(
     })
 }
 
-/// The role changed after the token of a participant of `room` was issued: the seat and what the
-/// participant shows follow the stored role, and a change in between is followed too.
+/// The role changed after the participant's token was issued: the seat and what the participant
+/// shows follow the stored role, and a change in between is followed too.
 pub(in crate::gatekeeper) async fn follow_stored_role(
     state: &CommsState,
     community_id: CommunityId,
-    room: &str,
     wallet: &Address,
 ) -> Result<(), ApiError> {
     let mut role = state.social.community_role(community_id, wallet).await?;
     for _ in 0..3 {
         let change = set_community_role(state, community_id, wallet.as_str(), &role, true).await?;
         if let RoleChange::Unconfirmed(error) = change {
-            // Whoever left again is checked at the next join.
-            let livekit = state.room_service();
-            return match livekit.get_participant(room, wallet.as_str()).await {
-                Ok(None) => Ok(()),
-                _ => Err(ApiError::internal(error)),
-            };
+            return Err(ApiError::internal(error));
         }
         let stored = state.social.community_role(community_id, wallet).await?;
         if stored == role {

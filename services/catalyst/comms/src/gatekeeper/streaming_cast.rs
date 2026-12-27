@@ -1998,8 +1998,7 @@ async fn refuse_player(state: &CommsState, joined: &ParticipantEvent) -> Result<
                     .community_seat(community, generation, &wallet);
                 let seat = seat.await?;
                 if seat.is_some_and(|now| joined.moderates.is_some_and(|then| then != now)) {
-                    let follow = crate::gatekeeper::voice::follow_stored_role;
-                    follow(state, community, room, &wallet).await?;
+                    crate::gatekeeper::voice::follow_stored_role(state, community, &wallet).await?;
                 }
                 seat.is_none()
             }
