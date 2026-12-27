@@ -344,14 +344,12 @@ impl TokenWait {
         let contracts: Vec<(String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT t.contract, EXISTS (SELECT FROM shop.collections c \
                  LEFT JOIN shop.nft_contract k ON k.network = c.network AND k.contract_address = c.contract_address \
-                 WHERE c.network = $1 AND c.contract_address = t.contract AND c.chain_id = $3 AND ($4 OR c.testnet_verified) \
+                 WHERE {membership} AND c.contract_address = t.contract \
                    AND (k.contract_address IS NULL OR k.refold_owed OR ({BACKFILL_PENDING_SQL}))) \
-             FROM unnest($2::text[]) AS t (contract)"
+             FROM unnest($1::text[]) AS t (contract)",
+            membership = catalogue::collection_membership_sql(net, chain_id)
         )))
-        .bind(net.db_name())
         .bind(contracts)
-        .bind(chain_id)
-        .bind(chain_id == net.chain_id())
         .fetch_all(conn)
         .await?;
         Ok(Some(Self {
