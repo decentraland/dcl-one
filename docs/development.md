@@ -223,9 +223,17 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    - unset `TRANSACTIONS_UPSTREAM_URL`.
 
    The check runs at every start, whether or not the relay is used: a build that carries it refuses to start the
-   whole node while the variable is set. From here on, the node pays the relayed gas. Set `RELAYER_MAX_FEE_PER_GAS_WEI`
-   and `MAX_GAS_PRICE_ALLOWED_IN_WEI`, without which the direct signer is uncapped, and alert on the relayer
-   account's balance. The relay first uses the enabled `dapps-max-gas-price-allowed` variant's wei
+   whole node while the variable is set. Before starting a direct or OZ relay, explicitly set positive
+   `MAX_GAS_LIMIT`, `MAX_GAS_PRICE_ALLOWED_IN_WEI`, `MAX_TRANSACTIONS_PER_DAY` and
+   `MAX_RELAYED_TRANSACTIONS_PER_DAY`. The direct signer also needs a positive
+   `RELAYER_MAX_FEE_PER_GAS_WEI`, even when OZ is configured. A disabled local relay or an
+   upstream-only forwarder can start without these settings. Alert on the relayer account's balance.
+
+   Run a scene host in a separate process from Credits signers, the revoker and the relay.
+   With `SCENE_HOST_ENABLED=true`, loading any of their signing keys or an OZ API key stops
+   startup, even with writes disabled. The check runs after resolving secret files.
+
+   The relay first uses the enabled `dapps-max-gas-price-allowed` variant's wei
    payload (a decimal string) from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot. When the
    flag is off or absent, the variant is not enabled, or the variant has no payload value, it uses
    `MAX_GAS_PRICE_ALLOWED_IN_WEI`. A present payload value that is not a wei amount refuses relay requests

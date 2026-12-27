@@ -71,6 +71,48 @@ mod worlds_comms_tests {
 }
 
 #[cfg(test)]
+mod signer_startup_tests {
+    #[tokio::test]
+    async fn serve_checks_resolved_signers_before_connecting() {
+        const CHILD: &str = "CATALYST_SIGNER_STARTUP_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let path = std::env::temp_dir().join(format!("signer-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&path, "fixture-only").unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "serve::signer_startup_tests::serve_checks_resolved_signers_before_connecting",
+                ])
+                .env(CHILD, "1")
+                .env("CREDITS_SIGNER_KEY_FILE", &path)
+                .output();
+            std::fs::remove_file(path).unwrap();
+            let output = result.unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+        let config = crate::config::Config::parse_env_for_tests([
+            ("DATABASE_URL", "unused"),
+            ("SERVE_STANDALONE", "true"),
+            ("SERVE_METRICS_BIND", "127.0.0.1:0"),
+            ("SCENE_HOST_ENABLED", "true"),
+        ])
+        .unwrap();
+        let error = super::serve(config).await.unwrap_err().to_string();
+        assert!(
+            error.contains("SCENE_HOST_ENABLED") && error.contains("CREDITS_SIGNER_KEY"),
+            "{error}"
+        );
+        assert!(!error.contains("fixture-only"));
+    }
+}
+
+#[cfg(test)]
 mod webhook_startup_tests {
     #[tokio::test]
     async fn serve_refuses_an_unknown_live_reader_before_database_connection() {
@@ -430,6 +472,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         tracing::warn!("{warning}");
     }
     config.resolve_secret_files()?;
+    config.validate_serve_signers()?;
     let comms_settings = comms_settings(&config)?;
     config.content.eth_rpc_url()?;
     let sync_settings = SyncSettings::from_config(&config)?;
@@ -996,10 +1039,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             config.economy.relayer_private_key.as_deref(),
         )?;
     }
+    // Only nodes without a local relay may inherit the read and forwarding defaults.
+    let defaults = shop::evm::Settings::defaults();
     let economy_settings = shop::evm::Settings {
         min_sale_value_in_wei: config.economy.min_sale_value_in_wei.clone(),
-        max_transactions_per_day: config.economy.max_transactions_per_day,
-        max_relayed_transactions_per_day: config.economy.max_relayed_transactions_per_day,
+        max_transactions_per_day: config
+            .economy
+            .max_transactions_per_day
+            .unwrap_or(defaults.max_transactions_per_day),
+        max_relayed_transactions_per_day: config
+            .economy
+            .max_relayed_transactions_per_day
+            .unwrap_or(defaults.max_relayed_transactions_per_day),
         contract_addresses_url: Config::non_empty(&config.economy.contract_addresses_url),
         contract_addresses_chain_key: config.economy.contract_addresses_chain_key.clone(),
         collections_chain_id: config.economy.collections_chain_id,
@@ -1011,7 +1062,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         trusted_proxy_cidrs: config.node.http_trusted_proxy_cidrs.clone(),
         rate_limit_max_requests: config.economy.rate_limit_max_requests,
         rate_limit_window: Duration::from_millis(config.economy.rate_limit_window_ms.get()),
-        max_gas_limit: config.economy.max_gas_limit,
+        max_gas_limit: config
+            .economy
+            .max_gas_limit
+            .unwrap_or(defaults.max_gas_limit),
         relayer_max_fee_per_gas_wei: config.economy.relayer_max_fee_per_gas_wei,
         trial_mode: config.shop.credits_trial_mode,
         // The same list, parsed the same way, as the credits lane's (credits::Settings::parse).

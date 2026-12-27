@@ -927,6 +927,65 @@ impl Config {
             .or_else(|| option_env!("CATALYST_COMMIT_HASH").map(str::to_string))
     }
 
+    /// Run after resolving secret files and before connecting to any service.
+    /// Key custody is independent of route permissions and write flags.
+    pub fn validate_serve_signers(&self) -> anyhow::Result<()> {
+        let relay = &self.economy;
+        let present = |slot: &Option<String>| slot.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if self.worlds.scene_host_enabled {
+            for (name, slot) in [
+                ("CREDITS_SIGNER_KEY", &self.shop.credits_signer_key),
+                (
+                    "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
+                    &self.shop.credits_external_call_signer_key,
+                ),
+                ("CREDITS_REVOKER_KEY", &self.shop.credits_revoker_key),
+                ("RELAYER_PRIVATE_KEY", &relay.relayer_private_key),
+                ("OZ_RELAYER_API_KEY", &relay.oz_relayer_api_key),
+            ] {
+                anyhow::ensure!(
+                    !present(slot),
+                    "SCENE_HOST_ENABLED requires a process without {name}"
+                );
+            }
+        }
+
+        let direct = relay.meta_tx_broadcast_enabled && present(&relay.relayer_private_key);
+        let oz = present(&relay.oz_relayer_api_key)
+            && present(&relay.oz_relayer_url)
+            && present(&relay.oz_relayer_id);
+        if !direct && !oz {
+            return Ok(());
+        }
+        for (name, positive) in [
+            ("MAX_GAS_LIMIT", relay.max_gas_limit.is_some_and(|n| n > 0)),
+            (
+                "MAX_GAS_PRICE_ALLOWED_IN_WEI",
+                relay.max_gas_price_allowed_in_wei.is_some_and(|n| n > 0),
+            ),
+            (
+                "MAX_TRANSACTIONS_PER_DAY",
+                relay.max_transactions_per_day.is_some_and(|n| n > 0),
+            ),
+            (
+                "MAX_RELAYED_TRANSACTIONS_PER_DAY",
+                relay
+                    .max_relayed_transactions_per_day
+                    .is_some_and(|n| n > 0),
+            ),
+            (
+                "RELAYER_MAX_FEE_PER_GAS_WEI",
+                !direct || relay.relayer_max_fee_per_gas_wei.is_some_and(|n| n > 0),
+            ),
+        ] {
+            anyhow::ensure!(
+                positive,
+                "relay broadcast requires an explicit positive {name}"
+            );
+        }
+        Ok(())
+    }
+
     /// A single Serve process may use local messaging if its configured roles allow it.
     pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
         self.node.validate_fleet_counts()?;
@@ -1306,6 +1365,92 @@ mod tests {
         for bad in ["0", "-1", "invalid", "4294967296"] {
             assert!(with_limit(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn serve_signers_isolate_scene_hosts_even_when_writes_are_off() {
+        for key in [
+            "CREDITS_SIGNER_KEY",
+            "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
+            "CREDITS_REVOKER_KEY",
+            "RELAYER_PRIVATE_KEY",
+            "OZ_RELAYER_API_KEY",
+        ] {
+            let mut cfg = Config::parse_env_for_tests([
+                ("DATABASE_URL", "unused"),
+                ("SCENE_HOST_ENABLED", "true"),
+                (key, "fixture-only"),
+            ])
+            .unwrap();
+            let refusal = cfg.validate_serve_signers().unwrap_err().to_string();
+            assert!(refusal.contains(key) && refusal.contains("SCENE_HOST_ENABLED"));
+            assert!(!refusal.contains("fixture-only"));
+            cfg.worlds.scene_host_enabled = false;
+            cfg.validate_serve_signers().unwrap();
+        }
+        let cfg = Config::parse_env_for_tests([
+            ("DATABASE_URL", "unused"),
+            ("SCENE_HOST_ENABLED", "true"),
+        ])
+        .unwrap();
+        cfg.validate_serve_signers().unwrap();
+    }
+
+    #[test]
+    fn serve_signers_require_each_broadcast_limit_to_be_explicit_and_positive() {
+        let direct = [
+            ("META_TX_BROADCAST_ENABLED", "true"),
+            ("RELAYER_PRIVATE_KEY", "fixture-only"),
+        ];
+        let oz = [
+            ("OZ_RELAYER_API_KEY", "fixture-only"),
+            ("OZ_RELAYER_URL", "relay"),
+            ("OZ_RELAYER_ID", "id"),
+        ];
+        let caps = [
+            ("MAX_GAS_LIMIT", "1"),
+            ("MAX_GAS_PRICE_ALLOWED_IN_WEI", "1"),
+            ("MAX_TRANSACTIONS_PER_DAY", "1"),
+            ("MAX_RELAYED_TRANSACTIONS_PER_DAY", "1"),
+            ("RELAYER_MAX_FEE_PER_GAS_WEI", "1"),
+        ];
+        for (use_direct, use_oz) in [(true, false), (false, true), (true, true)] {
+            let mut vars = vec![("DATABASE_URL", "unused")];
+            if use_direct {
+                vars.extend(direct);
+            }
+            if use_oz {
+                vars.extend(oz);
+            }
+            let required = if use_direct { &caps[..] } else { &caps[..4] };
+            let good = Config::parse_env_for_tests(vars.iter().chain(required).copied()).unwrap();
+            good.validate_serve_signers().unwrap();
+            for &(missing, _) in required {
+                for bad in [None, Some("0")] {
+                    let mut case = vars.clone();
+                    case.extend(required.iter().copied().filter(|(k, _)| *k != missing));
+                    if let Some(value) = bad {
+                        case.push((missing, value));
+                    }
+                    let cfg = Config::parse_env_for_tests(case).unwrap();
+                    let refusal = cfg.validate_serve_signers().unwrap_err().to_string();
+                    assert!(refusal.contains(missing), "{missing}");
+                    assert!(!refusal.contains("fixture-only"));
+                }
+            }
+        }
+        let mut cfg = Config::parse_env_for_tests(
+            [("DATABASE_URL", "unused")]
+                .into_iter()
+                .chain(direct)
+                .chain(caps),
+        )
+        .unwrap();
+        cfg.economy.max_transactions_per_day = Some(-1);
+        assert!(cfg.validate_serve_signers().is_err());
+        cfg.economy.max_transactions_per_day = Some(1);
+        cfg.economy.max_relayed_transactions_per_day = Some(-1);
+        assert!(cfg.validate_serve_signers().is_err());
     }
 
     #[test]

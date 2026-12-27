@@ -1240,6 +1240,7 @@ class DevTest(unittest.TestCase):
 
     def test_the_testnet_relay_signs_its_own_transactions_only_with_a_relayer_key(self):
         relayer = ('META_TX_BROADCAST_ENABLED', 'RELAYER_PRIVATE_KEY_FILE', 'RELAYER_MAX_FEE_PER_GAS_WEI',
+                   'MAX_GAS_LIMIT', 'MAX_GAS_PRICE_ALLOWED_IN_WEI', 'MAX_TRANSACTIONS_PER_DAY',
                    'MAX_RELAYED_TRANSACTIONS_PER_DAY', 'NAMES_SIGNER_ENABLED')
         published = 'https://contracts.decentraland.org/addresses.json'
         # Without a key the relay forwards to the .zone transactions API over the published list, which lacks
@@ -1270,6 +1271,9 @@ class DevTest(unittest.TestCase):
         self.assertEqual(env['RELAYER_PRIVATE_KEY_FILE'], str(key))
         # Capped: 200 gwei at most per gas, and 100 free calls (approvals, cancels) a day across every address.
         self.assertEqual(env['RELAYER_MAX_FEE_PER_GAS_WEI'], '200000000000')
+        self.assertEqual(env['MAX_GAS_PRICE_ALLOWED_IN_WEI'], '200000000000')
+        self.assertEqual(env['MAX_GAS_LIMIT'], '1500000')
+        self.assertEqual(env['MAX_TRANSACTIONS_PER_DAY'], '10')
         self.assertEqual(env['MAX_RELAYED_TRANSACTIONS_PER_DAY'], '100')
         # The bundled `amoy` entry, which carries dcl-one's manager, so the relay admits it.
         self.assertNotIn('CONTRACT_ADDRESSES_URL', env)
