@@ -151,7 +151,7 @@ CREATE TABLE land_authz.estate_land (
     updated_log integer NOT NULL
 );
 
--- The parcels of an estate (parcels_updatable_by's estate branch, estate size).
+-- The parcels of an estate (estate size).
 CREATE INDEX estate_land_estate_idx ON land_authz.estate_land (estate_token_id);
 
 -- Estate data documents, appended with the log they came from: the Estate

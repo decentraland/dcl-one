@@ -1,8 +1,7 @@
-// from: shop-server@dc1a8be96:src/ports/notify/component.ts (upsertRequest, getRequest, getPendingForItem, markNotified, unsubscribe)
+// from: shop-server@dc1a8be96:src/ports/notify/component.ts (upsertRequest, getRequest, unsubscribe)
 //! The waitlist rows (`shop.item_notify_requests`): the signer's upsert,
-//! the read, the keyset page of an item's pending subscribers and the
-//! opt-out. Marking a row notified happens in the delivery's own statement
-//! (`delivery::record`), together with its outbox row.
+//! the read and the opt-out. The delivery reads an item's pending rows and
+//! marks them notified in its own statements ([`super::delivery`]).
 
 use chrono::NaiveDateTime;
 use sqlx::PgPool;

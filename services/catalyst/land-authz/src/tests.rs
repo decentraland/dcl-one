@@ -798,11 +798,6 @@ async fn a_cleared_leg_answers_the_zero_address_and_never_grants() {
         "the estate's update operator still reaches the parcel"
     );
     assert!(!rights.deploy_flags_for(ZERO_ADDR).grants_deploy());
-    let updatable = store.parcels_updatable_by(CARL).await.unwrap();
-    assert_eq!(
-        updatable.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(),
-        vec![(2, 2)]
-    );
     db.drop().await;
 }
 
@@ -1581,6 +1576,8 @@ async fn rights_batch_matches_the_per_leg_reading() {
         Some(DANA),
         "a per-parcel update operator wins over the estate's"
     );
+    assert!(p2.flags_for(CARL).update_operator, "the estate's");
+    assert!(!p3.flags_for(CARL).update_operator);
     let p4 = batch[4].as_ref().unwrap();
     assert_eq!(p4.subject.owner, "");
     assert_eq!(p4.subject.registry, LAND);
@@ -1629,24 +1626,6 @@ async fn rights_batch_matches_the_per_leg_reading() {
             .owns_land_at("not-an-address", &[(1, 1)])
             .await
             .unwrap()
-    );
-    let owned = store.parcels_owned_by(ALICE, 10).await.unwrap();
-    assert_eq!(
-        owned
-            .iter()
-            .map(|p| (p.x, p.y, p.via_estate))
-            .collect::<Vec<_>>(),
-        vec![(2, 2, true), (3, 3, true)]
-    );
-
-    let updatable = store.parcels_updatable_by(CARL).await.unwrap();
-    assert_eq!(
-        updatable
-            .iter()
-            .map(|p| (p.x, p.y, p.via_estate, p.owner.as_str()))
-            .collect::<Vec<_>>(),
-        vec![(2, 2, true, ALICE)],
-        "(3,3) has its own update operator, so the estate grant does not reach it"
     );
     db.drop().await;
 }

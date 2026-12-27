@@ -17,13 +17,6 @@
 //! `/world/{name}/about`, `/scenes`, `/index` and `/worlds/status` are the
 //! stage-4 `worlds` reads; the per-scene storage routes are the storage
 //! slice.
-//!
-//! Left out of this port and listed in its return: the worlds `/gc`
-//! collector (the blob store is shared with the content server, and
-//! `storage::gc` collects for the whole store), the contents-directory
-//! temp reaper (the blob store's own staging files),
-//! `/world/{name}/preview-wearables`, the `/health` and per-service
-//! `/status` shapes, `openapi.json`, and the worlds federation routes.
 
 pub mod active;
 mod active_entity;

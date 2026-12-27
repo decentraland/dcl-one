@@ -1696,17 +1696,6 @@ impl<'a> IngressClient<'a> {
         .await
     }
 
-    pub async fn list_ingress(&self, room: &str) -> Result<Vec<IngressInfo>, RoomServiceError> {
-        let body = self
-            .call("ListIngress", serde_json::json!({ "roomName": room }))
-            .await?;
-        Ok(body
-            .get("items")
-            .and_then(|i| i.as_array())
-            .map(|arr| arr.iter().map(parse_ingress).collect())
-            .unwrap_or_default())
-    }
-
     async fn ingress_by_id(
         &self,
         ingress_id: &str,
@@ -2174,7 +2163,7 @@ mod tests {
                     if ingress {
                         matches!(
                             IngressClient::new(&http, &url, "APIkey", "secret")
-                                .list_ingress("room")
+                                .delete_ingress("IN_1")
                                 .await,
                             Err(RoomServiceError::Request)
                         )
@@ -2924,19 +2913,12 @@ mod tests {
     async fn ingress_calls_carry_the_ingress_admin_grant_and_the_upstream_bodies() {
         let http = reqwest::Client::new();
         let (host, rx) = capture_once("200 OK", r#"{"items":[]}"#).await;
-        assert!(
-            IngressClient::new(&http, &host, "devkey", "devsecret")
-                .list_ingress("scene:main:bafkrei1")
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        let streaming = IngressClient::new(&http, &host, "devkey", "devsecret")
+            .is_ingress_streaming("IN_1")
+            .await;
+        assert_eq!(streaming.unwrap(), Some(false));
         let cap = rx.await.unwrap();
         assert_eq!(cap.line, "POST /twirp/livekit.Ingress/ListIngress HTTP/1.1");
-        assert_eq!(
-            cap.body,
-            serde_json::json!({ "roomName": "scene:main:bafkrei1" })
-        );
         let claims = decode_jwt_payload(cap.auth.strip_prefix("Bearer ").expect("bearer prefix"));
         assert_eq!(
             claims["video"],

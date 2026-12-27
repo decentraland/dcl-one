@@ -1,11 +1,9 @@
 //! `/admin/reconcile`: the invariants the ledger design rests on, asserted
 //! in SQL. `available` and `earned_available` must equal the signed ledger
 //! sums per wallet (a `FULL OUTER JOIN` of the per-address sums against
-//! `credits.wallets`), paid purchases (Stripe and App Store) must equal the
-//! granted `purchase` rows, a fulfilled checkout's total must equal its confirmed lines, and
-//! every confirmed line must have its escrow lease (`shop.usage_grants`,
-//! a local table now). Drift is reported and logged as an error; nothing here
-//! changes the ledger to fit a balance.
+//! `credits.wallets`), and paid purchases (Stripe and App Store) must equal the
+//! granted `purchase` rows. Drift is reported and logged as an error; nothing
+//! here changes the ledger to fit a balance.
 //!
 //! The CreditUsed pass ([`super::State::reconcile_report`]): the full fold
 //! of the usage index (`usage::fold` over every indexed log, not just the
