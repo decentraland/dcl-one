@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { BOOK, storeMint, wearableResale, web2 } from "../payment/fixtures";
+import { BOOK, SIGNED_OUT, storeMint, wearableResale, web2, web3 } from "../payment/fixtures";
+import { offerQuote } from "../model/purchase";
 import { prepareResume } from "./machine";
 import { partitionCart } from "./partition";
 import { createCartStore, type CartStorage, type CartStore } from "./store";
@@ -107,6 +108,22 @@ it("a line both carts hold keeps the account's quantity and way to pay, and the 
   store.add({ ...saved, seen: offer });
   store.scopeTo(BOOK.buyer);
   expect(store.getSnapshot().lines).toMatchObject([{ id, quantity: 2, method: "mana", seen: { ...offer, quotedAt: 0 } }]);
+});
+
+it("a line saved to pay in MANA keeps the MANA price it was saved at when the visitor was shown none", () => {
+  const storage = memoryStorage();
+  const store = createCartStore({ storage: () => storage });
+  const own = storeMint(web3());
+  const visitor = storeMint(SIGNED_OUT);
+  expect([offerQuote(own, "mana"), offerQuote(visitor, "mana")]).toEqual([expect.anything(), null]);
+  const line = { asset: own.asset, display: { name: "Line" } };
+  store.scopeTo(BOOK.buyer);
+  const { id } = store.add({ ...line, seen: own });
+  store.setMethod(id, "mana");
+  store.scopeTo(null);
+  store.add({ ...line, seen: visitor });
+  store.scopeTo(BOOK.buyer);
+  expect(store.getSnapshot().lines).toMatchObject([{ id, method: "mana", seen: own }]);
 });
 
 it("a cart that can't be stored still works, and no other page is taken to have changed it", () => {

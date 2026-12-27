@@ -1112,6 +1112,47 @@ describe("the cart page", () => {
       expect(demo.relay.posts).toHaveLength(0);
     });
 
+    it("but not at the old price when Checkout was pressed on a new one, which went back during the sign-in", async () => {
+      const demo = await signInWith([], 0, { visitorOffers: "repriced" });
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+    });
+
+    it.each([
+      ["opened again signed out", false],
+      ["brought back by the browser", true],
+    ])("but not from a sign-in given up, with the cart %s", async (_how, restored) => {
+      const demo = createDemo({ session: "web2", lines: HAT });
+      const visitor = createDemo({ session: "signedOut", lines: HAT });
+      const cart = (host: typeof demo.host) => (
+        <DemoShell demo={{ ...demo, host }} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+          <CartPage />
+        </DemoShell>
+      );
+      const pressed = () => sessionStorage.getItem("shop:resume_after_signin");
+      stashResumeIntent({ type: "cart-checkout", cart: termsOf(demo)! });
+      const reading = render(cart({ ...visitor.host, resolving: true }));
+      expect(pressed()).not.toBeNull();
+      reading.unmount();
+      const out = render(cart(visitor.host));
+      expect(pressed()).toBeNull();
+      if (restored) {
+        stashResumeIntent({ type: "cart-checkout", cart: termsOf(demo)! });
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+        expect(pressed()).not.toBeNull();
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        expect(pressed()).toBeNull();
+      }
+      out.unmount();
+      render(cart(demo.host));
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+    });
+
     it("but not at a price that moved during the sign-in on a line the account had saved with none", async () => {
       const demo = await signInWith([], 1, { offers: "repriced", unseen: true });
       await screen.findByRole("button", { name: "Accept the changes" });

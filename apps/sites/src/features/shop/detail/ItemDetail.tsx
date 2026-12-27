@@ -772,10 +772,11 @@ export default function ItemDetail() {
 
   // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the
   // item is gone while the listing couldn't be read. Nor can an empty listing while the metadata, which alone would name
-  // the item then, couldn't.
-  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? (current.name || listingQ.isLoading ? null : metaQ.error) ?? null);
+  // the item then, couldn't. A token with no row of its own may still be named by its resale.
+  const identityError = isTokenRoute ? (tokenQ.error ?? (current.name || identityReading ? null : identityReads.find((q) => q.error)?.error) ?? null) : (listingQ.error ?? (current.name || listingQ.isLoading ? null : metaQ.error) ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
-  const stillResolving = (isTokenRoute ? tokenQ.isLoading : listingQ.isLoading || metaQ.isLoading) && !current.name;
+  const stillResolving = (isTokenRoute ? identityReading : listingQ.isLoading || metaQ.isLoading) && !current.name;
+  const retryIdentity = () => (isTokenRoute ? identityReads.filter((q) => q.error).forEach((q) => q.refetch()) : (listingQ.refetch(), metaQ.refetch()));
   const notFound = !validContract || (!current.name && !stillResolving && !identityError);
   useSeo({ title: notFound ? t("itemDetail.notAvailableTitle") : current.name || null });
 
@@ -797,11 +798,11 @@ export default function ItemDetail() {
     return (
       <div className="shop-page" data-testid="item-error">
         {unavailable ? (
-          <IndexNotice freshness={unavailable} what={t("itemDetail.itemFallback")} onRetry={() => (isTokenRoute ? tokenQ.refetch() : (listingQ.refetch(), metaQ.refetch()))} />
+          <IndexNotice freshness={unavailable} what={t("itemDetail.itemFallback")} onRetry={retryIdentity} />
         ) : (
           <div className="shop-page__error" role="alert">
             <p>{t("itemDetail.loadError")}</p>
-            <Button variant="secondary" size="sm" onClick={() => (isTokenRoute ? tokenQ.refetch() : (listingQ.refetch(), metaQ.refetch()))}>
+            <Button variant="secondary" size="sm" onClick={retryIdentity}>
               {t("loadMore.retry")}
             </Button>
           </div>

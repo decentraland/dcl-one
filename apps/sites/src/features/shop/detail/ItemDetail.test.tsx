@@ -786,6 +786,41 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.RESALE_WEARABLE.name);
     });
 
+    it.each(["item's", "token's own"] as const)("should wait for the %s resale read before it says a token with no row isn't available, and read it again if it fails", async (which) => {
+      onTestFinished(marketplaceOn());
+      const shop = catalogTransport("ok", {
+        "/v1/nfts": { data: [], total: 0 },
+        "/v1/items": { data: [], total: 0 },
+        "/v3/catalog/unified": { data: [], total: 0 },
+      });
+      let fail = () => {};
+      const failing = new Promise<void>((r) => (fail = r));
+      let down = true;
+      let asked = 0;
+      const transport = async (req: TransportRequest) => {
+        const url = new URL(req.url, "http://shop.test");
+        const resale = url.pathname.endsWith("/v3/catalog/unified") && url.searchParams.get("listingType") === "secondary";
+        if (!resale) return shop(req);
+        const own = Number(url.searchParams.get("skip") ?? 0) >= 1000;
+        if (own !== (which === "token's own")) return shop(req);
+        asked++;
+        if (down) {
+          await failing;
+          return { status: 500, body: "{}" };
+        }
+        return { status: 200, body: JSON.stringify({ data: [{ ...catalogFixtures.RESALE_WEARABLE, tokenId: TOKEN_ID, tradeId: "trade-mine" }], total: 1 }) };
+      };
+      tokenPage({ session: "web3", client: createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null }) });
+      await waitFor(() => expect(asked).toBeGreaterThan(0));
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      fail();
+      const failed = await screen.findByTestId("item-error");
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      down = false;
+      fireEvent.click(within(failed).getByRole("button"));
+      expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.RESALE_WEARABLE.name);
+    });
+
     it.each(["MATIC", "ETHEREUM"] as const)("should be the token's on its page (%s)", async (network) => {
       onTestFinished(marketplaceOn());
       const row = catalogFixtures.tokenNft();
