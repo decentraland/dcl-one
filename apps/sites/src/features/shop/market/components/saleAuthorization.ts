@@ -26,6 +26,9 @@ export function salePermission(token: Sold, { name, address }: { name: string; a
   };
 }
 
+/** What the marketplace may still take of the owner's, as a sentence says it. */
+export const stillMoves = (token: Sold): string => NAMED[token.category]?.all ?? "your items in this collection";
+
 /** What stays once the owner authorized it and the sale didn't go on. */
 export function staysAuthorized(token: Sold): string {
   return `The Marketplace stays authorized for ${NAMED[token.category]?.all ?? "this collection"}. You can turn that off in Settings.`;

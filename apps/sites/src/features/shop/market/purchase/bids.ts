@@ -421,6 +421,12 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
       askedForPermission = true;
       opts.onStep?.("approve");
     };
+    // Before the permission is asked for, or shown to be: the offer may run out while these are read.
+    const beforeAsk = async () => {
+      await refuseReported(token);
+      await checkToken();
+      if (closed()) throw expired();
+    };
     // A permission still confirming, or one whose outcome is unknown, is the permission's step, whether this attempt asked
     // for it or an earlier one did: no acceptance went out.
     const pendingIsThePermission = (e: unknown): never => {
@@ -431,7 +437,7 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     const permission = confirmIntent({ kind: "operatorGrant", account: opts.account, chainId: bid.chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address });
     const given = await guardStep(
       intentProvider(opts.provider, permission, () => review.live()),
-      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, given: opts.authorized, beforeAsk: () => refuseReported(token).then(checkToken), onAsk: ask }).catch(pendingIsThePermission)),
+      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, given: opts.authorized, beforeAsk, onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );
     if (given !== null) opts.onPermission?.();

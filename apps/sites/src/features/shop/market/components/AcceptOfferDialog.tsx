@@ -39,7 +39,7 @@ import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
-import { salePermission, staysAuthorized } from "./saleAuthorization";
+import { salePermission, stillMoves, staysAuthorized } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
@@ -65,7 +65,17 @@ type Phase =
   | { kind: "done"; txHash: string };
 
 const EMAIL_ACCEPT_OFF = "Accepting offers from this account isn't available right now.";
+/** An email account's words for it; a wallet's are `StillMoves`. */
 const PERMISSION_STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
+
+/** What a wallet's owner authorized for an offer that a listing then held back. */
+function StillMoves({ token }: { token: TokenRecord }) {
+  return (
+    <>
+      The Marketplace can still move {stillMoves(token)}. You can turn that off in the <ShopContractLink name="Shop settings" href={shopPath("settings")} />.
+    </>
+  );
+}
 
 /** Why the offer can't be accepted, as the dialog finds it before anything is pressed. */
 function refusedText(error: Error): string {
@@ -144,6 +154,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   if (error instanceof OfferMismatchError) return gone("This offer changed", error.message);
   if (reportedText(error) === ERROR_COPY.reported) return gone("Offer can't be accepted", REPORTED_LINE);
   const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message: permissionGiven ? <>{message} {staysAuthorized(token)}</> : message });
+  if (error instanceof TokenMovedError) return { kind: "error", retry: false, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{permissionGiven ? ` ${staysAuthorized(token)}` : null}</> };
   // It starts in a moment: a later try may find it in effect.
   if (error instanceof OfferNotYetEffectiveError) return failed(uncheckedText(permissionGiven));
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "The Marketplace's permission with no network fee isn't available right now.");
@@ -244,11 +255,13 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   const [openedAs] = useState(account);
   const moved = account !== openedAs;
   const { block: listed, refuseListed } = useOwnListing(token, openedAs);
-  const attempts = useReviewAttempts(moved || reported || listed !== null);
+  // It may be sold or sent away from somewhere else while a confirmation goes on.
+  const owner = useIsOwner(token);
+  const attempts = useReviewAttempts(moved || !owner || reported || listed !== null);
   /** What the page knows now that ends a confirmation under way, which its owner didn't. */
   const stopper = useRef<() => Error | null>(() => null);
-  stopper.current = () => (reported ? new ReportedTokenError() : listed ? new TokenListedError() : null);
-  /** An email account's permission was given before the listing was found: it stays. */
+  stopper.current = () => (reported ? new ReportedTokenError() : !owner && !moved ? new TokenMovedError() : listed ? new TokenListedError() : null);
+  /** The permission was given in this dialog: it stays, also while a listing holds the offer back. */
   const [stays, setStays] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [typed, setTyped] = useState("");
@@ -259,7 +272,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     signerBlock ??
     (reported ? { text: REPORTED_LINE } : null) ??
     (managed && prepared.kind === "refused" ? { text: refusedText(prepared.error) } : null) ??
-    (listed && stays ? { ...listed, text: <>{listed.text} {PERMISSION_STAYS}</> } : listed) ??
+    (listed && stays ? { ...listed, text: <>{listed.text} {managed ? PERMISSION_STAYS : <StillMoves token={token} />}</> } : listed) ??
     (managed && prepared.kind === "unread"
       ? { text: "We couldn't check this offer. Try again in a moment.", action: <DialogButton variant="primary" onClick={again}>Try again</DialogButton> }
       : null);
@@ -318,7 +331,10 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         step = next;
         setPhase({ kind: "working", step: next, sent: false, at });
       };
-      const onPermission = () => void (permissionGiven = true);
+      const onPermission = () => {
+        permissionGiven = true;
+        setStays(true);
+      };
       const onSubmitted = () => setPhase({ kind: "working", step: "accept", sent: true, at });
       let txHash: string;
       if (reviewed) {
@@ -350,13 +366,14 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         const offer = { provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, wait, onStep, onPermission };
         if (at === "authorize") {
           await authorizeAcceptance(offer);
+          setStays(true);
           hold.release();
           qc.setQueryData(approvalKey, true);
           setPhase({ kind: "steps", at: "action" });
           return;
         }
         // The permission has a step of its own: a missing one is only found here, and nothing is asked.
-        txHash = await acceptBid({ ...offer, approvalShown: false, authorized: at === "action", onSubmitted });
+        txHash = await acceptBid({ ...offer, approvalShown: false, authorized: at === "action" || stays, onSubmitted });
       }
       // Confirmed: held for the page's life before anything else, which can't undo that.
       hold.sent();
@@ -372,6 +389,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       if (error instanceof ApprovalNotShownError) {
         hold.release();
         qc.setQueryData(approvalKey, false);
+        setStays(false);
         if (!managed) return setPhase({ kind: "steps", at: "authorize" });
         setNeeded(true);
         setPhase({ kind: "review" });
@@ -391,7 +409,6 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       // Back at the review, which says that the listing goes first.
       if (why instanceof TokenListedError) {
         hold.release();
-        setStays(managed && permissionGiven);
         setPhase({ kind: "review" });
         return;
       }
@@ -399,7 +416,8 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
       else hold.release();
-      setPhase(ended.kind === "error" ? { ...ended, at } : ended);
+      // Once it was authorized, another try is the sale's step, which reads the permission again: authorizing isn't asked for twice.
+      setPhase(ended.kind === "error" ? { ...ended, at: at && permissionGiven ? "action" : at } : ended);
     }
   }
 
@@ -559,7 +577,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="The offer wasn't accepted." message={phase.message} closeLabel={relaysOnly && !phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline="The offer wasn't accepted." message={phase.message} closeLabel={!phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "gone" ? (
         <TokenDoneBody testId="shop-accept-gone" failed text={phase.message}>
