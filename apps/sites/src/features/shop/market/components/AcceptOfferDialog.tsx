@@ -395,8 +395,6 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         setPhase({ kind: "review" });
         return;
       }
-      // The offer ran out as the network confirmed the permission.
-      if (at === "authorize" && error instanceof OfferClosedError && error.permissionAnswered) permissionGiven = true;
       const ended = managed ? emailAcceptFailure(why, step, token, permissionGiven) : acceptFailure(error, step, bid, token, permissionGiven);
       // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();

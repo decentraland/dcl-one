@@ -548,6 +548,19 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
     });
 
+    it("should not say that anything stays authorized for an offer that ran out while the wallet signed the permission", async () => {
+      const real = Date.now.bind(Date);
+      const { wallet, locked } = await review((trade) => ({ ...trade, checks: { ...trade.checks, expiration: real() + 60_000 } }));
+      // An hour passes in the wallet's prompt, so the relay is never handed what it signed.
+      vi.spyOn(Date, "now").mockImplementation(() => real() + (wallet.signed.length > 0 ? 3_600_000 : 0));
+      onTestFinished(() => void vi.restoreAllMocks());
+      await accept();
+      await authorize();
+      expect((await screen.findByTestId("shop-accept-gone")).textContent).toContain("The offer expired before it could be accepted.");
+      expect(screen.getByTestId("shop-accept-gone")).not.toHaveTextContent("stays authorized");
+      expect([posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual([0, 1, 0, false]);
+    });
+
     it("should say that the wallet was asked nothing for an offer that ran out right before the permission", async () => {
       const real = Date.now.bind(Date);
       let read = false;
