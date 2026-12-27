@@ -168,16 +168,19 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
             return error.into_response();
         }
     }
-    let signature_hash = signed.signature_hash();
-    // A change to public accepts the requests to join, as the REST update does.
-    let applied: sqlx::Result<Result<_, Response>> = async {
+    let (state, label) = (ctx.state.clone(), id.to_owned());
+    // A change to public accepts the requests to join, as the REST update does,
+    // and in a task as there: a request that ends early leaves nobody untold.
+    let applied: sqlx::Result<Result<_, Response>> = crate::shared::task::spawn_with(async move {
+        let m = &signed.message;
+        let signature_hash = signed.signature_hash();
         let mut guard = match m.private {
-            Some(false) => Some(super::super::write_support::acquire_membership(&ctx.state.pool, community).await?),
+            Some(false) => Some(super::super::write_support::acquire_membership(&state.pool, community).await?),
             _ => None,
         };
         let mut tx = match guard.as_mut() {
             Some(guard) => guard.begin().await?,
-            None => ctx.state.pool.begin().await?,
+            None => state.pool.begin().await?,
         };
         let mut opens = false;
         if m.private == Some(false) {
@@ -209,18 +212,18 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
         };
         record(&mut tx, &signature_hash, &m.community_id, community, &signer, signed.signed_at, &payload(m), &Entry { kind: "update", ..Default::default() }).await?;
         tx.commit().await?;
-        Ok(Ok(accepted))
-    }
-    .await;
-    match applied {
-        Ok(Ok(accepted)) => {
-            let (state, label) = (ctx.state.clone(), id.to_owned());
+        if !accepted.is_empty() {
             crate::shared::task::spawn(async move {
                 super::super::communities::community_opened(&state, community, &label, &accepted)
                     .await;
             });
-            ok(signature_hash)
         }
+        Ok(Ok(signature_hash))
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::WorkerCrashed));
+    match applied {
+        Ok(Ok(signature_hash)) => ok(signature_hash),
         Ok(Err(refused)) => refused,
         Err(e) => db_err(e),
     }

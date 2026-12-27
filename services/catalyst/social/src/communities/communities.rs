@@ -925,8 +925,10 @@ pub async fn update_community(
     {
         return error.into_response();
     }
+    // The privacy this edit read is no change: one stored since then stays.
+    let privacy = privacy.filter(|new| current.is_some_and(|c| c.1 != *new));
     // `open_community` stores this change, after every other one.
-    let becomes_public = privacy == Some(false) && current.is_some_and(|c| c.1);
+    let becomes_public = privacy == Some(false);
     let edited_at: Option<chrono::NaiveDateTime> = try_resp!(map_db(
         sqlx::query_scalar(
             "UPDATE social.communities SET \

@@ -616,6 +616,60 @@ async fn a_change_to_public_answers_while_other_communities_tell_their_members()
     rig.finish();
 }
 
+/// Who was banned before their turn, and everyone of a community that closed,
+/// hears nothing of the acceptance.
+#[tokio::test]
+async fn an_accepted_member_is_told_only_while_they_belong_to_an_open_community() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let updates = crate::rpc::pubsub::PubSub::new();
+    rig.state.set_updates(updates.clone());
+    let owner = wallet();
+    for closed in [
+        "",
+        "suspended = TRUE, suspended_at = now(), suspended_by = 'op'",
+        "active = FALSE",
+    ] {
+        let (member, banned) = (wallet(), wallet());
+        let c = rig.community(&owner, false).await;
+        for w in [&member, &banned] {
+            rig.member(c, w, "member").await;
+        }
+        let bans = format!("/v1/communities/{c}/members/{}/bans", banned.address);
+        let (status, v) = hit(&rig.app, Case::new("post", bans).signed(&owner).await).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{v}");
+        if !closed.is_empty() {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE social.communities SET {closed} WHERE id = $1"
+            )))
+            .bind(c)
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        }
+        let mut heard = [&member, &banned].map(|w| updates.subscribe(w.address.as_str()));
+        let accepted = [&member, &banned].map(|w| (Uuid::new_v4(), w.address.clone()));
+        super::super::requests::requests_accepted(&rig.state, c, &accepted).await;
+        let expected = usize::from(closed.is_empty());
+        assert_eq!(
+            notifications(&rig, &member, c).await.len(),
+            expected,
+            "{closed}"
+        );
+        assert_eq!(heard[0].try_recv().is_ok(), expected == 1, "{closed}");
+        let kinds = notifications(&rig, &banned, c).await;
+        assert!(
+            kinds
+                .iter()
+                .all(|(kind, _)| kind == "community_member_banned"),
+            "{closed}: {kinds:?}"
+        );
+        assert!(heard[1].try_recv().is_err(), "{closed}");
+    }
+    rig.finish();
+}
+
 /// `(type, memberAddress)` of the wallet's notifications, once there is one.
 async fn told(rig: &Rig, w: &Wallet, id: CommunityId) -> Vec<(String, Value)> {
     let some = async {

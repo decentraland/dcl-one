@@ -772,7 +772,8 @@ const ACCEPTED_AT_A_TIME: usize = 4;
 
 /// What follows the requests accepted because their community became public:
 /// each member's notification and status. The others see a member's status only
-/// while the member is online, so an offline one is told alone.
+/// while the member is online, so an offline one is told alone. Who is no
+/// member when their turn comes, or whose community closed, is told nothing.
 pub(super) async fn requests_accepted(
     state: &super::State,
     community: CommunityId,
@@ -783,6 +784,9 @@ pub(super) async fn requests_accepted(
         .for_each_concurrent(ACCEPTED_AT_A_TIME, |(request_id, member)| {
             let online = online.contains(member.as_str());
             async move {
+                if !belongs_to_open_community(state, community, member).await {
+                    return;
+                }
                 if online {
                     state.member_status_changed(community, member, true).await;
                 } else {
@@ -800,6 +804,26 @@ pub(super) async fn requests_accepted(
             }
         })
         .await;
+}
+
+async fn belongs_to_open_community(
+    state: &super::State,
+    community: CommunityId,
+    member: &Address,
+) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM social.community_members m \
+           JOIN social.communities c ON c.id = m.community_id \
+          WHERE m.community_id = $1 AND m.member_address = $2 AND c.active AND NOT c.suspended)",
+    )
+    .bind(community)
+    .bind(member)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, %community, %member, "member lookup failed, the join is not announced");
+        false
+    })
 }
 
 /// Upstream `notifyStakeholdersAboutRequest` (`logic/community/requests.ts`
