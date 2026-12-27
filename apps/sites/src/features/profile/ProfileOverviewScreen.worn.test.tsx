@@ -12,7 +12,11 @@ vi.hoisted(() => {
     $RefreshReg$: () => {},
   });
 });
-const net = vi.hoisted(() => ({ fetchWornCollectibles: vi.fn() }));
+const net = vi.hoisted(() => ({ profiles: vi.fn(), fetchWornCollectibles: vi.fn() }));
+vi.mock("@/data/lib/catalyst/social/member-profiles", async (original) => ({
+  ...(await original<typeof import("@/data/lib/catalyst/social/member-profiles")>()),
+  fetchMemberProfiles: net.profiles,
+}));
 vi.mock("@/data/lib/catalyst/marketplace/profile-collectibles", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/marketplace/profile-collectibles")>()),
   fetchWornCollectibles: net.fetchWornCollectibles,
@@ -74,6 +78,14 @@ afterEach(() => {
 });
 
 describe("profile overview, equipped items", () => {
+  it("uses the catalog creator for equipped items and leaves items without one alone", async () => {
+    net.fetchWornCollectibles.mockResolvedValue([card(0, { creator: A }), card(1)]);
+    net.profiles.mockResolvedValue({ [A]: { name: "Jenny" } });
+    show();
+    expect(await screen.findByText("Jenny")).toBeTruthy();
+    expect(net.profiles.mock.calls.map(([addresses]) => addresses)).toEqual([[A]]);
+  });
+
   it("shows a card for each collectible the avatar wears, read by its URNs", async () => {
     net.fetchWornCollectibles.mockResolvedValue([card(0), card(1, { payment: { kind: "none" } })]);
 

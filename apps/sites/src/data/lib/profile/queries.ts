@@ -4,6 +4,7 @@ import { fetchMemberProfiles } from "../catalyst/social/member-profiles";
 
 import type { AuthIdentity } from "../auth/types";
 import {
+  fetchAssetCreators,
   fetchProfileAssetCount,
   fetchProfileAssets,
   fetchProfileCreations,
@@ -133,6 +134,15 @@ export const assetCountQuery = (address: string, category: OptionalAssetCategory
     staleTime: PROFILE_STALE_MS,
     queryFn: ({ signal }) => fetchProfileAssetCount(normalizeAddress(address), category, { signal }),
   });
+
+export const assetCreatorsQuery = (urns: readonly string[]) => {
+  const items = [...new Set(urns)].sort();
+  return queryOptions({
+    queryKey: ["profile", "asset-creators", items] as const,
+    staleTime: PROFILE_STALE_MS,
+    queryFn: ({ signal }) => fetchAssetCreators(items, { signal }),
+  });
+};
 
 /** The catalogue cards of the collectibles an avatar wears. */
 export const wornCollectiblesQuery = (urns: readonly string[]) => {

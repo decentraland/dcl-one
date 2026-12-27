@@ -2,14 +2,18 @@ import { useCallback } from "react";
 
 import { hashKey, skipToken, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import type { MemberProfiles } from "@/data/lib/catalyst/social/member-profiles";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import {
   OPTIONAL_ASSET_CATEGORIES,
   type AssetCategory,
+  type CollectiblePage,
+  type ProfileAsset,
   type CreationsCategory,
 } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import {
   assetCountQuery,
+  assetCreatorsQuery,
   assetsQuery,
   canReadProfile,
   badgesQuery,
@@ -54,6 +58,28 @@ export function useProfileCreations(address: string, category: CreationsCategory
 /** The tokens a wallet owns, every category or one, a page at a time. */
 export function useProfileAssets(address: string, category: AssetCategory | null) {
   return useInfiniteQuery({ ...assetsQuery(address, category), enabled: canReadProfile(address) });
+}
+
+function uniqueBatches<T extends { queryKey: readonly unknown[] }>(queries: T[]): T[] {
+  return [...new Map(queries.map((query) => [hashKey(query.queryKey), query])).values()];
+}
+
+/** Each page keeps its own batch so loading more does not refresh the earlier rows. */
+export function useAssetCreators(pages: readonly CollectiblePage<ProfileAsset>[] = []) {
+  const batches = pages.map(({ items }) => items.flatMap(({ urn }) => urn ? [urn] : []));
+  const itemQueries = batches.filter((urns) => urns.length > 0).map(assetCreatorsQuery);
+  const catalogs = useQueries({ queries: uniqueBatches(itemQueries) });
+  const memberQueries = catalogs.flatMap(({ data }) =>
+    data && Object.keys(data).length ? [placeOwnersQuery(Object.values(data))] : [],
+  );
+  const profiles = useQueries({ queries: uniqueBatches(memberQueries) });
+  const wallets = new Map<string, string>();
+  const members: MemberProfiles = {};
+  for (const catalog of catalogs) {
+    for (const [urn, address] of Object.entries(catalog.data ?? {})) wallets.set(urn, address);
+  }
+  for (const profile of profiles) Object.assign(members, profile.data);
+  return { wallets, members };
 }
 
 /** Confirm a category from the entire owned catalogue. A failed read leaves its filter accessible. */
