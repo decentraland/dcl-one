@@ -13,19 +13,22 @@
 use std::time::Duration;
 
 use bevy::{
-    animation::{animate_targets, AnimationTarget},
+    animation::AnimationTarget,
     app::Animation,
     platform::collections::HashSet,
     prelude::*,
-    scene::SceneSpawner,
+    scene::{InstanceId, SceneSpawner},
 };
 use common::sets::SceneSets;
 
-use super::{update_animations, Animator, Clips, PlaysOnce};
-use crate::update_world::{
-    gltf_container::{GltfReady, RendererNodeLink},
-    mesh_collider::{CtCollider, MeshCollider},
-    trigger_area::CtTrigger,
+use super::{update_animations, Animator, Clips, ModelPoser, PlaysOnce};
+use crate::{
+    update_world::{
+        gltf_container::{GltfReady, RendererNodeLink},
+        mesh_collider::{CtCollider, MeshCollider},
+        trigger_area::CtTrigger,
+    },
+    ContainerEntity,
 };
 
 /// How long a model animates whole after its Animator changes. Longer than a frame, so that a
@@ -54,11 +57,11 @@ impl Plugin for UnreadBonesPlugin {
 
 /// The bones of a model taken out of the animation evaluation, with the target each one had.
 #[derive(Component)]
-struct UnreadBones(Vec<(Entity, AnimationTarget)>);
+pub(in crate::update_world) struct UnreadBones(Vec<(Entity, AnimationTarget)>);
 
 /// The model animates whole until this time.
 #[derive(Component)]
-struct SettlesAt(Duration);
+pub(in crate::update_world) struct SettlesAt(Duration);
 
 fn animate_whole(
     commands: &mut Commands,
@@ -66,10 +69,14 @@ fn animate_whole(
     unread: &Query<&UnreadBones>,
     now: Duration,
 ) {
-    // the bones of a model replaced since are gone, and skipped
     for (bone, target) in unread.get(model).iter().flat_map(|unread| &unread.0) {
         commands.entity(*bone).try_insert(*target);
     }
+    settle(commands, model, now);
+}
+
+/// Every bone of the model is in the evaluation: look for the unread ones later.
+fn settle(commands: &mut Commands, model: Entity, now: Duration) {
     commands
         .entity(model)
         .try_insert(SettlesAt(now + SETTLE))
@@ -81,42 +88,59 @@ fn animate_changed_models(
     time: Res<Time>,
     changed: Query<Entity, (With<Clips>, Or<(Changed<Animator>, Changed<GltfReady>)>)>,
     mut removed: RemovedComponents<Animator>,
-    models: Query<(), With<Clips>>,
+    models: Query<Ref<GltfReady>, With<Clips>>,
     unread: Query<&UnreadBones>,
 ) {
-    let removed = removed.read().filter(|model| models.contains(*model));
-    let mut returned = false;
-    for model in changed.iter().chain(removed) {
-        returned |= unread.contains(model);
+    for model in changed.iter().chain(removed.read()) {
+        let Ok(ready) = models.get(model) else {
+            continue;
+        };
+        // the new model of a container has bones of its own, all of them animated
+        if ready.is_changed() {
+            settle(&mut commands, model, time.elapsed());
+            continue;
+        }
         animate_whole(&mut commands, model, &unread, time.elapsed());
+        if unread.contains(model) {
+            commands.run_system_cached_with(take_missed_pose, (model, ready.0));
+        }
     }
-    // the players are still as the last frame left them, so this is the pose their bones missed
-    if returned {
-        commands.run_system_cached(animate_targets);
-    }
+}
+
+/// The player is still as the last frame left it, so its pose is the one the bones missed.
+fn take_missed_pose(
+    In((model, instance)): In<(Entity, InstanceId)>,
+    players: Query<(&AnimationPlayer, &AnimationGraphHandle)>,
+    mut poser: ModelPoser,
+) {
+    let Ok((player, graph)) = players.get(model) else {
+        return;
+    };
+    let playing = player
+        .playing_animations()
+        .map(|(node, clip)| (*node, clip.seek_time(), clip.weight()));
+    poser.pose(model, instance, &graph.0, playing);
 }
 
 fn animate_read_models(
     mut commands: Commands,
     time: Res<Time>,
     readers: Query<
-        Entity,
+        (Entity, &ContainerEntity),
         Or<(
             Added<MeshCollider<CtCollider>>,
             Added<MeshCollider<CtTrigger>>,
             Added<RendererNodeLink>,
         )>,
     >,
-    parents: Query<&ChildOf>,
     unread: Query<&UnreadBones>,
 ) {
+    // a node of a model has the model as its container, and a scene's entity has itself
     let models: HashSet<Entity> = readers
         .iter()
-        .filter_map(|reader| {
-            parents
-                .iter_ancestors(reader)
-                .find(|above| unread.contains(*above))
-        })
+        .map(|(reader, node)| (reader, node.container))
+        .filter(|(reader, model)| reader != model && unread.contains(*model))
+        .map(|(_, model)| model)
         .collect();
     for model in models {
         animate_whole(&mut commands, model, &unread, time.elapsed());

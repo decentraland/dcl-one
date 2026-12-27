@@ -14,10 +14,11 @@ use super::*;
 use crate::{
     update_world::{
         gltf_container::{GltfProcessed, RendererNodeLink},
-        mesh_collider::{CtCollider, MeshCollider},
+        mesh_collider::{ColliderType, CtCollider, MeshCollider},
+        trigger_area::CtTrigger,
         CrdtExtractors, CrdtStateComponent, TrackComponents,
     },
-    DeletedSceneEntities, RendererSceneContext, SceneLoopSchedule,
+    ContainerEntity, DeletedSceneEntities, RendererSceneContext, SceneLoopSchedule,
 };
 
 /// The timestamp of the Animator in the scene's store.
@@ -174,6 +175,15 @@ fn load_model_of<const NODES: usize>(app: &mut App, container: Entity) -> [Entit
         .iter_instance_entities(instance)
         .collect();
     let nodes: [Entity; NODES] = nodes.try_into().unwrap();
+    let owner = app.world().get::<SceneEntity>(container).unwrap();
+    let owner = ContainerEntity {
+        container,
+        root: owner.root,
+        container_id: owner.id,
+    };
+    for node in nodes {
+        app.world_mut().entity_mut(node).insert(owner);
+    }
     let target = AnimationTargetId::from_name(&Name::new("Bone"));
     app.world_mut().entity_mut(nodes[0]).insert((
         Transform::default(),
@@ -215,6 +225,7 @@ fn load_model_of<const NODES: usize>(app: &mut App, container: Entity) -> [Entit
         Clips {
             default: Some(default),
             named: HashMap::from_iter([
+                ("first".to_owned(), (default, 1.0)),
                 ("swim".to_owned(), (swim, 1.0)),
                 ("bite".to_owned(), (bite, 1.0)),
             ]),
@@ -816,6 +827,33 @@ fn updates(app: &mut App, count: usize) {
     }
 }
 
+/// Something in the model's node reads where it is.
+type Reader = fn(&mut App, Entity);
+
+fn add_link(app: &mut App, node: Entity) {
+    let linked = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .entity_mut(node)
+        .insert(RendererNodeLink::to(linked));
+}
+
+fn add_collider<T: ColliderType>(app: &mut App, node: Entity) {
+    let MeshCollider {
+        shape,
+        collision_mask,
+        mesh_name,
+        index,
+        ..
+    } = MeshCollider::<CtCollider>::default();
+    app.world_mut().entity_mut(node).insert(MeshCollider::<T> {
+        shape,
+        collision_mask,
+        mesh_name,
+        index,
+        _p: Default::default(),
+    });
+}
+
 fn height(app: &App, bone: Entity) -> f32 {
     app.world().get::<Transform>(bone).unwrap().translation.y
 }
@@ -828,28 +866,67 @@ fn moves(app: &mut App, bone: Entity) -> bool {
 
 #[test]
 fn a_server_poses_a_bone_again_in_the_frame_something_reads_it() {
-    let (mut app, _, _, container, bone) = settled_server_model();
-    assert!(!moves(&mut app, bone), "nothing reads the bone");
-    let rested = height(&app, bone);
-
     // a model drawn all along, to compare with
     let (mut drawn, _, _, drawn_container) = scene_fixture();
     let drawn_bone = load_model(&mut drawn, drawn_container);
     updates(&mut drawn, 17);
 
-    let link = app.world_mut().spawn_empty().id();
-    app.world_mut()
-        .entity_mut(bone)
-        .insert(RendererNodeLink(link));
-    app.update();
-    assert_ne!(height(&app, bone), rested);
-    assert_eq!(height(&app, bone), height(&drawn, drawn_bone));
-    updates(&mut app, 15);
-    assert!(moves(&mut app, bone), "the link still reads it");
+    let readers: [(&str, Reader); 3] = [
+        ("link", add_link),
+        ("collider", add_collider::<CtCollider>),
+        ("trigger", add_collider::<CtTrigger>),
+    ];
+    for (reader, add_reader) in readers {
+        let (mut app, _, _, container, bone) = settled_server_model();
+        assert!(!moves(&mut app, bone), "{reader}: nothing reads the bone");
+        let rested = height(&app, bone);
 
-    // the player never stopped
-    let player = app.world().get::<AnimationPlayer>(container).unwrap();
-    assert_eq!(player.playing_animations().count(), 1);
+        add_reader(&mut app, bone);
+        app.update();
+        assert_ne!(height(&app, bone), rested, "{reader}");
+        assert_eq!(height(&app, bone), height(&drawn, drawn_bone), "{reader}");
+        updates(&mut app, 15);
+        assert!(moves(&mut app, bone), "the {reader} still reads it");
+
+        // the player never stopped
+        let player = app.world().get::<AnimationPlayer>(container).unwrap();
+        assert_eq!(player.playing_animations().count(), 1);
+    }
+}
+
+#[test]
+fn a_model_that_replaces_one_at_rest_on_a_server_is_animated_as_its_own() {
+    let (mut app, _, _, container, replaced) = settled_server_model();
+    let rested = height(&app, replaced);
+    let bone = load_model(&mut app, container);
+    assert!(moves(&mut app, bone), "it has not settled");
+    updates(&mut app, 15);
+    assert!(!moves(&mut app, bone), "nothing reads its bone");
+
+    add_collider::<CtCollider>(&mut app, bone);
+    app.update();
+    assert!(moves(&mut app, bone));
+    assert_eq!(height(&app, replaced), rested);
+}
+
+#[test]
+fn a_scene_entity_under_a_model_does_not_read_its_bones() {
+    let (mut app, root, id, container, bone) = settled_server_model();
+    let child = app.world_mut().spawn(ChildOf(container)).id();
+    let child_id = SceneEntityId {
+        id: id.id + 1,
+        ..id
+    };
+    // under the model, and the model's own entity
+    for (entity, container_id) in [(child, child_id), (container, id)] {
+        app.world_mut().entity_mut(entity).insert(ContainerEntity {
+            container: entity,
+            root,
+            container_id,
+        });
+        add_collider::<CtCollider>(&mut app, entity);
+        assert!(!moves(&mut app, bone), "{container_id}");
+    }
 }
 
 #[test]
@@ -860,20 +937,31 @@ fn a_server_model_rests_in_the_pose_a_drawn_one_does_when_its_clip_is_stopped() 
     let stopped = PbAnimator {
         states: vec![stopped],
     };
-    for stop in [stopped, without] {
+    let swim = swim_animator();
+    // both move the bone, in different phases
+    let part = |clip: &str, weight, speed| PbAnimationState {
+        weight: Some(weight),
+        speed: Some(speed),
+        ..playing(clip)
+    };
+    let blended = PbAnimator {
+        states: vec![
+            part("first", 0.25, 0.3),
+            part("bite", 0.75, 0.7),
+            playing("swim"),
+        ],
+    };
+    for (played, stop) in [(&swim, &stopped), (&swim, &without), (&blended, &without)] {
         let rest = |(mut app, root, id, container): (App, _, _, _)| {
             let bone = load_model(&mut app, container);
-            send_animator(&mut app, root, id, Some(&swim_animator()));
+            send_animator(&mut app, root, id, Some(played));
             // the clip is in another phase than when a server's bone left the evaluation
             updates(&mut app, 17);
-            send_animator(&mut app, root, id, Some(&stop));
+            send_animator(&mut app, root, id, Some(stop));
             updates(&mut app, 15);
-            let link = app.world_mut().spawn_empty().id();
-            app.world_mut()
-                .entity_mut(bone)
-                .insert(RendererNodeLink(link));
+            add_link(&mut app, bone);
             updates(&mut app, 2);
-            scale(&app, bone)
+            (height(&app, bone), scale(&app, bone))
         };
         assert_eq!(rest(server_fixture()), rest(scene_fixture()), "{stop:?}");
     }
@@ -910,10 +998,7 @@ fn a_server_model_rests_in_the_pose_its_finished_clip_ended_on() {
     assert_eq!(told.states[0].playing, Some(false));
     assert_eq!(scale(&app, bone), 2.0);
 
-    let link = app.world_mut().spawn_empty().id();
-    app.world_mut()
-        .entity_mut(bone)
-        .insert(RendererNodeLink(link));
+    add_link(&mut app, bone);
     app.update();
     assert_eq!(scale(&app, bone), 2.0);
 }
