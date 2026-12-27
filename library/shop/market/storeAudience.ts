@@ -17,12 +17,17 @@ export type TopOwner = {
 
 export type TopOwnersSort = "nfts" | "items" | "collections" | "recent" | "spent";
 
-/** A store too large for the server to rank answers 503: the panel says so rather than failing. */
+/** The ranking answered 503: the panel says so rather than failing. `tooLarge` when the server ran out of time on it. */
 export class TopOwnersUnavailableError extends Error {
   override name = "TopOwnersUnavailableError";
-  constructor() {
+  constructor(readonly tooLarge: boolean) {
     super("fetchTopOwners 503");
   }
+}
+
+/** A 503 names its `source` when that is busy or not ready, which says nothing of the store. The time limit's names none. */
+function rankingTimedOut(body: unknown): boolean {
+  return typeof body === "object" && body !== null && !("source" in body);
 }
 
 export async function fetchTopOwners(
@@ -40,7 +45,7 @@ export async function fetchTopOwners(
     });
     return { data: res.data ?? [], total: res.total ?? 0 };
   } catch (error) {
-    if (isShopApiError(error) && error.status === 503) throw new TopOwnersUnavailableError();
+    if (isShopApiError(error) && error.status === 503) throw new TopOwnersUnavailableError(rankingTimedOut(error.body));
     throw error;
   }
 }

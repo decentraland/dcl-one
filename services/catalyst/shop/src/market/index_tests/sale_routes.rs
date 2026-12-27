@@ -170,7 +170,30 @@ async fn top_owners_and_item_picks_use_local_rows() {
     assert_eq!(get_json(&app, &base).await, (StatusCode::OK, body));
     let (status, busy) = get_json(&app, &format!("/v1/owners/top?creator={ALICE}")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{busy}");
+    // My Store tells a ranking out of time, which names no source, from every
+    // other 503 (`library/shop/market/storeAudience.ts`).
+    assert_eq!(busy["source"], "sales-index");
     drop(owner_slot);
+    sqlx::raw_sql(
+        "ALTER TABLE shop.sale_asset RENAME TO sale_asset_away;
+         CREATE FUNCTION shop.out_of_time() RETURNS boolean LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'out of time' USING ERRCODE = '57014'; END;
+         $$;
+         CREATE VIEW shop.sale_asset AS SELECT * FROM shop.sale_asset_away WHERE shop.out_of_time();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let (status, late) = get_json(&app, &format!("{base}&first=7")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{late}");
+    assert_eq!(late.get("source"), None, "{late}");
+    sqlx::raw_sql(
+        "DROP VIEW shop.sale_asset; DROP FUNCTION shop.out_of_time();
+         ALTER TABLE shop.sale_asset_away RENAME TO sale_asset;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM shop.mirror_state WHERE mirror='items' AND network='matic'")
         .execute(pool)
         .await
