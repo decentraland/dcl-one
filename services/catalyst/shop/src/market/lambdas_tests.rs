@@ -1543,9 +1543,9 @@ async fn a_failed_base_wearables_read_is_an_error_the_next_request_recovers_from
     db.drop().await;
 }
 
-/// A failed read of a provider's items is an error of the routes that list
-/// them, the backpack's among them, and is not kept: the next request lists
-/// them.
+/// A provider's items that could not be read, on the first page or on a later
+/// one, are an error of the routes that list them, and the backpack leaves that
+/// provider out. The failure is remembered briefly, never as "no items".
 #[tokio::test]
 async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
     let Some(db) = ScratchDb::create().await else {
@@ -1573,23 +1573,77 @@ async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
     state
         .test_allow_loopback
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    // One item past the first page, whose metadata can be made unreadable.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+             entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+         SELECT '{OWNER}', 'v3', 'wearable', 'bafymore' || n, '{{\"v\":{{}}}}', to_timestamp(1700000000), \
+             ARRAY['{TP_PROVIDER}:c1:more-' || lpad(n::text, 4, '0')], timezone('UTC', now()), '[]' \
+         FROM generate_series(1, 1000) n; \
+         INSERT INTO content.active_pointers (pointer, entity_id, entity_type) \
+         SELECT entity_pointers[1], entity_id, entity_type FROM content.deployments WHERE entity_id LIKE 'bafymore%'"
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
     let of_owner = format!("/lambdas/users/{OWNER}/third-party-wearables");
-    let backpack = format!("/explorer/{OWNER}/wearables?collectionType=third-party");
-    let rename = async |sql: &'static str| sqlx::query(sql).execute(&db.pool).await.unwrap();
-
-    rename("ALTER TABLE content.active_pointers RENAME TO active_pointers_away").await;
+    let linked = format!("/explorer/{OWNER}/wearables?collectionType=third-party");
+    let backpack = format!("{linked}&collectionType=base-wearable");
+    let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
+    let urns = |body: &Value| -> Vec<String> {
+        let elements = body["elements"].as_array().unwrap();
+        elements
+            .iter()
+            .map(|e| e["urn"].as_str().unwrap().to_owned())
+            .collect()
+    };
     let unread = (
         StatusCode::BAD_GATEWAY,
         json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") }),
     );
-    assert_eq!(get(&state, &of_owner).await, unread);
-    assert_eq!(get(&state, &backpack).await, unread);
+    let (status, body) = get(&state, &backpack).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let whole = urns(&body);
+    assert!(whole.len() > 1 && whole.iter().any(|urn| urn == TP_URN));
 
-    rename("ALTER TABLE content.active_pointers_away RENAME TO active_pointers").await;
-    for route in [&of_owner, &backpack] {
-        let (status, body) = get(&state, route).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["elements"][0]["urn"], TP_URN, "{body}");
+    for (page, fail, repair) in [
+        (
+            "first",
+            "ALTER TABLE content.active_pointers RENAME TO active_pointers_away",
+            "ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
+        ),
+        (
+            "later",
+            r#"UPDATE content.deployments SET entity_metadata = '{"v":1e999}' WHERE entity_id = 'bafymore1000'"#,
+            r#"UPDATE content.deployments SET entity_metadata = '{"v":{}}' WHERE entity_id = 'bafymore1000'"#,
+        ),
+    ] {
+        state.third_party.forget_items();
+        state.explorer_cache.clear();
+        run(fail).await;
+        assert_eq!(get(&state, &of_owner).await, unread, "{page}");
+        let (status, body) = get(&state, &linked).await;
+        assert_eq!((status, urns(&body)), (StatusCode::OK, vec![]), "{page}");
+        if page == "later" {
+            let (status, body) = get(&state, &backpack).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let others: Vec<_> = whole.iter().filter(|urn| *urn != TP_URN).cloned().collect();
+            assert_eq!(urns(&body), others);
+        }
+
+        run(repair).await;
+        assert_eq!(
+            get(&state, &of_owner).await,
+            unread,
+            "{page}: a burst does not repeat the read"
+        );
+        state.third_party.forget_failures();
+        state.explorer_cache.clear();
+        for route in [&of_owner, &linked] {
+            let (status, body) = get(&state, route).await;
+            assert_eq!(status, StatusCode::OK, "{page}: {body}");
+            assert_eq!(urns(&body), [TP_URN], "{page}");
+        }
     }
     db.drop().await;
 }
